@@ -1,4 +1,4 @@
-//! Attack: `mutants libs/initrd/src/lib.rs`,
+//! Attack: `fuzz initrd_archive`, `mutants libs/initrd/src/lib.rs`,
 //! `libs/initrd/src/proofs.rs::octal_fields_never_overflow`
 
 #![no_std]

@@ -619,6 +619,14 @@ the shared check once instead of every scenario.
   `libs/bootinfo/src/lib.rs::regions_that_run_past_the_end_of_the_address_space_stop_before_the_last_page`,
   `libs/bootinfo/src/lib.rs::a_large_group_of_overlaps_becomes_one_region_of_the_least_free_kind`,
   `fuzz boot_handoff`.
+- A hostile initrd archive, with or without right header checksums, never
+  panics its reader; every file it gives has a name, and its data lies
+  inside the archive, on a block boundary, after its own header and after
+  the file before; nothing follows an error; and every file that ends
+  before the first changed byte still reads back exactly, in its place. An
+  archive the base writes, with names of 1 to 99 letters, reads back
+  exactly:
+  `fuzz initrd_archive`.
 - A hostile disk's or USB stick's partition table never panics its reader,
   every partition it lists lies inside the disk and outside both tables, and
   changing a partition's attributes writes only table blocks and reads back:
@@ -628,6 +636,12 @@ the shared check once instead of every scenario.
   is the one measured, and a key taken from it is refused under any PCR 7
   one bit away from the TPM's or any other staged `db` or `KEK`:
   `fuzz tpm_event_log`.
+- A hostile program image never panics its parser, and one it accepts has
+  segments whose bytes lie inside the file, whose memory ranges never
+  share a byte and that are never both writable and executable, its entry
+  inside an executable segment, and every relocation patching eight bytes of
+  writable data, none in an image at a fixed address:
+  `fuzz elf_image`.
 - Any bytes a peer sends as a request, an event or a reply of any protocol
   never panic the decoders the IDL generates, and whatever they accept
   encodes back to the same bytes and handles:
