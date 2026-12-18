@@ -155,9 +155,10 @@ fn a_write_of_ten_transactions_is_split_and_survives_a_remount() {
     let mut disk = sparse(VOLUME);
     let mut fs = Fs::format(&mut disk, VOLUME).unwrap();
     let file = fs.create("/big", Kind::File).unwrap();
+    let transactions = if cfg!(miri) { 1 } else { 10 };
     let data: Vec<u8> = (0..=250)
         .cycle()
-        .take(10 * MAX_TRANSACTION * BLOCK)
+        .take(transactions * MAX_TRANSACTION * BLOCK + 1)
         .collect();
     fs.write(file, &data).unwrap();
     let mut fs = Fs::mount(&mut disk).unwrap();
