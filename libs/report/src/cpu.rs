@@ -10,7 +10,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The keys of the processor section.
-pub const CPU_KEYS: [&str; 8] = [
+pub const CPU_KEYS: &[&str] = &[
     "vendor",
     "family",
     "model",
@@ -106,7 +106,7 @@ mod x86_64 {
 
     use super::{Registers, names};
 
-    const VENDORS: [(&[u8; 12], &str); 3] = [
+    const VENDORS: &[(&[u8; 12], &str)] = &[
         (b"GenuineIntel", "intel"),
         (b"AuthenticAMD", "amd"),
         (b"HygonGenuine", "hygon"),

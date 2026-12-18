@@ -4,19 +4,32 @@
 //! disk. Reading must not panic; every partition it lists must lie inside
 //! the disk; and changing one partition's attributes must leave both copies
 //! whole, apart from every partition, write only their blocks and read back
-//! with the change.
+//! with the change. The readers the loader and `files` use on the table
+//! must agree with it: the slots are the slot partitions, a slot's state
+//! survives a round trip through its attributes, starting a boot picks the
+//! highest bootable slot and spends one of its tries, a boot token is never
+//! 0 and fits its bits, and the data partition's mode is that of the first
+//! data partition.
 #![no_main]
 
 use std::collections::BTreeSet;
 
+use adkos_bytes::le;
+use adkos_gpt::installed::{self, Mode};
 use adkos_gpt::{
-    BLOCK, DATA, Disk, Header, Layout, MAX_ENTRIES, Partition, REPORTS, SLOT, TABLE_BUFFER, Table,
+    BLOCK, DATA, Disk, Header, Layout, MAX_ENTRIES, Partition, REPORTS, SLOT, STAGING, Slot,
+    TABLE_BUFFER, TOKEN_BITS, Table,
 };
 use libfuzzer_sys::fuzz_target;
 
 const ENTRY: usize = 128;
 const MAX_COUNT: usize = 16;
-const KINDS: [[u8; 16]; 3] = [SLOT, DATA, REPORTS];
+const KINDS: [[u8; 16]; 4] = [SLOT, DATA, REPORTS, STAGING];
+/// The most slots the loader keeps, from the first listed on.
+const LOADER_SLOTS: usize = 4;
+/// The attribute bits that hold a slot's state: priority, tries and the
+/// successful and trying marks.
+const STATE_BITS: u64 = 0x3ff << 48;
 
 /// A disk in memory that remembers which blocks were written.
 struct Memory {
@@ -68,27 +81,25 @@ fn next(data: &mut &[u8]) -> u8 {
     byte
 }
 
-/// The entries the fuzzer chooses: a kind (empty, a slot, data, reports or
-/// one repeated byte), a range and the attribute byte that holds a slot's
-/// priority and tries.
+/// The entries the fuzzer chooses: a kind (empty, a slot, data, reports,
+/// staging or one repeated byte), a range, two attribute bytes (bits 48 to
+/// 55, which hold a slot's priority and tries or the data partition's mode,
+/// and bits 56 to 63, which hold a slot's successful and trying marks) and a
+/// byte that fills half the unique GUID, so that boot tokens vary and may
+/// collide.
 fn entries(data: &mut &[u8], count: usize) -> Vec<u8> {
     let mut entries = vec![0; count * ENTRY];
     for index in 0..count {
-        let kind = match next(data) % 5 {
+        let kind = match next(data) % 6 {
             0 => continue,
-            choice @ 1..=3 => KINDS[usize::from(choice) - 1],
+            choice @ 1..=4 => KINDS[usize::from(choice) - 1],
             _ => [next(data); 16],
         };
         let range = (u64::from(next(data)), u64::from(next(data)));
-        let attributes = u64::from(next(data)) << 48;
-        let _ = adkos_gpt::entry(
-            &mut entries,
-            index,
-            kind,
-            [index as u8 + 1; 16],
-            range,
-            attributes,
-        );
+        let attributes = u64::from(next(data)) << 48 | u64::from(next(data)) << 56;
+        let mut unique = [index as u8 + 1; 16];
+        unique[..8].fill(next(data));
+        let _ = adkos_gpt::entry(&mut entries, index, kind, unique, range, attributes);
     }
     entries
 }
@@ -144,7 +155,7 @@ fn disk(mut data: &[u8]) -> Memory {
         }
     }
     while let [low, high, value, rest @ ..] = data {
-        let at = usize::from(u16::from_le_bytes([*low, *high])) % (len * BLOCK);
+        let at = usize::from(le::u16([*low, *high])) % (len * BLOCK);
         disk.blocks[at / BLOCK][at % BLOCK] ^= *value;
         *data = rest;
     }
@@ -173,6 +184,101 @@ fn listed(table: &Table<'_>) -> Vec<(usize, Partition)> {
         .collect()
 }
 
+/// The slots are exactly the slot partitions listed, each one's state
+/// survives a round trip through its attributes, and its token is never 0
+/// and fits its bits. A boot then runs over the slots the loader keeps.
+fn check_slots(table: &Table<'_>, partitions: &[(usize, Partition)]) {
+    let slots: Vec<(usize, Partition)> = table.slots().collect();
+    let expected: Vec<_> = partitions
+        .iter()
+        .filter(|(_, partition)| partition.kind == SLOT)
+        .copied()
+        .collect();
+    assert_eq!(slots, expected);
+    for (_, partition) in &slots {
+        let state = Slot::from_attributes(partition.attributes);
+        assert_eq!(state.attributes(partition.attributes), partition.attributes);
+        let token = partition.token();
+        assert!(token != 0 && token < 1 << TOKEN_BITS, "{token:#x}");
+    }
+    let kept: Vec<Partition> = slots
+        .iter()
+        .take(LOADER_SLOTS)
+        .map(|&(_, partition)| partition)
+        .collect();
+    check_boot(&kept);
+}
+
+/// Starting a boot picks a bootable slot of the highest priority, spends
+/// one of its tries unless it succeeded before, and leaves only it on
+/// trial; the new attributes keep every bit outside the slot's state; and
+/// `files`, looking for the first slot on trial with the booted token,
+/// finds the one booted.
+fn check_boot(kept: &[Partition]) {
+    let before: Vec<Slot> = kept
+        .iter()
+        .map(|partition| Slot::from_attributes(partition.attributes))
+        .collect();
+    let mut states = before.clone();
+    let highest = before
+        .iter()
+        .filter(|slot| slot.bootable())
+        .map(|slot| slot.priority)
+        .max();
+    let Some(chosen) = adkos_gpt::start(&mut states) else {
+        assert_eq!(highest, None);
+        return;
+    };
+    let (was, now) = (before[chosen], states[chosen]);
+    assert!(was.bootable() && Some(was.priority) == highest, "{was:?}");
+    let expected = if was.successful {
+        Slot {
+            trying: false,
+            ..was
+        }
+    } else {
+        Slot {
+            tries: was.tries - 1,
+            trying: true,
+            ..was
+        }
+    };
+    assert_eq!(now, expected);
+    for (index, (state, partition)) in states.iter().zip(kept).enumerate() {
+        assert_eq!(state.trying, index == chosen && now.trying);
+        let written = state.attributes(partition.attributes);
+        assert_eq!(Slot::from_attributes(written), *state);
+        assert_eq!(written & !STATE_BITS, partition.attributes & !STATE_BITS);
+    }
+    if now.trying {
+        let token = kept[chosen].token();
+        let confirmed = states
+            .iter()
+            .zip(kept)
+            .position(|(state, partition)| state.trying && partition.token() == token);
+        assert_eq!(confirmed, Some(chosen));
+    }
+}
+
+/// The mode the loader reads is that of the first data partition, and a
+/// disk without one is an install image.
+fn check_data(table: &Table<'_>, partitions: &[(usize, Partition)]) {
+    let first = partitions
+        .iter()
+        .find(|(_, partition)| partition.kind == DATA);
+    let data = installed::data(table);
+    match first {
+        None => assert!(data.is_some_and(|data| data.missing && data.mode == Mode::Strict)),
+        Some((_, partition)) => {
+            let mode = Mode::from_attributes(partition.attributes);
+            assert_eq!(
+                data.map(|data| (data.missing, data.mode)),
+                mode.map(|mode| (false, mode))
+            );
+        }
+    }
+}
+
 fn check(data: &[u8]) {
     let Some((&[chosen, attribute], layout)) = data.split_first_chunk::<2>() else {
         return;
@@ -194,6 +300,8 @@ fn check(data: &[u8]) {
             "{partition:?} covers the protective MBR or the primary header"
         );
     }
+    check_slots(&table, &partitions);
+    check_data(&table, &partitions);
     for kind in KINDS {
         if let Some(sole) = table.sole(kind) {
             let others = partitions.iter().filter(|(_, other)| *other != sole);
