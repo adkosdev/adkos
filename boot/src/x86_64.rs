@@ -1,9 +1,24 @@
 //! Attack: none, drives the processor or firmware state it set up itself
 
+use adkos_acpi::PmTimer;
+use adkos_bootinfo::rate;
+
 use crate::uefi::Status;
 
 /// Where the firmware finds the loader on x86-64: the removable-media path.
 pub const LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+
+const PM_FREQUENCY: u64 = 3_579_545;
+const PM_NARROW_MASK: u64 = 0x00ff_ffff;
+/// Reads of a PM timer that must show it moved: far more than one tick takes.
+const PM_STUCK_READS: u32 = 100_000;
+/// The least span counted against the PM timer: a hundredth of a second.
+const PM_LEAST_SPAN: u64 = PM_FREQUENCY / 100;
+/// The longest: a tenth of a second.
+const PM_MOST_SPAN: u64 = PM_FREQUENCY / 10;
+/// How many times the reads a span takes may be spent on it, so a timer that stops part way
+/// falls back within seconds however slow it is to read.
+const PM_READS_SPARE: u64 = 100;
 
 pub type Table = [u64; 512];
 
@@ -168,6 +183,39 @@ pub fn huge_pages() -> bool {
 pub fn counter() -> u64 {
     // SAFETY: RDTSC exists on every x86_64 CPU and has no side effects.
     unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+/// The counter's ticks per second, counted against the ACPI PM timer from readings taken in
+/// pairs ([`rate`]), or `None` when the timer does not move or gives no rate.
+pub fn counter_hz_against_pm_timer(timer: PmTimer) -> Option<u64> {
+    let mask = if timer.wide {
+        u64::from(u32::MAX)
+    } else {
+        PM_NARROW_MASK
+    };
+    let mut reference = || u64::from(read_pm_timer(timer.port));
+    let first = reference();
+    (0..PM_STUCK_READS).find(|_| reference() != first)?;
+    let (start, width) = rate::read_pair(counter, &mut reference, mask);
+    let span = rate::span(PM_LEAST_SPAN, width, PM_MOST_SPAN);
+    let expected_reads = span
+        .checked_div(width)
+        .unwrap_or(span)
+        .saturating_add(1)
+        .saturating_mul(2);
+    (0..expected_reads.saturating_mul(PM_READS_SPARE))
+        .find(|_| reference().wrapping_sub(start.reference) & mask >= span)?;
+    let (end, _) = rate::read_pair(counter, &mut reference, mask);
+    rate::per_second(start, end, PM_FREQUENCY, mask).filter(|&hz| hz > 0)
+}
+
+fn read_pm_timer(port: u16) -> u32 {
+    let value: u32;
+    // SAFETY: the PM timer port from the FADT; a read changes nothing, an absent port reads ones.
+    unsafe {
+        core::arch::asm!("in eax, dx", in("dx") port, out("eax") value, options(nomem, nostack, preserves_flags));
+    }
+    value
 }
 
 /// The first physical address past those the CPU reaches (CPUID leaf `0x8000_0008`), or past

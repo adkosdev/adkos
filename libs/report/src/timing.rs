@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 /// The keys of the timing section: the kernel's clock and stages, then
 /// what the kernel, `ping` and `selftest` measure with the CPU's cycle
 /// counter.
-pub const TIMING_KEYS: [&str; 26] = [
+pub const TIMING_KEYS: [&str; 27] = [
     "clock",
     "timer-hz",
     "threads-ms",
@@ -31,6 +31,7 @@ pub const TIMING_KEYS: [&str; 26] = [
     "stress-lock-hold",
     "cycles-per-us",
     "syscall-ns",
+    "unlock-ns",
     "ipc-rtt-ns",
     "ipc-ping-entries",
     "ipc-pong-entries",

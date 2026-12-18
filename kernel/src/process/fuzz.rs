@@ -115,6 +115,7 @@ impl UserAccess for Machine {
             free_kib: 1 << 20,
             ticks: 1,
             usage: (1, 1),
+            cpus: 1,
         }
     }
     fn clock(&mut self) -> u64 {
@@ -261,7 +262,7 @@ fn random_system_calls_never_panic_or_leak() {
             }
         }
     }
-    let ids: Vec<u32> = system.processes.keys().copied().collect();
+    let ids: Vec<u32> = system.processes.keys().collect();
     for id in ids {
         system.finish(id, crate::UserRun::default());
     }

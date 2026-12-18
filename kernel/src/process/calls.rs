@@ -4,7 +4,7 @@
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 //!
-//! Size: at most 172 code lines
+//! Size: at most 177 code lines
 
 use super::{
     CALLS, Call, Error, FOREVER, Outcome, PAGE_BYTES, Rights, System, USER_END, UserAccess,
@@ -36,14 +36,14 @@ impl System {
         if address == 0 || !address.is_multiple_of(PAGE_BYTES) || address >= USER_END {
             return Err(Error::BadAddress);
         }
-        let process = self.processes.get_mut(&id).ok_or(Error::BadHandle)?;
+        let process = self.processes.get_mut(id).ok_or(Error::BadHandle)?;
         process.queue = Some(address);
         Ok(0)
     }
 
     fn submit(&mut self, id: u32, user: &mut impl UserAccess) -> Outcome {
         let bad = Outcome::Return(Error::BadAddress.code());
-        let Some(base) = self.processes.get(&id).and_then(|process| process.queue) else {
+        let Some(base) = self.processes.get(id).and_then(|process| process.queue) else {
             return Outcome::Return(Error::BadCall.code());
         };
         let Some(mut header) = read_words::<{ queue::HEADER_WORDS }>(user, base) else {
@@ -148,7 +148,7 @@ impl System {
                 Ok(None) => {
                     let mapped = self
                         .processes
-                        .get(&id)
+                        .get(id)
                         .into_iter()
                         .flat_map(|process| process.mapped.iter().map(|mapping| mapping.until));
                     return Outcome::Block(mapped.fold(third, u64::min));
@@ -170,12 +170,17 @@ const fn queue_word(base: u64, word: u64) -> u64 {
 }
 
 fn read_words<const N: usize>(user: &mut impl UserAccess, address: u64) -> Option<[u64; N]> {
-    let bytes = user.read(address, size_of::<[u64; N]>())?;
+    const { assert!(N <= 8) };
+    let mut bytes = [0; 64];
+    let bytes = bytes.get_mut(..size_of::<[u64; N]>())?;
+    if !user.read_into(address, bytes) {
+        return None;
+    }
     let mut words = [0; N];
     for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<8>().0) {
         *word = u64::from_le_bytes(*chunk);
     }
-    (bytes.len() == size_of::<[u64; N]>()).then_some(words)
+    Some(words)
 }
 
 fn write_words<const N: usize>(user: &mut impl UserAccess, address: u64, words: [u64; N]) -> bool {
