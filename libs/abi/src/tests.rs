@@ -1,14 +1,51 @@
-use super::{Error, MAX_IMAGE};
+extern crate std;
+
+use std::string::ToString;
+
+use super::{Error, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE};
 
 #[test]
 fn errors_are_small_negative_codes_that_decode_back() {
     assert_eq!(Error::BadCall.code(), u64::MAX);
     assert_eq!(Error::TimedOut.code(), 10u64.wrapping_neg());
+    assert_eq!(Error::Unknown.code(), 4095u64.wrapping_neg());
     for error in Error::ALL {
         assert_eq!(Error::decode(error.code()), Err(error));
+        assert!(!error.advice().is_empty());
     }
-    for value in [0, 1, 4096, u64::MAX - 10] {
+}
+
+#[test]
+fn the_error_range_holds_only_errors() {
+    let lowest = MAX_ERROR_CODE.wrapping_neg();
+    for value in [0, 1, 4096, lowest - 1] {
         assert_eq!(Error::decode(value), Ok(value));
+    }
+    for unknown in [lowest, lowest + 1, 11u64.wrapping_neg()] {
+        assert_eq!(Error::decode(unknown), Err(Error::Unknown));
+    }
+}
+
+#[test]
+fn no_handle_lies_just_below_the_errors() {
+    assert_eq!(NO_HANDLE, MAX_ERROR_CODE.wrapping_neg() - 1);
+    assert_eq!(Error::decode(NO_HANDLE), Ok(NO_HANDLE));
+}
+
+#[test]
+fn an_error_shows_its_name_and_advice() {
+    assert_eq!(
+        Error::TimedOut.to_string(),
+        "TimedOut: try again later or with a longer time limit"
+    );
+}
+
+#[test]
+fn every_error_gives_its_own_advice() {
+    for (index, error) in Error::ALL.iter().enumerate() {
+        for other in &Error::ALL[index + 1..] {
+            assert_ne!(error.advice(), other.advice(), "{error:?} {other:?}");
+        }
     }
 }
 
