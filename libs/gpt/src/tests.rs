@@ -384,6 +384,69 @@ fn a_token_names_one_partition_and_is_never_zero() {
     assert_eq!(with([7; 16]).token(), 1);
 }
 
+/// A disk whose table lists slots with these unique GUIDs and attributes.
+fn slot_disk(slots: &[([u8; 16], u64)]) -> Memory {
+    let mut disk = memory();
+    let mut entries = vec![0; 128 * 128];
+    let ranges = [(64, 127), (128, 191)];
+    for (index, ((unique, attributes), range)) in slots.iter().zip(ranges).enumerate() {
+        entry(&mut entries, index, SLOT, *unique, range, *attributes).unwrap();
+    }
+    for (chunk, block) in entries.chunks(BLOCK).zip(&mut disk.0[2..]) {
+        block.copy_from_slice(chunk);
+    }
+    reseal_primary(&mut disk, DISK - 1, DISK - 34);
+    disk.0[usize::try_from(DISK - 1).unwrap()][0] ^= 1;
+    disk
+}
+
+#[test]
+fn only_the_one_slot_on_trial_with_the_token_is_confirmed() {
+    let on_trial = Slot {
+        priority: 2,
+        tries: 2,
+        successful: false,
+        trying: true,
+    };
+    let confirmed = on_trial.confirmed();
+    let mut unique = [5; 16];
+    unique[0] = 6;
+    let cases = [
+        (
+            vec![([1; 16], 0), (unique, on_trial.attributes(0))],
+            Some(1),
+        ),
+        (vec![(unique, confirmed.attributes(0))], None),
+        (vec![([1; 16], on_trial.attributes(0))], None),
+        (
+            vec![
+                (unique, confirmed.attributes(0)),
+                (unique, on_trial.attributes(0)),
+            ],
+            None,
+        ),
+    ];
+    let token = super::Partition {
+        kind: SLOT,
+        unique,
+        first: 0,
+        last: 0,
+        attributes: 0,
+    }
+    .token();
+    for (slots, expected) in cases {
+        let mut disk = slot_disk(&slots);
+        let mut buffer = vec![0; super::TABLE_BUFFER];
+        let table = super::Table::load(&mut disk, &mut buffer).unwrap();
+        let found = table.confirmation(token);
+        assert_eq!(found.map(|(index, _)| index), expected, "{slots:?}");
+        if let Some((_, attributes)) = found {
+            assert_eq!(Slot::from_attributes(attributes), confirmed);
+        }
+        assert_eq!(table.confirmation(0), None);
+    }
+}
+
 #[test]
 fn finds_partitions_by_kind() {
     let mut disk = memory();

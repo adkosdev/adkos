@@ -289,7 +289,8 @@ the slot it booted (`base_slot` in the boot information: the unique partition
 GUID folded to 56 bits, 0 when it booted the ESP files), and the kernel passes
 it to `files`, or to `install`, which finds its own disk by it, above the block
 device count. `files` reads the table of every disk
-when it starts and marks successful only the trying slot whose token matches,
+when it starts and marks successful only the slot whose token matches, when it
+is the only slot with that token and is on trial (`Table::confirmation`),
 flushing the disk before it reports it (`files confirmed base slot N`), so a
 trying mark left by an earlier boot, for example by a trial that crashed before
 a boot from the ESP files, is never confirmed. Nothing else changes the table, and the loader trusts it only to
