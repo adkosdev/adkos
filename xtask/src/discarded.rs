@@ -24,7 +24,7 @@ const RAW_BYTES_CHECK: &str = "xtask/src/raw_bytes.rs";
 /// Crate roots that still drop results without a reason for each. `xtask`
 /// stays: a host tool whose drops are writes to strings, best-effort
 /// cleanup and reads it checks at the next step.
-const NOT_YET_REASONED: [&str; 10] = [
+const NOT_YET_REASONED: &[&str] = &[
     "core/src/main.rs",
     "kernel/src/lib.rs",
     "user/src/bin/files.rs",
@@ -38,12 +38,12 @@ const NOT_YET_REASONED: [&str; 10] = [
 ];
 
 /// Every directory clippy lints with the workspace's lints.
-const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "xtask"];
+const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "xtask"];
 
 const LINT: &str = "clippy::let_underscore_must_use";
 
 /// Groups that hold the lint and would switch it off with them.
-const GROUPS: [&str; 2] = ["clippy::restriction", "clippy::all"];
+const GROUPS: &[&str] = &["clippy::restriction", "clippy::all"];
 
 pub fn check(workspace: &Path) -> Result {
     let mut wrong = Vec::new();
