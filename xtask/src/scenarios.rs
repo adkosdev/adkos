@@ -212,6 +212,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         Ok(())
     }),
     (
+        "refuses_to_open_a_damaged_volume",
+        refuses_to_open_a_damaged_volume,
+    ),
+    (
         "rejects_kernel_that_is_not_elf",
         rejects_kernel_that_is_not_elf,
     ),
@@ -2221,6 +2225,71 @@ fn first_of(session: &mut Session, patterns: &[&str]) -> Result<String> {
     }
 }
 
+/// How many times [`opens_or_lacks_memory`] types the right password: one
+/// past the three wrong attempts in a row that need no wait, so that an
+/// attempt without memory counted as a wrong one makes the last one wait.
+const LOW_MEMORY_ATTEMPTS: usize = 4;
+/// What `users` says when it had no memory to stretch the typed secret.
+const NO_MEMORY_FOR_THE_SECRET: &str =
+    "adkos: process 18 says users had no memory to check the secret";
+/// The last line the loader writes before it returns to the firmware.
+const LOADER_STOPPED: &str = "adkos-boot: stopped";
+
+/// Boots a machine with less memory than the 128 MiB the system is built
+/// for. Either the loader stops with an error of its own, or the shell asks
+/// for the disk's password: then, typed right up to
+/// [`LOW_MEMORY_ATTEMPTS`] times, it either opens the disk and the shell
+/// answers a command, or `users` says each time that it had no memory,
+/// which counts as no attempt, and the shell says the disk is unavailable
+/// and asks again. It is never taken for a wrong password, never makes the
+/// next attempt wait, and nothing panics or faults.
+pub fn opens_or_lacks_memory(machine: Machine) -> Result {
+    let mut session = machine.boot()?;
+    let first = first_of(&mut session, &[LOCKED_PROMPT, LOADER_STOPPED])?;
+    if first.contains(LOADER_STOPPED) {
+        session
+            .saw("adkos-boot: error: ")
+            .ok_or("the loader stopped without an error")?;
+        return Ok(());
+    }
+    for _ in 0..LOW_MEMORY_ATTEMPTS {
+        if opens_with_the_password(&mut session)? {
+            answers_a_command(&mut session)?;
+            break;
+        }
+    }
+    session.settle();
+    session.reject("error: wrong password")?;
+    session.reject("error: too many attempts")?;
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
+/// Types [`DISK_PASSWORD`] at the locked disk's prompt: `true` once the
+/// disk is mounted and the shell ready, `false` once `users` had no memory
+/// for it and the shell said so and asked again; any other answer fails.
+fn opens_with_the_password(session: &mut Session) -> Result<bool> {
+    session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
+    let shell_error = format!("{SHELL_SAYS}error: ");
+    let answer = first_of(
+        session,
+        &[MOUNTED, NO_MEMORY_FOR_THE_SECRET, shell_error.as_str()],
+    )?;
+    if answer.contains(MOUNTED) {
+        session.sees(&format!("{SHELL_SAYS}shell ready"))?;
+        return Ok(true);
+    }
+    if !answer.contains(NO_MEMORY_FOR_THE_SECRET) {
+        return Err(format!("the right password was answered with {answer:?}").into());
+    }
+    let refused = session.expect(SHELL_SAYS)?;
+    if !refused.trim_end().ends_with("says error: unavailable") {
+        return Err(format!("the shell answered a lack of memory with {refused:?}").into());
+    }
+    session.expect(LOCKED_PROMPT)?;
+    Ok(false)
+}
+
 /// The CPUs settle: within a few windows of 2 seconds, they are at least
 /// `MIN_IDLE_PERCENT` idle under KVM. Under emulation the guest's fixed work
 /// stretches with a loaded host, so there the busy ticks need only stay under
@@ -3150,7 +3219,7 @@ fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
     let (sealer, blob, slot_header) = volume::unpack(header).ok_or("bad volume header")?;
     let code = volume::parse_code(code.as_bytes()).ok_or("bad recovery code")?;
     let key = volume::open(slot_header, Factor::Recovery, &code, &[], adkos_vault::COST)
-        .ok_or("the recovery code does not open the volume")?;
+        .map_err(|_| "the recovery code does not open the volume")?;
     let writer_key = volume::recorded_writer_key(slot_header).ok_or("no writer key")?;
     let mut records = slot_records(slot_header)?;
     let record = records
@@ -3854,6 +3923,37 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
     drop(session);
     fs::rename(&encrypted, Machine::new(esp.to_path_buf()).disk())?;
     Ok(())
+}
+
+/// A volume whose superblock no longer decrypts to one is not opened: the
+/// password is right, but `files` says the volume is damaged and ends, the
+/// shell answers the password with the error that says why rather than
+/// `disk open`, and every later file command with the same error, never a
+/// bare channel error.
+fn refuses_to_open_a_damaged_volume(esp: &Path) -> Result {
+    let disk = qemu::scratch_disk(esp, false)?;
+    let mut image = fs::read(&disk)?;
+    let superblock = adkos_vault::area::SECTORS * adkos_fs::BLOCK;
+    let sector = image
+        .get_mut(superblock..superblock + adkos_fs::BLOCK)
+        .ok_or("the scratch disk holds no volume")?;
+    for byte in sector {
+        *byte ^= 0x5a;
+    }
+    fs::write(&disk, image)?;
+    let mut session = Machine::new(esp.to_path_buf()).kept_disk().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 14 says files cannot mount the volume: it is damaged")?;
+    let ended = "error: no storage: the files service has ended; its last line says why";
+    session.expect(&format!("{SHELL_SAYS}{ended}"))?;
+    session.sees(&format!("{SHELL_SAYS}shell ready"))?;
+    session.type_serial("get /notes\r")?;
+    session.expect(&format!("{SHELL_SAYS}> get /notes"))?;
+    session.expect(&format!("{SHELL_SAYS}{ended}"))?;
+    session.reject("disk open")?;
+    session.reject("PeerClosed")?;
+    session.reject("panic")?;
+    session.reject("exception")
 }
 
 /// Creating an account with a wrong disk secret is refused; filling the

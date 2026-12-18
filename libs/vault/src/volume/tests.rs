@@ -12,7 +12,9 @@ fn open_shown(
     machine: &[u8],
     cost: Cost,
 ) -> Option<Key> {
-    super::open(header, factor, secret, machine, cost).map(|key| *key.expose())
+    super::open(header, factor, secret, machine, cost)
+        .ok()
+        .map(|key| *key.expose())
 }
 
 fn code_text_shown(code: &[u8; super::CODE]) -> [u8; CODE_TEXT] {
@@ -262,31 +264,29 @@ fn volume(factor: Factor, pin: &[u8], code: &[u8; super::CODE]) -> Vec<u8> {
 #[test]
 fn the_disk_password_proves_the_owner_only_with_its_tpm() {
     let header = volume(Factor::TpmPin, PIN, &sample_code());
-    assert!(proves_owner(&header, PIN, Some(&TPM), CHEAP));
-    assert!(!proves_owner(&header, PIN, Some(&[4; 32]), CHEAP));
-    assert!(!proves_owner(&header, PIN, None, CHEAP));
-    assert!(!proves_owner(&header, b"pin4adkoz", Some(&TPM), CHEAP));
+    assert!(proves_owner(&header, PIN, Some(&TPM), CHEAP).is_ok());
+    assert!(proves_owner(&header, PIN, Some(&[4; 32]), CHEAP).is_err());
+    assert!(proves_owner(&header, PIN, None, CHEAP).is_err());
+    assert!(proves_owner(&header, b"pin4adkoz", Some(&TPM), CHEAP).is_err());
     let without_tpm = volume(Factor::Pin, PIN, &sample_code());
-    assert!(proves_owner(&without_tpm, PIN, None, CHEAP));
+    assert!(proves_owner(&without_tpm, PIN, None, CHEAP).is_ok());
 }
 
 #[test]
 fn the_recovery_code_proves_the_owner() {
     let code = sample_code();
     let header = volume(Factor::TpmPin, PIN, &code);
-    assert!(proves_owner(
-        &header,
-        &code_text_shown(&code),
-        Some(&TPM),
-        CHEAP
-    ));
-    assert!(proves_owner(&header, &code_text_shown(&code), None, CHEAP));
-    assert!(!proves_owner(
-        &header,
-        &code_text_shown(&[9; super::CODE]),
-        Some(&TPM),
-        CHEAP
-    ));
+    assert!(proves_owner(&header, &code_text_shown(&code), Some(&TPM), CHEAP).is_ok());
+    assert!(proves_owner(&header, &code_text_shown(&code), None, CHEAP).is_ok());
+    assert!(
+        proves_owner(
+            &header,
+            &code_text_shown(&[9; super::CODE]),
+            Some(&TPM),
+            CHEAP
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -298,16 +298,11 @@ fn a_servers_disk_secret_does_not_prove_the_owner() {
         open_shown(&header, Factor::Pin, &secret, &[], CHEAP),
         Some(KEY)
     );
-    assert!(!proves_owner(&header, &secret, None, CHEAP));
-    assert!(!proves_owner(
-        &header,
-        &secret.to_ascii_uppercase(),
-        None,
-        CHEAP
-    ));
-    assert!(proves_owner(&header, &code_text_shown(&code), None, CHEAP));
+    assert!(proves_owner(&header, &secret, None, CHEAP).is_err());
+    assert!(proves_owner(&header, &secret.to_ascii_uppercase(), None, CHEAP).is_err());
+    assert!(proves_owner(&header, &code_text_shown(&code), None, CHEAP).is_ok());
     let with_tpm = volume(Factor::TpmPin, &secret, &code);
-    assert!(!proves_owner(&with_tpm, &secret, Some(&TPM), CHEAP));
+    assert!(proves_owner(&with_tpm, &secret, Some(&TPM), CHEAP).is_err());
 }
 
 #[test]
@@ -420,4 +415,35 @@ fn each_volume_key_gives_its_own_block_seal_key() {
     assert_ne!(seal(1), seal(2));
     assert_ne!(seal(1), [0; BLOCK_SEAL_KEY]);
     assert_ne!(seal(1), [1; BLOCK_SEAL_KEY]);
+}
+
+/// A cost whose memory no machine has, so the secret is never checked.
+const UNAFFORDABLE: Cost = Cost {
+    memory_kib: u32::MAX,
+    passes: 1,
+};
+
+/// A secret that could not be checked for want of memory is told apart
+/// from a wrong one, right or wrong, so the caller counts no attempt.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri stops on an allocation no machine can make, where a real allocator fails it"
+)]
+fn no_memory_to_check_a_secret_is_not_a_wrong_secret() {
+    let header = desktop();
+    for typed in [PIN, b"pin4adkoz"] {
+        assert_eq!(
+            super::open(&header, Factor::TpmPin, typed, &TPM, UNAFFORDABLE).err(),
+            Some(Refused::NoMemory)
+        );
+        assert_eq!(
+            proves_owner(&header, typed, Some(&TPM), UNAFFORDABLE),
+            Err(Refused::NoMemory)
+        );
+    }
+    assert_eq!(
+        proves_owner(&header, b"pin4adkoz", Some(&TPM), CHEAP),
+        Err(Refused::Wrong)
+    );
 }

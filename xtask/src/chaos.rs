@@ -1,5 +1,5 @@
 //! Boots the system on machines drawn from a seed, to find the failures
-//! that show up only once in many boots. Each boot draws one of ten kinds:
+//! that show up only once in many boots. Each boot draws one of eleven kinds:
 //!
 //! - none: the checks of an ordinary boot scenario, with the `stress`
 //!   option;
@@ -28,7 +28,13 @@
 //!   typed: the shell still answers, nothing faults and no process is
 //!   killed or restarted, and the next boot, with the TPM back, makes the
 //!   disk anew or opens the one it sealed, and uses the TPM again; a debug
-//!   build boots this kind with at least 256 MiB, which its line shows.
+//!   build boots this kind with at least 256 MiB, which its line shows;
+//! - 64, 80, 96 or 112 MiB of memory, below the 128 MiB the system is
+//!   built for, which the line shows as its memory: the loader stops with
+//!   an error, or the right password, typed up to four times, opens the
+//!   disk and the shell answers, or each time `users` says it had no
+//!   memory to check it, which counts as no attempt, and the shell asks
+//!   again; never a wrong password, never a wait, nothing faults.
 //!
 //! The run ends with one line a script can count, and a failed boot prints
 //! the command that boots its machine again and keeps what it printed in
@@ -95,6 +101,9 @@ const LATEST_RECOVERY_CUT_PERMILLE: u64 = 1500;
 const ROTTEN_BITS_POWERS: u64 = 12;
 /// The least memory a debug boot from an installed disk gets, in MiB.
 const DEBUG_INSTALLED_MIB: u32 = 256;
+/// The memories, in MiB, a machine short of the 128 MiB the system is
+/// built for may have.
+const LOW_MEMORY_MIB: [u32; 4] = [64, 80, 96, 112];
 /// The longest the network cable stays out, in seconds.
 const LONGEST_LINK_DOWN_SECONDS: u64 = 20;
 /// The longest a machine stops while it writes, in seconds.
@@ -133,17 +142,20 @@ enum Interruption {
     LinkDown(Duration),
     /// The TPM fails this long after the first user's passwords are typed.
     TpmLost(Duration),
+    /// The machine has this many MiB, less than the 128 MiB the system is
+    /// built for, in place of the memory drawn for it.
+    LowMemory(u32),
 }
 
 impl Interruption {
-    /// One boot of ten has each kind, and one has none. The moment is
+    /// One boot of eleven has each kind, and one has none. The moment is
     /// drawn first, so that the draws after it do not depend on the kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
         let file = usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES;
         let (slowest, fastest) = SLOW_DISK_IOPS;
         let latest_tpm_loss_ms = u64::try_from(scenarios::LATEST_TPM_LOSS.as_millis()).unwrap_or(0);
-        match next(state) % 10 {
+        match next(state) % 11 {
             0 => None,
             1 => Some(Self::Reset(Duration::from_millis(
                 100 * (moment % LATEST_RESET_TENTHS),
@@ -175,6 +187,7 @@ impl Interruption {
             8 => Some(Self::TpmLost(Duration::from_millis(
                 moment % (latest_tpm_loss_ms + 1),
             ))),
+            9 => Some(Self::LowMemory(pick(&LOW_MEMORY_MIB, state))),
             _ => Some(Self::CutWhileRecovering(
                 file,
                 Duration::from_millis(moment % LATEST_CUT_MS),
@@ -194,13 +207,23 @@ struct Draw {
 }
 
 impl Draw {
+    /// The machine `seed` draws; a machine short of memory gets the memory
+    /// its kind drew in place of the usual one.
     fn from_seed(seed: u64) -> Self {
         let mut state = seed;
+        let topology = pick(&TOPOLOGIES, &mut state);
+        let usual = pick(&MEMORY_MIB, &mut state);
+        let cpu = pick(&CPU_MODELS, &mut state);
+        let interruption = Interruption::draw(&mut state);
+        let memory_mib = match interruption {
+            Some(Interruption::LowMemory(mib)) => mib,
+            _ => usual,
+        };
         Self {
-            topology: pick(&TOPOLOGIES, &mut state),
-            memory_mib: pick(&MEMORY_MIB, &mut state),
-            cpu: pick(&CPU_MODELS, &mut state),
-            interruption: Interruption::draw(&mut state),
+            topology,
+            memory_mib,
+            cpu,
+            interruption,
         }
     }
 
@@ -276,6 +299,7 @@ impl fmt::Display for Draw {
             Some(Interruption::TpmLost(after)) => {
                 write!(formatter, " tpm-lost-after={}ms", after.as_millis())
             }
+            Some(Interruption::LowMemory(_)) => write!(formatter, " low-memory"),
             None => Ok(()),
         }
     }
@@ -422,6 +446,7 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
             Some(Interruption::TpmLost(after)) => {
                 scenarios::survives_losing_the_tpm(machine, after)
             }
+            Some(Interruption::LowMemory(_)) => scenarios::opens_or_lacks_memory(machine),
             Some(Interruption::DiskError(write, once, pick)) => {
                 scenarios::survives_a_disk_error(machine, write, once, pick)
             }
@@ -521,40 +546,41 @@ mod tests {
     #[test]
     fn a_seed_keeps_drawing_the_machine_it_drew() {
         for (seed, machine) in [
-            (15, "cpus=4 online=2 memory=1024 cpu=qemu64"),
+            (3, "cpus=1 online=1 memory=512 cpu=qemu64"),
             (
-                1,
-                "cpus=2 online=1 memory=256 cpu=qemu64 reset-after=3500ms",
+                18,
+                "cpus=2 online=1 memory=128 cpu=qemu64 reset-after=8000ms",
             ),
             (
                 2,
                 "cpus=2 online=1 memory=128 cpu=qemu64 power-cut=file-2+36ms recovery-cut=219permille-of-mount",
             ),
             (
-                8,
-                "cpus=1 online=1 memory=128 cpu=qemu64,+smep,+smap,+umip,+rdrand power-cut=file-19+64ms",
+                16,
+                "cpus=1 online=1 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand power-cut=file-6+66ms",
             ),
-            (33, "cpus=2 online=2 memory=256 cpu=max freeze=file-5+28s"),
+            (9, "cpus=2 online=1 memory=512 cpu=max freeze=file-22+25s"),
             (
-                7,
-                "cpus=3 online=3 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand slow-disk=file-8@83iops",
-            ),
-            (
-                20,
-                "cpus=1 online=1 memory=128 cpu=qemu64 rotten-bits=16@2c11f439c0ed5bf2",
+                5,
+                "cpus=3 online=3 memory=256 cpu=max slow-disk=file-2@54iops",
             ),
             (
-                3,
-                "cpus=1 online=1 memory=512 cpu=qemu64 disk-error=write-once@a2df7737091f4f07",
+                43,
+                "cpus=3 online=3 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand rotten-bits=2048@18e47d0995aecbfe",
+            ),
+            (
+                6,
+                "cpus=4 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand disk-error=read-always@d2dd37ded7172a70",
             ),
             (
                 0,
                 "cpus=4 online=4 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand link-down=5s",
             ),
             (
-                11,
-                "cpus=2 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand tpm-lost-after=1610ms",
+                21,
+                "cpus=2 online=2 memory=256 cpu=max tpm-lost-after=3550ms",
             ),
+            (160, "cpus=2 online=1 memory=112 cpu=qemu64 low-memory"),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
         }
@@ -602,6 +628,7 @@ mod tests {
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskError(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::TpmLost(_)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::LowMemory(_)))),
         ];
         assert!(
             kinds.iter().all(|kind| (70..160).contains(kind)),
@@ -620,6 +647,7 @@ mod tests {
                 u64::from(recovering) < LATEST_RECOVERY_CUT_PERMILLE
             }
             Some(Interruption::TpmLost(after)) => after <= scenarios::LATEST_TPM_LOSS,
+            Some(Interruption::LowMemory(mib)) => LOW_MEMORY_MIB.contains(&mib),
             _ => true,
         }));
     }

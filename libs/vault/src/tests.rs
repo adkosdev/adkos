@@ -8,7 +8,9 @@ fn unlock_shown(
     record: &[u8],
     cost: Cost,
 ) -> Option<Key> {
-    super::unlock(name, password, machine, record, cost).map(|key| *key.expose())
+    super::unlock(name, password, machine, record, cost)
+        .ok()
+        .map(|key| *key.expose())
 }
 
 fn class_key_shown(user: &Key, class: u8) -> Key {
