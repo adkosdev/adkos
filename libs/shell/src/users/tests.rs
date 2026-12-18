@@ -44,6 +44,8 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
         "do /user/ana unlock",
         "get /user/ana/notes",
         "new users",
+        "help user",
+        "help user ana",
     ] {
         assert_eq!(ask(line), None, "{line}");
     }

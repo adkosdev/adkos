@@ -25,7 +25,8 @@ use adkos_wire::{self as wire, Bytes, Text, status};
 use adkos_shell::Escaped;
 use adkos_shell::danger::{self, Care, Go, Level};
 use adkos_shell::files::{self, Action, Place};
-use adkos_shell::grammar::Save;
+use adkos_shell::grammar::{self, Save};
+use adkos_shell::help;
 use adkos_shell::system::{self, Query};
 use adkos_shell::users;
 use adkos_shell::{
@@ -1835,6 +1836,15 @@ fn on_account(
     })
 }
 
+/// The `help` a line asks for. A `help` line that does not follow the
+/// grammar is refused here, so it never reaches the first spelling.
+fn help_of(line: &str) -> Option<Result<help::Help, help::Refused>> {
+    match grammar::Line::parse(line) {
+        Ok(parsed) => help::ask(&parsed),
+        Err(_) => (line.split_whitespace().next() == Some("help")).then_some(Err(help::Refused)),
+    }
+}
+
 fn execute(
     line: &str,
     here: &mut Place,
@@ -1882,6 +1892,12 @@ fn execute(
         Some(Ok(launched)) => return run(&launched, session, reply, console),
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
+    }
+    if let Some(asked) = help_of(line) {
+        return match asked {
+            Ok(help) => write!(console, "{help}"),
+            Err(refused) => writeln!(console, "error: {refused}"),
+        };
     }
     if let Some(asked) = system::ask(line) {
         return match asked {
