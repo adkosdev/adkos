@@ -94,6 +94,10 @@ minutes, or three times its listed time for a test the file lists, never
 more than 30 minutes, so one test that hangs under Miri cannot use up its
 runner's 45-minute job. A new test that needs more than five minutes under
 Miri gets its line in `xtask/miri-times.txt` in the same pull request.
+Every job's log starts with its runner's CPU model, its cores and the time
+it takes to hash 256 MiB (about 300 ms on a usual runner). A runner several
+times slower than the others passes these limits with every test at once,
+where a test that hangs passes them alone.
 
 Kani runs on three runners, each proving a few crates one after another;
 the crates are grouped so that each runner takes about the same time. It

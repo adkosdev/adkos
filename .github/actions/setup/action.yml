@@ -30,6 +30,16 @@ inputs:
 runs:
   using: composite
   steps:
+    # Jobs with time limits fail on a slow runner. The log names the machine
+    # and how long it takes to hash 256 MiB, so a timeout on a slow runner can
+    # be told apart from a test that hangs.
+    - shell: bash
+      run: |
+        grep -m1 'model name' /proc/cpuinfo
+        echo "cores: $(nproc)"
+        start=$(date +%s%N)
+        head -c 268435456 /dev/zero | sha256sum > /dev/null
+        echo "sha256 of 256 MiB: $(( ($(date +%s%N) - start) / 1000000 )) ms"
     # rustup reads rust-toolchain.toml; llvm-tools is for cargo-llvm-cov.
     - shell: bash
       run: |
