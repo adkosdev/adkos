@@ -192,7 +192,7 @@ impl System {
         match branch {
             None => out.push_str("name=file\nname=proc\nname=sys\nname=dev\n"),
             Some("proc") => {
-                for (id, process) in &self.processes {
+                for (id, process) in self.processes.iter() {
                     let handles = process.handles.held();
                     let _ = writeln!(out, "id={id} handles={handles}");
                 }
@@ -202,10 +202,11 @@ impl System {
                     free_kib,
                     ticks,
                     usage: (busy, idle),
+                    cpus,
                 } = stats;
                 let _ = write!(
                     out,
-                    "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle}\n"
+                    "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle} cpus={cpus}\n"
                 );
                 if let Some(release) = self.release {
                     let (keys, floor) = (release.keys, release.floor);

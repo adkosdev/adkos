@@ -12,6 +12,8 @@ mod bench;
 mod build;
 mod build_time;
 mod chaos;
+mod clocks;
+mod doc_lines;
 mod fail_open;
 mod fat;
 mod guarantees;
@@ -30,6 +32,8 @@ mod release;
 mod report;
 mod scenarios;
 mod secrets;
+#[cfg(test)]
+mod shared_lists;
 mod size;
 mod slots;
 mod touched;
@@ -110,6 +114,7 @@ commands:
   attack-map fail if a source file or an on-disk format has no fuzz target,
              mutants or proof, no reason why outside input never reaches it,
              or no queued row; `--report` prints the share of code attacked
+             and the files and lines each queued row still owes
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -150,9 +155,10 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, hidden characters, idl --check, size,
-             guarantees, power cuts, attack map, lint, deny, unused, vet,
-             build-time and host unit tests: minutes, for every pull request
+  ci-fast    conflict markers, hidden characters, doc lines, idl --check,
+             size, guarantees, power cuts, attack map, lint, deny, unused,
+             vet, build-time and host unit tests: minutes, for every pull
+             request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -322,6 +328,8 @@ fn ci_fast() -> Result {
     let texts = tracked::texts(&build::workspace())?;
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
+    clocks::check(&texts)?;
+    doc_lines::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     let since = std::env::var("ADKOS_SIZE_SINCE")
         .ok()

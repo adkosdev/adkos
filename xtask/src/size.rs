@@ -1,5 +1,7 @@
-//! The size budget: each kernel source file may not grow past the code
-//! lines its own `//! Size:` line allows, and the workspace's `unsafe` sites
+//! The size budget: no source file may pass [`FILE_LINES`] code lines (the
+//! few already past it may not pass their limit in [`OVERSIZED`], which only
+//! goes down), each kernel source file may not grow past the code lines its
+//! own `//! Size:` line allows, and the workspace's `unsafe` sites
 //! may not grow without a reason. `cargo xtask size --since <rev>` fails
 //! when the sites grew since the merge base of `HEAD` and `<rev>`, unless a
 //! commit after that base says why in an `Unsafe: <why>` line. Keeping each
@@ -23,6 +25,18 @@ const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "#[unsa
 const TEST_MODULES: [&str; 3] = ["tests", "fuzz", "proofs"];
 const TRAILER: &str = "Unsafe:";
 
+/// Code lines any source file may hold: past it a file is hard to read and
+/// to test, and is split into modules with their own tests.
+const FILE_LINES: usize = 1_500;
+
+/// Files already past [`FILE_LINES`], each with the most code lines it may
+/// keep until it is split (`docs/debt.md`); a limit is lowered as its file
+/// shrinks, never raised.
+const OVERSIZED: [(&str, usize); 2] = [
+    ("user/src/bin/shell.rs", 1_900),
+    ("user/src/bin/users.rs", 2_800),
+];
+
 /// Checks each kernel file against its own limit and prints the `unsafe`
 /// sites; with `since`, also fails when the sites grew past the base
 /// without an `Unsafe:` line in a commit message.
@@ -31,6 +45,7 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
     if !problems.is_empty() {
         problems.push("kernel files over their limit: shrink the change, or raise the file's limit and say why in the pull request".to_owned());
     }
+    problems.extend(oversized(workspace)?);
     let sites = unsafe_sites_under(workspace)?;
     match since {
         None => println!("size: unsafe {sites} sites"),
@@ -75,6 +90,54 @@ fn kernel_problems(workspace: &Path) -> Result<Vec<String>> {
     }
     println!("size: kernel {kernel}/{allowed} lines");
     Ok(problems)
+}
+
+/// Every source file past its limit: [`FILE_LINES`], or its own in
+/// [`OVERSIZED`]; and every file listed there that is gone or no longer
+/// needs it.
+fn oversized(workspace: &Path) -> Result<Vec<String>> {
+    let mut problems = Vec::new();
+    let mut seen = Vec::new();
+    for root in SOURCE_ROOTS {
+        for file in rust_files_if_any(&workspace.join(root))? {
+            if is_test_file(file.strip_prefix(workspace.join(root))?) {
+                continue;
+            }
+            let name = slash_path(file.strip_prefix(workspace)?);
+            let lines = code_lines(&fs::read_to_string(&file)?);
+            problems.extend(file_problem(&name, lines));
+            seen.push(name);
+        }
+    }
+    for (listed, _) in OVERSIZED {
+        if !seen.iter().any(|name| name == listed) {
+            problems.push(format!("{listed}: gone; remove its entry from OVERSIZED"));
+        }
+    }
+    Ok(problems)
+}
+
+/// `path` with `/` between its parts, on any system.
+fn slash_path(path: &Path) -> String {
+    let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
+    parts.join("/")
+}
+
+/// Why `file`, with `lines` code lines, breaks the line limits, if it does.
+fn file_problem(file: &str, lines: usize) -> Option<String> {
+    let listed = OVERSIZED.iter().find(|(path, _)| *path == file);
+    let limit = listed.map_or(FILE_LINES, |(_, limit)| *limit);
+    if lines > limit {
+        Some(format!(
+            "{file}: {lines} code lines, over its limit of {limit}; split it into modules with their own tests"
+        ))
+    } else if listed.is_some() && lines <= FILE_LINES {
+        Some(format!(
+            "{file}: back within {FILE_LINES} code lines; remove its entry from OVERSIZED"
+        ))
+    } else {
+        None
+    }
 }
 
 /// The `unsafe` sites now against the merge base of `HEAD` and `since`,
@@ -422,6 +485,47 @@ mod tests {
         let sites = unsafe_sites_under(&tree);
         fs::remove_dir_all(&tree)?;
         assert_eq!(sites?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_may_not_pass_its_line_limit() {
+        assert_eq!(file_problem("libs/a/src/lib.rs", FILE_LINES), None);
+        assert!(file_problem("libs/a/src/lib.rs", FILE_LINES + 1).is_some());
+        let (listed, limit) = OVERSIZED[0];
+        assert_eq!(file_problem(listed, limit), None);
+        assert!(file_problem(listed, limit + 1).is_some());
+        assert!(file_problem(listed, FILE_LINES).is_some());
+    }
+
+    #[test]
+    fn the_walk_checks_fuzz_targets_and_skips_tests() -> Result {
+        let tree = std::env::temp_dir().join(format!("size-lines-{}", std::process::id()));
+        let long = "fn a() {}\n".repeat(FILE_LINES + 1);
+        for (file, text) in [
+            ("fuzz/fuzz_targets/long.rs", long.as_str()),
+            ("libs/a/src/tests.rs", long.as_str()),
+            ("user/src/bin/shell.rs", "fn a() {}\n"),
+        ] {
+            fs::create_dir_all(tree.join(file).parent().ok_or("no parent")?)?;
+            fs::write(tree.join(file), text)?;
+        }
+        let problems = oversized(&tree);
+        fs::remove_dir_all(&tree)?;
+        let problems = problems?.join("\n");
+        assert!(
+            problems.contains("fuzz/fuzz_targets/long.rs: "),
+            "{problems}"
+        );
+        assert!(!problems.contains("tests.rs"), "{problems}");
+        assert!(
+            problems.contains("user/src/bin/shell.rs: back within"),
+            "{problems}"
+        );
+        assert!(
+            problems.contains("user/src/bin/users.rs: gone"),
+            "{problems}"
+        );
         Ok(())
     }
 

@@ -625,6 +625,24 @@ end in a verb. The first
 spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
 with the line to type instead, until it is removed.
 
+`help` lists every step built, each with its level of danger: on files,
+on `proc`, `sys` and `dev`, and the lines still in their first spelling,
+then the filters, the options and what each level asks; `help user` and
+`help disk` list the steps on accounts and disks the same way. `help` on
+`proc`, `sys`, `dev` or a path names the fields of their records, and
+`help` with anything else is refused. The table it reads lives in
+`libs/shell/src/help.rs`.
+
+When a step fails, the shell says why in words and, where it can, what to
+type instead (`error: the directory is not empty; rm what it holds first`).
+The texts come from one `explain` per service: `user/src/file.rs` for
+`files`, `user/src/socket.rs` for the network, `user/src/install.rs` for
+disks, and the `Display` of the grammar's `Error` for a line the shell
+cannot read; a line that does not follow its command's form is answered
+with its forms from `help`. A fault of the channel to `files`, `install` or
+the kernel, which no person can act on, also names its internal cause
+after the sentence.
+
 Files follow the grammar too, answered by the `files` service (see
 [boot.md](boot.md#shell)): `ls [path]`, `get <file>`, `cd [dir]`,
 `new <path>` (`kind=dir` for a directory, `text=<text>` for a file's

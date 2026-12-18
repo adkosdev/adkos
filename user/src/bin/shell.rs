@@ -25,7 +25,8 @@ use adkos_wire::{self as wire, Bytes, Text, status};
 use adkos_shell::Escaped;
 use adkos_shell::danger::{self, Care, Go, Level};
 use adkos_shell::files::{self, Action, Place};
-use adkos_shell::grammar::Save;
+use adkos_shell::grammar::{self, Save};
+use adkos_shell::help;
 use adkos_shell::system::{self, Query};
 use adkos_shell::users;
 use adkos_shell::{
@@ -55,6 +56,7 @@ const _: () = assert!(users::MAX_NAME == adkos_protocols::account::MAX_NAME);
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 const LARGEST: usize = 1 << 20;
 const PATIENCE: u32 = 5000;
+const UNLISTED: &str = "the install service did not list the disks";
 const PAGES_PER_MIB: u64 = 256;
 /// The most entries of one directory the shell reads, for `ls` and `cd`.
 const MAX_LISTED: u32 = 4096;
@@ -191,18 +193,17 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
     match machine(&mut reply).map(|records| machine_problem(records, request.no_iommu)) {
         Ok(None) => {}
         Ok(Some(problem)) => return writeln!(console, "error: {problem}"),
-        Err(error) => return writeln!(console, "error: {error:?}"),
+        Err(error) => return writeln!(console, "error: {}", unread_machine(error)),
     }
     if let Err(fault) = ask_install(request, None, console) {
-        return writeln!(console, "error: {fault:?}");
+        return install_fault(fault, console);
     }
     if request.dry {
         return Ok(());
     }
     let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
-    let listed = match ask_disks(&mut reply, &mut slot) {
-        Ok(listed) => listed,
-        Err(fault) => return writeln!(console, "error: {fault:?}"),
+    let Ok(listed) = ask_disks(&mut reply, &mut slot) else {
+        return writeln!(console, "error: {UNLISTED}");
     };
     let Some(disk) = listed
         .disks
@@ -210,7 +211,7 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
         .iter()
         .find(|disk| disk.name.0 == request.disk)
     else {
-        return writeln!(console, "error: Failed(NotFound)");
+        return install_fault(protocol::Fault::Failed(install::Failure::NotFound), console);
     };
     let what = match (disk.serial.0.is_empty(), disk.model.0.is_empty()) {
         (false, _) => "the end of its serial number that ls disk shows",
@@ -236,7 +237,49 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
     let confirmation = ask_line(&mut typed, true)?;
     match ask_install(request, Some(confirmation), console) {
         Ok(()) => writeln!(console, "installed on {}", request.disk),
-        Err(fault) => writeln!(console, "error: {fault:?}"),
+        Err(fault) => install_fault(fault, console),
+    }
+}
+
+/// Writes why `install` refused a step.
+fn install_fault(fault: protocol::Fault<install::Failure>, console: &mut Console) -> fmt::Result {
+    match fault {
+        protocol::Fault::Failed(failure) => {
+            writeln!(console, "error: {}", adkos_user::install::explain(failure))
+        }
+        protocol::Fault::Status(_) => {
+            writeln!(
+                console,
+                "error: only the install image installs; this one does not"
+            )
+        }
+        protocol::Fault::Channel(error) => writeln!(
+            console,
+            "error: the install service could not be reached: {error:?}"
+        ),
+    }
+}
+
+/// Why the kernel's namespace did not answer a query.
+fn unanswered(error: Error) -> &'static str {
+    match error {
+        Error::NotFound => {
+            "the kernel has no such record; ls proc, ls sys and ls dev show what it has"
+        }
+        _ => "the kernel did not answer the query",
+    }
+}
+
+/// Why the kernel's machine record could not be read.
+fn unread_machine(error: Error) -> &'static str {
+    match error {
+        Error::AccessDenied => {
+            "the shell may not read sys machine, so it cannot tell whether adkos fits here"
+        }
+        Error::NotFound => {
+            "the kernel has no sys machine record, so it cannot tell whether adkos fits here"
+        }
+        _ => "the kernel did not answer sys machine",
     }
 }
 
@@ -900,9 +943,19 @@ fn each_of(asked: &files::Request<'_>, name: &str, put: Put) -> Result<(), Faile
 
 fn file_fault(fault: file::Fault, console: &mut Console) -> fmt::Result {
     match fault {
-        file::Fault::Failed(failure) => writeln!(console, "error: {failure:?}"),
-        file::Fault::Status(code) => writeln!(console, "error: status {code:#x}"),
-        file::Fault::Channel(error) => writeln!(console, "error: {error:?}"),
+        file::Fault::Failed(failure) => writeln!(console, "error: {}", file::explain(failure)),
+        file::Fault::Status(code) => {
+            writeln!(
+                console,
+                "error: the files service answered status {code:#x}"
+            )
+        }
+        file::Fault::Channel(error) => {
+            writeln!(
+                console,
+                "error: the files service did not answer: {error:?}"
+            )
+        }
     }
 }
 
@@ -930,7 +983,10 @@ fn run(
     let mut text = Line::<20>::new();
     let _ = write!(text, "{}", launched.argument);
     let Ok(output) = duplicate(CONSOLE, rights::ALL) else {
-        return writeln!(console, "error: {:?}", Error::NoMemory);
+        return writeln!(
+            console,
+            "error: no handle is left to lend the program its output"
+        );
     };
     let options = Options {
         arguments: core::str::from_utf8(text.as_bytes()).unwrap_or_default(),
@@ -940,26 +996,12 @@ fn run(
             ..Quota::default()
         },
     };
-    let name = launched.name;
-    let started = if name.starts_with('/') {
-        read(name, b"")
-            .and_then(|mut image| {
-                image.extend(read(name, b".sig")?);
-                Ok(image)
-            })
-            .map_err(|fault| match fault {
-                file::Fault::Channel(error) => error,
-                _ => Error::NotFound,
-            })
-            .and_then(|image| load(LAUNCHER, &image, &options))
-    } else {
-        spawn(LAUNCHER, name, &options)
-    };
+    let started = start(launched.name, &options);
     let child = match started {
         Ok(child) => child,
-        Err(error) => {
+        Err(why) => {
             let _ = close(output);
-            return writeln!(console, "error: {error:?}");
+            return writeln!(console, "error: {why}");
         }
     };
     let (mut files, mut sockets) = (protocol::Session::default(), protocol::Session::default());
@@ -1022,8 +1064,29 @@ fn run(
             "killed {}",
             core::str::from_utf8(&fault).unwrap_or_default()
         ),
-        Err(error) => writeln!(console, "error: {error:?}"),
+        Err(error) => writeln!(
+            console,
+            "error: the program could not be followed: {error:?}"
+        ),
     }
+}
+
+/// Starts the program `name`: a signed one read from the files service
+/// when it is a path, else one of the boot archive; or says why not.
+fn start(name: &str, options: &Options<'_>) -> Result<adkos_user::Child, &'static str> {
+    if !name.starts_with('/') {
+        return spawn(LAUNCHER, name, options).map_err(adkos_user::unstarted);
+    }
+    let image = read(name, b"")
+        .and_then(|mut image| {
+            image.extend(read(name, b".sig")?);
+            Ok(image)
+        })
+        .map_err(|fault| match fault {
+            file::Fault::Failed(failure) => file::explain(failure),
+            _ => "the files service did not hand over the program",
+        })?;
+    load(LAUNCHER, &image, options).map_err(adkos_user::unstarted)
 }
 
 /// Answers a child's file request on the file its launch lent it, if any:
@@ -1248,7 +1311,7 @@ fn lookup(found: Names<'_>, console: &mut Console) -> fmt::Result {
     match found {
         Names::Lookup(name) => match resolve(name) {
             Ok([a, b, c, d]) => writeln!(console, "{name} {a}.{b}.{c}.{d}"),
-            Err(fault) => writeln!(console, "error: {:?}", socket::error(fault)),
+            Err(fault) => writeln!(console, "error: {}", socket::explain(fault)),
         },
         Names::Server(address, port) => {
             let request = socket::Request::Server(
@@ -1258,7 +1321,7 @@ fn lookup(found: Names<'_>, console: &mut Console) -> fmt::Result {
             );
             match net_call::<socket::ServerResponse>(&request) {
                 Ok(_) => writeln!(console, "ok"),
-                Err(fault) => writeln!(console, "error: {:?}", socket::error(fault)),
+                Err(fault) => writeln!(console, "error: {}", socket::explain(fault)),
             }
         }
     }
@@ -1666,9 +1729,14 @@ fn refused(fault: accounts::Fault, console: &mut Console) -> fmt::Result {
         accounts::Fault::Failed(failure) => {
             writeln!(console, "error: {}", accounts::reason(failure))
         }
-        accounts::Fault::Status(code) => writeln!(console, "error: status {code:#x}"),
+        accounts::Fault::Status(code) => writeln!(
+            console,
+            "error: the users service answered status {code:#x}"
+        ),
         accounts::Fault::Channel(Error::BadCall) => writeln!(console, "error: too long"),
-        accounts::Fault::Channel(error) => writeln!(console, "error: {error:?}"),
+        accounts::Fault::Channel(_) => {
+            writeln!(console, "error: the users service could not be reached")
+        }
     }
 }
 
@@ -1831,8 +1899,17 @@ fn on_account(
                 None => Ok(()),
             }
         }),
-        Err(error) => writeln!(console, "error: {error:?}"),
+        Err(error) => not_followed(error, "/user/", console),
     })
+}
+
+/// The `help` a line asks for. A `help` line that does not follow the
+/// grammar is refused here, so it never reaches the first spelling.
+fn help_of(line: &str) -> Option<Result<help::Help, help::Refused>> {
+    match grammar::Line::parse(line) {
+        Ok(parsed) => help::ask(&parsed),
+        Err(_) => (line.split_whitespace().next() == Some("help")).then_some(Err(help::Refused)),
+    }
 }
 
 fn execute(
@@ -1847,7 +1924,7 @@ fn execute(
     }
     match connection(line) {
         Some(Ok((peer, text))) => {
-            return match exchange(peer, text).map_err(socket::error) {
+            return match exchange(peer, text) {
                 Ok(bytes) => {
                     let text = core::str::from_utf8(&bytes).unwrap_or("<binary reply>");
                     for line in text.lines() {
@@ -1855,33 +1932,43 @@ fn execute(
                     }
                     Ok(())
                 }
-                Err(error) => writeln!(console, "error: {error:?}"),
+                Err(socket::Fault::Channel(Error::NoMemory)) => writeln!(
+                    console,
+                    "error: the answer does not fit in the 1 MiB the shell holds for it"
+                ),
+                Err(fault) => writeln!(console, "error: {}", socket::explain(fault)),
             };
         }
-        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+        Some(Err(error)) => return not_followed(error, "/net/tcp/", console),
         None => {}
     }
     match names(line) {
         Some(Ok(found)) => return lookup(found, console),
-        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+        Some(Err(error)) => return not_followed(error, "/net/dns", console),
         None => {}
     }
     if checks_the_machine(line) {
         return match machine(reply).map(|records| machine_problem(records, false)) {
             Ok(None) => writeln!(console, "the machine can be installed on"),
             Ok(Some(problem)) => writeln!(console, "error: {problem}"),
-            Err(error) => writeln!(console, "error: {error:?}"),
+            Err(error) => writeln!(console, "error: {}", unread_machine(error)),
         };
     }
     match install(line) {
         Some(Ok(request)) => return install_disk(&request, console),
-        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+        Some(Err(error)) => return not_followed(error, "install disk", console),
         None => {}
     }
     match launch(line) {
         Some(Ok(launched)) => return run(&launched, session, reply, console),
-        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+        Some(Err(error)) => return not_followed(error, "run ", console),
         None => {}
+    }
+    if let Some(asked) = help_of(line) {
+        return match asked {
+            Ok(help) => write!(console, "{help}"),
+            Err(refused) => writeln!(console, "error: {refused}"),
+        };
     }
     if let Some(asked) = system::ask(line) {
         return match asked {
@@ -1906,7 +1993,7 @@ fn execute(
     }
     let command = match Command::parse(line) {
         Ok(command) => command,
-        Err(error) => return writeln!(console, "error: {error:?}"),
+        Err(error) => return not_followed(error, "help", console),
     };
     let records = match command.file().filter(|_| command.verb != Verb::Help) {
         Some(path) => match files(&command, path) {
@@ -1915,12 +2002,14 @@ fn execute(
         },
         None if command.lists_disks() => match disks() {
             Ok(records) => records,
-            Err(fault) => return writeln!(console, "error: {fault:?}"),
+            Err(_) => {
+                return writeln!(console, "error: {UNLISTED}");
+            }
         },
         None => match command.query().map(|path| query(NAMESPACE, path, reply)) {
             None => String::new(),
             Some(Ok(records)) => String::from(core::str::from_utf8(records).unwrap_or_default()),
-            Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+            Some(Err(error)) => return writeln!(console, "error: {}", unanswered(error)),
         },
     };
     let records = records.as_str();
@@ -1943,7 +2032,7 @@ fn ask_kernel(
     let path = format!("{}", asked.path());
     let records = match query(NAMESPACE, &path, reply) {
         Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
-        Err(error) => return writeln!(console, "error: {error:?}"),
+        Err(error) => return writeln!(console, "error: {}", unanswered(error)),
     };
     deliver(asked.save(), asked.care(), here, console, |mut out| {
         asked.answer(records, &mut out).map_err(Failed::Shown)
@@ -1955,8 +2044,24 @@ fn shown(result: Result<(), adkos_shell::Error>, console: &mut Console) -> fmt::
     match result {
         Ok(()) => Ok(()),
         Err(adkos_shell::Error::Output) => Err(fmt::Error),
-        Err(error) => writeln!(console, "error: {error:?}"),
+        Err(error) => writeln!(console, "error: {error}"),
     }
+}
+
+/// Writes why the first spelling's parser refused a line, with the form
+/// the line's command takes.
+fn not_followed(error: adkos_shell::Error, part: &str, console: &mut Console) -> fmt::Result {
+    write!(console, "error: {error}")?;
+    if error == adkos_shell::Error::BadArguments {
+        for (index, form) in help::forms(part).enumerate() {
+            write!(
+                console,
+                "{} {form}",
+                if index == 0 { "; type" } else { " or" }
+            )?;
+        }
+    }
+    writeln!(console)
 }
 
 /// Its argument is the boot's mode: 0 to open the disk, 1 in test mode and
