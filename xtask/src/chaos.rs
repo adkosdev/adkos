@@ -22,7 +22,8 @@
 //!   next boot holds every file whose write answered `ok`;
 //! - the network cable pulled for 1 to 20 seconds: the echo is silent
 //!   meanwhile, answers again after, and a TCP connection opened before
-//!   echoes or ends with an error, never hangs.
+//!   echoes what it sent while the cable was out or ends with an error,
+//!   never hangs.
 //!
 //! The run ends with one line a script can count, and a failed boot prints
 //! the command that boots its machine again and keeps what it printed in
