@@ -94,6 +94,15 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   parameter list, with a higher `@since`. At level L a field from a later
   level is left out when encoding and takes its default value when decoding.
   Values, bits, variants and methods from a later level are refused at L.
+- **Deprecation.** A method, field, value, bit or variant marked
+  `@deprecated(N)` or `@deprecated(N, other)` keeps working at every level;
+  from level `N` on, the generated Rust item is `#[deprecated]`, so code
+  built against it is warned, and `other`, an item beside it that is not
+  deprecated and exists by level `N`, is named as the one to use. A
+  deprecated item is only dropped with the whole level that holds it.
+- **Translatable to WIT.** Every protocol stays expressible in WIT, for
+  WebAssembly: `cargo xtask idl` refuses what WIT cannot hold, today a
+  `bits` with more than 32 members.
 - **Breaking changes.** Removing, reordering or changing a field, value or
   method needs a new protocol with a new identifier. Until the first public
   release no level is frozen, so a level-0 method or value used only inside
