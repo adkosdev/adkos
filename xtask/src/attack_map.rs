@@ -145,7 +145,7 @@ fn formats() -> Vec<(&'static str, Answer)> {
     let vault = || attacked(&["fuzz vault_header"]);
     vec![
         ("adkfs", attacked(&["fuzz fs_image"])),
-        ("GPT", pending("LF-8", "fuzz the firmware and disk tables")),
+        ("GPT", attacked(&["fuzz gpt_table"])),
         ("adkos-crypt4", vault()),
         ("adkos-slots-1", vault()),
         ("adkos-keys-2", release()),
@@ -173,7 +173,6 @@ fn formats() -> Vec<(&'static str, Answer)> {
 /// The files and formats that were waiting for an attack when this map
 /// began. Nothing joins it; an entry leaves when its attack lands.
 const STARTING_PENDING: &[&str] = &[
-    "GPT",
     "adkos-boot-3",
     "adkos-keys-2",
     "adkos-program-1",
