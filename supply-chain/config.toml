@@ -46,9 +46,24 @@ dependency-criteria = { hax-lib = [] }
 [policy.xtask]
 criteria = "safe-to-run"
 
+[[exemptions.argon2]]
+version = "0.5.3"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto, for Argon2id; read before it shipped, no imported audit yet"
+
+[[exemptions.base64ct]]
+version = "1.8.3"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto, for Argon2id; read before it shipped, no imported audit yet"
+
 [[exemptions.bitflags]]
 version = "2.13.2"
 criteria = "safe-to-run"
+
+[[exemptions.blake2]]
+version = "0.10.6"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto, for Argon2id; read before it shipped, no imported audit yet"
 
 [[exemptions.cpufeatures]]
 version = "0.2.2"
