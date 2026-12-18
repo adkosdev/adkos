@@ -1182,29 +1182,6 @@ impl Session {
         Ok(crowd)
     }
 
-    /// How long each CPU of the guest has run on a host core, as the host's
-    /// scheduler counts it for the QEMU thread that runs it under KVM: the
-    /// guest's own work, without the time it waited while the host ran
-    /// others.
-    pub fn cpu_threads(&self) -> Result<Vec<CpuThread>> {
-        let mut threads = Vec::new();
-        for task in fs::read_dir(format!("/proc/{}/task", self.child.id()))? {
-            let task = task?.path();
-            let name = fs::read_to_string(task.join("comm"))?;
-            if !(name.starts_with("CPU ") && name.trim_end().ends_with("/KVM")) {
-                continue;
-            }
-            let times = fs::read_to_string(task.join("schedstat"))?;
-            let thread = CpuThread::parse(&task, &times)
-                .ok_or_else(|| format!("unreadable schedstat {times:?} of {}", task.display()))?;
-            threads.push(thread);
-        }
-        if threads.is_empty() {
-            return Err("QEMU runs no thread named CPU <n>/KVM".into());
-        }
-        Ok(threads)
-    }
-
     /// The host port whose datagrams reach the guest's UDP port 7.
     pub fn echo_port(&self) -> Result<u16> {
         self.forwarded_port("UDP")
@@ -1616,46 +1593,11 @@ impl Drop for Crowd {
     }
 }
 
-/// The time the host's scheduler counted for the thread of one guest CPU.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CpuThread {
-    /// The thread's directory under `/proc`, which names it.
-    pub task: PathBuf,
-    /// How long it ran on a host core.
-    pub ran: Duration,
-}
-
-impl CpuThread {
-    /// Reads a `schedstat` file: nanoseconds run, nanoseconds waited for a
-    /// core, and the number of times it ran.
-    fn parse(task: &Path, schedstat: &str) -> Option<Self> {
-        let ran = schedstat.split_whitespace().next()?.parse().ok()?;
-        Some(Self {
-            task: task.to_path_buf(),
-            ran: Duration::from_nanos(ran),
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
-
-    #[test]
-    fn a_cpu_thread_reads_how_long_it_ran_from_schedstat() {
-        let task = Path::new("/proc/1/task/2");
-        assert_eq!(
-            CpuThread::parse(task, "1500000 250 12\n"),
-            Some(CpuThread {
-                task: task.to_path_buf(),
-                ran: Duration::from_micros(1500),
-            })
-        );
-        assert_eq!(CpuThread::parse(task, "\n"), None);
-        assert_eq!(CpuThread::parse(task, "-1 2 3"), None);
-    }
 
     #[test]
     fn reads_the_ports_qemu_picked() {

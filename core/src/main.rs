@@ -452,6 +452,9 @@ fn discover(
             "adkos: clock counts timer ticks and loses time a cpu does not run: {reason}"
         );
     }
+    if arch::start_stolen_time(allocate_frame) {
+        let _ = writeln!(machine, "adkos: cpu time leaves out what kvm steals");
+    }
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer, counter_hz)
         .inspect_err(|reason| {
             let _ = writeln!(machine, "adkos: no timer: {reason}");

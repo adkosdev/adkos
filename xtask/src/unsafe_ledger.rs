@@ -22,7 +22,7 @@ const UNSAFE_CRATES: [&str; 4] = ["boot", "core", "libs/heap", "user"];
 /// Each file with `unsafe` sites outside tests, its count, and a test (in
 /// the syntax of `docs/guarantees.md`) that runs that code: a boot
 /// scenario, or a host test (Miri runs both that are named).
-const LEDGER: [(&str, usize, &str); 35] = [
+const LEDGER: [(&str, usize, &str); 36] = [
     ("boot/src/arena.rs", 4, BOOTS),
     ("boot/src/handoff.rs", 1, BOOTS),
     (
@@ -96,6 +96,11 @@ const LEDGER: [(&str, usize, &str); 35] = [
         "core/src/arch/x86_64/speculation.rs",
         8,
         "scenario runs_no_programs_on_a_cpu_without_branch_controls",
+    ),
+    (
+        "core/src/arch/x86_64/steal.rs",
+        1,
+        "scenario stays_idle_on_a_starved_host",
     ),
     ("core/src/arch/x86_64/trampoline.rs", 6, CPUS),
     (
