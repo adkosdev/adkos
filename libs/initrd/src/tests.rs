@@ -118,6 +118,8 @@ fn names_the_reader_would_not_give_back_are_refused() {
 fn sizes_up_to_eleven_octal_digits_fit() {
     let largest = usize::try_from(MAX_SIZE).unwrap();
     assert_eq!(check_size(largest), Ok(()));
-    assert_eq!(check_size(largest + 1), Err(Error::TooLarge));
+    for over in [largest + 1, largest * 10, usize::MAX] {
+        assert_eq!(check_size(over), Err(Error::TooLarge));
+    }
     assert_eq!(MAX_SIZE, 0o77_777_777_777);
 }
