@@ -4,6 +4,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod rate;
+
 use core::fmt;
 use core::ops::Range;
 

@@ -5,7 +5,7 @@
 //! Attack: `mutants kernel/src/process.rs`,
 //! `kernel/src/process/proofs.rs::check_grants_only_held_rights`
 //!
-//! Size: at most 752 code lines
+//! Size: at most 767 code lines
 
 use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;
@@ -217,6 +217,19 @@ type Handle = handles::Entry<Object>;
 
 pub trait UserAccess {
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>>;
+    /// Fills `buffer` from user memory at `address`; false, with `buffer`
+    /// in any state, if any of it is not readable user memory. Override it
+    /// to read without allocating.
+    fn read_into(&mut self, address: u64, buffer: &mut [u8]) -> bool {
+        let Some(bytes) = self.read(address, buffer.len()) else {
+            return false;
+        };
+        let read = bytes.len() == buffer.len();
+        if read {
+            buffer.copy_from_slice(&bytes);
+        }
+        read
+    }
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool;
     /// Copies `bytes` into the frame at `physical` from `offset`; they fit.
     fn write_frame(&mut self, physical: u64, offset: u64, bytes: &[u8]);
@@ -630,12 +643,22 @@ impl System {
         Some((attempt, attempts))
     }
 
+    #[cfg(test)]
     pub fn freed(&mut self) -> Vec<u64> {
         core::mem::take(&mut self.freed)
     }
 
+    #[cfg(test)]
     pub fn wakes(&mut self) -> Vec<u32> {
         core::mem::take(&mut self.wakes)
+    }
+
+    /// Moves the processes to wake and the frames to free onto the ends of
+    /// `wakes` and `freed`. Each list keeps its room, so once warm a call
+    /// moves them without allocating.
+    pub fn move_events(&mut self, wakes: &mut Vec<u32>, freed: &mut Vec<u64>) {
+        wakes.append(&mut self.wakes);
+        freed.append(&mut self.freed);
     }
 
     pub fn watch(&mut self, id: u32) {
