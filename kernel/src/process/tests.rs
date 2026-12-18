@@ -9,6 +9,8 @@ use super::*;
 use adkos_abi::process::{Launch, Start};
 use handles::Table;
 
+mod quotas;
+
 #[derive(Default)]
 struct User {
     console: Vec<u8>,
