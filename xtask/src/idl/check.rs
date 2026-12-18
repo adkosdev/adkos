@@ -34,6 +34,9 @@ pub struct Shape {
 pub struct Context {
     pub consts: BTreeMap<String, u64>,
     pub types: BTreeMap<String, Shape>,
+    /// The protocols a `handle<p>` may name: those generated with this one,
+    /// and itself.
+    pub protocols: BTreeSet<String>,
 }
 
 impl Context {
@@ -149,7 +152,8 @@ fn name(at: Position, name: &str, ok: bool, kind: &str) -> Result<(), Error> {
 }
 
 /// Checks a protocol; `testing` allows only the identifiers kept for tests.
-pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
+/// The protocol's name and identifier.
+fn identity(protocol: &Protocol, testing: bool) -> Result<(), Error> {
     let at = protocol.at;
     name(at, &protocol.name, is_snake(&protocol.name), "protocol")?;
     let id = u32::try_from(protocol.id)
@@ -161,7 +165,22 @@ pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
             format!("{} must be {range} {TEST_IDS:#x}", protocol.name),
         ));
     }
-    let mut context = Context::default();
+    if KINDS.contains(&protocol.name.as_str()) {
+        return Err(Error::at(
+            at,
+            format!("{} is kept for a kind of handle", protocol.name),
+        ));
+    }
+    Ok(())
+}
+
+pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<Context, Error> {
+    identity(protocol, testing)?;
+    let mut context = Context {
+        protocols: protocols.iter().map(|&name| name.to_owned()).collect(),
+        ..Context::default()
+    };
+    context.protocols.insert(protocol.name.clone());
     let mut names = BTreeSet::from(GENERATED_NAMES.map(str::to_owned));
     let mut ordinals = BTreeSet::new();
     let mut variants = BTreeSet::new();
@@ -319,41 +338,8 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
     }
 }
 
-/// The protocols that the typed handles of `protocol` name, other than
-/// `memory` and `channel`.
-pub fn protocols_named(protocol: &Protocol) -> Vec<String> {
-    fn walk(ty: &Type, out: &mut Vec<String>) {
-        match ty {
-            Type::Handle(Some(target)) if target != "memory" && target != "channel" => {
-                out.push(target.clone());
-            }
-            Type::List(item, _) | Type::Optional(item) => walk(item, out),
-            _ => {}
-        }
-    }
-    let mut types = Vec::new();
-    for decl in &protocol.decls {
-        match decl {
-            Decl::Struct { fields, .. } => types.extend(fields.iter().map(|field| &field.ty)),
-            Decl::Union { variants, .. } => {
-                types.extend(variants.iter().map(|variant| &variant.ty));
-            }
-            Decl::Method(method) => types.extend(
-                method
-                    .params
-                    .iter()
-                    .chain(method.reply.iter().flatten())
-                    .map(|field| &field.ty),
-            ),
-            Decl::Const { .. } | Decl::Enum { .. } | Decl::Lane { .. } => {}
-        }
-    }
-    let mut out = Vec::new();
-    for ty in types {
-        walk(ty, &mut out);
-    }
-    out
-}
+/// The kinds of handle that are not a protocol.
+const KINDS: [&str; 2] = ["memory", "channel"];
 
 /// Names every generated module already declares.
 const GENERATED_NAMES: [&str; 3] = ["PROTOCOL", "SINCE", "Endpoint"];
@@ -473,10 +459,16 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
     };
     match ty {
         Type::Scalar(_) | Type::Handle(None) => Ok(()),
-        Type::Handle(Some(target)) if is_snake(target) => Ok(()),
+        Type::Handle(Some(target))
+            if KINDS.contains(&target.as_str()) || context.protocols.contains(target) =>
+        {
+            Ok(())
+        }
         Type::Handle(Some(target)) => Err(Error::at(
             at,
-            format!("handle<{target}> must name `memory`, `channel` or a protocol"),
+            format!(
+                "handle<{target}> must name `memory`, `channel` or a protocol generated with this one"
+            ),
         )),
         Type::Text(max) | Type::Bytes(max) => size(max),
         Type::List(item, max) => {
