@@ -104,22 +104,28 @@ pub fn unlock(
     record: &[u8],
     cost: Cost,
 ) -> Result<Secret<Key>, Refused> {
-    let parts = (record.len() == RECORD)
-        .then(|| {
-            let (salt, rest) = split::<SALT>(record)?;
-            let (nonce, rest) = split::<NONCE>(rest)?;
-            let (key, rest) = split::<KEY>(rest)?;
-            let tag: [u8; TAG] = rest.try_into().ok()?;
-            Some((salt, nonce, Secret::new(key), tag))
-        })
-        .flatten();
-    let (salt, nonce, mut key, tag) = parts.ok_or(Refused::Wrong)?;
+    let (salt, nonce, mut key, tag) = record_parts(record).ok_or(Refused::Wrong)?;
     let wrap = wrapping(name, password, machine, &salt, cost)?;
     if open(wrap.expose(), &nonce, key.expose_mut(), &tag) {
         Ok(key)
     } else {
         Err(Refused::Wrong)
     }
+}
+
+/// The salt, nonce, wrapped key and tag of a wrapped record.
+type RecordParts = ([u8; SALT], [u8; NONCE], Secret<Key>, [u8; TAG]);
+
+/// The parts of a wrapped `record`, when it has the size of one.
+fn record_parts(record: &[u8]) -> Option<RecordParts> {
+    if record.len() != RECORD {
+        return None;
+    }
+    let (salt, rest) = split::<SALT>(record)?;
+    let (nonce, rest) = split::<NONCE>(rest)?;
+    let (key, rest) = split::<KEY>(rest)?;
+    let tag = rest.try_into().ok()?;
+    Some((salt, nonce, Secret::new(key), tag))
 }
 
 #[must_use]

@@ -2151,8 +2151,9 @@ While `files` waits for its answer, `users` serves the shell, which asks
   the same way, in either case. A wrong secret answers `wrong password` and
   the shell asks again; after three wrong attempts each one waits, doubling
   from a second up to an hour, as account passwords do, counted in memory
-  since the disk is not open yet. A secret `users` had no memory to stretch
-  with Argon2id is neither right nor wrong: `users` says so (`users had no
+  since the disk is not open yet. A secret that no slot could check, because
+  `users` had no memory to stretch it with Argon2id, is neither right nor
+  wrong (once any slot checked it, it is wrong and counted): `users` says so (`users had no
   memory to check the secret; it counts as no attempt, try again`), the
   shell answers `error: unavailable` and asks again, and no attempt is
   counted, here or for an account's password. When the TPM refuses the secret because it

@@ -392,8 +392,10 @@ pub fn factors(header: &[u8]) -> Vec<Factor> {
 ///
 /// # Errors
 ///
-/// [`Refused::Wrong`] when no slot opens or the MAC does not check, and
-/// [`Refused::NoMemory`] when a slot could not be tried for want of memory.
+/// [`Refused::Wrong`] when a slot was tried and none opens, or the MAC does
+/// not check, and [`Refused::NoMemory`] only when no slot of `factor` could
+/// be tried for want of memory: once one slot has checked `secret`, it is
+/// wrong, so a guess checked once is always counted.
 pub fn open(
     header: &[u8],
     factor: Factor,
@@ -403,14 +405,28 @@ pub fn open(
 ) -> Result<Secret<Key>, Refused> {
     let (slots, body) = parse(header).ok_or(Refused::Wrong)?;
     let machine = if factor.uses_tpm() { machine } else { &[] };
-    let mut tried = slots
+    let (mut checked, mut unchecked) = (false, false);
+    let mut key = None;
+    for (_, record) in slots
         .iter()
         .filter_map(usable)
         .filter(|(kind, _)| *kind == factor)
-        .map(|(_, record)| unlock(factor.label(), secret, machine, record, cost));
-    let key = tried
-        .find(|tried| tried.as_ref().err() != Some(&Refused::Wrong))
-        .unwrap_or(Err(Refused::Wrong))?;
+    {
+        match unlock(factor.label(), secret, machine, record, cost) {
+            Ok(opened) => {
+                key = Some(opened);
+                break;
+            }
+            Err(Refused::Wrong) => checked = true,
+            Err(Refused::NoMemory) => unchecked = true,
+        }
+    }
+    let refused = if unchecked && !checked {
+        Refused::NoMemory
+    } else {
+        Refused::Wrong
+    };
+    let key = key.ok_or(refused)?;
     let (signed, stored) = header.split_at(body);
     let stored = stored.try_into().map_err(|_| Refused::Wrong)?;
     if tags_match(&mac(key.expose(), signed), stored) {

@@ -2843,7 +2843,9 @@ fn refuse_files(request: &wire::Header) {
 
 /// The volume key that `typed` opens: as the disk password or a server's
 /// secret, with the TPM's secret when the header holds one, or as the
-/// recovery code when it parses as one.
+/// recovery code when it parses as one. A code tried after the PIN slot
+/// refused it is wrong even when the recovery slot had no memory, since the
+/// PIN slot may have checked it: a checked guess is always counted.
 fn unlock_volume(locked: &Locked, typed: &str) -> Result<Secret<Key>, Failure> {
     let (_, sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
     let code = slots::parse_code(typed.as_bytes()).map(Zeroizing::new);
@@ -2859,7 +2861,7 @@ fn unlock_volume(locked: &Locked, typed: &str) -> Result<Secret<Key>, Failure> {
     };
     let key = match (by_pin, code.as_ref()) {
         (Err(Refused::Wrong), Some(code)) => {
-            slots::open(header, Factor::Recovery, &code[..], &[], COST)
+            slots::open(header, Factor::Recovery, &code[..], &[], COST).map_err(|_| Refused::Wrong)
         }
         (by_pin, _) => by_pin,
     };
