@@ -342,9 +342,9 @@ const MIN_IDLE_PERCENT: u64 = 90;
 const IDLE_WINDOWS: usize = 4;
 /// The busy loops that share a core with the machine on a starved host.
 const STARVED_LOOPS: usize = 4;
-/// How many times the starved machine reads its CPUs in each window: the
-/// work of a guest that the shell's answers keep a little busy.
-const STARVED_ASKS: usize = 4;
+/// How many answers of the shell fill the screen of a machine that has just
+/// opened its disk, so that each later answer scrolls it.
+const SCREEN_FILLING_ASKS: usize = 12;
 /// Programs that use the network one after another: twice the 64 mappings a
 /// process may hold at once, so that `net` must let go of each one's lane.
 const NETWORK_PROGRAMS: u32 = 128;
@@ -1709,8 +1709,9 @@ fn stays_idle(session: &mut Session) -> Result {
     }
 }
 
-/// A machine whose CPU answers `get sys cpu --json` `STARVED_ASKS` times in
-/// each window of the idle check stays idle on a host that runs it on one
+/// A machine that answers `get sys cpu --json` once in each window of the
+/// idle check, its screen already full so that every answer scrolls it,
+/// stays idle on a host that runs it on one
 /// core beside `STARVED_LOOPS` busy loops, as a host busy with other work
 /// does: the time it waits for that core mid-answer is not its own work.
 /// The guest's own ticks would count that wait as busy. KVM only: under
@@ -1722,12 +1723,13 @@ fn stays_idle_on_a_starved_host(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     session.sees("adkos: idle")?;
     opens_the_scratch_disk(&mut session)?;
+    for _ in 0..SCREEN_FILLING_ASKS {
+        guest_usage(&mut session)?;
+    }
     let _crowd = session.crowd(STARVED_LOOPS)?;
     settles(
         || {
-            for _ in 0..STARVED_ASKS {
-                guest_usage(&mut session)?;
-            }
+            guest_usage(&mut session)?;
             Ok((session.cpu_threads()?, Instant::now()))
         },
         |(before, then), (after, now)| {
