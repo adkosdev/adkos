@@ -1,6 +1,6 @@
 //! Attack: none, drives the processor or firmware state it set up itself
 //!
-//! Size: at most 304 code lines
+//! Size: at most 310 code lines
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
