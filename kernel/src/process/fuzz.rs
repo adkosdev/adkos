@@ -115,6 +115,7 @@ impl UserAccess for Machine {
             free_kib: 1 << 20,
             ticks: 1,
             usage: (1, 1),
+            cpus: 1,
         }
     }
     fn clock(&mut self) -> u64 {
