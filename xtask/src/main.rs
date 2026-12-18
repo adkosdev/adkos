@@ -12,6 +12,7 @@ mod bench;
 mod build;
 mod build_time;
 mod chaos;
+mod clocks;
 mod fail_open;
 mod fat;
 mod guarantees;
@@ -110,6 +111,7 @@ commands:
   attack-map fail if a source file or an on-disk format has no fuzz target,
              mutants or proof, no reason why outside input never reaches it,
              or no queued row; `--report` prints the share of code attacked
+             and the files and lines each queued row still owes
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -322,6 +324,7 @@ fn ci_fast() -> Result {
     let texts = tracked::texts(&build::workspace())?;
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
+    clocks::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     let since = std::env::var("ADKOS_SIZE_SINCE")
         .ok()

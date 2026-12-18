@@ -7,6 +7,7 @@
 pub mod danger;
 pub mod files;
 pub mod grammar;
+pub mod help;
 pub mod records;
 pub mod system;
 pub mod units;
@@ -16,11 +17,6 @@ use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
-pub const HELP: &str = "verbs: help ls get new set rm mv run do
-kinds: proc sys dev, as in ls proc or get sys mem free
-branches: /file /user /net
-filters: where sort pick count first
-";
 const FILES: &str = "/file";
 const USERS: &str = "/user/";
 const KEEP: &str = "--keep ";
@@ -669,11 +665,9 @@ fn retain(
 }
 
 fn help(record: Option<&str>, out: &mut impl Write) -> Result<(), Error> {
-    let Some(record) = record else {
-        return Ok(out.write_str(HELP)?);
-    };
     out.write_str("fields:")?;
     for name in record
+        .unwrap_or_default()
         .split(' ')
         .filter_map(|pair| Some(pair.split_once('=')?.0))
     {
