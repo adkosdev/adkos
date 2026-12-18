@@ -23,7 +23,7 @@ const PLANNED_IN_FOUNDATIONS: &str = "(planned";
 const NOT_TESTED: &str = "Not tested:";
 const ROADMAP: &str = "(roadmap.md#";
 const DEBT: &str = "(debt.md#";
-const TEST_ATTRIBUTES: [&str; 2] = ["#[test]", "#[kani::proof]"];
+const TEST_ATTRIBUTES: &[&str] = &["#[test]", "#[kani::proof]"];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
@@ -281,7 +281,7 @@ fn is_check(source: &str, function: &str) -> bool {
 }
 
 /// The indices of the lines that define `function`.
-fn definitions<'a>(lines: &'a [&str], function: &'a str) -> impl Iterator<Item = usize> + 'a {
+pub fn definitions<'a>(lines: &'a [&str], function: &'a str) -> impl Iterator<Item = usize> + 'a {
     lines.iter().enumerate().filter_map(move |(index, line)| {
         let line = line.trim_start();
         let line = line.strip_prefix("pub ").unwrap_or(line);

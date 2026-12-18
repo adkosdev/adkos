@@ -6,7 +6,7 @@ use std::vec::Vec;
 use super::{Action, Compare, Error, Filter, Head, Kind, Line, Object, Own, Verb};
 
 /// Every example line of docs/shell.md and its canonical form.
-const EXAMPLES: [(&str, &str); 43] = [
+const EXAMPLES: &[(&str, &str)] = &[
     ("ls proc", "ls proc"),
     ("ls", "ls"),
     ("get sys mem free", "get sys mem free"),
@@ -98,7 +98,7 @@ const EXAMPLES: [(&str, &str); 43] = [
 fn examples_parse_and_write_back_in_canonical_form() {
     for (line, canonical) in EXAMPLES {
         let parsed = Line::parse(line).unwrap_or_else(|error| panic!("{line}: {error}"));
-        assert_eq!(parsed.to_string(), canonical, "{line}");
+        assert_eq!(parsed.to_string(), *canonical, "{line}");
         assert_eq!(Line::parse(canonical), Ok(parsed), "{line}");
     }
 }

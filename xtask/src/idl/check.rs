@@ -113,7 +113,7 @@ impl Context {
     }
 }
 
-const KEYWORDS: [&str; 52] = [
+const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
     "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl",
     "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
@@ -181,7 +181,7 @@ pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<C
         ..Context::default()
     };
     context.protocols.insert(protocol.name.clone());
-    let mut names = BTreeSet::from(GENERATED_NAMES.map(str::to_owned));
+    let mut names = generated_names();
     let mut ordinals = BTreeSet::new();
     let mut variants = BTreeSet::new();
     let mut unique = |at: Position, name: &str| {
@@ -339,18 +339,23 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
 }
 
 /// The kinds of handle that are not a protocol.
-const KINDS: [&str; 2] = ["memory", "channel"];
+const KINDS: &[&str] = &["memory", "channel"];
 
 /// Names every generated module already declares.
-const GENERATED_NAMES: [&str; 3] = ["PROTOCOL", "SINCE", "Endpoint"];
+const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "Endpoint"];
+
+/// The names the generated code takes for itself, which no item may reuse.
+fn generated_names() -> BTreeSet<String> {
+    GENERATED_NAMES.iter().map(|&name| name.into()).collect()
+}
 
 /// Prelude names the generated code relies on, and `Self`.
-const RESERVED_NAMES: [&str; 8] = [
+const RESERVED_NAMES: &[&str] = &[
     "Option", "Result", "Default", "Some", "None", "Ok", "Err", "Self",
 ];
 
 /// Endings of the types the generated code adds.
-const GENERATED_SUFFIXES: [&str; 3] = ["Request", "Response", "Event"];
+const GENERATED_SUFFIXES: &[&str] = &["Request", "Response", "Event"];
 
 fn type_name(at: Position, n: &str) -> Result<(), Error> {
     name(at, n, is_camel(n), "type")?;

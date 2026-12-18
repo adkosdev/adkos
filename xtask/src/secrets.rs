@@ -18,14 +18,14 @@ const THIS_CHECK: &str = "xtask/src/secrets.rs";
 const GROUP_CHECK: &str = "xtask/src/raw_bytes.rs";
 
 /// Files still holding a secret in `Zeroizing`, each allowing the lint once.
-const NOT_YET_MOVED: [&str; 2] = ["user/src/bin/shell.rs", "user/src/bin/users.rs"];
+const NOT_YET_MOVED: &[&str] = &["user/src/bin/shell.rs", "user/src/bin/users.rs"];
 
 /// Files that keep `Zeroizing` for good, each allowing the lint once: the
 /// kernel's message copies, which it wipes but never reads as secrets.
-const KEPT: [&str; 1] = ["kernel/src/process.rs"];
+const KEPT: &[&str] = &["kernel/src/process.rs"];
 
 /// Every directory clippy lints with the workspace's `clippy.toml`.
-const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "xtask"];
+const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "xtask"];
 
 /// The lint's name, old and new; any text naming it outside the allowed
 /// files is refused, wherever it stands.

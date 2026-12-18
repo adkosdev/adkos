@@ -14,6 +14,7 @@ use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAcces
 use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
+use crate::arch::layout::KERNEL_HALF;
 use crate::arch::{self, AddressSpace, Caching, LARGE, MAX_CPUS, PAGE, Serial};
 use crate::scheduler::{self, UserThread};
 use crate::sync::SpinLock;
@@ -24,6 +25,7 @@ const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
 const STACK_PAGES: u64 = 32;
 const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
+const _: () = assert!(Machine::X86_64.page_size().get() == PAGE);
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
@@ -680,7 +682,6 @@ impl Events {
     }
 }
 
-const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
 const PAGE_PRESENT: u64 = 1;
 const KILLED: UserOutcome = UserOutcome::Killed {
     fault: "killed",

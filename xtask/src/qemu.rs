@@ -47,7 +47,7 @@ const STATE_GAP: Duration = Duration::from_secs(1);
 /// QEMU delays the failure by seconds, not minutes.
 const STATE_PATIENCE: Duration = Duration::from_secs(2);
 
-const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
+const FIRMWARE_CANDIDATES: &[(&str, &str)] = &[
     (
         "/usr/share/OVMF/OVMF_CODE_4M.fd",
         "/usr/share/OVMF/OVMF_VARS_4M.fd",
