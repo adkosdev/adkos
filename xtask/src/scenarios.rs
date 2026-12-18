@@ -346,12 +346,10 @@ const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
 const CROWD_ASKS: u32 = 640;
 /// The time the runs of `crowd` add to the session.
 const CROWD_TIME: Duration = Duration::from_secs(90);
-/// How long the right password is left alone between two tries after too
-/// many wrong ones.
-const LOCKOUT_PAUSE: Duration = Duration::from_millis(500);
-/// How many tries the right password gets after too many wrong ones: the
-/// wait is a second of the machine's clock, and this is twenty of the host's.
-const LOCKOUT_TRIES: u32 = 40;
+/// How long the right password is left alone after too many wrong ones: half
+/// again the machine's wait of a second, most of it with QEMU stopped.
+const LOCKOUT_FROZEN: Duration = Duration::from_millis(1200);
+const LOCKOUT_RUNNING: Duration = Duration::from_millis(300);
 /// Rounds of [`gives_back_what_every_lifecycle_takes`] before it notes what
 /// is held: the shell's heap and the file system's largest transaction reach
 /// their size within them.
@@ -362,8 +360,7 @@ const LIFECYCLE_ROUNDS: u32 = 72;
 /// The time each round adds to the session.
 const LIFECYCLE_ROUND_TIME: Duration = Duration::from_secs(3);
 /// The free memory the counted rounds may still take: a quarter of a page
-/// each, so a page kept by each round fails, while the rare new peak of a
-/// file system transaction (about 8 KiB every hundred rounds) passes.
+/// each, so a page kept by each round fails.
 const LIFECYCLE_SLACK_KIB: u64 = LIFECYCLE_ROUNDS as u64;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 /// The most a busy host adds to the upper limit of the sleep. The longest
@@ -1193,15 +1190,18 @@ fn started_once(session: &Session) -> Result {
     }
 }
 
-/// The kernel's sleep of 100 ticks, from the line that announces it to the line that ends it,
-/// lasts a second of the machine's clock: the host's time, scaled by how far the timer's
-/// measured `input_hz` lies from QEMU's.
+/// The kernel's sleep of a second on its own clock, from the line that announces it to the line
+/// that ends it, lasts a second of the machine's clock: the host's time, scaled by how far the
+/// timer's measured `input_hz`, measured against the same clock, lies from QEMU's.
 fn sleeps_on_time(session: &mut Session, input_hz: u64) -> Result {
-    session.expect("adkos: sleeping 100 ticks")?;
+    session.expect("adkos: sleeping 1000 ms")?;
     let (asleep, waiting_before) = (Instant::now(), host_cpu_wait());
-    session.expect("adkos: woke after 100 ticks")?;
+    let woke = session.expect("adkos: woke after ")?;
     let slept = on_machine_clock(asleep.elapsed(), input_hz);
     let waited = host_cpu_wait().saturating_sub(waiting_before);
+    if !woke_after_the_sleep(&woke) {
+        return Err(format!("the kernel woke before its sleep ended: {woke:?}").into());
+    }
     if sleep_limits(waited).contains(&slept) {
         Ok(())
     } else {
@@ -1211,6 +1211,16 @@ fn sleeps_on_time(session: &mut Session, input_hz: u64) -> Result {
         )
         .into())
     }
+}
+
+/// Whether the line `adkos: woke after <n> ms` says the sleep lasted its
+/// second at least: the clock may pass it while the machine waits for its
+/// next interrupt.
+fn woke_after_the_sleep(line: &str) -> bool {
+    line.rsplit_once("woke after ")
+        .and_then(|(_, rest)| rest.strip_suffix(" ms"))
+        .and_then(|ms| ms.trim().parse::<u64>().ok())
+        .is_some_and(|ms| ms >= 1000)
 }
 
 fn on_machine_clock(host: Duration, input_hz: u64) -> Duration {
@@ -1349,7 +1359,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "name=a.txt kind=file size=10",
         "> cd ..",
         "> rm notes",
-        "error: NotEmpty",
+        "error: the directory is not empty; rm what it holds first",
         "> rm notes/a.txt",
         "ok",
         "> new more kind=dir",
@@ -1432,8 +1442,8 @@ fn runs_programs(session: &mut Session) -> Result {
     for line in [
         "process 9 says ok",
         "process 9 says HOLA",
-        "process 9 says error: Denied",
-        "process 9 says error: NotFound",
+        "process 9 says error: that place is kept by the users service; the shell cannot reach it",
+        "process 9 says error: no such file or directory; ls shows what is there",
     ] {
         session.expect(line)?;
     }
@@ -2620,23 +2630,21 @@ fn waits_after_three_wrong_passwords(session: &mut Session) -> Result {
     unlocks_once_the_wait_ends(session)
 }
 
-/// Asks with ana's right password until it is taken. The machine says when
-/// the wait is over; a pause of a fixed length on the host's clock does not,
-/// on a host too busy to let the machine run.
+/// The right password for ana is taken once the wait is over on the host's
+/// clock, even when the host ran other work instead of the machine for most of
+/// it: the machine's clock counts that time too, not only the timer interrupts
+/// it got.
 fn unlocks_once_the_wait_ends(session: &mut Session) -> Result {
-    for _ in 0..LOCKOUT_TRIES {
-        thread::sleep(LOCKOUT_PAUSE);
-        session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
-        session.expect("adkos: process 9 says password for ana:")?;
-        let answer = session.expect("adkos: process 9 says ")?;
-        if answer.ends_with("says unlocked ana") {
-            return Ok(());
-        }
-        if !answer.ends_with("says error: too many attempts, wait") {
-            return Err(format!("the right password after the wait got: {answer}").into());
-        }
+    session.freeze(LOCKOUT_FROZEN)?;
+    thread::sleep(LOCKOUT_RUNNING);
+    session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says password for ana:")?;
+    let answer = session.expect("adkos: process 9 says ")?;
+    if answer.ends_with("says unlocked ana") {
+        Ok(())
+    } else {
+        Err(format!("the right password after the wait got: {answer}").into())
     }
-    Err("the wait after three wrong passwords did not end".into())
 }
 
 /// Unlocks the first user, whom setting up the disk leaves locked, which
@@ -2742,7 +2750,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "> get /user/ana/notes",
         "top secret",
         "> get /users/ana/key",
-        "error: Denied",
+        "error: that place is kept by the users service; the shell cannot reach it",
         "> ls / | pick name",
         "name=users",
     ] {
@@ -3211,7 +3219,9 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     for index in 0..200 {
         session.type_serial(&format!("new /fill{index} kind=dir\r"))?;
     }
-    session.expect("adkos: process 9 says error: Full")?;
+    session.expect(
+        "adkos: process 9 says error: no room is left on the volume or in that directory",
+    )?;
     session.type_serial("help dev\r")?;
     session.expect("fields: name kind base count")?;
     waits_after_three_wrong_passwords(&mut session)
@@ -3726,7 +3736,7 @@ mod tests {
             "> get /cut-10",
             "text",
             "> get /cut-2",
-            "error: NotFound",
+            "error: no such file or directory; ls shows what is there",
         ];
         assert_eq!(listed_size(&said, "cut-1"), Some(0));
         assert_eq!(listed_size(&said, "cut-10"), Some(4));
@@ -3780,6 +3790,21 @@ mod tests {
         assert!(on_time(4, 2));
         assert!(!on_time(10, 10));
         assert!(!sleep_limits(seconds(10)).contains(&Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn a_sleep_may_end_after_its_second_but_not_before() {
+        for woke in ["adkos: woke after 1000 ms", "adkos: woke after 1013 ms"] {
+            assert!(woke_after_the_sleep(woke), "{woke}");
+        }
+        for woke in [
+            "adkos: woke after 999 ms",
+            "adkos: woke after 100 ticks",
+            "adkos: woke after ms",
+            "adkos: woke after -1 ms",
+        ] {
+            assert!(!woke_after_the_sleep(woke), "{woke}");
+        }
     }
 
     #[test]

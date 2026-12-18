@@ -53,6 +53,7 @@ const ROOT: u32 = 0;
 const FREE: u8 = 0;
 const ORPHAN: u8 = 3;
 const PAGES: u64 = 64;
+const PAGE_BLOCKS: usize = 8;
 const RESERVE: usize = 8;
 const LEAF: u8 = 1;
 const INNER: u8 = 2;
@@ -77,17 +78,16 @@ pub trait Device {
     }
 }
 
+/// One line of the block cache, all of it allocated when the volume opens
+/// so that reads never allocate and the cache holds the same memory from
+/// the first read on.
 #[derive(Debug)]
-/// A line of the page cache, held inline so that the whole cache is one
-/// allocation made at mount and never grows.
 struct Page {
     first: u64,
-    /// How many of `blocks` hold the disk's blocks from `first`.
-    count: usize,
-    blocks: [[u8; BLOCK]; cache::PAGE_BLOCKS],
+    blocks: [[u8; BLOCK]; PAGE_BLOCKS],
     /// Blocks already checked against the tree of a sealed volume since
     /// they were read; a write through the cache clears the mark.
-    checked: [bool; cache::PAGE_BLOCKS],
+    checked: [bool; PAGE_BLOCKS],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,9 +393,8 @@ impl<D: Device> Fs<D> {
             cache: (0..PAGES)
                 .map(|_| Page {
                     first: u64::MAX,
-                    count: 0,
-                    blocks: [[0; BLOCK]; cache::PAGE_BLOCKS],
-                    checked: [false; cache::PAGE_BLOCKS],
+                    blocks: [[0; BLOCK]; PAGE_BLOCKS],
+                    checked: [false; PAGE_BLOCKS],
                 })
                 .collect(),
             cursor: 0,

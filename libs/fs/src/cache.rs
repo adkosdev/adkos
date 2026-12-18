@@ -5,9 +5,8 @@
 //!
 //! Attack: `fuzz fs_image`, `fuzz serve_file`
 
-use super::{BLOCK, BLOCK_BYTES, Device, Error, Fs, PAGES, Page, Result};
+use super::{BLOCK, BLOCK_BYTES, Device, Error, Fs, PAGE_BLOCKS, PAGES, Page, Result};
 
-pub(crate) const PAGE_BLOCKS: usize = 8;
 const PAGE_SPAN: u64 = PAGE_BLOCKS as u64;
 
 impl<D: Device> Fs<D> {
@@ -33,7 +32,8 @@ impl<D: Device> Fs<D> {
         let line_still_holds_block = slot.first == page_start(block);
         if cached && line_still_holds_block {
             let at = within(block);
-            if let Some((copy, checked)) = slot.block(at) {
+            if let (Some(copy), Some(checked)) = (slot.blocks.get_mut(at), slot.checked.get_mut(at))
+            {
                 *copy = *data;
                 *checked = true;
             }
@@ -52,10 +52,10 @@ impl<D: Device> Fs<D> {
         if slot.first != first {
             let count = usize::try_from(self.blocks.saturating_sub(first))
                 .map_or(PAGE_BLOCKS, |left| left.min(PAGE_BLOCKS));
-            slot.count = count;
-            slot.checked.fill(false);
+            slot.checked = [false; PAGE_BLOCKS];
             slot.first = u64::MAX;
-            if !self.device.read_blocks(first, slot.held()) {
+            let blocks = slot.blocks.get_mut(..count).unwrap_or_default();
+            if !self.device.read_blocks(first, blocks) {
                 return if self.device.read(block, data) {
                     Ok(false)
                 } else {
@@ -64,7 +64,7 @@ impl<D: Device> Fs<D> {
             }
             slot.first = first;
         }
-        *data = *slot.held().get(within(block)).ok_or(Error::Corrupt)?;
+        *data = *slot.blocks.get(within(block)).ok_or(Error::Corrupt)?;
         Ok(true)
     }
 
@@ -109,8 +109,8 @@ impl<D: Device> Fs<D> {
         let slot = page(&mut self.cache, block);
         if slot.first == page_start(block) {
             let at = within(block);
-            match slot.block(at) {
-                Some((cached, checked)) if written => {
+            match (slot.blocks.get_mut(at), slot.checked.get_mut(at)) {
+                (Some(cached), Some(checked)) if written => {
                     *cached = *data;
                     *checked = false;
                 }
@@ -118,19 +118,6 @@ impl<D: Device> Fs<D> {
             }
         }
         written
-    }
-}
-
-impl Page {
-    /// The blocks this line holds.
-    fn held(&mut self) -> &mut [[u8; BLOCK]] {
-        self.blocks.get_mut(..self.count).unwrap_or_default()
-    }
-
-    /// The block at `at` of those this line holds, and its checked mark.
-    fn block(&mut self, at: usize) -> Option<(&mut [u8; BLOCK], &mut bool)> {
-        let held = self.blocks.get_mut(..self.count)?;
-        Some((held.get_mut(at)?, self.checked.get_mut(at)?))
     }
 }
 

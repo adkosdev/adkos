@@ -7,10 +7,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 1. The firmware starts `\EFI\BOOT\BOOTX64.EFI` (crate `boot`).
 2. The loader reads `\adkos\kernel`, `\adkos\initrd` and
    `\adkos\signature` and refuses to go on unless the signature verifies (see
-   "Signed images" below). It then checks the kernel with `libs/elf` (including W^X:
-   no segment may be writable and executable) and copies it to physical pages
-   the firmware picks. Kernel pages are ordinary loader data, as some
-   firmware hangs in ExitBootServices on the memory types UEFI leaves to the
+   "Signed images" below). It then checks the kernel with `libs/elf` (W^X: no
+   segment may be writable and executable; at most 64 program headers) and
+   copies it to physical pages the firmware picks. Kernel pages are ordinary
+   loader data, as some firmware hangs in ExitBootServices on the memory types UEFI leaves to the
    OS; the loader notes them and marks them as the kernel's in the map it
    hands over.
    When any step of the loader before ExitBootServices fails, it prints `adkos-boot: error: ...` and
@@ -93,7 +93,15 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    [Known debt](debt.md#known-debt)). The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
    or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
-   crate, which sleeps one second on timer ticks to prove interrupts work.
+   crate, which sleeps one second of its clock to prove interrupts work and
+   prints `sleeping 1000 ms` and `woke after <n> ms`.
+   The kernel's clock, in milliseconds, reads the TSC at the rate the loader
+   measured, so it counts the time a CPU does not run, such as while a
+   hypervisor runs other work; timer interrupts missed then are not replayed,
+   so counting them would make every wait last longer than asked. Without a
+   plausible rate (1 MHz to 20 GHz) or on a CPU whose TSC is neither invariant
+   nor under a hypervisor it counts 10 ms timer ticks instead and prints
+   `clock counts timer ticks and loses time a cpu does not run: <reason>`.
 
 ## Signed images
 
@@ -1190,8 +1198,7 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   and reading a sample of it back, so nothing but the background shows
   before the text. The kernel logs `adkos: driver display process=<id>` when it
   starts it. In test mode, where its argument carries the test flag, it
-  then times drawing in milliseconds of the system clock, which counts
-  10 ms timer ticks, so a time reads as a multiple of 10: the paint
+  then times drawing in milliseconds of the system clock: the paint
   above, every cell of the empty grid drawn once, and the grid scrolled 16
   times, all in the background color so nothing shows, and logs `display
   timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
@@ -1706,6 +1713,9 @@ tree paths take, so it cannot be formatted on a few hundred blocks. A whole
 volume put back to an older state still mounts here: the boot epoch is there
 for the TPM counter of `files` and `users` (below) to catch it. A block read
 once is checked once: the page cache marks it until a write replaces it.
+The page cache, 64 lines of eight blocks (256 KiB), is allocated whole
+when the volume mounts, so reads allocate nothing and the cache holds the
+same memory from the first read on.
 Volumes of format 4 and 5 mount unauthenticated with `Fs::mount`, and
 `Fs::mount_sealed` refuses them before writing anything, so an unsealed
 volume cannot stand in for a sealed one.
