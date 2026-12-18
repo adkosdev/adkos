@@ -179,6 +179,10 @@ impl Platform for Machine {
         arch::ticks()
     }
 
+    fn milliseconds(&self) -> u64 {
+        clock()
+    }
+
     fn take_lock_cycles(&mut self) -> Option<adkos_kernel::LockCycles> {
         user::take_lock_cycles()
     }
@@ -292,8 +296,10 @@ impl Platform for Machine {
     }
 }
 
+/// Milliseconds since the timer started: the architecture's counter, or, where it cannot keep
+/// the time, the timer's ticks, which miss the time a CPU does not run.
 fn clock() -> u64 {
-    arch::ticks().saturating_mul(MILLISECONDS_PER_TICK)
+    arch::milliseconds().unwrap_or_else(|| arch::ticks().saturating_mul(MILLISECONDS_PER_TICK))
 }
 
 const TIMER_HZ: u32 = 100;
@@ -421,6 +427,12 @@ fn discover(
     let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
     let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
     let counter_hz = info.counter_hz();
+    if let Err(reason) = arch::start_clock(counter_hz) {
+        let _ = writeln!(
+            machine,
+            "adkos: clock counts timer ticks and loses time a cpu does not run: {reason}"
+        );
+    }
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer, counter_hz)
         .inspect_err(|reason| {
             let _ = writeln!(machine, "adkos: no timer: {reason}");

@@ -43,9 +43,6 @@ const MASKED: u32 = 1 << 16;
 const PERIODIC: u32 = 1 << 17;
 const DIVIDE_BY_16: u32 = 0b11;
 const CALIBRATION_HZ: u32 = 100;
-const HYPERVISOR: u32 = 1 << 31;
-const EXTENDED_POWER: u32 = 0x8000_0007;
-const INVARIANT_TSC: u32 = 1 << 8;
 const MINIMUM_INPUT_HZ: u32 = 1_000_000;
 const PM_FREQUENCY: u32 = 3_579_545;
 const PM_NARROW_MASK: u32 = 0x00ff_ffff;
@@ -283,10 +280,7 @@ fn calibrate_with_pm_timer(timer: PmTimer) -> Option<u32> {
 /// Counts the timer's input against the time stamp counter, whose rate the loader measured, when
 /// that rate holds: the CPU says its TSC is invariant, or a hypervisor runs it at a fixed rate.
 fn calibrate_with_counter(counter_hz: u64) -> Option<u32> {
-    let steady = __cpuid(1).ecx & HYPERVISOR != 0
-        || __cpuid(0x8000_0000).eax >= EXTENDED_POWER
-            && __cpuid(EXTENDED_POWER).edx & INVARIANT_TSC != 0;
-    if !steady {
+    if !super::clock::steady() {
         return None;
     }
     measure(super::timestamp, counter_hz, u64::MAX)

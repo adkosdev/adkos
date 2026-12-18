@@ -2,6 +2,7 @@
 //! Miri
 
 mod apic;
+mod clock;
 mod context;
 mod entry;
 mod gdt;
@@ -26,6 +27,7 @@ pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, message_address, start_timer,
     ticks, usage, wait_for_interrupt, x2apic,
 };
+pub use clock::{milliseconds, start as start_clock};
 pub use context::{enable_interrupts, initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use ioapic::{chipset_registers, keep_routing, route_legacy};
