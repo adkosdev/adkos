@@ -129,8 +129,8 @@ impl Tpm {
         self.within(PATIENCE, ready)
     }
 
-    fn within(&self, patience: u64, ready: impl Fn(&Self) -> bool) -> Option<()> {
-        let mut patience = Patience::new(patience);
+    fn within(&self, limit: u64, ready: impl Fn(&Self) -> bool) -> Option<()> {
+        let mut patience = Patience::new(limit);
         loop {
             if ready(self) {
                 return Some(());

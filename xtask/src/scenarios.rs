@@ -1100,9 +1100,10 @@ pub fn throttle_the_disk(session: &Session, iops: u64) -> Result {
 /// machine: longer than the disk driver waits for a write.
 const STOP_WITH_A_WRITE: Duration = Duration::from_secs(5);
 
-/// A machine that stands still while its disk still holds a write, as one
-/// whose host runs other work, finds the write done when it runs again and
-/// keeps its disk: its clock jumped past the driver's deadline meanwhile.
+/// A machine that stands still while its NVMe disk, slowed to one operation
+/// a second, most likely holds a write, as one whose host runs other work,
+/// finds the write done when it runs again and keeps its disk: its clock
+/// jumped past the driver's limit for a write meanwhile.
 fn writes_through_a_stop_with_a_write_in_flight(esp: &Path) -> Result {
     writes_through(Machine::new(esp.to_path_buf()), CUT_FILES / 2, |session| {
         throttle_the_disk(session, 1)?;

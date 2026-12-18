@@ -901,7 +901,7 @@ pub fn deadline(after: u64) -> u64 {
 const LONGEST_STEP: u64 = 100;
 
 /// The time limit of a wait for a device, counted in the waiter's own
-/// steps: between two looks it counts at most [`LONGEST_STEP`]. A clock
+/// steps: between two looks it counts at most 100 ms. A clock
 /// that jumped, because the machine stood still or its host ran other work,
 /// costs the wait one step instead of its whole limit, so the device still
 /// gets time to answer once the machine runs again.
@@ -915,16 +915,25 @@ impl Patience {
     /// A wait of `limit` milliseconds, from now.
     #[must_use]
     pub fn new(limit: u64) -> Self {
+        Self::starting(limit, clock())
+    }
+
+    /// A wait of `limit` milliseconds from the clock reading `now`.
+    const fn starting(limit: u64, now: u64) -> Self {
         Self {
             left: limit,
-            last: clock(),
+            last: now,
         }
     }
 
     /// Counts the time since the last look, at most one step, and says
     /// whether the wait has used up its limit.
     pub fn ran_out(&mut self) -> bool {
-        let now = clock();
+        self.ran_out_at(clock())
+    }
+
+    /// As [`Self::ran_out`], with the clock reading `now`.
+    fn ran_out_at(&mut self, now: u64) -> bool {
         let spent = now.saturating_sub(self.last).min(LONGEST_STEP);
         self.last = now;
         self.left = self.left.saturating_sub(spent);

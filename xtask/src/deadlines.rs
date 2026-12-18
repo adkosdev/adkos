@@ -6,8 +6,11 @@
 //! that gave up stops serving its device. `Patience` counts at most one
 //! step for such a jump. Every comparison of `clock()` in production code
 //! is listed below with why it is not such a wait; a new one fails until it
-//! is listed, and an entry whose line is gone fails too. A clock reading
-//! first kept in a variable is not seen: name it after what it is for.
+//! is listed, and an entry whose line is gone fails too. Not seen: a clock
+//! reading first kept in a variable, an elapsed time
+//! (`clock().saturating_sub(..)`), a comparison rustfmt splits over two
+//! lines, and the test mode's stray-DMA wait in `user/src/driver.rs`, which
+//! reads `device.now()` and looks once more after its deadline.
 
 use std::fs;
 
@@ -58,9 +61,16 @@ const ALLOWED: [(&str, &str, &str); 7] = [
 
 /// Whether `line` compares the clock with something.
 fn compares_the_clock(line: &str) -> bool {
-    ["clock() <", "clock() >", "< clock()", "> clock()"]
-        .iter()
-        .any(|form| line.contains(form))
+    [
+        "clock() <",
+        "clock() >",
+        "< clock()",
+        "> clock()",
+        "<= clock()",
+        ">= clock()",
+    ]
+    .iter()
+    .any(|form| line.contains(form))
 }
 
 fn allowed(file: &str, line: &str) -> bool {
@@ -120,6 +130,8 @@ fn finds_every_comparison_of_the_clock() {
     assert!(compares_the_clock("&& clock() < limit"));
     assert!(compares_the_clock("if clock() >= limit {"));
     assert!(compares_the_clock("while limit > clock() {"));
+    assert!(compares_the_clock("if limit <= clock() {"));
+    assert!(compares_the_clock("while limit >= clock() {"));
     assert!(!compares_the_clock("let now = clock();"));
     assert!(!compares_the_clock("if patience.ran_out() {"));
 }
