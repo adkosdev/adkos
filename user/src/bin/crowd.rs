@@ -88,5 +88,5 @@ fn network_channel() -> Result<u64, Error> {
     let request = socket::Request::Network(socket::NetworkRequest::default());
     let answer: socket::NetworkResponse =
         socket::call(PARENT, &request, &mut buffer, &mut slot).map_err(socket::error)?;
-    Ok(answer.channel.0)
+    Ok(answer.channel.raw())
 }

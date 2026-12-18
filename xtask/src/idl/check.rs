@@ -34,6 +34,9 @@ pub struct Shape {
 pub struct Context {
     pub consts: BTreeMap<String, u64>,
     pub types: BTreeMap<String, Shape>,
+    /// The protocols a `handle<p>` may name: those generated with this one,
+    /// and itself.
+    pub protocols: BTreeSet<String>,
 }
 
 impl Context {
@@ -52,7 +55,7 @@ impl Context {
                 handles: 0,
                 heavy: false,
             },
-            Type::Handle => Shape {
+            Type::Handle(_) => Shape {
                 borrows: false,
                 max: 4,
                 handles: 1,
@@ -149,7 +152,8 @@ fn name(at: Position, name: &str, ok: bool, kind: &str) -> Result<(), Error> {
 }
 
 /// Checks a protocol; `testing` allows only the identifiers kept for tests.
-pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
+/// The protocol's name and identifier.
+fn identity(protocol: &Protocol, testing: bool) -> Result<(), Error> {
     let at = protocol.at;
     name(at, &protocol.name, is_snake(&protocol.name), "protocol")?;
     let id = u32::try_from(protocol.id)
@@ -161,7 +165,22 @@ pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
             format!("{} must be {range} {TEST_IDS:#x}", protocol.name),
         ));
     }
-    let mut context = Context::default();
+    if KINDS.contains(&protocol.name.as_str()) {
+        return Err(Error::at(
+            at,
+            format!("{} is kept for a kind of handle", protocol.name),
+        ));
+    }
+    Ok(())
+}
+
+pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<Context, Error> {
+    identity(protocol, testing)?;
+    let mut context = Context {
+        protocols: protocols.iter().map(|&name| name.to_owned()).collect(),
+        ..Context::default()
+    };
+    context.protocols.insert(protocol.name.clone());
     let mut names = generated_names();
     let mut ordinals = BTreeSet::new();
     let mut variants = BTreeSet::new();
@@ -304,7 +323,7 @@ fn lane(protocol: &Protocol, methods: &[(String, Position)], at: Position) -> Re
 /// Whether a value of `ty` can hold a handle.
 fn handles(protocol: &Protocol, ty: &Type) -> bool {
     match ty {
-        Type::Handle => true,
+        Type::Handle(_) => true,
         Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) => false,
         Type::List(item, _) | Type::Optional(item) => handles(protocol, item),
         Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
@@ -319,15 +338,15 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
     }
 }
 
-/// Constants every generated module already has.
-const GENERATED_CONSTANTS: &[&str] = &["PROTOCOL", "SINCE"];
+/// The kinds of handle that are not a protocol.
+const KINDS: &[&str] = &["memory", "channel"];
+
+/// Names every generated module already declares.
+const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "Endpoint"];
 
 /// The names the generated code takes for itself, which no item may reuse.
 fn generated_names() -> BTreeSet<String> {
-    GENERATED_CONSTANTS
-        .iter()
-        .map(|&name| name.into())
-        .collect()
+    GENERATED_NAMES.iter().map(|&name| name.into()).collect()
 }
 
 /// Prelude names the generated code relies on, and `Self`.
@@ -444,7 +463,18 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
         )),
     };
     match ty {
-        Type::Scalar(_) | Type::Handle => Ok(()),
+        Type::Scalar(_) | Type::Handle(None) => Ok(()),
+        Type::Handle(Some(target))
+            if KINDS.contains(&target.as_str()) || context.protocols.contains(target) =>
+        {
+            Ok(())
+        }
+        Type::Handle(Some(target)) => Err(Error::at(
+            at,
+            format!(
+                "handle<{target}> must name `memory`, `channel` or a protocol generated with this one"
+            ),
+        )),
         Type::Text(max) | Type::Bytes(max) => size(max),
         Type::List(item, max) => {
             size(max)?;

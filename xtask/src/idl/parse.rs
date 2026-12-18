@@ -85,7 +85,9 @@ pub enum Type {
     Text(Size),
     Bytes(Size),
     List(Box<Type>, Size),
-    Handle,
+    /// A handle, with what it must refer to: `memory`, `channel`, or the
+    /// name of a protocol its channel speaks; `None` for any object.
+    Handle(Option<String>),
     Named(String),
     Optional(Box<Type>),
 }
@@ -673,7 +675,12 @@ impl Parser {
                 self.expect(">")?;
                 Type::List(Box::new(item), size)
             }
-            "handle" => Type::Handle,
+            "handle" if self.eat("<") => {
+                let target = self.word()?;
+                self.expect(">")?;
+                Type::Handle(Some(target))
+            }
+            "handle" => Type::Handle(None),
             _ => Scalar::from_name(&word).map_or(Type::Named(word), Type::Scalar),
         };
         if self.eat("?") {

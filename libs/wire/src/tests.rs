@@ -155,7 +155,7 @@ impl Wire<'_> for Pair {
 /// has only one encoding.
 #[test]
 fn handles_travel_as_indices_and_each_is_used_exactly_once() {
-    let pair = (Handle(70), Handle(80));
+    let pair = (Handle::new(70), Handle::new(80));
     let (bytes, len, handles, count) = bytes_of(&Pair(pair), 1);
     assert_eq!(&bytes[..len], [0, 0, 0, 0, 1, 0, 0, 0]);
     assert_eq!(&handles[..count], [70, 80]);
@@ -339,4 +339,18 @@ fn messages_put_the_header_first_and_replies_tell_errors_apart() {
     assert_eq!(status::UNSUPPORTED, CONTROL + 2);
     assert_eq!(status::LATE_HELLO, CONTROL + 3);
     assert_eq!(MAX_BODY, 4080);
+}
+
+#[test]
+fn a_typed_handle_keeps_its_number_whatever_its_kind() {
+    let memory = Handle::<kind::Memory>::new(7);
+    let copy = memory;
+    #[expect(clippy::clone_on_copy, reason = "the test covers the manual Clone")]
+    let cloned = memory.clone();
+    assert_eq!(memory.raw(), 7);
+    assert_eq!(cloned.raw(), 7);
+    assert_eq!(copy, cloned);
+    assert_ne!(memory, Handle::new(8));
+    assert_eq!(Handle::<kind::Channel>::default().raw(), 0);
+    assert_eq!(std::format!("{memory:?}"), "Handle(7)");
 }
