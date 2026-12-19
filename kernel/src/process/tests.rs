@@ -8,6 +8,7 @@ use std::vec::Vec;
 use super::*;
 use adkos_abi::process::{Launch, Start};
 use handles::Table;
+mod launch_limits;
 
 #[derive(Default)]
 struct User {
