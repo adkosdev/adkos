@@ -1,4 +1,5 @@
-//! Every certificate under `manufacturers/` is listed in its README with
+//! Each folder under `manufacturers/` holds exactly the files listed in
+//! `list.rs`, sorted. Every certificate is listed in its README with
 //! its SHA-256 and kept once. Every anchor is a root that signs itself, or
 //! one a CA of `issuers/` that signs itself has signed. Every intermediate
 //! is signed by another CA of the store whose name is its issuer's, in a

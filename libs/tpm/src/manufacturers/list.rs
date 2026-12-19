@@ -7,14 +7,19 @@
 /// The certificates named, as `.bin` files of `folder`, and their names.
 macro_rules! certificates {
     ($folder:literal: $($name:literal,)*) => {
-        (
-            &[$(include_bytes!(concat!("../../manufacturers/", $folder, "/", $name, ".bin"))),*],
-            &[$($name),*],
-        )
+        Certificates {
+            ders: &[$(include_bytes!(concat!("../../manufacturers/", $folder, "/", $name, ".bin"))),*],
+            names: &[$($name),*],
+        }
     };
 }
 
-type Certificates = (&'static [&'static [u8]], &'static [&'static str]);
+/// The certificates of one folder, in DER, and their file names without
+/// `.bin`, in the same order.
+struct Certificates {
+    ders: &'static [&'static [u8]],
+    names: &'static [&'static str],
+}
 
 const ANCHORS_LIST: Certificates = certificates!("anchors":
     "infineon-optiga-ecc-root-ca",
@@ -38,8 +43,8 @@ const ANCHORS_LIST: Certificates = certificates!("anchors":
     "st-tpm-ecc-root-01",
     "st-tpm-root",
 );
-pub const ANCHORS: &[&[u8]] = ANCHORS_LIST.0;
-pub const ANCHORS_NAMES: &[&str] = ANCHORS_LIST.1;
+pub const ANCHORS: &[&[u8]] = ANCHORS_LIST.ders;
+pub const ANCHORS_NAMES: &[&str] = ANCHORS_LIST.names;
 
 const INTERMEDIATES_LIST: Certificates = certificates!("intermediates":
     "infineon-optiga-ecc-mfr-ca-003",
@@ -156,8 +161,8 @@ const INTERMEDIATES_LIST: Certificates = certificates!("intermediates":
     "stsafe-tpm-rsa-intermediate-ca-20",
     "stsafe-tpm-rsa-intermediate-ca-21",
 );
-pub const INTERMEDIATES: &[&[u8]] = INTERMEDIATES_LIST.0;
-pub const INTERMEDIATES_NAMES: &[&str] = INTERMEDIATES_LIST.1;
+pub const INTERMEDIATES: &[&[u8]] = INTERMEDIATES_LIST.ders;
+pub const INTERMEDIATES_NAMES: &[&str] = INTERMEDIATES_LIST.names;
 
 #[cfg(test)]
 const ISSUERS_LIST: Certificates = certificates!("issuers":
@@ -165,6 +170,6 @@ const ISSUERS_LIST: Certificates = certificates!("issuers":
     "st-globalsign-tpm-root",
 );
 #[cfg(test)]
-pub const ISSUERS: &[&[u8]] = ISSUERS_LIST.0;
+pub const ISSUERS: &[&[u8]] = ISSUERS_LIST.ders;
 #[cfg(test)]
-pub const ISSUERS_NAMES: &[&str] = ISSUERS_LIST.1;
+pub const ISSUERS_NAMES: &[&str] = ISSUERS_LIST.names;
