@@ -289,7 +289,8 @@ the slot it booted (`base_slot` in the boot information: the unique partition
 GUID folded to 56 bits, 0 when it booted the ESP files), and the kernel passes
 it to `files`, or to `install`, which finds its own disk by it, above the block
 device count. `files` reads the table of every disk
-when it starts and marks successful only the trying slot whose token matches,
+when it starts and marks successful only the slot whose token matches, when it
+is the only slot with that token and is on trial (`Table::confirmation`),
 flushing the disk before it reports it (`files confirmed base slot N`), so a
 trying mark left by an earlier boot, for example by a trial that crashed before
 a boot from the ESP files, is never confirmed. Nothing else changes the table, and the loader trusts it only to
@@ -573,8 +574,8 @@ the TLB but for global pages, without the misses that follow;
 `bhi-cycles`, the branch history clear; left out on an architecture other
 than x86-64), how many times system calls took the lock on the process
 table in the user-mode check (`user-mode-calls`; a call that blocks takes
-it again when it wakes) and how the cycles each time waited for and held
-it spread, in the same form, there and in the stress check
+it again when it wakes) and how the cycles each time waited for it (from
+asking for it, after taking the CPU's event lists) and held it spread, in the same form, there and in the stress check
 (`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
 `stress-lock-hold`, `none` without calls), and how many kernel heap
 allocations each call made, from asking for the lock until its wakes and
@@ -972,9 +973,11 @@ kernel stack of the next thread on every switch.
 - **Programs.** User programs are position-independent ELF files (`user/`,
   built with a tiny runtime) packed into a USTAR initrd that the loader reads
   from `\adkos\initrd` and hands over in the boot information. Each segment
-  gets exactly its rights (code read and execute, data never execute) and the
-  `R_X86_64_RELATIVE` relocations are applied for the chosen base; any other
-  relocation or a relocation outside writable data is refused.
+  gets exactly its rights (code read and execute, data never execute), so no
+  two segments may share a page, and the `R_X86_64_RELATIVE` relocations are
+  applied for the chosen base; any other relocation, a relocation outside
+  writable data, or a table of relocations the loaders do not apply (`DT_REL`,
+  `DT_JMPREL`, `DT_RELR` or relocations of code) is refused.
 - **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), drawn from the kernel's `ChaCha20` pool,
   which `RDSEED`, `RDRAND` and credited TSC jitter seed and each process start
@@ -1045,7 +1048,10 @@ kernel stack of the next thread on every switch.
   points at frame 0, and the frame allocator never hands out the first MiB.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
-  returns in `rax`; negative values are errors. Only `queue`, `submit` and
+  returns in `rax`; values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
+a code the program does not know reads as `Unknown`, never as a value.
+`NO_HANDLE`, −4096, stands where a handle may be absent: `send` and
+`pressure` take it for none, and `receive` writes it when no handle came. Only `queue`, `submit` and
   `exit` are taken this way: every other call is an entry in the process's
   submission queue, a page it names with `queue`, and `submit` runs up to 32
   entries in order and writes their results to the completion queue; each
