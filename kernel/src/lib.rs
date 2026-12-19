@@ -61,7 +61,7 @@ pub enum Fault {
 }
 
 impl Fault {
-    const ALL: [(&'static str, Self); 4] = [
+    const ALL: &[(&'static str, Self)] = &[
         ("null-deref", Self::NullDereference),
         ("code-write", Self::CodeWrite),
         ("data-execute", Self::DataExecute),
@@ -603,7 +603,7 @@ enum Expected {
     CodeWrite,
 }
 
-const PROCESSES: [(u32, &str, u64, Expected); 7] = [
+const PROCESSES: &[(u32, &str, u64, Expected)] = &[
     (1, "hello", 0, Expected::Exit),
     (
         2,
@@ -647,7 +647,7 @@ const UNKNOWN_MODE_WARNING: &str = "adkos: unknown install mode: disks and accou
 /// network.
 const ECHO_OPTION: &str = "echo";
 /// More processes than a four-CPU machine has CPUs, so that they migrate.
-const STRESS: [(u32, &str, u64, Expected); 6] = [
+const STRESS: &[(u32, &str, u64, Expected)] = &[
     (20, "stress", 20, Expected::Exit),
     (21, "stress", 21, Expected::Exit),
     (22, "stress", 22, Expected::Exit),
@@ -1609,13 +1609,13 @@ fn check_user(
         let _ = write!(platform, " {}={}", file.name, file.data.len());
     }
     let _ = writeln!(platform);
-    let images = images(initrd, &PROCESSES)?;
+    let images = images(initrd, PROCESSES)?;
+    let ids: Vec<u32> = PROCESSES.iter().map(|&(id, ..)| id).collect();
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
-        let ids = PROCESSES.map(|(id, ..)| id);
-        for id in ids {
+        for &id in &ids {
             system.create(id, service(free, &ids, id));
             system.watch(id);
             if id != PONG {
@@ -1627,14 +1627,17 @@ fn check_user(
         system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
         system.set_testing(true);
     });
-    let processes = PROCESSES.map(|(id, name, argument, expected)| {
-        let argument = if id == PING || id == PONG {
-            timed
-        } else {
-            argument
-        };
-        (id, name, argument, expected)
-    });
+    let processes: Vec<_> = PROCESSES
+        .iter()
+        .map(|&(id, name, argument, expected)| {
+            let argument = if id == PING || id == PONG {
+                timed
+            } else {
+                argument
+            };
+            (id, name, argument, expected)
+        })
+        .collect();
     let runs = run_user(platform, &processes, images, timeout)?;
     let distinct = runs.iter().enumerate().all(|(index, run)| {
         runs.iter()
@@ -1653,16 +1656,16 @@ fn check_stress(
     initrd: &'static [u8],
     timeout: u64,
 ) -> Result<usize, UserCheckError> {
-    let images = images(initrd, &STRESS)?;
+    let images = images(initrd, STRESS)?;
+    let ids: Vec<u32> = STRESS.iter().map(|&(id, ..)| id).collect();
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
-        let ids = STRESS.map(|(id, ..)| id);
-        for id in ids {
+        for &id in &ids {
             system.create(id, service(free, &ids, id));
             system.watch(id);
         }
     });
-    run_user(platform, &STRESS, images, timeout).map(|runs| runs.len())
+    run_user(platform, STRESS, images, timeout).map(|runs| runs.len())
 }
 
 fn images(
@@ -2762,7 +2765,7 @@ mod tests {
 
     #[test]
     fn fault_options_are_injected_after_the_report() {
-        for (name, fault) in Fault::ALL {
+        for &(name, fault) in Fault::ALL {
             let mut platform = FakePlatform::new();
             let line = std::format!("selftest fault={name}");
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3231,7 +3234,7 @@ mod tests {
 
     #[test]
     fn usb_ids_take_no_other_fixed_id_or_a_launched_one() {
-        let fixed = PROCESSES.iter().chain(&STRESS).map(|entry| entry.0);
+        let fixed = PROCESSES.iter().chain(STRESS).map(|entry| entry.0);
         let services = [DISPLAY, INPUT, SHELL, FILES, NET, ECHO, USERS, SELFTEST];
         let mut taken: Vec<u32> = fixed.chain(services).collect();
         taken.extend((BLOCK..).take(MAX_BLOCKS));

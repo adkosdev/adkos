@@ -187,15 +187,7 @@ fn blocks(partition: adkos_gpt::Partition) -> u64 {
 }
 
 fn confirm(table: &mut adkos_gpt::Table, whole: &mut Whole, token: u64) -> Result<(), ()> {
-    if token == 0 {
-        return Ok(());
-    }
-    let trying = table.slots().find_map(|(index, partition)| {
-        let slot = adkos_gpt::Slot::from_attributes(partition.attributes);
-        (slot.trying && partition.token() == token)
-            .then(|| (index, slot.confirmed().attributes(partition.attributes)))
-    });
-    let Some((index, attributes)) = trying else {
+    let Some((index, attributes)) = table.confirmation(token) else {
         return Ok(());
     };
     let mut line = Text::<64>::new();

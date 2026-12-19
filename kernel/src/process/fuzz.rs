@@ -271,7 +271,11 @@ fn random_system_calls_never_panic_or_leak() {
             match random.next() % 32 {
                 0 => {
                     let number = random.next() % CALLS;
-                    let _ = system.syscall(caller, &mut machine, number, arguments);
+                    if let Outcome::Return(result) =
+                        system.syscall(caller, &mut machine, number, arguments)
+                    {
+                        assert_ne!(Error::decode(result), Err(Error::Unknown), "call {number}");
+                    }
                     let _ = system.syscall(caller, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
                 }
                 1 => machine.store(random.next() % 4, random.pick(&VALUES)),

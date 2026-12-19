@@ -31,6 +31,8 @@ use adkos_elf::{Executable, Machine};
 use adkos_keys::{List, Verdict};
 use uefi::{Firmware, Handle, PAGE, PAGE_SIZE, Status, SystemTable};
 
+const _: () = assert!(Machine::X86_64.page_size().get() == PAGE);
+
 /// How long a boot error stays on the screen before the loader returns to
 /// the firmware, which often clears the screen at once with its own message.
 const ERROR_SECONDS: usize = 60;

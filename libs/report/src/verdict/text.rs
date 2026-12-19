@@ -14,7 +14,7 @@ use crate::records::Function;
 
 /// The keys of the verdict section: whether each install mode would work,
 /// then each minimum the machine misses, with how to fix it.
-pub const VERDICT_KEYS: [&str; 6] = [
+pub const VERDICT_KEYS: &[&str] = &[
     "strict",
     "no-iommu",
     "iommu",

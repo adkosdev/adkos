@@ -505,9 +505,12 @@ the shared check once instead of every scenario.
   `scenario keeps_the_serial_port_quiet`.
 - Outside test mode the kernel's own lines about a program carry no number
   the program chose (its exit code, faulting address, stack or the handles
-  it named), each process gets at most one audit line a second, and a
-  launched program's end is told to its parent alone:
+  it named), a process and the programs it launched get at most one audit
+  line a second together, and a launched program's end is told to its
+  parent alone:
   `kernel/src/process/tests.rs::outside_test_mode_audits_carry_no_chosen_number_and_are_rate_limited`,
+  `kernel/src/process/tests.rs::delta_1_a_parent_cannot_write_one_audit_line_per_child_it_runs`,
+  `kernel/src/process/tests.rs::outside_test_mode_children_alive_together_share_their_parents_audit_line`,
   `kernel/src/lib.rs::outside_test_mode_a_run_reports_no_number_the_program_chose`,
   `kernel/src/process/tests.rs::outside_test_mode_a_childs_end_is_told_only_to_its_parent`,
   `scenario keeps_the_serial_port_quiet`.
@@ -600,6 +603,15 @@ the shared check once instead of every scenario.
   `libs/disk/src/ahci/tests.rs::a_disk_without_48_bit_addresses_is_refused`,
   `libs/disk/src/nvme/tests.rs::a_format_with_metadata_is_refused`,
   `fuzz nvme_answers`, `fuzz ahci_answers`.
+- Whatever ACPI tables a valid root table lists, with any entries at any
+  address, and whatever SMBIOS tables follow, every reader the loader and
+  the kernel use on them returns without a panic; when no other PCI
+  segment is found every ECAM region and IOMMU unit they give is on
+  segment 0, as the kernel then assumes; every PCI configuration dword
+  read through the ECAM regions kept lies inside them, above the first
+  MiB and outside memory; and the chipset's port blocks and a console
+  UART behind ports end inside the port space:
+  `fuzz acpi_tables`.
 - Whatever a fake TPM or a device on its bus answers never panics the
   readers of TPM answers and sealed blobs, an answer's declared size is used
   only once checked, and no answer that should carry the TPM's HMAC is
