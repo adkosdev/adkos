@@ -39,7 +39,8 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     ("boot/src/uefi.rs", 53, BOOTS),
     ("boot/src/usb.rs", 2, "scenario types_on_a_usb_keyboard"),
-    ("boot/src/x86_64.rs", 8, BOOTS),
+    ("boot/src/x86_64.rs", 7, BOOTS),
+    ("boot/src/x86_64/port.rs", 1, BOOTS),
     (
         "core/src/heap.rs",
         5,
