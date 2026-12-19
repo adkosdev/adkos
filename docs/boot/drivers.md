@@ -1,0 +1,464 @@
+# Drivers, DMA, PCI and USB
+
+Part of [boot](../boot.md). User-space drivers, the DMA guard at the handover, PCI and disks, and USB.
+
+## Drivers in user space
+
+Drivers are ordinary processes that hold device handles, so a driver only
+reaches the hardware it was given and a bug in it cannot touch the kernel.
+
+- **Display.** Before printing, the loader switches the graphics output to
+  the screen's native resolution, from the first detailed timing of its
+  EDID, when exactly one output has an EDID and a 32-bit RGB or BGR mode of
+  that size exists whose framebuffer is at most 64 MiB; otherwise it keeps
+  the firmware's mode. The loader reads the UEFI graphics output mode (32-bit RGB or
+  BGR framebuffers; anything else is reported as no display) and passes base,
+  size, width, height and stride in the boot information. The kernel wraps it
+  in a display object: `describe` returns the geometry and `map` maps the
+  framebuffer into the caller at a random address, writable, never
+  executable and write-combining: every CPU loads a page attribute table whose
+  entry 1 is write-combining, as Linux does, since the firmware leaves a
+  framebuffer uncached and drawing a full screen one write at a time is slow.
+  Device pages are marked so that tearing a process down never frees them.
+  A system call never copies to or from a page mapped write-combining or
+  uncached, the framebuffer or a driver's registers: it fails with a bad
+  address, since the kernel would reach that page through the physical
+  window, which maps it write-back or, for registers past the end of the
+  memory map, not at all.
+  The `display` program checks the mapping by painting the background once
+  and reading a sample of it back, so nothing but the background shows
+  before the text. The kernel logs `adkos: driver display process=<id>` when it
+  starts it. In test mode, where its argument carries the test flag, it
+  then times drawing in milliseconds of the system clock: the paint
+  above, every cell of the empty grid drawn once, and 16 lines of digits
+  written on a full grid, each scrolling every row (what a line costs once
+  the console has filled, its own glyphs and cursor included), then clears
+  the screen and starts the grid again, and logs `display timing
+  paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`. A scroll draws only the
+  cells that change and never reads the framebuffer back.
+- **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
+  read right and `port_out` the write right, and the kernel performs the
+  access, so no process gets I/O privilege. `input` gets the PS/2
+  controller (read and write) and its interrupt line when the ACPI FADT
+  says the machine has one: its 8042 flag is set, or the FADT predates
+  ACPI 2.0 or is too short to hold the flag, or there is no FADT; a
+  hardware-reduced FADT has no legacy devices. Without one, the kernel logs
+  `adkos: no ps/2 controller` and `input` gets an empty range of ports in
+  its place. Only where the serial port is a full console (see
+  [Serial console](self-test.md#serial-console)) does `input` also get the serial port
+  (read only, the kernel still writes logs there) and its line. `input`
+  sleeps until one of them interrupts, polling every 10 ms only for a port
+  whose line it did not get, translates PS/2 scancodes (set 1, US layout
+  with shift) and sends each key to the shell as `key` events of the
+  `input` protocol (`idl/input.adl`). The arrows, home, end and delete
+  become the VT sequences a serial terminal sends for them, so the shell
+  reads the keyboard and the serial port the same way.
+
+- **Text on screen.** After its self-test, which leaves the framebuffer in
+  the terminal's background color, `display` becomes the text terminal: it
+  receives text over a one-way channel (the `screen` protocol,
+  `idl/screen.adl`) and draws it with the adkos terminal font
+  (`libs/console`: 10x22 pixels from IBM Plex Mono, with 16 levels of
+  antialiasing), inside a margin of 24 pixels (97x32 cells at 1024x768 and
+  187x46 at 1920x1080; everything is scaled 2x when the screen would hold
+  more than 192x64 cells), wrapping long lines and scrolling. The text is
+  UTF-8 and may carry the small set of VT escape sequences that
+  `libs/console` documents: ink and paper colors, cursor moves along the
+  line, erasing the rest of a row and clearing the screen. A character the font lacks is drawn as `?`. The
+  shell sends only its own prompt and echo with escape sequences: text it
+  prints from files, network peers or services passes through
+  `adkos_console::printable`, which turns every control character into
+  `?`, so that text cannot move the cursor, change colors, erase what is
+  shown or draw the amber prompt. The only other writer, `selftest`, shows
+  the names of the kernel's checks.
+  Scrolling moves the pixels of the text area up one row in a single copy
+  and paints the last row, instead of redrawing glyphs.
+
+  The look is the terminal's only theme, dark and drawn from the project's
+  site, with square shapes and no rounded corners: text `#E6EBF0` on
+  `#10151D`, the cursor a thin teal bar (`#4DB6A2`), amber `#E0A548` for
+  the prompt and red `#EE7A70` for errors. The sixteen colors are listed
+  in `adkos_console::PALETTE`; the dark entries 9 to 14 are meant as
+  paper, the background of a highlighted block. The shell sends every
+  line it prints to the screen as well as to the console, which reaches the
+  serial port only where it is a full console. It echoes
+  what is typed as it is typed, with the line editor of `libs/console`:
+  backspace, delete, the arrows to move and to go through the last 32 lines,
+  home and end. Secrets typed at a prompt are not echoed and not kept.
+
+The boot scenarios take a QEMU screen dump after the shell session and compare
+every pixel of the lines it printed that are still on screen with the font:
+a pixel the font covers must differ from the background, and the others not.
+
+**Legacy interrupts.** The kernel keeps the MADT's I/O APICs and its ISA
+overrides (the line's global interrupt and its polarity and trigger). It
+routes ISA line 1 (PS/2 keyboard) and the console UART's line from the SPCR
+table (4 on a PC; the kernel enables its receive interrupt) to two vectors owned by `input`, aimed at the boot CPU, and hands
+them over as interrupt handles. `input` turns on the controller's keyboard
+interrupt, drains both devices, checks that nothing is left, and only then
+blocks on both handles. Without ACPI (or an I/O APIC) it falls back to polling
+every 10 ms.
+
+PCI devices without MSI-X but with plain MSI (AHCI on q35) get one vector
+programmed into the capability, with INTx turned off. `ahci` enables the
+port's completion and task-file-error interrupts and sleeps on its handle
+between checks.
+
+Not done yet: there is one keyboard layout.
+
+## DMA at the handover
+
+Until ExitBootServices the firmware alone guards memory from DMA. The loader
+then keeps every IOMMU unit blocking until the kernel takes it over, as the
+list below says. It reads PCI configuration space, to find display and USB
+controllers and the bridges in front of devices, only through the ECAM regions
+that the MCFG table lists for segment 0 below the CPU's physical limit, at their
+own address as the firmware maps them, and prints `pci config=ecam`. A region
+is kept only where its buses' registers lie above the first MiB and outside
+every range of the UEFI memory map other than device registers and the
+firmware's reserved space, and share no bus and no address with another
+region; without a memory map no region is kept. The legacy
+`0xcf8`/`0xcfc` ports are never used. Without such a region it prints
+`pci config=none` and sees no PCI function, so every step that needs one fails
+closed: no unit is left to the display, no reserved region is mapped for a
+device behind a bridge, and no USB controller is taken from the firmware.
+
+
+- **Before ExitBootServices**, with the kernel and initrd already read, it
+  builds tables for each VT-d unit of segment 0 in pages it marks as the
+  kernel's, which the kernel never reuses: a root table that lists no
+  device, so every device faults, except each device a reserved memory region
+  (RMRR) of the DMAR table lists, which is mapped to that region at the
+  region's own address, as the firmware needs for an integrated GPU's stolen
+  memory or its USB keyboard emulation. A region is mapped only when it
+  covers whole pages that the UEFI memory map reports as kept by the
+  firmware, so no device reaches memory the loader or the kernel uses. It
+  prints `iommu units=N ready to block`. While the boot framebuffer is shown, a unit whose whole scope is
+  display controllers is left as the firmware set it, as the kernel leaves it.
+  For each AMD-Vi unit of segment 0 it builds a device table whose entries
+  are all valid with reads and writes refused, with its command buffer and
+  event log; the unity ranges of the IVRS table (IVMD) are not mapped.
+- **Right after ExitBootServices**, it first takes every xHCI and EHCI
+  controller from the firmware's USB legacy support (the `USBLEGSUP`
+  handover Linux and Windows make at boot), waiting about a second for the
+  firmware to let go and then clearing its ownership regardless, and turns
+  the firmware's USB SMIs off: firmware code in system management mode that
+  still drives a USB keyboard would otherwise wait forever for DMA the
+  blocked unit refuses, and the machine would stop. It reads and writes a
+  controller's registers only below the CPU's physical limit and where the
+  firmware's memory map lists nothing but device registers, so a device
+  that declares its registers on memory, the kernel's image among it,
+  cannot make the loader write there; a controller with a refused register
+  is left to the firmware.
+- **Then**, before it enters the kernel, it points
+  each unit at those tables and turns translation on, or swaps them in under
+  translation the firmware left on; an AMD-Vi unit is turned off, given its
+  tables and turned on again, since its base registers may not change while
+  it runs, and then told to drop every device table entry it cached (one
+  `INVALIDATE_IOMMU_ALL` where the unit offers it, else one command per
+  device ID), since an entry the firmware left could otherwise keep translating into memory
+  the kernel reuses; the kernel does the same when it swaps in its own
+  table. An invalidation queue the firmware left
+  on is first emptied and turned off, since the driver invalidates through
+  registers until the kernel starts its own queue. Doing it after the call
+  means no firmware code can turn the unit off again on its way out, and
+  between the call and this step only the loader's own code runs.
+
+The kernel's VT-d and AMD-Vi drivers are the ones the loader uses
+(`libs/iommu`). The
+kernel then closes the rest of the window in two steps. Before either, it stops the boot when
+the ACPI tables list a PCI segment other than 0 (in any MCFG, DMAR or IVRS
+table), or cannot be read to tell: it reaches only segment 0, so a device on
+another segment would keep its DMA. It prints `stopped: devices on a PCI segment other
+than 0 could reach memory` with the segment or the table error. A machine
+without ACPI tables has segment 0 alone.
+
+1. **Bus mastering off.** The first thing `core` does once it has its
+   descriptor tables, before it has a frame allocator, is find the ECAM
+   region in the MCFG table (see "PCI and disks"), walk PCI and clear bus
+   mastering on every endpoint (header type 0) that has it, and print
+   `bus mastering stopped functions=N`. Without an ECAM region it sees no
+   function, so a machine without ACPI stops none. Bridges keep forwarding for the
+   endpoints below them. Three kinds keep it: the AMD-Vi function (class
+   `0x0806`), which reads its own tables; USB controllers (class `0x0c03`),
+   for the `xhci` driver and because the firmware may still emulate the PS/2
+   keyboard that `input` reads through an OHCI or UHCI controller, which the
+   loader does not take; and, while the boot
+   framebuffer is shown, display controllers, which may scan it out of
+   memory. A driver's device gets bus mastering back only once an IOMMU
+   isolates it (see "PCI and disks"), and
+   the isolation probe turns it on only for its own check. The probe runs
+   only in an image built for the boot scenarios, never in one that ships,
+   when QEMU's `edu` device (1234:11e8) is present, before any driver gets
+   DMA, on registers claimed before any driver's as a driver's are, so
+   never on memory or another device's registers: it copies a page through
+   a mapping, then sends a stray DMA, and prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
+   DMA is not seen blocked, or the probe cannot run on a machine with an
+   IOMMU (`iommu probe unavailable`), the kernel no longer trusts the IOMMU:
+   no driven device gets DMA or counts as isolated, outside test mode.
+2. **Units block.** Once the kernel has read the DMAR and IVRS tables and
+   started interrupt remapping, it turns every unit it started on with its
+   own tables, which hold no device yet, so every device faults until it is
+   isolated for a driver: an empty VT-d root table, or an AMD-Vi device table
+   whose entries are valid with reads and writes refused. It prints
+   `iommu units=N active=yes blocking=N pre-boot=yes|no translating=N`,
+   where `translating` counts the VT-d units that already translated when the
+   kernel took them (through the loader's tables, or the firmware's). A VT-d
+   unit whose whole scope resolves to display controllers is left as the
+   loader or firmware set it while the boot framebuffer is shown, since the
+   kernel's own tables do not map the reserved memory regions an integrated
+   GPU scans out of. For the same reason a USB controller behind a blocking
+   unit no longer serves the firmware's keyboard emulation.
+
+The kernel never turns firmware protection off before its own blocking tables
+are in place. On VT-d, translation the firmware left on stays on: the kernel's
+root table is swapped in under it, and only once the unit translates through
+it are the protected memory regions (PLMR, PHMR) released, which would also
+block the DMA the kernel maps into them. `pre-boot` reports whether the
+firmware announced DMA protection before the handover (the DMAR flag
+`DMA_CTRL_PLATFORM_OPT_IN`, or the IVRS `IVinfo` bit for DMA remapping); the
+order above already keeps it, so nothing else depends on it. An AMD-Vi unit
+that runs the loader's tables is adopted as it is: the kernel checks that its
+device table, command buffer and event log have the driver's sizes and lie in
+kernel memory, takes them as its own and never turns the unit off. Any other
+AMD-Vi unit the firmware left on is turned off for a moment while new tables
+are installed, with bus mastering already off; `translating` counts adopted
+AMD-Vi units too. What stays open is in
+[Known debt](../debt.md#known-debt).
+
+## PCI and disks
+
+At boot the kernel walks PCI configuration space (every bus, function 0 and
+the others of multi-function devices) and lists each function under `/dev`
+as `pci-BB:DD.F` with its vendor, id and class. It reaches configuration
+space only through the ECAM regions that the ACPI MCFG table lists for segment
+0 inside the first 4 GiB (up to 8, which share no bus and no address, each
+above the first MiB and outside every range of the memory map that is not
+reserved, so a table that lies cannot aim configuration writes at the
+kernel's memory or at another bus), in the physical window, as it reaches the IOMMU
+registers, and prints `pci config=ecam` before its first walk. The legacy
+`0xcf8`/`0xcfc` ports are never used: without an ECAM region the kernel prints
+`pci config=none`, sees no PCI device and starts no driver (a machine without
+ACPI, which adkos does not support, boots that way). Nothing reads past the
+first 256 bytes yet. One lock serializes every access. The region is one of the kernel's own registers, so no driver can
+claim it as a BAR.
+
+- **Supervisor.** Every driver and service is supervised. When one is
+  killed, the kernel first clears bus mastering on the PCI device it was
+  given, so the device can no longer write into memory that is about to be
+  freed, and has the IOMMU drop the driver's mappings. If the IOMMU cannot,
+  the kernel keeps every frame of that process until reboot instead of
+  reusing memory the device may still reach, and leaves bus mastering off.
+  Then it starts the same program again, up to three times, with the same
+  handle table: its channel ends never close, so its peers keep their
+  handles and simply wait. Bus mastering comes back for the new instance,
+  which resets its device before using it. A clean exit is never restarted,
+  and neither is `users`, whose count of wrong disk secrets lives in its memory.
+  The boot check supervises the code-writing fault program with two restarts
+  and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
+- **Start-up failures.** A device driver that cannot bring its device up
+  says which step failed before it exits, for example `nvme failed at
+  enable: WouldBlock` (the controller never reported ready) or `xhci failed
+  at firmware handoff: TimedOut` (the firmware kept the controller). Each
+  driver tags its calls with `adkos_user::driver::Step` (`registers`,
+  `capabilities`, `memory`, `reset`, `enable`, `firmware handoff`, `queues`
+  and the like), so a boot log from real hardware tells why a device was
+  left unused.
+- **Block driver.** For every legacy virtio block device (`1af4:1001`, up to
+  four) the kernel sizes its I/O BAR with I/O decoding off, turns decoding on
+  once the BAR is claimed and starts a `block` process with a ports handle for that BAR, a DMA handle and the
+  console. Ports accept 1, 2 and 4 byte accesses, aligned and inside the range.
+  A BAR below port `0x1000`, where the chipset's own ports live (PCI
+  configuration among them), past the last port, with a size that is not a
+  power of two, or over ports already claimed for another device, the power
+  management, timer and event blocks the FADT lists (in their extended form
+  when it is given, each rounded out to 128
+  ports, which also covers Intel's TCO watchdog) or the I/O BAR of a function
+  no driver takes is refused:
+  its I/O decoding stays off and the device gets no driver. The same holds
+  for the virtio network device. A device behind a bridge must also keep its
+  BARs inside the I/O, memory or prefetchable window of every bridge up to
+  bus 0, so a pluggable device cannot reach the chipset's ports or
+  registers; a device on bus 0 is part of the chipset and trusted to report
+  its BARs, and one on a bus no bridge leads to gets no driver.
+- **Device registers.** A memory BAR (NVMe, AHCI, xHCI) is handed to a
+  driver only if it starts on a page, ends below 2^52 (page table entries
+  ignore the bits above, so a higher address would alias RAM), and its pages
+  reach no region of the firmware's memory map (reserved regions included,
+  such as the PCIe configuration window or the firmware's flash), none of the
+  kernel's own registers (local APIC, I/O APICs, every IOMMU unit the
+  firmware lists, TPM, the chipset range from `0xfec00000` to 4 GiB), not
+  the boot framebuffer, no BAR already claimed and no BAR of a function no
+  driver takes. Before any claim the kernel sizes every BAR of each such
+  endpoint, those past a gap in a device's functions included, with its
+  decoding off and restores it; bridges, host bridges and IOMMU functions
+  are not sized. The device's decoding is
+  off while it is sized and is turned on only once its BAR is claimed.
+  Otherwise its decoding and bus mastering stay off, the kernel prints
+  `registers refused` with its address, and the device gets no driver.
+- **Drivers.** Each device given a driver is logged as `adkos: driver
+  <name> for <bus>:<device>.<function> process=<id> isolated=yes|no`, where
+  `isolated` says whether the IOMMU gave it a domain of its own that holds
+  its DMA back (never for a virtio device, see below), and each
+  disk that test mode or a closed boot leaves off as `adkos: driver <name>
+  for <address> off`.
+- **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
+  once an IOMMU has isolated it and interrupts are remapped; a machine
+  without an IOMMU gives no driver DMA. Otherwise the kernel turns its bus
+  mastering, memory and I/O decoding off, prints
+  `dma refused` with its address, and the driver gets no DMA. A DMAR or IVRS
+  table the kernel cannot read still counts as an IOMMU, and then no device
+  falls back to an include-all unit; neither does any device once a unit's
+  scope lists a bridge, or a device behind one, that the kernel cannot find at boot, so only
+  explicitly scoped devices get DMA. A virtio device, which the base drives
+  only through the legacy transport, cannot ask for its DMA to go through
+  the IOMMU (`VIRTIO_F_ACCESS_PLATFORM` is past the legacy transport's 32
+  feature bits), so a hypervisor such as QEMU lets it bypass the IOMMU and
+  no domain holds it back: the kernel gives it DMA only where a device the
+  IOMMU cannot isolate would get it, in test mode, or on a machine without
+  an IOMMU in an install or `no-iommu` boot
+  (`refuses_dma_to_legacy_virtio_behind_an_iommu`). Outside test mode, a
+  virtual machine with an IOMMU thus needs an emulated NVMe or AHCI disk
+  until the modern transport comes ([Known debt](../debt.md#known-debt)).
+- **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
+  contiguous frames, clears them, maps them writable and never executable at
+  a random address, and returns their physical address too. They are freed
+  with the process.
+- **Driver.** `block` sets up one virtqueue and sends each request as one
+  descriptor chain, polling the used ring. It reads the first page, reports the
+  size, the start of sector 0, the disk's model and the last four characters
+  of its serial number (`block ok sectors=… first=… serial=… model=…`, the model last so text in it cannot stand for another field; the
+  whole serial never goes to the log), then serves the `block` protocol of
+  `idl/block.adl` (`adkos_user::block`): `size`, `read`, `write` and
+  `flush` travel on a lane (`user::lane`, the `lane` protocol of
+  `idl/lane.adl`: two 8 KiB shared-memory rings per client with `kick` on the
+  channel as the doorbell). Sectors travel inside the messages, up to 7 per call, so the
+  protocol works with copies alone; a local client such as `files` lends one
+  shared page with `buffer` on the channel, and then up to 8 sectors per call
+  move through that page instead. The driver answers `hello` too. A client that sends what does not
+  decode gets an error, and one that stops reading its answers only loses
+  them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
+  and move each request in one command. What their controllers and disks
+  report is read in `libs/disk`, tested and fuzzed on the host: `nvme`
+  takes a namespace only in an LBA format it lists with 512-byte sectors
+  and no metadata (formats past 16 included), and `ahci` a disk only with
+  48-bit addresses, since it sends only 48-bit commands, 512-byte logical
+  sectors and no more sectors than ATA allows, so every sector number fits
+  the 48 bits a command carries.
+  `identity`, asked on the channel
+  and never on the lane, answers the model and serial number each driver
+  read once at start: `nvme` from the Identify Controller data, `ahci` from
+  `IDENTIFY DEVICE` on the first port whose link is up and whose device
+  signs as an ATA disk once FIS receive is on (some controllers, QEMU's
+  among them, take the signature only then, so a disk the firmware never
+  touched is still found), and `block` from a `VIRTIO_BLK_T_GET_ID` request, which
+  gives a serial number and no model (none if the device refuses it); the
+  scenarios give every scratch disk the serial number `adkos`. `flush` answers once the disk's
+  write cache is on stable storage: a virtio flush request when the device
+  offers `VIRTIO_BLK_F_FLUSH` (without it the device writes through and
+  nothing is sent), the NVMe flush command, or ATA `FLUSH CACHE EXT`, each
+  given up to 60 s. A request that times out may still own the driver's
+  buffers, so the driver then refuses every later request. The device is reset
+  before the driver exits, so it can no longer reach the DMA memory that is
+  freed with the process.
+
+Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
+with interrupt remapping where every unit supports it). While interrupts are
+not remapped, a driver's device behind an IOMMU gets no DMA and no memory or
+I/O decoding, since its writes could otherwise inject any interrupt; the limits are
+in [Known debt](../debt.md#known-debt). Without an IOMMU a device with bus
+mastering could reach any memory, so such a machine gives no driver DMA: the
+kernel and user mode run, and its disk, network and USB drivers start but
+cannot reach their devices. Every QEMU scenario therefore boots with an IOMMU
+(Intel unless it picks AMD), except `refuses_dma_without_an_iommu` and
+`boots_without_acpi`, which check that the drivers start without DMA, and
+those of test mode and the install image that check a machine without one.
+Their scratch disk is an NVMe one unless a scenario picks another, and their
+ESP and network card are modern virtio devices, which no driver takes; a
+scenario that needs the network or a virtio disk picks legacy virtio ones,
+which get DMA only in test mode or without an IOMMU.
+Without KVM, QEMU may leave the Intel IOMMU's extended interrupt mode off;
+the kernel then remaps no interrupts for an x2APIC CPU (`-cpu max`), and
+such a machine gives no driver DMA.
+
+Not done yet: devices that are not legacy virtio.
+
+## USB (xHCI)
+
+The kernel starts one `xhci` per xHCI controller (class 0x0c03, interface
+0x30, BAR 0), as process 17 and then 26 upward, so up to 75, the ids
+below the first program the shell launches (100): every controller
+that gets DMA once the disks and the network device are isolated, or else
+only the first whose registers it can claim, which then logs why it cannot
+work. Functions past a gap in a device's functions count here, because the
+CPU's own USB controller often follows a missing function. A chipset often
+puts its USB and SATA controllers in one group that cannot be split: the
+disk controller is isolated first, so a normal boot gives that USB
+controller no DMA, while test mode, which relaxes that rule and starts no
+disk driver, drives it (see [Self-test](self-test.md#self-test)). EHCI,
+OHCI and UHCI controllers get no driver, so their registers are reserved like
+those of any function no driver takes. The controller
+comes as an uncached register handle, with DMA, its MSI-X vector and the same
+write end of the key channel that `input` uses, so the shell reads keys from
+every keyboard without knowing where they come from. The driver:
+
+- takes the controller from the firmware (USB legacy support capability),
+  resets it, sets up to eight device slots, the device context array (with the
+  scratchpad pages the controller asks for in HCSPARAMS2, 4 KiB each, listed
+  in a one-page array and so at most 512; a controller that asks for more, or
+  that asks for any without taking 4 KiB pages, is refused), a 64-entry
+  command ring and one event ring segment on interrupter 0, and starts it
+  with interrupts on;
+- powers every root port the reset left off (controllers with port power
+  control) and waits 200 ms for devices to show up;
+- resets every connected port that is not yet enabled, waits the 10 ms
+  reset recovery of USB 2.0, then enables a slot and addresses the device
+  with its port speed; for a full-speed device it reads the first 8 bytes of
+  the device descriptor and, when the control endpoint takes larger packets
+  (16, 32 or 64 bytes), tells the controller with Evaluate Context, since a
+  longer reply would otherwise end as babble; any other size, which USB 2.0
+  does not allow, leaves the device unused (`libs/hid`, tested on the host);
+- reads the configuration descriptor and looks for a HID boot keyboard
+  interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
+  sets the configuration, the boot protocol and idle rate 0, and configures
+  that endpoint;
+- keeps one 8-byte report request queued, and for each report sends every
+  key that was not down in the previous one (US layout with shift, and the
+  arrows, home, end and delete as VT sequences, as `input` sends them).
+
+It sleeps on its interrupt between events, or polls every 10 ms when it
+was given none. It logs, so a test mode report can say what each controller found:
+`xhci ok ports=<n> version=<x.yy> scratchpad=<pages> interrupts=yes|no`
+once the controller runs; for every device it addresses, `xhci device
+port=<port> speed=low|full|high|super|super-plus id=<vendor>:<product>
+class=<class> interfaces=<class>.<subclass>.<protocol>` for up to three
+interfaces (each one's first alternate setting, as many as fit the line), the port being the root port and each hub port below it, as
+`5.2`; then what it made of it, `xhci hub`, `xhci keyboard`, `xhci storage`
+or `xhci unused port=<port>`; and for a device it could not set up, `xhci
+port=<port> skipped at <stage>: <error> code=<completion code>`, the stage
+being `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
+`storage` or, for a hub's port, `hub port`, and the code that of the last
+transfer or command the controller failed (0 for none). The `types_on_a_usb_keyboard`
+scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
+expects both driven, waits for `xhci keyboard port=` from the second, types
+`get sys mem free` through the QEMU monitor, and expects `xhci first key`
+and the shell's echo of the line.
+
+Hubs are enumerated (five tiers, eight devices; the first keyboard found
+is used): USB 2 hubs, and USB 3 hubs, which the driver reads through their
+USB 3 hub descriptor and tells their depth (SET_HUB_DEPTH), the place their
+port takes in the route string of the devices below them, and whose ports
+get a warm reset, which also brings back a link left inactive. A device below a
+USB 3 hub is addressed with the SuperSpeed speed id even when it runs
+faster, since such a hub reports a faster port only in its extended port
+status. No scenario runs a USB 3 hub, because QEMU's hub is USB 1.1; the
+descriptor is tested on the host (`libs/hid`). Bulk-only
+mass storage is probed: the driver reads its capacity and first sector, but
+nothing mounts it yet. With `selftest` the driver also serves the stick's
+reports zone ([Self-test](self-test.md#self-test)), reading and writing it with SCSI
+READ (10), WRITE (10) and SYNCHRONIZE CACHE (10) between keyboard events.
+The `reads_usb_storage_behind_a_hub` scenario puts a keyboard and a disk
+behind a hub and expects both.
+
+Not done yet: mounting mass storage, other HID devices,
+key repeat, and keyboards that only speak the report protocol.
