@@ -1,3 +1,6 @@
+//! Ports (2): the ACPI PM timer at the port the FADT gives, and the legacy PIC's two mask ports,
+//! written once so that it raises nothing.
+//!
 //! Attack: none, drives the processor or firmware state it set up itself
 //!
 //! Size: at most 310 code lines

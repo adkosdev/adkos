@@ -28,6 +28,7 @@ mod markers;
 mod miri;
 mod nightly;
 mod outdated;
+mod ports;
 mod power_cuts;
 mod qemu;
 mod raw_bytes;
@@ -162,10 +163,10 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, hidden characters, doc lines, idl --check,
-             size, guarantees, limits, power cuts, attack map, lint, deny,
-             unused, vet, build-time and host unit tests: minutes, for every
-             pull request
+  ci-fast    conflict markers, hidden characters, doc lines, port use,
+             idl --check, size, guarantees, limits, power cuts, attack map,
+             lint, deny, unused, vet, build-time and host unit tests: minutes,
+             for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -338,6 +339,7 @@ fn ci_fast() -> Result {
     hidden_chars::check(&texts)?;
     clocks::check(&texts)?;
     doc_lines::check(&texts)?;
+    ports::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     let since = std::env::var("ADKOS_SIZE_SINCE")
         .ok()
