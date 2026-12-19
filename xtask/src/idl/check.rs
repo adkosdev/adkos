@@ -2,9 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::parse::{Decl, Field, Member, Method, Position, Protocol, Scalar, Size, Type, Variant};
+use super::parse::{
+    Decl, Deprecation, Field, Member, Method, Position, Protocol, Scalar, Size, Type, Variant,
+};
 use super::rust::camel;
 use super::{Error, MAX_BODY, MAX_HANDLES, TEST_IDS};
+
+/// The most members of a `bits`, as many as a WIT `flags` holds, so that
+/// every protocol stays translatable to WIT for WebAssembly.
+const MAX_FLAGS: usize = 32;
 
 /// The longest list a generated Kani proof decodes.
 pub const PROOF_LIST: u64 = 4;
@@ -356,6 +362,77 @@ fn since(protocol: &Protocol, at: Position, level: Option<u64>) -> Result<(), Er
     }
 }
 
+/// An item beside a deprecated one, of the same kind and in the same list,
+/// that may be named as its replacement.
+struct Sibling<'p> {
+    name: &'p str,
+    since: Option<u64>,
+    deprecated: Option<u64>,
+}
+
+impl<'p> Sibling<'p> {
+    fn new(name: &'p str, since: Option<u64>, deprecated: Option<&Deprecation>) -> Self {
+        Self {
+            name,
+            since,
+            deprecated: deprecated.map(|deprecated| deprecated.level),
+        }
+    }
+}
+
+/// A deprecation starts no earlier than its item, at a level that fits in
+/// a `u32`, and names as the item to use instead a sibling that exists by
+/// then and is not deprecated itself at that level.
+fn deprecation<'p>(
+    protocol: &Protocol,
+    item: (&str, Option<u64>),
+    deprecated: Option<&Deprecation>,
+    mut siblings: impl Iterator<Item = Sibling<'p>>,
+) -> Result<(), Error> {
+    let Some(deprecated) = deprecated else {
+        return Ok(());
+    };
+    let (at, level) = (deprecated.at, deprecated.level);
+    since(protocol, at, Some(level))?;
+    let start = item.1.unwrap_or(protocol.since);
+    if level < start {
+        return Err(Error::at(
+            at,
+            format!("{} cannot be deprecated before level {start}", item.0),
+        ));
+    }
+    let Some(instead) = &deprecated.instead else {
+        return Ok(());
+    };
+    let usable = siblings.any(|other| {
+        other.name == instead
+            && other.since.unwrap_or(protocol.since) <= level
+            && other.deprecated.is_none_or(|gone| gone > level)
+    });
+    if usable {
+        return Ok(());
+    }
+    Err(Error::at(
+        at,
+        format!(
+            "{instead} must be another entry beside {}, present and not deprecated at level {level}",
+            item.0
+        ),
+    ))
+}
+
+/// The first member or variant is the default: it exists at every level
+/// and is never deprecated.
+fn undeprecated_default(n: &str, deprecated: Option<&Deprecation>) -> Result<(), Error> {
+    match deprecated {
+        Some(deprecated) => Err(Error::at(
+            deprecated.at,
+            format!("the first entry of {n} is its default and cannot be deprecated"),
+        )),
+        None => Ok(()),
+    }
+}
+
 fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
     let size = |size: &Size| match size {
         Size::Number(0) => Err(Error::at(at, "a maximum must be at least 1".into())),
@@ -394,6 +471,11 @@ fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<()
     for field in fields {
         name(field.at, &field.name, is_snake(&field.name), "field")?;
         since(protocol, field.at, field.since)?;
+        let siblings = fields
+            .iter()
+            .map(|other| Sibling::new(&other.name, other.since, other.deprecated.as_ref()));
+        let this = (&field.name[..], field.since);
+        deprecation(protocol, this, field.deprecated.as_ref(), siblings)?;
         ty(context, field.at, &field.ty)?;
         if !seen.insert(&field.name) {
             return Err(Error::at(
@@ -433,6 +515,16 @@ fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<()
 fn method(protocol: &Protocol, context: &Context, method: &Method) -> Result<(), Error> {
     name(method.at, &method.name, is_snake(&method.name), "method")?;
     since(protocol, method.at, method.since)?;
+    let siblings = protocol.decls.iter().filter_map(|decl| match decl {
+        Decl::Method(other) if other.event == method.event => Some(Sibling::new(
+            &other.name,
+            other.since,
+            other.deprecated.as_ref(),
+        )),
+        _ => None,
+    });
+    let this = (&method.name[..], method.since);
+    deprecation(protocol, this, method.deprecated.as_ref(), siblings)?;
     if method.ordinal >= u64::from(super::CONTROL) {
         return Err(Error::at(
             method.at,
@@ -481,10 +573,22 @@ fn enumeration(
     if members.is_empty() {
         return Err(Error::at(at, format!("{n} has no members")));
     }
+    if bits && members.len() > MAX_FLAGS {
+        return Err(Error::at(
+            at,
+            format!("{n} has more than {MAX_FLAGS} members, more than a WIT `flags` holds"),
+        ));
+    }
     default(protocol, n, members[0].since, at)?;
+    undeprecated_default(n, members[0].deprecated.as_ref())?;
     for member in members {
         name(member.at, &member.name, is_snake(&member.name), "member")?;
         since(protocol, member.at, member.since)?;
+        let siblings = members
+            .iter()
+            .map(|other| Sibling::new(&other.name, other.since, other.deprecated.as_ref()));
+        let this = (&member.name[..], member.since);
+        deprecation(protocol, this, member.deprecated.as_ref(), siblings)?;
         if !seen.insert(camel(&member.name)) {
             return Err(Error::at(
                 member.at,
@@ -529,6 +633,7 @@ fn union(
         return Err(Error::at(at, format!("{n} has no variants")));
     }
     default(protocol, n, variants[0].since, at)?;
+    undeprecated_default(n, variants[0].deprecated.as_ref())?;
     let mut seen = BTreeSet::new();
     let mut tags = BTreeSet::new();
     let mut shape = Shape {
@@ -545,6 +650,11 @@ fn union(
             "variant",
         )?;
         since(protocol, variant.at, variant.since)?;
+        let siblings = variants
+            .iter()
+            .map(|other| Sibling::new(&other.name, other.since, other.deprecated.as_ref()));
+        let this = (&variant.name[..], variant.since);
+        deprecation(protocol, this, variant.deprecated.as_ref(), siblings)?;
         ty(context, variant.at, &variant.ty)?;
         if u32::try_from(variant.ordinal).is_err() || !tags.insert(variant.ordinal) {
             return Err(Error::at(

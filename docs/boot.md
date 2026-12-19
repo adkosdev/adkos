@@ -574,8 +574,8 @@ the TLB but for global pages, without the misses that follow;
 `bhi-cycles`, the branch history clear; left out on an architecture other
 than x86-64), how many times system calls took the lock on the process
 table in the user-mode check (`user-mode-calls`; a call that blocks takes
-it again when it wakes) and how the cycles each time waited for and held
-it spread, in the same form, there and in the stress check
+it again when it wakes) and how the cycles each time waited for it (from
+asking for it, after taking the CPU's event lists) and held it spread, in the same form, there and in the stress check
 (`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
 `stress-lock-hold`, `none` without calls), and how many kernel heap
 allocations each call made, from asking for the lock until its wakes and
@@ -858,7 +858,9 @@ program shows. Those lines name the process and the event alone, never a
 number a program chooses: a program's end reads `process N exited` or
 `process N killed page-fault`, without its exit code, faulting address or
 stack, and an audit reads `process N used a bad handle`, without the handle,
-at most one line for each process each second (`kernel/src/process/audit.rs`),
+at most one line each second for a process and every program it launched,
+together, so a new child brings no fresh allowance
+(`kernel/src/process/audit.rs`),
 and the end of a program another one launched is told to its parent alone;
 test mode keeps the numbers, which the boot scenarios check. What
 programs write to the console (the shell's lines, with any recovery key,
@@ -1048,7 +1050,10 @@ kernel stack of the next thread on every switch.
   points at frame 0, and the frame allocator never hands out the first MiB.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
-  returns in `rax`; negative values are errors. Only `queue`, `submit` and
+  returns in `rax`; values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
+a code the program does not know reads as `Unknown`, never as a value.
+`NO_HANDLE`, −4096, stands where a handle may be absent: `send` and
+`pressure` take it for none, and `receive` writes it when no handle came. Only `queue`, `submit` and
   `exit` are taken this way: every other call is an entry in the process's
   submission queue, a page it names with `queue`, and `submit` runs up to 32
   entries in order and writes their results to the completion queue; each
