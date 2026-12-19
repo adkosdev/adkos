@@ -2225,7 +2225,7 @@ mod tests {
         .into_iter()
         .map(|name| (name, name.as_bytes()))
         .collect();
-        keep(adkos_initrd::archive(&files))
+        keep(adkos_initrd::archive(&files).unwrap())
     }
 
     fn boot(platform: &mut FakePlatform, command_line: &str) -> fmt::Result {
@@ -2417,7 +2417,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
@@ -2726,7 +2726,7 @@ mod tests {
             Err(UserCheckError::Leftovers(1, 0))
         ));
         let mut platform = FakePlatform::new();
-        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
+        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]).unwrap());
         assert!(matches!(
             check_user(&mut platform, missing, 10, 0),
             Err(UserCheckError::MissingProgram("fault"))
@@ -2743,7 +2743,7 @@ mod tests {
             check_stress(&mut platform, initrd(), 10),
             Err(UserCheckError::Unexpected(22, Some(UserOutcome::Exited(1))))
         ));
-        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
+        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]).unwrap());
         assert!(matches!(
             check_stress(&mut FakePlatform::new(), missing, 10),
             Err(UserCheckError::MissingProgram("stress"))
@@ -3300,7 +3300,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
@@ -3338,7 +3338,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: Some(process::Display {
@@ -3380,7 +3380,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&[])),
+            initrd: keep(adkos_initrd::archive(&[]).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
