@@ -204,10 +204,14 @@ fn the_store_vouches_for_exactly_the_signatures_its_anchors_made() {
         let mut changed = ca.signature.to_vec();
         let last = changed.len() - 1;
         changed[last] ^= 1;
+        let mut other_bytes = ca.signed.to_vec();
+        other_bytes[0] ^= 1;
         assert!(
-            anchors
-                .iter()
-                .all(|anchor| !signed_by_store(anchor.key, ca.signed, &changed)),
+            anchors.iter().all(|anchor| {
+                !signed_by_store(anchor.key, ca.signed, &changed)
+                    && !signed_by_store(anchor.key, ca.signed, &ca.signature[1..])
+                    && !signed_by_store(anchor.key, &other_bytes, ca.signature)
+            }),
             "{path}"
         );
         let used = (
