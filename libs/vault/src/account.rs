@@ -215,6 +215,10 @@ pub fn check(
     let key = match crate::unlock(&context, password, machine, sealed, cost) {
         Ok(key) => key,
         Err(crate::Refused::NoMemory) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a count left at one more only makes the next attempt as strict as after one more failure"
+            )]
             let _ = store.write(&counter, &failures.to_le_bytes());
             return Err(NO_MEMORY);
         }
