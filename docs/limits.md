@@ -35,13 +35,13 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Pages no charge may take, kept for the kernel itself | `kernel/src/process.rs::RESERVE_PAGES` | Not tested yet |
+| Pages no charge may take, kept for the kernel itself | `kernel/src/process.rs::RESERVE_PAGES` | `kernel/src/process/tests/quotas.rs::the_free_memory_reserve_holds_against_every_charge_ten_times_over`, `kernel/src/process/tests/quotas.rs::extreme_a_million_requests_at_the_reserve_take_nothing` |
 | A launched program's share of the free memory, one in this many pages | `kernel/src/process.rs::LAUNCH_SHARE` | Not tested yet |
 | Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | Not tested yet |
-| Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | Not tested yet |
-| Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | Not tested yet |
-| Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | Not tested yet |
-| Pages of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA_PAGES` | Not tested yet |
+| Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
+| Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | `kernel/src/process/tests/quotas.rs::shared_memory_over_the_largest_is_refused_whatever_the_free_memory` |
+| Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | `kernel/src/process/tests/quotas.rs::ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room`, `kernel/src/process/tests/quotas.rs::extreme_a_million_mappings_never_pass_the_limit` |
+| Pages of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA_PAGES` | `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused` |
 | Bytes of a program image a launch accepts | `libs/abi/src/lib.rs::MAX_IMAGE` | Not tested yet |
 | Bytes of a signed program: the image and its signature | `kernel/src/process/launch.rs::MAX_SIGNED_IMAGE` | Not tested yet |
 | Program headers of one ELF image | `libs/elf/src/lib.rs::MAX_PROGRAM_HEADERS` | Not tested yet |
@@ -203,6 +203,7 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `core/src/arch/x86_64/interrupts.rs::TABLE_LIMIT`: the interrupt table's size less one, as the processor reads it.
 - `core/src/arch/x86_64/smp.rs::GDT_LIMIT`: the startup table's size less one, as the processor reads it.
 - `kernel/src/pci.rs::PREFETCH_LIMIT_HIGH`: the offset of a bridge register.
+- `libs/abi/src/lib.rs::MAX_ERROR_CODE`: the largest error code, which splits error results from handles and values.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
 - `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.

@@ -1,3 +1,8 @@
+#![allow(
+    deprecated,
+    reason = "the sample deprecates items to test the generator"
+)]
+
 extern crate std;
 
 use adkos_wire::{

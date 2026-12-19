@@ -12,13 +12,13 @@ use std::path::Path;
 use crate::Result;
 use crate::size::{is_test_file, production_lines, rust_files};
 
-const SOURCE_ROOTS: [&str; 5] = ["boot", "core", "kernel", "libs", "user"];
+const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user"];
 
 /// Files compiled only for tests, through a `#[cfg(test)] mod` line.
-const TEST_ONLY: [&str; 1] = ["libs/gpt/src/power_cuts.rs"];
+const TEST_ONLY: &[&str] = &["libs/gpt/src/power_cuts.rs"];
 
 /// The forms that turn an absent value into `true` on one line.
-const FORMS: [&str; 6] = [
+const FORMS: &[&str] = &[
     "is_none_or(",
     "map_or(true",
     "map_or_else(|| true",
@@ -29,7 +29,7 @@ const FORMS: [&str; 6] = [
 
 /// The sites allowed to turn an absent value into `true`: the file, a part
 /// of the line (for a `let ... else`, of the `let` line), and why.
-const ALLOWED: [(&str, &str, &str); 34] = [
+const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "libs/acpi/src/lib.rs",
         "is_none_or(|(fadt, _)| has_keyboard_controller(fadt))",
