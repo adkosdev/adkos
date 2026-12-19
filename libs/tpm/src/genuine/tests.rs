@@ -22,8 +22,16 @@ fn checked(certificate: &[u8], intermediates: &[&[u8]]) -> Result<(), Refusal> {
 #[test]
 fn a_manufacturers_ek_certificate_proves_its_key() {
     assert_eq!(checked(include_bytes!("vectors/ek.bin"), &[CA]), Ok(()));
+}
+
+#[test]
+fn an_ek_certificate_signed_over_sha384_proves_its_key() {
     let sha384 = include_bytes!("vectors/ek-sha384.bin");
     assert_eq!(checked(sha384, &[CA]), Ok(()));
+}
+
+#[test]
+fn an_ek_certificate_without_key_uses_proves_its_key() {
     let no_uses = include_bytes!("vectors/ek-no-uses.bin");
     assert_eq!(checked(no_uses, &[CA]), Ok(()));
 }
