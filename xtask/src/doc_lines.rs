@@ -5,6 +5,8 @@
 //! `<!-- line-limit: N -->`. The cap may not leave more than `SLACK` lines
 //! unused, so it falls as the file is split, and against a base revision it
 //! may only fall: a change cannot add a cap or raise one to let a file grow.
+//! A file that uses 90 % of its limit or more draws a warning, so it is split
+//! before it fills.
 
 use std::path::Path;
 use std::process::Command;
@@ -13,6 +15,8 @@ use crate::{Result, size};
 
 const DEFAULT_LIMIT: usize = 800;
 const SLACK: usize = 50;
+/// A file warns once it uses this many percent of its limit.
+const WARN_PERCENT: usize = 90;
 const CAP_PREFIX: &str = "<!-- line-limit: ";
 const CAP_SUFFIX: &str = " -->";
 
@@ -25,6 +29,11 @@ pub fn check(texts: &[(String, String)]) -> Result {
             Some(format!("{path}: {problem}"))
         })
         .collect();
+    for (path, text) in texts.iter().filter(|(path, _)| is_markdown(path)) {
+        if let Some(warning) = near_limit(text) {
+            println!("::warning file={path}::{warning}");
+        }
+    }
     if problems.is_empty() {
         Ok(())
     } else {
@@ -101,6 +110,15 @@ fn is_markdown(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+}
+
+/// A warning when a file within its limit uses `WARN_PERCENT` of it, so it is
+/// split before one more line makes the merge queue refuse it.
+fn near_limit(text: &str) -> Option<String> {
+    let lines = text.lines().count();
+    let limit = first_cap(text).unwrap_or(DEFAULT_LIMIT);
+    (lines <= limit && lines * 100 >= limit * WARN_PERCENT)
+        .then(|| format!("{lines} of {limit} lines: split it by topic before it fills"))
 }
 
 /// Checks one file's line count against its cap, or the default.
@@ -242,6 +260,16 @@ mod tests {
         assert!(check_text(&text_of("<!-- line-limit: +900 -->", 900)).is_err());
         let huge = format!("<!-- line-limit: {}0 -->", usize::MAX);
         assert!(check_text(&text_of(&huge, 900)).is_err());
+    }
+
+    #[test]
+    fn warns_from_ninety_percent_of_the_limit() {
+        let near = DEFAULT_LIMIT * WARN_PERCENT / 100;
+        assert!(near_limit(&text_of("# Title", near - 1)).is_none());
+        assert!(near_limit(&text_of("# Title", near)).is_some());
+        assert!(near_limit(&text_of("# Title", DEFAULT_LIMIT)).is_some());
+        assert!(near_limit(&text_of("# Title", DEFAULT_LIMIT + 1)).is_none());
+        assert!(near_limit(&text_of("<!-- line-limit: 1000 -->", 1000)).is_some());
     }
 
     #[test]
