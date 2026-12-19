@@ -52,6 +52,10 @@ fn parts(path: &str, der: &'static [u8]) -> Parts {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "reads every certificate of the store: hours under Miri"
+)]
 fn every_certificate_is_listed_with_its_hash_and_kept_once() {
     let all: Vec<_> = [anchors(), intermediates(), issuers()].concat();
     for (path, der) in &all {
@@ -108,6 +112,10 @@ fn the_scenarios_test_ca_is_not_trusted() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "reads every certificate of the store: hours under Miri"
+)]
 fn every_anchor_is_a_root() {
     let issuers: Vec<Parts> = issuers()
         .iter()
@@ -128,6 +136,10 @@ fn every_anchor_is_a_root() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "reads every certificate of the store: hours under Miri"
+)]
 fn every_intermediate_is_linked_and_signed_up_to_an_anchor() {
     let anchors: Vec<Parts> = anchors()
         .iter()
@@ -174,6 +186,10 @@ fn anchors_have_names_of_their_own() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "reads every certificate of the store: hours under Miri"
+)]
 fn the_store_vouches_for_exactly_the_signatures_its_anchors_made() {
     let anchors: Vec<Parts> = anchors()
         .iter()
