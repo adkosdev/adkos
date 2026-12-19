@@ -78,7 +78,7 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    usable ACPI it assumes one CPU. It masks the legacy PIC, switches the local
    APIC to x2APIC mode when the CPU has it (xAPIC through `IA32_APIC_BASE`
    otherwise), calibrates its timer against the ACPI PM timer or, failing that,
-   the TSC at the rate the loader measured, when the CPU says its TSC is
+   the TSC at the rate the kernel chose (below), when the CPU says its TSC is
    invariant or runs under a hypervisor, and prints which as `clock=acpi-pm` or
    `clock=tsc`. Both rates come from readings of the two clocks taken in
    pairs (`adkos_bootinfo::rate`): a pause of a virtual CPU while it measures
@@ -90,13 +90,24 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    `Stall` may wait longer but never shorter; it prints `counter hz=N
    against=pm-timer` or `against=stall`. A pause at either end of every wait
    still makes the `Stall` measure too high (a row of
-   [Known debt](../debt.md#known-debt)). The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
+   [Known debt](../debt.md#known-debt)). The kernel also reads the rate the
+   hardware reports: the hypervisor's timing leaf (0x40000010, read only from
+   VMware and KVM, which define it), Intel's CPUID leaf 0x15 (or 0x16 when
+   0x15 names no crystal) or, on bare AMD and Hygon families 17h to 1Ah, the
+   P0 state's definition when `TscFreqSel` says the TSC runs at it
+   (`kernel/src/clock/tsc.rs`). It drops a rate outside 1 MHz to 20 GHz,
+   keeps the report when the loader's measure agrees within 1 % and the
+   measure otherwise or without a report, and prints `adkos: tsc hz=<rate>
+   source=<who> reported=<who>:<hz> measured=loader:<hz> difference-ppm=<n>`,
+   with `none` for what is missing and `source=unsteady` for a TSC without one
+   rate; the test-mode report gives them under `[timing]`. The legacy PIT is
+   never used. The kernel rejects implausible results and starts the timer at 100 Hz,
    or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
    crate, which sleeps one second of its clock to prove interrupts work and
    prints `sleeping 1000 ms` and `woke after <n> ms`.
-   The kernel's clock, in milliseconds, reads the TSC at the rate the loader
-   measured, so it counts the time a CPU does not run, such as while a
+   The kernel's clock, in milliseconds, reads the TSC at the rate the kernel
+   chose, so it counts the time a CPU does not run, such as while a
    hypervisor runs other work; timer interrupts missed then are not replayed,
    so counting them would make every wait last longer than asked. Without a
    plausible rate (1 MHz to 20 GHz) or on a CPU whose TSC is neither invariant
