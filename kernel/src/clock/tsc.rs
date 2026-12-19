@@ -7,7 +7,7 @@
 use core::fmt;
 use core::num::{NonZeroU32, NonZeroU64};
 
-use crate::clock::RATES;
+use super::RATES;
 
 /// The largest difference allowed between the reported and the measured rate,
 /// in parts per million: 1 %, the difference at which Linux stops trusting

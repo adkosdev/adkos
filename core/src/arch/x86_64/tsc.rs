@@ -4,8 +4,10 @@
 
 use core::arch::x86_64::__cpuid;
 
+use adkos_kernel::clock::tsc::{
+    Frequency, Rate, TIMING_LEAF, from_amd_p0, from_crystal, from_hypervisor,
+};
 use adkos_kernel::speculation::family;
-use adkos_kernel::tsc::{Frequency, Rate, TIMING_LEAF, from_amd_p0, from_crystal, from_hypervisor};
 
 use super::{AMD_VENDOR, HYGON_VENDOR, HYPERVISOR, read_msr};
 

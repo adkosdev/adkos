@@ -6,6 +6,8 @@
 
 use core::ops::RangeInclusive;
 
+pub mod tsc;
+
 /// The counter rates taken: below 1 MHz or above 20 GHz a reported or measured rate is wrong.
 pub const RATES: RangeInclusive<u64> = 1_000_000..=20_000_000_000;
 
