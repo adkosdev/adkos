@@ -282,7 +282,7 @@ fn unpack(workspace: &Path, revision: &str, tree: &Path) -> Result {
 }
 
 /// Runs git in the workspace and returns what it printed, trimmed.
-fn git(workspace: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(workspace: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .current_dir(workspace)
         .args(args)
