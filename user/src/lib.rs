@@ -774,24 +774,14 @@ impl Framebuffer {
         }
     }
 
-    /// Moves the pixel rows in `area` up by `rows` and paints the rows left
-    /// free at the bottom of `area` in `fill`. Rows outside `area` are kept.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "rows and offsets stay within the height, and height * stride pixels are mapped"
-    )]
-    pub fn scroll(&mut self, area: core::ops::Range<usize>, rows: usize, fill: u32) {
-        let end = area.end.min(self.height);
-        let start = area.start.min(end);
-        let rows = rows.min(end - start);
-        let kept = (end - start - rows) * self.stride;
-        let to = self.base.wrapping_add(start * self.stride);
-        let from = self.base.wrapping_add((start + rows) * self.stride);
-        // SAFETY: the kernel mapped stride * height pixels at `base`; both ranges lie inside it and `copy` allows overlap.
-        unsafe { core::ptr::copy(from, to, kept) };
-        for y in end - rows..end {
-            for x in 0..self.width {
-                self.set(x, y, fill);
+    /// Writes `pixels` from `x`, `y` rightwards, dropping those past the
+    /// right edge, with one bounds check for the whole row.
+    pub fn set_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+        let count = pixels.len().min(self.width.saturating_sub(x));
+        if let (Some(start), Some(pixels)) = (self.pixel(x, y), pixels.get(..count)) {
+            for (offset, &color) in pixels.iter().enumerate() {
+                // SAFETY: the kernel mapped stride * height writable pixels at `base` and checked that stride >= width, so the row from `x` holds `count` of them.
+                unsafe { start.wrapping_add(offset).write_volatile(color) };
             }
         }
     }
@@ -895,6 +885,50 @@ pub fn clock() -> u64 {
 #[must_use]
 pub fn deadline(after: u64) -> u64 {
     clock().saturating_add(after)
+}
+
+/// The most a wait for a device counts between two looks, in milliseconds.
+const LONGEST_STEP: u64 = 100;
+
+/// The time limit of a wait for a device, counted in the waiter's own
+/// steps: between two looks it counts at most 100 ms. A clock
+/// that jumped, because the machine stood still or its host ran other work,
+/// costs the wait one step instead of its whole limit, so the device still
+/// gets time to answer once the machine runs again.
+#[derive(Clone, Copy, Debug)]
+pub struct Patience {
+    left: u64,
+    last: u64,
+}
+
+impl Patience {
+    /// A wait of `limit` milliseconds, from now.
+    #[must_use]
+    pub fn new(limit: u64) -> Self {
+        Self::starting(limit, clock())
+    }
+
+    /// A wait of `limit` milliseconds from the clock reading `now`.
+    const fn starting(limit: u64, now: u64) -> Self {
+        Self {
+            left: limit,
+            last: now,
+        }
+    }
+
+    /// Counts the time since the last look, at most one step, and says
+    /// whether the wait has used up its limit.
+    pub fn ran_out(&mut self) -> bool {
+        self.ran_out_at(clock())
+    }
+
+    /// As [`Self::ran_out`], with the clock reading `now`.
+    fn ran_out_at(&mut self, now: u64) -> bool {
+        let spent = now.saturating_sub(self.last).min(LONGEST_STEP);
+        self.last = now;
+        self.left = self.left.saturating_sub(spent);
+        self.left == 0
+    }
 }
 
 pub fn entropy(buffer: &mut [u8]) -> Result<u64, Error> {

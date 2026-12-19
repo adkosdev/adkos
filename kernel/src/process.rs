@@ -175,7 +175,7 @@ pub struct Stats {
     pub free_kib: u64,
     pub ticks: u64,
     pub usage: (u64, u64),
-    /// The CPUs whose ticks `usage` counts.
+    /// The CPUs whose time `usage` counts, busy and idle, in milliseconds.
     pub cpus: u64,
 }
 

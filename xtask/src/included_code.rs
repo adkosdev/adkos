@@ -26,7 +26,12 @@ use crate::{Result, build};
 const TOOLS: &[&str] = &["xtask/", "loom/"];
 
 /// The architecture layers, the only files that may hold assembly or link sections.
-const ARCH_LAYERS: &[&str] = &["boot/src/x86_64.rs", "core/src/arch/", "user/src/arch/"];
+const ARCH_LAYERS: &[&str] = &[
+    "boot/src/x86_64.rs",
+    "boot/src/x86_64/",
+    "core/src/arch/",
+    "user/src/arch/",
+];
 
 /// The words that assemble code or place bytes where code runs.
 const ARCH_WORDS: &[&str] = &["asm", "global_asm", "naked_asm", "link_section"];

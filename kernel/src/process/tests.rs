@@ -9,6 +9,8 @@ use super::*;
 use adkos_abi::process::{Launch, Start};
 use handles::Table;
 
+mod quotas;
+
 #[derive(Default)]
 struct User {
     console: Vec<u8>,
@@ -1652,7 +1654,7 @@ fn launcher() -> (System, User, u64) {
     let launcher = system.grant(A, Object::Launcher, Rights::WRITE).unwrap();
     let keys = adkos_keys::List::parse(program_keys()).map(|(keys, _)| keys);
     system.programs(
-        crate::tests::keep(adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")])),
+        crate::tests::keep(adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")]).unwrap()),
         keys,
     );
     user.memory.insert(0x2000, b"hello".to_vec());
