@@ -35,9 +35,6 @@ fn screen(grid: &Grid) -> Bounds {
     }
 }
 
-/// A million, cut to ten thousand under Miri so the run fits its time limit.
-const MILLION: usize = if cfg!(miri) { 10_000 } else { 1_000_000 };
-
 #[test]
 fn the_grid_never_passes_max_columns_by_max_rows() {
     for (columns, rows) in [
@@ -53,6 +50,7 @@ fn the_grid_never_passes_max_columns_by_max_rows() {
 
 #[test]
 fn a_million_bytes_and_moves_stay_inside_the_grid() {
+    let millions: usize = if cfg!(miri) { 10_000 } else { 1_000_000 };
     for (columns, rows) in [(MAX_COLUMNS, MAX_ROWS), (usize::MAX, usize::MAX), (1, 1)] {
         let mut grid = Grid::new(columns, rows);
         let mut screen = screen(&grid);
@@ -60,13 +58,13 @@ fn a_million_bytes_and_moves_stay_inside_the_grid() {
             .iter()
             .copied()
             .cycle()
-            .take(MILLION)
+            .take(millions)
             .collect();
         grid.write(&text, &mut screen);
         let far = std::format!(
             "\x1b[{}C\x1b[{}D",
-            "9".repeat(MILLION),
-            "9".repeat(MILLION)
+            "9".repeat(millions),
+            "9".repeat(millions)
         );
         grid.write(far.as_bytes(), &mut screen);
         grid.write(b"\x1b[2J\x1b[Hok", &mut screen);
@@ -76,6 +74,7 @@ fn a_million_bytes_and_moves_stay_inside_the_grid() {
 
 #[test]
 fn an_escape_sequence_keeps_only_max_values_numbers() {
+    let millions: usize = if cfg!(miri) { 10_000 } else { 1_000_000 };
     let mut grid = Grid::new(80, 25);
     let mut screen = screen(&grid);
     let mut codes = std::vec!["0"; MAX_VALUES - 2];
@@ -92,9 +91,9 @@ fn an_escape_sequence_keeps_only_max_values_numbers() {
             "{dropped}"
         );
     }
-    let million = ";".repeat(MILLION);
+    let semicolons = ";".repeat(millions);
     grid.write(
-        std::format!("\x1b[0m\x1b[32{million}45mz").as_bytes(),
+        std::format!("\x1b[0m\x1b[32{semicolons}45mz").as_bytes(),
         &mut screen,
     );
     assert_eq!(
@@ -102,7 +101,7 @@ fn an_escape_sequence_keeps_only_max_values_numbers() {
         Some((DEFAULT, None))
     );
     grid.write(
-        std::format!("\x1b[{}mw", "9".repeat(MILLION)).as_bytes(),
+        std::format!("\x1b[{}mw", "9".repeat(millions)).as_bytes(),
         &mut screen,
     );
     assert_eq!(screen.last.map(|cell| cell.glyph), Some(super::glyph('w')));
@@ -110,6 +109,7 @@ fn an_escape_sequence_keeps_only_max_values_numbers() {
 
 #[test]
 fn an_edited_line_stops_at_max_line() {
+    let millions: usize = if cfg!(miri) { 10_000 } else { 1_000_000 };
     let mut editor = Editor::new();
     let mut echo = |_: &[u8]| {};
     for _ in 0..MAX_LINE {
@@ -117,7 +117,7 @@ fn an_edited_line_stops_at_max_line() {
     }
     assert_eq!(editor.line().len(), MAX_LINE);
     let mut echoed = 0;
-    for count in [1, 10 * MAX_LINE, MILLION] {
+    for count in [1, 10 * MAX_LINE, millions] {
         for _ in 0..count {
             assert!(!editor.key(b'b', &mut |bytes: &[u8]| echoed += bytes.len()));
         }

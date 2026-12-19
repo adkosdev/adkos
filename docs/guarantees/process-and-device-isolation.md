@@ -1,0 +1,128 @@
+# Process and device isolation
+
+Part of the [guarantees](../guarantees.md).
+
+- A program cannot read the kernel, run privileged instructions or reach
+  user pages from the kernel by mistake:
+  `xtask/src/scenarios.rs::boots_with`,
+  `scenario isolates_user_mode_with_smep_smap_and_umip`,
+  `scenario null_dereference_faults`, `scenario stack_overflow_hits_the_guard_page`.
+- A program cannot read the CPU's performance counters on x86_64: the
+  kernel clears `CR4.PCE` as it starts each CPU, and the boot check kills a
+  program that runs `rdpmc`:
+  `kernel/src/lib.rs::start_reports_memory_and_checks_frames`,
+  `xtask/src/scenarios.rs::boots_with`.
+- A handle is used only with the rights it holds, a copy never widens them
+  and an expired handle is revoked:
+  `kernel/src/process/proofs.rs::check_grants_only_held_rights`,
+  `kernel/src/process/proofs.rs::duplicate_never_widens_rights_or_passes_the_limit`,
+  `kernel/src/process/proofs.rs::expire_removes_exactly_the_handles_past_their_deadline`,
+  `kernel/src/process/tests.rs::duplicates_only_narrow_rights_and_denials_are_audited`,
+  `kernel/src/process/tests.rs::a_handle_without_the_duplicate_right_is_not_copied`,
+  `kernel/src/process/tests.rs::expired_handles_are_revoked_and_release_their_objects`,
+  `kernel/src/process/tests.rs::duplicates_never_outlive_the_handle_they_come_from`.
+- A peer that reads slowly holds at most 16 of a sender's messages, so
+  the sender's other channels and the quota it lends its programs keep
+  working, and a sender that floods an end shared with others leaves them
+  their room; only a sender out of its whole quota is pushed back everywhere:
+  `kernel/src/process/tests.rs::a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels`,
+  `kernel/src/process/tests.rs::a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room`,
+  `kernel/src/process/tests.rs::a_sender_out_of_quota_is_pushed_back_on_every_channel`.
+- Two program lifecycles give back what they take: after 16 warm-up rounds
+  and 72 more of a file written by the shell and mapped into `shout`, and a
+  directory made and removed, every process left holds the handles it held
+  before them, and the kernel's free memory is within 1 KiB per round of it,
+  so a page kept per round fails (network programs are not covered: QEMU's
+  card reaches the network only in test mode, which opens no disk):
+  `scenario gives_back_what_every_lifecycle_takes`. The file system's page
+  cache and its cache of verified tree nodes are each allocated once at
+  mount, and rewriting files and making and removing directories allocates
+  nothing that stays: `libs/fs/tests/cache_memory.rs::the_caches_never_grow_after_mount`.
+- No ambient authority: a program gets only the handles it is given, a bad
+  handle, address or call is an error, and devices are reached only through
+  their rights:
+  `kernel/src/process/tests.rs::launched_programs_receive_the_handles_they_are_given`,
+  `kernel/src/process/tests.rs::bad_handles_addresses_calls_and_objects_are_errors`,
+  `kernel/src/process/tests.rs::devices_are_reached_only_through_their_rights`,
+  `kernel/src/process/tests.rs::reads_the_boot_log_only_through_a_log_handle_with_the_read_right`,
+  `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`.
+- Bus mastering is off on every endpoint but those that need it:
+  `kernel/src/tests/pci_tests.rs::bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display`,
+  `kernel/src/tests/pci_tests.rs::bus_mastering_stops_past_a_gap_that_drivers_are_not_offered`.
+- A system call never copies through a page of device registers or the
+  framebuffer, so a driver cannot make the kernel touch device memory
+  through the physical window, nor stop it with registers past its end:
+  `xtask/src/scenarios.rs::checks_kernel_page_tables`.
+- A device cannot make the kernel write past its own registers: the MSI-X
+  entry the kernel programs must lie on registers of the device that no
+  memory, kernel register or other device holds or decodes, and a refused
+  table leaves the device's memory decoding and MSI-X off:
+  `kernel/src/lib.rs::the_kernel_writes_a_message_table_only_on_the_device_own_pages`,
+  `kernel/src/lib.rs::a_message_table_on_another_device_registers_is_not_written`,
+  `kernel/src/lib.rs::a_refused_message_table_leaves_memory_decoding_and_msix_off`.
+- Every IOMMU unit blocks DMA from the loader on, and a device reaches only
+  the pages mapped for it:
+  `xtask/src/scenarios.rs::isolation_holds`,
+  `libs/iommu/src/tests.rs::an_enabled_unit_blocks_devices_until_they_are_attached`,
+  `libs/iommu/src/tests.rs::devices_reach_only_the_pages_mapped_for_them`,
+  `libs/iommu/src/amd/tests.rs::devices_are_blocked_until_attached_and_reach_only_their_pages`,
+  `libs/iommu/src/amd/tests.rs::an_adopted_unit_that_stops_answering_keeps_blocking`,
+  `user/src/tests.rs::dma_stays_inside_its_pages`,
+  `scenario isolates_device_dma_with_an_iommu`,
+  `scenario isolates_device_dma_with_an_amd_iommu`.
+- DMA runs are whole frames that overlap neither each other, the kernel
+  image nor the allocator's own map, so two buffers, however small, never
+  share a frame:
+  `kernel/src/memory.rs::small_runs_for_two_owners_never_share_a_frame`,
+  `kernel/src/memory.rs::contiguous_runs_are_free_aligned_and_taken_whole`.
+- Only a device isolated by an IOMMU with interrupt remapping gets DMA:
+  `kernel/src/lib.rs::only_devices_isolated_by_an_iommu_get_dma`,
+  `libs/iommu/src/amd/tests.rs::only_remapped_vectors_reach_the_processor`,
+  `libs/iommu/src/tests.rs::interrupts_are_remapped_through_the_invalidation_queue`,
+  `scenario refuses_dma_without_interrupt_remapping`,
+  `scenario refuses_dma_without_an_iommu`,
+  `scenario stops_on_a_pci_segment_other_than_0`.
+- A virtio device, whose DMA can bypass the IOMMU, is never counted as
+  isolated and gets DMA only in test mode or without an IOMMU:
+  `kernel/src/lib.rs::a_legacy_virtio_device_is_never_called_isolated_and_gets_dma_only_in_test_mode`,
+  `scenario refuses_dma_to_legacy_virtio_behind_an_iommu`,
+  `scenario uses_the_network_in_test_mode`.
+- Once the DMA probe sees an IOMMU let a stray DMA through, or cannot run
+  on a machine with an IOMMU, no driven device gets DMA outside test mode
+  (without an IOMMU, the `no-iommu` mode keeps its DMA), and every page fault
+  in AMD-Vi's event log is found from any position:
+  `kernel/src/lib.rs::only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through_or_cannot_run`,
+  `kernel/src/lib.rs::a_probe_device_without_an_iommu_keeps_the_no_iommu_mode_working`,
+  `libs/iommu/src/amd/tests.rs::a_page_fault_is_found_from_any_head_after_any_number_of_events`.
+- The image that ships never runs the DMA probe, and the probe drives only
+  registers claimed as a driver's, never memory or another device's
+  registers:
+  `kernel/src/lib.rs::only_a_kernel_built_for_the_scenarios_drives_the_dma_probe`,
+  `kernel/src/lib.rs::the_dma_probe_gets_only_registers_claimed_as_a_drivers`,
+  `kernel/src/lib.rs::no_driver_gets_the_registers_of_an_edu_device`,
+  `scenario runs_no_dma_probe`.
+- Every invalidation completes before a frame is reused, and a domain that
+  cannot be cleared keeps its frames:
+  `libs/iommu/src/tests.rs::invalidations_flush_the_write_buffer_drain_dma_and_check_they_were_done`,
+  `libs/iommu/src/tests.rs::an_invalidation_the_unit_did_not_perform_is_an_error`,
+  `libs/iommu/src/tests.rs::a_domain_that_cannot_be_cleared_keeps_its_tables`,
+  `libs/iommu/src/amd/tests.rs::a_domain_that_cannot_be_cleared_keeps_its_tables`,
+  `libs/iommu/src/tests.rs::clearing_a_domain_cuts_its_device_off_and_frees_its_tables`.
+- No device gets address translation services:
+  `libs/iommu/src/tests.rs::context_entries_accept_untranslated_requests_only`,
+  `libs/iommu/src/amd/tests.rs::device_entries_leave_ats_off`.
+- ACS is turned on wherever it is offered, devices that can reach each other
+  without the IOMMU share a group, and only one device of a group gets DMA:
+  `kernel/src/topology/tests.rs::acs_isolation_is_turned_on_where_a_function_offers_it`,
+  `kernel/src/topology/tests.rs::without_acs_devices_behind_one_root_slot_share_a_group`,
+  `kernel/src/topology/tests.rs::a_root_port_without_acs_reaches_what_is_below_the_other_ports_of_its_slot`,
+  `kernel/src/topology/tests.rs::a_function_without_acs_beside_an_upstream_port_reaches_what_is_below_it`,
+  `kernel/src/topology/tests.rs::only_one_device_of_a_group_is_alone`,
+  `kernel/src/topology/tests.rs::requests_through_bridges_take_the_ids_linux_would_alias`.
+
+- Planned: with hot plug, a device plugged in while the session is locked
+  stays in a blocked domain with no driver until the session is unlocked, a
+  row of [Known debt](../debt.md#known-debt).
+- Planned: page tables and IOMMU tables in a physical zone of their own,
+  with guard rows against user memory, and memory encryption where the
+  firmware offers it, a row of [Known debt](../debt.md#known-debt).

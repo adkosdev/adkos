@@ -21,6 +21,7 @@ mod fat;
 mod guarantees;
 mod hidden_chars;
 mod idl;
+mod included_code;
 mod jump_tables;
 mod kani;
 mod limits;
@@ -70,6 +71,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask miri [--shard <n>/<count>] [--since <rev>]
        cargo xtask miri-packages <rev>
        cargo xtask miri-times <junit.xml>...
+       cargo xtask big-endian [--since <rev>]
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
        cargo xtask release --root-public <file>
@@ -115,7 +117,7 @@ commands:
              an entry names no real test, or a crate not allowed unsafe does
              not forbid it
   guarantees fail if a guarantee of the security model has no entry in
-             docs/guarantees.md, or an entry names a test that does not exist
+             docs/guarantees/, or an entry names a test that does not exist
              or has no test
   attack-map fail if a source file or an on-disk format has no fuzz target,
              mutants or proof, no reason why outside input never reaches it,
@@ -149,6 +151,9 @@ commands:
   miri-packages
              print the packages with Miri tests that the changes since rev reach
   miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload
+  big-endian run the tests of the format libraries under Miri on s390x, a big-endian target
+             (needs the nightly miri and rust-src components); `--since <rev>` keeps only
+             the libraries that the changes since rev reach
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
@@ -265,6 +270,7 @@ fn execute(args: &[String]) -> Result {
                     | "bench"
                     | "miri-times"
                     | "miri-packages"
+                    | "big-endian"
                     | "size"
             )
         ) || command == Some("release");
@@ -304,8 +310,9 @@ fn execute(args: &[String]) -> Result {
         Some("outdated") => outdated::check(),
         Some("build-time") => build_time::check(),
         Some("miri") => miri::miri(&miri_options),
-        Some("miri-times") => miri::write_times(options),
         Some("miri-packages") => miri::print_reached(options),
+        Some("miri-times") => miri::write_times(options),
+        Some("big-endian") => miri::big_endian(options),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
         Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
@@ -317,21 +324,25 @@ fn execute(args: &[String]) -> Result {
         Some("age") => age::check(since(options, "age")?),
         Some("report") => report::compare(options),
         Some("ci-fast") => ci_fast(),
-        Some("ci" | "ci-full") => {
-            ci_fast()?;
-            scenarios::run_all(Profile::from_flag(false))?;
-            scenarios::run_all(Profile::from_flag(true))?;
-            scenarios::run_all(Profile::Kasan)?;
-            coverage()?;
-            miri::miri(&miri::Options::default())?;
-            loom()?;
-            timing()?;
-            fuzz(SHORT_FUZZ_SECONDS)?;
-            verify(&[])
-        }
+        Some("ci" | "ci-full") => ci_full(),
         Some("nightly") => nightly::run(NIGHTLY_STAGES),
         _ => Err(USAGE.into()),
     }
+}
+
+/// Every stage of `ci-full`, one after the other.
+fn ci_full() -> Result {
+    ci_fast()?;
+    scenarios::run_all(Profile::from_flag(false))?;
+    scenarios::run_all(Profile::from_flag(true))?;
+    scenarios::run_all(Profile::Kasan)?;
+    coverage()?;
+    miri::miri(&miri::Options::default())?;
+    miri::big_endian(&[])?;
+    loom()?;
+    timing()?;
+    fuzz(SHORT_FUZZ_SECONDS)?;
+    verify(&[])
 }
 
 fn ci_fast() -> Result {
@@ -339,6 +350,7 @@ fn ci_fast() -> Result {
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
     clocks::check(&texts)?;
+    included_code::check(&texts)?;
     test_modules::check(&texts)?;
     doc_lines::check(&texts)?;
     ports::check(&texts)?;

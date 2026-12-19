@@ -3,15 +3,15 @@
 //!
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
-//!
-//! Size: at most 177 code lines
+
+use crate::lock::Locks;
 
 use super::{
     CALLS, Call, Error, FOREVER, Outcome, PAGE_BYTES, Rights, System, USER_END, UserAccess,
     VERSION, call, queue, speculation,
 };
 
-impl System {
+impl<L: Locks> System<L> {
     pub fn syscall(
         &mut self,
         id: u32,

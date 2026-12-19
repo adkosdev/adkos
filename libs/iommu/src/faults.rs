@@ -2,8 +2,6 @@
 //! behind one unit share.
 //!
 //! Attack: pending COB-6, mutants over the crate, every survivor killed
-//!
-//! Size: at most 45 code lines
 
 /// A blocked DMA: the requester ID of the device and the address it used.
 pub type Fault = (u16, u64);

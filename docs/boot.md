@@ -1159,7 +1159,8 @@ a code the program does not know reads as `Unknown`, never as a value.
   sender out of its message quota or an empty queue answers "would block",
   and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
-  All processes and channels live in one table behind one lock for now.
+  All processes and channels live in one table behind one lock for now;
+  each process's handles also sit behind a lock of their own.
   Messages start with the versioned header of the IDL's
   [wire format](wire.md) and never carry pointers or local addresses, so a
   channel can later be proxied to another machine unchanged. Every entry clears the alignment and direction flags, and every
