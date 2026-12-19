@@ -1,7 +1,5 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
-//!
-//! Size: at most 619 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -43,6 +41,7 @@ use adkos_kernel::process::System;
 use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use adkos_report::records;
+use arch::layout::REGISTERS_START;
 use arch::{Serial, halt};
 
 /// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
@@ -311,7 +310,6 @@ const TIMER_HZ: u32 = 100;
 /// A tick in milliseconds; `TIMER_HZ` divides 1000.
 const MILLISECONDS_PER_TICK: u64 = 1000 / TIMER_HZ as u64;
 const PAGE: u64 = 4096;
-const REGISTERS_START: u64 = 0xffff_f000_0000_0000;
 const REGISTERS_ROOM: u64 = 1 << 43;
 const REGISTERS_SIZE: u64 = 256 * PAGE;
 static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
@@ -450,6 +448,12 @@ fn discover(
         let _ = writeln!(
             machine,
             "adkos: clock counts timer ticks and loses time a cpu does not run: {reason}"
+        );
+    }
+    if arch::start_stolen_time(allocate_frame) {
+        let _ = writeln!(
+            machine,
+            "adkos: cpu time leaves out what the hypervisor steals"
         );
     }
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer, counter_hz)

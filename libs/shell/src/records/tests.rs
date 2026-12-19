@@ -8,7 +8,7 @@ use core::fmt::{self, Write};
 use super::{Error, Form, View, apply, each_field, like, table, write_as, write_escaped};
 use crate::grammar::Line;
 
-const PROCESSES: [&str; 5] = [
+const PROCESSES: &[&str] = &[
     "id=1 name=init cpu=2 mem=1048576 age=864000",
     "id=7 name=web cpu=40 mem=52428800 age=3600",
     "id=9 name=backup cpu=40 mem=10485760 age=60",
@@ -39,7 +39,7 @@ fn write(records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Result 
 /// Runs the filters of `line` over the processes and gives what it writes.
 fn run(line: &str) -> Result<String, Error> {
     let parsed = Line::parse(line).unwrap_or_else(|error| panic!("{line}: {error}"));
-    let mut records = PROCESSES;
+    let mut records = PROCESSES.to_vec();
     let view = apply(&mut records, parsed.filters.iter())?;
     let mut out = String::new();
     write(&records, view, &mut out).unwrap_or_else(|error| panic!("{error}"));
@@ -297,12 +297,12 @@ fn table(records: &[&str], line: &str) -> String {
 #[test]
 fn a_table_lines_up_its_columns_and_marks_what_a_record_lacks() {
     assert_eq!(
-        table(&PROCESSES, "ls | where cpu > 4 | pick name cpu"),
+        table(PROCESSES, "ls | where cpu > 4 | pick name cpu"),
         "name    cpu\nweb     40\nbackup  40\nshell   5\n"
     );
     assert_eq!(table(&["a=1", "b=22 a=3"], "ls"), "a  b\n1  -\n3  22\n");
-    assert_eq!(table(&PROCESSES, "ls | where cpu > 99"), "");
-    assert_eq!(table(&PROCESSES, "ls | count"), "count=5\n");
+    assert_eq!(table(PROCESSES, "ls | where cpu > 99"), "");
+    assert_eq!(table(PROCESSES, "ls | count"), "count=5\n");
 }
 
 #[test]

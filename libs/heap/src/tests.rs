@@ -183,7 +183,8 @@ fn runs_freed_out_of_order_merge_into_one() {
 }
 
 /// Checks that the free runs are in address order, apart from their
-/// neighbours, and each inside one block the source gave.
+/// neighbours, and each covered by blocks the source gave: a run may span
+/// two blocks the source gave next to each other, once both are free.
 fn check_runs(heap: &Heap<Pages>) {
     let end = |at: usize, pages: usize| at.checked_add(pages.checked_mul(PAGE)?);
     let (mut current, mut last_end) = (NonNull::new(heap.runs), 0);
@@ -196,15 +197,58 @@ fn check_runs(heap: &Heap<Pages>) {
             run.pages > 0 && here.addr() > last_end,
             "runs out of order or touching"
         );
-        let inside = |&(block, pages): &(NonNull<u8>, usize)| {
-            block.addr().get() <= here.addr() && Some(stop) <= end(block.addr().get(), pages)
-        };
-        assert!(
-            heap.source.given.iter().any(inside),
-            "a free run spans two blocks of the source"
-        );
+        let mut covered = here.addr();
+        while covered < stop {
+            let holding = |&&(block, pages): &&(NonNull<u8>, usize)| {
+                block.addr().get() <= covered && Some(covered) < end(block.addr().get(), pages)
+            };
+            let &(block, pages) = heap
+                .source
+                .given
+                .iter()
+                .find(holding)
+                .expect("a free run reaches memory the source did not give");
+            covered = end(block.addr().get(), pages).unwrap();
+        }
         (current, last_end) = (NonNull::new(run.next), stop);
     }
+}
+
+#[test]
+fn runs_from_neighbouring_source_blocks_merge_but_are_never_returned_as_one() {
+    let arena_layout = Layout::from_size_align(2 * RETURN_PAGES * PAGE, PAGE).unwrap();
+    // SAFETY: the layout is non-zero and freed at the end of the test.
+    let arena = NonNull::new(unsafe { alloc_zeroed(arena_layout) }).unwrap();
+    // SAFETY: the second half starts inside the arena.
+    let second = unsafe { arena.add(RETURN_PAGES * PAGE) };
+    let mut heap = heap(0);
+    heap.source
+        .given
+        .extend([(arena, RETURN_PAGES), (second, RETURN_PAGES)]);
+    // SAFETY: each half is a free run of whole pages the source gave this heap, listed once.
+    unsafe {
+        heap.keep(second, RETURN_PAGES);
+        heap.keep(arena, RETURN_PAGES);
+    }
+    check_runs(&heap);
+    let whole = Layout::from_size_align(2 * RETURN_PAGES * PAGE, 8).unwrap();
+    let block = heap.allocate(whole);
+    assert_eq!(block, arena.as_ptr(), "the two halves serve one block");
+    give(&mut heap, block, whole);
+    assert!(
+        heap.source.returned.is_empty(),
+        "the source never gave this span as one"
+    );
+    check_runs(&heap);
+    assert_eq!(
+        heap.allocate(whole),
+        arena.as_ptr(),
+        "the span is kept for reuse"
+    );
+    heap.source.given.clear();
+    drop(heap);
+    // SAFETY: the arena was allocated above with this layout and no block of it is used.
+    unsafe { dealloc(arena.as_ptr(), arena_layout) };
 }
 
 /// The bytes of a live block of `size` bytes.

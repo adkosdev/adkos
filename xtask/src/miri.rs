@@ -15,7 +15,7 @@ use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, touched
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
-const PACKAGES: [&str; 26] = [
+const PACKAGES: &[&str] = &[
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -43,6 +43,27 @@ const PACKAGES: [&str; 26] = [
     "adkos-vault",
     "adkos-wire",
 ];
+
+/// The libraries of formats whose byte order is fixed by their
+/// specification, which a program in another language, the firmware, a disk
+/// or a network peer may write. `big_endian` runs their tests on a
+/// big-endian target. `adkos-fs`, `adkos-gpt`, `adkos-tpm` and `adkos-vault`
+/// are left out: their tests take far too long under Miri for one job.
+const BIG_ENDIAN_PACKAGES: &[&str] = &[
+    "adkos-abi",
+    "adkos-acpi",
+    "adkos-bytes",
+    "adkos-elf",
+    "adkos-initrd",
+    "adkos-keys",
+    "adkos-net",
+    "adkos-protocols",
+    "adkos-serve",
+    "adkos-wire",
+];
+
+/// A big-endian target that Miri runs on any host.
+const BIG_ENDIAN_TARGET: &str = "s390x-unknown-linux-gnu";
 
 /// The time of a test `TIMES` does not list: about the mean of those under
 /// `LISTED_SECONDS`.
@@ -129,7 +150,7 @@ impl Options {
 /// doc tests, so the first shard runs those with Cargo.
 pub fn miri(options: &Options) -> Result {
     let selected = match &options.since {
-        Some(since) => touched::packages(since, &PACKAGES)?,
+        Some(since) => touched::packages(since, PACKAGES)?,
         None => PACKAGES.to_vec(),
     };
     if selected.is_empty() {
@@ -186,13 +207,44 @@ pub fn miri(options: &Options) -> Result {
     tested.and(run(&mut doc_tests))
 }
 
+/// `cargo xtask big-endian [--since <rev>]`: the format libraries' tests
+/// under Miri on a big-endian target, so that a test that checks the bytes
+/// of a number written or read in the host's order fails on every runner.
+/// `--since <rev>` keeps only the libraries the changes since `rev` reach.
+pub fn big_endian(args: &[String]) -> Result {
+    let selected = match args {
+        [] => BIG_ENDIAN_PACKAGES.to_vec(),
+        [flag, since] if flag == "--since" => touched::packages(since, BIG_ENDIAN_PACKAGES)?,
+        _ => return Err(format!("big-endian takes only --since <rev>\n\n{USAGE}").into()),
+    };
+    if selected.is_empty() {
+        println!("big-endian: no change reaches a format library");
+        return Ok(());
+    }
+    let toolchain = nightly_toolchain();
+    let mut tests = nightly_cargo(&toolchain);
+    tests.args([
+        "miri",
+        "test",
+        "--no-fail-fast",
+        "--target",
+        BIG_ENDIAN_TARGET,
+    ]);
+    for package in selected {
+        tests.args(["--package", package]);
+    }
+    run(&mut tests).map_err(|error| {
+        format!("{error}\nif a tool is missing: rustup toolchain install {toolchain} --component miri,rust-src").into()
+    })
+}
+
 /// `cargo xtask miri-packages <rev>`: the packages with Miri tests that
 /// the changes since `rev` reach, on one line, empty if none.
 pub fn print_reached(args: &[String]) -> Result {
     let [since] = args else {
         return Err(format!("miri-packages takes one revision\n\n{USAGE}").into());
     };
-    println!("{}", touched::packages(since, &PACKAGES)?.join(" "));
+    println!("{}", touched::packages(since, PACKAGES)?.join(" "));
     Ok(())
 }
 

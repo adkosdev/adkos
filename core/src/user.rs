@@ -1,7 +1,5 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
-//!
-//! Size: at most 649 code lines
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -14,6 +12,7 @@ use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAcces
 use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
+use crate::arch::layout::KERNEL_HALF;
 use crate::arch::{self, AddressSpace, Caching, LARGE, MAX_CPUS, PAGE, Serial};
 use crate::scheduler::{self, UserThread};
 use crate::sync::SpinLock;
@@ -24,6 +23,7 @@ const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
 const STACK_PAGES: u64 = 32;
 const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
+const _: () = assert!(Machine::X86_64.page_size().get() == PAGE);
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
@@ -578,8 +578,8 @@ pub extern "sysv64" fn dispatch(
         events: Events::EMPTY,
     };
     loop {
-        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         access.events = Events::borrow();
+        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         let (outcome, got) = {
             let mut system = SYSTEM.lock();
             let got = if start.is_some() {
@@ -680,7 +680,6 @@ impl Events {
     }
 }
 
-const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
 const PAGE_PRESENT: u64 = 1;
 const KILLED: UserOutcome = UserOutcome::Killed {
     fault: "killed",

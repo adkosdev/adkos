@@ -3,8 +3,6 @@
 //! drivers while it writes its log there.
 //!
 //! Attack: none, places what `adkos_acpi::spcr`, attacked there, reads from the firmware's table
-//!
-//! Size: at most 80 code lines
 
 use core::fmt::Write;
 
