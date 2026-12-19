@@ -452,15 +452,14 @@ fn stick(channel: u64) -> Option<Stick> {
 fn quiet_log() -> Result<Vec<u8>, Error> {
     let until = clock().saturating_add(MOST);
     let mut log = read_all(LOG)?;
-    while clock() < until {
+    loop {
         sleep(QUIET);
         let now = read_all(LOG)?;
-        if now.len() == log.len() && display_said(&now) {
+        if now.len() == log.len() && display_said(&now) || clock() >= until {
             return Ok(now);
         }
         log = now;
     }
-    Ok(log)
 }
 
 /// Whether `log` has the display driver's own line, or no display driver.
