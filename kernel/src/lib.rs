@@ -19,6 +19,7 @@ pub mod speculation;
 mod terminal;
 pub mod topology;
 pub mod tpm;
+pub mod tsc;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;

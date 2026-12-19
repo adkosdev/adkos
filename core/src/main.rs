@@ -39,6 +39,7 @@ use adkos_kernel::Message;
 use adkos_kernel::pci::Config;
 use adkos_kernel::process::System;
 use adkos_kernel::tpm::{self, Tpm};
+use adkos_kernel::tsc::LogLine;
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use adkos_report::records;
 use arch::layout::REGISTERS_START;
@@ -443,7 +444,9 @@ fn discover(
     let _ = writeln!(machine, "{}", records::Remapping { on: remapped });
     let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
     let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
-    let counter_hz = info.counter_hz();
+    let counter = arch::counter_rate(info.counter_hz());
+    let _ = writeln!(machine, "adkos: tsc {}", LogLine(counter));
+    let counter_hz = counter.and_then(|rate| rate.chosen).map(|chosen| chosen.hz);
     if let Err(reason) = arch::start_clock(counter_hz) {
         let _ = writeln!(
             machine,

@@ -2,11 +2,11 @@
 //! architecture reads its own counter (the time-stamp counter on `x86_64`, `CNTVCT_EL0` on
 //! `aarch64`) and keeps the counts since the clock started; the conversion is the same.
 //!
-//! Attack: none, arithmetic on a rate the loader measured and counts the CPU gives
+//! Attack: none, arithmetic on a rate the hardware reported or the loader measured and counts the CPU gives
 
 use core::ops::RangeInclusive;
 
-/// The counter rates taken: below 1 MHz or above 20 GHz a measured rate is wrong.
+/// The counter rates taken: below 1 MHz or above 20 GHz a reported or measured rate is wrong.
 pub const RATES: RangeInclusive<u64> = 1_000_000..=20_000_000_000;
 
 /// Milliseconds per count of a counter, as a fraction of 2^64.
