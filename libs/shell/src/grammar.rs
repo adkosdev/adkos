@@ -1,4 +1,4 @@
-//! The grammar of a shell line ([docs/shell.md](../../../docs/shell.md#grammar)):
+//! The grammar of a shell line ([docs/shell/grammar.md](../../../docs/shell/grammar.md#grammar)):
 //!
 //! ```text
 //! verb object [word] [field=value ...] [--option ...] [with object, ...] [| filter ...] [> file]

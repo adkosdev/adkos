@@ -3,10 +3,12 @@
 # tests catch up. Pull requests and the merge queue also mutate the changed lines of every
 # file of the kernel and the libraries (see `mutants` in ci-full.yml), so
 # code outside this list does not merge with mutants alive either.
-# A test run may take two minutes before it counts as a hang, longer than
-# the kernel fuzzer's own 60 s limit (`HANG_SECONDS`), so a mutant that makes
-# the fuzzer loop fails it, and counts as caught, instead of timing out.
-minimum_test_timeout = 120
+# A test run may take four minutes before it counts as a hang. The kernel
+# fuzzer fails once it finishes no round for 30 s (`STALL_SECONDS`), so a
+# mutant that makes it loop fails it and counts as caught instead of timing
+# out; a mutant that only slows it down (an expiry sweep on every call takes
+# it from 6 to about 50 s) has room to finish and be caught by other tests.
+minimum_test_timeout = 240
 
 examine_globs = [
     "libs/abi/src/lib.rs",
