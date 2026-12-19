@@ -1,6 +1,6 @@
 extern crate std;
 
-use super::{Dma, Framebuffer, Global, Registers, Shared, Text};
+use super::{Dma, Framebuffer, Global, Patience, Registers, Shared, Text};
 use core::alloc::{GlobalAlloc, Layout};
 use core::fmt::Write;
 use core::ptr::NonNull;
@@ -291,4 +291,23 @@ fn every_launch_failure_says_what_happened() {
         assert!(text.is_ascii() && !text.contains('\n'), "{text}");
     }
     assert_eq!(unstarted(Error::BadAddress), unstarted(Error::WrongObject));
+}
+
+#[test]
+fn patience_counts_a_jump_of_the_clock_as_one_step() {
+    let mut patience = Patience::starting(250, 1000);
+    assert!(!patience.ran_out_at(1010));
+    assert!(!patience.ran_out_at(6010));
+    assert!(!patience.ran_out_at(6100));
+    assert!(!patience.ran_out_at(6149));
+    assert!(patience.ran_out_at(6150));
+}
+
+#[test]
+fn patience_ignores_a_clock_that_runs_backwards_and_ends_a_zero_limit() {
+    let mut patience = Patience::starting(10, 1000);
+    assert!(!patience.ran_out_at(500));
+    assert!(!patience.ran_out_at(509));
+    assert!(patience.ran_out_at(510));
+    assert!(Patience::starting(0, 7).ran_out_at(7));
 }
