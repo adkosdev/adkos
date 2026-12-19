@@ -120,6 +120,11 @@ fn a_chain_to_another_root_or_none_is_refused() {
         Err(Refusal::Untrusted)
     );
     assert_eq!(proven(ek, POINT, &[], &[CA]), Err(Refusal::Untrusted));
+}
+
+#[test]
+fn too_many_offered_cas_or_a_cut_root_are_refused() {
+    let ek = include_bytes!("vectors/ek.bin");
     let too_many = [CA; MAX_INTERMEDIATES + 1];
     assert_eq!(checked(ek, &too_many), Err(Refusal::Untrusted));
     assert_eq!(checked(ek, &too_many[1..]), Ok(()));
