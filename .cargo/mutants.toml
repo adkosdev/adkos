@@ -110,4 +110,8 @@ exclude_re = [
     # No process can be found: the slot table's tests catch it (checked with
     # the fuzzer skipped), but the fuzzer then outlasts the timeout.
     "^kernel/src/process/processes\\.rs:\\d+:48: replace < with > in Processes<P>::index$",
+    # Only wait lists longer than the handle table pass: the wait tests catch
+    # it (checked with the mutant applied), but the fuzzer then walks lists
+    # of any length and outlasts the timeout.
+    "^kernel/src/process/ipc\\.rs:\\d+:36: replace <= with > in System::wait$",
 ]
