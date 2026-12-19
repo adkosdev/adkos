@@ -38,7 +38,7 @@ fn p521(point: &[u8; 132], signed: (Hash, &[u8]), signature: &[u8; 132]) -> bool
 
 #[test]
 fn p384_signatures_check_under_their_key_and_hash_only() {
-    for (hash, signature) in P384_SIGNATURES {
+    for &(hash, signature) in under_miri(&P384_SIGNATURES) {
         for other in HASHES {
             assert_eq!(p384(P384_POINT, (other, MESSAGE), signature), other == hash);
         }
@@ -56,7 +56,7 @@ fn p384_signatures_check_under_their_key_and_hash_only() {
 
 #[test]
 fn p521_signatures_check_under_their_key_and_hash_only() {
-    for (hash, signature) in P521_SIGNATURES {
+    for &(hash, signature) in under_miri(&P521_SIGNATURES) {
         for other in HASHES {
             assert_eq!(p521(P521_POINT, (other, MESSAGE), signature), other == hash);
         }
@@ -70,4 +70,10 @@ fn p521_signatures_check_under_their_key_and_hash_only() {
         assert!(!p521(P521_POINT, (hash, MESSAGE), &[0; 132]));
         assert!(!p521(P521_POINT, (hash, MESSAGE), &[0xff; 132]));
     }
+}
+
+/// All of `cases`, or under Miri, where each check takes about a minute,
+/// only the first.
+fn under_miri<T>(cases: &[T]) -> &[T] {
+    if cfg!(miri) { &cases[..1] } else { cases }
 }

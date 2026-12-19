@@ -134,7 +134,13 @@ fn an_expired_ca_of_the_same_name_hides_no_p384_chain() {
     let ek = include_bytes!("vectors/ek-by-p384.bin");
     let ca = include_bytes!("vectors/intermediate-p384.bin");
     let expired = include_bytes!("vectors/expired-namesake-of-p384.bin");
-    for intermediates in [[&ca[..], expired], [expired, ca]] {
+    let orders = [[&ca[..], expired], [expired, ca]];
+    let checked = if cfg!(miri) {
+        &orders[..1]
+    } else {
+        &orders[..]
+    };
+    for intermediates in checked {
         let chain = (&[ROOT][..], &intermediates[..]);
         assert_eq!(
             check(ek, POINT, chain, Checks::Proven),
