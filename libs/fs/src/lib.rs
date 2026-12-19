@@ -1297,6 +1297,8 @@ fn cut(leaf: &mut [u8; BLOCK], at: usize) -> Option<()> {
     Some(())
 }
 
+#[cfg(test)]
+mod limits;
 #[cfg(kani)]
 mod proofs;
 #[cfg(test)]

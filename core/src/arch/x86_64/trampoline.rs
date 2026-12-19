@@ -6,8 +6,6 @@
 //! `exit_barrier!` reads need to stay mapped while user code runs.
 //!
 //! Attack: none, drives the processor or firmware state it set up itself
-//!
-//! Size: at most 138 code lines
 
 use core::mem::offset_of;
 
