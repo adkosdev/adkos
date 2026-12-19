@@ -950,6 +950,10 @@ fn file_fault(fault: file::Fault, console: &mut Console) -> fmt::Result {
                 "error: the files service answered status {code:#x}"
             )
         }
+        file::Fault::Channel(Error::PeerClosed) => writeln!(
+            console,
+            "error: no storage: the files service has ended; its last line says why"
+        ),
         file::Fault::Channel(error) => {
             writeln!(
                 console,

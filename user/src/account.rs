@@ -45,7 +45,7 @@ pub const fn reason(failure: Failure) -> &'static str {
         Failure::StorageFull => "storage full",
         Failure::StorageDevice => "storage device",
         Failure::StorageCorrupt => "storage corrupt",
-        Failure::NoStorage => "no storage",
+        Failure::NoStorage => "no storage: the files service has ended; its last line says why",
         Failure::Unavailable => "unavailable",
         Failure::WeakPassword => "weak password, use eight characters with letters and digits",
         Failure::TpmChanged => "tpm changed, type the recovery code",
