@@ -5,7 +5,7 @@ use std::vec::Vec;
 
 use super::{Action, Compare, Error, Filter, Head, Kind, Line, Object, Own, Verb};
 
-/// Every example line of docs/shell.md and its canonical form.
+/// Every example line of docs/shell/ and its canonical form.
 const EXAMPLES: &[(&str, &str)] = &[
     ("ls proc", "ls proc"),
     ("ls", "ls"),

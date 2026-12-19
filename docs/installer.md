@@ -138,7 +138,7 @@ machine is installed yet (see the rows on physical machines in
   `block` protocol's `identity` gives the bus, model and serial number,
   which the NVMe, AHCI and virtio drivers read from the device's own
   identify data. The shell shows the list as `ls disk`
-  ([shell](shell.md#disks)), and the serial number's end has as many
+  ([shell](shell/safety.md#disks)), and the serial number's end has as many
   final characters as tell the disk from every other one attached, four
   at least; the whole serial number stays in `install`. `install disk
   <name>` asks to type that end back on the trusted path, or for a disk
@@ -146,7 +146,7 @@ machine is installed yet (see the rows on physical machines in
   model, size and name, refused while another disk attached has the same
   model and size. `--force` does not skip the
   confirmation and a script cannot give it ([levels of
-  danger](shell.md#levels-of-danger)). `install disk <name> --dry` shows
+  danger](shell/safety.md#levels-of-danger)). `install disk <name> --dry` shows
   what would be written, and `check sys` is the check of step 1. A simple
   screen for people without technical knowledge comes later, on the same
   protocol.
