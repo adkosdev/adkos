@@ -91,17 +91,8 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    `Stall` may wait longer but never shorter; it prints `counter hz=N
    against=pm-timer` or `against=stall`. A pause at either end of every wait
    still makes the `Stall` measure too high (a row of
-   [Known debt](debt.md#known-debt)). The kernel also reads the rate the
-   hardware reports: the hypervisor's timing leaf (0x40000010, read only from
-   VMware and KVM, which define it), Intel's CPUID leaf 0x15 (or 0x16 when
-   0x15 names no crystal) or, on bare AMD and Hygon families 17h to 1Ah, the
-   P0 state's definition when `TscFreqSel` says the TSC runs at it. It drops a
-   rate outside 1 MHz to 20 GHz, keeps the report when the loader's measure
-   agrees within 1 %, and the measure otherwise or without a report, and prints `adkos: tsc hz=<rate>
-   source=<who> reported=<who>:<hz> measured=loader:<hz> difference-ppm=<n>`,
-   with `none` for what is missing and `source=unsteady` for a TSC without one
-   rate; the test-mode report gives them under `[timing]` (below). The legacy
-   PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
+   [Known debt](debt.md#known-debt)). The kernel also reads the rate the hardware reports (the timing leaf 0x40000010 of VMware and KVM, Intel's CPUID leaf 0x15 or 0x16, or the P0 state of bare AMD and Hygon families 17h to 1Ah; see `kernel/src/tsc.rs`),
+   drops a rate outside 1 MHz to 20 GHz, keeps the report when the loader's measure agrees within 1 % and the measure otherwise, and prints `adkos: tsc hz=<rate> source=<who> reported=<who>:<hz> measured=loader:<hz> difference-ppm=<n>` (`[timing]` in the test-mode report, below). The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
    or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
    crate, which sleeps one second of its clock to prove interrupts work and
