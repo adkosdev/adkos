@@ -214,8 +214,8 @@ CI runs in three tiers on GitHub-hosted runners, described in
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
-merge queue runs them in full, without `semver`, on the pull request applied
-on top of `main`.
+merge queue runs them in full on the pull request applied on top of `main`
+and the entries ahead of it, with `semver` against the entry ahead.
 
 GitHub's code scanning (CodeQL, default setup) also analyses the Rust code and
 the workflows on every pull request and every week. `.github/codeql/config.yml`
@@ -223,7 +223,7 @@ leaves the test files out of it: their published test vectors read as
 hard-coded keys.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
-on pull requests, `node --test .github/scripts/*.test.mjs` for the
+on pull requests and in the merge queue, `node --test .github/scripts/*.test.mjs` for the
 contribution gate and `cargo mutants --in-diff <diff>` for the pull requests' and merge queue's
 mutants, so any run can be reproduced locally. The gate itself,
 `contribution-gate`, closes a pull request from outside the project that

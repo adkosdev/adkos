@@ -16,7 +16,7 @@ use proptest::prelude::*;
 use super::{BLOCK, BLOCK_BYTES, Device, Error, Fs, Kind, ORPHAN, ROOT, chain_extents, long};
 
 const BLOCKS: usize = 2048;
-const NAMES: [&str; 3] = ["a", "b", "c"];
+const NAMES: &[&str] = &["a", "b", "c"];
 
 /// A disk with a volatile write cache that loses power after `writes_left`
 /// writes and flushes, counted together in `writes`, so also inside a flush.
@@ -166,7 +166,7 @@ impl Data {
 }
 
 fn path() -> impl Strategy<Value = String> {
-    prop::collection::vec(prop::sample::select(&NAMES[..]), 1..=2)
+    prop::collection::vec(prop::sample::select(NAMES), 1..=2)
         .prop_map(|parts| format!("/{}", parts.join("/")))
 }
 

@@ -505,9 +505,12 @@ the shared check once instead of every scenario.
   `scenario keeps_the_serial_port_quiet`.
 - Outside test mode the kernel's own lines about a program carry no number
   the program chose (its exit code, faulting address, stack or the handles
-  it named), each process gets at most one audit line a second, and a
-  launched program's end is told to its parent alone:
+  it named), a process and the programs it launched get at most one audit
+  line a second together, and a launched program's end is told to its
+  parent alone:
   `kernel/src/process/tests.rs::outside_test_mode_audits_carry_no_chosen_number_and_are_rate_limited`,
+  `kernel/src/process/tests.rs::delta_1_a_parent_cannot_write_one_audit_line_per_child_it_runs`,
+  `kernel/src/process/tests.rs::outside_test_mode_children_alive_together_share_their_parents_audit_line`,
   `kernel/src/lib.rs::outside_test_mode_a_run_reports_no_number_the_program_chose`,
   `kernel/src/process/tests.rs::outside_test_mode_a_childs_end_is_told_only_to_its_parent`,
   `scenario keeps_the_serial_port_quiet`.
@@ -600,6 +603,15 @@ the shared check once instead of every scenario.
   `libs/disk/src/ahci/tests.rs::a_disk_without_48_bit_addresses_is_refused`,
   `libs/disk/src/nvme/tests.rs::a_format_with_metadata_is_refused`,
   `fuzz nvme_answers`, `fuzz ahci_answers`.
+- Whatever ACPI tables a valid root table lists, with any entries at any
+  address, and whatever SMBIOS tables follow, every reader the loader and
+  the kernel use on them returns without a panic; when no other PCI
+  segment is found every ECAM region and IOMMU unit they give is on
+  segment 0, as the kernel then assumes; every PCI configuration dword
+  read through the ECAM regions kept lies inside them, above the first
+  MiB and outside memory; and the chipset's port blocks and a console
+  UART behind ports end inside the port space:
+  `fuzz acpi_tables`.
 - Whatever a fake TPM or a device on its bus answers never panics the
   readers of TPM answers and sealed blobs, an answer's declared size is used
   only once checked, and no answer that should carry the TPM's HMAC is
@@ -619,15 +631,42 @@ the shared check once instead of every scenario.
   `libs/bootinfo/src/lib.rs::regions_that_run_past_the_end_of_the_address_space_stop_before_the_last_page`,
   `libs/bootinfo/src/lib.rs::a_large_group_of_overlaps_becomes_one_region_of_the_least_free_kind`,
   `fuzz boot_handoff`.
+- A hostile initrd archive, with or without right header checksums, never
+  panics its reader; every file it gives has a name, and its data lies
+  inside the archive, on a block boundary, after its own header and after
+  the file before; nothing follows an error; and every file that ends
+  before the first changed byte still reads back exactly, in its place. An
+  archive the base writes, with names of 1 to 99 letters, reads back
+  exactly:
+  `fuzz initrd_archive`.
 - A hostile disk's or USB stick's partition table never panics its reader,
   every partition it lists lies inside the disk and outside both tables, and
-  changing a partition's attributes writes only table blocks and reads back:
+  changing a partition's attributes writes only table blocks and reads back.
+  The slots are the slot partitions listed; over the first four, which the
+  loader keeps, starting a boot picks a bootable slot of the highest
+  priority, spends one of its tries unless it booted before, leaves only it
+  on trial and keeps every other attribute bit, and the first slot on trial
+  with its token is the one booted; a boot token is never 0; and the mode
+  the loader reads is that of the first data partition:
   `fuzz gpt_table`.
+- A hostile UEFI device path makes the loader read only node headers,
+  reached node by node from the start and none starting past 4 KiB; a
+  length it takes ends at an end node; and the disk it takes as the one it
+  was started from is the longest whose path is a strict prefix of the
+  partition's:
+  `libs/gpt/src/tests.rs::a_device_path_may_reach_but_not_pass_the_bound`,
+  `fuzz device_path`.
 - A hostile TPM event log, changed on disk or by code that ran before the
   loader, never panics its readers, a loader passes only when its own hash
   is the one measured, and a key taken from it is refused under any PCR 7
   one bit away from the TPM's or any other staged `db` or `KEK`:
   `fuzz tpm_event_log`.
+- A hostile program image never panics its parser, and one it accepts has
+  segments whose bytes lie inside the file, whose memory ranges never
+  share a byte and that are never both writable and executable, its entry
+  inside an executable segment, and every relocation patching eight bytes of
+  writable data, none in an image at a fixed address:
+  `fuzz elf_image`.
 - Any bytes a peer sends as a request, an event or a reply of any protocol
   never panic the decoders the IDL generates, and whatever they accept
   encodes back to the same bytes and handles:
