@@ -1,6 +1,6 @@
 //! `ls`, `get` and `help` on the kinds the kernel answers through the
 //! shell's namespace handle: `proc`, `sys` and `dev`
-//! ([docs/shell.md](../../../docs/shell.md#status)).
+//! ([docs/shell/status.md](../../../docs/shell/status.md#status)).
 //!
 //! The kernel holds two levels under each kind: the kind's records and one
 //! record by its name. So `ls proc` asks for `/proc`, `get sys mem free`
