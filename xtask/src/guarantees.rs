@@ -24,6 +24,10 @@ const NOT_TESTED: &str = "Not tested:";
 const ROADMAP: &str = "(roadmap.md#";
 const DEBT: &str = "(debt.md#";
 const TEST_ATTRIBUTES: &[&str] = &["#[test]", "#[kani::proof]"];
+const RUNNER: &str = "cargo xtask ";
+
+/// The commands of `cargo xtask`, each matched as `Some("<name>") =>`.
+const COMMANDS: &str = include_str!("main.rs");
 
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
@@ -250,25 +254,45 @@ pub fn test_problem(workspace: &Path, test: &str) -> Option<String> {
     } else {
         false
     };
-    (!found).then(|| format!("no such test: `{test}`"))
+    (!found).then(|| {
+        format!("no such test, or one ignored with no `cargo xtask` command that runs it: `{test}`")
+    })
 }
 
 /// Whether `source` defines `function` as a test or a Kani proof: one of
 /// the attributes written between the item before it and its `fn` line
-/// marks it so.
+/// marks it so, and an `#[ignore]` among them names the `cargo xtask`
+/// command that runs it, as no other run ever would.
 fn is_test(source: &str, function: &str) -> bool {
     let lines: Vec<&str> = source.lines().collect();
     definitions(&lines, function).any(|index| {
-        lines[..index]
+        let attributes: Vec<&str> = lines[..index]
             .iter()
             .rev()
             .map(|line| line.trim())
             .take_while(|line| !line.is_empty() && !line.ends_with(['}', ';', '{']))
-            .any(|line| {
-                TEST_ATTRIBUTES
-                    .iter()
-                    .any(|attribute| line.starts_with(attribute))
-            })
+            .collect();
+        let marked = attributes.iter().any(|line| {
+            TEST_ATTRIBUTES
+                .iter()
+                .any(|attribute| line.starts_with(attribute))
+        });
+        marked && attributes.iter().all(|line| ignore_is_run(line))
+    })
+}
+
+/// Whether `line`, if it ignores a test, names a `cargo xtask` command that
+/// exists to run it.
+fn ignore_is_run(line: &str) -> bool {
+    if !line.starts_with("#[ignore") {
+        return true;
+    }
+    line.split_once(RUNNER).is_some_and(|(_, rest)| {
+        let command: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        !command.is_empty() && COMMANDS.contains(format!("Some(\"{command}\") =>").as_str())
     })
 }
 
@@ -374,7 +398,11 @@ Intro text, with `ignored` spans.
             entry_problems(&untested, true, &exists),
             ["#a: no claim names a test"]
         );
-        let missing = |test: &str| Some(format!("no such test: `{test}`"));
+        let missing = |test: &str| {
+            Some(format!(
+                "no such test, or one ignored with no `cargo xtask` command that runs it: `{test}`"
+            ))
+        };
         assert_eq!(entry_problems(&entries[0], false, &missing).len(), 2);
         let bare = Entry {
             anchor: "b".into(),
@@ -434,6 +462,18 @@ fn proved() {}
 fn split_attribute() {}
 
 #[test]
+#[ignore = \"needs a release build; run by cargo xtask timing\"]
+fn run_by_a_command() {}
+
+#[test]
+#[ignore]
+fn never_run() {}
+
+#[test]
+#[ignore = \"long: runs through `cargo xtask no-such-command`\"]
+fn run_by_nothing() {}
+
+#[test]
 fn before() {}
 fn helper() {}
 
@@ -444,6 +484,9 @@ fn check() {
         assert!(is_test(source, "plain"));
         assert!(is_test(source, "proved"));
         assert!(is_test(source, "split_attribute"));
+        assert!(is_test(source, "run_by_a_command"));
+        assert!(!is_test(source, "never_run"));
+        assert!(!is_test(source, "run_by_nothing"));
         assert!(!is_test(source, "helper"));
         assert!(!is_test(source, "check"));
         assert!(!is_test(source, "plai"));
