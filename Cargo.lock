@@ -1337,6 +1337,7 @@ dependencies = [
  "adkos-sign",
  "adkos-tpm",
  "adkos-vault",
+ "proc-macro2",
  "semver",
  "serde_json",
 ]

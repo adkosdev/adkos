@@ -5,6 +5,9 @@ use std::vec::Vec;
 
 use super::*;
 
+/// The system as host tests build it, on standard mutexes.
+type System = super::System<crate::lock::host::Host>;
+
 const ROUNDS: usize = if cfg!(miri) { 1_000 } else { 200_000 };
 const LARGEST_READ: usize = 1 << 20;
 

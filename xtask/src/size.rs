@@ -21,6 +21,7 @@ const KERNEL_CRATES: &[&str] = &["core/src", "kernel/src", "libs/iommu/src"];
 const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "fuzz"];
 const UNSAFE_FORMS: &[&str] = &["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
 const TEST_MODULES: &[&str] = &["tests", "fuzz", "proofs"];
+const TEST_CFGS: &[&str] = &["#[cfg(test)]", "#[cfg(kani)]", "#[cfg(any(test, kani))]"];
 
 /// A count that may not grow without a reason: what it counts and the key
 /// of the commit message line that gives the reason.
@@ -329,8 +330,8 @@ pub fn is_test_file(path: &Path) -> bool {
     path.file_stem().is_some_and(is_test) || path.components().any(|part| is_test(part.as_os_str()))
 }
 
-/// Non-blank lines that are not comments, outside inline `cfg(test)` and
-/// `cfg(kani)` modules.
+/// Non-blank lines that are not comments, outside inline modules built only
+/// for tests or proofs.
 pub(crate) fn code_lines(source: &str) -> usize {
     production_lines(source)
         .into_iter()
@@ -338,14 +339,14 @@ pub(crate) fn code_lines(source: &str) -> usize {
         .count()
 }
 
-/// The trimmed lines of `source` outside inline `cfg(test)` and `cfg(kani)`
-/// modules.
+/// The trimmed lines of `source` outside inline modules built only for tests
+/// or proofs.
 pub(crate) fn production_lines(source: &str) -> Vec<&str> {
     let mut lines = source.lines().peekable();
     let mut kept = Vec::new();
     while let Some(line) = lines.next() {
         let line = line.trim();
-        let gated = line == "#[cfg(test)]" || line == "#[cfg(kani)]";
+        let gated = TEST_CFGS.contains(&line);
         let mut attributes = Vec::new();
         while gated && let Some(attribute) = lines.next_if(|next| next.trim().starts_with("#[")) {
             attributes.push(attribute.trim());
@@ -449,6 +450,14 @@ mod tests {
             1
         );
         assert_eq!(code_lines("#[cfg(test)]\n#[inline]\nfn a() {}\n"), 3);
+    }
+
+    #[test]
+    fn code_lines_skip_modules_built_for_tests_or_proofs() {
+        assert_eq!(
+            code_lines("#[cfg(any(test, kani))]\npub mod host {\n    fn h() {}\n}\nfn a() {}\n"),
+            1
+        );
     }
 
     #[test]

@@ -410,6 +410,10 @@ impl driver::StrayDma for Stray {
             }
         }
         self.registers.write(CONFIGURATION, 0);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the controller is given up whether or not it settles in time"
+        )]
         let _ = settle(&self.registers, 0, self.timeout);
     }
 
