@@ -17,11 +17,11 @@ use std::fs;
 use crate::build;
 use crate::size::{is_test_file, production_lines, rust_files};
 
-const SOURCE_ROOTS: [&str; 5] = ["boot", "core", "kernel", "libs", "user"];
+const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user"];
 
 /// The comparisons of the clock allowed: the file, a part of the line, and
 /// why it is not a wait for a device.
-const ALLOWED: [(&str, &str, &str); 7] = [
+const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "user/src/bin/hello.rs",
         "clock() >= start,",
