@@ -11,11 +11,9 @@
 //!
 //! Attack: none, times the firmware's own timers against the CPU's counter before the kernel runs
 
-use core::fmt::Write;
-
+use crate::arch;
 use crate::iommu::Tables;
 use crate::uefi::Firmware;
-use crate::{Console, arch};
 
 /// Each wait, long enough that a counter of 1 MHz still gives five thousand ticks.
 const WAIT_MICROSECONDS: usize = 5_000;
@@ -31,10 +29,7 @@ pub fn counter_hz(firmware: &Firmware) -> u64 {
         Some(hz) => (hz, "pm-timer"),
         None => (against_stall(firmware), "stall"),
     };
-    let _ = writeln!(
-        Console(firmware),
-        "adkos-boot: counter hz={hz} against={against}"
-    );
+    say!(firmware, "adkos-boot: counter hz={hz} against={against}");
     hz
 }
 

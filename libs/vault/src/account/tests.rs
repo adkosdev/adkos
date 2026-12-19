@@ -197,6 +197,10 @@ fn a_restarted_service_still_makes_the_next_attempt_wait() {
     let store = account();
     let mut waits = Attempts::new(0);
     for _ in 0..attempts::FREE {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only the wrong attempt it counts matters here"
+        )]
         let _ = check_shown(
             &store,
             &mut waits,
@@ -501,6 +505,10 @@ fn a_wait_starts_once_the_hash_has_ended() {
         ticks.get()
     };
     for _ in 0..attempts::FREE {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only the wrong attempt it counts matters here"
+        )]
         let _ = check_shown(
             &store,
             &mut waits,
