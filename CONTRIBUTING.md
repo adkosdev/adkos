@@ -120,12 +120,12 @@ reads them in full.
   it trusts: `.github/`, `xtask/`, any `.cargo/` or `supply-chain/`
   directory, `Cargo.toml`, `Cargo.lock`, build script, linker script,
   `rust-toolchain` or `deny`, `clippy` or `rustfmt` settings, `.config/`,
-  any `.gitattributes`, and the documents the checks read (`docs/FOUNDATIONS.md`,
-  `docs/guarantees.md`, `docs/guarantees/`, `docs/limits.md`,
-  `docs/naming.md`). Split it, or open an issue first; when your change
-  needs one of these, such as a row in
-  `xtask/src/attack_map.rs`, say so in the issue and the project adds it. Drafts are
-  checked once they are marked ready.
+  any `.gitattributes`, and the documents the checks read
+  (`docs/FOUNDATIONS.md`, `docs/guarantees.md`, `docs/guarantees/`,
+  `docs/limits.md`, `docs/naming.md`). Split it, or open an issue first;
+  when your change needs one of these, such as a row in
+  `xtask/src/attack_map.rs` or `docs/limits.md`, say so in the issue and the
+  project adds it. Drafts are checked once they are marked ready.
 - Pull requests and issues are then reviewed every few hours. Those that add
   nothing to the code or the design, such as cosmetic churn, untested changes,
   work outside the roadmap, or reports without a way to reproduce them, are

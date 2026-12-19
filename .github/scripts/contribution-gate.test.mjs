@@ -288,7 +288,7 @@ test("every document an xtask check reads is maintainer only", () => {
   const documents = readdirSync(sources, { recursive: true })
     .filter((name) => name.endsWith(".rs"))
     .flatMap((name) => [
-      ...readFileSync(new URL(name, sources), "utf8").matchAll(/^const [A-Z_]+: &str = "((?:docs|\.config)\/[^"]*)";/gm),
+      ...readFileSync(new URL(name, sources), "utf8").matchAll(/^\s*(?:pub(?:\([^)]*\))? )?const [A-Z0-9_]+: &str = "((?:docs|\.config)\/[^"]*)";/gm),
     ])
     .map((match) => match[1]);
   assert.ok(documents.includes("docs/FOUNDATIONS.md"), documents.join());

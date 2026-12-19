@@ -331,10 +331,11 @@ jobs:
           fi
           # --text: a .gitattributes `-diff` must not hide Rust changes from mutants.
           git diff --text --no-renames "$base" HEAD > "$RUNNER_TEMP/changes.diff"
-          # grep: 0 found a Rust source, 1 found none, 2 or more failed.
+          # grep: 0 found a Rust source, 1 found none, 2 or more failed; -a, so
+          # a NUL in a binary file's text does not start a line.
           rust=true
           status=0
-          grep -qE '^\+\+\+ b/.*\.rs$' "$RUNNER_TEMP/changes.diff" || status=$?
+          grep -aqE '^\+\+\+ b/.*\.rs$' "$RUNNER_TEMP/changes.diff" || status=$?
           case $status in 0) ;; 1) rust=false ;; *) exit "$status" ;; esac
           echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
       # This job never saves a cache, so it reads the one `checks` saves.
