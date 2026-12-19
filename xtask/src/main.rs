@@ -13,6 +13,8 @@ mod build;
 mod build_time;
 mod chaos;
 mod clocks;
+#[cfg(test)]
+mod deadlines;
 mod doc_lines;
 mod fail_open;
 mod fat;
@@ -21,6 +23,7 @@ mod hidden_chars;
 mod idl;
 mod jump_tables;
 mod kani;
+mod limits;
 mod markers;
 mod miri;
 mod nightly;
@@ -29,6 +32,8 @@ mod ports;
 mod power_cuts;
 mod qemu;
 mod raw_bytes;
+#[cfg(test)]
+mod registries;
 mod release;
 mod report;
 mod scenarios;
@@ -100,10 +105,9 @@ commands:
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64 and riscv64
-  size       fail if a kernel file exceeds its own line limit, and print the
-             unsafe sites; `--since <rev>` also fails when they grew since the
-             merge base with <rev>, unless a commit since then has an
-             `Unsafe: <why>` line
+  size       print the kernel's code lines and the unsafe sites; `--since <rev>`
+             fails when either grew since the merge base with <rev>, unless a
+             commit since then has a `Size: <why>` or `Unsafe: <why>` line
   fail-open  fail if production code turns a missing value into `true`
              without being listed with a reason in xtask/src/fail_open.rs
   unsafe     fail if a file's unsafe sites differ from xtask/src/unsafe_ledger.rs,
@@ -116,6 +120,9 @@ commands:
              mutants or proof, no reason why outside input never reaches it,
              or no queued row; `--report` prints the share of code attacked
              and the files and lines each queued row still owes
+  limits     fail if a limit of the base is missing from docs/limits.md, or a
+             limit's tests do not exist, name it or reach a type's MAX or
+             millions
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -157,9 +164,9 @@ commands:
              stopped passing, more checks failed or a time grew by more
              than 25 %
   ci-fast    conflict markers, hidden characters, doc lines, port use,
-             idl --check, size, guarantees, power cuts, attack map, lint,
-             deny, unused, vet, build-time and host unit tests: minutes, for
-             every pull request
+             idl --check, size, guarantees, limits, power cuts, attack map,
+             lint, deny, unused, vet, build-time and host unit tests: minutes,
+             for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -284,6 +291,7 @@ fn execute(args: &[String]) -> Result {
         Some("fail-open") => fail_open::check(&build::workspace()),
         Some("unsafe") => unsafe_ledger::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
+        Some("limits") => limits::check(&build::workspace()),
         Some("attack-map") if options.iter().any(|option| option == "--report") => {
             attack_map::report(&build::workspace())
         }
@@ -338,6 +346,7 @@ fn ci_fast() -> Result {
         .filter(|since| !since.is_empty());
     size::check(&build::workspace(), since.as_deref())?;
     guarantees::check(&build::workspace())?;
+    limits::check(&build::workspace())?;
     fail_open::check(&build::workspace())?;
     unsafe_ledger::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
@@ -376,7 +385,7 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 15] = [
+const VERIFIED: &[&str] = &[
     "libs/bootinfo",
     "libs/bytes",
     "libs/hid",
@@ -418,11 +427,7 @@ fn verified_crates(options: &[String]) -> Result<Vec<&'static str>> {
 /// Proves the crates named, or every crate of `VERIFIED` when none is. A
 /// crate that fails does not stop the others.
 fn verify(crates: &[&str]) -> Result {
-    let crates = if crates.is_empty() {
-        &VERIFIED[..]
-    } else {
-        crates
-    };
+    let crates = if crates.is_empty() { VERIFIED } else { crates };
     let failed: Vec<String> = crates
         .iter()
         .filter_map(|crate_path| prove(crate_path).err())
@@ -486,11 +491,11 @@ fn prove(crate_path: &str) -> Result {
 
 /// The other architectures, so code that only `x86_64` can build stays in the
 /// crates of `NON_PORTABLE_PACKAGES`. No image is built for them yet.
-const PORTABLE_TARGETS: [&str; 2] = ["aarch64-unknown-none", "riscv64gc-unknown-none-elf"];
+const PORTABLE_TARGETS: &[&str] = &["aarch64-unknown-none", "riscv64gc-unknown-none-elf"];
 
 /// Host packages that are not built for `PORTABLE_TARGETS`: the user runtime
 /// makes system calls in `x86_64` assembly, and xtask runs only on the host.
-const NON_PORTABLE_PACKAGES: [&str; 2] = ["adkos-user", "xtask"];
+const NON_PORTABLE_PACKAGES: &[&str] = &["adkos-user", "xtask"];
 
 /// `--package` arguments for the kernel logic and the libraries.
 fn portable_packages() -> Vec<&'static str> {
@@ -503,7 +508,7 @@ fn portable_packages() -> Vec<&'static str> {
 
 /// The packages with features. Clippy reads them with every feature on and
 /// again with none, so code behind `cfg(not(feature = ...))` is read too.
-const FEATURED_PACKAGES: [&str; 4] = [
+const FEATURED_PACKAGES: &[&str] = &[
     "adkos-core",
     "adkos-kernel",
     "adkos-protocols",
@@ -544,7 +549,7 @@ fn lint() -> Result {
             .arg("clippy")
             .args(package_and_target)
             .args(["--", "-D", "warnings"]))?;
-        if FEATURED_PACKAGES.contains(&package) {
+        if FEATURED_PACKAGES.contains(package) {
             run(build::cargo()
                 .args(["clippy", "--all-features"])
                 .args(package_and_target)
@@ -552,6 +557,15 @@ fn lint() -> Result {
         }
         run(documentation().args(package_and_target))?;
     }
+    run(build::cargo()
+        .args([
+            "check",
+            "--locked",
+            "--bins",
+            "--manifest-path",
+            "fuzz/Cargo.toml",
+        ])
+        .env("CARGO_TARGET_DIR", build::workspace().join("target")))?;
     run(&mut build::kasan_lint())
 }
 
@@ -683,7 +697,7 @@ fn timing() -> Result {
 }
 
 /// The sanitizers the host tests run under.
-const SANITIZERS: [&str; 2] = ["thread", "address"];
+const SANITIZERS: &[&str] = &["thread", "address"];
 
 /// The sanitizers instrument the standard library too, so it is rebuilt with
 /// them (`-Zbuild-std`), each into a target directory of its own. Tests
@@ -877,7 +891,7 @@ fn inputs(target: &str) -> Result<Vec<std::path::PathBuf>> {
 
 /// Crates whose public API apps build against, with their folders: the app
 /// library and the protocols generated from the IDL.
-const PUBLIC_API: [(&str, &str); 2] = [
+const PUBLIC_API: &[(&str, &str)] = &[
     ("adkos-user", "user"),
     ("adkos-protocols", "libs/protocols"),
 ];
@@ -1034,7 +1048,7 @@ mod tests {
 
     /// Each `cfg` the workspace declares in `check-cfg`, and the pass that reads
     /// the code behind it. A new `cfg` needs a pass before it lands.
-    const CFG_PASSES: [(&str, &str); 3] = [
+    const CFG_PASSES: &[(&str, &str)] = &[
         (
             "kasan",
             "clippy of the kernel under `--cfg kasan` (`build::kasan_lint`)",
@@ -1077,7 +1091,7 @@ mod tests {
         }
         for (cfg, _) in CFG_PASSES {
             assert!(
-                names.contains(&cfg),
+                names.contains(cfg),
                 "CFG_PASSES names cfg({cfg}), which is not declared"
             );
         }

@@ -5,7 +5,7 @@
 //! Attack: `mutants kernel/src/process.rs`,
 //! `kernel/src/process/proofs.rs::check_grants_only_held_rights`
 //!
-//! Size: at most 770 code lines
+//! Size: at most 771 code lines
 
 use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;
@@ -113,7 +113,7 @@ pub fn pressure_level(used: u64, budget: u64, free: u64) -> u64 {
         pressure::NONE
     }
 }
-const RUNNABLE: [&str; 5] = ["hello", "fault", "shout", "fetch", "crowd"];
+const RUNNABLE: &[&str] = &["hello", "fault", "shout", "fetch", "crowd"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Object {
@@ -175,6 +175,8 @@ pub struct Stats {
     pub free_kib: u64,
     pub ticks: u64,
     pub usage: (u64, u64),
+    /// The CPUs whose time `usage` counts, busy and idle, in milliseconds.
+    pub cpus: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -544,7 +546,7 @@ impl System {
                 heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
-                quiet: Quiet::new(None),
+                quiet: Quiet::new(),
             },
         );
         created.is_ok()

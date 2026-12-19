@@ -1,8 +1,6 @@
 //! The rate the hypervisor or the processor reports for the time stamp counter.
 //!
 //! Attack: none, reads the processor's own registers
-//!
-//! Size: at most 54 code lines
 
 use core::arch::x86_64::__cpuid;
 

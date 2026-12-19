@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 /// The keys of the timing section: the kernel's clock and stages, then
 /// what the kernel, `ping` and `selftest` measure with the CPU's cycle
 /// counter.
-pub const TIMING_KEYS: [&str; 32] = [
+pub const TIMING_KEYS: &[&str] = &[
     "clock",
     "timer-hz",
     "tsc-hz",
@@ -58,7 +58,7 @@ const ROUND_TRIPS: &str = "adkos: process 5 says ping rtt-ns=";
 const PONG_ENTRIES: &str = "adkos: process 6 says pong entries=";
 
 /// The keys of the memory section.
-pub const MEMORY_KEYS: [&str; 5] = [
+pub const MEMORY_KEYS: &[&str] = &[
     "usable-kib",
     "above-4g-kib",
     "reclaimable-kib",
@@ -67,7 +67,7 @@ pub const MEMORY_KEYS: [&str; 5] = [
 ];
 
 /// Each stage the kernel times, as `adkos: time <stage> ms=<n>`, and its key.
-const STAGES: [(&str, &str); 4] = [
+const STAGES: &[(&str, &str)] = &[
     ("threads", "threads-ms"),
     ("user-mode", "user-mode-ms"),
     ("stress", "stress-ms"),

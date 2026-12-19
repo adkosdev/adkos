@@ -3,8 +3,6 @@
 //! registers; this decodes and decides.
 //!
 //! Attack: none, reads the rate from the processor's own registers
-//!
-//! Size: at most 138 code lines
 
 use core::fmt;
 use core::num::{NonZeroU32, NonZeroU64};

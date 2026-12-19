@@ -146,9 +146,10 @@ would otherwise have to do twice:
 - On machines without an ACPI PM timer, the TSC rate the hardware reports
   checked against the HPET instead of the loader's measure across UEFI `Stall`,
   whose accuracy is the firmware's.
-- Every architecture prepared: the memory map constants and the DMA barriers
-  moved into each architecture's layer, and [architecture](architecture.md)
-  updated (the portable lint already builds for `riscv64` beside `aarch64`). The layer
+- Every architecture prepared: [architecture](architecture.md) updated (the
+  kernel's memory map and the drivers' DMA barrier already live in each
+  architecture's layer, and the portable lint builds for `riscv64` beside
+  `aarch64`). The layer
   becomes a trait set, written into
   [architecture](architecture.md#hardware-model-generic-parts) (`Cpu`, `Paging`, `InterruptController`, `Timer`, `Context`,
   `Iommu`, `Entropy`, `EarlyConsole`), with port I/O, legacy interrupt
@@ -192,7 +193,8 @@ the registers the hardware clobbers are fixed per architecture; quotas,
 `Launch`, `ALLOCATE`, `FREE`, `MAP` and `SHARE` count bytes in multiples of a
 page size the CPU query reports, since `aarch64` may use 16 or 64 KiB pages; the system call queue
 gets its final header of eight words, each index written by one side only;
-errors take the range −4095 to −1; reserved fields must be zero and every
+errors take the range −4095 to −1 (done: `MAX_ERROR_CODE`, with
+`NO_HANDLE` just below it); reserved fields must be zero and every
 structure passed by pointer, such as `Launch`, carries its size and is
 little-endian, as the wire format is; the rights of the handle a message came
 through are delivered with it, in the completion of `RECEIVE` and in the

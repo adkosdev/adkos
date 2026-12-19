@@ -56,7 +56,7 @@ pub const END: &str = "--- adkos report end ---";
 pub const MAX_VALUE: usize = 96;
 
 /// The keys the header may hold.
-pub const HEADER_KEYS: [&str; 9] = [
+pub const HEADER_KEYS: &[&str] = &[
     "commit",
     "tree",
     "arch",
@@ -69,10 +69,10 @@ pub const HEADER_KEYS: [&str; 9] = [
 ];
 
 /// The keys the totals may hold.
-pub const TOTALS_KEYS: [&str; 3] = ["checks", "failed", "time-ms"];
+pub const TOTALS_KEYS: &[&str] = &["checks", "failed", "time-ms"];
 
 /// The header keys the kernel's own log lines give, after these prefixes.
-const FROM_LOG: [(&str, &str); 5] = [
+const FROM_LOG: &[(&str, &str)] = &[
     ("adkos: machine ", "machine"),
     ("adkos: board ", "board"),
     ("adkos: cpu ", "cpu"),

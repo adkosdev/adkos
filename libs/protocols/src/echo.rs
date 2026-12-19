@@ -4,6 +4,8 @@
 //!
 //! Attack: `fuzz wire_echo`
 
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
+
 use adkos_wire as wire;
 
 /// The identifier in every header of this protocol.
