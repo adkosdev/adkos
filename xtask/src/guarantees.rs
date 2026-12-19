@@ -1,8 +1,8 @@
 //! The security guarantees in `docs/guarantees/`, one file per entry named
 //! after its heading, kept in step with the foundations and the tests. Every
 //! bullet of the security model in `docs/FOUNDATIONS.md` links to an entry,
-//! and every entry is linked. Each claim of an entry names the tests that show it, which must
-//! exist, or says that it is planned or not tested yet and links to the
+//! and every entry is linked. Each claim of an entry names the tests that
+//! show it, which must exist, or says that it is planned or not tested yet and links to the
 //! roadmap or to its row of Known debt. An entry needs at least one tested
 //! claim, unless all of its claims are planned and so is the bullet that
 //! links to it.
@@ -21,8 +21,10 @@ const FUZZ_TARGETS: &str = "fuzz/fuzz_targets";
 const PLANNED: &str = "Planned:";
 const PLANNED_IN_FOUNDATIONS: &str = "(planned";
 const NOT_TESTED: &str = "Not tested:";
-const ROADMAP: &str = "roadmap.md#";
-const DEBT: &str = "debt.md#";
+/// A link from an entry, one folder down; a mention in plain text or in a
+/// code span does not count.
+const ROADMAP: &str = "](../roadmap.md#";
+const DEBT: &str = "](../debt.md#";
 const TEST_ATTRIBUTES: &[&str] = &["#[test]", "#[kani::proof]"];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -110,15 +112,15 @@ fn entry(name: &str, text: &str) -> (Entry, Option<String>) {
     (entry, problem)
 }
 
-/// The headings and list items of `text`, each list item joined with the
-/// indented lines that continue it.
+/// The list items of `text`, each joined with the indented lines that
+/// continue it.
 fn items(text: &str) -> Vec<String> {
     let mut items: Vec<String> = Vec::new();
     let mut in_item = false;
     for line in text.lines() {
-        if line.starts_with('#') || line.starts_with("- ") {
+        if line.starts_with("- ") {
             items.push(line.to_owned());
-            in_item = line.starts_with("- ");
+            in_item = true;
         } else if in_item && line.starts_with("  ") {
             if let Some(item) = items.last_mut() {
                 item.push(' ');
@@ -143,10 +145,11 @@ fn anchor(heading: &str) -> String {
 }
 
 fn classify(claim: &str) -> Claim<'_> {
-    if claim.starts_with(PLANNED) && (claim.contains(ROADMAP) || claim.contains(DEBT)) {
+    let prose: String = claim.split('`').step_by(2).collect();
+    if claim.starts_with(PLANNED) && (prose.contains(ROADMAP) || prose.contains(DEBT)) {
         return Claim::Planned;
     }
-    if claim.starts_with(NOT_TESTED) && claim.contains(DEBT) {
+    if claim.starts_with(NOT_TESTED) && prose.contains(DEBT) {
         return Claim::NotTested;
     }
     let tests: Vec<&str> = code_spans(claim)
@@ -251,7 +254,7 @@ fn entry_problems(
             Claim::Bare => {
                 let start: String = claim.chars().take(60).collect();
                 problems.push(format!(
-                    "#{}: a claim names no test and is not marked \"{PLANNED}\" with a roadmap or debt link or \"{NOT_TESTED}\" with a debt link: \"{start}...\"",
+                    "{LIST}/{}.md: a claim names no test and is not marked \"{PLANNED}\" with a roadmap or debt link or \"{NOT_TESTED}\" with a debt link: \"{start}...\"",
                     entry.anchor
                 ));
             }
@@ -259,7 +262,7 @@ fn entry_problems(
     }
     let all_planned = planned_in_foundations && planned > 0 && planned == entry.claims.len();
     if !tested && !all_planned {
-        problems.push(format!("#{}: no claim names a test", entry.anchor));
+        problems.push(format!("{LIST}/{}.md: no claim names a test", entry.anchor));
     }
     problems
 }
@@ -390,16 +393,21 @@ Intro text, with `ignored` spans.
             Claim::Tested(vec!["scenario x", "fuzz y", "a/b.rs::c"])
         );
         assert_eq!(
-            classify("Planned: CET, [roadmap](roadmap.md#roadmap)."),
+            classify("Planned: CET, [roadmap](../roadmap.md#roadmap)."),
             Claim::Planned
         );
+        assert_eq!(classify("Planned: CET, `roadmap.md#roadmap`."), Claim::Bare);
         assert_eq!(classify("Planned: CET, item 12."), Claim::Bare);
         assert_eq!(
-            classify("Not tested: x, [debt](debt.md#known-debt)."),
+            classify("Not tested: x, [debt](../debt.md#known-debt)."),
             Claim::NotTested
         );
         assert_eq!(
-            classify("Not tested: x, [roadmap](roadmap.md#roadmap)."),
+            classify("Not tested: x, see `[debt](../debt.md#known-debt)`."),
+            Claim::Bare
+        );
+        assert_eq!(
+            classify("Not tested: x, [roadmap](../roadmap.md#roadmap)."),
             Claim::Bare
         );
         assert_eq!(classify("Data is sealed with `users`."), Claim::Bare);
@@ -413,15 +421,17 @@ Intro text, with `ignored` spans.
         assert!(entry_problems(&entries[1], true, &exists).is_empty());
         assert_eq!(
             entry_problems(&entries[1], false, &exists),
-            ["#hardware-control-flow: no claim names a test"]
+            [format!(
+                "{LIST}/hardware-control-flow.md: no claim names a test"
+            )]
         );
         let untested = Entry {
             anchor: "a".into(),
-            claims: vec!["Not tested: x, [debt](debt.md#known-debt).".into()],
+            claims: vec!["Not tested: x, [debt](../debt.md#known-debt).".into()],
         };
         assert_eq!(
             entry_problems(&untested, true, &exists),
-            ["#a: no claim names a test"]
+            [format!("{LIST}/a.md: no claim names a test")]
         );
         let missing = |test: &str| Some(format!("no such test: `{test}`"));
         assert_eq!(entry_problems(&entries[0], false, &missing).len(), 2);
