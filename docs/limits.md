@@ -45,6 +45,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of a program image a launch accepts | `libs/abi/src/lib.rs::MAX_IMAGE` | Not tested yet |
 | Bytes of a signed program: the image and its signature | `kernel/src/process/launch.rs::MAX_SIGNED_IMAGE` | Not tested yet |
 | Program headers of one ELF image | `libs/elf/src/lib.rs::MAX_PROGRAM_HEADERS` | Not tested yet |
+| Bytes of one file the initrd writer accepts, what a ustar size field holds | `libs/initrd/src/lib.rs::MAX_SIZE` | `libs/initrd/src/tests.rs::sizes_up_to_eleven_octal_digits_fit` |
 | Bytes of a user program's image in its address space | `core/src/user.rs::MAX_IMAGE` | Not tested yet |
 | Bytes of entropy in one request | `kernel/src/random.rs::MAX_REQUEST` | Not tested yet |
 | Pages of the TPM's command buffer | `kernel/src/tpm.rs::MAX_BUFFER_PAGES` | Not tested yet |

@@ -255,6 +255,7 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("stack_overflow_hits_the_guard_page", |esp| {
         faults(esp, "stack-overflow", &["exception double-fault"])
     }),
+    ("stays_idle_on_a_starved_host", stays_idle_on_a_starved_host),
     (
         "stops_on_a_pci_segment_other_than_0",
         stops_on_a_pci_segment_other_than_0,
@@ -284,6 +285,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
+    (
+        "writes_through_a_stop_with_a_write_in_flight",
+        writes_through_a_stop_with_a_write_in_flight,
+    ),
 ];
 
 /// The name of every boot scenario.
@@ -343,6 +348,11 @@ const STREAM_BYTES: usize = 100_000;
 const STREAM_FLOOR_KBIT: u64 = 3200;
 const MIN_IDLE_PERCENT: u64 = 90;
 const IDLE_WINDOWS: usize = 4;
+/// The busy loops that share a core with the machine on a starved host.
+const STARVED_LOOPS: usize = 4;
+/// How many answers of the shell fill the screen of a machine that has just
+/// opened its disk, so that each later answer scrolls it and costs the same.
+const SCREEN_FILLING_ASKS: usize = 12;
 /// Programs that use the network one after another: twice the 64 mappings a
 /// process may hold at once, so that `net` must let go of each one's lane.
 const NETWORK_PROGRAMS: u32 = 128;
@@ -956,7 +966,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     boots_from(machine, hardware, protections, |_| Ok(()))
 }
 
-/// How many files [`survives_a_power_cut`] writes.
+/// How many files [`survives_a_power_cut`] and [`writes_through`] write.
 pub const CUT_FILES: usize = 24;
 /// The line with which the `files` service says it mounted the volume.
 const MOUNTED: &str = "adkos: process 14 says files ok disk=";
@@ -965,7 +975,7 @@ const SHELL_SAYS: &str = "adkos: process 9 says ";
 /// What the shell may take to read one file back on a slow emulated CPU.
 const READ_TIME: Duration = Duration::from_secs(4);
 
-/// A file the power cut may catch half written: its name and its text.
+/// A file a mishap may strike half written: its name and its text.
 fn cut_file(index: usize) -> (String, String) {
     (format!("cut-{index}"), format!("whole-{index}-").repeat(6))
 }
@@ -1006,14 +1016,7 @@ pub fn survives_a_power_cut(machine: Machine, file: usize, after: Duration) -> R
 /// Boots, types the writes and cuts the power; returns how many writes the
 /// shell had finished: it echoes a command only once the one before is done.
 fn writes_until_the_cut(machine: Machine, file: usize, after: Duration) -> Result<usize> {
-    let mut session = machine.boot()?;
-    opens_the_scratch_disk(&mut session)?;
-    session.sees(MOUNTED)?;
-    for index in 0..CUT_FILES {
-        let (name, text) = cut_file(index);
-        session.type_serial(&format!("set /{name} text={text}\r"))?;
-    }
-    session.expect(&format!("{SHELL_SAYS}> set /{} ", cut_file(file).0))?;
+    let mut session = writes_up_to(machine, file)?;
     thread::sleep(after);
     session.monitor("stop")?;
     session.settle();
@@ -1023,7 +1026,106 @@ fn writes_until_the_cut(machine: Machine, file: usize, after: Duration) -> Resul
     Ok(started.saturating_sub(1))
 }
 
-/// How much of a file [`survives_a_power_cut`] wrote is there.
+/// Boots, opens the scratch disk, types the writes of every cut file and
+/// returns once the shell starts the write of file number `file`.
+fn writes_up_to(machine: Machine, file: usize) -> Result<Session> {
+    let mut session = machine.boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees(MOUNTED)?;
+    for index in 0..CUT_FILES {
+        let (name, text) = cut_file(index);
+        session.type_serial(&format!("set /{name} text={text}\r"))?;
+    }
+    session.expect(&format!("{SHELL_SAYS}> set /{} ", cut_file(file).0))?;
+    Ok(session)
+}
+
+/// Writes [`CUT_FILES`] files and lets `mishap` strike the running machine
+/// once the shell starts the write of file number `file`; the writes left
+/// and the reads get a [`READ_TIME`] each after it. The shell then
+/// finishes every write, reads every file back whole and writes again, no
+/// process is killed or restarted from the mishap on, and the machine
+/// neither faults nor restarts. The next boot, from the disk the first left,
+/// holds every file whole too: a mishap the machine lives through costs no
+/// data.
+pub fn writes_through(
+    machine: Machine,
+    file: usize,
+    mishap: impl FnOnce(&mut Session) -> Result,
+) -> Result {
+    let mut session = writes_up_to(machine.clone(), file)?;
+    let ended_before = processes_ended(&session);
+    mishap(&mut session)?;
+    session.allow(2 * READ_TIME * u32::try_from(CUT_FILES)?);
+    holds_every_file_whole(&mut session)?;
+    session.type_serial("set /after-the-mishap text=written\rget /after-the-mishap\r")?;
+    session.expect(&format!("{SHELL_SAYS}written"))?;
+    if processes_ended(&session) != ended_before {
+        return Err("a process was killed or restarted from the mishap on".into());
+    }
+    started_once(&session)?;
+    session.reject("panic")?;
+    session.reject("exception")?;
+    drop(session);
+    let mut session = machine.kept_disk().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    let mounted = session.sees(MOUNTED)?;
+    if !mounted.ends_with(" formatted=no") {
+        return Err(format!("the next boot lost the volume: {mounted:?}").into());
+    }
+    session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
+    holds_every_file_whole(&mut session)
+}
+
+/// How many lines say that a process was killed or restarted.
+fn processes_ended(session: &Session) -> usize {
+    session.saw_all(" killed ").count() + session.saw_all(" restarted ").count()
+}
+
+fn holds_every_file_whole(session: &mut Session) -> Result {
+    let files = kept_files(session)?;
+    match files.iter().position(|file| *file != Kept::Whole) {
+        Some(index) => Err(format!("cut-{index} is not whole: {files:?}").into()),
+        None => Ok(()),
+    }
+}
+
+/// Limits the scratch disk to `iops` operations a second, reads and writes
+/// together; 0 lifts the limit.
+pub fn throttle_the_disk(session: &Session, iops: u64) -> Result {
+    session.monitor(&format!("block_set_io_throttle scratch 0 0 0 {iops} 0 0"))?;
+    let block = session.monitor("info block scratch")?;
+    let set = match iops {
+        0 => !block.contains("I/O throttling:"),
+        _ => block.contains(&format!(" iops={iops} ")),
+    };
+    if set {
+        Ok(())
+    } else {
+        Err(format!("QEMU did not set the disk to {iops} operations a second: {block:?}").into())
+    }
+}
+
+/// How long [`writes_through_a_stop_with_a_write_in_flight`] stops the
+/// machine: longer than the disk driver waits for a write.
+const STOP_WITH_A_WRITE: Duration = Duration::from_secs(5);
+
+/// A machine that stands still while its `NVMe` disk, slowed to one operation
+/// a second, most likely holds a write, as one whose host runs other work,
+/// finds the write done when it runs again and keeps its disk: its clock
+/// jumped past the driver's limit for a write meanwhile.
+fn writes_through_a_stop_with_a_write_in_flight(esp: &Path) -> Result {
+    writes_through(Machine::new(esp.to_path_buf()), CUT_FILES / 2, |session| {
+        throttle_the_disk(session, 1)?;
+        thread::sleep(Duration::from_millis(300));
+        session.allow(STOP_WITH_A_WRITE);
+        session.freeze(STOP_WITH_A_WRITE)?;
+        throttle_the_disk(session, 0)
+    })
+}
+
+/// How much of a file [`survives_a_power_cut`] or [`writes_through`] wrote
+/// is there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kept {
     Whole,
@@ -1677,7 +1779,7 @@ fn no_echo(session: &Session) -> Result {
 
 /// The CPUs settle: within a few windows of 2 seconds, they are at least
 /// `MIN_IDLE_PERCENT` idle under KVM. Under emulation the guest's fixed work
-/// stretches with a loaded host, so there the busy ticks need only stay under
+/// stretches with a loaded host, so there the busy time need only stay under
 /// three quarters of one CPU's: a busy loop keeps a whole CPU busy, wherever
 /// the scheduler moves it. Several windows, because the display may still be
 /// drawing what a long run of programs printed; a busy loop fails them all.
@@ -1707,10 +1809,10 @@ fn stays_idle(session: &mut Session) -> Result {
         windows.push(window);
         before = after;
     }
-    Err(format!("cpus stayed busy: ticks per window {windows:?}").into())
+    Err(format!("cpus stayed busy: milliseconds per window {windows:?}").into())
 }
 
-/// Busy and idle ticks of the CPUs that tick, and how many they are.
+/// Busy and idle milliseconds of the CPUs that tick, and how many they are.
 #[derive(Debug, PartialEq, Eq)]
 struct CpuUsage {
     busy: u64,
@@ -1736,7 +1838,7 @@ impl CpuUsage {
         })
     }
 
-    /// The ticks counted after `before`.
+    /// The time counted after `before`.
     fn since(&self, before: &Self) -> Self {
         Self {
             busy: self.busy.saturating_sub(before.busy),
@@ -1748,13 +1850,38 @@ impl CpuUsage {
     /// Whether the CPUs settled in this window: `MIN_IDLE_PERCENT` idle, or
     /// under emulation busy for less than three quarters of one CPU.
     fn settled(&self, emulated: bool) -> bool {
-        let ticks = self.busy + self.idle;
+        let total = self.busy + self.idle;
+        if total == 0 {
+            return false;
+        }
         if emulated {
-            self.cpus > 0 && self.busy * self.cpus * 4 < ticks * 3
+            self.cpus > 0 && self.busy * self.cpus * 4 < total * 3
         } else {
-            self.idle * 100 >= ticks * MIN_IDLE_PERCENT
+            self.idle * 100 >= total * MIN_IDLE_PERCENT
         }
     }
+}
+
+/// A machine that answers `get sys cpu --json` once in each window of the
+/// idle check, its screen already full so that every answer scrolls it,
+/// stays idle on a host that runs it on one core beside `STARVED_LOOPS` busy
+/// loops, as a host busy with other work does: the time KVM makes it wait
+/// for that core mid-answer is stolen, not its own work. KVM only: under
+/// emulation no hypervisor reports stolen time.
+fn stays_idle_on_a_starved_host(esp: &Path) -> Result {
+    if !qemu::has_kvm() {
+        return skip("only KVM reports the time it steals from a machine");
+    }
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    session.sees("adkos: cpu time leaves out what the hypervisor steals")?;
+    session.sees("adkos: idle")?;
+    opens_the_scratch_disk(&mut session)?;
+    for _ in 0..SCREEN_FILLING_ASKS {
+        session.type_serial("get sys cpu --json\r")?;
+        session.expect("says {\"name\":\"cpu\",\"busy\":")?;
+    }
+    let _crowd = session.crowd(STARVED_LOOPS)?;
+    stays_idle(&mut session)
 }
 
 /// Streams `STREAM_BYTES` through the echo and back. In release, the echo

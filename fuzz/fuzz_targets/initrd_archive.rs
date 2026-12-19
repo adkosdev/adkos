@@ -1,6 +1,7 @@
 //! A hostile initrd archive. After a first byte, the fuzzer's bytes are read
 //! as an archive as they are; then they choose a few files, which are
-//! archived and must read back exactly, and XOR bytes anywhere in that
+//! archived and must read back exactly (the writer must refuse files that
+//! share a name, which are then dropped but the first), and XOR bytes anywhere in that
 //! archive. If the first byte says so, every block that then starts with
 //! the ustar magic gets its checksum made right again, so that changed
 //! headers reach the reader's fields rather than stop at the checksum.
@@ -12,13 +13,15 @@
 //! kernel takes the first file of a name.
 #![no_main]
 
+use std::collections::HashSet;
+
 use adkos_bytes::le;
-use adkos_initrd::files;
+use adkos_initrd::{Error, files};
 use libfuzzer_sys::fuzz_target;
 
 const BLOCK: usize = 512;
 const MAX_FILES: u8 = 4;
-const MAX_NAME: u8 = 99;
+const MAX_NAME: u8 = 100;
 const MAX_DATA: usize = 2048;
 const RESEAL: u8 = 1;
 const MAGIC: std::ops::Range<usize> = 257..263;
@@ -41,7 +44,7 @@ fn take<'a>(data: &mut &'a [u8], len: usize) -> &'a [u8] {
     taken
 }
 
-/// Files with names of 1 to 99 lowercase letters and up to [`MAX_DATA`]
+/// Files with names of 1 to 100 lowercase letters and up to [`MAX_DATA`]
 /// bytes each.
 fn chosen(data: &mut &[u8]) -> Vec<(String, Vec<u8>)> {
     (0..next(data) % (MAX_FILES + 1))
@@ -74,6 +77,15 @@ fn reseal(archive: &mut [u8]) {
         let field = format!("{sum:06o}\0 ");
         header[CHECKSUM].copy_from_slice(&field.as_bytes()[field.len() - 8..]);
     }
+}
+
+/// The archive the writer makes of `expected`.
+fn archive_of(expected: &[(String, Vec<u8>)]) -> Result<Vec<u8>, Error> {
+    let entries: Vec<(&str, &[u8])> = expected
+        .iter()
+        .map(|(name, contents)| (name.as_str(), &contents[..]))
+        .collect();
+    adkos_initrd::archive(&entries)
 }
 
 /// The archive of `expected` must read back exactly.
@@ -132,12 +144,15 @@ fuzz_target!(|data: &[u8]| {
         reseal(&mut raw);
     }
     check_hostile(&raw);
-    let expected = chosen(&mut data);
-    let entries: Vec<(&str, &[u8])> = expected
-        .iter()
-        .map(|(name, contents)| (name.as_str(), &contents[..]))
-        .collect();
-    let written = adkos_initrd::archive(&entries);
+    let mut expected = chosen(&mut data);
+    let mut names = HashSet::new();
+    let shared = !expected.iter().all(|(name, _)| names.insert(name.clone()));
+    if shared {
+        assert_eq!(archive_of(&expected), Err(Error::DuplicateName));
+        let mut seen = HashSet::new();
+        expected.retain(|(name, _)| seen.insert(name.clone()));
+    }
+    let written = archive_of(&expected).unwrap();
     reads_back(&written, &expected);
     let mut archive = written.clone();
     let (changes, _) = data.as_chunks::<3>();

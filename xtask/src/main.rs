@@ -13,6 +13,8 @@ mod build;
 mod build_time;
 mod chaos;
 mod clocks;
+#[cfg(test)]
+mod deadlines;
 mod doc_lines;
 mod fail_open;
 mod fat;
@@ -26,6 +28,7 @@ mod markers;
 mod miri;
 mod nightly;
 mod outdated;
+mod ports;
 mod power_cuts;
 mod qemu;
 mod raw_bytes;
@@ -39,6 +42,7 @@ mod secrets;
 mod shared_lists;
 mod size;
 mod slots;
+mod test_modules;
 mod touched;
 mod tracked;
 mod unsafe_ledger;
@@ -160,10 +164,10 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, hidden characters, doc lines, idl --check,
-             size, guarantees, limits, power cuts, attack map, lint, deny,
-             unused, vet, build-time and host unit tests: minutes, for every
-             pull request
+  ci-fast    conflict markers, hidden characters, doc lines, port use,
+             idl --check, size, guarantees, limits, power cuts, attack map,
+             lint, deny, unused, vet, build-time and host unit tests: minutes,
+             for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -335,12 +339,17 @@ fn ci_fast() -> Result {
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
     clocks::check(&texts)?;
+    test_modules::check(&texts)?;
     doc_lines::check(&texts)?;
+    ports::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     let since = std::env::var("ADKOS_SIZE_SINCE")
         .ok()
         .filter(|since| !since.is_empty());
     size::check(&build::workspace(), since.as_deref())?;
+    if let Some(since) = &since {
+        doc_lines::check_against(&build::workspace(), &texts, since)?;
+    }
     guarantees::check(&build::workspace())?;
     limits::check(&build::workspace())?;
     fail_open::check(&build::workspace())?;
@@ -774,6 +783,11 @@ fn coverage() -> Result {
     })
 }
 
+/// The longest one input may run before libFuzzer reports it as a hang.
+/// Its default, 1200 seconds, is longer than a whole run, so a loop that
+/// never ends would pass unseen.
+const FUZZ_INPUT_SECONDS: u32 = 10;
+
 /// The fuzz targets: one file each in `fuzz/fuzz_targets/`, named like the
 /// target, sorted by name. A new target needs no list to edit.
 fn fuzz_targets(fuzz: &std::path::Path) -> Result<Vec<String>> {
@@ -858,7 +872,8 @@ fn fuzz_targets_from(
         fuzz.args(["fuzz", "run", "--target", host, target])
             .args(inputs(target)?)
             .arg("--")
-            .arg(format!("-max_total_time={seconds}"));
+            .arg(format!("-max_total_time={seconds}"))
+            .arg(format!("-timeout={FUZZ_INPUT_SECONDS}"));
         run(&mut fuzz).map_err(|error| with_fuzz_hint(error.as_ref(), toolchain))?;
     }
     Ok(())

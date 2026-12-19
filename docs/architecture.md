@@ -103,7 +103,15 @@ the [reference machines](roadmap.md#reference-machines) at the close of every st
   [Known debt](debt.md#known-debt)). No legacy PIT, no COM1, no PS/2, no
   memory below 4 GiB, no specific interrupt controller mode. Each one is probed
   and has a fallback. The CMOS real-time clock is never read: the loader
-  takes the time from the firmware's UEFI `GetTime` ([boot](boot.md)).
+  takes the time from the firmware's UEFI `GetTime` ([boot](boot.md)). In
+  the kernel, the loader and the libraries, the `in` and `out` instructions
+  live only in `core/src/arch/x86_64/port.rs` and the loader's
+  `boot/src/x86_64/port.rs` (its one read, of the PM timer the FADT names),
+  and every other file that
+  opens a port gives the count and the reason in a `//! Ports (<count>):`
+  line, which `cargo xtask ci-fast` checks, so a new fixed port shows up in
+  review. Ports granted to programs, such as the PS/2 controller's, are
+  reviewed with the grants.
 - **Ask the CPU.** Features such as x2APIC, invariant TSC or large pages are
   checked with CPUID before use; the system degrades instead of faulting. NX is
   required: W^X rests on it, so the loader refuses a CPU without it.

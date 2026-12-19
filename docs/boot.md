@@ -103,6 +103,12 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    plausible rate (1 MHz to 20 GHz) or on a CPU whose TSC is neither invariant
    nor under a hypervisor it counts 10 ms timer ticks instead and prints
    `clock counts timer ticks and loses time a cpu does not run: <reason>`.
+   Each timer tick adds the time since the CPU's last tick to its busy or
+   idle time, as the tick finds it; under KVM, which reports the time it ran
+   other work while a CPU was ready to run (its steal time), the busy part
+   leaves that out and the kernel prints `cpu time leaves out what the
+   hypervisor steals`. `/sys` reports the sums, in milliseconds, as `cpu`
+   (`busy`, `idle` and the CPUs that tick).
 
 ## Signed images
 
@@ -1225,9 +1231,12 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   before the text. The kernel logs `adkos: driver display process=<id>` when it
   starts it. In test mode, where its argument carries the test flag, it
   then times drawing in milliseconds of the system clock: the paint
-  above, every cell of the empty grid drawn once, and the grid scrolled 16
-  times, all in the background color so nothing shows, and logs `display
-  timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
+  above, every cell of the empty grid drawn once, and 16 lines of digits
+  written on a full grid, each scrolling every row (what a line costs once
+  the console has filled, its own glyphs and cursor included), then clears
+  the screen and starts the grid again, and logs `display timing
+  paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`. A scroll draws only the
+  cells that change and never reads the framebuffer back.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2
