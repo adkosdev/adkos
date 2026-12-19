@@ -140,3 +140,4 @@
 69 adkos-vault volume::tests::the_release_writer_is_authentic_only_under_the_volume_key
 197 adkos-vault volume::tests::unknown_or_reserved_slots_are_skipped
 140 adkos-vault::freed_memory unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped
+122 adkos-vault::scarce_memory a_guess_checked_once_is_wrong_whatever_memory_is_left
