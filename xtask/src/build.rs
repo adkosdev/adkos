@@ -52,7 +52,7 @@ const USER_PROGRAMS: &[&str] = &[
 /// Programs only the boot scenarios run, left out of an image that ships.
 const SCENARIO_PROGRAMS: &[&str] = &["shout", "fetch", "crowd"];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
-    --cfg chacha20_backend=\"soft\"";
+    --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\"";
 
 struct Artifact {
     package: &'static str,

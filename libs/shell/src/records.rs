@@ -261,6 +261,10 @@ fn fields(record: &str) -> impl Iterator<Item = (&str, &str)> {
 fn narrow<'a>(pick: Option<Words<'a>>, fields: Words<'a>) -> Words<'a> {
     let mut kept = Words::new();
     for field in fields.iter().filter(|field| shows(pick, field)) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "`kept` never holds more than `fields`, so the push never fails"
+        )]
         let _ = kept.push(field);
     }
     kept

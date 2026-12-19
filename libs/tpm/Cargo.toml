@@ -10,7 +10,7 @@ publish.workspace = true
 ignored = ["rustls-webpki"]
 
 [dependencies]
-adkos-crypto.workspace = true
+adkos-crypto = { workspace = true, features = ["unproven"] }
 rustls-pki-types.workspace = true
 rustls-webpki.workspace = true
 untrusted.workspace = true

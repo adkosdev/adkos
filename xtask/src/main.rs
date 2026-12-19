@@ -5,6 +5,10 @@
     clippy::arithmetic_side_effects,
     reason = "host build tool that reads only the repository"
 )]
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "host build tool: it writes to strings, cleans up and stops QEMU on a best-effort basis, and checks what a dropped read or write meant at the next step"
+)]
 
 mod age;
 mod attack_map;
@@ -15,12 +19,14 @@ mod chaos;
 mod clocks;
 #[cfg(test)]
 mod deadlines;
+mod discarded;
 mod doc_lines;
 mod fail_open;
 mod fat;
 mod guarantees;
 mod hidden_chars;
 mod idl;
+mod included_code;
 mod jump_tables;
 mod kani;
 mod limits;
@@ -349,6 +355,7 @@ fn ci_fast() -> Result {
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
     clocks::check(&texts)?;
+    included_code::check(&texts)?;
     test_modules::check(&texts)?;
     doc_lines::check(&texts)?;
     ports::check(&texts)?;
@@ -525,6 +532,7 @@ fn portable_packages() -> Vec<&'static str> {
 /// again with none, so code behind `cfg(not(feature = ...))` is read too.
 const FEATURED_PACKAGES: &[&str] = &[
     "adkos-core",
+    "adkos-crypto",
     "adkos-kernel",
     "adkos-protocols",
     "adkos-wire",
@@ -533,6 +541,7 @@ const FEATURED_PACKAGES: &[&str] = &[
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
     raw_bytes::check(&build::workspace())?;
+    discarded::check(&build::workspace())?;
     secrets::check(&build::workspace())?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()

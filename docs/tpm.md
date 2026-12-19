@@ -6,7 +6,7 @@ release or key list, and reading the machine secret from a discrete TPM's
 bus. Both are built for disks sealed from now on, as the order of work
 below marks; what stays open is in the rows of
 [Known debt](debt.md#known-debt), and
-[boot](boot.md#encrypted-users-and-the-tpm) describes the code.
+[boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) describes the code.
 
 ## Rollback
 
@@ -212,9 +212,12 @@ closes in item 11 in two steps:
    certificate was issued, since there is no trusted clock at boot (one
    dated before 1970 as of 1 January 1970), and no revocation is checked
    ([debt](debt.md)); ECDSA
-   on P-256 and RSA with PKCS #1 v1.5 over SHA-256 or SHA-384 are checked,
-   and a CA on another curve, such as P-384, is refused until audited code
-   checks it ([dependencies](dependencies.md)). It comes with remote
+   on P-256 and RSA with PKCS #1 v1.5 over SHA-256 or SHA-384 are checked
+   with proved code. A CA on P-384 or P-521, as most manufacturers' ECC
+   roots are, has no proved or audited check yet: `strict` refuses it, and
+   `no-iommu` checks it with RustCrypto's `p384` and `p521`, over SHA-384, or for P-521 also SHA-512, as manufacturers pair them, and says so
+   (`Proof::Unproven`), until proved code covers these curves
+   ([dependencies](dependencies.md), [debt](debt.md)). It comes with remote
    attestation, which also needs it. Only a TPM that may be a chip of its
    own needs the certificate (`adkos_user::tpm::may_be_a_chip`). The
    firmware's ACPI table names the interface, and a device on the TPM's bus

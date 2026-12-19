@@ -6,6 +6,7 @@
     clippy::disallowed_types,
     reason = "moving its secrets to adkos_crypto::Secret"
 )]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]

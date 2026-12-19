@@ -5,8 +5,10 @@
 //!
 //! The chain is checked by `rustls-webpki`. Its signatures are checked by
 //! [`adkos_crypto::verify`]: ECDSA on P-256 and RSA with PKCS #1 v1.5, over
-//! SHA-256 or SHA-384. A CA whose key is on another curve, such as P-384,
-//! has no audited code to check it yet, so its certificates are refused.
+//! SHA-256 or SHA-384. A CA whose key is on P-384 or P-521 has no proved
+//! code to check it yet: [`Checks::Proven`] refuses it, and
+//! [`Checks::AlsoUnproven`], for the `no-iommu` mode, checks it with
+//! [`adkos_crypto::unproven`] and says so.
 //!
 //! There is no trusted clock at boot, and EK certificates outlive the
 //! machines they are in, so a chain is checked as it stood when the EK
@@ -18,9 +20,11 @@
 use alloc::vec::Vec;
 use core::time::Duration;
 
+use adkos_crypto::unproven::{self, Hash};
 use adkos_crypto::verify::{SignedHash, ecdsa_p256, rsa_pkcs1};
 use rustls_pki_types::alg_id::{
-    ECDSA_P256, ECDSA_SHA256, ECDSA_SHA384, RSA_ENCRYPTION, RSA_PKCS1_SHA256, RSA_PKCS1_SHA384,
+    ECDSA_P256, ECDSA_P384, ECDSA_P521, ECDSA_SHA256, ECDSA_SHA384, ECDSA_SHA512, RSA_ENCRYPTION,
+    RSA_PKCS1_SHA256, RSA_PKCS1_SHA384,
 };
 use rustls_pki_types::{
     AlgorithmIdentifier, CertificateDer, InvalidSignature, SignatureVerificationAlgorithm,
@@ -44,6 +48,26 @@ const P256_KEY_INFO: [u8; 27] = [
 /// one or two.
 pub const MAX_INTERMEDIATES: usize = 4;
 
+/// Which code may check a chain's signatures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checks {
+    /// Only proved code, as the `strict` mode requires.
+    Proven,
+    /// Proved code, and for what it cannot check, code that is not proved
+    /// yet, as the `no-iommu` mode allows.
+    AlsoUnproven,
+}
+
+/// What showed that an EK certificate is a manufacturer's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proof {
+    /// Proved code checked every signature of its chain.
+    Proven,
+    /// The chain passed only once code not proved yet could check
+    /// signatures too.
+    Unproven,
+}
+
 /// Why an EK certificate does not prove a real TPM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -62,13 +86,14 @@ pub enum Refusal {
 
 /// Whether `certificate` certifies the P-256 EK `point` (`x || y`) through
 /// `intermediates`, at most [`MAX_INTERMEDIATES`], up to one of `roots`, the
-/// manufacturers' CAs, all in DER. A root that cannot be read is left out.
+/// manufacturers' CAs, all in DER, with the code `checks` allows. A root
+/// that cannot be read is left out.
 pub fn check(
     certificate: &[u8],
     point: &[u8; 64],
-    roots: &[&[u8]],
-    intermediates: &[&[u8]],
-) -> Result<(), Refusal> {
+    (roots, intermediates): (&[&[u8]], &[&[u8]]),
+    checks: Checks,
+) -> Result<Proof, Refusal> {
     if intermediates.len() > MAX_INTERMEDIATES {
         return Err(Refusal::Untrusted);
     }
@@ -85,23 +110,31 @@ pub fn check(
     if key.as_ref().strip_prefix(&P256_KEY_INFO[..]) != Some(&point[..]) {
         return Err(Refusal::OtherKey);
     }
-    let issued = match verified(&leaf, &[], &[], UnixTime::since_unix_epoch(Duration::ZERO)) {
+    let start = UnixTime::since_unix_epoch(Duration::ZERO);
+    let issued = match verified(&leaf, (&[], &[]), start, PROVEN) {
         Err(Error::CertNotValidYet { not_before, .. }) => not_before,
-        _ => UnixTime::since_unix_epoch(Duration::ZERO),
+        _ => start,
     };
-    verified(&leaf, &anchors, &intermediates, issued).map_err(|error| refusal(&error))
+    let chain = (&anchors[..], &intermediates[..]);
+    match (verified(&leaf, chain, issued, PROVEN), checks) {
+        (Ok(()), _) => Ok(Proof::Proven),
+        (Err(error), Checks::Proven) => Err(refusal(&error)),
+        (Err(_), Checks::AlsoUnproven) => verified(&leaf, chain, issued, ALL)
+            .map(|()| Proof::Unproven)
+            .map_err(|error| refusal(&error)),
+    }
 }
 
 /// Whether `leaf` chains to `anchors` as things stood at `time`. Alone, with
 /// no CA, the only date `rustls-webpki` can find wrong is the leaf's own.
 fn verified(
     leaf: &EndEntityCert<'_>,
-    anchors: &[TrustAnchor<'_>],
-    intermediates: &[CertificateDer<'_>],
+    (anchors, intermediates): (&[TrustAnchor<'_>], &[CertificateDer<'_>]),
     time: UnixTime,
+    algorithms: &[&dyn SignatureVerificationAlgorithm],
 ) -> Result<(), Error> {
     leaf.verify_for_usage(
-        ALGORITHMS,
+        algorithms,
         anchors,
         intermediates,
         time,
@@ -121,17 +154,39 @@ fn refusal(error: &Error) -> Refusal {
     }
 }
 
-/// The signatures a chain may use.
-const ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
+/// The signatures proved code checks.
+const PROVEN: &[&dyn SignatureVerificationAlgorithm] = &[
     &Ecdsa(SignedHash::Sha256),
     &Ecdsa(SignedHash::Sha384),
     &Rsa(SignedHash::Sha256),
     &Rsa(SignedHash::Sha384),
 ];
 
+/// [`PROVEN`], and P-384 and P-521, checked by code not proved yet. Any
+/// refusal with [`PROVEN`] is checked again with these, as `rustls-webpki`
+/// reports only one failure among the paths it tried, so an unsupported
+/// signature can hide behind another CA of the same name that failed.
+const ALL: &[&dyn SignatureVerificationAlgorithm] = &[
+    &Ecdsa(SignedHash::Sha256),
+    &Ecdsa(SignedHash::Sha384),
+    &Rsa(SignedHash::Sha256),
+    &Rsa(SignedHash::Sha384),
+    &EcdsaP384(Hash::Sha384),
+    &EcdsaP521(Hash::Sha384),
+    &EcdsaP521(Hash::Sha512),
+];
+
 /// ECDSA by a P-256 key.
 #[derive(Debug)]
 struct Ecdsa(SignedHash);
+
+/// ECDSA by a P-384 key, not proved yet.
+#[derive(Debug)]
+struct EcdsaP384(Hash);
+
+/// ECDSA by a P-521 key, not proved yet.
+#[derive(Debug)]
+struct EcdsaP521(Hash);
 
 /// RSA with PKCS #1 v1.5 padding.
 #[derive(Debug)]
@@ -146,11 +201,8 @@ impl SignatureVerificationAlgorithm for Ecdsa {
         message: &[u8],
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
-        let point = public_key
-            .strip_prefix(&[0x04])
-            .and_then(|point| point.try_into().ok())
-            .ok_or(InvalidSignature)?;
-        let [r, s] = scalars(signature)?;
+        let point = uncompressed(public_key)?;
+        let [r, s] = scalars::<32>(signature)?;
         ecdsa_p256(self.0, point, message, (&r, &s))
             .then_some(())
             .ok_or(InvalidSignature)
@@ -166,6 +218,69 @@ impl SignatureVerificationAlgorithm for Ecdsa {
             SignedHash::Sha384 => ECDSA_SHA384,
         }
     }
+}
+
+impl SignatureVerificationAlgorithm for EcdsaP384 {
+    fn verify_signature(
+        &self,
+        public_key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), InvalidSignature> {
+        let point = uncompressed(public_key)?;
+        let [r, s] = scalars::<48>(signature)?;
+        unproven::ecdsa_p384(point, (self.0, message), (&r, &s))
+            .then_some(())
+            .ok_or(InvalidSignature)
+    }
+
+    fn public_key_alg_id(&self) -> AlgorithmIdentifier {
+        ECDSA_P384
+    }
+
+    fn signature_alg_id(&self) -> AlgorithmIdentifier {
+        ecdsa_with(self.0)
+    }
+}
+
+impl SignatureVerificationAlgorithm for EcdsaP521 {
+    fn verify_signature(
+        &self,
+        public_key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), InvalidSignature> {
+        let point = uncompressed(public_key)?;
+        let [r, s] = scalars::<66>(signature)?;
+        unproven::ecdsa_p521(point, (self.0, message), (&r, &s))
+            .then_some(())
+            .ok_or(InvalidSignature)
+    }
+
+    fn public_key_alg_id(&self) -> AlgorithmIdentifier {
+        ECDSA_P521
+    }
+
+    fn signature_alg_id(&self) -> AlgorithmIdentifier {
+        ecdsa_with(self.0)
+    }
+}
+
+/// The identifier of ECDSA over `hash`, whatever the curve.
+const fn ecdsa_with(hash: Hash) -> AlgorithmIdentifier {
+    match hash {
+        Hash::Sha256 => ECDSA_SHA256,
+        Hash::Sha384 => ECDSA_SHA384,
+        Hash::Sha512 => ECDSA_SHA512,
+    }
+}
+
+/// The `x || y` of an uncompressed point `04 || x || y`.
+fn uncompressed<const N: usize>(public_key: &[u8]) -> Result<&[u8; N], InvalidSignature> {
+    public_key
+        .strip_prefix(&[0x04])
+        .and_then(|point| point.try_into().ok())
+        .ok_or(InvalidSignature)
 }
 
 impl SignatureVerificationAlgorithm for Rsa {
@@ -194,13 +309,13 @@ impl SignatureVerificationAlgorithm for Rsa {
     }
 }
 
-/// The two positive integers of a DER `SEQUENCE`, each as a P-256 scalar:
-/// at most 32 bytes, right-aligned.
-fn scalars(der: &[u8]) -> Result<[[u8; 32]; 2], InvalidSignature> {
+/// The two positive integers of a DER `SEQUENCE`, each as a scalar of `N`
+/// bytes at most, right-aligned.
+fn scalars<const N: usize>(der: &[u8]) -> Result<[[u8; N]; 2], InvalidSignature> {
     let [first, second] = sequence(der)?;
     let aligned = |value: &[u8]| {
-        let mut out = [0; 32];
-        let start = 32_usize.checked_sub(value.len()).ok_or(InvalidSignature)?;
+        let mut out = [0; N];
+        let start = N.checked_sub(value.len()).ok_or(InvalidSignature)?;
         out.get_mut(start..)
             .ok_or(InvalidSignature)?
             .copy_from_slice(value);
