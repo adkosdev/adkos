@@ -74,6 +74,29 @@ fn every_certificate_is_listed_with_its_hash_and_kept_once() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri isolates the test from the file system")]
+fn each_folder_holds_exactly_the_files_listed() {
+    let lists = [
+        ("anchors", ANCHORS_NAMES),
+        ("intermediates", INTERMEDIATES_NAMES),
+        ("issuers", ISSUERS_NAMES),
+    ];
+    for (folder, names) in lists {
+        let path = format!("{}/manufacturers/{folder}", env!("CARGO_MANIFEST_DIR"));
+        let mut files: Vec<String> = std::fs::read_dir(&path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .map(|file| file.strip_suffix(".bin").expect("only .bin files").into())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files, names,
+            "list.rs and {folder}/ differ, or the list is not sorted"
+        );
+    }
+}
+
+#[test]
 fn every_anchor_is_a_root() {
     let issuers: Vec<Parts> = issuers()
         .iter()

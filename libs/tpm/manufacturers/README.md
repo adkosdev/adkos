@@ -25,8 +25,9 @@ name, limit and signature of such a chain with proved code. Roots that
 sign only TPM 1.2 EK certificates (Nuvoton 1012, 1013, 1014, 2010, 2011
 and 2012) are left out.
 
-To add or drop a CA, add or remove its file and its line below; the tests
-check that every file is listed with its SHA-256.
+To add or drop a CA, add or remove its file, its line in
+`src/manufacturers/list.rs` and its line below; the tests
+check that every file is listed in both, here with its SHA-256.
 
 | File | SHA-256 |
 |------|---------|
