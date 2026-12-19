@@ -16,6 +16,8 @@
 123 adkos-crypto verify::tests::rsa_signatures_changed_or_out_of_range_fail
 275 adkos-crypto verify::tests::rsa_signatures_check_with_their_own_hash_only
 600 adkos-crypto verify::tests::rsa_signatures_of_a_wrong_padding_fail
+160 adkos-fs limits::a_journal_descriptor_past_max_transaction_is_never_replayed
+110 adkos-fs limits::a_write_of_ten_transactions_is_split_and_survives_a_remount
 185 adkos-fs tests::a_changed_block_fails_to_read
 145 adkos-fs tests::a_commit_refused_by_a_damaged_tree_leaves_no_trace_in_reads
 196 adkos-fs tests::a_crash_while_removing_a_large_file_leaks_nothing
