@@ -574,8 +574,8 @@ the TLB but for global pages, without the misses that follow;
 `bhi-cycles`, the branch history clear; left out on an architecture other
 than x86-64), how many times system calls took the lock on the process
 table in the user-mode check (`user-mode-calls`; a call that blocks takes
-it again when it wakes) and how the cycles each time waited for and held
-it spread, in the same form, there and in the stress check
+it again when it wakes) and how the cycles each time waited for it (from
+asking for it, after taking the CPU's event lists) and held it spread, in the same form, there and in the stress check
 (`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
 `stress-lock-hold`, `none` without calls), and how many kernel heap
 allocations each call made, from asking for the lock until its wakes and
@@ -858,7 +858,9 @@ program shows. Those lines name the process and the event alone, never a
 number a program chooses: a program's end reads `process N exited` or
 `process N killed page-fault`, without its exit code, faulting address or
 stack, and an audit reads `process N used a bad handle`, without the handle,
-at most one line for each process each second (`kernel/src/process/audit.rs`),
+at most one line each second for a process and every program it launched,
+together, so a new child brings no fresh allowance
+(`kernel/src/process/audit.rs`),
 and the end of a program another one launched is told to its parent alone;
 test mode keeps the numbers, which the boot scenarios check. What
 programs write to the console (the shell's lines, with any recovery key,
@@ -1048,7 +1050,10 @@ kernel stack of the next thread on every switch.
   points at frame 0, and the frame allocator never hands out the first MiB.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
-  returns in `rax`; negative values are errors. Only `queue`, `submit` and
+  returns in `rax`; values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
+a code the program does not know reads as `Unknown`, never as a value.
+`NO_HANDLE`, −4096, stands where a handle may be absent: `send` and
+`pressure` take it for none, and `receive` writes it when no handle came. Only `queue`, `submit` and
   `exit` are taken this way: every other call is an entry in the process's
   submission queue, a page it names with `queue`, and `submit` runs up to 32
   entries in order and writes their results to the completion queue; each
@@ -1694,8 +1699,15 @@ it clears the descriptor, and formatting flushes before and after it writes
 the superblock. A transaction holds at most 253 blocks or the journal length,
 whichever is smaller; on a sealed volume that count includes the tree path and
 the superblock. An operation refused before it writes changes nothing on
-disk. A failed write or flush stops the volume: the next mount finds the old
-state, or the new one if the journal's flush had returned.
+disk. After a failed write or flush, the next read or change of the volume
+first recovers it as a mount would: it drops what it holds in memory and
+replays the journal, so the operation that failed (and answered `Device`)
+lands whole or not at all, and the volume serves again once the disk does.
+While the disk keeps failing, every read and change answers `Device` (see
+Known debt). A sealed volume recovers only to the superblock in force before
+that commit or the one it wrote: a disk that serves an older genuine volume
+after a failed write is refused as corrupt until the next mount, so a write
+error cannot roll the volume back.
 
 A sealed volume (format 6, `Fs::format_sealed` and `Fs::mount_sealed`, in
 `libs/fs/src/seal.rs`) also authenticates every block from the bitmap on with
@@ -2107,7 +2119,15 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   cannot stand in for the encrypted disk. When no disk holds a volume,
   `files` prints `files found no file system` and ends, which closes its
   channel to `users`; `users` then leaves the disk closed (`users
-  unavailable reason=no storage`).
+  unavailable reason=no storage`);
+- a volume that does not open once its key is asked for ends `files` the
+  same way, after one line that says why: it is damaged (`files cannot
+  mount the volume: it is damaged`), the disk failed to read or write it,
+  `users` refused the key, the disk could not be formatted, or the boot
+  counter could not be recorded or moved. `users` opens the disk only
+  once `files` serves the volume, so the shell answers the secret with
+  `error: no storage: the files service has ended; its last line says why`,
+  never `disk open`, and every later file command with that same line.
 
 While `files` waits for its answer, `users` serves the shell, which asks
 `disk` (`idl/account.adl`) once before it prints `shell ready`: `open` and
