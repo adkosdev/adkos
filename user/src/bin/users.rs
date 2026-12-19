@@ -3296,7 +3296,7 @@ fn serve_one(
     if header.kind != Kind::Request {
         return Ok(());
     }
-    let levels = (account::SINCE, account::SINCE);
+    let levels = protocol::Speaks::levels(account::SINCE, account::SINCE);
     let Some(level) = protocol::accept(channel, wire, &header, body, levels)? else {
         return Ok(());
     };
