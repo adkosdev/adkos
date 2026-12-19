@@ -21,6 +21,7 @@ mod fat;
 mod guarantees;
 mod hidden_chars;
 mod idl;
+mod included_code;
 mod jump_tables;
 mod kani;
 mod limits;
@@ -116,7 +117,7 @@ commands:
              an entry names no real test, or a crate not allowed unsafe does
              not forbid it
   guarantees fail if a guarantee of the security model has no entry in
-             docs/guarantees.md, or an entry names a test that does not exist
+             docs/guarantees/, or an entry names a test that does not exist
              or has no test
   attack-map fail if a source file or an on-disk format has no fuzz target,
              mutants or proof, no reason why outside input never reaches it,
@@ -349,6 +350,7 @@ fn ci_fast() -> Result {
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
     clocks::check(&texts)?;
+    included_code::check(&texts)?;
     test_modules::check(&texts)?;
     doc_lines::check(&texts)?;
     ports::check(&texts)?;

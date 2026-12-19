@@ -107,8 +107,10 @@
 406 adkos-tpm endorsement::tests::a_credential_is_made_as_the_specification_makes_it
 600 adkos-tpm genuine::tests::a_chain_to_another_root_or_none_is_refused
 164 adkos-tpm genuine::tests::a_changed_or_cut_certificate_is_refused
-600 adkos-tpm genuine::tests::a_manufacturers_ek_certificate_proves_its_key
+400 adkos-tpm genuine::tests::a_manufacturers_ek_certificate_proves_its_key
 67 adkos-tpm genuine::tests::a_p384_ca_is_not_checked
+400 adkos-tpm genuine::tests::an_ek_certificate_signed_over_sha384_proves_its_key
+400 adkos-tpm genuine::tests::an_ek_certificate_without_the_ek_extended_key_usage_proves_its_key
 479 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification
 94 adkos-user report::tests::finds_the_reports_zone_in_the_partition_table
 90 adkos-vault account::tests::a_counter_of_the_wrong_size_is_tampering

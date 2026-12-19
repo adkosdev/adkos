@@ -40,6 +40,7 @@ const MAINTAINER_ONLY = [
   /(^|\/)\.?(deny|clippy|rustfmt)\.toml$/,
   /(^|\/)rust-toolchain(\.toml)?$/,
   /^docs\/(guarantees|naming)\.md$/,
+  /^docs\/guarantees\//,
 ];
 
 /**
