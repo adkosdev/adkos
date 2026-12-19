@@ -212,7 +212,10 @@ pub fn check(
         waits.failed(name, clock());
         return Err(WRONG);
     };
-    // A count left at one more only shortens the next run of free tries.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a count left at one more only makes the next attempt as strict as after one more failure"
+    )]
     let _ = store.write(&counter, &0u32.to_le_bytes());
     waits.forget(name);
     Ok(key)

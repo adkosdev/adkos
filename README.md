@@ -209,13 +209,13 @@ CI runs in three tiers on GitHub-hosted runners, described in
 
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, two clocks compared only through paired readings, generated protocol code, size budget, guarantees tied to tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
+| `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, two clocks compared only through paired readings, no code compiled from a file other than a tracked `.rs` one (`#[path]`, `include!`, assembly outside the architecture layers, crate targets), modules named like test code (`tests`, `fuzz`, `proofs`, `arbitrary`) compiled only for what their name says, generated protocol code, size budget, guarantees tied to tests, limits tied to extreme tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
 | `ci-full` | the merge queue and every night; pull requests run only its boot scenarios, short fuzzing, mutants of the changed lines and Miri over the packages they reach | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
-merge queue runs them in full, without `semver`, on the pull request applied
-on top of `main`.
+merge queue runs them in full on the pull request applied on top of `main`
+and the entries ahead of it, with `semver` against the entry ahead.
 
 GitHub's code scanning (CodeQL, default setup) also analyses the Rust code and
 the workflows on every pull request and every week. `.github/codeql/config.yml`
@@ -223,7 +223,7 @@ leaves the test files out of it: their published test vectors read as
 hard-coded keys.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
-on pull requests, `node --test .github/scripts/*.test.mjs` for the
+on pull requests and in the merge queue, `node --test .github/scripts/*.test.mjs` for the
 contribution gate and `cargo mutants --in-diff <diff>` for the pull requests' and merge queue's
 mutants, so any run can be reproduced locally. The gate itself,
 `contribution-gate`, closes a pull request from outside the project that

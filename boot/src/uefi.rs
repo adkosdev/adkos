@@ -1139,19 +1139,15 @@ impl Firmware {
     /// [`device_path::MAX_LEN`] bytes.
     fn device_path(&self, handle: Handle) -> Option<&'static [u8]> {
         let path: *const u8 = self.protocol::<u8>(handle, &DEVICE_PATH).ok()?;
-        let mut len = 0usize;
-        loop {
-            if path.is_null() || len > device_path::MAX_LEN {
-                return None;
-            }
-            // SAFETY: a device path is a list of nodes, each giving its length in its
-            // four-byte header, closed by an end node; `len` is where a node starts.
-            let header = unsafe { path.add(len).cast::<[u8; 4]>().read_unaligned() };
-            match device_path::node(header)? {
-                device_path::Node::End => break,
-                device_path::Node::Next(node) => len = len.saturating_add(node),
-            }
+        if path.is_null() {
+            return None;
         }
+        let len = device_path::len(|at| {
+            // SAFETY: a device path is a list of nodes, each giving its length in its
+            // four-byte header, closed by an end node; `len` asks only for node starts
+            // reached node by node, none past `MAX_LEN`.
+            Some(unsafe { path.add(at).cast::<[u8; 4]>().read_unaligned() })
+        })?;
         // SAFETY: the nodes before the end node span `len` bytes at `path`, which the
         // firmware keeps until boot services end.
         Some(unsafe { core::slice::from_raw_parts(path, len) })

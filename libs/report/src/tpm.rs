@@ -10,7 +10,7 @@ use alloc::string::String;
 use crate::records::{self, Tpm};
 
 /// The keys of the TPM section.
-pub const TPM_KEYS: [&str; 19] = [
+pub const TPM_KEYS: &[&str] = &[
     "interface",
     "unreachable",
     "started",
