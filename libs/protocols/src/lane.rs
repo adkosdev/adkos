@@ -7,6 +7,8 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
+
 use adkos_wire as wire;
 
 /// The identifier in every header of this protocol.
@@ -212,5 +214,22 @@ mod tests {
             OpenRequest::default().with_memory(<wire::Handle>::default()),
             OpenRequest::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_request() {
+        wire::decodes_back!(OpenRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn kick_request() {
+        wire::decodes_back!(KickRequest, 32);
     }
 }

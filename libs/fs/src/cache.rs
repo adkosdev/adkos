@@ -5,13 +5,13 @@
 //!
 //! Attack: `fuzz fs_image`, `fuzz serve_file`
 
-use super::{BLOCK, BLOCK_BYTES, Device, Error, Fs, PAGES, Page, Result};
+use super::{BLOCK, BLOCK_BYTES, Device, Error, Fs, PAGE_BLOCKS, PAGES, Page, Result};
 
-const PAGE_BLOCKS: usize = 8;
 const PAGE_SPAN: u64 = PAGE_BLOCKS as u64;
 
 impl<D: Device> Fs<D> {
     pub(crate) fn get(&mut self, block: u64, data: &mut [u8; BLOCK]) -> Result<()> {
+        self.recover_if_failed()?;
         if let Some(pending) = self.pending.get(&block) {
             *data = *pending;
             return Ok(());
@@ -53,11 +53,10 @@ impl<D: Device> Fs<D> {
         if slot.first != first {
             let count = usize::try_from(self.blocks.saturating_sub(first))
                 .map_or(PAGE_BLOCKS, |left| left.min(PAGE_BLOCKS));
-            slot.blocks.resize(count, [0; BLOCK]);
-            slot.checked.clear();
-            slot.checked.resize(count, false);
+            slot.checked = [false; PAGE_BLOCKS];
             slot.first = u64::MAX;
-            if !self.device.read_blocks(first, &mut slot.blocks) {
+            let blocks = slot.blocks.get_mut(..count).unwrap_or_default();
+            if !self.device.read_blocks(first, blocks) {
                 return if self.device.read(block, data) {
                     Ok(false)
                 } else {

@@ -1,6 +1,6 @@
 extern crate std;
 
-use super::{Dma, Framebuffer, Global, Registers, Shared, Text};
+use super::{Dma, Framebuffer, Global, Patience, Registers, Shared, Text};
 use core::alloc::{GlobalAlloc, Layout};
 use core::fmt::Write;
 use core::ptr::NonNull;
@@ -85,7 +85,7 @@ fn registers_refuse_misaligned_and_outside_offsets() {
 }
 
 #[test]
-fn framebuffer_draws_and_scrolls_inside_its_rows() {
+fn framebuffer_draws_inside_its_rows() {
     let mut pixels = [7_u32; 4 * 3];
     let mut screen = Framebuffer {
         base: pixels.as_mut_ptr(),
@@ -103,20 +103,14 @@ fn framebuffer_draws_and_scrolls_inside_its_rows() {
     screen.set(0, 3, 99);
     assert_eq!(screen.get(3, 0), None);
     assert_eq!(screen.get(0, 3), None);
-    screen.scroll(0..3, 1, 5);
-    assert_eq!(screen.get(1, 0), Some(11));
-    assert_eq!(screen.get(2, 1), Some(22));
-    assert_eq!(screen.get(0, 2), Some(5));
-    screen.scroll(0..3, 0, 5);
-    assert_eq!(screen.get(1, 1), Some(21));
-    screen.scroll(1..3, 1, 8);
-    assert_eq!(screen.get(1, 0), Some(11));
-    assert_eq!(screen.get(1, 1), Some(5));
-    assert_eq!(screen.get(1, 2), Some(8));
-    screen.scroll(2..9, 1, 4);
-    assert_eq!(screen.get(1, 2), Some(4));
-    screen.scroll(0..9, 5, 6);
-    assert!((0..3).all(|y| (0..3).all(|x| screen.get(x, y) == Some(6))));
+    assert_eq!(screen.get(1, 2), Some(21));
+    screen.set_row(1, 1, &[40, 41, 42, 43]);
+    assert_eq!((screen.get(1, 1), screen.get(2, 1)), (Some(40), Some(41)));
+    screen.set_row(3, 0, &[50]);
+    screen.set_row(0, 3, &[50]);
+    screen.set_row(usize::MAX, usize::MAX, &[50]);
+    screen.set_row(0, 2, &[]);
+    assert_eq!(screen.get(0, 2), Some(20));
     assert!([3, 7, 11].iter().all(|&index| pixels[index] == 7));
 }
 
@@ -207,4 +201,113 @@ fn dma_bus_addresses_stay_inside_the_memory() {
     assert_eq!(dma.bus(4097), Err(crate::Error::BadAddress));
     dma.physical = u64::MAX;
     assert_eq!(dma.bus(1), Err(crate::Error::BadAddress));
+}
+
+#[test]
+fn an_average_count_shows_two_decimals() {
+    assert_eq!(crate::measure::average(2003, 1000), "2.00");
+    assert_eq!(crate::measure::average(2015, 1000), "2.01");
+    assert_eq!(crate::measure::average(7, 0), "0.00");
+    assert_eq!(
+        crate::measure::average(u64::MAX, 1),
+        "184467440737095516.15"
+    );
+}
+
+#[test]
+fn every_file_failure_says_what_to_do() {
+    use crate::file::{Failure, explain};
+    let all = [
+        Failure::Device,
+        Failure::Corrupt,
+        Failure::NotFound,
+        Failure::Exists,
+        Failure::NotEmpty,
+        Failure::Full,
+        Failure::BadName,
+        Failure::NotDirectory,
+        Failure::IsDirectory,
+        Failure::TooLarge,
+        Failure::Denied,
+    ];
+    let texts: std::vec::Vec<&str> = all.iter().map(|&failure| explain(failure)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert_eq!(
+        explain(Failure::NotFound),
+        "no such file or directory; ls shows what is there"
+    );
+    assert_eq!(
+        explain(Failure::NotEmpty),
+        "the directory is not empty; rm what it holds first"
+    );
+    assert_eq!(
+        explain(Failure::Denied),
+        "that place is kept by the users service; the shell cannot reach it"
+    );
+    assert_eq!(
+        explain(Failure::Full),
+        "no room is left on the volume or in that directory; rm what you no longer need"
+    );
+}
+
+#[test]
+fn every_network_fault_says_what_happened() {
+    use crate::protocol::Fault;
+    use crate::socket::explain;
+    use adkos_protocols::socket::Failure;
+    let all = [
+        Fault::Failed(Failure::Refused),
+        Fault::Failed(Failure::Closed),
+        Fault::Failed(Failure::Unreachable),
+        Fault::Failed(Failure::NotFound),
+        Fault::Failed(Failure::TimedOut),
+        Fault::Status(u32::MAX),
+        Fault::Channel(crate::Error::PeerClosed),
+    ];
+    let texts: std::vec::Vec<&str> = all.iter().map(|&fault| explain(fault)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert!(explain(Fault::Failed(Failure::NotFound)).contains("/net/dns"));
+}
+
+#[test]
+fn every_launch_failure_says_what_happened() {
+    use crate::{Error, unstarted};
+    let all = [
+        Error::NotFound,
+        Error::AccessDenied,
+        Error::NoMemory,
+        Error::BadCall,
+        Error::PeerClosed,
+    ];
+    let texts: Vec<&str> = all.iter().map(|&error| unstarted(error)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert_eq!(unstarted(Error::BadAddress), unstarted(Error::WrongObject));
+}
+
+#[test]
+fn patience_counts_a_jump_of_the_clock_as_one_step() {
+    let mut patience = Patience::starting(250, 1000);
+    assert!(!patience.ran_out_at(1010));
+    assert!(!patience.ran_out_at(6010));
+    assert!(!patience.ran_out_at(6100));
+    assert!(!patience.ran_out_at(6149));
+    assert!(patience.ran_out_at(6150));
+}
+
+#[test]
+fn patience_ignores_a_clock_that_runs_backwards_and_ends_a_zero_limit() {
+    let mut patience = Patience::starting(10, 1000);
+    assert!(!patience.ran_out_at(500));
+    assert!(!patience.ran_out_at(509));
+    assert!(patience.ran_out_at(510));
+    assert!(Patience::starting(0, 7).ran_out_at(7));
 }

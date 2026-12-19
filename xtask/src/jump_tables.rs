@@ -17,7 +17,7 @@ use std::process::Command;
 use crate::Result;
 
 /// The functions of the precompiled `core` that keep a jump table.
-const PRECOMPILED: [&str; 4] = [
+const PRECOMPILED: &[&str] = &[
     "<char>::escape_debug_ext",
     "<core::fmt::Formatter>::pad",
     "<core::fmt::Formatter>::pad_integral",

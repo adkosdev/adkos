@@ -1,4 +1,4 @@
-//! Attack: `mutants libs/acpi/src/lib.rs`,
+//! Attack: `fuzz acpi_tables`, `mutants libs/acpi/src/lib.rs`,
 //! `libs/acpi/src/proofs.rs::hostile_madt_entries_never_overrun`
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
@@ -8,7 +8,9 @@
 use core::cmp::Reverse;
 
 pub mod io_apic;
+pub mod registers;
 pub mod smbios;
+pub mod spcr;
 
 const HEADER: usize = 36;
 const RSDP_V1: usize = 20;
@@ -43,6 +45,12 @@ const FADT_FLAGS: usize = 112;
 const EXTENDED_PM_TIMER: usize = 208;
 const TIMER_32_BITS: u32 = 1 << 8;
 const HARDWARE_REDUCED: u32 = 1 << 20;
+const FADT_REVISION: usize = 8;
+/// The IA-PC boot architecture flags, which say from FADT revision
+/// [`BOOT_FLAGS_REVISION`] (ACPI 2.0) on whether the machine has an 8042.
+const BOOT_FLAGS: usize = 109;
+const BOOT_FLAGS_REVISION: u8 = 3;
+const KEYBOARD_CONTROLLER: u16 = 1 << 1;
 const SYSTEM_IO: u8 = 1;
 const DMAR_FLAGS: usize = 37;
 const DMA_CTRL_PLATFORM_OPT_IN: u8 = 1 << 2;
@@ -521,17 +529,22 @@ impl SegmentZero {
     };
 
     /// Keeps `region` if it is of segment 0, its buses are in order, its base is aligned to a bus,
-    /// it ends at or below `limit` counted from bus 0, it shares no bus with a region already kept,
-    /// and there is room; returns whether it was kept.
-    pub fn add(&mut self, region: Ecam, limit: u64) -> bool {
-        let end = region.base.checked_add(span(&region));
+    /// the addresses of its buses pass [`registers::may_hold_registers`] for `limit` and
+    /// `memory`, it shares no bus and no address with a region
+    /// already kept, and there is room; returns whether it was kept.
+    pub fn add(
+        &mut self,
+        region: Ecam,
+        limit: u64,
+        memory: impl IntoIterator<Item = (u64, u64)>,
+    ) -> bool {
+        let placed = occupied(&region)
+            .is_some_and(|(start, end)| registers::may_hold_registers(start, end, limit, memory));
         let usable = region.segment == 0
             && region.first_bus <= region.last_bus
             && region.base.is_multiple_of(BUS_SIZE)
-            && end.is_some_and(|end| end <= limit)
-            && !self
-                .kept()
-                .any(|kept| kept.first_bus <= region.last_bus && region.first_bus <= kept.last_bus);
+            && placed
+            && !self.kept().any(|kept| shares_with(kept, &region));
         let free = self.regions.iter_mut().find(|slot| slot.is_none());
         match free {
             Some(slot) if usable => {
@@ -556,17 +569,38 @@ impl SegmentZero {
             .find_map(|region| region.config_address(source, offset))
     }
 
-    /// Each region's base and length counted from bus 0, which no driver may claim.
+    /// The start and length of the registers of each region's buses, which no driver may claim.
     pub fn ranges(self) -> impl Iterator<Item = (u64, u64)> {
         self.regions
             .into_iter()
             .flatten()
-            .map(|region| (region.base, span(&region)))
+            .filter_map(|region| occupied(&region))
+            .map(|(start, end)| (start, end.saturating_sub(start)))
     }
 
     fn kept(&self) -> impl Iterator<Item = &Ecam> {
         self.regions.iter().flatten()
     }
+}
+
+/// Whether two regions share a bus or a register address: through either,
+/// one function's configuration would be written through the other's.
+fn shares_with(kept: &Ecam, region: &Ecam) -> bool {
+    let buses = kept.first_bus <= region.last_bus && region.first_bus <= kept.last_bus;
+    let addresses = match (occupied(kept), occupied(region)) {
+        (Some(a), Some(b)) => registers::overlap(a, b),
+        _ => true,
+    };
+    buses || addresses
+}
+
+/// The addresses the registers of `region`'s own buses take, `start..end`.
+fn occupied(region: &Ecam) -> Option<(u64, u64)> {
+    let start = region
+        .base
+        .checked_add(u64::from(region.first_bus).checked_mul(BUS_SIZE)?)?;
+    let end = region.base.checked_add(span(region))?;
+    Some((start, end))
 }
 
 /// The length of `region` counted from bus 0, at most 256 MiB.
@@ -670,6 +704,23 @@ pub fn topology(
 
 pub fn pm_timer(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<PmTimer>, Error> {
     Ok(find(memory, rsdp, *b"FACP")?.and_then(|(fadt, _)| parse_fadt(fadt)))
+}
+
+/// Whether the machine has a PS/2 (8042) keyboard controller: no when the
+/// FADT is hardware-reduced, which has no legacy devices, or clears its
+/// 8042 flag; yes without a FADT, or with one older than ACPI 2.0 or too
+/// short to hold the flag, which does not say.
+pub fn keyboard_controller(memory: &impl PhysicalMemory, rsdp: u64) -> Result<bool, Error> {
+    Ok(find(memory, rsdp, *b"FACP")?.is_none_or(|(fadt, _)| has_keyboard_controller(fadt)))
+}
+
+fn has_keyboard_controller(fadt: &[u8]) -> bool {
+    if u32_at(fadt, FADT_FLAGS) & HARDWARE_REDUCED != 0 {
+        return false;
+    }
+    let revision = fadt.get(FADT_REVISION).copied().unwrap_or(0);
+    let flags = u16_at(fadt, BOOT_FLAGS);
+    revision < BOOT_FLAGS_REVISION || flags.is_none_or(|flags| flags & KEYBOARD_CONTROLLER != 0)
 }
 
 /// The I/O ports of the chipset's power management, timer and general purpose event blocks the

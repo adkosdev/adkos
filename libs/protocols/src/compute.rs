@@ -6,6 +6,8 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
+
 use adkos_wire as wire;
 
 /// The identifier in every header of this protocol.
@@ -1017,5 +1019,58 @@ mod tests {
                 .with_fence(<u64>::default()),
             SignaledEvent::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn capabilities_request() {
+        wire::decodes_back!(CapabilitiesRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn allocate_request() {
+        wire::decodes_back!(AllocateRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn allocate_response() {
+        wire::decodes_back!(AllocateResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_queue_request() {
+        wire::decodes_back!(OpenQueueRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_queue_response() {
+        wire::decodes_back!(OpenQueueResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn submit_request() {
+        wire::decodes_back!(SubmitRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn submit_response() {
+        wire::decodes_back!(SubmitResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn signaled_event() {
+        wire::decodes_back!(SignaledEvent, 32);
     }
 }

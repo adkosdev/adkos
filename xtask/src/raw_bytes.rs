@@ -23,7 +23,7 @@ const THIS_CHECK: &str = "xtask/src/raw_bytes.rs";
 
 /// Crate roots still reading the old way, each allowing the lint for its
 /// whole crate.
-const NOT_YET_MOVED: [&str; 23] = [
+const NOT_YET_MOVED: &[&str] = &[
     "boot/src/main.rs",
     "core/src/main.rs",
     "kernel/src/lib.rs",
@@ -50,16 +50,16 @@ const NOT_YET_MOVED: [&str; 23] = [
 ];
 
 /// Every directory clippy lints with the workspace's `clippy.toml`.
-const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "xtask"];
+const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "xtask"];
 
 /// The lint's name, old and new; any text naming it outside the allowed
 /// files is refused, wherever it stands.
 const LINT: &str = "disallowed_method";
 
 /// Lints that are not the rule's but switch it off with them.
-const GROUPS: [&str; 3] = ["clippy::style", "clippy::all", "warnings"];
+const GROUPS: &[&str] = &["clippy::style", "clippy::all", "warnings"];
 
-const RAW_CONVERSIONS: [&str; 3] = ["from_le_bytes", "from_be_bytes", "from_ne_bytes"];
+const RAW_CONVERSIONS: &[&str] = &["from_le_bytes", "from_be_bytes", "from_ne_bytes"];
 
 pub fn check(workspace: &Path) -> Result {
     let mut wrong = Vec::new();
@@ -120,15 +120,40 @@ fn keeps_the_rule(path: &str, source: &str) -> bool {
 }
 
 /// Whether an `allow` or `expect` attribute of `source` names a lint group
-/// that holds the rule. Spaces are dropped, so `clippy :: all` is caught too.
-fn allows_a_group(source: &str) -> bool {
-    let code: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+/// that holds the rule. Comments and spaces are dropped, so
+/// `clippy :: all` and `/* x */ clippy::all` are caught too.
+pub fn allows_a_group(source: &str) -> bool {
+    let code: String = without_comments(source)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     ["allow(", "expect("].iter().any(|level| {
         code.split(level).skip(1).any(|rest| {
             let lints = rest.split(')').next().unwrap_or_default();
             lints.split(',').any(|lint| GROUPS.contains(&lint))
         })
     })
+}
+
+/// `source` without its `//` and `/* */` comments, which an attribute may
+/// hold between its lints. A comment marker inside a string is taken as a
+/// comment too, which only makes the check stricter.
+fn without_comments(source: &str) -> String {
+    let mut code = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find("//").into_iter().chain(rest.find("/*")).min() {
+        code.push_str(&rest[..start]);
+        let (close, skip) = if rest[start..].starts_with("//") {
+            ("\n", 0)
+        } else {
+            ("*/", 2)
+        };
+        rest = rest[start..]
+            .find(close)
+            .map_or("", |end| &rest[start + end + skip..]);
+    }
+    code.push_str(rest);
+    code
 }
 
 /// Whether the crate whose root is `root` still calls a raw conversion: in
@@ -171,6 +196,8 @@ mod tests {
             "#[allow(warnings)]",
             "#[allow(clippy :: style)]",
             "#[cfg_attr(test, expect(dead_code, clippy::all))]",
+            "#![allow(/* moving */ clippy::style)]",
+            "#![allow(// moving\n clippy::all)]",
         ] {
             assert!(allows_a_group(source), "{source}");
         }

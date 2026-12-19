@@ -120,6 +120,21 @@ pub fn coverage(glyph: u8, scale: usize, x: usize, y: usize) -> u8 {
     bytes[pixel / 2] >> (pixel % 2 * 4) & LEVELS
 }
 
+/// Fills `pixels` with row `y` of `glyph` drawn `scale` times as large,
+/// each pixel the shade of `shades` that its coverage picks. A `scale` of 0
+/// counts as 1.
+pub fn glyph_row(glyph: u8, scale: usize, y: usize, shades: &Shades, pixels: &mut [u32]) {
+    for (x, pixel) in pixels.iter_mut().enumerate() {
+        *pixel = shades
+            .get(usize::from(coverage(glyph, scale, x, y)))
+            .copied()
+            .unwrap_or_default();
+    }
+}
+
+/// A color for each level of coverage, from bare paper to full ink.
+pub type Shades = [u32; LEVELS as usize + 1];
+
 /// The color, as `0xRRGGBB`, of a pixel `coverage` parts in [`LEVELS`]
 /// covered by `ink` over `paper`.
 #[must_use]
@@ -162,8 +177,6 @@ impl Cell {
 pub trait Screen {
     /// Draws `cell` at `column` and `row`, as the cursor when `cursor` is set.
     fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool);
-    /// Moves every row up by one and clears the last.
-    fn scroll(&mut self);
 }
 
 /// The numbers of an escape sequence read so far: the first [`MAX_VALUES`],
@@ -254,16 +267,16 @@ impl Grid {
         (self.columns.get(), self.rows)
     }
 
-    /// The cell at `column` of the cursor's row.
+    /// The cell kept at `column` of `row`.
     #[expect(
         clippy::indexing_slicing,
-        reason = "the cursor's row is below `rows` and callers pass a column below `columns`, which are at most MAX_ROWS and MAX_COLUMNS"
+        reason = "callers pass a row below `rows` and a column below `columns`, which are at most MAX_ROWS and MAX_COLUMNS"
     )]
-    fn at(&self, column: usize) -> Cell {
-        let paper = self.papers[self.row][column];
+    fn cell(&self, column: usize, row: usize) -> Cell {
+        let paper = self.papers[row][column];
         Cell {
-            glyph: self.glyphs[self.row][column],
-            ink: self.inks[self.row][column],
+            glyph: self.glyphs[row][column],
+            ink: self.inks[row][column],
             paper: Some(paper).filter(|&paper| paper != NO_PAPER),
         }
     }
@@ -456,7 +469,7 @@ impl Grid {
 
     fn show_cursor(&self, cursor: bool, screen: &mut impl Screen) {
         let column = self.column.min(self.columns.get().saturating_sub(1));
-        let cell = self.at(column);
+        let cell = self.cell(column, self.row);
         screen.draw(column, self.row, cell, cursor);
     }
 
@@ -467,14 +480,33 @@ impl Grid {
             self.row = next;
             return;
         }
+        self.scroll(screen);
+    }
+
+    /// Moves every row up by one and clears the last, drawing only the
+    /// cells that change: the screen is never read back, which is very slow
+    /// on a framebuffer that the CPU does not cache.
+    fn scroll(&mut self, screen: &mut impl Screen) {
+        let blank = Cell::blank();
+        for row in 0..self.rows {
+            let below = row.saturating_add(1);
+            for column in 0..self.columns.get() {
+                let next = if below < self.rows {
+                    self.cell(column, below)
+                } else {
+                    blank
+                };
+                if next != self.cell(column, row) {
+                    screen.draw(column, row, next, false);
+                }
+            }
+        }
         self.glyphs.copy_within(1..self.rows, 0);
         self.inks.copy_within(1..self.rows, 0);
         self.papers.copy_within(1..self.rows, 0);
-        let blank = Cell::blank();
         for column in 0..self.columns.get() {
             self.set(column, blank);
         }
-        screen.scroll();
     }
 }
 

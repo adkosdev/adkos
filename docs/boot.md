@@ -1,3 +1,4 @@
+<!-- line-limit: 2538 -->
 # Boot
 
 adkos boots through its own UEFI loader. Nothing from other boot loaders is used.
@@ -7,10 +8,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 1. The firmware starts `\EFI\BOOT\BOOTX64.EFI` (crate `boot`).
 2. The loader reads `\adkos\kernel`, `\adkos\initrd` and
    `\adkos\signature` and refuses to go on unless the signature verifies (see
-   "Signed images" below). It then checks the kernel with `libs/elf` (including W^X:
-   no segment may be writable and executable) and copies it to physical pages
-   the firmware picks. Kernel pages are ordinary loader data, as some
-   firmware hangs in ExitBootServices on the memory types UEFI leaves to the
+   "Signed images" below). It then checks the kernel with `libs/elf` (W^X: no
+   segment may be writable and executable; at most 64 program headers) and
+   copies it to physical pages the firmware picks. Kernel pages are ordinary
+   loader data, as some firmware hangs in ExitBootServices on the memory types UEFI leaves to the
    OS; the loader notes them and marks them as the kernel's in the map it
    hands over.
    When any step of the loader before ExitBootServices fails, it prints `adkos-boot: error: ...` and
@@ -80,13 +81,34 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    otherwise), calibrates its timer against the ACPI PM timer or, failing that,
    the TSC at the rate the loader measured, when the CPU says its TSC is
    invariant or runs under a hypervisor, and prints which as `clock=acpi-pm` or
-   `clock=tsc`. The loader measures the TSC before ExitBootServices across
-   three 5 ms waits of the firmware's `Stall` service, keeps the shortest, since
-   `Stall` may wait longer but never shorter, and prints `counter hz=N`; the
-   firmware's timer sets its accuracy. The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
+   `clock=tsc`. Both rates come from readings of the two clocks taken in
+   pairs (`adkos_bootinfo::rate`): a pause of a virtual CPU while it measures
+   lets both run on and cancels out, of 16 pairs the narrowest counts, so a
+   pause inside one is dropped, and the span grows with that pair's width.
+   The loader measures the TSC before ExitBootServices the same way against
+   the ACPI PM timer for at least a hundredth of a second, or, without one, across three
+   5 ms waits of the firmware's `Stall` service, keeping the shortest, since
+   `Stall` may wait longer but never shorter; it prints `counter hz=N
+   against=pm-timer` or `against=stall`. A pause at either end of every wait
+   still makes the `Stall` measure too high (a row of
+   [Known debt](debt.md#known-debt)). The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
    or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
-   crate, which sleeps one second on timer ticks to prove interrupts work.
+   crate, which sleeps one second of its clock to prove interrupts work and
+   prints `sleeping 1000 ms` and `woke after <n> ms`.
+   The kernel's clock, in milliseconds, reads the TSC at the rate the loader
+   measured, so it counts the time a CPU does not run, such as while a
+   hypervisor runs other work; timer interrupts missed then are not replayed,
+   so counting them would make every wait last longer than asked. Without a
+   plausible rate (1 MHz to 20 GHz) or on a CPU whose TSC is neither invariant
+   nor under a hypervisor it counts 10 ms timer ticks instead and prints
+   `clock counts timer ticks and loses time a cpu does not run: <reason>`.
+   Each timer tick adds the time since the CPU's last tick to its busy or
+   idle time, as the tick finds it; under KVM, which reports the time it ran
+   other work while a CPU was ready to run (its steal time), the busy part
+   leaves that out and the kernel prints `cpu time leaves out what the
+   hypervisor steals`. `/sys` reports the sums, in milliseconds, as `cpu`
+   (`busy`, `idle` and the CPUs that tick).
 
 ## Signed images
 
@@ -273,7 +295,8 @@ the slot it booted (`base_slot` in the boot information: the unique partition
 GUID folded to 56 bits, 0 when it booted the ESP files), and the kernel passes
 it to `files`, or to `install`, which finds its own disk by it, above the block
 device count. `files` reads the table of every disk
-when it starts and marks successful only the trying slot whose token matches,
+when it starts and marks successful only the slot whose token matches, when it
+is the only slot with that token and is on trial (`Table::confirmation`),
 flushing the disk before it reports it (`files confirmed base slot N`), so a
 trying mark left by an earlier boot, for example by a trial that crashed before
 a boot from the ESP files, is never confirmed. Nothing else changes the table, and the loader trusts it only to
@@ -357,7 +380,9 @@ The destructors (`.fini_array`), which never run, are discarded. At boot
 map it read only through the image, with CR0.WP on so the kernel cannot write
 it there either; the physical window still maps the same frames writable, a
 row of [Known debt](debt.md#known-debt). No address is printed: the scenarios read the window's place from the page
-tables through the QEMU monitor.
+tables through the QEMU monitor. Then `adkos: check locks ok` says a kernel lock
+stays with its holder: an attempt that fails to take it, such as the boot
+screen's, which never waits, leaves it held.
 
 ## Boot information (`libs/bootinfo`)
 
@@ -454,7 +479,7 @@ normal boot would refuse. The `saves_the_report_without_an_iommu_in_test_mode` s
 QEMU without an IOMMU and expects that line and the report saved.
 
 Each check the boot runs reports one line, `adkos: check <name> ok
-<details>` or `adkos: check <name> failed: <error>`: `page-tables`,
+<details>` or `adkos: check <name> failed: <error>`: `page-tables`, `locks`,
 `memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
 `stress`, `stress`. `adkos_user::checks::parse` reads them.
 
@@ -547,33 +572,60 @@ architectures have the same keys. `[timing]` gives the
 kernel's `clock`, its timer's rate (`timer-hz`) and how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
 `drivers-ms`), how many time stamp counter cycles each barrier against
-speculation takes, over 1,001 tries the kernel times at boot in a
-`selftest` boot alone, in the same `min:..,avg:..,p99:..,max:..,slow:..%`
+speculation takes, over 1,000 tries the kernel times at boot in a
+`selftest` boot alone, in the same `min:..,avg:..,p90:..,max:..,near:..,p99:..,slow:..%`
 form as `syscall-ns` below (`ibpb-cycles`, `none` on a CPU without IBPB;
 `verw-cycles`; `cr3-cycles`, reloading the current root, which empties
 the TLB but for global pages, without the misses that follow;
 `bhi-cycles`, the branch history clear; left out on an architecture other
 than x86-64), how many times system calls took the lock on the process
 table in the user-mode check (`user-mode-calls`; a call that blocks takes
-it again when it wakes) and how the cycles each time waited for and held
-it spread, in the same form, there and in the stress check
+it again when it wakes) and how the cycles each time waited for it (from
+asking for it, after taking the CPU's event lists) and held it spread, in the same form, there and in the stress check
 (`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
-`stress-lock-hold`, `none` without calls; the kernel counts them only in a
-`selftest` boot, and keeps the times of the first 1,024 calls of each
-check), then what `selftest` measures with
+`stress-lock-hold`, `none` without calls), and how many kernel heap
+allocations each call made, from asking for the lock until its wakes and
+output are done, with interrupts off so that only the call allocates on
+its CPU (`user-mode-allocations`, `stress-allocations`), and how many
+cycles a thread waited in the ready queue from a wake that moved it there
+from blocked (not a wake that came before it blocked, nor its deadline)
+until a CPU ran it, apart for the CPU that woke it (`user-mode-wake-here`,
+`stress-wake-here`) and for another CPU (`user-mode-wake-elsewhere`,
+`stress-wake-elsewhere`), which shows whether a wake on another CPU waits
+for that CPU's timer tick. The kernel counts
+these only in a `selftest` boot, and keeps the figures of the first 1,024
+calls of each check; counting adds a counter read and an atomic increment
+to each kernel allocation in that boot, so these timings are only compared
+between versions that both count. It then gives what `selftest` measures with
 the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
 counter; left out on an architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
-`syscall-ns=min:<n>,avg:<n>,p99:<n>,max:<n>,slow:<x.y>%`: the fastest
-try, the mean, the 99th percentile and the slowest, then the share of tries
-that took more than twice the median, so the report shows whether the
-slowest is rare or common (each time at most 999999999999). It also gives
+`syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
+and the key unwrap of an account unlock, timed 10 times in the same form
+(`unlock-ns`): Argon2id over a password at the cost a real account uses,
+then the unwrap, on a throwaway record `selftest` wraps itself, so no
+account is read; each try also takes and gives back Argon2id's memory, and
+the field is left out when that memory is not there.
+Every timing splits its tries, in the order they were taken, into ten
+repetitions (`r`; one a try when there are fewer than ten), each worth the
+median of its tries: `min`, `avg`, `p90` and `max` are the fastest, the
+mean, the 90th percentile and the slowest repetition, and `near` counts the
+repetitions, the slowest included, within 10 % of the slowest, so the
+report shows whether the slowest recurs (at least 2 of 10) or is a lone
+case. `p99` and `slow` are over every try: the 99th percentile and the
+share of tries that took more than twice their median (each time at most
+999999999). It also gives
 `ipc-rtt-ns`, in the same form: in a `selftest` boot the kernel asks
 `ping`, after its three checked pings to `pong` in the user-mode check, to
 time 1,000 more round trips through their channel, each an encoded `echo`
-request and its decoded answer, and `ping` says them as `ping rtt-ns=...`,
-the one program line `[timing]` reads, by `ping`'s fixed process id. The
+request and its decoded answer, and `ping` says them as `ping rtt-ns=...`
+with how many times it entered the kernel for each round trip on average
+(`ipc-ping-entries`, such as `2.00`); `pong`, given the same count, says
+the same for each timed ping it answered as `pong entries=...`
+(`ipc-pong-entries`), so a round trip
+enters the kernel their sum of times. These are the only program lines
+`[timing]` reads, by `ping`'s and `pong`'s fixed process ids. The
 figures compare versions on one machine, and are rough on a CPU without
 `invariant-tsc`; test mode relaxes some rules, so they are never published. `[memory]` gives the
 `usable-kib`, `above-4g-kib`,
@@ -781,10 +833,27 @@ newest line is cleared as it starts. Drawing never waits: text that comes
 while the screen is being drawn, such as an exception's report, reaches only
 the serial port.
 
-COM1 is probed through its scratch register when it is configured. A port
-that does not answer, or whose transmitter does not empty within 100,000
-polls, is not written again, so a missing or broken serial port can never
-stop the kernel.
+The serial console is the 16550-compatible UART that the ACPI SPCR table
+names, behind I/O ports or memory-mapped registers of 8 or 32 bits inside the
+first 4 GiB, above the first MiB and on no memory the firmware's map lists as
+anything but reserved, the same check ECAM regions pass
+(`adkos_acpi::registers`); no UART is probed at a fixed address. The kernel reads the table right after
+it sets up its physical window (only a refusal of the boot information comes
+before, and reaches no output), sets the baud rate the table asks for (or
+keeps the firmware's) with 8 bits, no parity and one stop bit, and, once the
+boot log starts, prints `console uart ports=0x3f8 from=spcr`, `console uart
+memory=<address> stride=<bytes> from=spcr`, `console uart refused from=spcr`
+for a UART it cannot use, or `console uart none`. The console UART's ports
+and registers are the kernel's own: no driver is granted them. A machine without such a table has no serial
+console; only an image built for the boot scenarios falls back to the UART
+QEMU places at port `0x3f8` (`from=scenario`), for its machine without ACPI.
+QEMU makes no SPCR table on a PC, so the scenarios hand it one naming that
+UART, as server firmware does. The UART is checked through its scratch
+register when it is configured. One that does not answer, or whose
+transmitter does not empty within 100,000 polls, is not written again, so a
+missing or broken serial port can never stop the kernel. The scenario
+`finds_the_console_through_spcr` names the PC's second UART, at `0x2f8`, and
+reads the kernel only there.
 
 ## Serial console
 
@@ -795,7 +864,9 @@ program shows. Those lines name the process and the event alone, never a
 number a program chooses: a program's end reads `process N exited` or
 `process N killed page-fault`, without its exit code, faulting address or
 stack, and an audit reads `process N used a bad handle`, without the handle,
-at most one line for each process each second (`kernel/src/process/audit.rs`),
+at most one line each second for a process and every program it launched,
+together, so a new child brings no fresh allowance
+(`kernel/src/process/audit.rs`),
 and the end of a program another one launched is told to its parent alone;
 test mode keeps the numbers, which the boot scenarios check. What
 programs write to the console (the shell's lines, with any recovery key,
@@ -910,9 +981,11 @@ kernel stack of the next thread on every switch.
 - **Programs.** User programs are position-independent ELF files (`user/`,
   built with a tiny runtime) packed into a USTAR initrd that the loader reads
   from `\adkos\initrd` and hands over in the boot information. Each segment
-  gets exactly its rights (code read and execute, data never execute) and the
-  `R_X86_64_RELATIVE` relocations are applied for the chosen base; any other
-  relocation or a relocation outside writable data is refused.
+  gets exactly its rights (code read and execute, data never execute), so no
+  two segments may share a page, and the `R_X86_64_RELATIVE` relocations are
+  applied for the chosen base; any other relocation, a relocation outside
+  writable data, or a table of relocations the loaders do not apply (`DT_REL`,
+  `DT_JMPREL`, `DT_RELR` or relocations of code) is refused.
 - **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), drawn from the kernel's `ChaCha20` pool,
   which `RDSEED`, `RDRAND` and credited TSC jitter seed and each process start
@@ -983,7 +1056,10 @@ kernel stack of the next thread on every switch.
   points at frame 0, and the frame allocator never hands out the first MiB.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
-  returns in `rax`; negative values are errors. Only `queue`, `submit` and
+  returns in `rax`; values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
+a code the program does not know reads as `Unknown`, never as a value.
+`NO_HANDLE`, −4096, stands where a handle may be absent: `send` and
+`pressure` take it for none, and `receive` writes it when no handle came. Only `queue`, `submit` and
   `exit` are taken this way: every other call is an entry in the process's
   submission queue, a page it names with `queue`, and `submit` runs up to 32
   entries in order and writes their results to the completion queue; each
@@ -1154,19 +1230,28 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   and reading a sample of it back, so nothing but the background shows
   before the text. The kernel logs `adkos: driver display process=<id>` when it
   starts it. In test mode, where its argument carries the test flag, it
-  then times drawing in milliseconds of the system clock, which counts
-  10 ms timer ticks, so a time reads as a multiple of 10: the paint
-  above, every cell of the empty grid drawn once, and the grid scrolled 16
-  times, all in the background color so nothing shows, and logs `display
-  timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
+  then times drawing in milliseconds of the system clock: the paint
+  above, every cell of the empty grid drawn once, and 16 lines of digits
+  written on a full grid, each scrolling every row (what a line costs once
+  the console has filled, its own glyphs and cursor included), then clears
+  the screen and starts the grid again, and logs `display timing
+  paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`. A scroll draws only the
+  cells that change and never reads the framebuffer back.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
-  access, so no process gets I/O privilege. `input` gets the PS/2 controller
-  (read and write) and, only where the serial port is a full console (see
-  [Serial console](#serial-console)), the serial port (read only, the
-  kernel still writes logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
-  shift) and sends each key to the shell as `key` events of
-  the `input` protocol (`idl/input.adl`). The arrows, home, end and delete
+  access, so no process gets I/O privilege. `input` gets the PS/2
+  controller (read and write) and its interrupt line when the ACPI FADT
+  says the machine has one: its 8042 flag is set, or the FADT predates
+  ACPI 2.0 or is too short to hold the flag, or there is no FADT; a
+  hardware-reduced FADT has no legacy devices. Without one, the kernel logs
+  `adkos: no ps/2 controller` and `input` gets an empty range of ports in
+  its place. Only where the serial port is a full console (see
+  [Serial console](#serial-console)) does `input` also get the serial port
+  (read only, the kernel still writes logs there) and its line. `input`
+  sleeps until one of them interrupts, polling every 10 ms only for a port
+  whose line it did not get, translates PS/2 scancodes (set 1, US layout
+  with shift) and sends each key to the shell as `key` events of the
+  `input` protocol (`idl/input.adl`). The arrows, home, end and delete
   become the VT sequences a serial terminal sends for them, so the shell
   reads the keyboard and the serial port the same way.
 
@@ -1208,8 +1293,8 @@ a pixel the font covers must differ from the background, and the others not.
 
 **Legacy interrupts.** The kernel keeps the MADT's I/O APICs and its ISA
 overrides (the line's global interrupt and its polarity and trigger). It
-routes ISA line 1 (PS/2 keyboard) and line 4 (COM1, whose receive interrupt it
-enables) to two vectors owned by `input`, aimed at the boot CPU, and hands
+routes ISA line 1 (PS/2 keyboard) and the console UART's line from the SPCR
+table (4 on a PC; the kernel enables its receive interrupt) to two vectors owned by `input`, aimed at the boot CPU, and hands
 them over as interrupt handles. `input` turns on the controller's keyboard
 interrupt, drains both devices, checks that nothing is left, and only then
 blocks on both handles. Without ACPI (or an I/O APIC) it falls back to polling
@@ -1229,7 +1314,11 @@ then keeps every IOMMU unit blocking until the kernel takes it over, as the
 list below says. It reads PCI configuration space, to find display and USB
 controllers and the bridges in front of devices, only through the ECAM regions
 that the MCFG table lists for segment 0 below the CPU's physical limit, at their
-own address as the firmware maps them, and prints `pci config=ecam`. The legacy
+own address as the firmware maps them, and prints `pci config=ecam`. A region
+is kept only where its buses' registers lie above the first MiB and outside
+every range of the UEFI memory map other than device registers and the
+firmware's reserved space, and share no bus and no address with another
+region; without a memory map no region is kept. The legacy
 `0xcf8`/`0xcfc` ports are never used. Without such a region it prints
 `pci config=none` and sees no PCI function, so every step that needs one fails
 closed: no unit is left to the display, no reserved region is mapped for a
@@ -1344,7 +1433,10 @@ At boot the kernel walks PCI configuration space (every bus, function 0 and
 the others of multi-function devices) and lists each function under `/dev`
 as `pci-BB:DD.F` with its vendor, id and class. It reaches configuration
 space only through the ECAM regions that the ACPI MCFG table lists for segment
-0 inside the first 4 GiB (up to 8, which share no bus), in the physical window, as it reaches the IOMMU
+0 inside the first 4 GiB (up to 8, which share no bus and no address, each
+above the first MiB and outside every range of the memory map that is not
+reserved, so a table that lies cannot aim configuration writes at the
+kernel's memory or at another bus), in the physical window, as it reaches the IOMMU
 registers, and prints `pci config=ecam` before its first walk. The legacy
 `0xcf8`/`0xcfc` ports are never used: without an ECAM region the kernel prints
 `pci config=none`, sees no PCI device and starts no driver (a machine without
@@ -1616,8 +1708,15 @@ it clears the descriptor, and formatting flushes before and after it writes
 the superblock. A transaction holds at most 253 blocks or the journal length,
 whichever is smaller; on a sealed volume that count includes the tree path and
 the superblock. An operation refused before it writes changes nothing on
-disk. A failed write or flush stops the volume: the next mount finds the old
-state, or the new one if the journal's flush had returned.
+disk. After a failed write or flush, the next read or change of the volume
+first recovers it as a mount would: it drops what it holds in memory and
+replays the journal, so the operation that failed (and answered `Device`)
+lands whole or not at all, and the volume serves again once the disk does.
+While the disk keeps failing, every read and change answers `Device` (see
+Known debt). A sealed volume recovers only to the superblock in force before
+that commit or the one it wrote: a disk that serves an older genuine volume
+after a failed write is refused as corrupt until the next mount, so a write
+error cannot roll the volume back.
 
 A sealed volume (format 6, `Fs::format_sealed` and `Fs::mount_sealed`, in
 `libs/fs/src/seal.rs`) also authenticates every block from the bitmap on with
@@ -1656,6 +1755,9 @@ tree paths take, so it cannot be formatted on a few hundred blocks. A whole
 volume put back to an older state still mounts here: the boot epoch is there
 for the TPM counter of `files` and `users` (below) to catch it. A block read
 once is checked once: the page cache marks it until a write replaces it.
+The page cache, 64 lines of eight blocks (256 KiB), is allocated whole
+when the volume mounts, so reads allocate nothing and the cache holds the
+same memory from the first read on.
 Volumes of format 4 and 5 mount unauthenticated with `Fs::mount`, and
 `Fs::mount_sealed` refuses them before writing anything, so an unsealed
 volume cannot stand in for a sealed one.
@@ -2026,7 +2128,15 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   cannot stand in for the encrypted disk. When no disk holds a volume,
   `files` prints `files found no file system` and ends, which closes its
   channel to `users`; `users` then leaves the disk closed (`users
-  unavailable reason=no storage`).
+  unavailable reason=no storage`);
+- a volume that does not open once its key is asked for ends `files` the
+  same way, after one line that says why: it is damaged (`files cannot
+  mount the volume: it is damaged`), the disk failed to read or write it,
+  `users` refused the key, the disk could not be formatted, or the boot
+  counter could not be recorded or moved. `users` opens the disk only
+  once `files` serves the volume, so the shell answers the secret with
+  `error: no storage: the files service has ended; its last line says why`,
+  never `disk open`, and every later file command with that same line.
 
 While `files` waits for its answer, `users` serves the shell, which asks
 `disk` (`idl/account.adl`) once before it prints `shell ready`: `open` and
@@ -2131,9 +2241,11 @@ The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
 (`wrong password`, `locked`, `not found`), while `users` keeps the detailed
 one to itself:
-`do /user/<name> create`, `unlock`, `lock`, `password`, `recover`,
-`new-recovery` (a new recovery key, proved by the password, replacing the old one)
-and `remove`,
+`new user <name>`, `unlock user <name>`, `lock user <name>`, `set user
+<name> password`, `unlock user <name> recovery`, `new user <name> recovery`
+(a new recovery key, proved by the password, replacing the old one) and
+`rm user <name>`, which asks for the name typed back first (the first
+spelling, `do /user/<name> create` and so on, still runs with a note),
 `set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
 after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
 unlock": its key stays in `users` until the user is removed or the system
@@ -2234,7 +2346,7 @@ server's disk secret, typed at every boot, is not enough. The shell asks
 for the proof without echoing it, reading it straight from the key channel, which only the keyboard
 and serial drivers can write. Wrong proofs are delayed like wrong passwords,
 and `users` logs each proof it checks as `users create|remove <name> proof
-accepted` or `refused reason=...`. `do /user/<name> remove` deletes the user's files, key
+accepted` or `refused reason=...`. `rm user <name>` deletes the user's files, key
 and counter and frees their blocks, which stay encrypted, and `rm /user/<name>/<file>` erases one
 file of the user unlocked.
 

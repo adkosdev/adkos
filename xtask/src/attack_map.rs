@@ -13,6 +13,7 @@
 //! added to it. Test and proof modules are left out only when their parent
 //! declares them under `cfg(test)` or `cfg(kani)`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -20,13 +21,13 @@ use crate::{Result, guarantees, power_cuts, size};
 
 const NAMING: &str = "docs/naming.md";
 const MUTANTS: &str = ".cargo/mutants.toml";
-const ROOTS: [&str; 4] = ["boot/src", "core/src", "kernel/src", "user/src"];
+const ROOTS: &[&str] = &["boot/src", "core/src", "kernel/src", "user/src"];
 const LIBS: &str = "libs";
 /// Crates whose tests may attack code of another crate.
-const SHARED_TEST_CRATES: [&str; 2] = ["fuzz", "loom"];
+const SHARED_TEST_CRATES: &[&str] = &["fuzz", "loom"];
 /// Names whose use shows that a file reads what another program, a disk or
 /// a device wrote.
-const OUTSIDE_INPUT: [&str; 11] = [
+const OUTSIDE_INPUT: &[&str] = &[
     "adkos_wire",
     "adkos_serve",
     "adkos_protocols",
@@ -40,7 +41,7 @@ const OUTSIDE_INPUT: [&str; 11] = [
     "adkos_iommu",
 ];
 /// The queues whose rows may own a pending attack.
-const QUEUES: [&str; 5] = ["COB-", "AUD-", "LF-", "PRE-", "FR-"];
+const QUEUES: &[&str] = &["COB-", "AUD-", "LF-", "PRE-", "FR-"];
 
 /// How a file or a format meets hostile input.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,7 +145,7 @@ fn formats() -> Vec<(&'static str, Answer)> {
     let vault = || attacked(&["fuzz vault_header"]);
     vec![
         ("adkfs", attacked(&["fuzz fs_image"])),
-        ("GPT", pending("LF-8", "fuzz the firmware and disk tables")),
+        ("GPT", attacked(&["fuzz gpt_table"])),
         ("adkos-crypt4", vault()),
         ("adkos-slots-1", vault()),
         ("adkos-keys-2", release()),
@@ -172,7 +173,6 @@ fn formats() -> Vec<(&'static str, Answer)> {
 /// The files and formats that were waiting for an attack when this map
 /// began. Nothing joins it; an entry leaves when its attack lands.
 const STARTING_PENDING: &[&str] = &[
-    "GPT",
     "adkos-boot-3",
     "adkos-keys-2",
     "adkos-program-1",
@@ -198,7 +198,6 @@ const STARTING_PENDING: &[&str] = &[
     "kernel/src/lib.rs",
     "kernel/src/topology.rs",
     "kernel/src/tpm.rs",
-    "libs/acpi/src/smbios.rs",
     "libs/console/src/editor.rs",
     "libs/console/src/lib.rs",
     "libs/crypto/src/aes.rs",
@@ -208,7 +207,6 @@ const STARTING_PENDING: &[&str] = &[
     "libs/crypto/src/p256.rs",
     "libs/crypto/src/sha256.rs",
     "libs/fs/src/seal.rs",
-    "libs/gpt/src/device_path.rs",
     "libs/gpt/src/installed.rs",
     "libs/iommu/src/amd.rs",
     "libs/iommu/src/amd/format.rs",
@@ -307,18 +305,21 @@ pub fn check(workspace: &Path) -> Result {
     }
 }
 
-/// Code lines per answer and the share that is attacked.
+/// Code lines per answer, the share that is attacked, and what each queue
+/// row still owes, so that the nightly report shows each row's gap shrink.
 pub fn report(workspace: &Path) -> Result {
     let tree = Tree::read(workspace)?;
-    let (mut attacked, mut closed, mut pending) = (0, 0, 0);
+    let (mut attacked, mut closed) = (0, 0);
     for (_, source) in &tree.sources {
         let lines = size::code_lines(source);
         match written_answer(source) {
             Ok(Some(Attacked(_))) => attacked += lines,
             Ok(Some(NoOutsideInput(_))) => closed += lines,
-            Ok(Some(Pending(..)) | None) | Err(_) => pending += lines,
+            Ok(Some(Pending(..)) | None) | Err(_) => {}
         }
     }
+    let rows = pending_by_row(&tree.sources);
+    let pending: usize = rows.values().map(|gap| gap.lines).sum();
     let exposed = attacked + pending;
     println!("attacked          {attacked:>6} lines");
     println!("no outside input  {closed:>6} lines");
@@ -327,7 +328,40 @@ pub fn report(workspace: &Path) -> Result {
         "attacked share    {:>5.1} % of the code that reads outside input",
         percent(attacked, exposed)
     );
+    println!("pending by row:");
+    for (row, gap) in rows {
+        println!("  {row:<20}{:>4} files {:>6} lines", gap.files, gap.lines);
+    }
     Ok(())
+}
+
+/// Where files that state no queue row are counted.
+const NO_READABLE_ANSWER: &str = "no readable answer";
+
+/// What one queue row still owes: the files that wait for its attack and
+/// their code lines.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Gap {
+    files: usize,
+    lines: usize,
+}
+
+/// The gap of each row that `sources` name in a pending answer, by row; a
+/// file with no answer, or with one that cannot be read, counts under
+/// `no readable answer`.
+fn pending_by_row(sources: &[(String, String)]) -> BTreeMap<String, Gap> {
+    let mut rows = BTreeMap::<String, Gap>::new();
+    for (_, source) in sources {
+        let row = match written_answer(source) {
+            Ok(Some(Pending(row, _))) => row,
+            Ok(None) | Err(_) => NO_READABLE_ANSWER.to_owned(),
+            Ok(Some(Attacked(_) | NoOutsideInput(_))) => continue,
+        };
+        let gap = rows.entry(row).or_default();
+        gap.files += 1;
+        gap.lines += size::code_lines(source);
+    }
+    rows
 }
 
 #[expect(
@@ -384,25 +418,52 @@ fn source_roots(workspace: &Path) -> Result<Vec<String>> {
 }
 
 /// The module paths, such as `libs/fs/src/props`, that their parent
-/// declares only for tests or Kani proofs.
+/// declares only for tests or Kani proofs. Only a declaration at the start
+/// of a line outside block comments counts, with its gate among the whole
+/// attribute lines just above, and a name also declared without a gate is
+/// not gated.
 fn gated_modules(sources: &[(String, String)]) -> Vec<String> {
     let mut gated = Vec::new();
     for (path, source) in sources {
-        let lines: Vec<&str> = source.lines().map(str::trim).collect();
+        let lines = top_level_lines(source);
+        let mut ungated = Vec::new();
+        let mut found = Vec::new();
         for (index, line) in lines.iter().enumerate() {
             let Some(name) = declared_module(line) else {
                 continue;
             };
-            let attributes = lines[..index]
+            let mut attributes = lines[..index]
                 .iter()
                 .rev()
-                .take_while(|line| line.starts_with("#["));
-            if attributes.clone().any(|attribute| is_test_gate(attribute)) {
-                gated.push(format!("{}/{name}", module_directory(path)));
+                .take_while(|line| line.starts_with("#[") && line.ends_with(']'));
+            if attributes.any(|attribute| is_test_gate(attribute)) {
+                found.push(name);
+            } else {
+                ungated.push(name);
             }
         }
+        let directory = module_directory(path);
+        found.retain(|name| !ungated.contains(name));
+        gated.extend(found.into_iter().map(|name| format!("{directory}/{name}")));
     }
     gated
+}
+
+/// The lines of `source`, with those outside block comments that start
+/// indented, inside an inline module or another item, left blank.
+fn top_level_lines(source: &str) -> Vec<&str> {
+    let mut in_comment = false;
+    source
+        .lines()
+        .map(|line| {
+            let starts_comment = line.trim_start().starts_with("/*");
+            let shown = !in_comment && !starts_comment && !line.starts_with(char::is_whitespace);
+            if starts_comment || in_comment {
+                in_comment = !line.contains("*/");
+            }
+            if shown { line.trim_end() } else { "" }
+        })
+        .collect()
 }
 
 /// `name` in `mod name;` or `mod name {`, public or not.
@@ -413,11 +474,11 @@ fn declared_module(line: &str) -> Option<&str> {
     (rest.ends_with(';') || rest.ends_with('{')).then_some(name)
 }
 
-/// `#[cfg(test)]`, `#[cfg(kani)]` and the like, but not `not(test)`.
+/// `#[cfg(test)]` or `#[cfg(kani)]` exactly: a condition that merely names
+/// `test`, such as `any(test, feature = "x")`, can still build the module
+/// into the base.
 fn is_test_gate(attribute: &str) -> bool {
-    attribute.starts_with("#[cfg(")
-        && !attribute.contains("not(")
-        && (attribute.contains("test") || attribute.contains("kani"))
+    matches!(attribute, "#[cfg(test)]" | "#[cfg(kani)]")
 }
 
 /// Where the children of the module in `path` live: beside `lib.rs`,
@@ -634,6 +695,32 @@ mod tests {
     }
 
     #[test]
+    fn pending_files_are_counted_under_their_row() {
+        let sources: Vec<(String, String)> = [
+            ("a.rs", "//! Attack: pending COB-2, fuzz it\nfn a() {}\n"),
+            (
+                "b.rs",
+                "//! Attack: pending COB-2, fuzz it\nfn b() {}\nfn c() {}\n",
+            ),
+            ("c.rs", "//! Attack: pending PRE-2, generated\nfn d() {}\n"),
+            ("d.rs", "//! Attack: `fuzz a`\nfn e() {}\n"),
+            ("e.rs", "//! Attack: none, reads nothing\nfn f() {}\n"),
+            ("f.rs", "fn g() {}\n"),
+            ("g.rs", "//! Attack: pending COB-2\nfn h() {}\n"),
+        ]
+        .iter()
+        .map(|(path, source)| ((*path).to_owned(), (*source).to_owned()))
+        .collect();
+        let gap = |files, lines| Gap { files, lines };
+        let expected = BTreeMap::from([
+            ("COB-2".to_owned(), gap(2, 3)),
+            ("PRE-2".to_owned(), gap(1, 1)),
+            (NO_READABLE_ANSWER.to_owned(), gap(2, 2)),
+        ]);
+        assert_eq!(pending_by_row(&sources), expected);
+    }
+
+    #[test]
     fn answers_are_read_from_the_module_documentation() {
         let read = |source: &str| written_answer(source);
         assert_eq!(
@@ -756,7 +843,12 @@ mod tests {
             ),
             source(
                 "libs/a/src/area.rs",
-                "#[cfg(kani)]\nmod proofs;\n#[cfg(not(test))]\nmod real;\n",
+                "#[cfg(kani)]\nmod proofs;\n#[cfg(not(test))]\nmod real;\n\
+                 #[cfg(any(test, feature = \"x\"))]\nmod either;\n#[cfg(feature = \"testing\")]\nmod feature;\n\
+                 #[cfg(test)]\n#[inline] fn f() {}\nmod after_item;\n\
+                 #[cfg(test)]\nmod twice;\n#[cfg(not(test))]\nmod twice;\n\
+                 mod outer {\n    #[cfg(test)]\n    mod inner;\n}\n\
+                 /*\n#[cfg(test)]\nmod commented;\n*/\n",
             ),
         ];
         let gated = gated_modules(&sources);
