@@ -26,8 +26,6 @@ impl Screen for Bounds {
             self.last = Some(cell);
         }
     }
-
-    fn scroll(&mut self) {}
 }
 
 fn screen(grid: &Grid) -> Bounds {
