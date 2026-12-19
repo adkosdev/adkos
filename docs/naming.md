@@ -13,7 +13,7 @@ code names, only numbers.
 - **Patch releases** are `N.p`. They fix bugs and security holes and never add
   API, so a level is the same in every `N.p`. Android had to add minor levels
   such as 36.1 when it started adding API mid-year; adkos avoids that.
-- The signed release record ([boot](boot.md#signed-images)) keeps the base
+- The signed release record ([boot](boot/loader.md#signed-images)) keeps the base
   version, a counter that only goes up, and the security floor; `N.p` is how a
   person reads that version.
 - Level 0 is the unstable level until the first public release, which is

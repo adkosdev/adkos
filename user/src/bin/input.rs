@@ -176,6 +176,10 @@ fn main(argument: u64) -> u64 {
             } else {
                 deadline(PAUSE)
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a wait that ends early or fails only makes the loop poll the lines again sooner"
+            )]
             let _ = wait_any(lines, until);
         }
     }

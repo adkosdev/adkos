@@ -6,13 +6,11 @@
 //! Attack: pending LF-11, mutants over the crate, every survivor killed
 
 use alloc::vec::Vec;
-use core::fmt::Write;
 
 use adkos_gpt::{BLOCK, Disk, STAGING, TABLE_BUFFER, Table};
 use adkos_secure_boot::staging::{self, Entry, Kind};
 use adkos_secure_boot::{Variable, enrol};
 
-use crate::Console;
 use crate::arch::LOADER_PATH;
 use crate::uefi::{Firmware, PAGE_SIZE};
 
@@ -31,13 +29,13 @@ pub fn apply(firmware: &Firmware) {
     if firmware.secure_boot().setup_mode != 1 {
         return;
     }
-    let _ = match enrol(firmware) {
-        Ok(()) => writeln!(Console(firmware), "adkos-boot: secure boot key enrolled"),
-        Err(reason) => writeln!(
-            Console(firmware),
+    match enrol(firmware) {
+        Ok(()) => say!(firmware, "adkos-boot: secure boot key enrolled"),
+        Err(reason) => say!(
+            firmware,
             "adkos-boot: secure boot key not enrolled ({reason})"
         ),
-    };
+    }
 }
 
 fn enrol(firmware: &Firmware) -> Result<(), &'static str> {

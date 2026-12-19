@@ -34,6 +34,10 @@ impl Config {
         let Some(memory) = memory else {
             return Self { regions };
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a missing or damaged table lists only the regions before the damage, and `Config::found` reports whether any is usable"
+        )]
         let _ = adkos_acpi::ecam(tables, rsdp, |found| {
             regions.add(found, limit, memory_ranges(memory));
         });

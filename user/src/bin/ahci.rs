@@ -384,6 +384,10 @@ impl driver::StrayDma for Stray {
     }
 
     fn stop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the port is given up whether or not it halts in time"
+        )]
         let _ = halt(&mut self.registers, self.index);
     }
 
