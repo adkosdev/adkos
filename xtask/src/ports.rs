@@ -12,17 +12,17 @@
 use crate::Result;
 
 /// The files that may hold port instructions: the kernel's and the loader's.
-const INSTRUCTIONS: [&str; 2] = ["core/src/arch/x86_64/port.rs", "boot/src/x86_64/port.rs"];
+const INSTRUCTIONS: &[&str] = &["core/src/arch/x86_64/port.rs", "boot/src/x86_64/port.rs"];
 /// This check, whose tests spell out what it looks for.
 const ITSELF: &str = "xtask/src/ports.rs";
 const OPENS_A_PORT: &str = "Port::new(";
 const REASON: &str = "//! Ports (";
 /// String instructions, which reach a port whatever their operands.
-const STRING_INSTRUCTIONS: [&str; 8] = [
+const STRING_INSTRUCTIONS: &[&str] = &[
     "ins", "insb", "insw", "insd", "outs", "outsb", "outsw", "outsd",
 ];
 /// The accumulator registers `in` reads a port into.
-const ACCUMULATORS: [&str; 3] = ["al", "ax", "eax"];
+const ACCUMULATORS: &[&str] = &["al", "ax", "eax"];
 
 /// Fails with each Rust file of `texts`, pairs of path and contents, that
 /// holds a port instruction outside [`INSTRUCTIONS`], renames `Port`, or opens
