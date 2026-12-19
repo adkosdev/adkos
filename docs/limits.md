@@ -143,7 +143,7 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | Not tested yet |
+| Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
 | Pending keys dropped in one call before a question | `user/src/input.rs::MAX_DROPPED` | Not tested yet |
 | Entries of one directory the shell reads | `user/src/bin/shell.rs::MAX_LISTED` | Not tested yet |
 | Bytes of a shell path from the root | `libs/shell/src/files.rs::MAX_PATH` | Not tested yet |
@@ -155,10 +155,10 @@ counts in [Known debt](debt.md#known-debt).
 | Columns a shell table shows | `libs/shell/src/records/table.rs::MAX_COLUMNS` | Not tested yet |
 | Characters of a shell table column | `libs/shell/src/records/table.rs::MAX_WIDTH` | Not tested yet |
 | Bytes of one report record | `user/src/report.rs::MAX_TEXT` | Not tested yet |
-| Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | Not tested yet |
-| Columns of the console grid | `libs/console/src/lib.rs::MAX_COLUMNS` | Not tested yet |
-| Rows of the console grid | `libs/console/src/lib.rs::MAX_ROWS` | Not tested yet |
-| Numbers kept from one escape sequence | `libs/console/src/lib.rs::MAX_VALUES` | Not tested yet |
+| Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | `libs/console/src/limits.rs::an_edited_line_stops_at_max_line` |
+| Columns of the console grid | `libs/console/src/lib.rs::MAX_COLUMNS` | `libs/console/src/limits.rs::the_grid_never_passes_max_columns_by_max_rows`, `libs/console/src/limits.rs::a_million_bytes_and_moves_stay_inside_the_grid` |
+| Rows of the console grid | `libs/console/src/lib.rs::MAX_ROWS` | `libs/console/src/limits.rs::the_grid_never_passes_max_columns_by_max_rows`, `libs/console/src/limits.rs::a_million_bytes_and_moves_stay_inside_the_grid` |
+| Numbers kept from one escape sequence | `libs/console/src/lib.rs::MAX_VALUES` | `libs/console/src/limits.rs::an_escape_sequence_keeps_only_max_values_numbers` |
 
 ## Protocols
 

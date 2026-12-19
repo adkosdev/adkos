@@ -659,7 +659,7 @@ the kernel, which no person can act on, also names its internal cause
 after the sentence.
 
 Files follow the grammar too, answered by the `files` service (see
-[boot.md](boot.md#shell)): `ls [path]`, `get <file>`, `cd [dir]`,
+[boot.md](boot/services.md#shell)): `ls [path]`, `get <file>`, `cd [dir]`,
 `new <path>` (`kind=dir` for a directory, `text=<text>` for a file's
 text), `set <file> text=<text>`, `mv <from> <to>` and `rm <path>`. A path
 starts at the root with `/` and at the current directory otherwise, `.` and
@@ -704,7 +704,7 @@ handle that only the shell holds, and reports `exited code=N` or `killed
 <fault>`; `run <program> ... memory <MiB>` sets the page budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
 from the file system and starts it only if the signature verifies (see
-[boot.md](boot.md#signed-programs)). `run <program> with /net` lends the
+[boot.md](boot/loader.md#signed-programs)). `run <program> with /net` lends the
 program its own channel to the network service, created with the `channel`
 call, so it opens sockets under its own name; the service frees them when the
 program ends. The channel carries a grant of 4 connections and 4 ports taken
@@ -716,7 +716,7 @@ resolves a name through the DNS server the DHCP lease names, and `set /net/dns
 Before `shell ready`, the shell sets up or opens an encrypted disk: on a new
 one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code
-([boot.md](boot.md#encrypted-users-and-the-tpm)).
+([boot.md](boot/encrypted-users.md#encrypted-users-and-the-tpm)).
 Accounts follow the grammar: `new user <name>` creates an encrypted user,
 `unlock user <name>` and `lock user <name>` open and close it, `set user
 <name> password` changes its password, `unlock user <name> recovery` opens
@@ -737,13 +737,13 @@ command line, and for `create` and `remove` the proof `users` wants (the disk
 password or recovery code, or for `remove` also the user's own password).
 `create` prints a one-use code: the new user types it at their first
 `unlock` and then sets their own password, and only they see their
-recovery key ([boot.md](boot.md#encrypted-users-and-the-tpm)).
+recovery key ([boot.md](boot/encrypted-users.md#encrypted-users-and-the-tpm)).
 `set` or `set --keep`, `get` and `rm` on `/user/<name>/<file>`, for the
 one user unlocked, whose session the shell holds, write (in the "only while
 unlocked" or "after first unlock" class), read and erase that user's sealed
 files (see
-[boot.md](boot.md#encrypted-users-and-the-tpm)). `run <program> [number] with
+[boot.md](boot/encrypted-users.md#encrypted-users-and-the-tpm)). `run <program> [number] with
 <path>` is the powerbox: the program can reach that one file and no other
-([boot.md](boot.md#sessions-the-powerbox-and-confirmations)). The other verbs
+([boot.md](boot/encrypted-users.md#sessions-the-powerbox-and-confirmations)). The other verbs
 and kinds arrive as the services behind them exist.
 [Scripts](#scripts) are designed and not built yet (roadmap item 10).
