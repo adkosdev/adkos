@@ -183,19 +183,26 @@ const VALUES: [u64; 19] = [
     0x9000_0000,
 ];
 
-/// How long the fuzzer may go without finishing a round before it fails as
-/// a hang. A round is one random call and takes microseconds, even under a
-/// sanitizer; a change that drops a bound can turn one of its huge counts
-/// into a loop that never ends, which this turns into a failure that names
-/// the fuzzer instead of a test that never returns. The limit is on progress,
-/// not on the whole run, so a slow build (a sanitizer, coverage, a slow
-/// runner) never trips it.
-const STALL_SECONDS: u64 = 30;
+/// The rounds the fuzzer is timed over. A round is one random call and
+/// takes microseconds, even under a sanitizer, so a step of rounds takes
+/// well under a second.
+const STEP_ROUNDS: usize = 1_000;
+
+/// How many times its fastest step a step of rounds may take, and the time
+/// it may take in any case. A change that drops a bound can turn one of the
+/// fuzzer's huge counts into a loop that never ends, or let state pile up
+/// until every round is slower than the last; this turns both into a failure
+/// that names the fuzzer instead of a test that never returns. The limit is
+/// on the pace, not on the whole run, so a slow build (a sanitizer, coverage,
+/// a slow runner) never trips it.
+const SLOWDOWN: u32 = 20;
+const STEP_FLOOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Runs `work`, which counts each round it finishes in the counter it is
-/// given, and fails if no round finishes for [`STALL_SECONDS`]; a thread left
-/// looping ends with the test process. Miri, which runs the fuzzer shrunk and
-/// far slower, runs `work` directly.
+/// given, and fails if a step of [`STEP_ROUNDS`] takes longer than
+/// [`SLOWDOWN`] times the fastest one and [`STEP_FLOOR`]; a thread left
+/// looping ends with the test process. Miri, which runs the fuzzer shrunk
+/// and far slower, runs `work` directly.
 fn finishes_rounds(work: fn(&AtomicUsize)) {
     if cfg!(miri) {
         return work(&AtomicUsize::new(0));
@@ -203,16 +210,18 @@ fn finishes_rounds(work: fn(&AtomicUsize)) {
     let rounds = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&rounds);
     let worker = std::thread::spawn(move || work(&counted));
-    let stall = std::time::Duration::from_secs(STALL_SECONDS);
-    let (mut seen, mut since) = (0, std::time::Instant::now());
+    let (mut seen, mut since) = (0_usize, std::time::Instant::now());
+    let mut fastest = std::time::Duration::MAX;
     while !worker.is_finished() {
         let now = rounds.load(Ordering::Relaxed);
-        if now != seen {
+        if now >= seen.saturating_add(STEP_ROUNDS) {
+            fastest = fastest.min(since.elapsed());
             (seen, since) = (now, std::time::Instant::now());
         }
+        let limit = fastest.saturating_mul(SLOWDOWN).max(STEP_FLOOR);
         assert!(
-            since.elapsed() < stall,
-            "the fuzzer finished no round in {STALL_SECONDS} s, after round {seen}: a loop that never ends"
+            since.elapsed() < limit,
+            "the fuzzer took over {limit:?} for {STEP_ROUNDS} rounds after round {seen}, its fastest took {fastest:?}: a loop that never ends or a state that keeps growing"
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
