@@ -118,6 +118,8 @@ test("changes to .github, even by a rename, are refused", () => {
     "docs/FOUNDATIONS.md",
     "docs/limits.md",
     ".config/nextest.toml",
+    ".gitattributes",
+    "libs/net/.gitattributes",
   ]) {
     assert.match(problems(pr(), [file(path, 1)]).join(), /how the code is checked/, path);
   }

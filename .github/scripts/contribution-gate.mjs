@@ -44,6 +44,7 @@ export const MAINTAINER_ONLY = [
   /(^|\/)\.?(deny|clippy|rustfmt)\.toml$/,
   /(^|\/)rust-toolchain(\.toml)?$/,
   /^\.config\//,
+  /(^|\/)\.gitattributes$/,
   /^docs\/(FOUNDATIONS|guarantees|limits|naming)\.md$/,
   /^docs\/guarantees\//,
 ];

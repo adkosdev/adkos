@@ -120,7 +120,7 @@ reads them in full.
   it trusts: `.github/`, `xtask/`, any `.cargo/` or `supply-chain/`
   directory, `Cargo.toml`, `Cargo.lock`, build script, linker script,
   `rust-toolchain` or `deny`, `clippy` or `rustfmt` settings, `.config/`,
-  and the documents the checks read (`docs/FOUNDATIONS.md`,
+  any `.gitattributes`, and the documents the checks read (`docs/FOUNDATIONS.md`,
   `docs/guarantees.md`, `docs/guarantees/`, `docs/limits.md`,
   `docs/naming.md`). Split it, or open an issue first; when your change
   needs one of these, such as a row in

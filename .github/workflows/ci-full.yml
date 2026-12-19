@@ -329,7 +329,8 @@ jobs:
           else
             base=$(git rev-parse HEAD^1)
           fi
-          git diff --no-renames "$base" HEAD > "$RUNNER_TEMP/changes.diff"
+          # --text: a .gitattributes `-diff` must not hide Rust changes from mutants.
+          git diff --text --no-renames "$base" HEAD > "$RUNNER_TEMP/changes.diff"
           # grep: 0 found a Rust source, 1 found none, 2 or more failed.
           rust=true
           status=0
