@@ -97,7 +97,9 @@ runners drift apart. A cargo-nextest test fails with its name once it passes its
 minutes, or three times its listed time for a test the file lists, never
 more than 30 minutes, so one test that hangs under Miri cannot use up its
 runner's 45-minute job. A new test that needs more than five minutes under
-Miri gets its line in `xtask/miri-times.txt` in the same pull request.
+Miri gets its line in `xtask/miri-times.txt` in the same pull request,
+and none may list more than 600 seconds, a third of that cap, or it
+shrinks its cases under `cfg(miri)`.
 The shared setup action (`.github/actions/setup`) first prints the
 runner's CPU model, its cores and the time it takes to hash 256 MiB (about
 300 ms on a usual runner), so every job that uses it names its machine. On a
