@@ -92,14 +92,21 @@ fn entry_files(workspace: &Path) -> Result<Vec<(String, String)>> {
 /// problem, if any, is a file not named after its `# ` heading.
 fn entry(name: &str, text: &str) -> (Entry, Option<String>) {
     let heading = text.lines().next().and_then(|line| line.strip_prefix("# "));
+    let second_heading = text
+        .lines()
+        .skip(1)
+        .any(|line| line.starts_with("# ") || line.starts_with("## "));
     let problem = match heading.map(anchor) {
-        Some(expected) if expected == name => None,
-        Some(expected) => Some(format!(
-            "{LIST}/{name}.md: name it {expected}.md after its heading"
-        )),
         None => Some(format!(
             "{LIST}/{name}.md: the first line is not a `# ` heading"
         )),
+        Some(expected) if expected != name => Some(format!(
+            "{LIST}/{name}.md: name it {expected}.md after its heading"
+        )),
+        Some(_) if second_heading => Some(format!(
+            "{LIST}/{name}.md: holds a second heading; each entry is a file of its own"
+        )),
+        Some(_) => None,
     };
     let claims = items(text)
         .into_iter()
@@ -372,6 +379,10 @@ Intro text, with `ignored` spans.
         assert_eq!(entry("no-writable-code", WRITABLE_CODE).1, None);
         let wrong = entry("writable", WRITABLE_CODE).1.unwrap();
         assert!(wrong.contains("name it no-writable-code.md"), "{wrong}");
+        let two = entry("a", "# A\n\n- Claim.\n\n## B\n\n- Other.\n")
+            .1
+            .unwrap();
+        assert!(two.contains("second heading"), "{two}");
         let headless = entry("a", "- Claim.\n").1.unwrap();
         assert!(headless.contains("not a `# ` heading"), "{headless}");
     }
