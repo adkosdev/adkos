@@ -1,7 +1,7 @@
-//! The list of security guarantees in `docs/guarantees.md`, kept in step
-//! with the foundations and the tests. Every bullet of the security model in
-//! `docs/FOUNDATIONS.md` links to an entry of the list, and every entry is
-//! linked. Each claim of an entry names the tests that show it, which must
+//! The security guarantees in `docs/guarantees/`, one file per entry named
+//! after its heading, kept in step with the foundations and the tests. Every
+//! bullet of the security model in `docs/FOUNDATIONS.md` links to an entry,
+//! and every entry is linked. Each claim of an entry names the tests that show it, which must
 //! exist, or says that it is planned or not tested yet and links to the
 //! roadmap or to its row of Known debt. An entry needs at least one tested
 //! claim, unless all of its claims are planned and so is the bullet that
@@ -12,17 +12,17 @@ use std::path::Path;
 
 use crate::{Result, scenarios};
 
-const LIST: &str = "docs/guarantees.md";
+const LIST: &str = "docs/guarantees";
 const FOUNDATIONS: &str = "docs/FOUNDATIONS.md";
 const SECURITY_MODEL: &str = "## Security model";
-const LINK: &str = "(guarantees.md#";
+const LINK: &str = "(guarantees/";
 const SCENARIOS_FILE: &str = "xtask/src/scenarios.rs";
 const FUZZ_TARGETS: &str = "fuzz/fuzz_targets";
 const PLANNED: &str = "Planned:";
 const PLANNED_IN_FOUNDATIONS: &str = "(planned";
 const NOT_TESTED: &str = "Not tested:";
-const ROADMAP: &str = "(roadmap.md#";
-const DEBT: &str = "(debt.md#";
+const ROADMAP: &str = "roadmap.md#";
+const DEBT: &str = "debt.md#";
 const TEST_ATTRIBUTES: &[&str] = &["#[test]", "#[kani::proof]"];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -40,10 +40,15 @@ enum Claim<'a> {
 }
 
 pub fn check(workspace: &Path) -> Result {
-    let list = fs::read_to_string(workspace.join(LIST))?;
     let foundations = fs::read_to_string(workspace.join(FOUNDATIONS))?;
-    let entries = entries(&list);
-    let mut problems = link_problems(&foundations, &entries);
+    let mut entries = Vec::new();
+    let mut problems = Vec::new();
+    for (name, text) in entry_files(workspace)? {
+        let (entry, problem) = entry(&name, &text);
+        entries.push(entry);
+        problems.extend(problem);
+    }
+    problems.extend(link_problems(&foundations, &entries));
     let planned = planned_anchors(&foundations);
     for entry in &entries {
         let planned = planned.contains(&entry.anchor);
@@ -63,23 +68,46 @@ pub fn check(workspace: &Path) -> Result {
     if problems.is_empty() {
         return Ok(());
     }
-    Err(format!("{LIST} is out of step:\n  {}", problems.join("\n  ")).into())
+    Err(format!("{LIST}/ is out of step:\n  {}", problems.join("\n  ")).into())
 }
 
-/// The entries of the list: each `## ` heading with the list items under it.
-fn entries(list: &str) -> Vec<Entry> {
-    let mut entries: Vec<Entry> = Vec::new();
-    for item in items(list) {
-        if let Some(heading) = item.strip_prefix("## ") {
-            entries.push(Entry {
-                anchor: anchor(heading),
-                claims: Vec::new(),
-            });
-        } else if let (Some(claim), Some(entry)) = (item.strip_prefix("- "), entries.last_mut()) {
-            entry.claims.push(claim.to_owned());
+/// The name and text of each Markdown file in `LIST`, sorted by name.
+fn entry_files(workspace: &Path) -> Result<Vec<(String, String)>> {
+    let mut files = Vec::new();
+    for file in fs::read_dir(workspace.join(LIST))? {
+        let path = file?.path();
+        if let Some(name) = path.file_name().and_then(|name| name.to_str())
+            && let Some(name) = name.strip_suffix(".md")
+        {
+            files.push((name.to_owned(), fs::read_to_string(&path)?));
         }
     }
-    entries
+    files.sort();
+    Ok(files)
+}
+
+/// The entry of the file `name`.md: its list items are its claims. The
+/// problem, if any, is a file not named after its `# ` heading.
+fn entry(name: &str, text: &str) -> (Entry, Option<String>) {
+    let heading = text.lines().next().and_then(|line| line.strip_prefix("# "));
+    let problem = match heading.map(anchor) {
+        Some(expected) if expected == name => None,
+        Some(expected) => Some(format!(
+            "{LIST}/{name}.md: name it {expected}.md after its heading"
+        )),
+        None => Some(format!(
+            "{LIST}/{name}.md: the first line is not a `# ` heading"
+        )),
+    };
+    let claims = items(text)
+        .into_iter()
+        .filter_map(|item| item.strip_prefix("- ").map(str::to_owned))
+        .collect();
+    let entry = Entry {
+        anchor: name.to_owned(),
+        claims,
+    };
+    (entry, problem)
 }
 
 /// The headings and list items of `text`, each list item joined with the
@@ -88,7 +116,7 @@ fn items(text: &str) -> Vec<String> {
     let mut items: Vec<String> = Vec::new();
     let mut in_item = false;
     for line in text.lines() {
-        if line.starts_with("## ") || line.starts_with("- ") {
+        if line.starts_with('#') || line.starts_with("- ") {
             items.push(line.to_owned());
             in_item = line.starts_with("- ");
         } else if in_item && line.starts_with("  ") {
@@ -155,7 +183,9 @@ fn link_problems(foundations: &str, entries: &[Entry]) -> Vec<String> {
         }
         for anchor in anchors {
             if !entries.iter().any(|entry| entry.anchor == anchor) {
-                problems.push(format!("{FOUNDATIONS}: links to a missing entry #{anchor}"));
+                problems.push(format!(
+                    "{FOUNDATIONS}: links to a missing entry {LIST}/{anchor}.md"
+                ));
             }
             linked.push(anchor);
         }
@@ -163,7 +193,7 @@ fn link_problems(foundations: &str, entries: &[Entry]) -> Vec<String> {
     for entry in entries {
         if !linked.contains(&entry.anchor) {
             problems.push(format!(
-                "{LIST}: #{} is linked from no bullet of {FOUNDATIONS}",
+                "{LIST}/{}.md is linked from no bullet of {FOUNDATIONS}",
                 entry.anchor
             ));
         }
@@ -195,7 +225,7 @@ fn planned_anchors(foundations: &str) -> Vec<String> {
 fn linked_anchors(text: &str) -> Vec<String> {
     text.split(LINK)
         .skip(1)
-        .filter_map(|rest| rest.split_once(')'))
+        .filter_map(|rest| rest.split_once(".md)"))
         .map(|(anchor, _)| anchor.to_owned())
         .collect()
 }
@@ -296,25 +326,35 @@ pub fn definitions<'a>(lines: &'a [&str], function: &'a str) -> impl Iterator<It
 mod tests {
     use super::*;
 
-    const LIST_TEXT: &str = "\
-# Guarantees
+    const WRITABLE_CODE: &str = "\
+# No writable code
 
 Intro text, with `ignored` spans.
 
-## No writable code
-
 - Kernel code is read only: `scenario kernel_code_is_read_only`,
   `kernel/src/a.rs::code_is_read_only`.
-- Not tested: user data, in [Known debt](debt.md#known-debt).
-
-## Hardware control flow
-
-- Planned: shadow stacks, [roadmap](roadmap.md#roadmap) item 12.
+- Not tested: user data, in [Known debt](../debt.md#known-debt).
 ";
+
+    const CONTROL_FLOW: &str = "\
+# Hardware control flow
+
+- Planned: shadow stacks, [roadmap](../roadmap.md#roadmap) item 12.
+";
+
+    fn entries() -> Vec<Entry> {
+        [
+            ("no-writable-code", WRITABLE_CODE),
+            ("hardware-control-flow", CONTROL_FLOW),
+        ]
+        .iter()
+        .map(|(name, text)| entry(name, text).0)
+        .collect()
+    }
 
     #[test]
     fn entries_hold_their_claims_with_continuation_lines() {
-        let entries = entries(LIST_TEXT);
+        let entries = entries();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].anchor, "no-writable-code");
         assert_eq!(
@@ -322,6 +362,15 @@ Intro text, with `ignored` spans.
             "Kernel code is read only: `scenario kernel_code_is_read_only`, `kernel/src/a.rs::code_is_read_only`."
         );
         assert_eq!(entries[1].claims.len(), 1);
+    }
+
+    #[test]
+    fn a_file_is_named_after_its_heading() {
+        assert_eq!(entry("no-writable-code", WRITABLE_CODE).1, None);
+        let wrong = entry("writable", WRITABLE_CODE).1.unwrap();
+        assert!(wrong.contains("name it no-writable-code.md"), "{wrong}");
+        let headless = entry("a", "- Claim.\n").1.unwrap();
+        assert!(headless.contains("not a `# ` heading"), "{headless}");
     }
 
     #[test]
@@ -358,7 +407,7 @@ Intro text, with `ignored` spans.
 
     #[test]
     fn an_entry_needs_a_test_unless_all_of_it_is_planned() {
-        let entries = entries(LIST_TEXT);
+        let entries = entries();
         let exists = |_: &str| None;
         assert!(entry_problems(&entries[0], false, &exists).is_empty());
         assert!(entry_problems(&entries[1], true, &exists).is_empty());
@@ -388,29 +437,29 @@ Intro text, with `ignored` spans.
         let foundations = "\
 ## Security model
 
-- W^X: no page is both. [Tests](guarantees.md#no-writable-code)
-- Control flow, planned. [Tests](guarantees.md#hardware-control-flow)
+- W^X: no page is both. [Tests](guarantees/no-writable-code.md)
+- Control flow, planned. [Tests](guarantees/hardware-control-flow.md)
 
 ### Users
 
 - Unlinked bullet that goes on
   over two lines.
-- Bad link. [Tests](guarantees.md#nothing)
+- Bad link. [Tests](guarantees/nothing.md)
 
 ## Native applications
 
 - Not in the security model.
 ";
-        let problems = link_problems(foundations, &entries(LIST_TEXT));
+        let problems = link_problems(foundations, &entries());
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].contains("\"Unlinked bullet that goes on over two lines....\""));
-        assert!(problems[1].contains("#nothing"));
-        let only_one = "## Security model\n\n- W^X. [Tests](guarantees.md#no-writable-code)\n";
-        let problems = link_problems(only_one, &entries(LIST_TEXT));
+        assert!(problems[1].contains("nothing.md"));
+        let only_one = "## Security model\n\n- W^X. [Tests](guarantees/no-writable-code.md)\n";
+        let problems = link_problems(only_one, &entries());
         assert_eq!(
             problems,
             [format!(
-                "{LIST}: #hardware-control-flow is linked from no bullet of {FOUNDATIONS}"
+                "{LIST}/hardware-control-flow.md is linked from no bullet of {FOUNDATIONS}"
             )]
         );
     }
@@ -457,8 +506,8 @@ fn check() {
         let foundations = "\
 ## Security model
 
-- CET (planned: item 12). [Tests](guarantees.md#a)
-- W^X. [Tests](guarantees.md#b)
+- CET (planned: item 12). [Tests](guarantees/a.md)
+- W^X. [Tests](guarantees/b.md)
 ";
         assert_eq!(planned_anchors(foundations), ["a"]);
     }
