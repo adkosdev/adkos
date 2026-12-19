@@ -4088,3 +4088,15 @@ fn a_channel_end_keeps_no_room_for_waiters_that_left() {
     assert_eq!(room(&system), 0);
     assert!(waiters_match(&system));
 }
+
+#[test]
+fn a_waiter_list_keeps_four_times_its_waiters_and_no_more() {
+    let leave = |room: usize, waiting: u32| {
+        let mut waiters = Vec::with_capacity(room);
+        waiters.extend(0..=waiting);
+        super::ipc::leave(&mut waiters, waiting);
+        waiters.capacity()
+    };
+    assert_eq!(leave(16, 4), 16);
+    assert!(leave(30, 7) <= 14);
+}
