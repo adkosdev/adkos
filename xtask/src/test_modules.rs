@@ -1,61 +1,121 @@
 //! The checks tell test code from the base's by name: a module named `tests`, `fuzz` or
 //! `proofs`, as a block or as its own file or folder, is left out of the size and `unsafe`
-//! counts, the fail-open check and mutation testing. So every such module must be compiled
-//! only for tests or proofs: its `mod` line carries `#[cfg(test)]` or `#[cfg(kani)]`, and code
-//! of the base can never hide in a module that is only named like one.
+//! counts, the fail-open check and mutation testing, and so is `arbitrary`, which only fuzzing
+//! builds. So every such module must be compiled only for what its name says: its `mod` line
+//! carries the gate of `MODULES`, on the line itself or among the attributes just above, with
+//! no comment between. A file with such a name anywhere else, where no `mod` line gates it (a
+//! binary, a crate of that name), is refused, as is a macro that declares modules from names
+//! it is given.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::Result;
 
-/// The module names the checks take for test code, as in `size::TEST_MODULES`.
-const NAMES: &[&str] = &["tests", "fuzz", "proofs"];
+/// Each module name the checks take for test or fuzzing code, and the gates that keep it out
+/// of the base.
+const MODULES: &[(&str, &[&str])] = &[
+    ("tests", &["#[cfg(test)]"]),
+    ("fuzz", &["#[cfg(test)]"]),
+    ("proofs", &["#[cfg(kani)]", "#[cfg(test)]"]),
+    ("arbitrary", &["#[cfg(feature = \"arbitrary\")]"]),
+];
 
-/// The attributes that keep a module out of the base.
-const GATES: &[&str] = &["#[cfg(test)]", "#[cfg(kani)]"];
+/// The crates whose whole tree is test or fuzzing code.
+const TEST_CRATES: &[&str] = &["fuzz/", "loom/"];
 
-/// Fails with each `mod` line of a Rust file of `texts`, pairs of path and contents, that
-/// declares a module named like test code without compiling it only for tests or proofs.
+/// Fails with each Rust file of `texts`, pairs of path and contents, that declares a
+/// test-named module without its gate, and each test-named file no gated `mod` line reaches.
 pub fn check(texts: &[(String, String)]) -> Result {
+    let tracked: BTreeSet<&str> = texts.iter().map(|(path, _)| path.as_str()).collect();
     let found: Vec<String> = texts
         .iter()
-        .filter(|(path, _)| {
-            Path::new(path)
-                .extension()
-                .is_some_and(|extension| extension == "rs")
-        })
+        .filter(|(path, _)| is_rust_file(path))
         .flat_map(|(path, text)| {
-            ungated(text)
+            let lines = ungated(text)
                 .into_iter()
-                .map(move |number| format!("{path}:{number}"))
+                .map(move |number| format!("{path}:{number}"));
+            let place = misplaced(path, &tracked).map(|reason| format!("{path}: {reason}"));
+            lines.chain(place)
         })
         .collect();
     if found.is_empty() {
         Ok(())
     } else {
         Err(format!(
-            "modules named `tests`, `fuzz` or `proofs` without `#[cfg(test)]` or `#[cfg(kani)]`; \
-             gate them or rename them:\n{}",
+            "modules named like test code but compiled into the base; gate each with \
+             `#[cfg(test)]` (`#[cfg(kani)]` for proofs, the `arbitrary` feature for `arbitrary`) \
+             right on or above its `mod` line, with no comment between, or rename it:\n{}",
             found.join("\n")
         )
         .into())
     }
 }
 
-/// The numbers, from 1, of the lines of `text` that declare a test-named module with no gate
-/// among the attributes just above.
+fn is_rust_file(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension == "rs")
+}
+
+/// The numbers, from 1, of the lines of `text` that declare a test-named module without its
+/// gate, or a module from a macro's fragment.
 fn ungated(text: &str) -> Vec<usize> {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     (0..lines.len())
-        .filter(|&index| declares_test_module(lines[index]))
-        .filter(|&index| !attributes_above(&lines, index).any(|line| GATES.contains(&line)))
+        .filter(|&index| {
+            let (inline, item) = split_attributes(lines[index]);
+            let Some(name) = declared_module(item) else {
+                return false;
+            };
+            if name.starts_with('$') {
+                return true;
+            }
+            let Some((_, gates)) = MODULES.iter().find(|(module, _)| *module == name) else {
+                return false;
+            };
+            let mut attributes = inline.into_iter().chain(attributes_above(&lines, index));
+            !attributes.any(|attribute| gates.contains(&attribute))
+        })
         .map(|index| index + 1)
         .collect()
 }
 
-/// Whether `line` declares a module named like test code, public or not.
-fn declares_test_module(line: &str) -> bool {
+/// The attributes written at the start of `line`, and what follows them.
+fn split_attributes(line: &str) -> (Vec<&str>, &str) {
+    let mut attributes = Vec::new();
     let mut rest = line;
+    while rest.starts_with("#[") {
+        let Some(end) = attribute_end(rest) else {
+            break;
+        };
+        attributes.push(&rest[..end]);
+        rest = rest[end..].trim_start();
+    }
+    (attributes, rest)
+}
+
+/// The length of the attribute that opens `text`, up to its closing bracket.
+fn attribute_end(text: &str) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (index, character) in text.char_indices() {
+        match character {
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The name a `mod` item declares, public or not, without the `r#` of a raw identifier.
+fn declared_module(item: &str) -> Option<String> {
+    let mut rest = item;
     if let Some(after) = rest.strip_prefix("pub") {
         rest = after.trim_start();
         if rest.starts_with('(') {
@@ -64,31 +124,47 @@ fn declares_test_module(line: &str) -> bool {
                 .map_or("", |(_, after)| after.trim_start());
         }
     }
-    let Some(rest) = rest.strip_prefix("mod ") else {
-        return false;
-    };
-    let name: String = rest
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    NAMES.contains(&name.as_str())
+    let rest = rest.strip_prefix("mod ")?.trim_start();
+    let rest = rest.strip_prefix("r#").unwrap_or(rest);
+    Some(
+        rest.chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+            .collect(),
+    )
 }
 
-/// The lines just above `index` that belong to its attributes: everything up to a blank line,
-/// a comment or the end of an earlier item.
+/// The lines just above `index` that belong to its attributes: each opens with `#[`, closes
+/// one with `]` or lies inside one; a blank line, a comment or code ends them.
 fn attributes_above<'a>(lines: &'a [&'a str], index: usize) -> impl Iterator<Item = &'a str> {
+    let mut unclosed = 0_usize;
     lines[..index]
         .iter()
         .rev()
-        .take_while(|line| {
-            !line.is_empty()
-                && !line.starts_with("//")
-                && !line.ends_with(';')
-                && !line.ends_with('{')
-                && !line.ends_with('}')
+        .take_while(move |line| {
+            let belongs = !line.contains("//")
+                && (unclosed > 0 || line.starts_with("#[") || line.ends_with(']'));
+            unclosed =
+                (unclosed + line.matches(']').count()).saturating_sub(line.matches('[').count());
+            belongs
         })
         .copied()
+}
+
+/// Why a test-named file is out of reach of a gated `mod` line, if it is: only a file inside a
+/// crate's `src` (outside `src/bin`), its own `tests` folder or a test crate is reached by one.
+fn misplaced(path: &str, tracked: &BTreeSet<&str>) -> Option<&'static str> {
+    if TEST_CRATES.iter().any(|root| path.starts_with(root)) {
+        return None;
+    }
+    let parts: Vec<&str> = path.trim_end_matches(".rs").split('/').collect();
+    let named = parts
+        .iter()
+        .position(|part| MODULES.iter().any(|(module, _)| module == part))?;
+    let crate_tests = parts[named] == "tests"
+        && tracked.contains(format!("{}/Cargo.toml", parts[..named].join("/")).as_str());
+    let source = parts[..named].iter().position(|part| *part == "src");
+    let in_source = source.is_some_and(|at| parts.get(at + 1) != Some(&"bin"));
+    (!crate_tests && !in_source).then_some("a test-named file no gated `mod` line reaches")
 }
 
 #[cfg(test)]
@@ -96,7 +172,7 @@ mod tests {
     use super::*;
 
     fn refused(text: &str) -> bool {
-        check(&[(String::from("libs/a/src/lib.rs"), String::from(text))]).is_err()
+        !ungated(text).is_empty()
     }
 
     #[test]
@@ -108,18 +184,44 @@ mod tests {
         ));
         assert!(refused("#[cfg(any(test, feature = \"x\"))]\nmod proofs;\n"));
         assert!(refused("#[cfg(test)]\nfn a() {}\nmod tests;\n"));
+        assert!(refused("#[cfg(test)]\nfn a() {} // x\nmod tests;\n"));
         assert!(refused("pub(in crate::a) mod tests;\n"));
+        assert!(refused("mod r#tests;\n"));
+        assert!(refused("#[rustfmt::skip] #[cfg(not(test))] mod tests;\n"));
+        assert!(refused(
+            "macro_rules! m { ($n:ident) => {\n    mod $n;\n}; }\n"
+        ));
+        assert!(refused("pub mod arbitrary;\n"));
     }
 
     #[test]
     fn accepts_gated_modules_and_other_names() {
         assert!(!refused("#[cfg(test)]\nmod tests;\n"));
+        assert!(!refused("#[cfg(test)] mod tests;\n"));
         assert!(!refused("#[cfg(kani)]\nmod proofs {\n}\n"));
+        assert!(!refused(
+            "#[cfg(feature = \"arbitrary\")]\npub mod arbitrary;\n"
+        ));
         let expect =
             "#[cfg(test)]\n#[expect(\n    clippy::a,\n    reason = \"b\"\n)]\nmod tests {\n}\n";
         assert!(!refused(expect));
         assert!(!refused("mod testsuite;\nmod fuzzy;\n// mod tests;\n"));
         assert!(!refused("const S: &str = \"mod tests;\";\n"));
+    }
+
+    #[test]
+    fn test_named_files_belong_where_a_mod_line_reaches_them() {
+        let tracked = BTreeSet::from(["libs/a/Cargo.toml"]);
+        let placed = |path| misplaced(path, &tracked).is_none();
+        assert!(placed("libs/a/src/tests.rs"));
+        assert!(placed("kernel/src/tests/pci_tests.rs"));
+        assert!(placed("libs/a/tests/limits.rs"));
+        assert!(placed("fuzz/fuzz_targets/wire.rs"));
+        assert!(placed("libs/a/src/lib.rs"));
+        assert!(!placed("user/src/bin/tests.rs"));
+        assert!(!placed("user/src/bin/fuzz/main.rs"));
+        assert!(!placed("libs/proofs/src/lib.rs"));
+        assert!(!placed("libs/b/tests/x.rs"));
     }
 
     #[test]
