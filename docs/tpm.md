@@ -6,7 +6,7 @@ release or key list, and reading the machine secret from a discrete TPM's
 bus. Both are built for disks sealed from now on, as the order of work
 below marks; what stays open is in the rows of
 [Known debt](debt.md#known-debt), and
-[boot](boot.md#encrypted-users-and-the-tpm) describes the code.
+[boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) describes the code.
 
 ## Rollback
 
