@@ -84,11 +84,21 @@ const TEST_CA_FILE: &str = "libs/tpm/manufacturers/scenarios/ek-ca.bin";
 pub fn check_test_ca() -> Result {
     let tbs = ca_tbs(&TEST_CA_SEED)?;
     let kept = fs::read(build::workspace().join(TEST_CA_FILE))?;
-    if kept.windows(tbs.len()).any(|part| part == tbs) {
+    if is_certificate_of(&kept, &tbs) {
         Ok(())
     } else {
         Err(format!("{TEST_CA_FILE} is not the test CA: rewrite it with the test of `ek`").into())
     }
+}
+
+/// Whether `der` is one certificate, with nothing after it, whose signed
+/// part is `tbs`.
+fn is_certificate_of(der: &[u8], tbs: &[u8]) -> bool {
+    (2..=4).any(|header| {
+        der.get(header..).is_some_and(|body| {
+            body.starts_with(tbs) && self::der(SEQUENCE, body).is_ok_and(|whole| whole == der)
+        })
+    })
 }
 
 /// Certifies the endorsement key of the TPM a machine booting `esp` keeps,
