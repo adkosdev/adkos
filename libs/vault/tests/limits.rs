@@ -17,6 +17,8 @@ use adkos_vault::volume::{
 };
 
 const KEY: Key = [7; 64];
+/// A million, cut to ten thousand under Miri so the run fits its time limit.
+const MILLION: usize = if cfg!(miri) { 10_000 } else { 1_000_000 };
 /// The length of the MAC that ends a slot header.
 const TAG: usize = 32;
 
@@ -49,7 +51,7 @@ fn a_header_holds_max_slots_and_no_more() {
     let header = encode(&KEY, &full).unwrap();
     assert_eq!(authentic_mode(&header, &KEY), Some(1));
     assert_eq!(recorded_boot(&header), Some(&b"boot"[..]));
-    for count in [MAX_SLOTS + 1, 10 * MAX_SLOTS, 1_000_000] {
+    for count in [MAX_SLOTS + 1, 10 * MAX_SLOTS, MILLION] {
         assert_eq!(
             encode(&KEY, &vec![mode_slot(1).unwrap(); count]),
             None,
@@ -79,7 +81,7 @@ fn a_volume_header_stops_at_max_header() {
         MAX_HEADER + 1,
         10 * MAX_HEADER,
         usize::from(u16::MAX) + 1,
-        1_000_000,
+        MILLION,
     ] {
         assert_eq!(pack(Sealer::Tpm2, &vec![1; len], &slots), None, "{len}");
         let mut forged = largest.clone();
@@ -99,7 +101,7 @@ fn records_stop_at_their_limits() {
         let largest = vec![2; limit];
         let header = encode(&KEY, &[make(&largest).unwrap()]).unwrap();
         assert_eq!(read(&header), Some(&largest[..]), "{limit}");
-        for len in [limit + 1, 10 * limit, usize::from(u16::MAX) + 1, 1_000_000] {
+        for len in [limit + 1, 10 * limit, usize::from(u16::MAX) + 1, MILLION] {
             assert_eq!(make(&vec![2; len]), None, "{limit} {len}");
         }
     }
