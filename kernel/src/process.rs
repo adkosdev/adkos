@@ -31,7 +31,7 @@ mod query;
 use audit::Quiet;
 use handles::Table;
 
-use crate::lock::{Lock, Locks, Rank, Ranked};
+use crate::lock::{Locks, Rank, Ranked};
 pub use processes::MAX_PROCESSES;
 use processes::Processes;
 
