@@ -412,6 +412,14 @@ fn a_serial_number_cannot_forge_the_fields_of_a_disk() {
 }
 
 #[test]
+fn every_mode_but_strict_warns_before_an_install() {
+    assert_eq!(InstallMode::Strict.warning(), None);
+    for mode in [InstallMode::NoIommu, InstallMode::UnprovenTpm] {
+        assert!(mode.warning().is_some_and(|text| text.contains("not")));
+    }
+}
+
+#[test]
 fn install_disk_takes_a_name_and_flags() {
     let plain = Install {
         disk: "nvme0",

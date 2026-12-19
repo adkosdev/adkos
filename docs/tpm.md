@@ -296,3 +296,48 @@ closes in item 11 in two steps:
    clear the TPM from the shell
    ([the final volume](volume.md#the-tpms-lockout-auth)); built with the
    final volume.
+
+## The TPM in the test report
+
+The `[tpm]` section of the test mode report ([self-test](boot.md#self-test)) gives the
+`interface` from the kernel's `adkos: tpm interface=` line and, when the
+kernel kept a TPM, `unreachable` with the step at which `selftest` failed
+to open it or got no answer to any question (such as `locality`, `buffer`,
+`not ready` or `no answer`), or else what `selftest` asks it: whether the firmware started it
+(`started=yes|no`), its `vendor` and `firmware` version (as `3.87 build 0.5`,
+which the address filter does not take for an IPv4 address), its dictionary
+attack `lockout` count and maximum with `lockout-interval-s` and
+`lockout-recovery-s`, the PCR `banks` it allocates, and for each NV
+index where a manufacturer may store the endorsement key certificate
+(`ek-cert-rsa`, `ek-cert-p256`, `ek-cert-p384`) `no` or the size it holds,
+rounded down to 64 bytes so that it tells the model and not the chip, from
+its public area alone (`adkos_tpm::probe`), then whether the ECC P-256
+certificate chains to the manufacturers' CAs, checked as `users` checks
+it but against the key the certificate names, since test mode makes no
+EK, so it shows the chain, not that this TPM holds the key
+(`ek-chain=proven` when `strict` takes it, `unproven` when only
+`no-iommu` and `unproven-tpm` do, or why neither does, such as `no certificate`,
+`certificate unreadable` or `certificate untrusted`, and `unread` when
+the TPM did not answer; `adkos_user::tpm::chain_report`), with the name
+of the CA that issued it (`ek-issuer`) when it is not proven, so a CA the
+store lacks can be added: as nothing vouches for that name, only its
+printable ASCII is kept, at most 64 characters, with every digit shown as
+`#`; the certificate itself is never reported, then whether the loader handed over a TPM event log
+(`event-log=yes|no|unreadable`), how many of its entries extend a
+register (`events`), and whether replaying their SHA-256 digests gives
+the values the TPM holds in PCRs 0 to 7 (`replay=matches`, `differs:`
+and the PCRs that do not, or `unchecked` when the TPM did not answer;
+`adkos_secure_boot::replay`). PCR 5 also matches with the two
+`ExitBootServices` actions the firmware measures after the loader copied
+the log. With a stick, `pcr4` and `pcr7` say whether PCR 4 (the loader
+the firmware ran) and PCR 7 (the Secure Boot state) are the `same` as on
+this machine's previous report on that stick, `changed`, or `first`,
+compared by keyed tags the record's header keeps and never by their
+values (`adkos_user::report::Marks`, below). In test mode the kernel
+hands the TPM and the event log to `selftest` instead of `users`, and
+`selftest` sends it only `GetCapability`, `PCR_Read` and `NV_ReadPublic`
+of those three indices, without sessions, the commands that change
+nothing in it: any other command is refused before it reaches the TPM
+(`adkos_user::tpm::ReadOnly`), so a test boot never seals, unseals,
+extends nor clears anything, and the report never carries a PCR value or
+a key.

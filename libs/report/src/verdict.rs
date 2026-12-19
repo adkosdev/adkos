@@ -97,7 +97,7 @@ pub(crate) fn decide(log: &str, tpm_started: Option<bool>, tpm_proven: bool) -> 
     } else {
         Vec::new()
     };
-    let tpm_unproven_at_most = tpm_miss.is_none_or(|miss| miss == Miss::TpmUnproven);
+    let tpm_unproven_at_most = matches!(tpm_miss, None | Some(Miss::TpmUnproven));
     Verdict {
         strict: iommu_miss.is_none() && tpm_miss.is_none(),
         no_iommu: !listed && tpm_unproven_at_most,

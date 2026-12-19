@@ -20,6 +20,9 @@ pub mod speculation;
 mod terminal;
 pub mod topology;
 pub mod tpm;
+mod warnings;
+
+use warnings::{NO_IOMMU_WARNING, TEST_MODE_WARNING, UNKNOWN_MODE_WARNING, UNPROVEN_TPM_WARNING};
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -640,19 +643,6 @@ const STRESS_OPTION: &str = "stress";
 /// The boot option that runs every check, [`check_stress`] among them, keeps
 /// the boot log and starts `selftest`, which shows the results.
 const SELFTEST_OPTION: &str = "selftest";
-/// Shown at the start of a boot in test mode, which is for diagnosis only.
-const TEST_MODE_WARNING: &str = "adkos: test mode, not secure: for diagnosis only; \
-disks and accounts stay closed";
-/// Shown at the start of every boot of a disk installed in `no-iommu` mode,
-/// and of an install image on a machine without an IOMMU.
-const NO_IOMMU_WARNING: &str =
-    "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
-/// Shown at the start of every boot of a disk installed in `unproven-tpm`
-/// mode.
-const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM need not \
-prove it is genuine, so a device on its bus could have read the disk's secret at install";
-/// Shown at the start of a boot whose disk names an unknown install mode.
-const UNKNOWN_MODE_WARNING: &str = "adkos: unknown install mode: disks and accounts stay closed";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a
 /// network card, while [`testing`]; the boot scenarios set it to test the
 /// network.

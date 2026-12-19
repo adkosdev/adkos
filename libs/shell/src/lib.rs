@@ -188,6 +188,24 @@ pub enum InstallMode {
     UnprovenTpm,
 }
 
+impl InstallMode {
+    /// What the person reads before confirming an install in this mode,
+    /// which is not fully secure, or `None` for `strict`.
+    #[must_use]
+    pub const fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Strict => None,
+            Self::NoIommu => {
+                Some("no-iommu mode, not secure: any device or its driver can reach all memory")
+            }
+            Self::UnprovenTpm => Some(
+                "unproven-tpm mode, not fully secure: if the TPM is a chip and not your \
+processor's own, a device on its bus could read the disk's secret now",
+            ),
+        }
+    }
+}
+
 #[must_use]
 pub fn install(line: &str) -> Option<Result<Install<'_>, Error>> {
     let mut words = line.split_whitespace();

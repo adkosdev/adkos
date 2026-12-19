@@ -524,9 +524,8 @@ them, never from a line a program wrote. `[checks]` gives each check as
 `iommu`, `interrupt-remapping` or `tpm`, with how to fix it, such as
 turning the IOMMU on in the firmware settings (`adkos_report::verdict`),
 from the kernel's records, whether the TPM answered that the firmware
-started it, and whether a TPM that may be a chip of its own showed
-`ek-chain=proven`: one that did not fails `strict` only, under `tpm`, as
-`no-iommu` and `unproven-tpm` seal with it and say so ([TPM hardening](tpm.md)). A record (`adkos_report::records`) is a kernel line that the
+started it, and whether a TPM that may be a chip showed `ek-chain=proven`,
+which only `strict` needs ([TPM hardening](tpm.md)). A record (`adkos_report::records`) is a kernel line that the
 kernel writes and the report reads through the same type, so rewording it
 changes both sides: `adkos: iommu`, `adkos: interrupt remapping`,
 `adkos: tpm` and `adkos: dma only-in-test-mode`, read by field name and only in a log
@@ -537,8 +536,7 @@ as missing; so does a last TPM line that does not read as a record. These are se
 `strict=yes` says the machine meets the minimums, and `[proofs]` says what
 this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
 installer refuses that mode on one that does, and `unproven-tpm` needs
-what `strict` needs of the IOMMU, so a machine that fits `strict` also
-fits `unproven-tpm`, which it never needs, and never fits `no-iommu`. When the IOMMU misses nothing, `dma-refused` then names the
+the IOMMU `strict` needs, so a machine never fits both `strict` and `no-iommu`. When the IOMMU misses nothing, `dma-refused` then names the
 devices that only test mode gave DMA, as the IOMMU cannot hold them
 apart (a group the hardware cannot split, or a legacy virtio device that
 bypasses it): `strict` keeps the machine safe by leaving them without
@@ -657,48 +655,9 @@ device wrote, such as its serial number or the first sector of a stick, is
 taken. `[display]` gives the screen's `mode`, pixel `format`, `text` grid and `scale`,
 and how long drawing took, `paint-ms`, `redraw-ms` and `scroll-16-ms`
 ([Drivers in user space](#drivers-in-user-space); `adkos_report::display`), from the lines of the
-process the kernel names as `display` alone. `[tpm]` gives the
-`interface` from the kernel's `adkos: tpm interface=` line and, when the
-kernel kept a TPM, `unreachable` with the step at which `selftest` failed
-to open it or got no answer to any question (such as `locality`, `buffer`,
-`not ready` or `no answer`), or else what `selftest` asks it: whether the firmware started it
-(`started=yes|no`), its `vendor` and `firmware` version (as `3.87 build 0.5`,
-which the address filter does not take for an IPv4 address), its dictionary
-attack `lockout` count and maximum with `lockout-interval-s` and
-`lockout-recovery-s`, the PCR `banks` it allocates, and for each NV
-index where a manufacturer may store the endorsement key certificate
-(`ek-cert-rsa`, `ek-cert-p256`, `ek-cert-p384`) `no` or the size it holds,
-rounded down to 64 bytes so that it tells the model and not the chip, from
-its public area alone (`adkos_tpm::probe`), then whether the ECC P-256
-certificate chains to the manufacturers' CAs, checked as `users` checks
-it but against the key the certificate names, since test mode makes no
-EK, so it shows the chain, not that this TPM holds the key
-(`ek-chain=proven` when `strict` takes it, `unproven` when only
-`no-iommu` and `unproven-tpm` do, or why neither does, such as `no certificate`,
-`certificate unreadable` or `certificate untrusted`, and `unread` when
-the TPM did not answer; `adkos_user::tpm::chain_report`), with the name
-of the CA that issued it (`ek-issuer`) when it is not proven, so a CA the
-store lacks can be added: as nothing vouches for that name, only its
-printable ASCII is kept, at most 64 characters, with every digit shown as
-`#`; the certificate itself is never reported, then whether the loader handed over a TPM event log
-(`event-log=yes|no|unreadable`), how many of its entries extend a
-register (`events`), and whether replaying their SHA-256 digests gives
-the values the TPM holds in PCRs 0 to 7 (`replay=matches`, `differs:`
-and the PCRs that do not, or `unchecked` when the TPM did not answer;
-`adkos_secure_boot::replay`). PCR 5 also matches with the two
-`ExitBootServices` actions the firmware measures after the loader copied
-the log. With a stick, `pcr4` and `pcr7` say whether PCR 4 (the loader
-the firmware ran) and PCR 7 (the Secure Boot state) are the `same` as on
-this machine's previous report on that stick, `changed`, or `first`,
-compared by keyed tags the record's header keeps and never by their
-values (`adkos_user::report::Marks`, below). In test mode the kernel
-hands the TPM and the event log to `selftest` instead of `users`, and
-`selftest` sends it only `GetCapability`, `PCR_Read` and `NV_ReadPublic`
-of those three indices, without sessions, the commands that change
-nothing in it: any other command is refused before it reaches the TPM
-(`adkos_user::tpm::ReadOnly`), so a test boot never seals, unseals,
-extends nor clears anything, and the report never carries a PCR value or
-a key. `[missing]` gives each function without a driver
+process the kernel names as `display` alone. `[tpm]` gives what `selftest`
+reads of the TPM, never a key, a PCR value or a certificate
+([TPM hardening](tpm.md#the-tpm-in-the-test-report)). `[missing]` gives each function without a driver
 that needs one, with what the base offers for its kind: a base driver for
 the standard interface of its class that was not started for it, an open standard whose base driver is planned
 (roadmap item 20), a display shown through the firmware framebuffer, no

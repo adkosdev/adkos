@@ -220,7 +220,7 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
         (true, true) => "its name",
     };
     let size = disk.sectors.saturating_mul(SECTOR);
-    if let Some(warning) = mode_warning(request.mode) {
+    if let Some(warning) = request.mode.warning() {
         writeln!(console, "{warning}")?;
     }
     if input::drop_pending(INPUT).is_err() {
@@ -278,21 +278,6 @@ fn unread_machine(error: Error) -> &'static str {
             "the kernel has no sys machine record, so it cannot tell whether adkos fits here"
         }
         _ => "the kernel did not answer sys machine",
-    }
-}
-
-/// What the person reads before confirming an install in `mode`, which is
-/// not fully secure, or `None` for `strict`.
-const fn mode_warning(mode: InstallMode) -> Option<&'static str> {
-    match mode {
-        InstallMode::Strict => None,
-        InstallMode::NoIommu => {
-            Some("no-iommu mode, not secure: any device or its driver can reach all memory")
-        }
-        InstallMode::UnprovenTpm => Some(
-            "unproven-tpm mode, not fully secure: if the TPM is a chip and not your \
-processor's own, a device on its bus could read the disk's secret now",
-        ),
     }
 }
 
