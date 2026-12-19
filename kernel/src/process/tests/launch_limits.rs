@@ -90,6 +90,12 @@ fn signed_images_past_max_signed_image_are_refused_unread() {
         assert_eq!(refused, Error::BadAddress.code(), "{len}");
     }
     assert!(user.started.is_empty() && user.audit.is_empty());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "reads a MAX_SIGNED_IMAGE image, minutes under Miri")]
+fn a_signed_image_at_max_signed_image_is_read_and_checked() {
+    let (mut system, mut user, launcher) = launcher();
     let at_limit = load_claiming(&mut system, &mut user, launcher, MAX_SIGNED_IMAGE);
     assert_eq!(at_limit, Error::AccessDenied.code());
 }
