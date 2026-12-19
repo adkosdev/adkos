@@ -505,9 +505,12 @@ the shared check once instead of every scenario.
   `scenario keeps_the_serial_port_quiet`.
 - Outside test mode the kernel's own lines about a program carry no number
   the program chose (its exit code, faulting address, stack or the handles
-  it named), each process gets at most one audit line a second, and a
-  launched program's end is told to its parent alone:
+  it named), a process and the programs it launched get at most one audit
+  line a second together, and a launched program's end is told to its
+  parent alone:
   `kernel/src/process/tests.rs::outside_test_mode_audits_carry_no_chosen_number_and_are_rate_limited`,
+  `kernel/src/process/tests.rs::delta_1_a_parent_cannot_write_one_audit_line_per_child_it_runs`,
+  `kernel/src/process/tests.rs::outside_test_mode_children_alive_together_share_their_parents_audit_line`,
   `kernel/src/lib.rs::outside_test_mode_a_run_reports_no_number_the_program_chose`,
   `kernel/src/process/tests.rs::outside_test_mode_a_childs_end_is_told_only_to_its_parent`,
   `scenario keeps_the_serial_port_quiet`.

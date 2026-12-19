@@ -9,7 +9,7 @@ use core::fmt::Write;
 
 use adkos_console::{
     BACKGROUND, CURSOR, Cell, Grid, HEIGHT, LEVELS, MARGIN, MAX_COLUMNS, MAX_ROWS, PALETTE, Screen,
-    WIDTH, coverage, glyph, mix,
+    Shades, WIDTH, glyph, glyph_row, mix,
 };
 use adkos_user::screen::{Request, SINCE, TextRequest};
 use adkos_user::{Framebuffer, MAX_MESSAGE, Text, clock, display, driver, protocol, write};
@@ -19,8 +19,11 @@ adkos_user::entry!(main);
 const SCREEN: u64 = 0;
 const CONSOLE: u64 = 1;
 const TEXT: u64 = 2;
-/// How many times test mode scrolls the empty grid to time it.
-const SCROLLS: u64 = 16;
+/// How many lines test mode writes on a full grid, each scrolling it, to
+/// time it.
+const SCROLLS: usize = 16;
+/// The scale of the glyphs on a large screen.
+const LARGE_SCALE: usize = 2;
 
 /// `rgb`, a `0xRRGGBB` color, as a pixel of `framebuffer`.
 fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
@@ -52,7 +55,6 @@ fn clear_and_check(framebuffer: &mut Framebuffer) -> bool {
 struct Cells<'a> {
     framebuffer: &'a mut Framebuffer,
     scale: usize,
-    rows: usize,
 }
 
 impl Cells<'_> {
@@ -79,37 +81,28 @@ impl Screen for Cells<'_> {
         let paper = cell.paper.map_or(BACKGROUND, |paper| {
             PALETTE[usize::from(paper) % PALETTE.len()]
         });
-        let mut shades = [0; LEVELS as usize + 1];
+        let mut shades: Shades = [0; LEVELS as usize + 1];
         for (level, shade) in (0..=LEVELS).zip(&mut shades) {
             *shade = pixel(self.framebuffer, mix(paper, ink, level));
         }
         let bar = pixel(self.framebuffer, CURSOR);
-        let (width, height) = (WIDTH * self.scale, HEIGHT * self.scale);
+        let scale = self.scale.clamp(1, LARGE_SCALE);
+        let (width, height) = (WIDTH * scale, HEIGHT * scale);
         let left = self.margin() + column * width;
         let top = self.margin() + row * height;
-        for y in 0..height {
-            for x in 0..width {
-                let shade = shades[usize::from(coverage(cell.glyph, self.scale, x, y))];
-                let color = if cursor && x < 2 * self.scale {
-                    bar
-                } else {
-                    shade
-                };
-                self.framebuffer.set(left + x, top + y, color);
+        let mut line = [0; WIDTH * LARGE_SCALE];
+        let line = &mut line[..width];
+        for y in (0..height).step_by(scale) {
+            glyph_row(cell.glyph, scale, y, &shades, line);
+            if cursor {
+                line.iter_mut()
+                    .take(2 * scale)
+                    .for_each(|color| *color = bar);
+            }
+            for copy in y..y + scale {
+                self.framebuffer.set_row(left, top + copy, line);
             }
         }
-    }
-
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "the grid's rows fit the framebuffer at a scale of 1 or 2"
-    )]
-    fn scroll(&mut self) {
-        let paper = pixel(self.framebuffer, BACKGROUND);
-        let height = HEIGHT * self.scale;
-        let top = self.margin();
-        self.framebuffer
-            .scroll(top..top + self.rows * height, height, paper);
     }
 }
 
@@ -128,10 +121,13 @@ fn main(argument: u64) -> u64 {
     let mut cells = Cells {
         framebuffer: &mut framebuffer,
         scale,
-        rows,
     };
     if argument & driver::TEST_MODE != 0 {
-        time_drawing(&mut cells, columns, paint);
+        time_drawing(&mut cells, &mut grid, paint);
+        grid = Grid::new(columns, rows);
+        if !clear_and_check(cells.framebuffer) {
+            return 2;
+        }
     }
     grid.write(b"", &mut cells);
     let Some(line) = report(&framebuffer, &grid, scale) else {
@@ -159,7 +155,6 @@ fn main(argument: u64) -> u64 {
             let mut cells = Cells {
                 framebuffer: &mut framebuffer,
                 scale,
-                rows,
             };
             grid.write(data.0, &mut cells);
         }
@@ -167,25 +162,30 @@ fn main(argument: u64) -> u64 {
 }
 
 /// Logs how many milliseconds painting the whole screen took (`paint`),
-/// drawing every cell of the empty grid and scrolling it `SCROLLS` times, so
-/// a test mode report shows a console that got slower. What is drawn is the
-/// background alone, before the cursor, so nothing shows.
-fn time_drawing(cells: &mut Cells<'_>, columns: usize, paint: u64) {
+/// drawing every cell of the empty grid, and writing `SCROLLS` lines on
+/// `grid` once it is full, each line scrolling every row, so a test mode
+/// report shows a console that got slower. The caller clears the screen
+/// and the grid afterwards.
+fn time_drawing(cells: &mut Cells<'_>, grid: &mut Grid, paint: u64) {
+    let (columns, rows) = grid.size();
     let blank = Cell {
         glyph: glyph(' '),
         ink: 0,
         paper: None,
     };
     let start = clock();
-    for row in 0..cells.rows {
+    for row in 0..rows {
         for column in 0..columns {
             cells.draw(column, row, blank, false);
         }
     }
     let redraw = clock().saturating_sub(start);
+    for number in 0..rows {
+        write_line(grid, cells, number);
+    }
     let start = clock();
-    for _ in 0..SCROLLS {
-        cells.scroll();
+    for number in rows..rows.saturating_add(SCROLLS) {
+        write_line(grid, cells, number);
     }
     let scrolls = clock().saturating_sub(start);
     let mut line = Text::<96>::new();
@@ -203,12 +203,28 @@ fn time_drawing(cells: &mut Cells<'_>, columns: usize, paint: u64) {
     }
 }
 
+/// Writes line number `line` on `grid`: digits that differ from those of
+/// the lines next to it in every column but the last, which stays blank so
+/// the line does not wrap, so a scroll changes almost every cell.
+fn write_line(grid: &mut Grid, cells: &mut Cells<'_>, line: usize) {
+    let (columns, _) = grid.size();
+    let mut text = [b' '; MAX_COLUMNS];
+    for (column, byte) in text.iter_mut().enumerate().take(columns.saturating_sub(1)) {
+        *byte = b'0'.saturating_add(u8::try_from(column.wrapping_add(line) % 10).unwrap_or(0));
+    }
+    grid.write(
+        text.get(..columns.saturating_sub(1)).unwrap_or_default(),
+        cells,
+    );
+    grid.write(b"\n", cells);
+}
+
 /// 2 when the glyphs drawn at their size would make a grid larger than
 /// [`MAX_COLUMNS`] by [`MAX_ROWS`] cells, 1 otherwise.
 fn scale(framebuffer: &Framebuffer) -> usize {
     let large = framebuffer.width > WIDTH * MAX_COLUMNS + 2 * MARGIN
         || framebuffer.height > HEIGHT * MAX_ROWS + 2 * MARGIN;
-    if large { 2 } else { 1 }
+    if large { LARGE_SCALE } else { 1 }
 }
 
 /// The grid of cells that fits inside the margins of `framebuffer`.

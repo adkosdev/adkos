@@ -778,24 +778,14 @@ impl Framebuffer {
         }
     }
 
-    /// Moves the pixel rows in `area` up by `rows` and paints the rows left
-    /// free at the bottom of `area` in `fill`. Rows outside `area` are kept.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "rows and offsets stay within the height, and height * stride pixels are mapped"
-    )]
-    pub fn scroll(&mut self, area: core::ops::Range<usize>, rows: usize, fill: u32) {
-        let end = area.end.min(self.height);
-        let start = area.start.min(end);
-        let rows = rows.min(end - start);
-        let kept = (end - start - rows) * self.stride;
-        let to = self.base.wrapping_add(start * self.stride);
-        let from = self.base.wrapping_add((start + rows) * self.stride);
-        // SAFETY: the kernel mapped stride * height pixels at `base`; both ranges lie inside it and `copy` allows overlap.
-        unsafe { core::ptr::copy(from, to, kept) };
-        for y in end - rows..end {
-            for x in 0..self.width {
-                self.set(x, y, fill);
+    /// Writes `pixels` from `x`, `y` rightwards, dropping those past the
+    /// right edge, with one bounds check for the whole row.
+    pub fn set_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+        let count = pixels.len().min(self.width.saturating_sub(x));
+        if let (Some(start), Some(pixels)) = (self.pixel(x, y), pixels.get(..count)) {
+            for (offset, &color) in pixels.iter().enumerate() {
+                // SAFETY: the kernel mapped stride * height writable pixels at `base` and checked that stride >= width, so the row from `x` holds `count` of them.
+                unsafe { start.wrapping_add(offset).write_volatile(color) };
             }
         }
     }
