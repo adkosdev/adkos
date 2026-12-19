@@ -179,6 +179,7 @@ request could run its own code on that machine.
   that touches a file that decides how the code is checked, built or which
   crates it trusts (`.github/`, `xtask/`, any `.cargo/` or `supply-chain/`,
   manifests, lock files, build and linker scripts, toolchain and tool
-  settings, and the lists the checks read; see `MAINTAINER_ONLY`), or with a
+  settings, `.config/`, and the documents the checks read, which a test
+  keeps in `MAINTAINER_ONLY`), or with a
   commit that its author has not signed off (`sign-off.mjs`), with a
   comment that lists what it missed.

@@ -27,9 +27,13 @@ const MAINTAINER_PERMISSIONS = new Set(["admin", "maintain", "write"]);
  * Files only the project changes, because they decide what CI checks, how
  * the code is built, or which crates it trusts. A change from outside here
  * could weaken a check in the very pull request it lets through, or bring in
- * a crate nobody chose: a new crate is proposed in an issue first.
+ * a crate nobody chose: a new crate is proposed in an issue first. A
+ * document an `xtask` check reads is named by a `const` in `xtask/src`, and
+ * a test keeps every such document in this list, because its text can
+ * excuse code from the check (a guarantee marked planned, a constant listed
+ * as no limit).
  */
-const MAINTAINER_ONLY = [
+export const MAINTAINER_ONLY = [
   /^\.github\//,
   /^xtask\//,
   /(^|\/)\.cargo\//,
@@ -39,9 +43,15 @@ const MAINTAINER_ONLY = [
   /\.ld$/,
   /(^|\/)\.?(deny|clippy|rustfmt)\.toml$/,
   /(^|\/)rust-toolchain(\.toml)?$/,
-  /^docs\/(guarantees|naming)\.md$/,
+  /^\.config\//,
+  /^docs\/(FOUNDATIONS|guarantees|limits|naming)\.md$/,
   /^docs\/guarantees\//,
 ];
+
+/** Whether only the project may change `path`. */
+export function isMaintainerOnly(path) {
+  return MAINTAINER_ONLY.some((pattern) => pattern.test(path));
+}
 
 /**
  * Whether the gate applies: not a maintainer, not a bot such as Dependabot.
@@ -88,7 +98,7 @@ export function problems(pr, files, commits = []) {
     );
   }
   const paths = files.flatMap((file) => [file.filename, file.previous_filename ?? ""]);
-  const kept = paths.filter((path) => MAINTAINER_ONLY.some((pattern) => pattern.test(path)));
+  const kept = paths.filter(isMaintainerOnly);
   if (kept.length > 0) {
     found.push(
       `It changes files that decide how the code is checked, built or which crates it trusts (${[...new Set(kept)].map((path) => `\`${path}\``).join(", ")}). ` +
