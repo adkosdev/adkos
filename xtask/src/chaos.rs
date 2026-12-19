@@ -1,11 +1,24 @@
 //! Boots the system on machines drawn from a seed, to find the failures
-//! that show up only once in many boots. One boot of three runs the checks
-//! of an ordinary boot scenario with the `stress` option. One of three is
-//! first reset at a moment the seed draws, and the boot after the reset gets
-//! those checks. One of three loses power while it writes files, and the
-//! boot after that is checked only for its volume and those files. The run
-//! ends with one line a script can count, and a failed boot prints the
-//! command that boots its machine again and keeps what it printed in
+//! that show up only once in many boots. Each boot draws one of seven kinds:
+//!
+//! - none: the checks of an ordinary boot scenario, with the `stress`
+//!   option;
+//! - a reset at a drawn moment, and the boot after it gets those checks;
+//! - a power cut while it writes files, and the boot after it is checked
+//!   for its volume and those files;
+//! - the same cut, and a second while the next boot opens its disk and
+//!   recovers its volume; the boot after both is checked the same way;
+//! - a stop of 1 to 30 seconds while it writes files, as a machine whose
+//!   host runs other work, so that its clocks jump;
+//! - a disk slowed to 10 to 100 operations a second from a moment of those
+//!   writes; after a stop or a slow disk every write must finish and every
+//!   file read back whole, with no process killed and no fault or restart;
+//! - 1 to 2048 bits of the volume flipped after the files are written and
+//!   before the next boot: each file must then read back whole or be
+//!   refused, never with other content.
+//!
+//! The run ends with one line a script can count, and a failed boot prints
+//! the command that boots its machine again and keeps what it printed in
 //! `target/chaos/failed-seed-<seed>.txt`, which stays until it is removed.
 
 use std::fmt;
@@ -16,7 +29,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Result;
 use crate::build::{self, Profile};
-use crate::qemu::{self, Machine};
+use crate::qemu::{self, Machine, Session};
 use crate::scenarios;
 
 const DEFAULT_BOOTS: u64 = 8;
@@ -58,6 +71,22 @@ const CPU_MODELS: &[&str] = &["qemu64", scenarios::PROTECTED_CPU, "max"];
 const LATEST_RESET_TENTHS: u64 = 300;
 /// A power cut comes within this many milliseconds of the start of a write.
 const LATEST_CUT_MS: u64 = 100;
+/// A second cut comes within this many thousandths, after the disk's
+/// password on the boot that recovers from a first, of the time the first
+/// boot took from its password to its mount: a recovery may take longer
+/// than a mount after a clean stop.
+const LATEST_RECOVERY_CUT_PERMILLE: u64 = 1500;
+/// How many powers of two the bits that rot in the volume between two boots
+/// are drawn from: 1 to 2^11 = 2048, from one bit, which most often hits a
+/// block no file uses, to enough that the volume no longer mounts.
+const ROTTEN_BITS_POWERS: u64 = 12;
+/// The longest a machine stops while it writes, in seconds.
+const LONGEST_FREEZE_SECONDS: u64 = 30;
+/// The fewest and the most operations a second a slowed disk does.
+const SLOW_DISK_IOPS: (u64, u64) = (10, 100);
+/// What a slowed disk may add to the writes and the reads, at one operation
+/// a second: the time scales down with the operations a second it does.
+const SLOW_DISK_TIME: Duration = Duration::from_mins(50);
 
 /// What happens to a first boot before the boot that is checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,21 +95,53 @@ enum Interruption {
     Reset(Duration),
     /// The power goes this long into the write of the file of this number.
     PowerCut(usize, Duration),
+    /// As [`Self::PowerCut`], and the power goes again on the boot that
+    /// recovers from that cut, these thousandths of the first boot's time
+    /// from password to mount after the password.
+    CutWhileRecovering(usize, Duration, u32),
+    /// The machine stops this long from the write of the file of this
+    /// number, as a host that runs other work stops it; its clocks jump.
+    Freeze(usize, Duration),
+    /// From the write of the file of this number, the disk does at most
+    /// this many operations a second.
+    SlowDisk(usize, u64),
+    /// After the files are written, this many bits of the volume rot before
+    /// the next boot, at places this number picks.
+    RottenBits(usize, u64),
 }
 
 impl Interruption {
-    /// One boot of three has each kind, and one has none. The moment is
+    /// One boot of seven has each kind, and one has none. The moment is
     /// drawn first, so that the draws after it do not depend on the kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
-        match next(state) % 3 {
+        let file = usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES;
+        let (slowest, fastest) = SLOW_DISK_IOPS;
+        match next(state) % 7 {
             0 => None,
             1 => Some(Self::Reset(Duration::from_millis(
                 100 * (moment % LATEST_RESET_TENTHS),
             ))),
-            _ => Some(Self::PowerCut(
-                usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES,
+            2 => Some(Self::PowerCut(
+                file,
                 Duration::from_millis(moment % LATEST_CUT_MS),
+            )),
+            3 => Some(Self::Freeze(
+                file,
+                Duration::from_secs(1 + moment % LONGEST_FREEZE_SECONDS),
+            )),
+            4 => Some(Self::SlowDisk(
+                file,
+                slowest + moment % (fastest - slowest + 1),
+            )),
+            5 => Some(Self::RottenBits(
+                1 << (moment % ROTTEN_BITS_POWERS),
+                next(state),
+            )),
+            _ => Some(Self::CutWhileRecovering(
+                file,
+                Duration::from_millis(moment % LATEST_CUT_MS),
+                u32::try_from(next(state) % LATEST_RECOVERY_CUT_PERMILLE).unwrap_or_default(),
             )),
         }
     }
@@ -137,6 +198,20 @@ impl fmt::Display for Draw {
             }
             Some(Interruption::PowerCut(file, after)) => {
                 write!(formatter, " power-cut=file-{file}+{}ms", after.as_millis())
+            }
+            Some(Interruption::CutWhileRecovering(file, after, recovering)) => write!(
+                formatter,
+                " power-cut=file-{file}+{}ms recovery-cut={recovering}permille-of-mount",
+                after.as_millis()
+            ),
+            Some(Interruption::RottenBits(flips, places)) => {
+                write!(formatter, " rotten-bits={flips}@{places:x}")
+            }
+            Some(Interruption::Freeze(file, pause)) => {
+                write!(formatter, " freeze=file-{file}+{}s", pause.as_secs())
+            }
+            Some(Interruption::SlowDisk(file, iops)) => {
+                write!(formatter, " slow-disk=file-{file}@{iops}iops")
             }
             None => Ok(()),
         }
@@ -272,6 +347,21 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
             Some(Interruption::PowerCut(file, after)) => {
                 scenarios::survives_a_power_cut(machine, file, after)
             }
+            Some(Interruption::CutWhileRecovering(file, after, recovering)) => {
+                scenarios::survives_a_cut_while_it_recovers(machine, file, after, recovering)
+            }
+            Some(Interruption::RottenBits(flips, places)) => {
+                scenarios::survives_rotten_bits(machine, flips, places)
+            }
+            Some(Interruption::Freeze(file, pause)) => {
+                scenarios::writes_through(machine, file, |session| {
+                    session.allow(pause);
+                    session.freeze(pause)
+                })
+            }
+            Some(Interruption::SlowDisk(file, iops)) => {
+                scenarios::writes_through(machine, file, |session| slow_the_disk(session, iops))
+            }
             None => scenarios::boots(machine, &draw.hardware()),
         }
     });
@@ -296,6 +386,14 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
             End::Failed
         }
     }
+}
+
+/// Slows the scratch disk to `iops` operations a second and gives the
+/// session the time that costs.
+fn slow_the_disk(session: &mut Session, iops: u64) -> Result {
+    scenarios::throttle_the_disk(session, iops)?;
+    session.allow(SLOW_DISK_TIME / u32::try_from(iops)?);
+    Ok(())
 }
 
 /// Keeps what a failed boot printed in a file of its own under `target`, so
@@ -336,11 +434,30 @@ mod tests {
     #[test]
     fn a_seed_keeps_drawing_the_machine_it_drew() {
         for (seed, machine) in [
-            (3, "cpus=1 online=1 memory=512 cpu=qemu64"),
-            (5, "cpus=3 online=3 memory=256 cpu=max reset-after=20900ms"),
+            (13, "cpus=4 online=4 memory=512 cpu=qemu64"),
             (
-                9,
-                "cpus=2 online=1 memory=512 cpu=max power-cut=file-22+84ms",
+                15,
+                "cpus=4 online=2 memory=1024 cpu=qemu64 reset-after=7100ms",
+            ),
+            (
+                12,
+                "cpus=2 online=1 memory=512 cpu=qemu64 power-cut=file-10+37ms",
+            ),
+            (
+                4,
+                "cpus=3 online=3 memory=512 cpu=qemu64 power-cut=file-12+82ms recovery-cut=145permille-of-mount",
+            ),
+            (
+                3,
+                "cpus=1 online=1 memory=512 cpu=qemu64 freeze=file-11+18s",
+            ),
+            (
+                22,
+                "cpus=4 online=2 memory=1024 cpu=max slow-disk=file-15@12iops",
+            ),
+            (
+                7,
+                "cpus=3 online=3 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand rotten-bits=8@3fdabe86cbbeaa11",
             ),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
@@ -373,10 +490,38 @@ mod tests {
                 .all(|cpu| draws.iter().any(|draw| draw.cpu == *cpu))
         );
         let count = |wanted: fn(&Draw) -> bool| draws.iter().filter(|draw| wanted(draw)).count();
-        let resets = count(|draw| matches!(draw.interruption, Some(Interruption::Reset(_))));
-        let cuts = count(|draw| matches!(draw.interruption, Some(Interruption::PowerCut(..))));
-        assert!((250..420).contains(&resets), "{resets}");
-        assert!((250..420).contains(&cuts), "{cuts}");
+        let kinds = [
+            count(|draw| draw.interruption.is_none()),
+            count(|draw| matches!(draw.interruption, Some(Interruption::Reset(_)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::PowerCut(..)))),
+            count(|draw| {
+                matches!(
+                    draw.interruption,
+                    Some(Interruption::CutWhileRecovering(..))
+                )
+            }),
+            count(|draw| matches!(draw.interruption, Some(Interruption::Freeze(..)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::SlowDisk(..)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::RottenBits(..)))),
+        ];
+        assert!(
+            kinds.iter().all(|kind| (90..200).contains(kind)),
+            "{kinds:?}"
+        );
+        let (slowest, fastest) = SLOW_DISK_IOPS;
+        assert!(draws.iter().all(|draw| match draw.interruption {
+            Some(Interruption::Freeze(_, pause)) => {
+                (1..=LONGEST_FREEZE_SECONDS).contains(&pause.as_secs())
+            }
+            Some(Interruption::SlowDisk(_, iops)) => (slowest..=fastest).contains(&iops),
+            Some(Interruption::RottenBits(flips, _)) => {
+                flips.is_power_of_two() && flips < 1 << ROTTEN_BITS_POWERS
+            }
+            Some(Interruption::CutWhileRecovering(_, _, recovering)) => {
+                u64::from(recovering) < LATEST_RECOVERY_CUT_PERMILLE
+            }
+            _ => true,
+        }));
     }
 
     #[test]
