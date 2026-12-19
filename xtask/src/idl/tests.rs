@@ -1,4 +1,4 @@
-use super::rust::{camel, literal};
+use super::rust::{PROOF_BODY, PROOF_UNWIND, camel, literal};
 use super::{compile, registry};
 
 fn error(source: &str) -> String {
@@ -250,5 +250,128 @@ fn a_lane_lists_calls_without_handles() {
     assert_eq!(
         error(&wrap("lane { }")),
         "2:1: a lane needs at least one method"
+    );
+}
+
+#[test]
+fn every_message_without_text_or_long_lists_gets_a_kani_proof() {
+    let source = wrap(
+        "struct Named { label: string<4>; }\nunion Either { @1 n: Named; @2 x: u8; }\n\
+         @1 go(x: u8, data: bytes<4>) -> (name: Named);\n\
+         @2 pick(e: Either) -> (all: vec<u16, 2>?);\n\
+         @3 event changed(label: string<4>);\n\
+         @4 event moved(at: u64);\n\
+         @5 many() -> (all: vec<u8, 5>);",
+    );
+    let (_, code, _) = compile(&source, "test", false).unwrap();
+    let (_, proofs) = code.split_once("mod proofs").unwrap();
+    let unwind = format!("#[kani::unwind({PROOF_UNWIND})]");
+    let names: Vec<&str> = proofs
+        .split(&unwind)
+        .skip(1)
+        .filter_map(|proof| proof.trim().strip_prefix("fn "))
+        .filter_map(|proof| proof.split_once("()").map(|(name, _)| name))
+        .collect();
+    assert_eq!(
+        names,
+        ["go_request", "pick_response", "moved_event", "many_request"]
+    );
+    assert!(code.contains(&format!("wire::decodes_back!(GoRequest, {PROOF_BODY});")));
+}
+
+#[test]
+fn deprecated_items_name_their_level_and_replacement() {
+    let source = wrap(
+        "enum E : u32 { a = 1, b = 2 @deprecated(2, c) @since(1), c = 3 @since(2) }\n\
+         struct S { x: u8 @deprecated(3); }\n\
+         @1 go() @since(1) @deprecated(2, run);\n@2 run();",
+    );
+    let (_, code, _) = compile(&source, "test", false).unwrap();
+    assert!(code.contains("#[deprecated(note = \"since level 2: use `C` instead\")]"));
+    assert!(code.contains("#[deprecated(note = \"since level 3: kept only for older programs\")]"));
+    assert!(code.contains("#[deprecated(note = \"since level 2: use `RUN` instead\")]"));
+    assert!(code.contains(
+        "    #[deprecated(note = \"since level 2: use `Run` instead\")]\n    Go(GoRequest),"
+    ));
+    assert!(code.contains("    /// Sets `x`.\n    #[deprecated(note = \"since level 3: kept only for older programs\")]"));
+}
+
+#[test]
+fn the_checker_refuses_a_deprecation_that_cannot_hold() {
+    let missing = "z must be another entry beside b, present and not deprecated at level 2";
+    let cases = [
+        (
+            "enum E : u8 { a = 1, b = 2 @since(3) @deprecated(2) }",
+            "b cannot be deprecated before level 3",
+        ),
+        ("enum E : u8 { a = 1, b = 2 @deprecated(2, z) }", missing),
+        (
+            "enum E : u8 { a = 1, b = 2 @deprecated(2, b) }",
+            "b must be another entry beside b, present and not deprecated at level 2",
+        ),
+        (
+            "enum E : u8 { a = 1, b = 2 @deprecated(2, c), c = 3 @deprecated(2) }",
+            "c must be another entry beside b, present and not deprecated at level 2",
+        ),
+        (
+            "enum E : u8 { a = 1, b = 2 @deprecated(2, c), c = 3 @since(3) }",
+            "c must be another entry beside b, present and not deprecated at level 2",
+        ),
+        (
+            "enum E : u8 { a = 1 @deprecated(2) }",
+            "the first entry of E is its default and cannot be deprecated",
+        ),
+        (
+            "union U { @1 a: u8 @deprecated(2); @2 b: u8; }",
+            "the first entry of U is its default and cannot be deprecated",
+        ),
+        (
+            "@1 go() @deprecated(2, moved);\n@2 event moved();",
+            "moved must be another entry beside go, present and not deprecated at level 2",
+        ),
+        (
+            "@1 go() @deprecated(0x1_0000_0000);",
+            "the level is past u32",
+        ),
+        (
+            "enum E : u8 { a = 1, b = 2 @deprecated(2) @deprecated(3) }",
+            "`@deprecated` is given twice",
+        ),
+        (
+            "enum E : u8 { a = 1, b = 2 @since(2) @deprecated(3) @since(3) }",
+            "`@since` is given twice",
+        ),
+    ];
+    for (body, message) in cases {
+        let found = error(&wrap(body));
+        assert!(found.ends_with(message), "{body}: {found}");
+    }
+}
+
+#[test]
+fn a_replacement_may_be_deprecated_later() {
+    let body = "enum E : u8 { a = 1, b = 2 @deprecated(2, c), c = 3 @deprecated(5, d), d = 4 }";
+    assert!(compile(&wrap(body), "test", false).is_ok());
+}
+
+#[test]
+fn bits_fit_in_a_wit_flags() {
+    let members = |count: u32| {
+        (0..count)
+            .map(|bit| format!("b{bit} = {:#x}", 1_u64 << bit))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    assert!(
+        compile(
+            &wrap(&format!("bits B : u64 {{ {} }}", members(32))),
+            "test",
+            false
+        )
+        .is_ok()
+    );
+    assert!(
+        error(&wrap(&format!("bits B : u64 {{ {} }}", members(33))))
+            .ends_with("B has more than 32 members, more than a WIT `flags` holds")
     );
 }

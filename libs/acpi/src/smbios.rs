@@ -4,7 +4,7 @@
 //! UUIDs never appear in a name. SMBIOS is not ACPI, but it is a firmware
 //! table read the same way, through [`PhysicalMemory`].
 //!
-//! Attack: pending LF-8, fuzz the firmware and disk tables
+//! Attack: `fuzz acpi_tables`
 
 use super::PhysicalMemory;
 
@@ -40,7 +40,10 @@ pub struct Name {
 impl Name {
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
+        self.bytes
+            .get(..self.len)
+            .unwrap_or_default()
+            .trim_ascii_end()
     }
 
     fn push(&mut self, text: &[u8]) {
@@ -144,6 +147,9 @@ fn string(strings: &[u8], number: u8) -> Option<&[u8]> {
     let index = usize::from(number).checked_sub(1)?;
     strings.split(|&byte| byte == 0).nth(index)
 }
+
+#[cfg(test)]
+mod limits_tests;
 
 #[cfg(test)]
 mod tests {

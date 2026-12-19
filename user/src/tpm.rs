@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use crate::{MAX_MESSAGE, Registers, clock, sleep};
+use crate::{MAX_MESSAGE, Patience, Registers, sleep};
 
 /// Milliseconds a TPM may take to answer an ordinary command.
 pub const PATIENCE: u64 = 10_000;
@@ -44,8 +44,9 @@ const CRB_RESPONSE: usize = 0x28;
 /// past its control area.
 const CRB_BUFFERS: usize = 0x80;
 const CRB_PAGE_BYTES: u64 = 0x1000;
-/// The kernel's argument: the interface in the low bits, the control area's
-/// offset in its page from bit 16.
+/// The kernel's argument: the interface in the low bits, numbered as
+/// `adkos_kernel::tpm::Tpm::argument` numbers them (not the ACPI start
+/// methods), the control area's offset in its page from bit 16.
 const FIFO_TPM: u64 = 1;
 const CRB_TPM: u64 = 2;
 const ACPI_STARTED_TPM: u64 = 3;
@@ -128,13 +129,13 @@ impl Tpm {
         self.within(PATIENCE, ready)
     }
 
-    fn within(&self, patience: u64, ready: impl Fn(&Self) -> bool) -> Option<()> {
-        let deadline = clock().saturating_add(patience);
+    fn within(&self, limit: u64, ready: impl Fn(&Self) -> bool) -> Option<()> {
+        let mut patience = Patience::new(limit);
         loop {
             if ready(self) {
                 return Some(());
             }
-            if clock() >= deadline {
+            if patience.ran_out() {
                 return None;
             }
             sleep(1);
@@ -352,6 +353,20 @@ pub const fn handle_count(argument: u64) -> u64 {
     }
 }
 
+/// Whether the TPM `argument` describes may be a chip of its own, on a bus
+/// a device can be clipped onto, so that only its manufacturer's
+/// certificate shows it is a real TPM. The kernel takes the interface from
+/// the firmware's ACPI table, which such a device cannot change as long as
+/// the firmware itself is intact. A FIFO is always a chip. A CRB with a
+/// start register may be one: Intel's firmware TPM uses it, and so may a
+/// chip on SPI. A CRB the firmware starts through ACPI is taken as inside
+/// the processor, as AMD's firmware TPMs are, though no specification ties
+/// that start to them. An unknown argument counts as a chip.
+#[must_use]
+pub const fn may_be_a_chip(argument: u64) -> bool {
+    argument & INTERFACE_BITS != ACPI_STARTED_TPM
+}
+
 /// Whether a CRB gave us locality 0, from its locality state and status
 /// registers: the status register's granted bit, or the state register
 /// valid with locality 0 assigned and active, which is all some firmware
@@ -372,7 +387,17 @@ fn crb_locality(state: u32, status: u32) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::crb_locality;
+    use super::{ACPI_STARTED_TPM, CONTROL_SHIFT, CRB_TPM, FIFO_TPM, crb_locality, may_be_a_chip};
+
+    #[test]
+    fn only_a_crb_started_through_acpi_is_inside_the_processor() {
+        let control = 0x40 << CONTROL_SHIFT;
+        assert!(may_be_a_chip(FIFO_TPM));
+        assert!(may_be_a_chip(CRB_TPM | control));
+        assert!(!may_be_a_chip(ACPI_STARTED_TPM | control));
+        assert!(may_be_a_chip(0));
+        assert!(may_be_a_chip(9));
+    }
 
     #[test]
     fn takes_locality_from_either_register() {

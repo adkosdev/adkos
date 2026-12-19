@@ -19,11 +19,11 @@ use crate::danger::Care;
 use crate::grammar::{
     self, Compare, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Save, Verb,
 };
-use crate::records;
+use crate::records::{self, Form};
 
 /// The branches of the first spelling, which its own parser still runs:
 /// a path below them is not taken as a file.
-const FIRST_SPELLING: [&str; 6] = ["/file", "/user", "/net", "/proc", "/sys", "/dev"];
+const FIRST_SPELLING: &[&str] = &["/file", "/user", "/net", "/proc", "/sys", "/dev"];
 
 /// The longest path from the root, the files service's own limit.
 pub const MAX_PATH: usize = 512;
@@ -153,6 +153,8 @@ pub struct Request<'a> {
     pub pattern: Option<&'a str>,
     /// The line's `--dry` and `--force`.
     pub care: Care,
+    /// How `ls` writes the entries: as fields, or as JSON after `--json`.
+    pub form: Form,
 }
 
 impl Request<'_> {
@@ -277,7 +279,7 @@ impl Display for Refused<'_> {
 }
 
 /// The verbs that act on files here.
-const VERBS: [&str; 8] = ["ls", "get", "cd", "new", "set", "mv", "cp", "rm"];
+const VERBS: &[&str] = &["ls", "get", "cd", "new", "set", "mv", "cp", "rm"];
 
 /// What a typed line asks of the files service from the current directory
 /// `here`, or `None` when it is not one of the eight verbs on a file. Such
@@ -380,6 +382,7 @@ fn checked<'a>(
         save: line.save,
         pattern,
         care: Care::of(line.options),
+        form: Form::of(line.options),
     };
     if action == Action::List
         && let Some(pattern) = request.pattern.take()
@@ -487,8 +490,14 @@ fn refuse_other_parts(line: &Line<'_>, verb: Verb) -> Result<(), Refused<'static
     };
     let parts = [
         (
-            line.options.has_other_than(&["append", "dry", "force"]),
+            line.options
+                .has_other_than(&["append", "dry", "force", "json"]),
             "an --option",
+        ),
+        (verb != Verb::Ls && line.options.has("json"), "--json"),
+        (
+            line.options.has("json") && line.options.has("append"),
+            "--append with --json, whose file holds one array",
         ),
         (
             changes_nothing && Care::of(line.options).any(),

@@ -3,7 +3,7 @@ extern crate std;
 use std::string::{String, ToString};
 
 use super::{
-    Account, Command, Echo, Error, HELP, Host, Install, Launch, Names, Request, Verb, account,
+    Account, Command, Echo, Error, Host, Install, Launch, Names, Request, Verb, account,
     checks_the_machine, connection, install, launch, machine_problem, names,
 };
 
@@ -86,7 +86,7 @@ fn get_reads_fields_and_help_describes_paths() {
         run("get /sys/mem used", "name=mem free=512"),
         Err(Error::NoField)
     );
-    assert_eq!(run("help", "").unwrap(), HELP);
+    assert_eq!(run("help /empty", "").unwrap(), "fields:\n");
     assert_eq!(run("help /proc", PROC).unwrap(), "fields: id handles\n");
     let many = "id=1\n".repeat(super::MAX_RECORDS + 1);
     assert_eq!(run("ls", &many), Err(Error::TooManyRecords));
@@ -465,15 +465,25 @@ fn show_runs_the_filters_and_escapes_the_records() {
     let shown = |records: &str, line: &str| {
         let parsed = crate::grammar::Line::parse(line).unwrap();
         let mut out = String::new();
-        super::show(records, parsed.filters.iter(), &mut out).map(|()| out)
+        super::show(
+            records,
+            parsed.filters.iter(),
+            super::records::Form::of(parsed.options),
+            &mut out,
+        )
+        .map(|()| out)
     };
     let dir =
         "name=a kind=file size=10\nname=b kind=dir size=0\nname=c\u{1b}[2J kind=file size=2\n";
     assert_eq!(
         shown(dir, "ls | where kind = file | pick name").unwrap(),
-        "name=a\nname=c\\u{1b}[2J\n"
+        "name\na\nc\\u{1b}[2J\n"
     );
     assert_eq!(shown(dir, "ls | count").unwrap(), "count=3\n");
+    assert_eq!(
+        shown(dir, "ls *.x --json | where kind = file | pick name").unwrap(),
+        "[\n{\"name\":\"a\"},\n{\"name\":\"c\\u001b[2J\"}\n]\n"
+    );
     let many = "name=a\n".repeat(super::MAX_RECORDS + 1);
     assert_eq!(shown(&many, "ls"), Err(Error::TooManyRecords));
 }
@@ -496,4 +506,23 @@ fn a_files_text_keeps_its_lines_but_not_its_control_characters() {
 fn a_name_is_one_line_whatever_it_holds() {
     let name = super::Escaped("/logs/a\nb\u{1b}[2J.log").to_string();
     assert_eq!(name, "/logs/a\\u{a}b\\u{1b}[2J.log");
+}
+
+#[test]
+fn every_error_says_what_to_do_in_words() {
+    let all = [
+        Error::UnknownVerb,
+        Error::BadArguments,
+        Error::BadFilter,
+        Error::TooManyRecords,
+        Error::NoField,
+        Error::ReadOnly,
+        Error::Output,
+    ];
+    let texts: std::vec::Vec<String> = all.iter().map(ToString::to_string).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert_eq!(texts[0], "no command starts with that word; type help");
 }

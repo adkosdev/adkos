@@ -13,10 +13,10 @@ use alloc::vec::Vec;
 use crate::devices::is_address;
 
 /// The keys of the proofs section.
-pub const PROOF_KEYS: [&str; 5] = ["memory", "dma", "boot-log", "interrupts", "cpu"];
+pub const PROOF_KEYS: &[&str] = &["memory", "dma", "boot-log", "interrupts", "cpu"];
 
 /// The kernel's lines for the checks that attack memory isolation.
-const MEMORY_CHECKS: [&str; 2] = ["adkos: check page-tables ok", "adkos: check user-mode ok"];
+const MEMORY_CHECKS: &[&str] = &["adkos: check page-tables ok", "adkos: check user-mode ok"];
 
 /// How each guarantee was checked, from the boot `log` and the TPM section's
 /// `tpm` fields.

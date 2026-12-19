@@ -5,6 +5,8 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
+
 use adkos_wire as wire;
 
 /// The identifier in every header of this protocol.
@@ -896,5 +898,52 @@ mod tests {
                 .with_frames(<u64>::default()),
             PositionEvent::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn formats_request() {
+        wire::decodes_back!(FormatsRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn start_request() {
+        wire::decodes_back!(StartRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn start_response() {
+        wire::decodes_back!(StartResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn stop_request() {
+        wire::decodes_back!(StopRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn volume_request() {
+        wire::decodes_back!(VolumeRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn volume_response() {
+        wire::decodes_back!(VolumeResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn position_event() {
+        wire::decodes_back!(PositionEvent, 32);
     }
 }

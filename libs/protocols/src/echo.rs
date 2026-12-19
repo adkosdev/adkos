@@ -4,6 +4,8 @@
 //!
 //! Attack: `fuzz wire_echo`
 
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
+
 use adkos_wire as wire;
 
 /// The identifier in every header of this protocol.
@@ -308,5 +310,22 @@ mod tests {
             PingResponse::default().with_round(<u64>::default()),
             PingResponse::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn ping_request() {
+        wire::decodes_back!(PingRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn ping_response() {
+        wire::decodes_back!(PingResponse, 32);
     }
 }

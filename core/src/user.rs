@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 613 code lines
+//! Size: at most 649 code lines
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -14,7 +14,8 @@ use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAcces
 use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
-use crate::arch::{self, AddressSpace, Caching, LARGE, PAGE, Serial};
+use crate::arch::layout::KERNEL_HALF;
+use crate::arch::{self, AddressSpace, Caching, LARGE, MAX_CPUS, PAGE, Serial};
 use crate::scheduler::{self, UserThread};
 use crate::sync::SpinLock;
 
@@ -24,6 +25,7 @@ const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
 const STACK_PAGES: u64 = 32;
 const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
+const _: () = assert!(Machine::X86_64.page_size().get() == PAGE);
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
@@ -38,16 +40,35 @@ pub fn take_lock_cycles() -> Option<adkos_kernel::LockCycles> {
     TIME_LOCK.load(Ordering::Relaxed).then(|| LOCK_TIMES.take())
 }
 
-/// Adds a call that asked for the lock at `asked`, got it at `got` and let
-/// it go at `released`, in cycles.
-fn count_lock(asked: u64, got: u64, released: u64) {
-    LOCK_TIMES.count(got.wrapping_sub(asked), released.wrapping_sub(got));
+/// Adds a thread that a CPU ran `cycles` after it was woken, on the CPU
+/// that woke it when `same_cpu`.
+pub fn count_wake(cycles: u64, same_cpu: bool) {
+    LOCK_TIMES.count_wake(cycles, same_cpu);
+}
+
+/// Where a timed call stands as it asks for [`SYSTEM`]: its CPU, the heap
+/// allocations made there and the cycle counter. Interrupts stay off until
+/// [`count_call`], so the call stays on its CPU and only it allocates there.
+fn call_start() -> (usize, u64, u64) {
+    let cpu = arch::cpu();
+    (cpu, crate::heap::allocations(cpu), arch::timestamp())
+}
+
+/// Adds a call that started at `start`, got the lock at `got` and let it
+/// go at `released`, in cycles, with the allocations made since `start`.
+fn count_call((cpu, allocations, asked): (usize, u64, u64), got: u64, released: u64) {
+    let allocations = crate::heap::allocations(cpu).wrapping_sub(allocations);
+    LOCK_TIMES.count(
+        got.wrapping_sub(asked),
+        released.wrapping_sub(got),
+        allocations,
+    );
 }
 
 struct Access<'a> {
     space: &'a mut AddressSpace,
     device: Option<Pci>,
-    output: String,
+    events: Events,
 }
 
 impl Access<'_> {
@@ -71,6 +92,10 @@ impl Access<'_> {
 impl UserAccess for Access<'_> {
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         self.space.read(address, len)
+    }
+
+    fn read_into(&mut self, address: u64, buffer: &mut [u8]) -> bool {
+        self.space.read_into(address, buffer)
     }
 
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
@@ -146,15 +171,16 @@ impl UserAccess for Access<'_> {
     }
 
     fn console(&mut self, process: u32, bytes: &[u8]) {
-        let _ = write!(self.output, "adkos: process {process} says ");
-        self.output.extend(bytes.iter().map(|&byte| {
+        let output = &mut self.events.output;
+        let _ = write!(output, "adkos: process {process} says ");
+        output.extend(bytes.iter().map(|&byte| {
             if byte.is_ascii_graphic() || byte == b' ' {
                 char::from(byte)
             } else {
                 '?'
             }
         }));
-        self.output.push('\n');
+        output.push('\n');
     }
 
     fn log(&mut self, offset: u64, len: usize) -> Vec<u8> {
@@ -162,7 +188,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn audit(&mut self, event: fmt::Arguments<'_>) {
-        let _ = writeln!(self.output, "adkos: audit {event}");
+        let _ = writeln!(self.events.output, "adkos: audit {event}");
     }
 
     fn stats(&mut self) -> Stats {
@@ -170,6 +196,7 @@ impl UserAccess for Access<'_> {
             free_kib: (crate::free_frames() as u64).saturating_mul(PAGE / 1024),
             ticks: arch::ticks(),
             usage: arch::usage(),
+            cpus: arch::ticking_cpus(),
         }
     }
 
@@ -266,10 +293,12 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
         loop {
             let (run, cleared) = run(id, image.bytes(), argument);
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
-            let (restart, events, testing) = {
+            let mut events = Events::borrow();
+            let (restart, testing) = {
                 let mut system = SYSTEM.lock();
                 let restart = system.restart(id, killed);
-                (restart, Events::take(&mut system), system.testing())
+                events.gather(&mut system);
+                (restart, system.testing())
             };
             events.apply();
             if let Some((attempt, attempts)) = restart {
@@ -282,16 +311,19 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
                 }
                 let _guard = OUTPUT.lock();
                 let _ = writeln!(
-                    Serial::attach(),
+                    Serial::console(),
                     "adkos: process {id} restarted {attempt} of {attempts}"
                 );
                 continue;
             }
-            let (finished, wakes) = {
+            events = Events::borrow();
+            let finished = {
                 let mut system = SYSTEM.lock();
-                (system.finish(id, run), Events::take(&mut system))
+                let finished = system.finish(id, run);
+                events.gather(&mut system);
+                finished
             };
-            wakes.apply();
+            events.apply();
             if !finished {
                 report(id, &run, testing);
             }
@@ -302,7 +334,7 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
 
 fn report(id: u32, run: &UserRun, testing: bool) {
     let _guard = OUTPUT.lock();
-    let _ = run.report(id, testing, &mut Serial::attach());
+    let _ = run.report(id, testing, &mut Serial::console());
 }
 
 fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
@@ -323,7 +355,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let Some((code, stack)) = layout else {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} no randomness for its layout"
         );
         return (UserRun::default(), true);
@@ -378,7 +410,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     if space.large_pages() > 0 && SYSTEM.lock().testing() {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} large-pages={}",
             space.large_pages()
         );
@@ -386,7 +418,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     if space.top_entries().is_none() {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} user root differs from its root"
         );
     }
@@ -396,7 +428,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         (run.frames, _) = space.release(|_| {});
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} keeps its frames: iommu could not clear its domain"
         );
     }
@@ -545,29 +577,31 @@ pub extern "sysv64" fn dispatch(
     let mut access = Access {
         space: session.space,
         device: session.device,
-        output: String::new(),
+        events: Events::EMPTY,
     };
     loop {
-        let timed = TIME_LOCK.load(Ordering::Relaxed);
-        let asked = if timed { arch::timestamp() } else { 0 };
-        let (outcome, wakes, got) = {
+        access.events = Events::borrow();
+        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
+        let (outcome, got) = {
             let mut system = SYSTEM.lock();
-            let got = if timed { arch::timestamp() } else { 0 };
+            let got = if start.is_some() {
+                arch::timestamp()
+            } else {
+                0
+            };
             let outcome = system.syscall(
                 session.id,
                 &mut access,
                 number,
                 [first, second, third, fourth],
             );
-            (outcome, Events::take(&mut system), got)
+            access.events.gather(&mut system);
+            (outcome, got)
         };
-        if timed {
-            count_lock(asked, got, arch::timestamp());
-        }
-        wakes.apply();
-        if !access.output.is_empty() {
-            let _guard = OUTPUT.lock();
-            let _ = Serial::attach().write_str(&core::mem::take(&mut access.output));
+        let released = arch::timestamp();
+        access.events.apply();
+        if let Some(start) = start {
+            count_call(start, got, released);
         }
         return match outcome {
             Outcome::Return(value) => value,
@@ -585,33 +619,69 @@ pub extern "sysv64" fn dispatch(
     }
 }
 
+/// What a call leaves to do once [`SYSTEM`] is let go: processes to wake,
+/// frames to free and console output. Each CPU keeps its own in
+/// [`EVENTS`], so once warm a call reuses their room instead of allocating.
 struct Events {
     wakes: Vec<u32>,
     freed: Vec<u64>,
+    output: String,
 }
 
+/// How many entries, or output bytes, each of a CPU's lists keeps room for
+/// between calls, so that one large exit does not hold memory until reboot.
+const KEPT_EVENTS: usize = 256;
+
+static EVENTS: [SpinLock<Events>; MAX_CPUS] = [const { SpinLock::new(Events::EMPTY) }; MAX_CPUS];
+
 impl Events {
-    fn take(system: &mut System) -> Self {
+    const EMPTY: Self = Self {
+        wakes: Vec::new(),
+        freed: Vec::new(),
+        output: String::new(),
+    };
+
+    /// This CPU's lists, empty, taken out of [`EVENTS`] until
+    /// [`Self::apply`] gives them back. The slot only ever holds empty
+    /// lists, so a borrow that finds it taken, or a give-back on another
+    /// CPU, only loses room, never an event.
+    fn borrow() -> Self {
+        EVENTS.get(arch::cpu()).map_or(Self::EMPTY, |events| {
+            core::mem::replace(&mut *events.lock(), Self::EMPTY)
+        })
+    }
+
+    fn gather(&mut self, system: &mut System) {
         KILLING.store(system.killing(), Ordering::Relaxed);
         REVOKING.store(system.revoking(), Ordering::Relaxed);
         EXPIRY.store(system.expiry(), Ordering::Relaxed);
-        Self {
-            wakes: system.wakes(),
-            freed: system.freed(),
-        }
+        system.move_events(&mut self.wakes, &mut self.freed);
     }
 
-    fn apply(self) {
-        for id in self.wakes {
+    /// Wakes, frees and writes what [`Self::gather`] and the call left,
+    /// then gives the emptied lists to the CPU it runs on, whose own are
+    /// dropped if it held any.
+    fn apply(&mut self) {
+        for id in self.wakes.drain(..) {
             scheduler::wake(id);
         }
-        for frame in self.freed {
+        for frame in self.freed.drain(..) {
             crate::free_frame(frame);
+        }
+        if !self.output.is_empty() {
+            let _guard = OUTPUT.lock();
+            let _ = Serial::console().write_str(&self.output);
+            self.output.clear();
+        }
+        self.wakes.shrink_to(KEPT_EVENTS);
+        self.freed.shrink_to(KEPT_EVENTS);
+        self.output.shrink_to(KEPT_EVENTS);
+        if let Some(events) = EVENTS.get(arch::cpu()) {
+            *events.lock() = core::mem::replace(self, Self::EMPTY);
         }
     }
 }
 
-const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
 const PAGE_PRESENT: u64 = 1;
 const KILLED: UserOutcome = UserOutcome::Killed {
     fault: "killed",
@@ -633,18 +703,14 @@ pub fn unmap_expired() {
         let mut access = Access {
             space: session.space,
             device: session.device,
-            output: String::new(),
+            events: Events::borrow(),
         };
-        let events = {
+        {
             let mut system = SYSTEM.lock();
             system.tick(session.id, &mut access);
-            Events::take(&mut system)
-        };
-        events.apply();
-        if !access.output.is_empty() {
-            let _guard = OUTPUT.lock();
-            let _ = Serial::attach().write_str(&access.output);
+            access.events.gather(&mut system);
         }
+        access.events.apply();
     }
 }
 

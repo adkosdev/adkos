@@ -10,6 +10,8 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
+
 use adkos_wire as wire;
 
 /// The identifier in every header of this protocol.
@@ -2181,5 +2183,82 @@ mod tests {
             RenewRecoveryResponse::default().with_recovery(<wire::Text<'_, MAX_CODE>>::default()),
             RenewRecoveryResponse::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn unlock_response() {
+        wire::decodes_back!(UnlockResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn get_response() {
+        wire::decodes_back!(GetResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn set_response() {
+        wire::decodes_back!(SetResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn password_response() {
+        wire::decodes_back!(PasswordResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn remove_response() {
+        wire::decodes_back!(RemoveResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn erase_response() {
+        wire::decodes_back!(EraseResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn keep_response() {
+        wire::decodes_back!(KeepResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn recover_response() {
+        wire::decodes_back!(RecoverResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_response() {
+        wire::decodes_back!(WriteResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn disk_request() {
+        wire::decodes_back!(DiskRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn disk_response() {
+        wire::decodes_back!(DiskResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn start_response() {
+        wire::decodes_back!(StartResponse, 32);
     }
 }

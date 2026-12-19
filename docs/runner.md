@@ -5,11 +5,25 @@ GitHub-hosted runners (`ubuntu-latest`). The shared setup (Rust, the cargo
 cache with `Swatinem/rust-cache`, cargo tools, QEMU/OVMF with KVM, Kani in a
 cache) lives in `.github/actions/setup`.
 
+Every download a workflow or its scripts start (rustup, apt, `cargo fetch`,
+`cargo install`, curl, `git fetch`) goes through `.github/scripts/retry.sh`,
+which tries four times over about two and a half minutes, so a reset
+connection to a package server fails no job; a test in `xtask/src/workflows.rs`
+requires it. Retrying hides no fault in the code: what is fetched is checked
+by a lock file's checksum, apt's signatures or a pinned SHA-256. Kani is pinned
+to one release, its bundle checked against its SHA-256 before setup unpacks it,
+and its cache is keyed by that release alone, so a new Rust toolchain does not
+send every merge queue run back to the download.
+
 Some runners give their VM no IBRS or IBPB, so a KVM guest there cannot be
 kept from reading its kernel and adkos stops before its first program. On
 those runners `xtask` makes the guest report QEMU's emulator signature, which
 the kernel trusts as it trusts any hypervisor, so the scenarios still run;
 the mitigations themselves are exercised only on runners that have them.
+
+The scenario `stays_idle_on_a_starved_host` needs `taskset` and `timeout`
+(util-linux and coreutils), which every Linux runner has, and holds one
+core of the runner busy for about ten seconds.
 
 The setup mounts `target/scenarios`, where the scenarios keep their machines'
 disks and TPM state, in memory, up to 6 GiB. `swtpm_setup` waits two seconds
@@ -19,7 +33,7 @@ to a disk time out.
 
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
-| `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
+| `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch, or in the queue against the entry ahead | a few minutes |
 | `ci-full` | every pull request (boot scenarios, short fuzzing, mutants of the changed lines and Miri over the packages its changes reach), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the test time | 5 to 30 min on a pull request, by the packages it reaches; ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
@@ -79,7 +93,16 @@ gives the longest test to the runner with the least time so far, using the
 times in `xtask/miri-times.txt` and 4 seconds for a test not listed there.
 Every Miri job uploads its cargo-nextest JUnit report (`miri-junit-<n>`);
 `cargo xtask miri-times <junit.xml>...` rewrites the file from them when the
-runners drift apart.
+runners drift apart. A cargo-nextest test fails with its name once it passes its limit: five
+minutes, or three times its listed time for a test the file lists, never
+more than 30 minutes, so one test that hangs under Miri cannot use up its
+runner's 45-minute job. A new test that needs more than five minutes under
+Miri gets its line in `xtask/miri-times.txt` in the same pull request.
+The shared setup action (`.github/actions/setup`) first prints the
+runner's CPU model, its cores and the time it takes to hash 256 MiB (about
+300 ms on a usual runner), so every job that uses it names its machine. On a
+runner several times slower than the others, every test runs over these
+limits at once; a test that hangs runs over them alone.
 
 Kani runs on three runners, each proving a few crates one after another;
 the crates are grouped so that each runner takes about the same time. It

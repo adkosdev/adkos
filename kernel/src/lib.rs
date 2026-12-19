@@ -1,6 +1,6 @@
 //! Attack: pending AUD-4, the boot split from the self-test, then host tests
 //!
-//! Size: at most 1494 code lines
+//! Size: at most 1500 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -8,13 +8,17 @@
 
 extern crate alloc;
 
+pub mod clock;
 pub mod cores;
+pub mod cpu_time;
+pub mod lock;
 mod lock_times;
 mod memory;
 pub mod pci;
 pub mod process;
 pub mod random;
 pub mod speculation;
+mod terminal;
 pub mod topology;
 pub mod tpm;
 
@@ -32,6 +36,7 @@ use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 use adkos_report::records;
 pub use lock_times::{LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
+use terminal::KEYBOARD_LINE;
 
 /// QEMU's `edu` device, which the DMA probe drives.
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
@@ -45,6 +50,8 @@ const HEAP_CHECK_ITEMS: u64 = if cfg!(miri) { 4_096 } else { 65_536 };
 const IMPOSSIBLE_ALLOCATION: usize = 1 << 43;
 const THREADS: usize = 16;
 const THREAD_CHECK_SECONDS: u64 = 10;
+/// The boot's sleep, which the boot scenarios time against the host's clock.
+const SLEEP_MS: u64 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
@@ -55,7 +62,7 @@ pub enum Fault {
 }
 
 impl Fault {
-    const ALL: [(&'static str, Self); 4] = [
+    const ALL: &[(&'static str, Self)] = &[
         ("null-deref", Self::NullDereference),
         ("code-write", Self::CodeWrite),
         ("data-execute", Self::DataExecute),
@@ -126,6 +133,8 @@ pub trait Platform: Write + pci::Config {
     fn heap_mapped(&self) -> usize;
     fn inject(&mut self, fault: Fault) -> !;
     fn ticks(&self) -> u64;
+    /// Milliseconds of the kernel's clock.
+    fn milliseconds(&self) -> u64;
     /// How many times system calls took the lock on the process table since
     /// the last call (a call that blocks takes it again when it wakes) and
     /// how the cycles they spent waiting for and holding it spread, when
@@ -166,6 +175,9 @@ pub trait Platform: Write + pci::Config {
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
     /// The chipset's own I/O ports above `0x1000` that no device may claim.
     fn chipset_ports(&mut self) -> Vec<(u16, u16)>;
+    /// Whether the firmware says the machine has a PS/2 keyboard controller;
+    /// never on an architecture without one.
+    fn keyboard_controller(&mut self) -> bool;
 }
 
 /// A message interrupt: the device writes `data` to `address`, and the kernel
@@ -221,6 +233,18 @@ pub struct Boot<'a> {
     /// The mode the disk was installed in, as
     /// [`adkos_bootinfo::BootInfo::mode`] gives it: `None` if unknown.
     pub install_mode: Option<u32>,
+    /// The console UART, when it sits behind I/O ports and raises a PC-AT
+    /// line, which `input` reads keys from when this boot is for testing.
+    pub serial: Option<SerialPort>,
+}
+
+/// A 16550-compatible UART behind I/O ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SerialPort {
+    /// Its first port, the data register.
+    pub base: u16,
+    /// The PC-AT interrupt line it raises.
+    pub line: u8,
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
@@ -257,11 +281,10 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 hardware.timer_hz,
                 hardware.timer_input_hz
             )?;
-            let ticks = u64::from(hardware.timer_hz);
-            writeln!(platform, "adkos: sleeping {ticks} ticks")?;
-            let elapsed = sleep(platform, ticks);
-            writeln!(platform, "adkos: woke after {elapsed} ticks")?;
-            let deadline = ticks * THREAD_CHECK_SECONDS;
+            writeln!(platform, "adkos: sleeping {SLEEP_MS} ms")?;
+            let elapsed = sleep(platform, SLEEP_MS);
+            writeln!(platform, "adkos: woke after {elapsed} ms")?;
+            let deadline = check_deadline(hardware.timer_hz);
             let mut stage = Stage::start(platform, hardware.timer_hz);
             let threads = check_threads(platform, hardware.online, deadline)
                 .map(|cpus| format!("count={THREADS} cpus={cpus}"));
@@ -435,12 +458,21 @@ fn report(
     }
 }
 
-fn sleep(platform: &mut impl Platform, ticks: u64) -> u64 {
-    let start = platform.ticks();
-    while elapsed(platform, start) < ticks {
+/// The timer ticks the boot's checks of threads and programs may take: a
+/// count of the ticks the CPU got, not of the clock, so a host that does not
+/// run the machine does not fail them.
+fn check_deadline(timer_hz: u32) -> u64 {
+    u64::from(timer_hz).saturating_mul(THREAD_CHECK_SECONDS)
+}
+
+/// Waits `ms` milliseconds of the clock and returns how many passed, at least `ms`.
+fn sleep(platform: &mut impl Platform, ms: u64) -> u64 {
+    let start = platform.milliseconds();
+    let passed = |platform: &mut _| Platform::milliseconds(platform).saturating_sub(start);
+    while passed(platform) < ms {
         platform.wait_for_interrupt();
     }
-    elapsed(platform, start)
+    passed(platform)
 }
 
 /// Ticks since `start`, which an earlier `ticks()` returned.
@@ -572,7 +604,7 @@ enum Expected {
     CodeWrite,
 }
 
-const PROCESSES: [(u32, &str, u64, Expected); 7] = [
+const PROCESSES: &[(u32, &str, u64, Expected)] = &[
     (1, "hello", 0, Expected::Exit),
     (
         2,
@@ -616,7 +648,7 @@ const UNKNOWN_MODE_WARNING: &str = "adkos: unknown install mode: disks and accou
 /// network.
 const ECHO_OPTION: &str = "echo";
 /// More processes than a four-CPU machine has CPUs, so that they migrate.
-const STRESS: [(u32, &str, u64, Expected); 6] = [
+const STRESS: &[(u32, &str, u64, Expected)] = &[
     (20, "stress", 20, Expected::Exit),
     (21, "stress", 21, Expected::Exit),
     (22, "stress", 22, Expected::Exit),
@@ -714,11 +746,7 @@ const VIRTIO_NET: u16 = 0x1000;
 const NVME_CLASS: u16 = 0x0108;
 const NVME_BAR: u8 = 0x10;
 const AHCI_CLASS: u16 = 0x0106;
-const KEYBOARD_LINE: u8 = 1;
-const SERIAL_LINE: u8 = 4;
 const AHCI_BAR: u8 = 0x24;
-const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
-const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 
 /// Splits the pages free at boot, less the kernel's reserve and the kernel
 /// heap their quotas and records can take, between the services in `ids` by
@@ -896,7 +924,10 @@ fn start_drivers(
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
-    let (isolated, interrupts) = protect(platform, &mut claims, &hardware, probe, testing(mode));
+    let keyboard = terminal::keyboard_controller(platform);
+    let serial = boot.serial.filter(|_| testing(mode));
+    let legacy = (keyboard, serial.map(|port| port.line));
+    let (isolated, interrupts) = protect(platform, &mut claims, &hardware, probe, legacy);
     let usb: Vec<u32> = hardware
         .iter()
         .map(|entry| entry.0)
@@ -912,7 +943,7 @@ fn start_drivers(
             system.create(id, service(free, &ids, id));
         }
         system.set_testing(testing(mode));
-        terminal(system, keys, reader, testing(mode));
+        terminal::grant(system, keys, reader, keyboard, serial);
         keep_boot(system, boot, machine);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
@@ -1132,35 +1163,6 @@ fn testing(mode: Mode) -> bool {
     mode == Mode::SelfTest || cfg!(feature = "scenarios")
 }
 
-/// Grants `input` the keyboard, and the serial port when it is a console,
-/// and the shell the keys and the console. When it is not, `input` gets an
-/// empty range of ports in its place, so its handles keep their numbers.
-fn terminal(
-    system: &mut process::System,
-    keys: process::Object,
-    reader: process::Object,
-    console: bool,
-) {
-    use process::{Object, Rights};
-    let both = Rights::READ.with(Rights::WRITE);
-    let ports = |(base, count)| Object::Ports { base, count };
-    let keyboard = ports(KEYBOARD_PORTS);
-    system.register("keyboard", keyboard);
-    system.grant(INPUT, keyboard, both);
-    if console {
-        let serial = ports(SERIAL_PORTS);
-        system.register("serial", serial);
-        system.grant(INPUT, serial, Rights::READ);
-    } else {
-        system.grant(INPUT, ports((SERIAL_PORTS.0, 0)), Rights::READ);
-    }
-    system.grant(INPUT, keys, Rights::WRITE);
-    system.grant(SHELL, reader, Rights::READ);
-    system.grant(SHELL, Object::Console, Rights::ALL);
-    system.grant(SHELL, Object::Namespace, Rights::READ);
-    system.grant(SHELL, Object::Launcher, Rights::WRITE);
-}
-
 /// Grants `users` its handles and the shell its channel to `users`, and
 /// answers the ends of its channels that `files` serves: the file system,
 /// and the staging partition, which only a machine with a TPM uses. Outside
@@ -1264,14 +1266,19 @@ fn has_driver(platform: &mut impl Platform, pci: &process::Pci) -> bool {
         || pci::is_xhci(platform, pci)
 }
 
-/// The chipset's ports, and the ports and registers of every function no
-/// driver takes, those past a gap in a device's functions included, so that
-/// no driven device can claim them.
-fn reserve(platform: &mut impl Platform, claims: &mut pci::Claims) -> Vec<(u16, u16)> {
+/// The chipset's ports, and the ports and registers of every function of
+/// `present` (every function found, those past a gap in a device's functions
+/// included) that no driver takes, so that no driven device can claim them.
+fn reserve(
+    platform: &mut impl Platform,
+    present: &[process::Pci],
+    claims: &mut pci::Claims,
+) -> Vec<(u16, u16)> {
     let mut ports = platform.chipset_ports();
-    let mut functions = pci::enumerate(platform, true);
-    functions.retain(|pci| !has_driver(platform, pci));
-    for pci in &functions {
+    for pci in present {
+        if has_driver(platform, pci) {
+            continue;
+        }
         for (space, base, size) in pci::ranges(platform, pci) {
             match space {
                 pci::Space::Memory => claims.reserve(base, size),
@@ -1284,13 +1291,18 @@ fn reserve(platform: &mut impl Platform, claims: &mut pci::Claims) -> Vec<(u16, 
     ports
 }
 
+/// The devices to drive, how many of them are disks, and whether one is the
+/// network card. The buses are walked once for `reserve` and
+/// `usb_controllers`: claiming registers and isolating devices add or remove
+/// no function.
 fn hardware(
     platform: &mut impl Platform,
     functions: &[process::Pci],
     claims: &mut pci::Claims,
 ) -> (Vec<Driven>, usize, bool) {
     use process::Object;
-    let mut ports_taken = reserve(platform, claims);
+    let present = pci::enumerate(platform, true);
+    let mut ports_taken = reserve(platform, &present, claims);
     let ports = |(base, count)| Object::Ports { base, count };
     let mut disks: Vec<(Object, process::Pci)> = claim(
         platform,
@@ -1320,7 +1332,7 @@ fn hardware(
         .pop()
         .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
         .is_some();
-    let controllers = usb_controllers(platform, &hardware, claims);
+    let controllers = usb_controllers(platform, &present, &hardware, claims);
     for ((registers, pci), id) in controllers.into_iter().zip(usb_ids()) {
         hardware.push((id, registers, pci));
     }
@@ -1332,18 +1344,20 @@ fn hardware(
 /// are isolated, or else the first whose registers can be claimed, which
 /// then shows why it cannot work. A chipset often shares one group between
 /// its USB and SATA controllers, so only test mode, which relaxes the DMA
-/// rules, drives such a controller. Controllers past a gap in the functions
-/// of a device are found too.
+/// rules, drives such a controller. `present` holds every function found,
+/// so controllers past a gap in the functions of a device are found too.
 fn usb_controllers(
     platform: &mut impl Platform,
+    present: &[process::Pci],
     driven: &[Driven],
     claims: &mut pci::Claims,
 ) -> Vec<(process::Object, process::Pci)> {
     for (_, _, pci) in driven {
         platform.isolate(pci);
     }
-    let controllers: Vec<_> = pci::enumerate(platform, true)
-        .into_iter()
+    let controllers: Vec<_> = present
+        .iter()
+        .copied()
         .filter(|pci| pci::is_xhci(platform, pci))
         .collect();
     let mut claim = |platform: &mut _, pci: &process::Pci| {
@@ -1423,7 +1437,7 @@ fn protect(
     claims: &mut pci::Claims,
     hardware: &[Driven],
     probe: Option<(&process::Pci, u64)>,
-    console: bool,
+    (keyboard, serial_line): (bool, Option<u8>),
 ) -> (usize, Vec<(u32, u32)>) {
     let trusted = probe.is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
     let mut isolated = 0_usize;
@@ -1449,10 +1463,8 @@ fn protect(
         .iter()
         .filter_map(|driven| Some((driven.0, interrupt(platform, claims, driven)?)))
         .collect();
-    for line in [Some(KEYBOARD_LINE), console.then_some(SERIAL_LINE)]
-        .into_iter()
-        .flatten()
-    {
+    let lines = [keyboard.then_some(KEYBOARD_LINE), serial_line];
+    for line in lines.into_iter().flatten() {
         match platform.legacy_interrupt(line, INPUT) {
             Some(interrupt) => interrupts.push((INPUT, interrupt)),
             None => break,
@@ -1610,13 +1622,13 @@ fn check_user(
         let _ = write!(platform, " {}={}", file.name, file.data.len());
     }
     let _ = writeln!(platform);
-    let images = images(initrd, &PROCESSES)?;
+    let images = images(initrd, PROCESSES)?;
+    let ids: Vec<u32> = PROCESSES.iter().map(|&(id, ..)| id).collect();
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
-        let ids = PROCESSES.map(|(id, ..)| id);
-        for id in ids {
+        for &id in &ids {
             system.create(id, service(free, &ids, id));
             system.watch(id);
             if id != PONG {
@@ -1628,10 +1640,17 @@ fn check_user(
         system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
         system.set_testing(true);
     });
-    let processes = PROCESSES.map(|(id, name, argument, expected)| {
-        let argument = if id == PING { timed } else { argument };
-        (id, name, argument, expected)
-    });
+    let processes: Vec<_> = PROCESSES
+        .iter()
+        .map(|&(id, name, argument, expected)| {
+            let argument = if id == PING || id == PONG {
+                timed
+            } else {
+                argument
+            };
+            (id, name, argument, expected)
+        })
+        .collect();
     let runs = run_user(platform, &processes, images, timeout)?;
     let distinct = runs.iter().enumerate().all(|(index, run)| {
         runs.iter()
@@ -1650,16 +1669,16 @@ fn check_stress(
     initrd: &'static [u8],
     timeout: u64,
 ) -> Result<usize, UserCheckError> {
-    let images = images(initrd, &STRESS)?;
+    let images = images(initrd, STRESS)?;
+    let ids: Vec<u32> = STRESS.iter().map(|&(id, ..)| id).collect();
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
-        let ids = STRESS.map(|(id, ..)| id);
-        for id in ids {
+        for &id in &ids {
             system.create(id, service(free, &ids, id));
             system.watch(id);
         }
     });
-    run_user(platform, &STRESS, images, timeout).map(|runs| runs.len())
+    run_user(platform, STRESS, images, timeout).map(|runs| runs.len())
 }
 
 fn images(
@@ -1830,6 +1849,11 @@ mod tests {
 
     use super::*;
 
+    const TEST_SERIAL: SerialPort = SerialPort {
+        base: 0x3f8,
+        line: 4,
+    };
+
     #[test]
     fn outside_test_mode_a_run_reports_no_number_the_program_chose() {
         let exited = UserRun {
@@ -1881,7 +1905,7 @@ mod tests {
         config: HashMap<u32, u32>,
         tables: Vec<(u64, u32)>,
         legacy: Vec<(u8, u32)>,
-        routed: bool,
+        lines: Lines,
         masks: HashMap<u32, u32>,
         launched: Vec<(u32, u64)>,
         iommu: Option<Vec<u8>>,
@@ -1891,6 +1915,16 @@ mod tests {
         probed_at: Option<u64>,
         chipset_ports: Vec<(u16, u16)>,
         kernel_registers: Vec<(u64, u64)>,
+    }
+
+    /// The legacy interrupt lines: not routed, routed, or routed on a machine
+    /// without a PS/2 controller.
+    #[derive(Default, PartialEq)]
+    enum Lines {
+        #[default]
+        Unrouted,
+        Routed,
+        NoKeyboard,
     }
 
     #[derive(Default, PartialEq)]
@@ -2041,6 +2075,10 @@ mod tests {
             self.ticks
         }
 
+        fn milliseconds(&self) -> u64 {
+            self.ticks.saturating_mul(250)
+        }
+
         fn wait_for_interrupt(&mut self) {
             self.ticks = self.ticks.saturating_add(1);
         }
@@ -2145,6 +2183,10 @@ mod tests {
             self.chipset_ports.clone()
         }
 
+        fn keyboard_controller(&mut self) -> bool {
+            self.lines != Lines::NoKeyboard
+        }
+
         fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u32> {
             self.tables.push((table, owner));
             (owner != 0).then_some(48)
@@ -2160,7 +2202,7 @@ mod tests {
 
         fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u32> {
             self.legacy.push((line, owner));
-            self.routed.then_some(u32::from(line).saturating_add(50))
+            (self.lines != Lines::Unrouted).then_some(u32::from(line).saturating_add(50))
         }
     }
 
@@ -2183,7 +2225,7 @@ mod tests {
         .into_iter()
         .map(|name| (name, name.as_bytes()))
         .collect();
-        keep(adkos_initrd::archive(&files))
+        keep(adkos_initrd::archive(&files).unwrap())
     }
 
     fn boot(platform: &mut FakePlatform, command_line: &str) -> fmt::Result {
@@ -2223,6 +2265,7 @@ mod tests {
                 loader: &[],
                 install_image: false,
                 install_mode: Some(adkos_bootinfo::STRICT),
+                serial: Some(TEST_SERIAL),
             },
         )
     }
@@ -2247,6 +2290,7 @@ mod tests {
                 loader: &[],
                 install_image: false,
                 install_mode: Some(adkos_bootinfo::STRICT),
+                serial: None,
             };
             log_origin(&mut platform, &boot).unwrap();
             assert_eq!(
@@ -2373,7 +2417,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
@@ -2386,6 +2430,7 @@ mod tests {
             loader: &[],
             install_image: false,
             install_mode: Some(adkos_bootinfo::STRICT),
+            serial: None,
         };
         let summary = start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
         assert!(summary.contains("blocks=0"), "{summary}");
@@ -2455,6 +2500,13 @@ mod tests {
     }
 
     #[test]
+    fn checks_get_ten_seconds_of_ticks() {
+        assert_eq!(check_deadline(4), 40);
+        assert_eq!(check_deadline(100), 1000);
+        assert_eq!(check_deadline(u32::MAX), u64::from(u32::MAX) * 10);
+    }
+
+    #[test]
     fn start_reports_memory_and_checks_frames() {
         let mut platform = FakePlatform::new();
         boot(&mut platform, "selftest").unwrap();
@@ -2470,8 +2522,8 @@ mod tests {
              adkos: check memory ok frames=8\n\
              adkos: check heap ok mapped=0 KiB\n\
              adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
-             adkos: sleeping 4 ticks\n\
-             adkos: woke after 4 ticks\n\
+             adkos: sleeping 1000 ms\n\
+             adkos: woke after 1000 ms\n\
              adkos: check threads ok count=16 cpus=3\n\
              adkos: time threads ms=\n\
              adkos: initrd files=10 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5 stress=6 selftest=8\n\
@@ -2516,7 +2568,7 @@ mod tests {
         boot(&mut platform, "selftest").unwrap();
         assert_eq!(platform.legacy, [(1, INPUT)]);
         let mut routed = FakePlatform {
-            routed: true,
+            lines: Lines::Routed,
             ..FakePlatform::new()
         };
         boot(&mut routed, "selftest").unwrap();
@@ -2525,9 +2577,26 @@ mod tests {
     }
 
     #[test]
+    fn without_a_ps2_controller_input_gets_no_keyboard_ports_or_line() {
+        let mut platform = FakePlatform {
+            lines: Lines::NoKeyboard,
+            user_flaw: Some(UserFlaw::Running),
+            ..FakePlatform::new()
+        };
+        boot(&mut platform, "selftest").unwrap();
+        assert_eq!(platform.legacy, [(4, INPUT)]);
+        assert!(platform.console.contains("adkos: no ps/2 controller\n"));
+        let keyboard = process::Object::Ports {
+            base: terminal::KEYBOARD_PORTS.0,
+            count: 0,
+        };
+        assert!(platform.system.held(INPUT).contains(&keyboard));
+    }
+
+    #[test]
     fn outside_test_mode_the_serial_port_takes_no_keys() {
         let mut routed = FakePlatform {
-            routed: true,
+            lines: Lines::Routed,
             ..FakePlatform::new()
         };
         boot(&mut routed, "").unwrap();
@@ -2540,15 +2609,17 @@ mod tests {
     }
 
     #[test]
-    fn input_keeps_its_handle_numbers_without_the_serial_port() {
-        for console in [false, true] {
-            let mut system = process::System::new();
-            assert!(system.create(INPUT, SERVICE));
-            assert!(system.create(SHELL, SERVICE));
-            let [keys, reader] = system.channel();
-            terminal(&mut system, keys, reader, console);
-            let next = system.grant(INPUT, process::Object::Console, process::Rights::READ);
-            assert_eq!(next, Some(3));
+    fn input_keeps_its_handle_numbers_without_the_keyboard_or_serial_port() {
+        for keyboard in [false, true] {
+            for serial in [None, Some(TEST_SERIAL)] {
+                let mut system = process::System::new();
+                assert!(system.create(INPUT, SERVICE));
+                assert!(system.create(SHELL, SERVICE));
+                let [keys, reader] = system.channel();
+                terminal::grant(&mut system, keys, reader, keyboard, serial);
+                let next = system.grant(INPUT, process::Object::Console, process::Rights::READ);
+                assert_eq!(next, Some(3));
+            }
         }
     }
 
@@ -2655,7 +2726,7 @@ mod tests {
             Err(UserCheckError::Leftovers(1, 0))
         ));
         let mut platform = FakePlatform::new();
-        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
+        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]).unwrap());
         assert!(matches!(
             check_user(&mut platform, missing, 10, 0),
             Err(UserCheckError::MissingProgram("fault"))
@@ -2672,7 +2743,7 @@ mod tests {
             check_stress(&mut platform, initrd(), 10),
             Err(UserCheckError::Unexpected(22, Some(UserOutcome::Exited(1))))
         ));
-        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
+        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]).unwrap());
         assert!(matches!(
             check_stress(&mut FakePlatform::new(), missing, 10),
             Err(UserCheckError::MissingProgram("stress"))
@@ -2707,7 +2778,7 @@ mod tests {
 
     #[test]
     fn fault_options_are_injected_after_the_report() {
-        for (name, fault) in Fault::ALL {
+        for &(name, fault) in Fault::ALL {
             let mut platform = FakePlatform::new();
             let line = std::format!("selftest fault={name}");
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3176,7 +3247,7 @@ mod tests {
 
     #[test]
     fn usb_ids_take_no_other_fixed_id_or_a_launched_one() {
-        let fixed = PROCESSES.iter().chain(&STRESS).map(|entry| entry.0);
+        let fixed = PROCESSES.iter().chain(STRESS).map(|entry| entry.0);
         let services = [DISPLAY, INPUT, SHELL, FILES, NET, ECHO, USERS, SELFTEST];
         let mut taken: Vec<u32> = fixed.chain(services).collect();
         taken.extend((BLOCK..).take(MAX_BLOCKS));
@@ -3229,7 +3300,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
@@ -3242,6 +3313,7 @@ mod tests {
             loader: &[],
             install_image: false,
             install_mode: Some(adkos_bootinfo::STRICT),
+            serial: None,
         };
         start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
         let channels = |id| {
@@ -3266,7 +3338,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: Some(process::Display {
@@ -3286,6 +3358,7 @@ mod tests {
             loader: &[],
             install_image: false,
             install_mode: Some(adkos_bootinfo::STRICT),
+            serial: None,
         };
         start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
         assert!(platform.launched.contains(&(DISPLAY, TEST_MODE)));
@@ -3307,7 +3380,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&[])),
+            initrd: keep(adkos_initrd::archive(&[]).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
@@ -3320,6 +3393,7 @@ mod tests {
             loader: &[],
             install_image: false,
             install_mode: Some(adkos_bootinfo::STRICT),
+            serial: None,
         };
         let _ = start_drivers(&mut platform, &boot, Mode::SelfTest);
         assert!(platform.console.contains("adkos: pci 00:03.0 1022:1485"));
@@ -3408,7 +3482,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 None,
-                false,
+                (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(
@@ -3466,7 +3540,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 None,
-                false,
+                (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert!(!platform.console.contains("test mode"));
@@ -3513,7 +3587,7 @@ mod tests {
         give_registers(&mut platform, &functions[0], PROBE_REGISTERS);
         let claims = &mut pci::Claims::new(&[], Vec::new());
         let claimed = claim_probe(&mut platform, claims, &functions);
-        protect(&mut platform, claims, &[], claimed, false);
+        protect(&mut platform, claims, &[], claimed, (true, None));
         let scenarios = cfg!(feature = "scenarios");
         assert_eq!(platform.probed_at, scenarios.then_some(PROBE_REGISTERS));
     }
@@ -3603,7 +3677,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 Some((&probe, PROBE_REGISTERS)),
-                false,
+                (true, None),
             );
             let distrusted = probed.is_none_or(|(_, blocked)| !blocked);
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
@@ -3645,7 +3719,7 @@ mod tests {
             &mut pci::Claims::new(&[], Vec::new()),
             &[(1, process::Object::Console, disk)],
             Some((&probe, PROBE_REGISTERS)),
-            false,
+            (true, None),
         );
         assert!(platform.config[&command] & 4 != 0);
         assert!(platform.dma == DmaRules::WithoutIommu);
@@ -3676,7 +3750,7 @@ mod tests {
             };
             let hardware = [(BLOCK, process::Object::Console, disk)];
             let claims = &mut pci::Claims::new(&[], Vec::new());
-            let (isolated, _) = protect(&mut platform, claims, &hardware, None, false);
+            let (isolated, _) = protect(&mut platform, claims, &hardware, None, (true, None));
             assert_eq!(isolated, 0);
             assert!(
                 platform
@@ -3714,7 +3788,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 None,
-                false,
+                (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(platform.config[&command] & 2 != 0, allowed);

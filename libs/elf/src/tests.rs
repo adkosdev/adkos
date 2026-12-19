@@ -191,6 +191,36 @@ fn rejects_overlapping_segments() {
     );
 }
 
+/// Parses a code segment of `code_size` bytes at 0x1000 and a data segment
+/// of `data_size` bytes at `data`, in both orders, and gives whether each
+/// order was accepted.
+fn code_and_data(code_size: u64, data: u64, data_size: u64) -> [bool; 2] {
+    let code = || load(CODE, 0x100, 0x1000, 0x10, code_size);
+    let data = || load(DATA, 0x110, data, 0, data_size);
+    [[code(), data()], [data(), code()]].map(|headers| {
+        match Executable::parse(&image(0x1000, &headers, 0x20), Machine::X86_64) {
+            Ok(_) => true,
+            Err(error) => {
+                assert_eq!(error, Error::SegmentsOverlap);
+                false
+            }
+        }
+    })
+}
+
+#[test]
+fn rejects_segments_that_share_a_page() {
+    assert_eq!(code_and_data(0x10, 0x1ff0, 0x10), [false; 2]);
+    assert_eq!(code_and_data(0x1001, 0x2000, 0x10), [false; 2]);
+    assert_eq!(code_and_data(0x1000, 0x2000, 0x10), [true; 2]);
+}
+
+#[test]
+fn an_empty_segment_takes_the_page_it_starts_in_unless_it_starts_a_page() {
+    assert_eq!(code_and_data(0x10, 0x1800, 0), [false; 2]);
+    assert_eq!(code_and_data(0x10, 0x2000, 0), [true; 2]);
+}
+
 #[test]
 fn rejects_entry_points_outside_executable_code() {
     let in_data = image(
@@ -215,10 +245,39 @@ fn rejects_entry_points_outside_executable_code() {
 #[test]
 fn rejects_program_header_tables_past_the_end_of_the_file() {
     let mut bytes = kernel_like();
-    bytes[56] = 200;
+    bytes[56] = 13;
     assert_eq!(
         Executable::parse(&bytes, Machine::X86_64).unwrap_err(),
         Error::Truncated
+    );
+}
+
+/// `kernel_like` with its two program headers moved to a table of `count`
+/// at the end of the file, the rest of them empty.
+fn with_program_headers(count: usize) -> Vec<u8> {
+    let mut bytes = kernel_like();
+    let table = bytes.len();
+    let kept = bytes[HEADER_SIZE..HEADER_SIZE + 2 * PROGRAM_HEADER_SIZE].to_vec();
+    bytes.extend_from_slice(&kept);
+    let end = count
+        .checked_mul(PROGRAM_HEADER_SIZE)
+        .and_then(|size| size.checked_add(table))
+        .unwrap();
+    bytes.resize(end, 0);
+    bytes[32..40].copy_from_slice(&u64::try_from(table).unwrap().to_le_bytes());
+    bytes[56..58].copy_from_slice(&u16::try_from(count).unwrap().to_le_bytes());
+    bytes
+}
+
+#[test]
+fn accepts_exactly_the_bound_of_program_headers() {
+    let at_bound = with_program_headers(MAX_PROGRAM_HEADERS);
+    let executable = Executable::parse(&at_bound, Machine::X86_64).unwrap();
+    assert_eq!(executable.segments().count(), 2);
+    let past_bound = with_program_headers(MAX_PROGRAM_HEADERS + 1);
+    assert_eq!(
+        Executable::parse(&past_bound, Machine::X86_64).unwrap_err(),
+        Error::TooManyProgramHeaders
     );
 }
 
@@ -272,8 +331,18 @@ fn position_independent(kind: u64, target: u64) -> Vec<u8> {
 }
 
 #[test]
+fn the_x86_64_values_are_the_abi_s() {
+    assert_eq!(
+        Machine::X86_64.relative_relocation(),
+        8,
+        "R_X86_64_RELATIVE"
+    );
+    assert_eq!(Machine::X86_64.page_size().get(), 4096);
+}
+
+#[test]
 fn reads_relative_relocations_of_position_independent_executables() {
-    let bytes = position_independent(RELOCATION_RELATIVE, 0x1080);
+    let bytes = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
     let executable = Executable::parse(&bytes, Machine::X86_64).unwrap();
     assert!(executable.relocatable());
     assert_eq!(
@@ -291,8 +360,8 @@ fn reads_relative_relocations_of_position_independent_executables() {
 fn rejects_other_relocations_and_targets_outside_writable_segments() {
     for (kind, target) in [
         (1, 0x1080),
-        (RELOCATION_RELATIVE, 0x10),
-        (RELOCATION_RELATIVE, 0x10fc),
+        (Machine::X86_64.relative_relocation(), 0x10),
+        (Machine::X86_64.relative_relocation(), 0x10fc),
     ] {
         assert_eq!(
             Executable::parse(&position_independent(kind, target), Machine::X86_64).unwrap_err(),
@@ -303,7 +372,7 @@ fn rejects_other_relocations_and_targets_outside_writable_segments() {
 
 #[test]
 fn finds_the_range_made_read_only_after_relocation() {
-    let bytes = position_independent(RELOCATION_RELATIVE, 0x1080);
+    let bytes = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
     let executable = Executable::parse(&bytes, Machine::X86_64).unwrap();
     assert_eq!(executable.read_only_after_relocation(), None);
     let mut bytes = image(
@@ -348,12 +417,36 @@ fn an_entry_point_just_past_the_code_is_rejected() {
 }
 
 #[test]
+fn rejects_relocations_the_loaders_do_not_apply() {
+    for (tag, value) in [
+        (TAG_REL, 0x1040),
+        (TAG_TEXT_RELOCATIONS, 0),
+        (TAG_PLT_RELOCATIONS, 0x1040),
+        (TAG_RELR, 0x1040),
+        (TAG_FLAGS, FLAG_TEXT_RELOCATIONS),
+    ] {
+        let mut bytes = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
+        bytes[0x170..0x178].copy_from_slice(&tag.to_le_bytes());
+        bytes[0x178..0x180].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(
+            Executable::parse(&bytes, Machine::X86_64).unwrap_err(),
+            Error::UnsupportedRelocation,
+            "tag {tag}"
+        );
+    }
+    let mut bound_now = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
+    bound_now[0x170..0x178].copy_from_slice(&TAG_FLAGS.to_le_bytes());
+    bound_now[0x178..0x180].copy_from_slice(&8u64.to_le_bytes());
+    assert!(Executable::parse(&bound_now, Machine::X86_64).is_ok());
+}
+
+#[test]
 fn the_dynamic_table_ends_at_its_end_tag_and_checks_the_entry_size() {
-    let mut ended = position_independent(RELOCATION_RELATIVE, 0x1080);
+    let mut ended = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
     ended[0x140..0x148].copy_from_slice(&TAG_END.to_le_bytes());
     let executable = Executable::parse(&ended, Machine::X86_64).unwrap();
     assert_eq!(executable.relocations().count(), 0);
-    let mut narrow = position_independent(RELOCATION_RELATIVE, 0x1080);
+    let mut narrow = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
     narrow[0x168..0x170].copy_from_slice(&16u64.to_le_bytes());
     assert_eq!(
         Executable::parse(&narrow, Machine::X86_64).unwrap_err(),

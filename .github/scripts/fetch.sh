@@ -13,8 +13,8 @@ case $#:${1-} in
         ;;
 esac
 for workspace in . fuzz loom; do
-    cargo fetch --locked --manifest-path "$workspace/Cargo.toml"
+    "$(dirname "$0")/retry.sh" cargo fetch --locked --manifest-path "$workspace/Cargo.toml"
     if [ "${1-}" = advisories ]; then
-        cargo deny --manifest-path "$workspace/Cargo.toml" fetch db index
+        "$(dirname "$0")/retry.sh" cargo deny --manifest-path "$workspace/Cargo.toml" fetch db index
     fi
 done
