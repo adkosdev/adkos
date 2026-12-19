@@ -92,8 +92,10 @@ Every Miri job uploads its cargo-nextest JUnit report (`miri-junit-<n>`);
 runners drift apart. A cargo-nextest test fails with its name once it passes its limit: five
 minutes, or three times its listed time for a test the file lists, never
 more than 30 minutes, so one test that hangs under Miri cannot use up its
-runner's 45-minute job. A new test that needs more than five minutes under
-Miri gets its line in `xtask/miri-times.txt` in the same pull request.
+runner's 45-minute job. A test the file does not list that takes over 100
+seconds, a third of the default limit, fails the run with its name, so a new
+slow test is made cheaper or gets its line in `xtask/miri-times.txt` in the
+same pull request, before it reaches the limit on a busy runner.
 The shared setup action (`.github/actions/setup`) first prints the
 runner's CPU model, its cores and the time it takes to hash 256 MiB (about
 300 ms on a usual runner), so every job that uses it names its machine. On a

@@ -53,6 +53,19 @@ const LISTED_SECONDS: f64 = 30.0;
 
 const TIMES: &str = "xtask/miri-times.txt";
 
+/// Where cargo-nextest writes the `JUnit` report of a Miri run, under the
+/// target directory.
+const JUNIT: &str = "nextest/default-miri/junit.xml";
+
+/// The seconds past which a test `TIMES` does not list fails the run: a
+/// third of the default limit, the margin `LIMIT_FACTOR` gives listed tests.
+const UNLISTED_SECONDS: f64 = 100.0;
+
+const _: () = assert!(
+    DEFAULT_LIMIT_MINUTES * 60 / LIMIT_FACTOR == 100,
+    "UNLISTED_SECONDS is a third of the default limit"
+);
+
 /// How many times its listed time a slow test may take before it fails,
 /// for runners slower than the slowest one measured.
 const LIMIT_FACTOR: u64 = 3;
@@ -171,7 +184,7 @@ pub fn miri(options: &Options) -> Result {
     tests.arg("--config-file").arg(config);
     let status = tests.status()?;
     let tested = if status.success() {
-        Ok(())
+        check_listed(&times)
     } else {
         Err(format!(
             "cargo miri nextest run failed with {status}\nif a tool is missing, miri needs cargo-nextest and: rustup toolchain install {toolchain} --component miri"
@@ -184,6 +197,35 @@ pub fn miri(options: &Options) -> Result {
     let mut doc_tests = nightly_cargo(&toolchain);
     doc_tests.args(["miri", "test", "--doc"]).args(&packages);
     tested.and(run(&mut doc_tests))
+}
+
+/// Fails when a test `TIMES` does not list took more than
+/// `UNLISTED_SECONDS` in this run: the split counts it as `DEFAULT_SECONDS`
+/// and gives it the default limit, so on a busy runner it ends up last and
+/// times out.
+fn check_listed(times: &BTreeMap<Test, u32>) -> Result {
+    let report = build::target_directory().join(JUNIT);
+    let slow = unlisted(&junit_times(&read(&report)?)?, times);
+    if slow.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{TIMES} does not list these tests, which took over {UNLISTED_SECONDS} s under Miri: {}\n\
+         make them cheaper, or list them with `cargo xtask miri-times {}`",
+        slow.join(", "),
+        report.display()
+    )
+    .into())
+}
+
+/// The tests of `measured` that took over `UNLISTED_SECONDS` and `times`
+/// does not list, with their seconds.
+fn unlisted(measured: &[(Test, f64)], times: &BTreeMap<Test, u32>) -> Vec<String> {
+    measured
+        .iter()
+        .filter(|(test, seconds)| *seconds > UNLISTED_SECONDS && !times.contains_key(test))
+        .map(|((binary, name), seconds)| format!("{binary} {name} ({seconds:.0} s)"))
+        .collect()
 }
 
 /// `cargo xtask miri-packages <rev>`: the packages with Miri tests that
@@ -419,6 +461,17 @@ mod tests {
 
     fn test(binary: &str, name: &str) -> Test {
         (binary.to_owned(), name.to_owned())
+    }
+
+    #[test]
+    fn only_slow_tests_the_file_does_not_list_fail_the_run() {
+        let times: BTreeMap<Test, u32> = [(test("b", "listed"), 200)].into();
+        let measured = [
+            (test("b", "listed"), 400.0),
+            (test("b", "quick"), UNLISTED_SECONDS),
+            (test("b", "slow"), UNLISTED_SECONDS + 1.0),
+        ];
+        assert_eq!(unlisted(&measured, &times), ["b slow (101 s)"]);
     }
 
     #[test]
