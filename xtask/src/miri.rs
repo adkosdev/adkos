@@ -659,6 +659,63 @@ mod tests {
         assert!(junit_times(r#"<testcase name="t" time="1"/>"#).is_err());
     }
 
+    /// The most seconds one test may take under Miri on a ci-full runner, a
+    /// third of `MAX_LIMIT_MINUTES`, so a runner three times slower than the
+    /// slowest measured still ends it: a test past it shrinks its cases under
+    /// `cfg(miri)`, as the others do, or splits.
+    const MAX_SECONDS: u64 = MAX_LIMIT_MINUTES * 60 / LIMIT_FACTOR;
+
+    /// The tests `TIMES` still lists past `MAX_SECONDS`, by binary id and name,
+    /// in Known debt; the list only shrinks.
+    const OVER_MAX_SECONDS: &[(&str, &str)] = &[
+        ("adkos-secure-boot", "tests::staging_refuses_bad_plans"),
+        (
+            "adkos-fs",
+            "tests::every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file",
+        ),
+        (
+            "adkos-console",
+            "tests::any_byte_stream_stays_inside_the_grid",
+        ),
+        (
+            "adkos-fs",
+            "tests::an_older_block_or_tree_node_fails_to_read",
+        ),
+        (
+            "adkos-fs",
+            "tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit",
+        ),
+        (
+            "adkos-fs",
+            "tests::an_older_journal_put_back_is_not_replayed",
+        ),
+    ];
+
+    #[test]
+    fn no_test_takes_more_than_a_third_of_the_longest_limit() -> Result {
+        let times = read_times(&std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("miri-times.txt"),
+        )?)?;
+        let over: Vec<(&str, &str)> = times
+            .iter()
+            .filter(|(_, seconds)| u64::from(**seconds) > MAX_SECONDS)
+            .map(|((binary, name), _)| (binary.as_str(), name.as_str()))
+            .collect();
+        for test in &over {
+            assert!(
+                OVER_MAX_SECONDS.contains(test),
+                "{test:?} takes over {MAX_SECONDS} s under Miri: shrink it under `cfg(miri)`"
+            );
+        }
+        for test in OVER_MAX_SECONDS {
+            assert!(
+                over.contains(test),
+                "{test:?} is back under {MAX_SECONDS} s: take it out of `OVER_MAX_SECONDS`"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn the_times_file_reads_and_names_only_miri_packages() -> Result {
         let times = read_times(&std::fs::read_to_string(

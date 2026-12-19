@@ -20,7 +20,7 @@ with a protective MBR, the same on x86-64 and, once its loader exists, AArch64:
 | Partition | Type | Size | Holds |
 | --- | --- | --- | --- |
 | ESP | EFI system | 64 MiB | FAT32 with the loader at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`; `BOOTAA64.EFI` once the AArch64 loader exists) and nothing else |
-| Base slot A, B | adkos base slot | 256 MiB each | A signed release, as [base slots](boot.md#base-slots-ab) describe, now with its loader |
+| Base slot A, B | adkos base slot | 256 MiB each | A signed release, as [base slots](boot/loader.md#base-slots-ab) describe, now with its loader |
 | Staging | adkos staging | 4 MiB | What the running system leaves for the loader to apply (below) |
 | Data | adkos data | the rest | The encrypted volume (`adkos-crypt4`), as on a whole disk today |
 
