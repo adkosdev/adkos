@@ -3,9 +3,12 @@
 //!
 //! A file already past the default caps itself with a first line of the form
 //! `<!-- line-limit: N -->`. The cap may not leave more than `SLACK` lines
-//! unused, so it falls as the file is split and never climbs back unnoticed.
+//! unused, so it falls as the file is split, and against a base revision it
+//! may only fall: a change cannot add a cap or raise one to let a file grow.
 
-use crate::Result;
+use std::path::Path;
+
+use crate::{Result, size};
 
 const DEFAULT_LIMIT: usize = 800;
 const SLACK: usize = 50;
@@ -25,6 +28,50 @@ pub fn check(texts: &[(String, String)]) -> Result {
         Ok(())
     } else {
         Err(format!("documentation size:\n{}", problems.join("\n")).into())
+    }
+}
+
+/// Fails with each Markdown file of `texts` whose cap is new or higher than
+/// at the `base` revision, read from the repository at `workspace`.
+pub fn check_against(workspace: &Path, texts: &[(String, String)], base: &str) -> Result {
+    let problems: Vec<String> = texts
+        .iter()
+        .filter(|(path, _)| is_markdown(path))
+        .filter_map(|(path, text)| {
+            let cap = first_cap(text)?;
+            let before = size::git(workspace, &["show", &format!("{base}:{path}")]).ok();
+            raised(cap, before.as_deref().and_then(first_cap))
+                .map(|problem| format!("{path}: {problem}"))
+        })
+        .collect();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "documentation size against {base}:\n{}",
+            problems.join("\n")
+        )
+        .into())
+    }
+}
+
+/// The cap a text's first line declares, if it declares a well-formed one.
+fn first_cap(text: &str) -> Option<usize> {
+    declared_cap(text.lines().next().unwrap_or(""))
+        .ok()
+        .flatten()
+}
+
+/// Why a file's `cap` is not allowed against its cap at the base, if it is not.
+fn raised(cap: usize, base: Option<usize>) -> Option<String> {
+    match base {
+        None => Some(format!(
+            "adds a cap of {cap}: split it by topic to {DEFAULT_LIMIT} lines instead"
+        )),
+        Some(base) if cap > base => Some(format!(
+            "raises its cap from {base} to {cap}: split it by topic instead"
+        )),
+        Some(_) => None,
     }
 }
 
@@ -130,6 +177,14 @@ mod tests {
     #[test]
     fn refuses_a_cap_within_the_default() {
         assert!(check_text(&text_of("<!-- line-limit: 800 -->", 10)).is_err());
+    }
+
+    #[test]
+    fn a_cap_may_only_fall_against_the_base() {
+        assert!(raised(1000, Some(1000)).is_none());
+        assert!(raised(900, Some(1000)).is_none());
+        assert!(raised(1001, Some(1000)).is_some());
+        assert!(raised(1000, None).is_some());
     }
 
     #[test]
