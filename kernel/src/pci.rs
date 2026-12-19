@@ -22,15 +22,17 @@ const ROM_ENABLE: u32 = 1;
 const ABSENT: u16 = 0xffff;
 const MULTIFUNCTION: u32 = 0x80 << 16;
 const IO_SPACE: u32 = 1;
-/// Ports below this belong to the chipset: PCI configuration, timers,
-/// interrupt controllers, serial, PS/2 and ACPI.
-const FIRST_DEVICE_PORT: u16 = 0x1000;
 const BUS_MASTER: u32 = 1 << 2;
 const MEMORY_SPACE: u32 = 1 << 1;
 const CAPABILITIES: u32 = 1 << 20;
 const CAPABILITY_POINTER: u8 = 0x34;
 const MSIX: u32 = 0x11;
 const MSI: u32 = 0x05;
+const VENDOR_SPECIFIC: u32 = 0x09;
+/// The `cfg_type` of a virtio PCI capability that locates the common
+/// configuration (Virtio 1.2, 4.1.4 "Virtio Structure PCI Capabilities").
+const VIRTIO_COMMON: u32 = 1;
+const VIRTIO_CAPABILITY_SIZE: u16 = 16;
 const MSI_ENABLE: u32 = 1 << 16;
 const MSI_WIDE: u32 = 1 << 23;
 const MSI_MULTIPLE: u32 = 0b111 << 20;
@@ -239,35 +241,6 @@ fn each_function_on<P: Config>(
             found(platform, pci);
         }
     }
-}
-
-/// Sizes BAR 0 as an I/O range with the device's I/O decoding off, and
-/// leaves it off for [`decode_io`] to turn on once the range is claimed. A
-/// range below port `0x1000`, past port `0xffff` or whose size is not
-/// a power of two is refused, so a device cannot hand its driver the
-/// chipset's ports.
-pub fn size_io(platform: &mut impl Config, pci: &Pci) -> Option<(u16, u16)> {
-    let bar = Bar(read(platform, pci, BAR0));
-    if !bar.is_io() {
-        return None;
-    }
-    let command = read_command(platform, pci);
-    write_command(platform, pci, command & !IO_SPACE);
-    platform.pci_write(address(pci, BAR0), u32::MAX);
-    let mask = Bar(read(platform, pci, BAR0)).port();
-    platform.pci_write(address(pci, BAR0), bar.0);
-    let base = u16::try_from(bar.port()).ok()?;
-    let count = u16::try_from(mask.wrapping_neg() & 0xffff)
-        .ok()
-        .filter(|count| count.is_power_of_two())?;
-    (base >= FIRST_DEVICE_PORT && base.checked_add(count.saturating_sub(1)).is_some())
-        .then_some((base, count))
-}
-
-/// Turns on the device's I/O decoding.
-pub fn decode_io(platform: &mut impl Config, pci: &Pci) {
-    let command = read_command(platform, pci);
-    write_command(platform, pci, command | IO_SPACE);
 }
 
 /// Sizes memory BAR `bar`. The device's memory and I/O decoding stay off,
@@ -523,6 +496,17 @@ impl Claims {
 /// Finds the capability `id` and its header, if its `size` bytes fit in the
 /// standard config space.
 fn capability(platform: &mut impl Config, pci: &Pci, id: u32, size: u16) -> Option<(u8, u32)> {
+    capability_where(platform, pci, (id, size), |_| true)
+}
+
+/// Finds the first capability `id` whose header is `wanted`, if its `size`
+/// bytes fit in the standard config space.
+fn capability_where(
+    platform: &mut impl Config,
+    pci: &Pci,
+    (id, size): (u32, u16),
+    wanted: impl Fn(u32) -> bool,
+) -> Option<(u8, u32)> {
     if read(platform, pci, COMMAND) & CAPABILITIES == 0 {
         return None;
     }
@@ -532,12 +516,30 @@ fn capability(platform: &mut impl Config, pci: &Pci, id: u32, size: u16) -> Opti
             return None;
         }
         let header = read(platform, pci, at);
-        if header & 0xff == id {
+        if header & 0xff == id && wanted(header) {
             return (u16::from(at).saturating_add(size) <= CONFIG_SIZE).then_some((at, header));
         }
         at = ((header >> 8) & 0xfc) as u8;
     }
     None
+}
+
+/// Where a modern virtio device keeps its common configuration: the BAR
+/// register, and the offset and length inside that BAR. A legacy-only
+/// device has none.
+pub fn virtio_common(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64, u64)> {
+    let wanted = |header: u32| header >> 24 == VIRTIO_COMMON;
+    let (at, _) = capability_where(
+        platform,
+        pci,
+        (VENDOR_SPECIFIC, VIRTIO_CAPABILITY_SIZE),
+        wanted,
+    )?;
+    let bar = (read(platform, pci, at.saturating_add(4)) & 0xff) as u8;
+    let offset = read(platform, pci, at.saturating_add(8));
+    let length = read(platform, pci, at.saturating_add(12));
+    let register = BAR0.saturating_add(bar.saturating_mul(4));
+    (register <= LAST_BAR).then_some((register, offset.into(), length.into()))
 }
 
 /// The offset of the MSI-X capability of `pci` and the address of the first

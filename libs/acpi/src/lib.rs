@@ -23,23 +23,6 @@ pub const MAX_IO_APICS: usize = 4;
 pub const ISA_LINES: usize = 16;
 const ENABLED: u32 = 1;
 const PM_TIMER_BLOCK: usize = 76;
-/// The FADT's fixed hardware port blocks as the offsets of their legacy form, of their extended
-/// (generic address) form, which takes precedence, and of their length: the first and second
-/// power management event blocks, the first and second control blocks, the second power
-/// management control block, the PM timer and the two general purpose event blocks.
-const PORT_BLOCKS: [(usize, usize, usize); 8] = [
-    (56, 148, 88),
-    (60, 160, 88),
-    (64, 172, 89),
-    (68, 184, 89),
-    (72, 196, 90),
-    (76, 208, 91),
-    (80, 220, 92),
-    (84, 232, 93),
-];
-/// Chipsets group their power management ports in blocks of this many; on Intel the block that
-/// holds the first event block also holds the TCO watchdog.
-const PORT_BLOCK_ALIGN: u64 = 0x80;
 const ADDRESS_SIZE: usize = 12;
 const FADT_FLAGS: usize = 112;
 const EXTENDED_PM_TIMER: usize = 208;
@@ -721,35 +704,6 @@ fn has_keyboard_controller(fadt: &[u8]) -> bool {
     let revision = fadt.get(FADT_REVISION).copied().unwrap_or(0);
     let flags = u16_at(fadt, BOOT_FLAGS);
     revision < BOOT_FLAGS_REVISION || flags.is_none_or(|flags| flags & KEYBOARD_CONTROLLER != 0)
-}
-
-/// The I/O ports of the chipset's power management, timer and general purpose event blocks the
-/// FADT lists, each as a base and a count rounded out to whole 128-port blocks; `(0, 0)` for a
-/// block the table does not list.
-pub fn chipset_ports(memory: &impl PhysicalMemory, rsdp: u64) -> Result<[(u16, u16); 8], Error> {
-    Ok(find(memory, rsdp, *b"FACP")?.map_or([(0, 0); 8], |(fadt, _)| parse_ports(fadt)))
-}
-
-fn parse_ports(fadt: &[u8]) -> [(u16, u16); 8] {
-    PORT_BLOCKS.map(|(legacy, extended, length)| port_block(fadt, legacy, extended, length))
-}
-
-/// One FADT port block as a base and a count of ports rounded out to whole
-/// blocks, or `(0, 0)`. The base is at most `u16::MAX` and the length at
-/// most 255, so the arithmetic below never saturates.
-fn port_block(fadt: &[u8], legacy: usize, extended: usize, length: usize) -> (u16, u16) {
-    let base = io_port(fadt, extended, legacy);
-    let length = u64::from(fadt.get(length).copied().unwrap_or(0));
-    if base == 0 || length == 0 || base > u64::from(u16::MAX) {
-        return (0, 0);
-    }
-    let start = base & !(PORT_BLOCK_ALIGN - 1);
-    let end = base
-        .saturating_add(length)
-        .next_multiple_of(PORT_BLOCK_ALIGN)
-        .min(0x1_0000);
-    let count = u16::try_from(end.saturating_sub(start)).unwrap_or(u16::MAX);
-    (u16::try_from(start).unwrap_or(0), count)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

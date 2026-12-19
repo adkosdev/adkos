@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 619 code lines
+//! Size: at most 624 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -266,10 +266,23 @@ impl Platform for Machine {
         ranges
     }
 
-    fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
-        let mut ports = fadt::chipset_ports();
-        ports.extend(console::ports());
-        ports
+    fn read_indexed_register(&mut self, select: u64, index: u32) -> Option<u32> {
+        map_register_page(select).map(|select| {
+            let select = with_exposed_provenance_mut::<u32>(select as usize);
+            // SAFETY: the kernel checked that both registers lie in one page of the device's claimed registers, mapped uncached.
+            unsafe {
+                select.write_volatile(index.to_le());
+                u32::from_le(select.add(1).read_volatile())
+            }
+        })
+    }
+
+    fn bypass_iommu(&mut self, pci: &adkos_kernel::process::Pci) {
+        iommu::bypass(pci);
+    }
+
+    fn bypasses_iommu(&mut self, pci: &adkos_kernel::process::Pci) -> bool {
+        iommu::bypasses(pci)
     }
 
     fn keyboard_controller(&mut self) -> bool {

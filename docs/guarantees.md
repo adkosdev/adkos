@@ -157,11 +157,15 @@ the shared check once instead of every scenario.
   `scenario refuses_dma_without_interrupt_remapping`,
   `scenario refuses_dma_without_an_iommu`,
   `scenario stops_on_a_pci_segment_other_than_0`.
-- A virtio device, whose DMA can bypass the IOMMU, is never counted as
-  isolated and gets DMA only in test mode or without an IOMMU:
-  `kernel/src/lib.rs::a_legacy_virtio_device_is_never_called_isolated_and_gets_dma_only_in_test_mode`,
-  `scenario refuses_dma_to_legacy_virtio_behind_an_iommu`,
-  `scenario uses_the_network_in_test_mode`.
+- A virtio device without `VIRTIO_F_ACCESS_PLATFORM`, whose DMA bypasses the IOMMU, is never counted
+  as isolated and gets DMA only in test mode or without an IOMMU; one with it is isolated like any
+  other, a legacy-only one gets no driver, and a driver reads only its own device's configuration:
+  `kernel/src/lib.rs::a_virtio_device_that_bypasses_the_iommu_is_never_called_isolated_and_gets_dma_only_in_test_mode`,
+  `kernel/src/lib.rs::only_a_virtio_device_without_access_platform_is_marked_as_bypassing_the_iommu`,
+  `kernel/src/lib.rs::a_legacy_only_virtio_device_gets_no_driver_and_keeps_its_registers_reserved`,
+  `kernel/src/process/tests.rs::a_driver_reads_only_its_own_devices_configuration_and_never_past_its_end`,
+  `user/src/tests.rs::a_virtio_layout_lies_in_the_common_configuration_s_bar_and_registers`,
+  `scenario refuses_dma_to_virtio_that_bypasses_the_iommu`, `scenario drives_modern_virtio_behind_an_iommu`, `scenario uses_the_network_in_test_mode`.
 - Once the DMA probe sees an IOMMU let a stray DMA through, or cannot run
   on a machine with an IOMMU, no driven device gets DMA outside test mode
   (without an IOMMU, the `no-iommu` mode keeps its DMA), and every page fault
@@ -460,7 +464,7 @@ the shared check once instead of every scenario.
   disk off but NVMe and AHCI ones, and its shell waits for the report; a normal boot
   starts them:
   `kernel/src/lib.rs::test_mode_starts_no_files_or_users`,
-  `kernel/src/lib.rs::test_mode_leaves_every_virtio_disk_off`,
+  `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
   `scenario shows_every_check_in_selftest`.
 - In test mode `xhci`, `nvme` and `ahci` show the IOMMU blocking a DMA of
   their controller at an address no domain maps; `nvme` and `ahci` start

@@ -16,8 +16,6 @@ use adkos_kernel::SerialPort;
 use crate::arch::Serial;
 use crate::{Firmware, Machine, slice, sync};
 
-/// The I/O ports of a 16550, which no driver may be granted while it is the console.
-const PORTS: u16 = 8;
 /// The registers the kernel uses, from the data register to the scratch register.
 const REGISTERS: u64 = 8;
 
@@ -79,14 +77,6 @@ pub fn registers() -> Option<(u64, u64)> {
             Some((address, u64::from(stride).saturating_mul(REGISTERS)))
         }
         UartRegisters::Ports(_) => None,
-    }
-}
-
-/// The console's I/O ports, which no driver may be granted.
-pub fn ports() -> Option<(u16, u16)> {
-    match (*CONSOLE.lock())?.registers {
-        UartRegisters::Ports(base) => Some((base, PORTS)),
-        UartRegisters::Memory { .. } => None,
     }
 }
 

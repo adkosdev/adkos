@@ -381,9 +381,10 @@ pub fn pressure_level(handle: u64) -> Result<u64, Error> {
     Ok(u64::from_le_bytes(level))
 }
 
-/// Copies bytes of a boot record (the boot log, the TPM event log or the
-/// loader) from `offset` into `buffer`, up to 4 KiB, through the record's
-/// handle, and returns how many; 0 at its end.
+/// Copies bytes of a record (the boot log, the TPM event log, the loader or
+/// the configuration space of the caller's device) from `offset` into
+/// `buffer`, up to 4 KiB, through the record's handle, and returns how many;
+/// 0 at its end.
 pub fn read_record(handle: u64, offset: u64, buffer: &mut [u8]) -> Result<usize, Error> {
     let len = checked(
         call::READ,
@@ -832,6 +833,11 @@ impl Registers {
             .then(|| self.base.wrapping_add(offset / 4))
     }
 
+    fn half(&self, offset: usize) -> Option<*mut u16> {
+        (offset.is_multiple_of(2) && offset.checked_add(2)? <= self.len)
+            .then(|| self.base.cast::<u16>().wrapping_add(offset / 2))
+    }
+
     fn byte(&self, offset: usize) -> Option<*mut u8> {
         (offset < self.len).then(|| self.base.cast::<u8>().wrapping_add(offset))
     }
@@ -850,17 +856,35 @@ impl Registers {
         }
     }
 
+    /// The little-endian 16-bit register at `offset`.
+    #[must_use]
+    pub fn read_u16(&self, offset: usize) -> u16 {
+        self.half(offset).map_or(u16::MAX, |register| {
+            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
+            u16::from_le(unsafe { register.read_volatile() })
+        })
+    }
+
+    pub fn write_u16(&mut self, offset: usize, value: u16) {
+        if let Some(register) = self.half(offset) {
+            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
+            unsafe { register.write_volatile(value.to_le()) };
+        }
+    }
+
+    /// The little-endian 32-bit register at `offset`.
     #[must_use]
     pub fn read(&self, offset: usize) -> u32 {
-        // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
-        self.register(offset)
-            .map_or(u32::MAX, |register| unsafe { register.read_volatile() })
+        self.register(offset).map_or(u32::MAX, |register| {
+            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
+            u32::from_le(unsafe { register.read_volatile() })
+        })
     }
 
     pub fn write(&mut self, offset: usize, value: u32) {
         if let Some(register) = self.register(offset) {
             // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
-            unsafe { register.write_volatile(value) };
+            unsafe { register.write_volatile(value.to_le()) };
         }
     }
 }

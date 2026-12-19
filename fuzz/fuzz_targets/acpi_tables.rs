@@ -22,10 +22,10 @@
 //! only those on segment 0. What the kernel then touches must stay inside
 //! what it can reach: every PCI configuration dword it would read through
 //! the ECAM regions it keeps lies inside those regions, above the first MiB,
-//! below the physical window and outside memory; the chipset's port blocks
-//! and a console UART behind ports end within the 64 Ki ports; a UART's
-//! divisor is never 0 and its interrupt line is a PC-AT one; and as many
-//! I/O APICs are kept as were listed, up to the most that fit.
+//! below the physical window and outside memory; a console UART behind
+//! ports ends within the 64 Ki ports; a UART's divisor is never 0 and its
+//! interrupt line is a PC-AT one; and as many I/O APICs are kept as were
+//! listed, up to the most that fit.
 #![no_main]
 
 use std::collections::BTreeMap;
@@ -213,20 +213,12 @@ fn check_topology(memory: &Memory) {
     }
 }
 
-/// The FADT's timer and port blocks stay inside the port space.
+/// The FADT's timer has a port.
 fn check_fadt(memory: &Memory) {
     if let Ok(Some(timer)) = adkos_acpi::pm_timer(memory, RSDP) {
         assert_ne!(timer.port, 0);
     }
     let _ = adkos_acpi::keyboard_controller(memory, RSDP);
-    if let Ok(blocks) = adkos_acpi::chipset_ports(memory, RSDP) {
-        for (base, count) in blocks {
-            assert!(
-                u32::from(base) + u32::from(count) <= PORTS,
-                "{base:#x} {count}"
-            );
-        }
-    }
 }
 
 /// A console UART the kernel can drive: registers that do not wrap, ports

@@ -70,6 +70,7 @@ pub const fn kernel_pages(quota: Quota) -> u64 {
 
 /// Pages no charge may take, kept for the kernel itself.
 pub const RESERVE_PAGES: u64 = 2048;
+pub use adkos_abi::CONFIG_BYTES;
 const LAUNCH_SHARE: u64 = 4;
 /// The most messages one sender keeps queued in one direction of a
 /// channel. A peer that reads slowly then holds at most this many of the
@@ -142,6 +143,9 @@ pub enum Record {
     EventLog,
     /// The loader the release signature covers.
     Loader,
+    /// The first 256 bytes of the configuration space of the reader's own
+    /// device, which a driver reads to find its registers.
+    Config,
 }
 
 #[derive(Debug, Clone)]
@@ -267,6 +271,8 @@ pub trait UserAccess {
     /// way are dropped. `Error::NotFound` when no IOMMU unit serves
     /// `device`.
     fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error>;
+    /// The first [`CONFIG_BYTES`] bytes of `device`'s configuration space.
+    fn device_config(&mut self, device: Pci) -> [u8; CONFIG_BYTES];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

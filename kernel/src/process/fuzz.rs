@@ -105,6 +105,9 @@ impl UserAccess for Machine {
     fn blocked_dma(&mut self, _: Pci) -> Result<Option<u64>, Error> {
         Ok(Some(0x8_0000))
     }
+    fn device_config(&mut self, device: Pci) -> [u8; CONFIG_BYTES] {
+        [device.device; CONFIG_BYTES]
+    }
     fn write_frame(&mut self, _: u64, _: u64, _: &[u8]) {}
     fn map_heap(&mut self, _: u64) -> Option<u64> {
         Some(0x9000_0000)
@@ -206,6 +209,7 @@ fn random_system_calls_never_panic_or_leak() {
         Object::Record(Record::BootLog),
         Object::Record(Record::EventLog),
         Object::Record(Record::Loader),
+        Object::Record(Record::Config),
     ] {
         system.grant(a, object, Rights::ALL);
     }

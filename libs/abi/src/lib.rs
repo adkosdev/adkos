@@ -19,6 +19,9 @@ pub const NO_HANDLE: u64 = MAX_ERROR_CODE.wrapping_neg() - 1;
 /// does not know is still an error, [`Error::Unknown`], never a value.
 pub const MAX_ERROR_CODE: u64 = 4095;
 pub const MAX_IMAGE: u64 = 1 << 20;
+/// The bytes of its device's configuration space a driver reads through
+/// its config record: the standard header and its capability list.
+pub const CONFIG_BYTES: usize = 256;
 pub const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 
 pub mod call {

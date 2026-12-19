@@ -51,7 +51,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         "scenario isolates_device_dma_with_an_iommu",
     ),
     ("core/src/kasan.rs", 22, KASAN_BOOTS),
-    ("core/src/main.rs", 8, BOOTS),
+    ("core/src/main.rs", 9, BOOTS),
     (
         "core/src/pci.rs",
         2,
@@ -110,7 +110,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     (
         "user/src/lib.rs",
-        19,
+        21,
         "user/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
     ),
     ("user/src/arch/x86_64.rs", 6, PROGRAMS),

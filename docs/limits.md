@@ -121,6 +121,8 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Milliseconds a block transfer may take | `user/src/bin/block.rs::LIMIT` | Not tested yet |
 | Milliseconds a block cache flush may take | `user/src/bin/block.rs::FLUSH_LIMIT` | Not tested yet |
+| Milliseconds a virtio device may take to reset | `user/src/virtio.rs::RESET_LIMIT` | Not tested yet |
+| Capabilities a virtio driver walks in its device's configuration | `user/src/virtio.rs::MAX_CAPABILITIES` | `user/src/virtio/tests.rs::every_list_without_a_loop_fits_in_the_walk`, `user/src/virtio/tests.rs::a_list_that_loops_or_points_past_the_end_finds_nothing` |
 | Milliseconds an NVMe command may take | `user/src/bin/nvme.rs::LIMIT` | Not tested yet |
 | Milliseconds an NVMe cache flush may take | `user/src/bin/nvme.rs::FLUSH_LIMIT` | Not tested yet |
 | Milliseconds an AHCI command may take | `user/src/bin/ahci.rs::LIMIT` | Not tested yet |
@@ -207,4 +209,5 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
 - `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
+- `user/src/bin/block.rs::CAPACITY`: the offset of the disk's size in its virtio configuration.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.
