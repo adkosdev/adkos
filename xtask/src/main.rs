@@ -39,6 +39,7 @@ mod secrets;
 mod shared_lists;
 mod size;
 mod slots;
+mod test_modules;
 mod touched;
 mod tracked;
 mod unsafe_ledger;
@@ -335,6 +336,7 @@ fn ci_fast() -> Result {
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
     clocks::check(&texts)?;
+    test_modules::check(&texts)?;
     doc_lines::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     let since = std::env::var("ADKOS_SIZE_SINCE")
