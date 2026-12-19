@@ -747,7 +747,8 @@ fn a_moved_block_fails_to_read() {
 }
 
 /// Putting back the old copy of a block the last commit changed fails the
-/// read, or reads the new file when the block is not on its path.
+/// read when the block is on its path, and else fails it or reads the new
+/// file.
 fn an_older_block_or_tree_node_fails_to_read(part: usize) {
     let (mut disk, block) = sealed_volume();
     let before = disk.blocks.clone();
