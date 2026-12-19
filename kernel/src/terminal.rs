@@ -4,8 +4,6 @@
 //! Attack: none, grants the keyboard's fixed ports and the serial port
 //! `adkos_acpi::spcr`, attacked there, read, and reads only a firmware flag
 //! the loader already parsed
-//!
-//! Size: at most 60 code lines
 
 use crate::{INPUT, Platform, SHELL, SerialPort, process};
 
