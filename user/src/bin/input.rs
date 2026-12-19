@@ -5,7 +5,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{FOREVER, clock, deadline, input, port_in, port_out, sleep, wait_any};
+use adkos_user::{FOREVER, Patience, deadline, input, port_in, port_out, sleep, wait_any};
 
 adkos_user::entry!(main);
 
@@ -48,7 +48,7 @@ const BUSY: u8 = 1 << 1;
 const SETTLE: u64 = 100;
 
 fn settle(full: bool) -> Option<()> {
-    let limit = deadline(SETTLE);
+    let mut patience = Patience::new(SETTLE);
     loop {
         let status = port_in(KEYBOARD, STATUS).ok()?;
         let ready = if full {
@@ -59,7 +59,7 @@ fn settle(full: bool) -> Option<()> {
         if ready {
             return Some(());
         }
-        if clock() >= limit {
+        if patience.ran_out() {
             return None;
         }
         sleep(1);
@@ -176,6 +176,10 @@ fn main(argument: u64) -> u64 {
             } else {
                 deadline(PAUSE)
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a wait that ends early or fails only makes the loop poll the lines again sooner"
+            )]
             let _ = wait_any(lines, until);
         }
     }

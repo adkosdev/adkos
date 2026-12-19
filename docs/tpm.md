@@ -217,8 +217,8 @@ closes in item 11 in two steps:
    (`adkos_user::tpm::verdict`). Only the certificate of the ECC P-256
    EK is read, at index `0x01c0000a`, and anything after its DER in the
    index is dropped ([debt](debt.md)). The boot scenarios' TPMs carry a
-   certificate from a test CA whose key `cargo xtask` keeps in
-   `target/keys/ek-ca.seed` (`ADKOS_EK_CA_SEED`); only their build of
+   certificate from a test CA whose key `cargo xtask` publishes, kept in
+   `libs/tpm/manufacturers/scenarios/`; only their build of
    `users` trusts it (the `scenarios` feature), and one scenario gives a
    TPM no certificate and another one from a CA nobody trusts. The store trusts only the roots,
    and holds the CAs between them and the EKs too, since a TPM keeps only
