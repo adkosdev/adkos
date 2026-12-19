@@ -11,6 +11,7 @@ use handles::Table;
 
 /// The system as host tests build it, on standard mutexes.
 type System = super::System<crate::lock::host::Host>;
+mod quotas;
 
 #[derive(Default)]
 struct User {
@@ -1655,7 +1656,7 @@ fn launcher() -> (System, User, u64) {
     let launcher = system.grant(A, Object::Launcher, Rights::WRITE).unwrap();
     let keys = adkos_keys::List::parse(program_keys()).map(|(keys, _)| keys);
     system.programs(
-        crate::tests::keep(adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")])),
+        crate::tests::keep(adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")]).unwrap()),
         keys,
     );
     user.memory.insert(0x2000, b"hello".to_vec());
@@ -3803,6 +3804,36 @@ fn a_blocked_dma_read_into_fewer_than_8_bytes_is_refused_and_kept() {
     assert_eq!(unserved, Error::NotFound.code());
 }
 
+/// A DMA or register map whose result address the caller cannot write is
+/// refused before anything is mapped or charged, however often it repeats.
+#[test]
+fn a_dma_map_refused_for_a_bad_result_address_charges_nothing() {
+    let (mut system, mut user) = system();
+    let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    let registers = Object::Registers {
+        base: 0xfe00_0000,
+        size: 0x1000,
+    };
+    let registers = system.grant(A, registers, Rights::MAP).unwrap();
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [registers, 0, 0, 0]),
+        Error::BadAddress.code()
+    );
+    for _ in 0..10 {
+        assert_eq!(
+            call(
+                &mut system,
+                &mut user,
+                A,
+                call::MAP,
+                [dma, MAX_DMA_PAGES, 0, 0]
+            ),
+            Error::BadAddress.code()
+        );
+    }
+    assert_eq!(system.processes[A].used, 0);
+}
+
 #[test]
 fn moving_events_appends_them_and_leaves_none_behind() {
     let (mut system, mut user) = connected();
@@ -3861,4 +3892,58 @@ fn a_wait_list_crossing_an_unreadable_page_is_refused_before_any_handle_is_check
         Outcome::Return(Error::BadAddress.code())
     );
     assert!(user.audit.is_empty());
+}
+
+/// DELTA-1 (attack review): outside test mode a parent that launches a
+/// child, has it cause one audit event and ends it gets one serial line per
+/// child, with no wait: the one line a second is kept per incarnation of a
+/// process, and every new child starts with a fresh allowance.
+#[test]
+fn delta_1_a_parent_cannot_write_one_audit_line_per_child_it_runs() {
+    let (mut system, mut user, launcher) = launcher();
+    let marked = 0x4141_4141;
+    for _ in 0..5 {
+        system.set_testing(true);
+        let (_, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+        let child = user.started.last().unwrap().0;
+        system.set_testing(false);
+        let answer = call(
+            &mut system,
+            &mut user,
+            child,
+            call::DUPLICATE,
+            [marked, 1, FOREVER, 0],
+        );
+        assert_eq!(answer, Error::BadHandle.code());
+        assert!(system.finish(child, crate::UserRun::default()));
+    }
+    assert!(
+        user.audit.len() == 1,
+        "{} audit lines in the same millisecond: {:?}",
+        user.audit.len(),
+        user.audit
+    );
+}
+
+#[test]
+fn outside_test_mode_children_alive_together_share_their_parents_audit_line() {
+    let (mut system, mut user, launcher) = launcher();
+    let mut children = Vec::new();
+    system.set_testing(true);
+    for _ in 0..3 {
+        let _ = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+        children.push(user.started.last().unwrap().0);
+    }
+    system.set_testing(false);
+    for child in children {
+        let answer = call(
+            &mut system,
+            &mut user,
+            child,
+            call::DUPLICATE,
+            [0x4141_4141, 1, FOREVER, 0],
+        );
+        assert_eq!(answer, Error::BadHandle.code());
+    }
+    assert_eq!(user.audit.len(), 1, "{:?}", user.audit);
 }

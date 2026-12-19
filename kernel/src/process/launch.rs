@@ -188,6 +188,7 @@ impl<L: Locks> System<L> {
             self.processes.remove(id);
             return Err(Error::BadHandle);
         };
+        child.quiet = caller.quiet.shared();
         for &handle in &moved {
             if let Some(taken) = caller.handles.with(|handles| handles.take(handle)) {
                 child.handles.with(|handles| handles.insert(taken));

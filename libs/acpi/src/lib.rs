@@ -1,4 +1,4 @@
-//! Attack: `mutants libs/acpi/src/lib.rs`,
+//! Attack: `fuzz acpi_tables`, `mutants libs/acpi/src/lib.rs`,
 //! `libs/acpi/src/proofs.rs::hostile_madt_entries_never_overrun`
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
@@ -10,6 +10,7 @@ use core::cmp::Reverse;
 pub mod io_apic;
 pub mod registers;
 pub mod smbios;
+pub mod spcr;
 
 const HEADER: usize = 36;
 const RSDP_V1: usize = 20;

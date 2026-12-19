@@ -12,6 +12,8 @@ use std::{env, fs, thread};
 use crate::{Result, run};
 
 const SHIFT_HOLD_MS: u64 = 20;
+/// How long, in seconds, a busy loop of [`Session::crowd`] runs at most.
+const CROWD_LONGEST: &str = "300";
 const KEY_GAP_MS: u64 = 20;
 pub const SCRATCH_SECTORS: usize = 2048;
 const SCRATCH_PROGRAM: &str = "hello";
@@ -47,7 +49,7 @@ const STATE_GAP: Duration = Duration::from_secs(1);
 /// QEMU delays the failure by seconds, not minutes.
 const STATE_PATIENCE: Duration = Duration::from_secs(2);
 
-const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
+const FIRMWARE_CANDIDATES: &[(&str, &str)] = &[
     (
         "/usr/share/OVMF/OVMF_CODE_4M.fd",
         "/usr/share/OVMF/OVMF_VARS_4M.fd",
@@ -140,6 +142,10 @@ impl Virtio {
     }
 }
 
+/// The PC's first UART, where the firmware writes, and its second.
+const FIRST_UART: (u16, u8) = (0x3f8, 4);
+const SECOND_UART: (u16, u8) = (0x2f8, 3);
+
 #[derive(Debug, Clone)]
 pub struct Machine {
     esp: PathBuf,
@@ -159,6 +165,9 @@ pub struct Machine {
     secure_boot: bool,
     /// A second disk the machine has besides the one it boots.
     other_disk: Option<PathBuf>,
+    /// The I/O port and PC-AT line of the UART the session reads, which the
+    /// SPCR table names; with the second UART, the first goes nowhere.
+    console: (u16, u8),
 }
 
 impl Machine {
@@ -176,7 +185,16 @@ impl Machine {
             kept: false,
             secure_boot: false,
             other_disk: None,
+            console: FIRST_UART,
         }
+    }
+
+    /// Reads the session from the PC's second UART, at port `0x2f8` and
+    /// line 3, which the SPCR table names as the console; the firmware's own
+    /// output on the first UART is dropped.
+    pub const fn second_uart(mut self) -> Self {
+        self.console = SECOND_UART;
+        self
     }
 
     /// Boots one installed disk, attached where other machines have the
@@ -382,6 +400,26 @@ impl Machine {
         })
     }
 
+    /// The session's UART, and an SPCR table that names it as the console, as server
+    /// firmware lists it: QEMU makes none on a PC, and the kernel finds its
+    /// console only through one. A machine without ACPI gets none.
+    fn console_args(&self, serial: &str) -> Result<Vec<String>> {
+        let mut args = Vec::new();
+        if self.console == SECOND_UART {
+            args.extend(["-serial".to_owned(), "null".to_owned()]);
+        }
+        args.extend(["-serial".to_owned(), serial.to_owned()]);
+        if !self.options.contains(&"acpi=off") {
+            let path = sibling(&self.esp, "spcr.bin");
+            fs::write(&path, spcr_body(self.console))?;
+            args.extend([
+                "-acpitable".to_owned(),
+                format!("sig=SPCR,rev=2,data={}", escape(&path)),
+            ]);
+        }
+        Ok(args)
+    }
+
     /// The options, with QEMU's default CPU named when none is, and the CPU
     /// model adjusted under KVM, where the guest runs on the host's CPU,
     /// which speculates: see `cpu_for_kvm`.
@@ -487,8 +525,6 @@ impl Machine {
                 "-no-reboot",
                 "-display",
                 display,
-                "-serial",
-                serial,
                 "-vga",
                 "std",
             ])
@@ -532,6 +568,7 @@ impl Machine {
                 vec!["-machine", "kernel-irqchip=split", "-device", device]
             }))
             .args(self.options_for_accelerator())
+            .args(self.console_args(serial)?)
             .args(if let Some((device, _)) = self.tpm {
                 vec![
                     "-chardev".to_owned(),
@@ -1124,6 +1161,38 @@ impl Session {
         stopped.and(continued)
     }
 
+    /// Moves every thread of QEMU to one host core and starts `loops` busy
+    /// loops beside it there, as a host busy with other work does: the
+    /// machine waits for the core, while its clocks count the host's time.
+    /// The loops end when the returned guard is dropped, or after
+    /// `CROWD_LONGEST` if `xtask` is killed first.
+    pub fn crowd(&self, loops: usize) -> Result<Crowd> {
+        let core = first_allowed_core()?;
+        let pinned = Command::new("taskset")
+            .args(["-a", "-p", "-c", &core, &self.child.id().to_string()])
+            .stdout(Stdio::null())
+            .status()?;
+        if !pinned.success() {
+            return Err(format!("taskset could not move QEMU to core {core}").into());
+        }
+        let mut crowd = Crowd(Vec::new());
+        for _ in 0..loops {
+            let spinner = Command::new("taskset")
+                .args([
+                    "-c",
+                    &core,
+                    "timeout",
+                    CROWD_LONGEST,
+                    "sh",
+                    "-c",
+                    "while :; do :; done",
+                ])
+                .spawn()?;
+            crowd.0.push(spinner);
+        }
+        Ok(crowd)
+    }
+
     /// The host port whose datagrams reach the guest's UDP port 7.
     pub fn echo_port(&self) -> Result<u16> {
         self.forwarded_port("UDP")
@@ -1489,11 +1558,79 @@ fn fs_error(error: adkos_fs::Error) -> String {
     format!("scratch file system: {error:?}")
 }
 
+/// The body of an SPCR table, after its header: a full 16550 at I/O `port`,
+/// PC-AT `line` and the same global interrupt, 115200 baud, 8 bits, no
+/// parity, one stop bit.
+fn spcr_body((port, line): (u16, u8)) -> Vec<u8> {
+    const INTERFACE_16550: u8 = 0;
+    const SYSTEM_IO: u8 = 1;
+    const BYTE_ACCESS: u8 = 1;
+    const PC_AT_INTERRUPT: u8 = 1;
+    const BAUD_115200: u8 = 7;
+    const NO_PCI_DEVICE: u16 = 0xffff;
+    let mut body = vec![INTERFACE_16550, 0, 0, 0, SYSTEM_IO, 8, 0, BYTE_ACCESS];
+    body.extend_from_slice(&u64::from(port).to_le_bytes());
+    body.extend_from_slice(&[PC_AT_INTERRUPT, line]);
+    body.extend_from_slice(&u32::from(line).to_le_bytes());
+    body.extend_from_slice(&[BAUD_115200, 0, 1, 0, 0, 0]);
+    body.extend_from_slice(&NO_PCI_DEVICE.to_le_bytes());
+    body.extend_from_slice(&NO_PCI_DEVICE.to_le_bytes());
+    body.resize(80 - 36, 0);
+    body
+}
+
+/// The first host core this process may run on, from `Cpus_allowed_list`.
+fn first_allowed_core() -> Result<String> {
+    let status = fs::read_to_string("/proc/self/status")?;
+    first_core(&status)
+        .map(str::to_owned)
+        .ok_or_else(|| "no Cpus_allowed_list in /proc/self/status".into())
+}
+
+/// The first core of the `Cpus_allowed_list` line of a `/proc/<pid>/status` file.
+fn first_core(status: &str) -> Option<&str> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .and_then(|list| list.trim().split([',', '-']).next())
+        .filter(|core| !core.is_empty())
+}
+
+/// The busy loops [`Session::crowd`] started; they end when this is dropped.
+#[derive(Debug)]
+pub struct Crowd(Vec<Child>);
+
+impl Drop for Crowd {
+    /// Ends each loop with SIGTERM, which `timeout` passes on to its loop
+    /// before it exits; SIGKILL would leave the loop running.
+    fn drop(&mut self) {
+        for spinner in &mut self.0 {
+            let id = spinner.id().to_string();
+            let ended = Command::new("kill").args(["-TERM", &id]).status();
+            if !ended.is_ok_and(|status| status.success()) {
+                let _ = spinner.kill();
+            }
+            let _ = spinner.wait();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    #[test]
+    fn reads_the_first_allowed_core() {
+        assert_eq!(
+            first_core("Name:\tx\nCpus_allowed_list:\t2-3,8\n"),
+            Some("2")
+        );
+        assert_eq!(first_core("Cpus_allowed_list:\t5\n"), Some("5"));
+        assert_eq!(first_core("Cpus_allowed_list:\t\n"), None);
+        assert_eq!(first_core("Name:\tx\n"), None);
+    }
 
     #[test]
     fn reads_the_ports_qemu_picked() {

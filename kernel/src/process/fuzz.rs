@@ -181,94 +181,130 @@ const VALUES: [u64; 19] = [
     0x9000_0000,
 ];
 
+/// How long the fuzzer may run before it fails as a hang. It runs in a few
+/// seconds; a change that drops a bound can turn one of its huge counts into
+/// a loop that never ends, which this turns into a failure that names the
+/// fuzzer instead of a test that never returns. `.cargo/mutants.toml` waits
+/// longer than this for a test run.
+const HANG_SECONDS: u64 = 60;
+
+/// Runs `work` and fails if it is still running after [`HANG_SECONDS`]; a
+/// thread left looping ends with the test process. Miri, which runs the
+/// fuzzer shrunk and far slower, runs `work` directly.
+fn finishes_in_time(work: fn()) {
+    if cfg!(miri) {
+        return work();
+    }
+    let worker = std::thread::spawn(work);
+    let deadline = std::time::Instant::now()
+        .checked_add(std::time::Duration::from_secs(HANG_SECONDS))
+        .expect("the deadline fits in an Instant");
+    while !worker.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the fuzzer ran past {HANG_SECONDS} s: a loop that never ends"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[test]
 fn random_system_calls_never_panic_or_leak() {
-    let (a, b) = (7, 8);
-    let mut system = System::new();
-    system.programs(&[], None);
-    for id in [a, b] {
-        system.create(
-            id,
-            Quota {
-                pages: UNBOUNDED,
-                handles: 256,
-                messages: 64,
-                programs: 16,
-            },
-        );
-        system.grant(id, Object::Console, Rights::ALL);
-    }
-    system.keep_secure_boot(None, b"tcg events", b"MZ loader");
-    let [one, other] = system.channel();
-    system.grant(a, one, Rights::ALL);
-    system.grant(b, other, Rights::ALL);
-    for object in [
-        Object::Launcher,
-        Object::Namespace,
-        Object::Dma,
-        Object::Record(Record::BootLog),
-        Object::Record(Record::EventLog),
-        Object::Record(Record::Loader),
-    ] {
-        system.grant(a, object, Rights::ALL);
-    }
-    let device = Pci {
-        bus: 0,
-        device: 4,
-        function: 0,
-        vendor: 0x1b36,
-        id: 0x000d,
-        class: 0x0c03,
-    };
-    system.supervise(a, Some(device), 0);
-    let mut random = Random(0x9e37_79b9_7f4a_7c15);
-    let mut machine = Machine {
-        queue: vec![0; QUEUE_BYTES],
-        now: 0,
-    };
-    for id in [a, b] {
-        let placed = system.syscall(id, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
-        assert_eq!(placed, Outcome::Return(0));
-    }
-    for _ in 0..ROUNDS {
-        let caller = random.pick(&[a, b]);
-        let mut argument = || {
-            if random.next().is_multiple_of(4) {
-                random.next()
-            } else {
-                random.pick(&VALUES)
-            }
+    finishes_in_time(|| {
+        let (a, b) = (7, 8);
+        let mut system = System::new();
+        system.programs(&[], None);
+        for id in [a, b] {
+            system.create(
+                id,
+                Quota {
+                    pages: UNBOUNDED,
+                    handles: 256,
+                    messages: 64,
+                    programs: 16,
+                },
+            );
+            system.grant(id, Object::Console, Rights::ALL);
+        }
+        system.keep_secure_boot(None, b"tcg events", b"MZ loader");
+        let [one, other] = system.channel();
+        system.grant(a, one, Rights::ALL);
+        system.grant(b, other, Rights::ALL);
+        for object in [
+            Object::Launcher,
+            Object::Namespace,
+            Object::Dma,
+            Object::Record(Record::BootLog),
+            Object::Record(Record::EventLog),
+            Object::Record(Record::Loader),
+        ] {
+            system.grant(a, object, Rights::ALL);
+        }
+        let device = Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x000d,
+            class: 0x0c03,
         };
-        let arguments = [(); 4].map(|()| argument());
-        match random.next() % 32 {
-            0 => {
-                let number = random.next() % CALLS;
-                let _ = system.syscall(caller, &mut machine, number, arguments);
-                let _ = system.syscall(caller, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
-            }
-            1 => machine.store(random.next() % 4, random.pick(&VALUES)),
-            _ => {
-                let head = machine.load(0);
-                for step in 0..=random.next() % 4 {
-                    let at = head.wrapping_add(step) % queue::SLOTS;
-                    let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
-                    machine.store(entry, step);
-                    machine.store(entry + 1, random.next() % CALLS);
-                    for (offset, value) in (2..).zip([(); 4].map(|()| random.pick(&VALUES))) {
-                        machine.store(entry + offset, value);
-                    }
-                    machine.store(0, head.wrapping_add(step + 1));
+        system.supervise(a, Some(device), 0);
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        let mut machine = Machine {
+            queue: vec![0; QUEUE_BYTES],
+            now: 0,
+        };
+        for id in [a, b] {
+            let placed = system.syscall(id, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+            assert_eq!(placed, Outcome::Return(0));
+        }
+        for _ in 0..ROUNDS {
+            let caller = random.pick(&[a, b]);
+            let mut argument = || {
+                if random.next().is_multiple_of(4) {
+                    random.next()
+                } else {
+                    random.pick(&VALUES)
                 }
-                let _ = system.syscall(caller, &mut machine, call::SUBMIT, [0; 4]);
-                let given = machine.load(2);
-                machine.store(3, given);
+            };
+            let arguments = [(); 4].map(|()| argument());
+            match random.next() % 32 {
+                0 => {
+                    let number = random.next() % CALLS;
+                    if let Outcome::Return(result) =
+                        system.syscall(caller, &mut machine, number, arguments)
+                    {
+                        assert_ne!(Error::decode(result), Err(Error::Unknown), "call {number}");
+                    }
+                    let _ = system.syscall(caller, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+                }
+                1 => machine.store(random.next() % 4, random.pick(&VALUES)),
+                _ => {
+                    let head = machine.load(0);
+                    for step in 0..=random.next() % 4 {
+                        let at = head.wrapping_add(step) % queue::SLOTS;
+                        let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
+                        machine.store(entry, step);
+                        machine.store(entry + 1, random.next() % CALLS);
+                        for (offset, value) in (2..).zip([(); 4].map(|()| random.pick(&VALUES))) {
+                            machine.store(entry + offset, value);
+                        }
+                        machine.store(0, head.wrapping_add(step + 1));
+                    }
+                    let _ = system.syscall(caller, &mut machine, call::SUBMIT, [0; 4]);
+                    let given = machine.load(2);
+                    machine.store(3, given);
+                }
             }
         }
-    }
-    let ids: Vec<u32> = system.processes.keys().collect();
-    for id in ids {
-        system.finish(id, crate::UserRun::default());
-    }
-    assert_eq!(system.live(), (0, 0));
-    assert!(system.memories.iter().all(Option::is_none));
+        let ids: Vec<u32> = system.processes.keys().collect();
+        for id in ids {
+            system.finish(id, crate::UserRun::default());
+        }
+        assert_eq!(system.live(), (0, 0));
+        assert!(system.memories.iter().all(Option::is_none));
+    });
 }

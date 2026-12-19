@@ -4,7 +4,7 @@
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 //!
-//! Size: at most 361 code lines
+//! Size: at most 367 code lines
 
 use alloc::vec::Vec;
 
@@ -38,6 +38,9 @@ impl<L: Locks> System<L> {
                     .ok_or(Error::NoMemory)
             }
             Object::Registers { base, size } => {
+                if !call.user.write(physical, &[0; 8]) {
+                    return Err(Error::BadAddress);
+                }
                 self.charge(call, 0, tables_for(size.div_ceil(PAGE_BYTES)))?;
                 let address = call.user.map_registers(base, size).ok_or(Error::NoMemory)?;
                 if call.user.write(physical, &size.to_le_bytes()) {
@@ -47,6 +50,9 @@ impl<L: Locks> System<L> {
                 }
             }
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
+                if !call.user.write(physical, &[0; 8]) {
+                    return Err(Error::BadAddress);
+                }
                 self.charge(call, pages, tables_for(pages).saturating_mul(2))?;
                 let mapped = call.user.map_memory(pages, self.device(call.id));
                 if mapped.is_ok() || mapped == Err(true) {
