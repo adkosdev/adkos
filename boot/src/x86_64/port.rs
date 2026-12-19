@@ -1,8 +1,6 @@
 //! The loader's one I/O port read: the ACPI PM timer, at the port the FADT names.
 //!
 //! Attack: none, reads a counter at the port the firmware's table names
-//!
-//! Size: at most 10 code lines
 
 /// Reads the PM timer at `port`, which the FADT named.
 pub fn read_pm_timer(port: u16) -> u32 {
