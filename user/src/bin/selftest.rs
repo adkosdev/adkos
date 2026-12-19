@@ -16,10 +16,7 @@
 //! tells the shell, which waits for it in test mode.
 //!
 //! Attack: pending LF-9, test programs leave the release image
-#![expect(
-    clippy::let_underscore_must_use,
-    reason = "each discarded result is still to get its own reason"
-)]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]

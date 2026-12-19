@@ -3,10 +3,7 @@
 //! Size: at most 1500 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
-#![expect(
-    clippy::let_underscore_must_use,
-    reason = "each discarded result is still to get its own reason"
-)]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![forbid(unsafe_code)]
 
