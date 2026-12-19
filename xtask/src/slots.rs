@@ -9,11 +9,13 @@ use crate::build::{INITRD_PATH, KERNEL_PATH, LOADER_PATH, RELEASE_PATH, SIGNATUR
 
 const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
 const KERNEL_AT: usize = 4096;
-/// The unique GUIDs of an installed test disk's partitions, in order.
+/// The unique GUIDs of an installed test disk's partitions, in order. The
+/// two slots' GUIDs differ where their boot tokens look, so a boot from one
+/// is confirmed on that one.
 const INSTALLED_UNIQUE: [[u8; 16]; 5] = [
     *b"adkos-part-esp\0\0",
-    *b"adkos-part-slota",
-    *b"adkos-part-slotb",
+    *b"adkos-slota-part",
+    *b"adkos-slotb-part",
     *b"adkos-part-stage",
     *b"adkos-part-data\0",
 ];
@@ -448,6 +450,21 @@ mod tests {
         assert_eq!(&bytes[start(slot_a)..start(slot_a) + 16], MAGIC);
         assert_eq!(bytes[start(data)..start(data) + volume.len()], volume);
         Ok(())
+    }
+
+    #[test]
+    fn each_slot_of_an_installed_disk_has_its_own_boot_token() {
+        let token = |unique| {
+            Partition {
+                kind: SLOT,
+                unique,
+                first: 0,
+                last: 0,
+                attributes: 0,
+            }
+            .token()
+        };
+        assert_ne!(token(INSTALLED_UNIQUE[1]), token(INSTALLED_UNIQUE[2]));
     }
 
     #[test]
