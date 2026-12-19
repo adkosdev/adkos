@@ -1,7 +1,5 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
-//!
-//! Size: at most 619 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -39,12 +37,12 @@ use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
 use adkos_kernel::Message;
 use adkos_kernel::pci::Config;
-use adkos_kernel::process::System;
 use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use adkos_report::records;
 use arch::layout::REGISTERS_START;
 use arch::{Serial, halt};
+use user::System;
 
 /// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
 const STACK_SCALE: usize = if cfg!(kasan) { 4 } else { 1 };
@@ -197,6 +195,8 @@ impl Platform for Machine {
     fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool {
         user::spawn(id, adkos_kernel::process::Image::Static(image), argument)
     }
+
+    type Locks = sync::SpinLocks;
 
     fn system(&mut self, work: &mut dyn FnMut(&mut System)) {
         work(&mut user::SYSTEM.lock());

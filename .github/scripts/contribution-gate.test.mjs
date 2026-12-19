@@ -112,6 +112,7 @@ test("changes to .github, even by a rename, are refused", () => {
     ".rustfmt.toml",
     "core/linker.ld",
     "docs/guarantees.md",
+    "docs/guarantees/key-service.md",
   ]) {
     assert.match(problems(pr(), [file(path, 1)]).join(), /how the code is checked/, path);
   }
