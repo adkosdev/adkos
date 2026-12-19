@@ -1154,6 +1154,16 @@ impl Files {
         }
     }
 
+    /// Whether `files` serves the volume it was answered: it ends, closing
+    /// its channel, when the volume does not mount or is out of step with
+    /// the boot counter.
+    fn serving(&self) -> Result<(), Failure> {
+        match Self::check(file::list(self.0, "/", 0, |_| {})) {
+            Err(failure @ "no storage") => Err(failure),
+            _ => Ok(()),
+        }
+    }
+
     fn directory(&self, path: &str) -> Result<(), Failure> {
         match Self::check(file::new(self.0, path, true)) {
             Ok(()) | Err("exists") => Ok(()),
@@ -1732,7 +1742,8 @@ impl Service {
             .with_key(wire::Bytes(&built.key))
             .with_header(wire::Bytes(&built.header))
             .with_epoch(built.epoch);
-        if let Err(failure) = answer_files(&request, &response) {
+        let answered = answer_files(&request, &response).and_then(|()| self.files.serving());
+        if let Err(failure) = answered {
             return self.fail(failure);
         }
         let machine = self.mounted(&built.sealed, &built.auth, Ok(built.machine));
@@ -1882,8 +1893,9 @@ impl Service {
             .with_epoch(resealed.epoch)
             .with_header(wire::Bytes(&resealed.header))
             .with_adopt(resealed.adopt);
-        let answered =
-            answer_files(&locked.request, &response).and_then(|()| self.answer_advance());
+        let answered = answer_files(&locked.request, &response)
+            .and_then(|()| self.answer_advance())
+            .and_then(|()| self.files.serving());
         if let Err(failure) = answered {
             return self.fail(failure);
         }
@@ -2091,7 +2103,8 @@ impl Service {
     }
 
     /// Answers `files` with the key and the boot counter, then its request
-    /// to move the counter on. A disk opened by the recovery code while the
+    /// to move the counter on, and opens the disk once `files` serves the
+    /// volume. A disk opened by the recovery code while the
     /// TPM does not release the secret, but cannot be sealed again (see
     /// [`Locked::resealable`]), is not checked against the counter, and its
     /// accounts stay unavailable.
@@ -2114,11 +2127,10 @@ impl Service {
                 response = response.with_header(wire::Bytes(header));
             }
             answer_files(&locked.request, &response)?;
-            if epoch == 0 {
-                Ok(())
-            } else {
-                self.answer_advance()
+            if epoch != 0 {
+                self.answer_advance()?;
             }
+            self.files.serving()
         });
         if let Err(failure) = answered {
             if epoch.is_err() {

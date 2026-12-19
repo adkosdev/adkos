@@ -10,6 +10,7 @@ extern crate alloc;
 
 pub mod clock;
 pub mod cores;
+pub mod cpu_time;
 pub mod lock;
 mod lock_times;
 mod memory;
@@ -1265,14 +1266,19 @@ fn has_driver(platform: &mut impl Platform, pci: &process::Pci) -> bool {
         || pci::is_xhci(platform, pci)
 }
 
-/// The chipset's ports, and the ports and registers of every function no
-/// driver takes, those past a gap in a device's functions included, so that
-/// no driven device can claim them.
-fn reserve(platform: &mut impl Platform, claims: &mut pci::Claims) -> Vec<(u16, u16)> {
+/// The chipset's ports, and the ports and registers of every function of
+/// `present` (every function found, those past a gap in a device's functions
+/// included) that no driver takes, so that no driven device can claim them.
+fn reserve(
+    platform: &mut impl Platform,
+    present: &[process::Pci],
+    claims: &mut pci::Claims,
+) -> Vec<(u16, u16)> {
     let mut ports = platform.chipset_ports();
-    let mut functions = pci::enumerate(platform, true);
-    functions.retain(|pci| !has_driver(platform, pci));
-    for pci in &functions {
+    for pci in present {
+        if has_driver(platform, pci) {
+            continue;
+        }
         for (space, base, size) in pci::ranges(platform, pci) {
             match space {
                 pci::Space::Memory => claims.reserve(base, size),
@@ -1285,13 +1291,18 @@ fn reserve(platform: &mut impl Platform, claims: &mut pci::Claims) -> Vec<(u16, 
     ports
 }
 
+/// The devices to drive, how many of them are disks, and whether one is the
+/// network card. The buses are walked once for `reserve` and
+/// `usb_controllers`: claiming registers and isolating devices add or remove
+/// no function.
 fn hardware(
     platform: &mut impl Platform,
     functions: &[process::Pci],
     claims: &mut pci::Claims,
 ) -> (Vec<Driven>, usize, bool) {
     use process::Object;
-    let mut ports_taken = reserve(platform, claims);
+    let present = pci::enumerate(platform, true);
+    let mut ports_taken = reserve(platform, &present, claims);
     let ports = |(base, count)| Object::Ports { base, count };
     let mut disks: Vec<(Object, process::Pci)> = claim(
         platform,
@@ -1321,7 +1332,7 @@ fn hardware(
         .pop()
         .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
         .is_some();
-    let controllers = usb_controllers(platform, &hardware, claims);
+    let controllers = usb_controllers(platform, &present, &hardware, claims);
     for ((registers, pci), id) in controllers.into_iter().zip(usb_ids()) {
         hardware.push((id, registers, pci));
     }
@@ -1333,18 +1344,20 @@ fn hardware(
 /// are isolated, or else the first whose registers can be claimed, which
 /// then shows why it cannot work. A chipset often shares one group between
 /// its USB and SATA controllers, so only test mode, which relaxes the DMA
-/// rules, drives such a controller. Controllers past a gap in the functions
-/// of a device are found too.
+/// rules, drives such a controller. `present` holds every function found,
+/// so controllers past a gap in the functions of a device are found too.
 fn usb_controllers(
     platform: &mut impl Platform,
+    present: &[process::Pci],
     driven: &[Driven],
     claims: &mut pci::Claims,
 ) -> Vec<(process::Object, process::Pci)> {
     for (_, _, pci) in driven {
         platform.isolate(pci);
     }
-    let controllers: Vec<_> = pci::enumerate(platform, true)
-        .into_iter()
+    let controllers: Vec<_> = present
+        .iter()
+        .copied()
         .filter(|pci| pci::is_xhci(platform, pci))
         .collect();
     let mut claim = |platform: &mut _, pci: &process::Pci| {
