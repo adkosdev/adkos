@@ -25,11 +25,12 @@ fn render(line: &str, records: &str) -> Result<String, Error> {
 
 #[test]
 fn the_shell_lists_max_records_and_refuses_more() {
+    let millions: usize = if cfg!(miri) { 10_000 } else { 1_000_000 };
     let all = records(MAX_RECORDS);
     assert_eq!(render("ls /proc", &all).unwrap(), all);
     let counted = render("ls /proc | count", &all).unwrap();
     assert_eq!(counted, format!("count={MAX_RECORDS}\n"));
-    for count in [MAX_RECORDS + 1, 10 * MAX_RECORDS, 1_000_000] {
+    for count in [MAX_RECORDS + 1, 10 * MAX_RECORDS, millions] {
         let listed = records(count);
         assert_eq!(
             render("ls /proc", &listed),
