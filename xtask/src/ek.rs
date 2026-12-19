@@ -1,11 +1,12 @@
 //! The test manufacturer of the boot scenarios' TPMs: a P-256 CA whose key
-//! the build host keeps, which a scenario build of `users` trusts (the
-//! `scenarios` feature), and the certificate it gives each new TPM's
+//! is published here, since it vouches for nothing outside the scenarios,
+//! which a scenario build of `users` trusts (the `scenarios` feature), and
+//! the certificate it gives each new TPM's
 //! endorsement key, written where a manufacturer writes it. Images that
 //! ship neither trust this CA nor know its key.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use adkos_tpm::{certificate, endorsement};
 
@@ -70,20 +71,34 @@ pub enum Issuer {
     Stranger,
 }
 
-/// Writes the test CA's certificate under the target directory, unless the
-/// same certificate is there already, so `users` is not built again, and
-/// answers its path, for `ADKOS_TEST_EK_CA`.
-pub fn test_ca_file() -> Result<PathBuf> {
-    let seed = build::test_ek_ca_seed()?;
-    let keys = build::target_directory().join("keys");
-    let path = keys.join("ek-ca.der");
-    let tbs = ca_tbs(&seed)?;
-    let kept = fs::read(&path).is_ok_and(|old| old.windows(tbs.len()).any(|bytes| bytes == tbs));
-    if !kept {
-        fs::create_dir_all(&keys)?;
-        fs::write(&path, signed(&seed, &tbs)?)?;
+/// The key of the test CA. Only a scenario build of `users` trusts its
+/// certificate, which is kept in [`TEST_CA_FILE`].
+const TEST_CA_SEED: [u8; 32] = *b"adkos scenarios test EK CA seed.";
+
+/// The test CA's certificate, which `adkos-tpm` builds in with its
+/// `test-manufacturer` feature.
+const TEST_CA_FILE: &str = "libs/tpm/manufacturers/scenarios/ek-ca.bin";
+
+/// Fails unless the kept test CA is the one [`TEST_CA_SEED`] makes, so a
+/// scenario build never trusts a CA whose key is not this one.
+pub fn check_test_ca() -> Result {
+    let tbs = ca_tbs(&TEST_CA_SEED)?;
+    let kept = fs::read(build::workspace().join(TEST_CA_FILE))?;
+    if is_certificate_of(&kept, &tbs) {
+        Ok(())
+    } else {
+        Err(format!("{TEST_CA_FILE} is not the test CA: rewrite it with the test of `ek`").into())
     }
-    Ok(path)
+}
+
+/// Whether `der` is one certificate, with nothing after it, whose signed
+/// part is `tbs`.
+fn is_certificate_of(der: &[u8], tbs: &[u8]) -> bool {
+    (2..=4).any(|header| {
+        der.get(header..).is_some_and(|body| {
+            body.starts_with(tbs) && self::der(SEQUENCE, body).is_ok_and(|whole| whole == der)
+        })
+    })
 }
 
 /// Certifies the endorsement key of the TPM a machine booting `esp` keeps,
@@ -94,7 +109,7 @@ pub fn certify_tpm(esp: &Path, issuer: Issuer) -> Result {
     let key = endorsement::endorsement_primary(&answer)
         .map_err(|code| format!("no endorsement key: {code:#x}"))?;
     let seed = match issuer {
-        Issuer::TestCa => build::test_ek_ca_seed()?,
+        Issuer::TestCa => TEST_CA_SEED,
         Issuer::Stranger => stranger_seed()?,
     };
     let der = ek_certificate(&seed, &key.point)?;
@@ -335,7 +350,25 @@ fn done(esp: &Path, command: &[u8]) -> Result {
 mod tests {
     use adkos_tpm::genuine::{Cas, Checks, Proof, Refusal, check};
 
-    use super::{ca_tbs, der, ek_certificate, integer, public_key, signed};
+    use super::{
+        TEST_CA_FILE, TEST_CA_SEED, ca_tbs, check_test_ca, der, ek_certificate, integer,
+        public_key, signed,
+    };
+    use crate::build;
+
+    /// The kept certificate is the test CA's own: run with
+    /// `ADKOS_WRITE_TEST_CA` set to write it again after a change.
+    #[test]
+    fn the_kept_test_ca_is_made_from_its_key() -> crate::Result {
+        if std::env::var_os("ADKOS_WRITE_TEST_CA").is_some() {
+            let tbs = ca_tbs(&TEST_CA_SEED)?;
+            std::fs::write(
+                build::workspace().join(TEST_CA_FILE),
+                signed(&TEST_CA_SEED, &tbs)?,
+            )?;
+        }
+        check_test_ca()
+    }
 
     #[test]
     fn encodes_lengths_and_integers_as_der() {

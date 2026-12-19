@@ -11,10 +11,7 @@
 use crate::genuine::Cas;
 use crate::genuine::der::{as_utf8, certificate};
 
-/// The certificates, listed by `build.rs`.
-mod list {
-    include!(concat!(env!("OUT_DIR"), "/manufacturers.rs"));
-}
+mod list;
 
 pub use list::{ANCHORS_NAMES, INTERMEDIATES_NAMES};
 

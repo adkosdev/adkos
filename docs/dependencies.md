@@ -85,7 +85,7 @@ files the runner's user can write, such as `target/`, stay writable, and the
 steps that follow, the public API check (`cargo xtask semver`, which
 resolves the newest compatible crate versions and compiles with the network)
 and the lock's age check (`cargo xtask age`, which reads the lock files),
-start from them. The KASAN, Miri and Kani jobs of `ci-full`, which build the
+start from them. The KASAN, Miri (big-endian run included) and Kani jobs of `ci-full`, which build the
 standard library or fetch their own tools, and the `nightly` and
 `dependencies` workflows still compile with the network (see the Supply
 chain row of [Known debt](debt.md#known-debt)). On a Linux machine,

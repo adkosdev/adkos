@@ -8,6 +8,15 @@ use core::arch::asm;
 /// The architecture's name, as a report gives it.
 pub const NAME: &str = "x86_64";
 
+/// Orders a driver's memory accesses against its device's DMA: every write
+/// before it reaches memory before the device can see a later doorbell or
+/// descriptor, and every read after it sees what the device wrote before
+/// the status the driver just read. On `x86_64` DMA is cache coherent, so a
+/// full fence is enough; another architecture puts its own DMA barrier here.
+pub fn barrier() {
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 /// Enters the kernel with system call `number` and its four arguments.
 pub fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
     let result;

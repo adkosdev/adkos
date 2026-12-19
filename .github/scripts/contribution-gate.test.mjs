@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import {
   MAX_CHANGED_FILES,
@@ -7,6 +8,7 @@ import {
   closingComment,
   gateAll,
   isExternal,
+  isMaintainerOnly,
   openPullRequests,
   problems,
   restClient,
@@ -112,10 +114,16 @@ test("changes to .github, even by a rename, are refused", () => {
     ".rustfmt.toml",
     "core/linker.ld",
     "docs/guarantees.md",
+    "docs/guarantees/key-service.md",
+    "docs/FOUNDATIONS.md",
+    "docs/limits.md",
+    ".config/nextest.toml",
+    ".gitattributes",
+    "libs/net/.gitattributes",
   ]) {
     assert.match(problems(pr(), [file(path, 1)]).join(), /how the code is checked/, path);
   }
-  const ordinary = ["docs/build.rs.md", "libs/xtask-notes.rs", "libs/fs/src/build.rs", "docs/FOUNDATIONS.md"];
+  const ordinary = ["docs/build.rs.md", "libs/xtask-notes.rs", "libs/fs/src/build.rs", "docs/debt.md"];
   assert.deepEqual(problems(pr(), ordinary.map((path) => file(path, 1))), []);
 });
 
@@ -273,4 +281,18 @@ test("gateAll goes on after a pull request fails, then fails the run", async () 
     console.error = errors;
   }
   assert.equal(checked.length, 2);
+});
+
+test("every document an xtask check reads is maintainer only", () => {
+  const sources = new URL("../../xtask/src/", import.meta.url);
+  const documents = readdirSync(sources, { recursive: true })
+    .filter((name) => name.endsWith(".rs"))
+    .flatMap((name) => [
+      ...readFileSync(new URL(name, sources), "utf8").matchAll(/^\s*(?:pub(?:\([^)]*\))? )?const [A-Z0-9_]+: &str = "((?:docs|\.config)\/[^"]*)";/gm),
+    ])
+    .map((match) => match[1]);
+  assert.ok(documents.includes("docs/FOUNDATIONS.md"), documents.join());
+  for (const path of documents) {
+    assert.ok(isMaintainerOnly(path) || isMaintainerOnly(`${path}/x.md`), path);
+  }
 });
