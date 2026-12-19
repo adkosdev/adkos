@@ -24,11 +24,14 @@ pub const CAS: Cas<'static> = Cas {
 /// Whether `signature` over `signed` is that of one of [`CAS`]'
 /// intermediates, and `key` the key of the anchor that issued it. The tests
 /// check each of these signatures, so a chain may take them without
-/// checking them again, as `strict` must for the P-384 and P-521 ones.
+/// checking them again, as `strict` must for the P-384 and P-521 ones. A
+/// certificate ends with its signature, so only a CA that ends with
+/// `signature` is read.
 pub(crate) fn signed_by_store(key: &[u8], signed: &[u8], signature: &[u8]) -> bool {
     let Some(ca) = CAS
         .intermediates
         .iter()
+        .filter(|der| der.ends_with(signature))
         .filter_map(|der| certificate(der))
         .find(|ca| ca.signed == signed && ca.signature == signature)
     else {
