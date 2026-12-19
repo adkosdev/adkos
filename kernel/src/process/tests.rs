@@ -9,11 +9,8 @@ use super::*;
 use adkos_abi::process::{Launch, Start};
 use handles::Table;
 
-<<<<<<< HEAD
 mod entropy;
-=======
 mod quotas;
->>>>>>> origin/main
 
 #[derive(Default)]
 struct User {
