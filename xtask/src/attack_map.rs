@@ -447,11 +447,11 @@ fn declared_module(line: &str) -> Option<&str> {
     (rest.ends_with(';') || rest.ends_with('{')).then_some(name)
 }
 
-/// `#[cfg(test)]`, `#[cfg(kani)]` and the like, but not `not(test)`.
+/// `#[cfg(test)]` or `#[cfg(kani)]` exactly: a condition that merely names
+/// `test`, such as `any(test, feature = "x")`, can still build the module
+/// into the base.
 fn is_test_gate(attribute: &str) -> bool {
-    attribute.starts_with("#[cfg(")
-        && !attribute.contains("not(")
-        && (attribute.contains("test") || attribute.contains("kani"))
+    matches!(attribute, "#[cfg(test)]" | "#[cfg(kani)]")
 }
 
 /// Where the children of the module in `path` live: beside `lib.rs`,
@@ -816,7 +816,8 @@ mod tests {
             ),
             source(
                 "libs/a/src/area.rs",
-                "#[cfg(kani)]\nmod proofs;\n#[cfg(not(test))]\nmod real;\n",
+                "#[cfg(kani)]\nmod proofs;\n#[cfg(not(test))]\nmod real;\n\
+                 #[cfg(any(test, feature = \"x\"))]\nmod either;\n#[cfg(feature = \"testing\")]\nmod feature;\n",
             ),
         ];
         let gated = gated_modules(&sources);
