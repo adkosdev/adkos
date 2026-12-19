@@ -7,6 +7,7 @@
 //! may only fall: a change cannot add a cap or raise one to let a file grow.
 
 use std::path::Path;
+use std::process::Command;
 
 use crate::{Result, size};
 
@@ -32,18 +33,23 @@ pub fn check(texts: &[(String, String)]) -> Result {
 }
 
 /// Fails with each Markdown file of `texts` whose cap is new or higher than
-/// at the `base` revision, read from the repository at `workspace`.
+/// at the `base` revision, read from the repository at `workspace`. A file
+/// absent at the base, renamed ones included, has no cap there.
 pub fn check_against(workspace: &Path, texts: &[(String, String)], base: &str) -> Result {
-    let problems: Vec<String> = texts
-        .iter()
-        .filter(|(path, _)| is_markdown(path))
-        .filter_map(|(path, text)| {
-            let cap = first_cap(text)?;
-            let before = size::git(workspace, &["show", &format!("{base}:{path}")]).ok();
-            raised(cap, before.as_deref().and_then(first_cap))
-                .map(|problem| format!("{path}: {problem}"))
-        })
-        .collect();
+    size::git(
+        workspace,
+        &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+    )?;
+    let mut problems = Vec::new();
+    for (path, text) in texts.iter().filter(|(path, _)| is_markdown(path)) {
+        let Some(cap) = first_cap(text) else {
+            continue;
+        };
+        let before = text_at(workspace, base, path)?;
+        if let Some(problem) = raised(cap, before.as_deref().and_then(first_cap)) {
+            problems.push(format!("{path}: {problem}"));
+        }
+    }
     if problems.is_empty() {
         Ok(())
     } else {
@@ -53,6 +59,22 @@ pub fn check_against(workspace: &Path, texts: &[(String, String)], base: &str) -
         )
         .into())
     }
+}
+
+/// The text of `path` at `revision`, untrimmed, or `None` when it is absent.
+fn text_at(workspace: &Path, revision: &str, path: &str) -> Result<Option<String>> {
+    let object = format!("{revision}:{path}");
+    if size::git(workspace, &["cat-file", "-e", &object]).is_err() {
+        return Ok(None);
+    }
+    let output = Command::new("git")
+        .current_dir(workspace)
+        .args(["show", &object])
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("git show {object} failed").into());
+    }
+    Ok(Some(String::from_utf8(output.stdout)?))
 }
 
 /// The cap a text's first line declares, if it declares a well-formed one.
@@ -185,6 +207,8 @@ mod tests {
         assert!(raised(900, Some(1000)).is_none());
         assert!(raised(1001, Some(1000)).is_some());
         assert!(raised(1000, None).is_some());
+        assert_eq!(first_cap("\n<!-- line-limit: 900 -->\n"), None);
+        assert_eq!(first_cap("<!-- line-limit: 900 -->\n"), Some(900));
     }
 
     #[test]
