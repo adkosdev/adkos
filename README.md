@@ -176,7 +176,7 @@ cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
-cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, a reset or a power cut at some moment)
+cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, and a reset, a power cut, a second cut while the disk recovers, a stop of up to 30 s, a slow disk, rotten bits or a failing sector on the disk)
 cargo xtask bench net                      # measure the network against the system's echo: round trips, transactions, throughput
 ```
 
