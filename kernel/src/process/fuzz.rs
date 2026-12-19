@@ -1,5 +1,7 @@
 extern crate std;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec;
 use std::vec::Vec;
 
@@ -181,28 +183,36 @@ const VALUES: [u64; 19] = [
     0x9000_0000,
 ];
 
-/// How long the fuzzer may run before it fails as a hang. It runs in a few
-/// seconds; a change that drops a bound can turn one of its huge counts into
-/// a loop that never ends, which this turns into a failure that names the
-/// fuzzer instead of a test that never returns. `.cargo/mutants.toml` waits
-/// longer than this for a test run.
-const HANG_SECONDS: u64 = 60;
+/// How long the fuzzer may go without finishing a round before it fails as
+/// a hang. A round is one random call and takes microseconds, even under a
+/// sanitizer; a change that drops a bound can turn one of its huge counts
+/// into a loop that never ends, which this turns into a failure that names
+/// the fuzzer instead of a test that never returns. The limit is on progress,
+/// not on the whole run, so a slow build (a sanitizer, coverage, a slow
+/// runner) never trips it.
+const STALL_SECONDS: u64 = 30;
 
-/// Runs `work` and fails if it is still running after [`HANG_SECONDS`]; a
-/// thread left looping ends with the test process. Miri, which runs the
-/// fuzzer shrunk and far slower, runs `work` directly.
-fn finishes_in_time(work: fn()) {
+/// Runs `work`, which counts each round it finishes in the counter it is
+/// given, and fails if no round finishes for [`STALL_SECONDS`]; a thread left
+/// looping ends with the test process. Miri, which runs the fuzzer shrunk and
+/// far slower, runs `work` directly.
+fn finishes_rounds(work: fn(&AtomicUsize)) {
     if cfg!(miri) {
-        return work();
+        return work(&AtomicUsize::new(0));
     }
-    let worker = std::thread::spawn(work);
-    let deadline = std::time::Instant::now()
-        .checked_add(std::time::Duration::from_secs(HANG_SECONDS))
-        .expect("the deadline fits in an Instant");
+    let rounds = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&rounds);
+    let worker = std::thread::spawn(move || work(&counted));
+    let stall = std::time::Duration::from_secs(STALL_SECONDS);
+    let (mut seen, mut since) = (0, std::time::Instant::now());
     while !worker.is_finished() {
+        let now = rounds.load(Ordering::Relaxed);
+        if now != seen {
+            (seen, since) = (now, std::time::Instant::now());
+        }
         assert!(
-            std::time::Instant::now() < deadline,
-            "the fuzzer ran past {HANG_SECONDS} s: a loop that never ends"
+            since.elapsed() < stall,
+            "the fuzzer finished no round in {STALL_SECONDS} s, after round {seen}: a loop that never ends"
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -213,7 +223,7 @@ fn finishes_in_time(work: fn()) {
 
 #[test]
 fn random_system_calls_never_panic_or_leak() {
-    finishes_in_time(|| {
+    finishes_rounds(|rounds| {
         let (a, b) = (7, 8);
         let mut system = System::new();
         system.programs(&[], None);
@@ -262,6 +272,7 @@ fn random_system_calls_never_panic_or_leak() {
             assert_eq!(placed, Outcome::Return(0));
         }
         for _ in 0..ROUNDS {
+            rounds.fetch_add(1, Ordering::Relaxed);
             let caller = random.pick(&[a, b]);
             let mut argument = || {
                 if random.next().is_multiple_of(4) {
