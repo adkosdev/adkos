@@ -600,6 +600,15 @@ the shared check once instead of every scenario.
   `libs/disk/src/ahci/tests.rs::a_disk_without_48_bit_addresses_is_refused`,
   `libs/disk/src/nvme/tests.rs::a_format_with_metadata_is_refused`,
   `fuzz nvme_answers`, `fuzz ahci_answers`.
+- Whatever ACPI tables a valid root table lists, with any entries at any
+  address, and whatever SMBIOS tables follow, every reader the loader and
+  the kernel use on them returns without a panic; when no other PCI
+  segment is found every ECAM region and IOMMU unit they give is on
+  segment 0, as the kernel then assumes; every PCI configuration dword
+  read through the ECAM regions kept lies inside them, above the first
+  MiB and outside memory; and the chipset's port blocks and a console
+  UART behind ports end inside the port space:
+  `fuzz acpi_tables`.
 - Whatever a fake TPM or a device on its bus answers never panics the
   readers of TPM answers and sealed blobs, an answer's declared size is used
   only once checked, and no answer that should carry the TPM's HMAC is
