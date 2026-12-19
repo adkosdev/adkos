@@ -12,6 +12,8 @@ use std::{env, fs, thread};
 use crate::{Result, run};
 
 const SHIFT_HOLD_MS: u64 = 20;
+/// How long, in seconds, a busy loop of [`Session::crowd`] runs at most.
+const CROWD_LONGEST: &str = "300";
 const KEY_GAP_MS: u64 = 20;
 pub const SCRATCH_SECTORS: usize = 2048;
 const SCRATCH_PROGRAM: &str = "hello";
@@ -1159,6 +1161,38 @@ impl Session {
         stopped.and(continued)
     }
 
+    /// Moves every thread of QEMU to one host core and starts `loops` busy
+    /// loops beside it there, as a host busy with other work does: the
+    /// machine waits for the core, while its clocks count the host's time.
+    /// The loops end when the returned guard is dropped, or after
+    /// `CROWD_LONGEST` if `xtask` is killed first.
+    pub fn crowd(&self, loops: usize) -> Result<Crowd> {
+        let core = first_allowed_core()?;
+        let pinned = Command::new("taskset")
+            .args(["-a", "-p", "-c", &core, &self.child.id().to_string()])
+            .stdout(Stdio::null())
+            .status()?;
+        if !pinned.success() {
+            return Err(format!("taskset could not move QEMU to core {core}").into());
+        }
+        let mut crowd = Crowd(Vec::new());
+        for _ in 0..loops {
+            let spinner = Command::new("taskset")
+                .args([
+                    "-c",
+                    &core,
+                    "timeout",
+                    CROWD_LONGEST,
+                    "sh",
+                    "-c",
+                    "while :; do :; done",
+                ])
+                .spawn()?;
+            crowd.0.push(spinner);
+        }
+        Ok(crowd)
+    }
+
     /// The host port whose datagrams reach the guest's UDP port 7.
     pub fn echo_port(&self) -> Result<u16> {
         self.forwarded_port("UDP")
@@ -1545,11 +1579,58 @@ fn spcr_body((port, line): (u16, u8)) -> Vec<u8> {
     body
 }
 
+/// The first host core this process may run on, from `Cpus_allowed_list`.
+fn first_allowed_core() -> Result<String> {
+    let status = fs::read_to_string("/proc/self/status")?;
+    first_core(&status)
+        .map(str::to_owned)
+        .ok_or_else(|| "no Cpus_allowed_list in /proc/self/status".into())
+}
+
+/// The first core of the `Cpus_allowed_list` line of a `/proc/<pid>/status` file.
+fn first_core(status: &str) -> Option<&str> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .and_then(|list| list.trim().split([',', '-']).next())
+        .filter(|core| !core.is_empty())
+}
+
+/// The busy loops [`Session::crowd`] started; they end when this is dropped.
+#[derive(Debug)]
+pub struct Crowd(Vec<Child>);
+
+impl Drop for Crowd {
+    /// Ends each loop with SIGTERM, which `timeout` passes on to its loop
+    /// before it exits; SIGKILL would leave the loop running.
+    fn drop(&mut self) {
+        for spinner in &mut self.0 {
+            let id = spinner.id().to_string();
+            let ended = Command::new("kill").args(["-TERM", &id]).status();
+            if !ended.is_ok_and(|status| status.success()) {
+                let _ = spinner.kill();
+            }
+            let _ = spinner.wait();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    #[test]
+    fn reads_the_first_allowed_core() {
+        assert_eq!(
+            first_core("Name:\tx\nCpus_allowed_list:\t2-3,8\n"),
+            Some("2")
+        );
+        assert_eq!(first_core("Cpus_allowed_list:\t5\n"), Some("5"));
+        assert_eq!(first_core("Cpus_allowed_list:\t\n"), None);
+        assert_eq!(first_core("Name:\tx\n"), None);
+    }
 
     #[test]
     fn reads_the_ports_qemu_picked() {

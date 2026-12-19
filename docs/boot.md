@@ -103,6 +103,12 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    plausible rate (1 MHz to 20 GHz) or on a CPU whose TSC is neither invariant
    nor under a hypervisor it counts 10 ms timer ticks instead and prints
    `clock counts timer ticks and loses time a cpu does not run: <reason>`.
+   Each timer tick adds the time since the CPU's last tick to its busy or
+   idle time, as the tick finds it; under KVM, which reports the time it ran
+   other work while a CPU was ready to run (its steal time), the busy part
+   leaves that out and the kernel prints `cpu time leaves out what the
+   hypervisor steals`. `/sys` reports the sums, in milliseconds, as `cpu`
+   (`busy`, `idle` and the CPUs that tick).
 
 ## Signed images
 
@@ -574,8 +580,8 @@ the TLB but for global pages, without the misses that follow;
 `bhi-cycles`, the branch history clear; left out on an architecture other
 than x86-64), how many times system calls took the lock on the process
 table in the user-mode check (`user-mode-calls`; a call that blocks takes
-it again when it wakes) and how the cycles each time waited for and held
-it spread, in the same form, there and in the stress check
+it again when it wakes) and how the cycles each time waited for it (from
+asking for it, after taking the CPU's event lists) and held it spread, in the same form, there and in the stress check
 (`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
 `stress-lock-hold`, `none` without calls), and how many kernel heap
 allocations each call made, from asking for the lock until its wakes and
@@ -858,7 +864,9 @@ program shows. Those lines name the process and the event alone, never a
 number a program chooses: a program's end reads `process N exited` or
 `process N killed page-fault`, without its exit code, faulting address or
 stack, and an audit reads `process N used a bad handle`, without the handle,
-at most one line for each process each second (`kernel/src/process/audit.rs`),
+at most one line each second for a process and every program it launched,
+together, so a new child brings no fresh allowance
+(`kernel/src/process/audit.rs`),
 and the end of a program another one launched is told to its parent alone;
 test mode keeps the numbers, which the boot scenarios check. What
 programs write to the console (the shell's lines, with any recovery key,
@@ -1223,9 +1231,12 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   before the text. The kernel logs `adkos: driver display process=<id>` when it
   starts it. In test mode, where its argument carries the test flag, it
   then times drawing in milliseconds of the system clock: the paint
-  above, every cell of the empty grid drawn once, and the grid scrolled 16
-  times, all in the background color so nothing shows, and logs `display
-  timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
+  above, every cell of the empty grid drawn once, and 16 lines of digits
+  written on a full grid, each scrolling every row (what a line costs once
+  the console has filled, its own glyphs and cursor included), then clears
+  the screen and starts the grid again, and logs `display timing
+  paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`. A scroll draws only the
+  cells that change and never reads the framebuffer back.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2
@@ -1697,8 +1708,15 @@ it clears the descriptor, and formatting flushes before and after it writes
 the superblock. A transaction holds at most 253 blocks or the journal length,
 whichever is smaller; on a sealed volume that count includes the tree path and
 the superblock. An operation refused before it writes changes nothing on
-disk. A failed write or flush stops the volume: the next mount finds the old
-state, or the new one if the journal's flush had returned.
+disk. After a failed write or flush, the next read or change of the volume
+first recovers it as a mount would: it drops what it holds in memory and
+replays the journal, so the operation that failed (and answered `Device`)
+lands whole or not at all, and the volume serves again once the disk does.
+While the disk keeps failing, every read and change answers `Device` (see
+Known debt). A sealed volume recovers only to the superblock in force before
+that commit or the one it wrote: a disk that serves an older genuine volume
+after a failed write is refused as corrupt until the next mount, so a write
+error cannot roll the volume back.
 
 A sealed volume (format 6, `Fs::format_sealed` and `Fs::mount_sealed`, in
 `libs/fs/src/seal.rs`) also authenticates every block from the bitmap on with
@@ -2110,7 +2128,15 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   cannot stand in for the encrypted disk. When no disk holds a volume,
   `files` prints `files found no file system` and ends, which closes its
   channel to `users`; `users` then leaves the disk closed (`users
-  unavailable reason=no storage`).
+  unavailable reason=no storage`);
+- a volume that does not open once its key is asked for ends `files` the
+  same way, after one line that says why: it is damaged (`files cannot
+  mount the volume: it is damaged`), the disk failed to read or write it,
+  `users` refused the key, the disk could not be formatted, or the boot
+  counter could not be recorded or moved. `users` opens the disk only
+  once `files` serves the volume, so the shell answers the secret with
+  `error: no storage: the files service has ended; its last line says why`,
+  never `disk open`, and every later file command with that same line.
 
 While `files` waits for its answer, `users` serves the shell, which asks
 `disk` (`idl/account.adl`) once before it prints `shell ready`: `open` and

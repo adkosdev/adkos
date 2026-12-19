@@ -97,6 +97,11 @@ const LEDGER: &[(&str, usize, &str)] = &[
         8,
         "scenario runs_no_programs_on_a_cpu_without_branch_controls",
     ),
+    (
+        "core/src/arch/x86_64/steal.rs",
+        1,
+        "scenario stays_idle_on_a_starved_host",
+    ),
     ("core/src/arch/x86_64/trampoline.rs", 6, CPUS),
     (
         "core/src/arch/x86_64/user.rs",
