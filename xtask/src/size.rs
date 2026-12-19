@@ -282,7 +282,7 @@ fn unpack(workspace: &Path, revision: &str, tree: &Path) -> Result {
 }
 
 /// Runs git in the workspace and returns what it printed, trimmed.
-fn git(workspace: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(workspace: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .current_dir(workspace)
         .args(args)
@@ -298,6 +298,7 @@ fn git(workspace: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
+/// The `.rs` files under `directory`, leaving out build output.
 pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
     let entries =
@@ -306,15 +307,20 @@ pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
         let entry = entry?;
         let path = entry.path();
         let kind = entry.file_type()?;
-        if kind.is_dir() {
-            if path.file_name().is_some_and(|name| name != "target") {
-                files.extend(rust_files(&path)?);
-            }
+        if kind.is_dir() && !is_build_output(&path) {
+            files.extend(rust_files(&path)?);
         } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "rs") {
             files.push(path);
         }
     }
     Ok(files)
+}
+
+/// Whether `folder` is a crate's build output: a `target` folder beside a
+/// `Cargo.toml` (`fuzz/target`). A `target` folder anywhere else, such as a
+/// module `src/target/`, is source like any other.
+pub(crate) fn is_build_output(folder: &Path) -> bool {
+    folder.ends_with("target") && folder.with_file_name("Cargo.toml").exists()
 }
 
 /// Test and proof modules (`tests`, `fuzz`, `proofs`) as their own file or directory.
@@ -576,6 +582,24 @@ mod tests {
             problems.contains("user/src/bin/users.rs: gone"),
             "{problems}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn rust_files_walk_a_target_module_but_not_build_output() -> Result {
+        let tree = std::env::temp_dir().join(format!("size-target-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tree);
+        fs::create_dir_all(tree.join("src/target"))?;
+        fs::create_dir_all(tree.join("target"))?;
+        fs::write(tree.join("Cargo.toml"), "")?;
+        fs::write(tree.join("src/target/mod.rs"), "fn a() {}\n")?;
+        fs::write(tree.join("target/build.rs"), "fn b() {}\n")?;
+        let from_crate = rust_files(&tree);
+        let from_sources = rust_files(&tree.join("src"));
+        fs::remove_dir_all(&tree)?;
+        let module = tree.join("src/target/mod.rs");
+        assert_eq!(from_crate?, std::slice::from_ref(&module));
+        assert_eq!(from_sources?, [module]);
         Ok(())
     }
 }

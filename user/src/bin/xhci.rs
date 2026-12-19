@@ -27,7 +27,8 @@ use adkos_hid::{
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
 use adkos_user::{
-    Dma, Error, FOREVER, MAX_MESSAGE, Registers, Text, barrier, blocked_dma, clock, close,
+    Dma, Error, FOREVER, MAX_MESSAGE, Patience, Registers, Text, barrier, blocked_dma, clock,
+    close,
     driver::{self, Failure, Step},
     input, receive, sleep, wait_any, write,
 };
@@ -496,7 +497,7 @@ impl Controller {
             slot,
             endpoint,
         };
-        let limit = deadline(LIMIT);
+        let mut patience = Patience::new(LIMIT);
         loop {
             let next = self.event()?;
             match next.map(|event| wanted.sort(event)) {
@@ -510,7 +511,7 @@ impl Controller {
                 }
                 _ => {}
             }
-            if clock() >= limit {
+            if patience.ran_out() {
                 return Err(Error::TimedOut);
             }
             if next.is_none() {
@@ -902,13 +903,13 @@ impl Controller {
             (RESET_PORT, &USB2_PORT_CHANGES[..])
         };
         self.request(device, SET_PORT_FEATURE | feature(reset), 0)?;
-        let limit = deadline(LIMIT);
+        let mut patience = Patience::new(LIMIT);
         let status = loop {
             let status = self.port_status(device, port)?;
             if status & HUB_RESETTING == 0 && status & HUB_ENABLED != 0 {
                 break status;
             }
-            if clock() >= limit {
+            if patience.ran_out() {
                 return Err(Error::TimedOut);
             }
             sleep(PAUSE);
@@ -1332,9 +1333,9 @@ const fn halves(value: u64) -> [u32; 2] {
 }
 
 fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) -> Result<(), Error> {
-    let limit = deadline(milliseconds);
+    let mut patience = Patience::new(milliseconds);
     while !done() {
-        if clock() >= limit {
+        if patience.ran_out() {
             return Err(Error::TimedOut);
         }
         let _ = wait_any(line.as_slice(), deadline(1));
