@@ -20,9 +20,7 @@ impl<D: Device> Fs<D> {
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        if self.failed {
-            return Err(Error::Device);
-        }
+        self.recover_if_failed()?;
         let result = work(self);
         if result.is_err() {
             self.pending.clear();
@@ -88,6 +86,7 @@ impl<D: Device> Fs<D> {
             };
             if !written {
                 self.failed = true;
+                self.landing = pending.get(&0).copied();
                 return Err(Error::Device);
             }
         }

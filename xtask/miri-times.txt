@@ -24,6 +24,9 @@
 331 adkos-fs tests::a_crash_while_replacing_a_large_file_keeps_one_version
 388 adkos-fs tests::a_damaged_geometry_stops_replay_before_it_writes
 363 adkos-fs tests::a_damaged_superblock_and_journal_stop_the_mount_before_it_writes
+239 adkos-fs tests::a_disk_that_keeps_failing_keeps_the_volume_failed
+334 adkos-fs tests::a_failed_write_cannot_replay_an_older_journal_into_force
+93 adkos-fs tests::a_failed_write_cannot_roll_a_sealed_volume_back
 251 adkos-fs tests::a_journal_with_a_second_superblock_is_not_replayed
 108 adkos-fs tests::a_keyed_volume_finds_its_names_after_a_remount
 184 adkos-fs tests::a_moved_block_fails_to_read
@@ -42,6 +45,7 @@
 76 adkos-fs tests::fragmented_files_chain_their_extents
 129 adkos-fs tests::large_directories_find_long_names
 156 adkos-fs tests::large_files_use_few_extents_and_free_everything
+619 adkos-fs tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit
 291 adkos-fs tests::removing_frees_blocks_and_slots
 110 adkos-fs tests::rename_moves_and_replaces_in_one_step
 90 adkos-iommu amd::registers::tests::every_pointer_lands_on_an_entry_inside_the_ring
