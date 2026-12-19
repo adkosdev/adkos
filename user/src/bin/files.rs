@@ -707,7 +707,7 @@ fn reply_to(
     if header.kind != wire::Kind::Request {
         return Ok(());
     }
-    let levels = (file::SINCE, file::SINCE);
+    let levels = protocol::Speaks::levels(file::SINCE, file::SINCE);
     let Some(level) = protocol::accept(client, session, header, body, levels).map_err(drop)? else {
         return Ok(());
     };

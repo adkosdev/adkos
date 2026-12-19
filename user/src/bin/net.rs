@@ -382,7 +382,11 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
         let Some(wait) = client.pending else {
             continue;
         };
-        let level = client.session.speak(socket::SINCE);
+        let levels = protocol::Speaks::levels(socket::SINCE, socket::SINCE);
+        let Some(level) = client.session.speak(levels) else {
+            client.pending = None;
+            continue;
+        };
         let Ok(request) = Request::decode(&wait.header, wait.body(), &[], level) else {
             client.pending = None;
             continue;
@@ -520,10 +524,10 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         return Served::Busy;
     };
     let session = &mut clients[index].session;
+    let levels = protocol::Speaks::levels(socket::SINCE, socket::SINCE);
     let level = if carried {
-        Some(session.speak(socket::SINCE))
+        session.speak(levels)
     } else {
-        let levels = (socket::SINCE, socket::SINCE);
         protocol::accept(channel, session, &header, body, levels).unwrap_or(None)
     };
     let Some(level) = level else {

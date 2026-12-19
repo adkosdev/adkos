@@ -13,7 +13,7 @@
 //! The code that the IDL generator writes into `libs/protocols` is built on
 //! [`Wire`]; nothing here allocates, panics or uses `unsafe`.
 //!
-//! Attack: `fuzz protocols`, `fuzz wire_echo`, `mutants libs/wire/src/lib.rs`,
+//! Attack: `fuzz protocols`, `fuzz wire_echo`, `fuzz wire_hello`, `mutants libs/wire/src/lib.rs`,
 //! `libs/wire/src/proofs.rs::hostile_bytes_never_break_the_decoder`
 #![no_std]
 #![forbid(unsafe_code)]
@@ -28,6 +28,12 @@ pub const MAX_MESSAGE: usize = 4096;
 pub const MAX_BODY: usize = MAX_MESSAGE - HEADER_SIZE;
 /// The most handles a message can carry.
 pub const MAX_HANDLES: usize = 16;
+/// The protocol identifier in every header of a channel that speaks a
+/// third-party protocol, named by reverse domain in its `hello`. Identifiers
+/// from here to `0xEFFF_FFFF` are kept for this.
+pub const NAMED: u32 = 0xE000_0000;
+/// The longest name of a third-party protocol.
+pub const MAX_PROTOCOL_NAME: usize = 96;
 /// Method ordinals from here up are the control methods of every protocol.
 pub const CONTROL: u32 = 0xFFFF_0000;
 
@@ -156,20 +162,27 @@ pub mod status {
     pub const UNSUPPORTED: u32 = super::CONTROL + 2;
     /// A `hello` came after the channel's level was fixed.
     pub const LATE_HELLO: u32 = super::CONTROL + 3;
+    /// The `hello` named another protocol than the server's, or none on a
+    /// channel of a third-party protocol, which serves nothing before it.
+    pub const WRONG_PROTOCOL: u32 = super::CONTROL + 4;
 }
 
 /// Control methods that every protocol answers.
 pub mod control {
-    use super::{Decoder, Encoder, Error, Wire, decode, status};
+    use super::{Decoder, Encoder, Error, MAX_PROTOCOL_NAME, Text, Wire, decode, status};
 
     /// The first message on a channel: `Hello` in, `Welcome` back.
     pub const HELLO: u32 = super::CONTROL;
 
-    /// The levels a client speaks, both included.
+    /// The levels a client speaks, both included, and on a channel of a
+    /// third-party protocol its name. Its layout is fixed at the first public
+    /// release and never changes after it: what comes later is another
+    /// control method.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub struct Hello {
+    pub struct Hello<'a> {
         pub min: u32,
         pub max: u32,
+        pub name: Option<Text<'a, MAX_PROTOCOL_NAME>>,
     }
 
     /// The level both ends use from now on.
@@ -178,7 +191,28 @@ pub mod control {
         pub level: u32,
     }
 
-    impl Hello {
+    /// What a server speaks: the levels `min` to `max` and, for a
+    /// third-party protocol, its name.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Speaks<'n> {
+        pub min: u32,
+        pub max: u32,
+        pub name: Option<&'n str>,
+    }
+
+    impl Speaks<'static> {
+        /// A protocol of the registry, at the levels `min` to `max`.
+        #[must_use]
+        pub const fn levels(min: u32, max: u32) -> Self {
+            Self {
+                min,
+                max,
+                name: None,
+            }
+        }
+    }
+
+    impl Hello<'_> {
         /// The highest level in both ranges, which a server answers with.
         #[must_use]
         pub fn agree(self, min: u32, max: u32) -> Option<Welcome> {
@@ -189,7 +223,8 @@ pub mod control {
 
     /// The level of one channel, which its first request fixes for good:
     /// `hello` negotiates it, any other request speaks the server's lowest
-    /// level. A `hello` that fails fixes nothing.
+    /// level, except on a third-party protocol, which needs a `hello` with
+    /// its name first. A `hello` that fails fixes nothing.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Session {
         level: Option<u32>,
@@ -198,7 +233,9 @@ pub mod control {
     /// What a server does with a request, as [`Session::accept`] decides.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Accepted {
-        /// Answer the `hello` with this level or error code.
+        /// Answer the request with this level or error code: a `hello`, or
+        /// on a third-party protocol a request that came before its `hello`
+        /// (`WRONG_PROTOCOL`).
         Hello(Result<Welcome, u32>),
         /// Serve the request at this level.
         Serve(u32),
@@ -206,37 +243,54 @@ pub mod control {
 
     impl Session {
         /// Decides what to do with a request for `method` with `body`, from a
-        /// server that speaks the levels `min` to `max`.
-        pub fn accept(&mut self, method: u32, body: &[u8], min: u32, max: u32) -> Accepted {
+        /// server that speaks `speaks`.
+        pub fn accept(&mut self, method: u32, body: &[u8], speaks: Speaks<'_>) -> Accepted {
             if method != HELLO {
-                return Accepted::Serve(self.speak(min));
+                return self.speak(speaks).map_or(
+                    Accepted::Hello(Err(status::WRONG_PROTOCOL)),
+                    Accepted::Serve,
+                );
             }
             if self.level.is_some() {
                 return Accepted::Hello(Err(status::LATE_HELLO));
             }
-            let agreed = decode::<Hello>(body, &[], 0)
+            let agreed = decode::<Hello<'_>>(body, &[], 0)
                 .map_err(|_| status::BAD_MESSAGE)
-                .and_then(|hello| hello.agree(min, max).ok_or(status::UNSUPPORTED));
+                .and_then(|hello| {
+                    if hello.name.map(|name| name.0) != speaks.name {
+                        return Err(status::WRONG_PROTOCOL);
+                    }
+                    hello
+                        .agree(speaks.min, speaks.max)
+                        .ok_or(status::UNSUPPORTED)
+                });
             self.level = agreed.ok().map(|welcome| welcome.level);
             Accepted::Hello(agreed)
         }
 
-        /// The channel's level, fixing it at `min` if no request came yet.
-        pub fn speak(&mut self, min: u32) -> u32 {
-            *self.level.get_or_insert(min)
+        /// The channel's level, fixing it at the lowest level of `speaks` if
+        /// no request came yet, or `None` on a third-party protocol before a
+        /// `hello` with its name.
+        pub fn speak(&mut self, speaks: Speaks<'_>) -> Option<u32> {
+            if self.level.is_none() && speaks.name.is_some() {
+                return None;
+            }
+            Some(*self.level.get_or_insert(speaks.min))
         }
     }
 
-    impl Wire<'_> for Hello {
+    impl<'a> Wire<'a> for Hello<'a> {
         fn encode(&self, encoder: &mut Encoder<'_>) -> Result<(), Error> {
             encoder.u32(self.min)?;
-            encoder.u32(self.max)
+            encoder.u32(self.max)?;
+            self.name.encode(encoder)
         }
 
-        fn decode(decoder: &mut Decoder<'_>) -> Result<Self, Error> {
+        fn decode(decoder: &mut Decoder<'a>) -> Result<Self, Error> {
             Ok(Self {
                 min: decoder.u32()?,
                 max: decoder.u32()?,
+                name: Option::decode(decoder)?,
             })
         }
     }
