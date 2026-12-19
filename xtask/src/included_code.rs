@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::str::FromStr;
 
-use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, Spacing, TokenStream, TokenTree};
 
 use crate::{Result, build};
 
@@ -55,7 +55,9 @@ pub fn check(texts: &[(String, String)]) -> Result {
         Ok(())
     } else {
         Err(format!(
-            "code taken from another file; use a plain `mod` line and a tracked `.rs` file:\n{}",
+            "code taken from another file, or a name that could hide it: use a plain `mod` line \
+             and a tracked `.rs` file, pass attributes to a macro as tokens it does not paste \
+             into an attribute, and rename an item called `include` or after assembly:\n{}",
             found.join("\n")
         )
         .into())
@@ -121,7 +123,7 @@ fn ident_problem(
     place: Place,
 ) -> Option<String> {
     let word = word(ident);
-    if names_a_local(before) {
+    if names_a_local(before, after) {
         None
     } else if word == "include" {
         Some(String::from("the word `include`"))
@@ -165,24 +167,35 @@ fn word(ident: &Ident) -> String {
     text.strip_prefix("r#").map(String::from).unwrap_or(text)
 }
 
-/// Whether the word that follows `before` names a method, field, function or binding of the
-/// code's own, as in `.include(`, `fn include`, `let asm` or `let mut asm`.
-fn names_a_local(before: &[TokenTree]) -> bool {
-    match before.last() {
-        Some(TokenTree::Punct(punct)) => punct.as_char() == '.',
-        Some(TokenTree::Ident(ident)) => ident == "fn" || ident == "let" || ident == "mut",
+/// Whether the word between `before` and `after` declares or calls an item of the code's own,
+/// as in `.include(`, `fn include`, `mod asm`, `let asm`, `let mut asm` or a field `asm: u8`.
+/// Any other use of such a name is refused: rename the item.
+fn names_a_local(before: &[TokenTree], after: &[TokenTree]) -> bool {
+    let declares = match before {
+        [.., TokenTree::Ident(again), TokenTree::Ident(last)] if last == "mut" => again == "let",
+        [.., TokenTree::Punct(punct)] => punct.as_char() == '.',
+        [.., TokenTree::Ident(last)] => last == "fn" || last == "mod" || last == "let",
         _ => false,
-    }
+    };
+    let is_field = matches!(after.first(),
+        Some(TokenTree::Punct(colon)) if colon.as_char() == ':' && colon.spacing() == Spacing::Alone);
+    declares || is_field
 }
 
 fn is_punct(token: Option<&TokenTree>, mark: char) -> bool {
     matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == mark)
 }
 
+/// Whether `token` is a bracket group holding `name = ...`, as an attribute would.
 fn bracket_with_equals(token: Option<&TokenTree>) -> bool {
-    matches!(token, Some(TokenTree::Group(group))
-        if group.delimiter() == Delimiter::Bracket
-            && group.stream().into_iter().any(|inner| is_punct(Some(&inner), '=')))
+    let Some(TokenTree::Group(group)) = token else {
+        return false;
+    };
+    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+    group.delimiter() == Delimiter::Bracket
+        && inner
+            .windows(2)
+            .any(|pair| matches!(&pair[0], TokenTree::Ident(_)) && is_punct(Some(&pair[1]), '='))
 }
 
 /// Whether the tokens before a bracket group end in `#` or `#!`, making it an attribute.
@@ -220,7 +233,12 @@ fn crate_problems(texts: &[(String, String)]) -> Result<Vec<String>> {
                     .strip_prefix(&root)
                     .ok()
                     .map(|file| file.to_string_lossy().into_owned());
-                let kinds = target["kind"].to_string();
+                let kinds: Vec<&str> = target["kind"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect();
                 found.extend(target_problem(file.as_deref(), &kinds, &tracked, source));
             }
         }
@@ -275,16 +293,16 @@ fn local_crates(lock: &str) -> impl Iterator<Item = &str> {
 
 fn target_problem(
     file: Option<&str>,
-    kinds: &str,
+    kinds: &[&str],
     tracked: &BTreeSet<&str>,
     source: &str,
 ) -> Option<String> {
     let Some(file) = file.filter(|file| is_rust_file(file) && tracked.contains(file)) else {
         return Some(format!("crate target {source} is not a tracked `.rs` file"));
     };
-    if kinds.contains("proc-macro") {
+    if kinds.contains(&"proc-macro") {
         Some(format!("{file}: a procedural macro"))
-    } else if kinds.contains("custom-build") && !BUILD_SCRIPTS.contains(&file) {
+    } else if kinds.contains(&"custom-build") && !BUILD_SCRIPTS.contains(&file) {
         Some(format!("{file}: a build script not in `BUILD_SCRIPTS`"))
     } else {
         None
@@ -318,6 +336,8 @@ mod tests {
             "macro_rules! m { ($h:tt, $k:ident, $v:literal) => { $h[$k = $v] mod b; } }\n",
             "core::arch::global_asm!(\".inc\\x62in \\\"payload.bin\\\"\");\n",
             "use core::arch::global_asm as g;\ng!(\"nop\");\n",
+            "fn f() { let x = &mut include!(\"a.bin\"); }\n",
+            "fn f() { let include = 1; let x = include; }\n",
             "#[unsafe(link_section = \".text\")]\nstatic CODE: [u8; 1] = [0xc3];\n",
         ] {
             assert!(refused("libs/a/src/lib.rs", text), "{text}");
@@ -336,6 +356,8 @@ mod tests {
             "fn a(s: S) { s.include(1); foo_include!(1); }\nfn include() {}\n",
             "macro_rules! at { ($v:ident, $i:expr) => { $v[$i] } }\n",
             "fn f() { let asm = (include_bytes!(\"a.bin\")); }\n",
+            "struct S { include: bool }\nmod asm;\n",
+            "macro_rules! upto { ($v:ident, $n:expr) => { &$v[..=$n] } }\n",
         ] {
             assert!(!refused("libs/a/src/lib.rs", text), "{text}");
         }
@@ -373,13 +395,13 @@ mod tests {
     fn refuses_targets_that_are_not_tracked_rust_files() {
         let tracked = BTreeSet::from(["a/src/lib.rs", "a/build.rs", "core/build.rs"]);
         let problem = |file, kinds| target_problem(file, kinds, &tracked, "x").is_some();
-        assert!(problem(Some("a/src/lib.txt"), "[\"lib\"]"));
-        assert!(problem(Some("a/src/gen.rs"), "[\"lib\"]"));
-        assert!(problem(None, "[\"lib\"]"));
-        assert!(problem(Some("a/src/lib.rs"), "[\"proc-macro\"]"));
-        assert!(problem(Some("a/build.rs"), "[\"custom-build\"]"));
-        assert!(!problem(Some("core/build.rs"), "[\"custom-build\"]"));
-        assert!(!problem(Some("a/src/lib.rs"), "[\"lib\"]"));
+        assert!(problem(Some("a/src/lib.txt"), &["lib"]));
+        assert!(problem(Some("a/src/gen.rs"), &["lib"]));
+        assert!(problem(None, &["lib"]));
+        assert!(problem(Some("a/src/lib.rs"), &["proc-macro"]));
+        assert!(problem(Some("a/build.rs"), &["custom-build"]));
+        assert!(!problem(Some("core/build.rs"), &["custom-build"]));
+        assert!(!problem(Some("a/src/lib.rs"), &["lib"]));
     }
 
     #[test]
