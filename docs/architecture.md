@@ -35,7 +35,7 @@ Pieces that make this safe and fast:
   not remapped. The kernel's first step turns off
   the bus mastering the firmware left on every PCI endpoint, and every unit then
   blocks DMA until a device is isolated, except the few kinds listed in
-  [boot](boot.md#dma-at-the-handover).
+  [boot](boot/drivers.md#dma-at-the-handover).
 - **Shared-memory queues**: drivers and clients talk through submission
   and completion rings in shared memory, with batching; nobody waits on a ring
   (producers take a try-lock word and fail instead of waiting). The kernel
@@ -50,7 +50,7 @@ Pieces that make this safe and fast:
   looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
   service is killed, it turns off its device's bus mastering, drops its DMA
   mappings and restarts it up to three times with the same handles, with no
-  timeout, heartbeat or backoff ([boot](boot.md#pci-and-disks)); `users` is
+  timeout, heartbeat or backoff ([boot](boot/drivers.md#pci-and-disks)); `users` is
   never restarted, since a restart would forget the wrong attempts it counts.
 - **State recovery** (planned: roadmap item 15): on restart the supervisor resets the device (PCIe function
   level reset, USB port reset), revokes the old handles and DMA mappings, and
@@ -87,7 +87,7 @@ system pauses the system until it restarts, instead of crashing it.
 ## Architectures and boot
 
 - Our own UEFI loader, written in Rust.
-- The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
+- The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot/loader.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
 - `x86_64` first; then `aarch64`, on QEMU `virt` from stage 2 of the roadmap and then, with roadmap item 26, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64` after the four stages (item 26).
 - Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel and `user/src/arch/<arch>` in the user runtime (the system call instruction and the barrier drivers put between their memory and their device's DMA). The kernel's memory map (kernel half, KASAN shadow, heap, thread stacks and device registers) is in `core/src/arch/<arch>/layout.rs`; the window where the loader maps physical memory, and where a KASAN loader keeps it below the shadow, is chosen by the loader and handed over in `libs/bootinfo`, and `layout.rs` checks at build time that the two agree. Today the kernel logic still fixes the end of the user half in `kernel/src/process.rs`, and the PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs` and the loader are also `x86_64`-only, the layer is still a set of `x86_64` functions rather than the traits below, and two system calls read and write `x86_64` ports ([Known debt](debt.md#known-debt)). `cargo xtask lint` builds the kernel logic and the libraries for `aarch64` and `riscv64` too, so new code of that kind cannot assume `x86_64`.

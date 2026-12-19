@@ -2,7 +2,7 @@
 
 Who may administer a machine when there is no root. This is a design for
 stage 2 (roadmap item 10). What is built today is in the
-[roadmap](roadmap.md#done) and [boot](boot.md#encrypted-users-and-the-tpm).
+[roadmap](roadmap.md#done) and [boot](boot/encrypted-users.md#encrypted-users-and-the-tpm).
 
 Authority over a machine is not an account. It has three parts:
 
