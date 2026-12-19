@@ -2161,8 +2161,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   the same way, in either case. A wrong secret answers `wrong password` and
   the shell asks again; after three wrong attempts each one waits, doubling
   from a second up to an hour, as account passwords do, counted in memory
-  since the disk is not open yet. A secret no slot could check for want of
-  memory counts no attempt (`error: unavailable`). When the TPM refuses it because it
+  since the disk is not open yet. When the TPM refuses the secret because it
   changed (a new or cleared TPM, whose primary has another name, or whose
   PCRs no longer match), the disk is in the current format and this boot is
   the one the seal recorded, `start` answers `reseal` to whatever is typed.
