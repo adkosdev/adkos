@@ -22,13 +22,23 @@ pub(crate) fn keyboard_controller(platform: &mut impl Platform) -> bool {
     keyboard
 }
 
+/// Grants the shell the channel on which `selftest` says it is done, and
+/// returns its other end.
+pub(crate) fn shell_waits<L: crate::lock::Locks>(
+    system: &mut process::System<L>,
+) -> process::Object {
+    let [done, finished] = system.channel();
+    system.grant(SHELL, finished, process::Rights::READ);
+    done
+}
+
 /// Grants `input` the PS/2 keyboard controller when the machine has one,
 /// and the serial port the SPCR table names when it is a console, and the
 /// shell the keys and the
 /// console. In place of either one `input` does not get, it gets an empty
 /// range of ports, so its handles keep their numbers.
-pub(crate) fn grant(
-    system: &mut process::System,
+pub(crate) fn grant<L: crate::lock::Locks>(
+    system: &mut process::System<L>,
     keys: process::Object,
     reader: process::Object,
     keyboard: bool,
