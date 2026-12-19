@@ -229,7 +229,7 @@ fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name == "tests" || name == "tests.rs" || name == "target" {
+        if name == "tests" || name == "tests.rs" {
             continue;
         }
         if path.is_dir() {

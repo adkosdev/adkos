@@ -298,8 +298,16 @@ fn git(workspace: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
-pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+/// The `.rs` files under `root`. Only `root/target`, the build output of a
+/// root that is a workspace of its own (`fuzz`), is left out: a `target`
+/// folder deeper down is source like any other.
+pub(crate) fn rust_files(root: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
+    rust_files_below(root, root, &mut files)?;
+    Ok(files)
+}
+
+fn rust_files_below(directory: &Path, root: &Path, files: &mut Vec<std::path::PathBuf>) -> Result {
     let entries =
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     for entry in entries {
@@ -307,14 +315,14 @@ pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
         let path = entry.path();
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            if path.file_name().is_some_and(|name| name != "target") {
-                files.extend(rust_files(&path)?);
+            if path != root.join("target") {
+                rust_files_below(&path, root, files)?;
             }
         } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "rs") {
             files.push(path);
         }
     }
-    Ok(files)
+    Ok(())
 }
 
 /// Test and proof modules (`tests`, `fuzz`, `proofs`) as their own file or directory.
@@ -576,6 +584,19 @@ mod tests {
             problems.contains("user/src/bin/users.rs: gone"),
             "{problems}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn rust_files_walk_a_nested_target_folder_but_not_the_root_build_output() -> Result {
+        let tree = std::env::temp_dir().join(format!("size-target-{}", std::process::id()));
+        fs::create_dir_all(tree.join("src/target"))?;
+        fs::create_dir_all(tree.join("target"))?;
+        fs::write(tree.join("src/target/mod.rs"), "fn a() {}\n")?;
+        fs::write(tree.join("target/build.rs"), "fn b() {}\n")?;
+        let found = rust_files(&tree);
+        fs::remove_dir_all(&tree)?;
+        assert_eq!(found?, [tree.join("src/target/mod.rs")]);
         Ok(())
     }
 }
