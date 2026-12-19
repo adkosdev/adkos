@@ -525,6 +525,7 @@ fn portable_packages() -> Vec<&'static str> {
 /// again with none, so code behind `cfg(not(feature = ...))` is read too.
 const FEATURED_PACKAGES: &[&str] = &[
     "adkos-core",
+    "adkos-crypto",
     "adkos-kernel",
     "adkos-protocols",
     "adkos-wire",
