@@ -237,9 +237,7 @@ impl<L: Locks> System<L> {
     }
 
     /// Ends the wait of `id`, if it waits, and takes it off every channel
-    /// end it is listed on; whether it was waiting. A list keeps room for at
-    /// most four times the waiters it holds, so room left by waiters that
-    /// went is not kept without a handle paying for it.
+    /// end it is listed on; whether it was waiting.
     pub(super) fn stop_waiting(&mut self, id: u32) -> bool {
         let Some(objects) = self.waiting.remove(&id) else {
             return false;
@@ -248,11 +246,7 @@ impl<L: Locks> System<L> {
             if let Object::Channel { id: channel, end } = object
                 && let Some(channel) = self.channel_at_mut(channel)
             {
-                let waiters = channel.waiters_mut(end);
-                waiters.retain(|&waiter| waiter != id);
-                if waiters.len().saturating_mul(4) < waiters.capacity() {
-                    waiters.shrink_to(waiters.len().saturating_mul(2));
-                }
+                leave(channel.waiters_mut(end), id);
             }
         }
         true
@@ -365,4 +359,15 @@ fn read_handles(
         *handle = u64::from_le_bytes(*word);
     }
     Ok((handles, read))
+}
+
+/// Takes `id` off a list of waiters. The list keeps room for at most four
+/// times the waiters it holds, so room left by waiters that went is not kept
+/// without a handle paying for it, and halves its room only past that, so
+/// waiters coming and going do not reallocate it each time.
+pub(super) fn leave(waiters: &mut Vec<u32>, id: u32) {
+    waiters.retain(|&waiter| waiter != id);
+    if waiters.len().saturating_mul(4) < waiters.capacity() {
+        waiters.shrink_to(waiters.len().saturating_mul(2));
+    }
 }
