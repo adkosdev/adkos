@@ -185,6 +185,7 @@ impl System {
             self.processes.remove(id);
             return Err(Error::BadHandle);
         };
+        child.quiet = caller.quiet.shared();
         for &handle in &moved {
             if let Some(taken) = caller.handles.take(handle) {
                 child.handles.insert(taken);

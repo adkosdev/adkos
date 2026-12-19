@@ -53,6 +53,13 @@ pub fn milliseconds() -> Option<u64> {
     Some(LATEST.fetch_max(now, Ordering::Relaxed).max(now))
 }
 
+/// The nanoseconds `counts` counts of the counter make, or `None` before [`start`]; meant for
+/// short spans, as the time between two timer ticks.
+pub fn nanoseconds(counts: u64) -> Option<u64> {
+    let scale = SCALE.load(Ordering::Acquire);
+    (scale != 0).then(|| Scale::milliseconds(scale, counts.saturating_mul(1_000_000)))
+}
+
 /// Whether the counter keeps its rate: the CPU says it is invariant, or a hypervisor runs the
 /// machine and keeps the counter steady itself (QEMU hides the flag from machines it may
 /// migrate).

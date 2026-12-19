@@ -23,6 +23,7 @@ const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
 const STACK_PAGES: u64 = 32;
 const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
+const _: () = assert!(Machine::X86_64.page_size().get() == PAGE);
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
@@ -577,8 +578,8 @@ pub extern "sysv64" fn dispatch(
         events: Events::EMPTY,
     };
     loop {
-        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         access.events = Events::borrow();
+        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         let (outcome, got) = {
             let mut system = SYSTEM.lock();
             let got = if start.is_some() {

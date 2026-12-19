@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod clock;
 pub mod cores;
+pub mod cpu_time;
 pub mod lock;
 mod lock_times;
 mod memory;
@@ -59,7 +60,7 @@ pub enum Fault {
 }
 
 impl Fault {
-    const ALL: [(&'static str, Self); 4] = [
+    const ALL: &[(&'static str, Self)] = &[
         ("null-deref", Self::NullDereference),
         ("code-write", Self::CodeWrite),
         ("data-execute", Self::DataExecute),
@@ -601,7 +602,7 @@ enum Expected {
     CodeWrite,
 }
 
-const PROCESSES: [(u32, &str, u64, Expected); 7] = [
+const PROCESSES: &[(u32, &str, u64, Expected)] = &[
     (1, "hello", 0, Expected::Exit),
     (
         2,
@@ -645,7 +646,7 @@ const UNKNOWN_MODE_WARNING: &str = "adkos: unknown install mode: disks and accou
 /// network.
 const ECHO_OPTION: &str = "echo";
 /// More processes than a four-CPU machine has CPUs, so that they migrate.
-const STRESS: [(u32, &str, u64, Expected); 6] = [
+const STRESS: &[(u32, &str, u64, Expected)] = &[
     (20, "stress", 20, Expected::Exit),
     (21, "stress", 21, Expected::Exit),
     (22, "stress", 22, Expected::Exit),
@@ -1263,14 +1264,19 @@ fn has_driver(platform: &mut impl Platform, pci: &process::Pci) -> bool {
         || pci::is_xhci(platform, pci)
 }
 
-/// The chipset's ports, and the ports and registers of every function no
-/// driver takes, those past a gap in a device's functions included, so that
-/// no driven device can claim them.
-fn reserve(platform: &mut impl Platform, claims: &mut pci::Claims) -> Vec<(u16, u16)> {
+/// The chipset's ports, and the ports and registers of every function of
+/// `present` (every function found, those past a gap in a device's functions
+/// included) that no driver takes, so that no driven device can claim them.
+fn reserve(
+    platform: &mut impl Platform,
+    present: &[process::Pci],
+    claims: &mut pci::Claims,
+) -> Vec<(u16, u16)> {
     let mut ports = platform.chipset_ports();
-    let mut functions = pci::enumerate(platform, true);
-    functions.retain(|pci| !has_driver(platform, pci));
-    for pci in &functions {
+    for pci in present {
+        if has_driver(platform, pci) {
+            continue;
+        }
         for (space, base, size) in pci::ranges(platform, pci) {
             match space {
                 pci::Space::Memory => claims.reserve(base, size),
@@ -1283,13 +1289,18 @@ fn reserve(platform: &mut impl Platform, claims: &mut pci::Claims) -> Vec<(u16, 
     ports
 }
 
+/// The devices to drive, how many of them are disks, and whether one is the
+/// network card. The buses are walked once for `reserve` and
+/// `usb_controllers`: claiming registers and isolating devices add or remove
+/// no function.
 fn hardware(
     platform: &mut impl Platform,
     functions: &[process::Pci],
     claims: &mut pci::Claims,
 ) -> (Vec<Driven>, usize, bool) {
     use process::Object;
-    let mut ports_taken = reserve(platform, claims);
+    let present = pci::enumerate(platform, true);
+    let mut ports_taken = reserve(platform, &present, claims);
     let ports = |(base, count)| Object::Ports { base, count };
     let mut disks: Vec<(Object, process::Pci)> = claim(
         platform,
@@ -1319,7 +1330,7 @@ fn hardware(
         .pop()
         .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
         .is_some();
-    let controllers = usb_controllers(platform, &hardware, claims);
+    let controllers = usb_controllers(platform, &present, &hardware, claims);
     for ((registers, pci), id) in controllers.into_iter().zip(usb_ids()) {
         hardware.push((id, registers, pci));
     }
@@ -1331,18 +1342,20 @@ fn hardware(
 /// are isolated, or else the first whose registers can be claimed, which
 /// then shows why it cannot work. A chipset often shares one group between
 /// its USB and SATA controllers, so only test mode, which relaxes the DMA
-/// rules, drives such a controller. Controllers past a gap in the functions
-/// of a device are found too.
+/// rules, drives such a controller. `present` holds every function found,
+/// so controllers past a gap in the functions of a device are found too.
 fn usb_controllers(
     platform: &mut impl Platform,
+    present: &[process::Pci],
     driven: &[Driven],
     claims: &mut pci::Claims,
 ) -> Vec<(process::Object, process::Pci)> {
     for (_, _, pci) in driven {
         platform.isolate(pci);
     }
-    let controllers: Vec<_> = pci::enumerate(platform, true)
-        .into_iter()
+    let controllers: Vec<_> = present
+        .iter()
+        .copied()
         .filter(|pci| pci::is_xhci(platform, pci))
         .collect();
     let mut claim = |platform: &mut _, pci: &process::Pci| {
@@ -1607,13 +1620,13 @@ fn check_user(
         let _ = write!(platform, " {}={}", file.name, file.data.len());
     }
     let _ = writeln!(platform);
-    let images = images(initrd, &PROCESSES)?;
+    let images = images(initrd, PROCESSES)?;
+    let ids: Vec<u32> = PROCESSES.iter().map(|&(id, ..)| id).collect();
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
-        let ids = PROCESSES.map(|(id, ..)| id);
-        for id in ids {
+        for &id in &ids {
             system.create(id, service(free, &ids, id));
             system.watch(id);
             if id != PONG {
@@ -1625,14 +1638,17 @@ fn check_user(
         system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
         system.set_testing(true);
     });
-    let processes = PROCESSES.map(|(id, name, argument, expected)| {
-        let argument = if id == PING || id == PONG {
-            timed
-        } else {
-            argument
-        };
-        (id, name, argument, expected)
-    });
+    let processes: Vec<_> = PROCESSES
+        .iter()
+        .map(|&(id, name, argument, expected)| {
+            let argument = if id == PING || id == PONG {
+                timed
+            } else {
+                argument
+            };
+            (id, name, argument, expected)
+        })
+        .collect();
     let runs = run_user(platform, &processes, images, timeout)?;
     let distinct = runs.iter().enumerate().all(|(index, run)| {
         runs.iter()
@@ -1651,16 +1667,16 @@ fn check_stress(
     initrd: &'static [u8],
     timeout: u64,
 ) -> Result<usize, UserCheckError> {
-    let images = images(initrd, &STRESS)?;
+    let images = images(initrd, STRESS)?;
+    let ids: Vec<u32> = STRESS.iter().map(|&(id, ..)| id).collect();
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
-        let ids = STRESS.map(|(id, ..)| id);
-        for id in ids {
+        for &id in &ids {
             system.create(id, service(free, &ids, id));
             system.watch(id);
         }
     });
-    run_user(platform, &STRESS, images, timeout).map(|runs| runs.len())
+    run_user(platform, STRESS, images, timeout).map(|runs| runs.len())
 }
 
 fn images(
@@ -2207,7 +2223,7 @@ mod tests {
         .into_iter()
         .map(|name| (name, name.as_bytes()))
         .collect();
-        keep(adkos_initrd::archive(&files))
+        keep(adkos_initrd::archive(&files).unwrap())
     }
 
     fn boot(platform: &mut FakePlatform, command_line: &str) -> fmt::Result {
@@ -2399,7 +2415,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
@@ -2708,7 +2724,7 @@ mod tests {
             Err(UserCheckError::Leftovers(1, 0))
         ));
         let mut platform = FakePlatform::new();
-        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
+        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]).unwrap());
         assert!(matches!(
             check_user(&mut platform, missing, 10, 0),
             Err(UserCheckError::MissingProgram("fault"))
@@ -2725,7 +2741,7 @@ mod tests {
             check_stress(&mut platform, initrd(), 10),
             Err(UserCheckError::Unexpected(22, Some(UserOutcome::Exited(1))))
         ));
-        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
+        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]).unwrap());
         assert!(matches!(
             check_stress(&mut FakePlatform::new(), missing, 10),
             Err(UserCheckError::MissingProgram("stress"))
@@ -2760,7 +2776,7 @@ mod tests {
 
     #[test]
     fn fault_options_are_injected_after_the_report() {
-        for (name, fault) in Fault::ALL {
+        for &(name, fault) in Fault::ALL {
             let mut platform = FakePlatform::new();
             let line = std::format!("selftest fault={name}");
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3229,7 +3245,7 @@ mod tests {
 
     #[test]
     fn usb_ids_take_no_other_fixed_id_or_a_launched_one() {
-        let fixed = PROCESSES.iter().chain(&STRESS).map(|entry| entry.0);
+        let fixed = PROCESSES.iter().chain(STRESS).map(|entry| entry.0);
         let services = [DISPLAY, INPUT, SHELL, FILES, NET, ECHO, USERS, SELFTEST];
         let mut taken: Vec<u32> = fixed.chain(services).collect();
         taken.extend((BLOCK..).take(MAX_BLOCKS));
@@ -3282,7 +3298,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
@@ -3320,7 +3336,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: Some(process::Display {
@@ -3362,7 +3378,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&[])),
+            initrd: keep(adkos_initrd::archive(&[]).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
