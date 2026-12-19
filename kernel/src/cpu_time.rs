@@ -7,8 +7,6 @@
 //! time of SMCCC is Known debt); the split is the same.
 //!
 //! Attack: none, arithmetic on counters the CPU and the hypervisor give
-//!
-//! Size: at most 26 code lines
 
 /// The time since the last tick and the stolen time not yet set against a tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

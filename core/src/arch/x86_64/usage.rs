@@ -2,8 +2,6 @@
 //! less the time KVM stole from it (see [`super::steal`]).
 //!
 //! Attack: none, counts the time of the CPU's own timer ticks
-//!
-//! Size: at most 60 code lines
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

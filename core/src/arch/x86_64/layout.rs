@@ -3,8 +3,6 @@
 //! architecture gives its own map in its layer.
 //!
 //! Attack: none, fixed addresses chosen by the kernel
-//!
-//! Size: at most 16 code lines
 
 use adkos_bootinfo::{PHYSICAL_OFFSET, PHYSICAL_WINDOW_AREA};
 

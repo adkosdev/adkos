@@ -5,8 +5,6 @@
 //! Attack: none, reads a counter the hypervisor writes, which already controls the
 //! machine's CPUs; a wrong value only moves time between busy and stolen in the CPU
 //! statistics, and a read that never settles gives up after `READ_TRIES`
-//!
-//! Size: at most 60 code lines
 
 use core::arch::x86_64::__cpuid;
 use core::sync::atomic::{AtomicU64, Ordering};

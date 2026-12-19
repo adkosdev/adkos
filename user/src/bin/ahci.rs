@@ -7,9 +7,9 @@
 
 use adkos_disk::ahci::{self, ata_string};
 use adkos_user::{
-    Dma, Error, Registers, barrier,
+    Dma, Error, Patience, Registers, barrier,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
-    blocked_dma, clock, deadline,
+    blocked_dma,
     driver::{self, Failure, Step},
     pause, write,
 };
@@ -471,9 +471,9 @@ const fn port_register(index: u32, offset: usize) -> usize {
 }
 
 fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) -> Result<(), Error> {
-    let limit = deadline(milliseconds);
+    let mut patience = Patience::new(milliseconds);
     while !done() {
-        if clock() >= limit {
+        if patience.ran_out() {
             return Err(Error::WouldBlock);
         }
         pause(line, PAUSE);

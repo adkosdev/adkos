@@ -1,6 +1,7 @@
-//! Attack: none, drives the processor or firmware state it set up itself
+//! Ports (2): the ACPI PM timer at the port the FADT gives, and the legacy PIC's two mask ports,
+//! written once so that it raises nothing.
 //!
-//! Size: at most 310 code lines
+//! Attack: none, drives the processor or firmware state it set up itself
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
