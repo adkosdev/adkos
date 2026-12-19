@@ -299,6 +299,7 @@ fn random_system_calls_never_panic_or_leak() {
                     machine.store(3, given);
                 }
             }
+            assert!(super::tests::waiters_match(&system));
         }
         let ids: Vec<u32> = system.processes.keys().collect();
         for id in ids {
