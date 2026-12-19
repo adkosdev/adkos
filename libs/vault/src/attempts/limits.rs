@@ -30,13 +30,14 @@ fn a_clock_near_its_end_waits_without_overflowing() {
 
 #[test]
 fn a_million_failures_keep_only_kept_names_and_no_wait_ends_early() {
+    let rounds: u64 = if cfg!(miri) { 10_000 } else { 1_000_000 };
     let mut attempts = Attempts::new(0);
-    attempts.failed("ana", 1_000_000);
-    for round in 0..1_000_000_u64 {
-        attempts.failed(&format!("n{round}"), 1_000_000 + round);
+    attempts.failed("ana", rounds);
+    for round in 0..rounds {
+        attempts.failed(&format!("n{round}"), rounds + round);
     }
     assert_eq!(attempts.last.len(), KEPT);
-    let newest_dropped = 1_000_000 + 999_999 - KEPT as u64;
+    let newest_dropped = rounds + rounds - 1 - KEPT as u64;
     for name in ["ana", "never-seen"] {
         assert!(attempts.waiting(name, u32::MAX, newest_dropped + MAX_DELAY - 1));
         assert!(!attempts.waiting(name, u32::MAX, newest_dropped + MAX_DELAY));
