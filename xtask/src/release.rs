@@ -24,6 +24,7 @@ pub fn run(options: &[String]) -> Result {
         std::fs::remove_file(&sums_file)?;
     }
     let files = build::payload(&root_public, &payload)?;
+    crate::slots::fits_half_a_slot(payload_bytes(&payload, &files)?)?;
     let sums = sums(&payload, &files)?;
     std::fs::write(sums_file, &sums)?;
     print!("{sums}");
@@ -127,6 +128,15 @@ fn root_public(options: &[String]) -> Result<PathBuf> {
         .into());
     }
     Ok(path)
+}
+
+/// The bytes of every file of `payload`, which a base slot holds.
+fn payload_bytes(payload: &Path, files: &[&str]) -> Result<usize> {
+    let mut total = 0;
+    for file in files {
+        total += usize::try_from(std::fs::metadata(payload.join(file))?.len())?;
+    }
+    Ok(total)
 }
 
 /// One line per file of `payload`: its SHA-512 in hex, two spaces and its
