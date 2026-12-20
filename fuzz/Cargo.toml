@@ -31,6 +31,8 @@ adkos-protocols = { path = "../libs/protocols", features = ["arbitrary"] }
 adkos-secure-boot = { path = "../libs/secure-boot" }
 adkos-serve = { path = "../libs/serve" }
 adkos-shell = { path = "../libs/shell" }
+adkos-sign = { path = "../libs/sign" }
+adkos-signed = { path = "../libs/signed" }
 adkos-ring = { path = "../libs/ring" }
 adkos-tpm = { path = "../libs/tpm" }
 adkos-vault = { path = "../libs/vault" }
@@ -182,6 +184,13 @@ bench = false
 [[bin]]
 name = "shell_records"
 path = "fuzz_targets/shell_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signed_envelope"
+path = "fuzz_targets/signed_envelope.rs"
 test = false
 doc = false
 bench = false

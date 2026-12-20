@@ -72,6 +72,9 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
+| Bytes of a signed envelope | `libs/signed/src/lib.rs::MAX_ENVELOPE` | `libs/signed/src/tests.rs::envelopes_take_their_limits_and_refuse_ten_times_them` |
+| Bytes of a signed envelope's root record | `libs/signed/src/lib.rs::MAX_ROOT` | `libs/signed/src/tests.rs::envelopes_take_their_limits_and_refuse_ten_times_them` |
+| Signatures on one signed envelope | `libs/signed/src/lib.rs::MAX_SIGNATURES` | `libs/signed/src/tests.rs::envelopes_take_their_limits_and_refuse_ten_times_them` |
 | Entries of a staged update's header | `libs/secure-boot/src/staging.rs::MAX_ENTRIES` | `libs/secure-boot/tests/limits.rs::a_header_holds_max_entries_payloads`, `libs/secure-boot/tests/limits.rs::ten_times_max_entries_payloads_are_not_staged`, `libs/secure-boot/tests/limits.rs::a_header_claiming_up_to_u8_max_entries_is_refused`, `libs/secure-boot/tests/limits.rs::extreme_a_million_payloads_are_refused_before_any_is_read` |
 | Bytes of a staged payload | `libs/secure-boot/src/staging.rs::MAX_PAYLOAD` | `libs/secure-boot/tests/limits.rs::a_payload_of_max_payload_bytes_is_staged_and_read_back`, `libs/secure-boot/tests/limits.rs::a_header_claiming_up_to_u32_max_payload_bytes_is_refused`, `libs/secure-boot/tests/limits.rs::extreme_ten_times_max_payload_bytes_are_not_staged` |
 | Bytes of the TPM event log handed to the kernel | `libs/bootinfo/src/lib.rs::MAX_EVENT_LOG` | `libs/bootinfo/tests/limits.rs::an_event_log_entry_of_max_event_log_bytes_is_sized`, `libs/bootinfo/tests/limits.rs::entries_claiming_ten_times_max_event_log_or_u32_max_bytes_are_refused_unread`, `libs/bootinfo/tests/limits.rs::an_event_log_span_beyond_max_event_log_is_not_handed_over` |
@@ -207,6 +210,7 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `core/src/arch/x86_64/smp.rs::GDT_LIMIT`: the startup table's size less one, as the processor reads it.
 - `kernel/src/pci.rs::PREFETCH_LIMIT_HIGH`: the offset of a bridge register.
 - `kernel/src/clock/tsc.rs::MAX_DIFFERENCE_PPM`: how far the TSC rate the hardware reports may be from the loader's measure and still be kept.
+- `libs/signed/src/lib.rs::MAX_DOMAIN`: the longest of the fixed signature domains, a buffer size, not something a caller can push.
 - `libs/abi/src/lib.rs::MAX_ERROR_CODE`: the largest error code, which splits error results from handles and values.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.

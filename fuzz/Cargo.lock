@@ -79,6 +79,8 @@ dependencies = [
  "adkos-secure-boot",
  "adkos-serve",
  "adkos-shell",
+ "adkos-sign",
+ "adkos-signed",
  "adkos-tpm",
  "adkos-vault",
  "adkos-wire",
@@ -179,6 +181,14 @@ dependencies = [
  "libcrux-sha2",
  "libcrux-sha3",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "adkos-signed"
+version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+ "adkos-sign",
 ]
 
 [[package]]
