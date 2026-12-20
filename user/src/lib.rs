@@ -280,14 +280,14 @@ fn launch(number: u64, launcher: u64, bytes: &[u8], options: &Options<'_>) -> Re
         handles: (address_of(options.handles), options.handles.len() as u64),
         quota: options.quota,
     };
-    let words = launch.words();
+    let options = launch.encode();
     let pair = checked(
         number,
         [
             launcher,
             address(bytes),
             bytes.len() as u64,
-            address_of(&words),
+            address(&options),
         ],
     )?;
     Ok(Child {

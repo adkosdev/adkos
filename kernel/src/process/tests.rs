@@ -6,7 +6,7 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
-use adkos_abi::process::{Launch, Start};
+use adkos_abi::process::{Launch, MAX_LAUNCH, Start};
 use handles::Table;
 
 /// The system as host tests build it, on standard mutexes.
@@ -1715,11 +1715,7 @@ fn launch(
         ..Launch::default()
     };
     user.memory.insert(0x2600, b"3".to_vec());
-    let bytes = options
-        .words()
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect();
+    let bytes = options.encode().to_vec();
     user.memory.insert(0x2400, bytes);
     call(
         system,
@@ -1964,11 +1960,7 @@ fn launched_programs_receive_the_handles_they_are_given() {
             .flat_map(|handle| handle.to_le_bytes())
             .collect();
         user.memory.insert(0x2800, words);
-        let bytes = options
-            .words()
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
+        let bytes = options.encode().to_vec();
         user.memory.insert(0x2400, bytes);
         call(system, user, A, call::SPAWN, [launcher, 0x2000, 5, 0x2400])
     };
@@ -2145,7 +2137,8 @@ fn signed_by(seed: &[u8; adkos_sign::SEED], program: &[u8]) -> Vec<u8> {
 fn load(system: &mut System, user: &mut User, launcher: u64, bytes: Vec<u8>) -> u64 {
     let len = bytes.len() as u64;
     user.memory.insert(0x8000, bytes);
-    user.memory.insert(0x2400, vec![0; Launch::SIZE]);
+    user.memory
+        .insert(0x2400, Launch::default().encode().to_vec());
     call(system, user, A, call::LOAD, [launcher, 0x8000, len, 0x2400])
 }
 
@@ -2199,11 +2192,7 @@ fn signed_programs_load_and_others_are_refused_and_audited() {
 fn explicit_quotas_and_bad_launch_options_are_checked() {
     let (mut system, mut user, launcher) = launcher();
     let spawn_with = |system: &mut System, user: &mut User, options: Launch| {
-        let bytes = options
-            .words()
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
+        let bytes = options.encode().to_vec();
         user.memory.insert(0x2400, bytes);
         call(system, user, A, call::SPAWN, [launcher, 0x2000, 5, 0x2400])
     };
@@ -2636,12 +2625,49 @@ fn an_image_may_reach_the_limit_but_not_pass_it() {
     assert_eq!(full, Error::AccessDenied.code());
 }
 
+#[test]
+fn launch_options_carry_their_size_and_zero_anything_newer() {
+    let (mut system, mut user, launcher) = launcher();
+    let mut spawn_sized = |size: usize, tail: u8| {
+        let mut bytes = Launch::default().encode().to_vec();
+        bytes.resize(size.max(8), tail);
+        bytes.truncate(size.max(8));
+        bytes[..8].copy_from_slice(&(size as u64).to_le_bytes());
+        user.memory.insert(0x2400, bytes);
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SPAWN,
+            [launcher, 0x2000, 5, 0x2400],
+        )
+    };
+    assert_eq!(spawn_sized(Launch::SIZE + 8, 1), Error::BadCall.code());
+    assert_eq!(spawn_sized(MAX_LAUNCH + 8, 0), Error::BadCall.code());
+    assert_eq!(spawn_sized(0, 0), Error::BadCall.code());
+    assert_ne!(Error::decode(spawn_sized(8, 0)), Err(Error::BadCall));
+    assert_ne!(
+        Error::decode(spawn_sized(MAX_LAUNCH, 0)),
+        Err(Error::BadCall)
+    );
+    user.unreadable_from = Some(0x2400 + Launch::SIZE as u64);
+    let mut bytes = Launch::default().encode().to_vec();
+    bytes[..8].copy_from_slice(&(Launch::SIZE as u64 + 8).to_le_bytes());
+    user.memory.insert(0x2400, bytes);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SPAWN,
+            [launcher, 0x2000, 5, 0x2400]
+        ),
+        Error::BadAddress.code()
+    );
+}
+
 fn launch_with(system: &mut System, user: &mut User, launcher: u64, options: Launch) -> u64 {
-    let bytes = options
-        .words()
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect();
+    let bytes = options.encode().to_vec();
     user.memory.insert(0x2400, bytes);
     call(system, user, A, call::SPAWN, [launcher, 0x2000, 5, 0x2400])
 }
