@@ -58,7 +58,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         2,
         "scenario isolates_device_dma_with_an_iommu",
     ),
-    ("core/src/scheduler.rs", 10, CPUS),
+    ("core/src/scheduler.rs", 11, CPUS),
     ("core/src/screen.rs", 1, BOOTS),
     ("core/src/sync/lock.rs", 3, CPUS),
     ("core/src/user.rs", 5, PROGRAMS),

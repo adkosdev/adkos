@@ -176,7 +176,11 @@ share of tries that took more than twice their median (each time at most
 time 1,000 more round trips through their channel, each an encoded `echo`
 request and its decoded answer, and `ping` says them as `ping rtt-ns=...`
 with how many times it entered the kernel for each round trip on average
-(`ipc-ping-entries`, such as `2.00`); `pong`, given the same count, says
+(`ipc-ping-entries`, such as `2.00`), then 100 round trips in which it polls
+for the answer with `receive` instead of waiting, as a program that goes on
+working after it wakes another does (`busy-rtt-ns=...`, the report's
+`ipc-busy-rtt-ns`: with a CPU halted, how soon the scheduler lets `pong`
+run elsewhere); `pong`, given the same count, says
 the same for each timed ping it answered as `pong entries=...`
 (`ipc-pong-entries`), so a round trip
 enters the kernel their sum of times. These are the only program lines

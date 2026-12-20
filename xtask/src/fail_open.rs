@@ -196,6 +196,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "without a cycle counter there is nothing to time; the round trips already passed",
     ),
     (
+        "user/src/bin/ping.rs",
+        "let Some(busy) = busy",
+        "without a cycle counter there is nothing to time; the round trips already passed",
+    ),
+    (
         "user/src/bin/net.rs",
         "asked.is_none_or(|at|",
         "never asked yet means due now",
