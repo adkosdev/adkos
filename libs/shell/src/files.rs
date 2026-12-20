@@ -1,4 +1,4 @@
-//! Files in the grammar ([docs/shell.md](../../../docs/shell.md#grammar)):
+//! Files in the grammar ([docs/shell/grammar.md](../../../docs/shell/grammar.md#grammar)):
 //! `ls`, `get`, `cd`, `new`, `set`, `mv`, `cp` and `rm` on a path, which starts
 //! at the root when it starts with `/` and at the current directory
 //! otherwise. `.` and `..` are resolved here, so the files service always

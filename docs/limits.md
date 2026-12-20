@@ -65,6 +65,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | Not tested yet |
 | Bytes of one message's body | `libs/wire/src/lib.rs::MAX_BODY` | Not tested yet |
 | Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | Not tested yet |
+| Bytes of the name of a third-party protocol in its `hello` | `libs/wire/src/lib.rs::MAX_PROTOCOL_NAME` | `libs/wire/src/tests.rs::a_hello_takes_a_name_up_to_the_limit_and_refuses_longer_ones` |
 
 ## Boot and trust
 
@@ -143,7 +144,7 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | Not tested yet |
+| Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
 | Pending keys dropped in one call before a question | `user/src/input.rs::MAX_DROPPED` | Not tested yet |
 | Entries of one directory the shell reads | `user/src/bin/shell.rs::MAX_LISTED` | Not tested yet |
 | Bytes of a shell path from the root | `libs/shell/src/files.rs::MAX_PATH` | Not tested yet |
@@ -155,10 +156,10 @@ counts in [Known debt](debt.md#known-debt).
 | Columns a shell table shows | `libs/shell/src/records/table.rs::MAX_COLUMNS` | Not tested yet |
 | Characters of a shell table column | `libs/shell/src/records/table.rs::MAX_WIDTH` | Not tested yet |
 | Bytes of one report record | `user/src/report.rs::MAX_TEXT` | Not tested yet |
-| Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | Not tested yet |
-| Columns of the console grid | `libs/console/src/lib.rs::MAX_COLUMNS` | Not tested yet |
-| Rows of the console grid | `libs/console/src/lib.rs::MAX_ROWS` | Not tested yet |
-| Numbers kept from one escape sequence | `libs/console/src/lib.rs::MAX_VALUES` | Not tested yet |
+| Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | `libs/console/src/limits.rs::an_edited_line_stops_at_max_line` |
+| Columns of the console grid | `libs/console/src/lib.rs::MAX_COLUMNS` | `libs/console/src/limits.rs::the_grid_never_passes_max_columns_by_max_rows`, `libs/console/src/limits.rs::a_million_bytes_and_moves_stay_inside_the_grid` |
+| Rows of the console grid | `libs/console/src/lib.rs::MAX_ROWS` | `libs/console/src/limits.rs::the_grid_never_passes_max_columns_by_max_rows`, `libs/console/src/limits.rs::a_million_bytes_and_moves_stay_inside_the_grid` |
+| Numbers kept from one escape sequence | `libs/console/src/lib.rs::MAX_VALUES` | `libs/console/src/limits.rs::an_escape_sequence_keeps_only_max_values_numbers` |
 
 ## Protocols
 
@@ -204,6 +205,7 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `core/src/arch/x86_64/interrupts.rs::TABLE_LIMIT`: the interrupt table's size less one, as the processor reads it.
 - `core/src/arch/x86_64/smp.rs::GDT_LIMIT`: the startup table's size less one, as the processor reads it.
 - `kernel/src/pci.rs::PREFETCH_LIMIT_HIGH`: the offset of a bridge register.
+- `kernel/src/clock/tsc.rs::MAX_DIFFERENCE_PPM`: how far the TSC rate the hardware reports may be from the loader's measure and still be kept.
 - `libs/abi/src/lib.rs::MAX_ERROR_CODE`: the largest error code, which splits error results from handles and values.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.

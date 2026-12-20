@@ -20,6 +20,7 @@ mod smp;
 mod speculation;
 mod steal;
 mod trampoline;
+mod tsc;
 mod usage;
 mod user;
 
@@ -45,6 +46,7 @@ pub use speculation::{
 };
 pub use steal::start as start_stolen_time;
 pub use trampoline::set_thread_top as set_kernel_stack;
+pub use tsc::rate as counter_rate;
 pub use usage::usage;
 pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
 
@@ -314,7 +316,7 @@ pub fn cpu() -> usize {
 
 fn read_msr(msr: u32) -> u64 {
     let (low, high): (u32, u32);
-    // SAFETY: callers only read MSRs that exist on every x86_64 CPU or that CPUID reports.
+    // SAFETY: callers only read MSRs that exist on every x86_64 CPU, that CPUID reports, or that the CPU's family defines on bare metal.
     unsafe {
         asm!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
     }

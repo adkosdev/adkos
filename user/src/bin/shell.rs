@@ -1037,8 +1037,14 @@ fn run(
         if let Some((header, body)) = request {
             let body = Vec::from(body);
             let (session, levels) = match header.protocol {
-                file::PROTOCOL => (&mut files, (file::SINCE, file::SINCE)),
-                socket::PROTOCOL => (&mut sockets, (socket::SINCE, socket::SINCE)),
+                file::PROTOCOL => (
+                    &mut files,
+                    protocol::Speaks::levels(file::SINCE, file::SINCE),
+                ),
+                socket::PROTOCOL => (
+                    &mut sockets,
+                    protocol::Speaks::levels(socket::SINCE, socket::SINCE),
+                ),
                 _ => continue,
             };
             let accepted = protocol::accept(child.channel, session, &header, &body, levels);

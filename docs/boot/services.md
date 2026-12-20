@@ -292,7 +292,7 @@ prints the records that come back, following [shell.md](../shell.md).
   (`text=<text>`) or a directory (`kind=dir`), `set <file> text=<text>`
   writes, `mv <from> <to>` moves or renames, `cp <from> <to>` copies,
   `rm <path>` removes, and `> file` writes what `ls` or `get` shows to a
-  new file, or adds it with `--append` ([shell.md](../shell.md#status)).
+  new file, or adds it with `--append` ([shell](../shell/status.md#status)).
   `rm`, and `cp`, `mv` or `>` over a file, show the path and ask for `yes`
   first, unless `--force`; `--dry` shows it and changes nothing. The
   first spelling, `/file` before the path, still runs with a note. `run` starts a program
@@ -301,7 +301,7 @@ prints the records that come back, following [shell.md](../shell.md).
   as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and
   `count`, chained with `|`; on `proc`, `sys` and `dev` also `last <n>` and
   `where` with `like` and `has`, comparing values with units as what they
-  measure ([shell.md](../shell.md#filters)). A control character in the kernel's
+  measure ([shell](../shell/grammar.md#filters)). A control character in the kernel's
   answer is written escaped.
 
 The boot scenarios type a filtered `ls proc` on the PS/2 keyboard through

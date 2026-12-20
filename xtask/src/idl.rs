@@ -22,6 +22,11 @@ const CONTROL: u32 = 0xFFFF_0000;
 const MAX_BODY: u64 = 4096 - 16;
 /// The most handles a message carries (`adkos_wire::MAX_HANDLES`).
 const MAX_HANDLES: u64 = 16;
+/// The identifier of every third-party protocol, which its name tells
+/// apart (`adkos_wire::NAMED`). Registered identifiers stay below it.
+const NAMED: u32 = 0xE000_0000;
+/// The longest name of a third-party protocol (`adkos_wire::MAX_PROTOCOL_NAME`).
+const MAX_PROTOCOL_NAME: usize = 96;
 /// Protocol identifiers from here up are only for tests, never registered.
 const TEST_IDS: u32 = 0xF000_0000;
 
@@ -81,10 +86,10 @@ fn registry(text: &str) -> Result<Vec<(u64, String)>, String> {
         };
         if entries.last().is_some_and(|(last, _)| *last >= entry.0)
             || entries.iter().any(|(_, name)| *name == entry.1)
-            || entry.0 >= u64::from(TEST_IDS)
+            || entry.0 >= u64::from(NAMED)
         {
             return Err(format!(
-                "idl/registry:{}: identifiers go up, below {TEST_IDS:#x}, and names are unique",
+                "idl/registry:{}: identifiers go up, below {NAMED:#x}, and names are unique",
                 index + 1
             ));
         }

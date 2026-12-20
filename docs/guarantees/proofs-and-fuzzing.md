@@ -129,11 +129,11 @@ Part of the [guarantees](../guarantees.md).
   table never overwrites a partition:
   `libs/gpt/src/proofs.rs::a_kept_table_lies_outside_the_partitions`.
 - Parsers, rings and services are fuzzed:
-  `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
+  `fuzz ring_ops`, `fuzz wire_echo`, `fuzz wire_hello`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
   `fuzz dns_answer`.
 - Any text typed as a shell line never panics the parser of the
-  [shell's grammar](../shell.md#grammar), and a line that parses reads back the
+  [shell's grammar](../shell/grammar.md#grammar), and a line that parses reads back the
   same from the canonical form the parser writes:
   `libs/shell/src/grammar/tests.rs::written_back_lines_read_the_same`,
   `fuzz shell_line`.

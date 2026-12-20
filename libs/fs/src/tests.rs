@@ -57,6 +57,11 @@ const fn scaled(full: usize, miri: usize) -> usize {
     if cfg!(miri) { miri } else { full }
 }
 
+/// How many tests share each long sweep of cases, so that a test runner
+/// spreads one sweep over its cores; test `part` takes every `PARTS`th case
+/// from the `part`th.
+const PARTS: usize = 4;
+
 fn names(fs: &mut Fs<&mut Disk>, path: &str) -> Vec<(String, Kind, u64)> {
     let (inode, _, _) = fs.lookup(path).unwrap();
     let mut found = Vec::new();
@@ -741,8 +746,10 @@ fn a_moved_block_fails_to_read() {
     assert_eq!(read_f(&mut disk), Err(Error::Corrupt));
 }
 
-#[test]
-fn an_older_block_or_tree_node_fails_to_read() {
+/// Putting back the old copy of a block the last commit changed fails the
+/// read when the block is on its path, and else fails it or reads the new
+/// file.
+fn an_older_block_or_tree_node_fails_to_read(part: usize) {
     let (mut disk, block) = sealed_volume();
     let before = disk.blocks.clone();
     let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
@@ -754,7 +761,7 @@ fn an_older_block_or_tree_node_fails_to_read() {
         .filter(|&at| disk.blocks[at] != before[at])
         .collect();
     assert!(changed.contains(&usize::try_from(block).unwrap()));
-    for at in changed {
+    for at in changed.into_iter().skip(part).step_by(PARTS) {
         let mut old = disk.clone();
         old.blocks[at] = before[at];
         let read = read_f(&mut old);
@@ -767,6 +774,26 @@ fn an_older_block_or_tree_node_fails_to_read() {
             assert_eq!(read, Err(Error::Corrupt), "block {at} put back");
         }
     }
+}
+
+#[test]
+fn an_older_block_or_tree_node_fails_to_read_0() {
+    an_older_block_or_tree_node_fails_to_read(0);
+}
+
+#[test]
+fn an_older_block_or_tree_node_fails_to_read_1() {
+    an_older_block_or_tree_node_fails_to_read(1);
+}
+
+#[test]
+fn an_older_block_or_tree_node_fails_to_read_2() {
+    an_older_block_or_tree_node_fails_to_read(2);
+}
+
+#[test]
+fn an_older_block_or_tree_node_fails_to_read_3() {
+    an_older_block_or_tree_node_fails_to_read(3);
 }
 
 #[test]
@@ -792,8 +819,9 @@ fn a_volume_of_format_5_is_refused_with_a_seal_key() {
     assert!(Fs::mount(&mut disk).unwrap().lookup("/old").is_ok());
 }
 
-#[test]
-fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file() {
+/// A power cut after any number of writes of a sealed commit leaves the old
+/// or the new file.
+fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file(part: usize) {
     let (base, _) = sealed_volume();
     let mut dry = base.clone();
     dry.writes_left = Some(usize::MAX);
@@ -801,8 +829,8 @@ fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file() {
     let (file, _, _) = fs.lookup("/f").unwrap();
     fs.write_at(file, 0, &[8; 3000]).unwrap();
     drop(fs);
-    let total = usize::MAX - dry.writes_left.unwrap();
-    for budget in (0..=total).step_by(scaled(1, 5)) {
+    let total = usize::MAX.checked_sub(dry.writes_left.unwrap()).unwrap();
+    for budget in (0..=total).step_by(scaled(1, 5)).skip(part).step_by(PARTS) {
         let mut disk = base.clone();
         disk.writes_left = Some(budget);
         if let Ok(mut fs) = Fs::mount_sealed(&mut disk, SEAL) {
@@ -820,6 +848,26 @@ fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file() {
             "cut after {budget} writes"
         );
     }
+}
+
+#[test]
+fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file_0() {
+    every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file(0);
+}
+
+#[test]
+fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file_1() {
+    every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file(1);
+}
+
+#[test]
+fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file_2() {
+    every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file(2);
+}
+
+#[test]
+fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file_3() {
+    every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file(3);
 }
 
 fn write_f(disk: &mut Disk, byte: u8) {
@@ -1401,44 +1449,81 @@ fn read_all(fs: &mut Fs<&mut Flaky>, path: &str) -> Result<Vec<u8>, Error> {
 /// A write or flush error the disk does not repeat, at any step of a commit, fails
 /// that commit alone: the volume then reads the old or the new file, never
 /// damage, takes the next write, and mounts again as the session left it.
-#[test]
-fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit() {
-    for sealed in [false, true] {
-        let mut base = disk(1024);
-        let mut fs = if sealed {
-            Fs::format_sealed(&mut base, 1024, [1; 16], SEAL).unwrap()
-        } else {
-            Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap()
+fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit(sealed: bool, part: usize) {
+    let mut base = disk(1024);
+    let mut fs = if sealed {
+        Fs::format_sealed(&mut base, 1024, [1; 16], SEAL).unwrap()
+    } else {
+        Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap()
+    };
+    let file = fs.create("/f", Kind::File).unwrap();
+    fs.write(file, &counting()).unwrap();
+    drop(fs);
+    for fail in (0..).step_by(scaled(1, 7)).skip(part).step_by(PARTS) {
+        assert!(fail < 1000, "sealed={sealed}: no step of the commit fails");
+        let mut flaky = Flaky {
+            disk: base.clone(),
+            fail,
         };
-        let file = fs.create("/f", Kind::File).unwrap();
-        fs.write(file, &counting()).unwrap();
-        drop(fs);
-        for fail in (0..).step_by(scaled(1, 7)) {
-            assert!(fail < 1000, "sealed={sealed}: no step of the commit fails");
-            let mut flaky = Flaky {
-                disk: base.clone(),
-                fail,
-            };
-            let mut fs = mount_flaky(&mut flaky, sealed).unwrap();
-            let (file, _, _) = fs.lookup("/f").unwrap();
-            if fs.write_at(file, 0, &[8; 3000]).is_ok() {
-                assert!(fail > 10, "sealed={sealed}: only {fail} writes");
-                break;
-            }
-            let seen = read_all(&mut fs, "/f");
-            assert!(
-                seen.as_deref() == Ok(&counting()[..]) || seen.as_deref() == Ok(&[8; 3000][..]),
-                "sealed={sealed} fail={fail}: /f read {:?}",
-                seen.map(|data| data.len())
-            );
-            fs.write_at(file, 0, &[9; 3000])
-                .unwrap_or_else(|error| panic!("sealed={sealed} fail={fail}: {error:?}"));
-            assert_eq!(read_all(&mut fs, "/f").unwrap(), [9; 3000]);
-            drop(fs);
-            let mut fs = mount_flaky(&mut flaky, sealed).unwrap();
-            assert_eq!(read_all(&mut fs, "/f").unwrap(), [9; 3000], "fail={fail}");
+        let mut fs = mount_flaky(&mut flaky, sealed).unwrap();
+        let (file, _, _) = fs.lookup("/f").unwrap();
+        if fs.write_at(file, 0, &[8; 3000]).is_ok() {
+            assert!(fail > 10, "sealed={sealed}: only {fail} writes");
+            break;
         }
+        let seen = read_all(&mut fs, "/f");
+        assert!(
+            seen.as_deref() == Ok(&counting()[..]) || seen.as_deref() == Ok(&[8; 3000][..]),
+            "sealed={sealed} fail={fail}: /f read {:?}",
+            seen.map(|data| data.len())
+        );
+        fs.write_at(file, 0, &[9; 3000])
+            .unwrap_or_else(|error| panic!("sealed={sealed} fail={fail}: {error:?}"));
+        assert_eq!(read_all(&mut fs, "/f").unwrap(), [9; 3000]);
+        drop(fs);
+        let mut fs = mount_flaky(&mut flaky, sealed).unwrap();
+        assert_eq!(read_all(&mut fs, "/f").unwrap(), [9; 3000], "fail={fail}");
     }
+}
+
+#[test]
+fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit_unsealed_0() {
+    one_failed_write_or_flush_of_a_commit_costs_only_that_commit(false, 0);
+}
+
+#[test]
+fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit_unsealed_1() {
+    one_failed_write_or_flush_of_a_commit_costs_only_that_commit(false, 1);
+}
+
+#[test]
+fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit_unsealed_2() {
+    one_failed_write_or_flush_of_a_commit_costs_only_that_commit(false, 2);
+}
+
+#[test]
+fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit_unsealed_3() {
+    one_failed_write_or_flush_of_a_commit_costs_only_that_commit(false, 3);
+}
+
+#[test]
+fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_0() {
+    one_failed_write_or_flush_of_a_commit_costs_only_that_commit(true, 0);
+}
+
+#[test]
+fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_1() {
+    one_failed_write_or_flush_of_a_commit_costs_only_that_commit(true, 1);
+}
+
+#[test]
+fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_2() {
+    one_failed_write_or_flush_of_a_commit_costs_only_that_commit(true, 2);
+}
+
+#[test]
+fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_3() {
+    one_failed_write_or_flush_of_a_commit_costs_only_that_commit(true, 3);
 }
 
 /// A device that, when the next write fails, starts serving `old`, an

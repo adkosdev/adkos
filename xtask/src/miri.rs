@@ -667,29 +667,10 @@ mod tests {
 
     /// The tests `TIMES` still lists past `MAX_SECONDS`, by binary id and name,
     /// in Known debt; the list only shrinks.
-    const OVER_MAX_SECONDS: &[(&str, &str)] = &[
-        ("adkos-secure-boot", "tests::staging_refuses_bad_plans"),
-        (
-            "adkos-fs",
-            "tests::every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file",
-        ),
-        (
-            "adkos-console",
-            "tests::any_byte_stream_stays_inside_the_grid",
-        ),
-        (
-            "adkos-fs",
-            "tests::an_older_block_or_tree_node_fails_to_read",
-        ),
-        (
-            "adkos-fs",
-            "tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit",
-        ),
-        (
-            "adkos-fs",
-            "tests::an_older_journal_put_back_is_not_replayed",
-        ),
-    ];
+    const OVER_MAX_SECONDS: &[(&str, &str)] = &[(
+        "adkos-fs",
+        "tests::an_older_journal_put_back_is_not_replayed",
+    )];
 
     #[test]
     fn no_test_takes_more_than_a_third_of_the_longest_limit() -> Result {

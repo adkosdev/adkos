@@ -73,7 +73,10 @@ Part of the [guarantees](../guarantees.md).
   `libs/fs/src/tests.rs::a_sealed_volume_keeps_its_files_and_needs_its_key`,
   `libs/fs/src/tests.rs::a_changed_block_fails_to_read`,
   `libs/fs/src/tests.rs::a_moved_block_fails_to_read`,
-  `libs/fs/src/tests.rs::an_older_block_or_tree_node_fails_to_read`,
+  `libs/fs/src/tests.rs::an_older_block_or_tree_node_fails_to_read_0`,
+  `libs/fs/src/tests.rs::an_older_block_or_tree_node_fails_to_read_1`,
+  `libs/fs/src/tests.rs::an_older_block_or_tree_node_fails_to_read_2`,
+  `libs/fs/src/tests.rs::an_older_block_or_tree_node_fails_to_read_3`,
   `xtask/src/scenarios.rs::refuses_a_plain_disk_in_place_of_the_encrypted_one`.
 - Planned: Adiantum on CPUs without AES instructions, a row of
   [Known debt](../debt.md#known-debt).

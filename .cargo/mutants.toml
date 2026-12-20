@@ -44,6 +44,9 @@ exclude_globs = [
 # entry is checked again.
 # Harness first, then equivalent mutants.
 exclude_re = [
+    # kernel: a lock's rank bit is added only after the order check proved
+    # every held rank lower, so the bits share none; | and ^ join them alike.
+    "^kernel/src/lock\\.rs:\\d+:\\d+: replace \\| with \\^ in Ranked<L, T>::with$",
     # hid: a hub's translator joins its slot (bits 7:0) and port (bits 11:8),
     # and a route adds a port in the 4 bits past the deepest hub, which are
     # still 0; disjoint bits join the same with | or ^.

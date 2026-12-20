@@ -1,6 +1,6 @@
 //! What `help` says: the verbs on files, the kinds, the filters and the
 //! options, and for each step built its level of danger
-//! ([shell.md](../../../docs/shell.md#help-completion-and-errors)).
+//! ([docs/shell/grammar.md](../../../docs/shell/grammar.md#help-completion-and-errors)).
 //!
 //! Attack: `fuzz shell_line`
 

@@ -1,14 +1,18 @@
 //! Whether an endorsement key (EK) is a real TPM's: its certificate, read
 //! by [`crate::certificate`], must name the EK the TPM answered and chain to
-//! a manufacturer's CA (TCG EK Credential Profile 2.5, section 2.2). A device
-//! on the TPM's bus can make an EK of its own, but not a certificate for it.
+//! a manufacturer's CA (TCG EK Credential Profile 2.5, section 2.2), and
+//! name a TPM maker in its `subjectAltName`, since the same CAs sign their
+//! makers' other products. A device on the TPM's bus can make an EK of its
+//! own, but not a certificate for it.
 //!
 //! The chain is checked by `rustls-webpki`. Its signatures are checked by
 //! [`adkos_crypto::verify`]: ECDSA on P-256 and RSA with PKCS #1 v1.5, over
 //! SHA-256 or SHA-384. A CA whose key is on P-384 or P-521 has no proved
-//! code to check it yet: [`Checks::Proven`] refuses it, and
-//! [`Checks::AlsoUnproven`], for the `no-iommu` mode, checks it with
-//! [`adkos_crypto::unproven`] and says so.
+//! code to check it yet: [`Checks::Proven`] takes only the signatures of
+//! [`crate::manufacturers`]' roots on its own CAs, which its tests check,
+//! and [`Checks::AlsoUnproven`], for the `no-iommu` mode, checks any with
+//! [`adkos_crypto::unproven`] and says so. A root named in
+//! `PrintableString` also links to a CA that names it in `UTF8String`.
 //!
 //! There is no trusted clock at boot, and EK certificates outlive the
 //! machines they are in, so a chain is checked as it stood when the EK
@@ -30,8 +34,10 @@ use rustls_pki_types::{
     AlgorithmIdentifier, CertificateDer, InvalidSignature, SignatureVerificationAlgorithm,
     TrustAnchor, UnixTime,
 };
-use untrusted::{Input, Reader};
 use webpki::{EndEntityCert, Error, KeyUsage, anchor_from_trusted_cert};
+
+use crate::manufacturers;
+use der::{as_utf8, names_a_tpm, scalars, sequence};
 
 /// `tcg-kp-EKCertificate` (2.23.133.8.1): an EK certificate that lists its
 /// uses must list this one.
@@ -44,8 +50,8 @@ const P256_KEY_INFO: [u8; 27] = [
     0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04,
 ];
 
-/// The most CAs between an EK certificate and its root; real chains have
-/// one or two.
+/// The most CAs a TPM may offer beside its EK certificate; real chains
+/// have one or two.
 pub const MAX_INTERMEDIATES: usize = 4;
 
 /// Which code may check a chain's signatures.
@@ -75,40 +81,68 @@ pub enum Refusal {
     Malformed,
     /// It certifies another key than the EK the TPM answered.
     OtherKey,
-    /// Its uses do not include an EK's.
+    /// Its uses do not include an EK's, or it names no TPM maker.
     NotForAnEk,
-    /// A certificate of the chain is signed with an algorithm not checked.
+    /// A certificate of the chain is signed with an algorithm neither mode
+    /// checks, such as Ed25519.
     Unsupported,
     /// The chain does not reach a manufacturer's CA, or a signature on it
     /// is wrong.
     Untrusted,
 }
 
-/// Whether `certificate` certifies the P-256 EK `point` (`x || y`) through
-/// `intermediates`, at most [`MAX_INTERMEDIATES`], up to one of `roots`, the
-/// manufacturers' CAs, all in DER, with the code `checks` allows. A root
-/// that cannot be read is left out.
+/// The CAs a chain may use, all in DER: the trusted `anchors`, and the
+/// `intermediates` known to have been issued under them.
+#[derive(Debug, Clone, Copy)]
+pub struct Cas<'a> {
+    /// The CAs trusted as they are.
+    pub anchors: &'a [&'a [u8]],
+    /// CAs a chain may pass through, trusted only through an anchor.
+    pub intermediates: &'a [&'a [u8]],
+}
+
+/// Whether `certificate` certifies the P-256 EK `point` (`x || y`) up to
+/// one of `cas.anchors`, through the CAs of `cas` and those the TPM
+/// `offered`, at most [`MAX_INTERMEDIATES`], all in DER, with the code
+/// `checks` allows. An anchor that cannot be read is left out.
 pub fn check(
     certificate: &[u8],
     point: &[u8; 64],
-    (roots, intermediates): (&[&[u8]], &[&[u8]]),
+    cas: Cas<'_>,
+    offered: &[&[u8]],
     checks: Checks,
 ) -> Result<Proof, Refusal> {
-    if intermediates.len() > MAX_INTERMEDIATES {
+    if offered.len() > MAX_INTERMEDIATES {
         return Err(Refusal::Untrusted);
     }
-    let roots: Vec<CertificateDer<'_>> = roots.iter().map(|&root| root.into()).collect();
-    let anchors: Vec<TrustAnchor<'_>> = roots
+    let roots: Vec<CertificateDer<'_>> = cas.anchors.iter().map(|&root| root.into()).collect();
+    let mut anchors: Vec<TrustAnchor<'_>> = roots
         .iter()
         .filter_map(|root| anchor_from_trusted_cert(root).ok())
         .collect();
-    let intermediates: Vec<CertificateDer<'_>> =
-        intermediates.iter().map(|&der| der.into()).collect();
+    let aliases: Vec<(Vec<u8>, TrustAnchor<'_>)> = anchors
+        .iter()
+        .filter_map(|anchor| Some((as_utf8(&anchor.subject)?, anchor.clone())))
+        .collect();
+    anchors.extend(aliases.iter().map(|(subject, anchor)| TrustAnchor {
+        subject: subject.as_slice().into(),
+        ..anchor.clone()
+    }));
+    let intermediates: Vec<CertificateDer<'_>> = cas
+        .intermediates
+        .iter()
+        .chain(offered)
+        .map(|&der| der.into())
+        .collect();
     let certificate = CertificateDer::from(certificate);
     let leaf = EndEntityCert::try_from(&certificate).map_err(|_| Refusal::Malformed)?;
     let key = leaf.subject_public_key_info();
     if key.as_ref().strip_prefix(&P256_KEY_INFO[..]) != Some(&point[..]) {
         return Err(Refusal::OtherKey);
+    }
+    let parts = der::certificate(&certificate).ok_or(Refusal::Malformed)?;
+    if !names_a_tpm(parts.extensions) {
+        return Err(Refusal::NotForAnEk);
     }
     let start = UnixTime::since_unix_epoch(Duration::ZERO);
     let issued = match verified(&leaf, (&[], &[]), start, PROVEN) {
@@ -154,19 +188,22 @@ fn refusal(error: &Error) -> Refusal {
     }
 }
 
-/// The signatures proved code checks.
-const PROVEN: &[&dyn SignatureVerificationAlgorithm] = &[
+/// The signatures proved code checks, and the P-384 signatures of the
+/// built-in store's roots on its P-256 CAs, which its tests check. A P-521
+/// root's CAs have P-384 or P-521 keys, which `strict` cannot take anyway.
+pub(crate) const PROVEN: &[&dyn SignatureVerificationAlgorithm] = &[
     &Ecdsa(SignedHash::Sha256),
     &Ecdsa(SignedHash::Sha384),
     &Rsa(SignedHash::Sha256),
     &Rsa(SignedHash::Sha384),
+    &Known(ECDSA_P384, ECDSA_SHA384),
 ];
 
 /// [`PROVEN`], and P-384 and P-521, checked by code not proved yet. Any
 /// refusal with [`PROVEN`] is checked again with these, as `rustls-webpki`
 /// reports only one failure among the paths it tried, so an unsupported
 /// signature can hide behind another CA of the same name that failed.
-const ALL: &[&dyn SignatureVerificationAlgorithm] = &[
+pub(crate) const ALL: &[&dyn SignatureVerificationAlgorithm] = &[
     &Ecdsa(SignedHash::Sha256),
     &Ecdsa(SignedHash::Sha384),
     &Rsa(SignedHash::Sha256),
@@ -179,6 +216,35 @@ const ALL: &[&dyn SignatureVerificationAlgorithm] = &[
 /// ECDSA by a P-256 key.
 #[derive(Debug)]
 struct Ecdsa(SignedHash);
+
+/// A signature by a key and over a hash, with the identifiers of each, that
+/// is one of the store's CAs', under the key of the anchor that issued it:
+/// signatures the tests of [`crate::manufacturers`] checked. Any other is
+/// refused as wrong, so `strict` calls a chain it would need unproven code
+/// for untrusted, not unsupported.
+#[derive(Debug)]
+struct Known(AlgorithmIdentifier, AlgorithmIdentifier);
+
+impl SignatureVerificationAlgorithm for Known {
+    fn verify_signature(
+        &self,
+        public_key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), InvalidSignature> {
+        manufacturers::signed_by_store(public_key, message, signature)
+            .then_some(())
+            .ok_or(InvalidSignature)
+    }
+
+    fn public_key_alg_id(&self) -> AlgorithmIdentifier {
+        self.0
+    }
+
+    fn signature_alg_id(&self) -> AlgorithmIdentifier {
+        self.1
+    }
+}
 
 /// ECDSA by a P-384 key, not proved yet.
 #[derive(Debug)]
@@ -309,73 +375,6 @@ impl SignatureVerificationAlgorithm for Rsa {
     }
 }
 
-/// The two positive integers of a DER `SEQUENCE`, each as a scalar of `N`
-/// bytes at most, right-aligned.
-fn scalars<const N: usize>(der: &[u8]) -> Result<[[u8; N]; 2], InvalidSignature> {
-    let [first, second] = sequence(der)?;
-    let aligned = |value: &[u8]| {
-        let mut out = [0; N];
-        let start = N.checked_sub(value.len()).ok_or(InvalidSignature)?;
-        out.get_mut(start..)
-            .ok_or(InvalidSignature)?
-            .copy_from_slice(value);
-        Ok(out)
-    };
-    Ok([aligned(first)?, aligned(second)?])
-}
-
-/// The two positive integers of a DER `SEQUENCE` and nothing else, without
-/// the zero byte that keeps a high bit positive.
-fn sequence(der: &[u8]) -> Result<[&[u8]; 2], InvalidSignature> {
-    Input::from(der).read_all(InvalidSignature, |outer| {
-        let inner = tagged(outer, SEQUENCE)?;
-        inner.read_all(InvalidSignature, |values| {
-            Ok([positive(values)?, positive(values)?])
-        })
-    })
-}
-
-const SEQUENCE: u8 = 0x30;
-const INTEGER: u8 = 0x02;
-
-/// A positive DER `INTEGER` in its shortest form, without its sign byte.
-fn positive<'a>(reader: &mut Reader<'a>) -> Result<&'a [u8], InvalidSignature> {
-    let value = tagged(reader, INTEGER)?.as_slice_less_safe();
-    match value {
-        [] => Err(InvalidSignature),
-        [0, rest @ ..] if rest.first().is_some_and(|&byte| byte >= 0x80) => Ok(rest),
-        [first, ..] if *first == 0 || *first >= 0x80 => Err(InvalidSignature),
-        _ => Ok(value),
-    }
-}
-
-/// The contents of the DER element with `tag` at `reader`, whose length is
-/// in its shortest form and at most two bytes long.
-fn tagged<'a>(reader: &mut Reader<'a>, tag: u8) -> Result<Input<'a>, InvalidSignature> {
-    let fail = |_| InvalidSignature;
-    if reader.read_byte().map_err(fail)? != tag {
-        return Err(InvalidSignature);
-    }
-    let first = reader.read_byte().map_err(fail)?;
-    let len = match first {
-        0..=0x7f => usize::from(first),
-        0x81 => match reader.read_byte().map_err(fail)? {
-            short @ 0x80.. => usize::from(short),
-            _ => return Err(InvalidSignature),
-        },
-        0x82 => {
-            let high = reader.read_byte().map_err(fail)?;
-            let low = reader.read_byte().map_err(fail)?;
-            let len = usize::from(u16::from_be_bytes([high, low]));
-            if len < 0x100 {
-                return Err(InvalidSignature);
-            }
-            len
-        }
-        _ => return Err(InvalidSignature),
-    };
-    reader.read_bytes(len).map_err(fail)
-}
-
+pub(crate) mod der;
 #[cfg(test)]
 mod tests;
