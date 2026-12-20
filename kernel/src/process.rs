@@ -445,9 +445,8 @@ impl<L: Locks> Process<L> {
     /// slots left without a message to carry.
     fn lend_messages(&mut self, count: u64) {
         self.messages = self.messages.saturating_sub(count);
-        while self.spare.len() as u64 > self.messages {
-            self.spare.pop_back();
-        }
+        let kept = usize::try_from(self.messages).unwrap_or(usize::MAX);
+        let _freed = self.spare.split_off(kept.min(self.spare.len()));
     }
 
     fn check_charges(&self) {

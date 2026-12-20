@@ -343,7 +343,7 @@ impl<L: Locks> System<L> {
     /// Wipes the messages in `slots` and keeps them for their sender
     /// `owner`, one for each message it may still send, if it still runs;
     /// frees the rest.
-    fn keep(&mut self, (id, serial): Owner, mut slots: Inbox) {
+    pub(super) fn keep(&mut self, (id, serial): Owner, mut slots: Inbox) {
         slots.iter_mut().for_each(Message::wipe);
         let Some(process) = self
             .processes
@@ -352,9 +352,11 @@ impl<L: Locks> System<L> {
         else {
             return;
         };
-        while !slots.is_empty() && (process.spare.len() as u64) < process.messages {
-            process.spare.append(&mut take_first(&mut slots));
-        }
+        let room = usize::try_from(process.messages)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(process.spare.len());
+        let _freed = slots.split_off(room.min(slots.len()));
+        process.spare.append(&mut slots);
     }
 }
 

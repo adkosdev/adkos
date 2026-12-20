@@ -128,3 +128,20 @@ fn a_slot_that_carried_a_handle_comes_back_without_it() {
         .expect("the slot came back");
     assert_eq!(slot.handle, None);
 }
+
+#[test]
+fn a_sender_keeps_no_slot_past_the_messages_it_may_send() {
+    let (mut system, _) = connected();
+    let owner = (A, system.processes[A].serial);
+    let slots = || Inbox::from_iter([Message::slot(), Message::slot()]);
+    system
+        .processes
+        .get_mut(A)
+        .unwrap()
+        .lend_messages(QUOTA.messages);
+    system.keep(owner, slots());
+    assert!(system.processes[A].spare.is_empty());
+    system.processes.get_mut(A).unwrap().messages = 1;
+    system.keep(owner, slots());
+    assert_eq!(system.processes[A].spare.len(), 1);
+}
