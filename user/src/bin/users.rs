@@ -3457,11 +3457,12 @@ fn reply(
         Ok(Answer::Claimed(code, session)) => {
             let response = account::ClaimResponse::default()
                 .with_recovery(wire::Text(code))
-                .with_session(wire::Handle(*session));
+                .with_session(wire::Handle::new(*session));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Session(session)) => {
-            let response = account::UnlockResponse::default().with_session(wire::Handle(*session));
+            let response =
+                account::UnlockResponse::default().with_session(wire::Handle::new(*session));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Data(data)) => {

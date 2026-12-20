@@ -38,7 +38,7 @@ fn lend(label: &str, handle: u64, level: u32) -> Result<u64, Error> {
     let request = Request::Lend(
         LendRequest::default()
             .with_label(Text(label))
-            .with_handle(Handle(handle)),
+            .with_handle(Handle::new(handle)),
     );
     send(&request, 0, level)
 }
