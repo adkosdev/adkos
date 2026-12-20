@@ -221,7 +221,7 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
     },
     nightly::Stage {
         name: "mutants",
-        run: || mutants(&[]),
+        run: || mutants(&["--jobs".to_owned(), mutant_jobs(cores()).to_string()]),
         details: || nightly::figures::mutants(&mutants_output()),
     },
 ];
@@ -1086,6 +1086,19 @@ fn mutants(options: &[String]) -> Result {
     })
 }
 
+/// The cores of this machine, or one where it does not say.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+/// How many mutants the night builds and tests at a time on `cores` cores:
+/// all but one, which is left as room. The kernel's tests take some twenty
+/// seconds and run once for each of its mutants, so one at a time they no
+/// longer fit in the night.
+fn mutant_jobs(cores: usize) -> usize {
+    cores.saturating_sub(1).max(1)
+}
+
 /// The folder cargo-mutants writes its lists to.
 fn mutants_output() -> std::path::PathBuf {
     build::workspace().join("mutants.out")
@@ -1378,6 +1391,14 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn the_night_tests_mutants_on_all_cores_but_one() {
+        assert_eq!(mutant_jobs(4), 3);
+        assert_eq!(mutant_jobs(2), 1);
+        assert_eq!(mutant_jobs(1), 1);
+        assert_eq!(mutant_jobs(0), 1);
     }
 
     #[test]
