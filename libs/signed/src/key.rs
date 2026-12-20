@@ -5,7 +5,7 @@
 
 use adkos_sign::{PUBLIC_KEY, ROOT_PUBLIC_KEY, ROOT_SIGNATURE, SIGNATURE};
 
-use super::{Error, Kind, MAX_DOMAIN, MAX_ROOT, message};
+use super::{Error, Kind, MESSAGE_BYTES, message};
 
 /// Bytes in a key identifier: a SHA-512.
 pub const KEY_ID: usize = 64;
@@ -109,7 +109,7 @@ impl<'a> PublicKey<'a> {
     }
 
     pub(super) fn verify(&self, kind: Kind, root: &[u8], signature: &[u8]) -> bool {
-        let mut buffer = [0; MAX_DOMAIN + MAX_ROOT];
+        let mut buffer = [0; MESSAGE_BYTES];
         let Ok(message) = message(kind, root, &mut buffer) else {
             return false;
         };

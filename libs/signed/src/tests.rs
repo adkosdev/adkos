@@ -20,7 +20,7 @@ fn hybrid_record(seed: u8) -> Vec<u8> {
 }
 
 fn hybrid_signature(seed: u8, kind: Kind, root: &[u8]) -> [u8; SIGNATURE] {
-    let mut buffer = [0; MAX_DOMAIN + MAX_ROOT];
+    let mut buffer = [0; MESSAGE_BYTES];
     let message = message(kind, root, &mut buffer).unwrap();
     adkos_sign::sign(&[seed; SEED], message).unwrap()
 }
@@ -183,7 +183,7 @@ fn a_root_key_counts_only_with_a_signature_of_its_own_suite() {
     record.extend_from_slice(&adkos_sign::root_public_key(&seed));
     let key = PublicKey::read(&record).unwrap();
     let id = key.id();
-    let mut buffer = [0; MAX_DOMAIN + MAX_ROOT];
+    let mut buffer = [0; MESSAGE_BYTES];
     let signed = message(Kind::IndexRoot, ROOT, &mut buffer).unwrap();
     let mut full = vec![0; ROOT_SIGNATURE];
     adkos_sign::root_sign(&seed, signed, (&mut full[..]).try_into().unwrap()).unwrap();
@@ -306,6 +306,19 @@ fn envelopes_take_their_limits_and_refuse_ten_times_them() {
         assert_eq!(refused(&many), Some(Error::Count), "{count}");
     }
     assert_eq!(refused(&vec![0; MAX_ENVELOPE * 10]), Some(Error::Long));
+    let filler = 2 + KEY_ID + 4;
+    let padding = vec![0; MAX_ENVELOPE - small.len() - filler];
+    let last = [0xff; KEY_ID];
+    let mut exact = small.clone();
+    exact[COUNT_AT] = 2;
+    exact.extend_from_slice(&0xffff_u16.to_le_bytes());
+    exact.extend_from_slice(&last);
+    exact.extend_from_slice(&u32::try_from(padding.len()).unwrap().to_le_bytes());
+    exact.extend_from_slice(&padding);
+    assert_eq!(exact.len(), MAX_ENVELOPE);
+    assert_eq!(refused(&exact), None);
+    exact.push(0);
+    assert_eq!(refused(&exact), Some(Error::Long));
     let record = hybrid_record(1);
     let id = PublicKey::read(&record).unwrap().id();
     let bytes = hybrid_signature(1, Kind::Lineage, ROOT);

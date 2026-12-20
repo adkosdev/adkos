@@ -28,6 +28,8 @@ pub const MAX_ENVELOPE: usize = 192 * 1024;
 pub const MAX_ROOT: usize = 4080;
 /// The longest domain of a [`Kind`], with its 0.
 const MAX_DOMAIN: usize = 24;
+/// Bytes that hold any signed message: a domain and a root record.
+const MESSAGE_BYTES: usize = MAX_DOMAIN + MAX_ROOT;
 /// The most signatures an envelope carries.
 pub const MAX_SIGNATURES: usize = 8;
 
