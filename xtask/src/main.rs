@@ -1088,10 +1088,10 @@ fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
 }
 
-/// How many mutants the night tests at a time on `cores` cores: all but one,
-/// which is left to the build of the next mutant. The kernel's tests take
-/// some twenty seconds and run once for each of its mutants, so one at a
-/// time they no longer fit in the night.
+/// How many mutants the night builds and tests at a time on `cores` cores:
+/// all but one, which is left as room. The kernel's tests take some twenty
+/// seconds and run once for each of its mutants, so one at a time they no
+/// longer fit in the night.
 fn mutant_jobs(cores: usize) -> usize {
     cores.saturating_sub(1).max(1)
 }
