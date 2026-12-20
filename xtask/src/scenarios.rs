@@ -2470,10 +2470,16 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.reject("panic")
 }
 
+/// The process ids of the `xhci` drivers of
+/// [`drives_more_than_four_usb_controllers`], in the order of their
+/// controllers: the fifth, 29, has the keyboard.
+const USB_DRIVERS: [u32; 7] = [17, 26, 27, 28, 29, 30, 31];
+
 /// Six USB controllers each get their driver, and a keyboard on the fifth
-/// types into the shell. A seventh is function 2 of a device whose function
-/// 1 is missing: the boot log lists it, and it gets no driver, since it
-/// shares its IOMMU group with function 0, which a driver holds.
+/// types into the shell. Two more are function 2 of a device whose function
+/// 1 is missing: the one beside the sixth controller shares its IOMMU group,
+/// which that controller's driver holds, so it gets none; the one beside a
+/// device no driver takes gets its own.
 fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .option("-device", "qemu-xhci,id=usb1")
@@ -2487,31 +2493,30 @@ fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
             "qemu-xhci,id=shared,addr=0x10.0,multifunction=on",
         )
         .option("-device", "qemu-xhci,id=past,addr=0x10.2")
+        .option("-device", "pci-testdev,addr=0x11.0,multifunction=on")
+        .option("-device", "qemu-xhci,id=alone,addr=0x11.2")
         .boot()?;
     session.sees("adkos: pci 00:10.2 1b36:000d class=0c03")?;
-    session.sees("adkos: driver xhci for 00:10.0 ")?;
-    for _ in 0..USB_CONTROLLERS_DRIVEN {
-        session.expect("says xhci ok ports=8")?;
+    session.sees("adkos: pci 00:11.2 1b36:000d class=0c03")?;
+    session.sees("adkos: driver xhci for 00:11.2 ")?;
+    for id in USB_DRIVERS {
+        session.sees(&format!("adkos: process {id} says xhci ok ports=8"))?;
     }
-    session.sees("says xhci keyboard port=")?;
+    session.sees("adkos: process 29 says xhci keyboard port=")?;
     opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     session.press_keys("get sys mem free\n")?;
-    session.sees("says xhci first key")?;
+    session.sees("adkos: process 29 says xhci first key")?;
     session.sees("adkos: process 9 says > get sys mem free")?;
     session.reject("adkos: driver xhci for 00:10.2 ")?;
     session.reject("panic")?;
     let driven = session.saw_all("adkos: driver xhci for ").count();
-    if driven == USB_CONTROLLERS_DRIVEN {
+    if driven == USB_DRIVERS.len() {
         Ok(())
     } else {
-        Err(format!("{driven} xhci drivers started, not {USB_CONTROLLERS_DRIVEN}").into())
+        Err(format!("{driven} xhci drivers started, not {}", USB_DRIVERS.len()).into())
     }
 }
-
-/// The controllers of [`drives_more_than_four_usb_controllers`] that get a
-/// driver: all but the one past the missing function.
-const USB_CONTROLLERS_DRIVEN: usize = 6;
 
 /// Booted from an install image, a disk with a base slot but no data
 /// partition, on a machine without an IOMMU, the loader measures it into
