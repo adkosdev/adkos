@@ -161,3 +161,18 @@ fn launch_option_sizes_past_the_limit_or_not_whole_words_are_refused() {
     lying[..8].copy_from_slice(&16_u64.to_le_bytes());
     assert_eq!(Launch::decode(&lying), Err(Error::BadCall));
 }
+
+#[test]
+fn only_the_arguments_a_call_reads_may_be_nonzero() {
+    use super::call;
+    assert_eq!(call::arguments(call::YIELD), 0);
+    assert_eq!(call::arguments(call::CLOSE), 1);
+    assert_eq!(call::arguments(call::FREE), 2);
+    assert_eq!(call::arguments(call::WAIT), 3);
+    assert_eq!(call::arguments(call::SEND), 4);
+    assert_eq!(call::arguments(u64::MAX), 4);
+    assert!(call::unused_are_zero(call::CLOSE, &[u64::MAX, 0, 0, 0]));
+    assert!(!call::unused_are_zero(call::CLOSE, &[0, 0, 0, 1]));
+    assert!(!call::unused_are_zero(call::YIELD, &[1, 0, 0, 0]));
+    assert!(call::unused_are_zero(call::SEND, &[u64::MAX; 4]));
+}
