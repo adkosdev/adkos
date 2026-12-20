@@ -51,10 +51,16 @@ impl fmt::Display for Error {
     }
 }
 
-/// A protocol checked and turned into an unformatted Rust module.
-pub fn compile(source: &str, file: &str, testing: bool) -> Result<(String, String, u64), Error> {
+/// A protocol checked and turned into an unformatted Rust module;
+/// `protocols` are the other protocols its handles may name.
+pub fn compile(
+    source: &str,
+    file: &str,
+    testing: bool,
+    protocols: &[&str],
+) -> Result<(String, String, u64), Error> {
     let protocol = parse::parse(source)?;
-    let context = check::check(&protocol, testing)?;
+    let context = check::check(&protocol, testing, protocols)?;
     Ok((
         protocol.name.clone(),
         rust::generate(&protocol, &context, file),
@@ -136,12 +142,24 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
         (root.join("idl"), false),
         (root.join("libs/protocols"), true),
     ];
+    let mut protocols = Vec::new();
     for (dir, testing) in inputs {
-        for path in sources(&dir)? {
+        let paths = sources(&dir)?;
+        protocols.extend(
+            paths
+                .iter()
+                .filter_map(|path| path.file_stem()?.to_str().map(str::to_owned)),
+        );
+        let named: Vec<&str> = protocols.iter().map(String::as_str).collect();
+        for path in paths {
             let file = path.strip_prefix(root)?.display().to_string();
-            let (name, code, id) =
-                compile(&fs::read_to_string(&path)?, &format!("`{file}`"), testing)
-                    .map_err(|error| format!("{file}:{error}"))?;
+            let (name, code, id) = compile(
+                &fs::read_to_string(&path)?,
+                &format!("`{file}`"),
+                testing,
+                &named,
+            )
+            .map_err(|error| format!("{file}:{error}"))?;
             if !testing && !registered.contains(&(id, name.clone())) {
                 return Err(format!("{file}: `{id} {name}` is not in idl/registry").into());
             }

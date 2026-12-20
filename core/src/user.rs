@@ -580,6 +580,7 @@ pub extern "sysv64" fn dispatch(
         device: session.device,
         events: Events::EMPTY,
     };
+    let mut woke = false;
     loop {
         access.events = Events::borrow();
         let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
@@ -600,12 +601,15 @@ pub extern "sysv64" fn dispatch(
             (outcome, got)
         };
         let released = arch::timestamp();
-        access.events.apply();
+        woke |= access.events.apply();
         if let Some(start) = start {
             count_call(start, got, released);
         }
         return match outcome {
-            Outcome::Return(value) => value,
+            Outcome::Return(value) => {
+                scheduler::returning(woke);
+                value
+            }
             Outcome::Yield => {
                 scheduler::yield_now();
                 0
@@ -661,8 +665,9 @@ impl Events {
 
     /// Wakes, frees and writes what [`Self::gather`] and the call left,
     /// then gives the emptied lists to the CPU it runs on, whose own are
-    /// dropped if it held any.
-    fn apply(&mut self) {
+    /// dropped if it held any; says whether it woke anyone.
+    fn apply(&mut self) -> bool {
+        let woke = !self.wakes.is_empty();
         for id in self.wakes.drain(..) {
             scheduler::wake(id);
         }
@@ -680,6 +685,7 @@ impl Events {
         if let Some(events) = EVENTS.get(arch::cpu()) {
             *events.lock() = core::mem::replace(self, Self::EMPTY);
         }
+        woke
     }
 }
 

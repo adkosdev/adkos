@@ -609,6 +609,10 @@ fn initrd(
     if let Some((commit, tree)) = commit() {
         command.env("ADKOS_COMMIT", commit).env("ADKOS_TREE", tree);
     }
+    if scenarios {
+        crate::ek::check_test_ca()?;
+        command.args(["--features", "scenarios"]);
+    }
     run(command)?;
     let built = target.join(KERNEL.target).join(profile.cargo_directory());
     let programs = USER_PROGRAMS

@@ -29,6 +29,11 @@ To add or drop a CA, add or remove its file, its line in
 `src/manufacturers/list.rs` and its line below; the tests
 check that every file is listed in both, here with its SHA-256.
 
+`scenarios/ek-ca.bin` is not a manufacturer's: it is the test CA of the
+boot scenarios, whose key `xtask/src/ek.rs` publishes. Only a build with
+the `test-manufacturer` feature trusts it, and images that ship are built
+without it.
+
 | File | SHA-256 |
 |------|---------|
 | `anchors/infineon-optiga-ecc-root-ca-2.bin` | `ee0c827555c4e9012037df4257bb8aaa26084a17b13ede41cd7895c8d6c11190` |

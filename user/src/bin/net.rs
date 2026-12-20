@@ -443,9 +443,10 @@ fn open(
     clients: &mut Vec<Client>,
     net: &mut Net<'_>,
     owner: Owner,
-    channel: u64,
-    limit: Limit,
+    asked: &socket::OpenRequest,
 ) -> Result<Outcome<'static>, Failure> {
+    let channel = asked.channel.raw();
+    let limit = Limit::new(asked.connections, asked.ports);
     let lent = clients
         .iter()
         .filter(|client| usize::from(client.owner) >= FIXED.len());
@@ -556,12 +557,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     *net.wanted = *net.wanted || !matches!(request, Request::Open(_) | Request::Network(_));
     let mut data = [0; socket::MAX_DATA];
     let answer = match request {
-        Request::Open(socket::OpenRequest {
-            connections,
-            ports,
-            channel: adkos_wire::Handle(moved),
-            ..
-        }) => open(clients, net, owner, moved, Limit::new(connections, ports)),
+        Request::Open(asked) => open(clients, net, owner, &asked),
         Request::Network(_) => Err(Failure::Refused),
         request if patience(&request) > 0 => {
             match Deferred::new(header, body, carried, patience(&request)) {

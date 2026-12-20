@@ -101,6 +101,16 @@ fn each_folder_holds_exactly_the_files_listed() {
     }
 }
 
+/// Only a build with the `test-manufacturer` feature trusts the boot
+/// scenarios' test CA, whose key is published.
+#[test]
+#[cfg(not(feature = "test-manufacturer"))]
+fn the_scenarios_test_ca_is_not_trusted() {
+    let test_ca: &[u8] = include_bytes!("../../manufacturers/scenarios/ek-ca.bin");
+    assert_eq!(CAS.anchors.len(), ANCHORS_NAMES.len());
+    assert!(!CAS.anchors.contains(&test_ca));
+}
+
 #[test]
 #[cfg_attr(
     miri,

@@ -207,7 +207,7 @@ impl<L: Locks> System<L> {
         caller
             .handles
             .with(|handles| handles.lend(usize::try_from(quota.handles).unwrap_or(usize::MAX)));
-        caller.messages = caller.messages.saturating_sub(lent.messages);
+        caller.lend_messages(lent.messages);
         caller.programs = caller.programs.saturating_sub(lent.programs);
         let owner = (call.id, caller.serial);
         let [parent, channel] = self.channel();

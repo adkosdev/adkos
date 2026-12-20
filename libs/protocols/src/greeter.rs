@@ -6,6 +6,10 @@
 
 use adkos_wire as wire;
 
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
+
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 0xe000_0000;
 /// The first API level with this protocol.

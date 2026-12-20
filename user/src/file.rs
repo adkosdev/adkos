@@ -133,7 +133,7 @@ pub fn map(channel: u64, at: &str, into: u64) -> Result<u64, Fault> {
     let request = Request::Map(
         MapRequest::default()
             .with_path(text(at))
-            .with_into(Handle(into)),
+            .with_into(Handle::new(into)),
     );
     call::<MapResponse>(channel, &request, &mut buffer, &mut 0).map(|mapped| mapped.size)
 }

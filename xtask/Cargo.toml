@@ -16,6 +16,7 @@ adkos-report.workspace = true
 adkos-sign.workspace = true
 adkos-tpm.workspace = true
 adkos-vault.workspace = true
+libcrux-p256.workspace = true
 proc-macro2 = "1.0.107"
 semver = "1.0.28"
 serde_json = "1.0.157"
