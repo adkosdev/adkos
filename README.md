@@ -176,7 +176,7 @@ cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
-cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, and a reset, a power cut, a stop of up to 30 s or a slow disk at some moment)
+cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, and a reset, a power cut, a second cut while the disk recovers, a stop of up to 30 s or a slow disk at some moment)
 cargo xtask bench net                      # measure the network against the system's echo: round trips, transactions, throughput
 ```
 
@@ -230,7 +230,7 @@ hard-coded keys.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
 on pull requests and in the merge queue, `node --test .github/scripts/*.test.mjs` for the
-contribution gate and `cargo mutants --in-diff <diff>` for the pull requests' and merge queue's
+contribution gate and `cargo xtask mutants --in-diff <diff>` for the pull requests' and merge queue's
 mutants, so any run can be reproduced locally. The gate itself,
 `contribution-gate`, closes a pull request from outside the project that
 misses the minimum in [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -98,8 +98,9 @@ commands:
              `scenarios <name>` runs that one alone, and so does `kasan <name>`
   chaos      boot machines drawn from a seed (default: the clock), 8 unless
              `--boots` says how many: CPUs, threads per core, memory, CPU
-             model and whether a reset or a power cut interrupts a first
-             boot; ends with `chaos seed=<n> scenarios=<n> failed=<n>
+             model and whether a reset, a power cut, a second cut while the
+             disk recovers, a stop or a slow disk interrupts a first boot;
+             ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
              its machine again; `--kept` boots instead every seed kept in
              xtask/chaos-seeds/, one file per seed that once failed, and
@@ -165,7 +166,8 @@ commands:
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
-  mutants    find parser and handle changes that no test notices (needs cargo-mutants)
+  mutants    find parser and handle changes that no test notices (needs cargo-mutants);
+             options go to cargo-mutants, and each process gets at most 4 GiB of heap
   loom       explore every interleaving of the shared-memory ring, the kernel spin lock and
              the scheduler's halted-CPU marks under Loom
   timing     check in a release build that every primitive that handles a secret takes the same time for every input
@@ -225,7 +227,7 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
     },
     nightly::Stage {
         name: "mutants",
-        run: mutants,
+        run: || mutants(&[]),
         details: || nightly::figures::mutants(&mutants_output()),
     },
 ];
@@ -287,6 +289,7 @@ fn execute(args: &[String]) -> Result {
                     | "miri-packages"
                     | "big-endian"
                     | "size"
+                    | "mutants"
             )
         ) || command == Some("release");
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
@@ -331,7 +334,7 @@ fn execute(args: &[String]) -> Result {
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
         Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
-        Some("mutants") => mutants(),
+        Some("mutants") => mutants(options),
         Some("loom") => loom(),
         Some("timing") => timing(),
         Some("sanitize") => sanitize(),
@@ -1047,15 +1050,38 @@ fn long_properties() -> Result {
         .env("POWER_CUT_MASKS", POWER_CUT_MASKS))
 }
 
-/// Which files are mutated is set in `.cargo/mutants.toml`. The lists of an
-/// earlier run are removed first, so that what is read afterwards is this
-/// run's. A failure names the mutants no test caught.
-fn mutants() -> Result {
+/// The heap a process of a mutants run may hold on Linux, in KiB. The
+/// workspace's builds and tests all pass within it; a mutant that turns a
+/// bound into a loop that allocates stops at this cap and fails alone, instead of filling the runner's memory
+/// until the runner is stopped and the log that names the mutant is lost.
+const MUTANT_HEAP_KIB: u64 = 4 * 1024 * 1024;
+
+/// Runs cargo-mutants with `options`, printing every mutant as it finishes so
+/// a run cut short still shows the last one, each process held to
+/// [`MUTANT_HEAP_KIB`] of heap. Which files are mutated is set in
+/// `.cargo/mutants.toml`. The lists of an earlier run are removed first, so
+/// that what is read afterwards is this run's. A failure names the mutants no
+/// test caught.
+fn mutants(options: &[String]) -> Result {
     let output = mutants_output();
     if output.exists() {
         std::fs::remove_dir_all(&output)?;
     }
-    run(build::cargo().arg("mutants")).map_err(|error| {
+    let cargo = build::cargo();
+    let mut command = Command::new("sh");
+    command
+        .current_dir(build::workspace())
+        .envs(
+            cargo
+                .get_envs()
+                .filter_map(|(key, value)| Some((key, value?))),
+        )
+        .arg("-c")
+        .arg(format!("ulimit -d {MUTANT_HEAP_KIB} && exec \"$0\" \"$@\""))
+        .arg(cargo.get_program())
+        .args(["mutants", "--caught", "--unviable"])
+        .args(options);
+    run(&mut command).map_err(|error| {
         let missed = nightly::figures::mutants_list(&output, "missed");
         let missed = if missed.is_empty() {
             String::new()
@@ -1339,6 +1365,25 @@ mod tests {
             .map_or(String::new(), |(_, value)| {
                 value.trim().trim_matches('"').to_owned()
             })
+    }
+
+    #[test]
+    fn every_workflow_runs_mutants_under_the_heap_cap() -> Result {
+        let workflows =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows");
+        for entry in std::fs::read_dir(workflows)? {
+            let path = entry?.path();
+            let text = std::fs::read_to_string(&path)?;
+            assert!(
+                !text
+                    .lines()
+                    .any(|line| !line.trim_start().starts_with('#')
+                        && line.contains("cargo mutants")),
+                "{} runs cargo mutants without `cargo xtask mutants` and its heap cap",
+                path.display()
+            );
+        }
+        Ok(())
     }
 
     #[test]
