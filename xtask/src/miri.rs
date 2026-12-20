@@ -81,14 +81,15 @@ const LIMIT_FACTOR: u64 = 3;
 /// How many times its listed time a test may take before a run whose tests
 /// all passed warns and asks for its time to be measured again: under
 /// `LIMIT_FACTOR`, so a test that slows down is named in the change that
-/// slows it, not only when it reaches its limit in a later one.
+/// slows it, not only when it reaches its limit in a later one. A test on a
+/// busy runner may warn without having slowed down.
 const DRIFT_FACTOR: f64 = 2.0;
 
 /// The seconds a test `TIMES` does not list may take before the run warns
 /// and asks for its time to be listed: a third of `DEFAULT_LIMIT_MINUTES`, as
 /// `MAX_SECONDS` is of the longest limit. A listed test counts as taking at
-/// least this long, because shorter tests vary up to three times between
-/// runners, and twice this is still under `DEFAULT_LIMIT_MINUTES`.
+/// least this long, so that short tests, whose times vary most, warn only
+/// past twice this, still under `DEFAULT_LIMIT_MINUTES`.
 const UNLISTED_DRIFT_SECONDS: f64 = 100.0;
 
 /// The minutes any test may take, as `.config/nextest.toml` sets them.
@@ -237,7 +238,7 @@ pub fn miri(options: &Options) -> Result {
 fn warn_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) {
     for slow in drifted(times, measured) {
         println!(
-            "::warning::{slow}: shrink it under cfg(miri), or record its time in {TIMES} with `cargo xtask miri-times`"
+            "::warning::{slow}: shrink it under cfg(miri), or record its time in {TIMES} with `cargo xtask miri-times` on this run's miri-junit report"
         );
     }
 }
@@ -546,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn drift_is_caught_well_before_the_limit() {
+    fn drift_is_named_well_before_the_limit() {
         assert!(DRIFT_FACTOR < f64::from(u32::try_from(LIMIT_FACTOR).unwrap()));
         assert!(
             UNLISTED_DRIFT_SECONDS * 3.0
