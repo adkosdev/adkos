@@ -186,4 +186,4 @@
 200 adkos-vault volume::tests::unknown_or_reserved_slots_are_skipped
 331 adkos-vault::freed_memory unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped
 155 adkos-vault::limits a_forged_record_past_its_limit_is_no_header
-158 adkos-vault::scarce_memory a_guess_checked_once_is_wrong_whatever_memory_is_left
+240 adkos-vault::scarce_memory a_guess_checked_once_is_wrong_whatever_memory_is_left
