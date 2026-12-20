@@ -161,3 +161,20 @@ fn launch_option_sizes_past_the_limit_or_not_whole_words_are_refused() {
     lying[..8].copy_from_slice(&16_u64.to_le_bytes());
     assert_eq!(Launch::decode(&lying), Err(Error::BadCall));
 }
+
+#[test]
+fn only_the_arguments_a_call_reads_may_be_nonzero() {
+    use super::call;
+    let read = [
+        1, 3, 3, 1, 0, 4, 4, 0, 3, 2, 3, 4, 4, 0, 2, 1, 3, 1, 4, 4, 0, 1, 1, 0, 1, 2, 4, 4, 4, 4, 1,
+    ];
+    for (number, read) in (0..).zip(read) {
+        assert_eq!(call::arguments(number), read, "call {number}");
+    }
+    assert_eq!(call::arguments(call::UNMAP), 1);
+    assert_eq!(call::arguments(u64::MAX), 4);
+    assert!(call::unused_are_zero(call::CLOSE, &[u64::MAX, 0, 0, 0]));
+    assert!(!call::unused_are_zero(call::CLOSE, &[0, 0, 0, 1]));
+    assert!(!call::unused_are_zero(call::YIELD, &[1, 0, 0, 0]));
+    assert!(call::unused_are_zero(call::SEND, &[u64::MAX; 4]));
+}

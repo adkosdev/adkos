@@ -1,11 +1,13 @@
 //! Boots the system on machines drawn from a seed, to find the failures
-//! that show up only once in many boots. One boot of five runs the checks
-//! of an ordinary boot scenario with the `stress` option. One of five is
+//! that show up only once in many boots. One boot of six runs the checks
+//! of an ordinary boot scenario with the `stress` option. One of six is
 //! first reset at a moment the seed draws, and the boot after the reset gets
-//! those checks. One of five loses power while it writes files, and the
-//! boot after that is checked only for its volume and those files. One of
-//! five stops for 1 to 30 seconds while it writes files, as a machine whose
-//! host runs other work, and one of five has its disk slowed to 10 to 100
+//! those checks. One of six loses power while it writes files, and the
+//! boot after that is checked only for its volume and those files; one of
+//! six loses power again while the boot after the first cut opens its disk
+//! and recovers its volume, and the boot after both is checked the same way. One of six
+//! stops for 1 to 30 seconds while it writes files, as a machine whose
+//! host runs other work, and one of six has its disk slowed to 10 to 100
 //! operations a second from a moment of those writes: both must finish every
 //! write, read every file back whole and neither fault nor restart. The run
 //! ends with one line a script can count, and a failed boot prints the
@@ -62,6 +64,11 @@ const CPU_MODELS: &[&str] = &["qemu64", scenarios::PROTECTED_CPU, "max"];
 const LATEST_RESET_TENTHS: u64 = 300;
 /// A power cut comes within this many milliseconds of the start of a write.
 const LATEST_CUT_MS: u64 = 100;
+/// A second cut comes within this many thousandths, after the disk's
+/// password on the boot that recovers from a first, of the time the first
+/// boot took from its password to its mount: a recovery may take longer
+/// than a mount after a clean stop.
+const LATEST_RECOVERY_CUT_PERMILLE: u64 = 1500;
 /// The longest a machine stops while it writes, in seconds.
 const LONGEST_FREEZE_SECONDS: u64 = 30;
 /// The fewest and the most operations a second a slowed disk does.
@@ -77,6 +84,10 @@ enum Interruption {
     Reset(Duration),
     /// The power goes this long into the write of the file of this number.
     PowerCut(usize, Duration),
+    /// As [`Self::PowerCut`], and the power goes again on the boot that
+    /// recovers from that cut, these thousandths of the first boot's time
+    /// from password to mount after the password.
+    CutWhileRecovering(usize, Duration, u32),
     /// The machine stops this long from the write of the file of this
     /// number, as a host that runs other work stops it; its clocks jump.
     Freeze(usize, Duration),
@@ -86,13 +97,13 @@ enum Interruption {
 }
 
 impl Interruption {
-    /// One boot of five has each kind, and one has none. The moment is
+    /// One boot of six has each kind, and one has none. The moment is
     /// drawn first, so that the draws after it do not depend on the kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
         let file = usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES;
         let (slowest, fastest) = SLOW_DISK_IOPS;
-        match next(state) % 5 {
+        match next(state) % 6 {
             0 => None,
             1 => Some(Self::Reset(Duration::from_millis(
                 100 * (moment % LATEST_RESET_TENTHS),
@@ -105,9 +116,14 @@ impl Interruption {
                 file,
                 Duration::from_secs(1 + moment % LONGEST_FREEZE_SECONDS),
             )),
-            _ => Some(Self::SlowDisk(
+            4 => Some(Self::SlowDisk(
                 file,
                 slowest + moment % (fastest - slowest + 1),
+            )),
+            _ => Some(Self::CutWhileRecovering(
+                file,
+                Duration::from_millis(moment % LATEST_CUT_MS),
+                u32::try_from(next(state) % LATEST_RECOVERY_CUT_PERMILLE).unwrap_or_default(),
             )),
         }
     }
@@ -165,6 +181,11 @@ impl fmt::Display for Draw {
             Some(Interruption::PowerCut(file, after)) => {
                 write!(formatter, " power-cut=file-{file}+{}ms", after.as_millis())
             }
+            Some(Interruption::CutWhileRecovering(file, after, recovering)) => write!(
+                formatter,
+                " power-cut=file-{file}+{}ms recovery-cut={recovering}permille-of-mount",
+                after.as_millis()
+            ),
             Some(Interruption::Freeze(file, pause)) => {
                 write!(formatter, " freeze=file-{file}+{}s", pause.as_secs())
             }
@@ -305,6 +326,9 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
             Some(Interruption::PowerCut(file, after)) => {
                 scenarios::survives_a_power_cut(machine, file, after)
             }
+            Some(Interruption::CutWhileRecovering(file, after, recovering)) => {
+                scenarios::survives_a_cut_while_it_recovers(machine, file, after, recovering)
+            }
             Some(Interruption::Freeze(file, pause)) => {
                 scenarios::writes_through(machine, file, |session| {
                     session.allow(pause);
@@ -386,16 +410,20 @@ mod tests {
     #[test]
     fn a_seed_keeps_drawing_the_machine_it_drew() {
         for (seed, machine) in [
-            (15, "cpus=4 online=2 memory=1024 cpu=qemu64"),
+            (3, "cpus=1 online=1 memory=512 cpu=qemu64"),
+            (33, "cpus=2 online=2 memory=256 cpu=max reset-after=14700ms"),
             (
-                3,
-                "cpus=1 online=1 memory=512 cpu=qemu64 reset-after=4700ms",
+                11,
+                "cpus=2 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand power-cut=file-9+80ms",
+            ),
+            (
+                9,
+                "cpus=2 online=1 memory=512 cpu=max power-cut=file-22+84ms recovery-cut=150permille-of-mount",
             ),
             (
                 13,
-                "cpus=4 online=4 memory=512 cpu=qemu64 power-cut=file-13+27ms",
+                "cpus=4 online=4 memory=512 cpu=qemu64 freeze=file-13+8s",
             ),
-            (33, "cpus=2 online=2 memory=256 cpu=max freeze=file-5+28s"),
             (
                 39,
                 "cpus=2 online=1 memory=256 cpu=qemu64 slow-disk=file-10@55iops",
@@ -435,6 +463,12 @@ mod tests {
             count(|draw| draw.interruption.is_none()),
             count(|draw| matches!(draw.interruption, Some(Interruption::Reset(_)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::PowerCut(..)))),
+            count(|draw| {
+                matches!(
+                    draw.interruption,
+                    Some(Interruption::CutWhileRecovering(..))
+                )
+            }),
             count(|draw| matches!(draw.interruption, Some(Interruption::Freeze(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::SlowDisk(..)))),
         ];
@@ -448,6 +482,9 @@ mod tests {
                 (1..=LONGEST_FREEZE_SECONDS).contains(&pause.as_secs())
             }
             Some(Interruption::SlowDisk(_, iops)) => (slowest..=fastest).contains(&iops),
+            Some(Interruption::CutWhileRecovering(_, _, recovering)) => {
+                u64::from(recovering) < LATEST_RECOVERY_CUT_PERMILLE
+            }
             _ => true,
         }));
     }

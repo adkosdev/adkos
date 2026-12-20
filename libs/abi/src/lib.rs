@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 23;
+pub const VERSION: u64 = 24;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
@@ -60,6 +60,31 @@ pub mod call {
     /// address is `BadAddress`. Dropping `adkos_user::Shared` calls it.
     /// Numbers 28 and 29 are reserved (`docs/roadmap.md`).
     pub const UNMAP: u64 = 30;
+
+    /// How many of the four argument words call `number` reads. The rest are
+    /// reserved and must be zero, or the call fails with `BadCall`, so a
+    /// later level can give them a meaning without an older kernel saying
+    /// yes to what it did not do. An unknown number reads all four.
+    #[must_use]
+    pub const fn arguments(number: u64) -> usize {
+        match number {
+            YIELD | VERSION | CLOCK | CHANNEL | SUBMIT => 0,
+            EXIT | CLOSE | ALLOCATE | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
+            DESCRIBE | ENTROPY | FREE => 2,
+            WRITE | DUPLICATE | MAP | PORT_IN | WAIT => 3,
+            _ => 4,
+        }
+    }
+
+    /// Whether every argument word past those call `number` reads is zero.
+    #[must_use]
+    pub fn unused_are_zero(number: u64, arguments: &[u64; 4]) -> bool {
+        arguments
+            .get(self::arguments(number)..)
+            .unwrap_or_default()
+            .iter()
+            .all(|word| *word == 0)
+    }
 }
 
 /// Memory pressure levels, read from a pressure handle.
