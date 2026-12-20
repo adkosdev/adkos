@@ -27,6 +27,8 @@ const MAX_HANDLES: u64 = 16;
 const NAMED: u32 = 0xE000_0000;
 /// The longest name of a third-party protocol (`adkos_wire::MAX_PROTOCOL_NAME`).
 const MAX_PROTOCOL_NAME: usize = 96;
+/// Bytes of a `ref<T>` (`adkos_wire::REF_SIZE`).
+const REF_SIZE: u64 = 64;
 /// Protocol identifiers from here up are only for tests, never registered.
 const TEST_IDS: u32 = 0xF000_0000;
 
@@ -51,14 +53,15 @@ impl fmt::Display for Error {
     }
 }
 
-/// A protocol checked and turned into an unformatted Rust module;
-/// `protocols` are the other protocols its handles may name.
+/// A protocol or a format checked and turned into an unformatted Rust module,
+/// with the protocol's identifier; `protocols` are the other protocols its
+/// handles may name.
 pub fn compile(
     source: &str,
     file: &str,
     testing: bool,
     protocols: &[&str],
-) -> Result<(String, String, u64), Error> {
+) -> Result<(String, String, Option<u64>), Error> {
     let protocol = parse::parse(source)?;
     let context = check::check(&protocol, testing, protocols)?;
     Ok((
@@ -132,6 +135,12 @@ fn sources(dir: &Path) -> crate::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// Whether `source` declares a protocol, which a `handle<...>` may name, and
+/// not a format, whose records travel without handles.
+fn is_protocol(source: &str) -> bool {
+    parse::parse(source).is_ok_and(|protocol| protocol.id.is_some())
+}
+
 /// Every file `libs/protocols/src` should have, with its contents.
 fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
     let registered = registry(&fs::read_to_string(root.join("idl/registry"))?)?;
@@ -145,11 +154,13 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
     let mut protocols = Vec::new();
     for (dir, testing) in inputs {
         let paths = sources(&dir)?;
-        protocols.extend(
-            paths
-                .iter()
-                .filter_map(|path| path.file_stem()?.to_str().map(str::to_owned)),
-        );
+        for path in &paths {
+            if is_protocol(&fs::read_to_string(path)?)
+                && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+            {
+                protocols.push(stem.to_owned());
+            }
+        }
         let named: Vec<&str> = protocols.iter().map(String::as_str).collect();
         for path in paths {
             let file = path.strip_prefix(root)?.display().to_string();
@@ -160,7 +171,10 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
                 &named,
             )
             .map_err(|error| format!("{file}:{error}"))?;
-            if !testing && !registered.contains(&(id, name.clone())) {
+            if let Some(id) = id
+                && !testing
+                && !registered.contains(&(id, name.clone()))
+            {
                 return Err(format!("{file}: `{id} {name}` is not in idl/registry").into());
             }
             if path.file_stem().is_none_or(|stem| *stem != *name) {

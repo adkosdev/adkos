@@ -1,4 +1,5 @@
-//! The rules a protocol must follow before any code is generated.
+//! The rules a protocol or a format must follow before any code is
+//! generated.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,7 +7,7 @@ use super::parse::{
     Decl, Deprecation, Field, Member, Method, Position, Protocol, Scalar, Size, Type, Variant,
 };
 use super::rust::camel;
-use super::{Error, MAX_BODY, MAX_HANDLES, MAX_PROTOCOL_NAME, NAMED, TEST_IDS};
+use super::{Error, MAX_BODY, MAX_HANDLES, MAX_PROTOCOL_NAME, NAMED, REF_SIZE, TEST_IDS};
 
 /// The most members of a `bits`, as many as a WIT `flags` holds, so that
 /// every protocol stays translatable to WIT for WebAssembly.
@@ -37,6 +38,11 @@ pub struct Context {
     /// The protocols a `handle<p>` may name: those generated with this one,
     /// and itself.
     pub protocols: BTreeSet<String>,
+    /// The structs among `types`: what a `ref<T>` may name.
+    pub structs: BTreeSet<String>,
+    /// Whether these are the records of a format, the only place for a
+    /// `ref<T>`.
+    pub format: bool,
 }
 
 impl Context {
@@ -52,6 +58,12 @@ impl Context {
             Type::Scalar(scalar) => Shape {
                 borrows: false,
                 max: scalar.size(),
+                handles: 0,
+                heavy: false,
+            },
+            Type::Ref(_) => Shape {
+                borrows: false,
+                max: REF_SIZE,
                 handles: 0,
                 heavy: false,
             },
@@ -156,6 +168,9 @@ fn name(at: Position, name: &str, ok: bool, kind: &str) -> Result<(), Error> {
 /// domain, written as a capsule identifier is (`docs/naming.md`).
 fn identity(protocol: &Protocol, testing: bool) -> Result<(), Error> {
     let at = protocol.at;
+    let Some(id) = protocol.id else {
+        return Ok(());
+    };
     if let Some(named) = &protocol.named {
         if !testing {
             return Err(Error::at(
@@ -189,8 +204,7 @@ fn identity(protocol: &Protocol, testing: bool) -> Result<(), Error> {
         }
         return Ok(());
     }
-    let id = u32::try_from(protocol.id)
-        .map_err(|_| Error::at(at, "the identifier is past u32".into()))?;
+    let id = u32::try_from(id).map_err(|_| Error::at(at, "the identifier is past u32".into()))?;
     let allowed = if testing { id >= TEST_IDS } else { id < NAMED };
     if !allowed {
         let range = if testing {
@@ -206,7 +220,12 @@ fn identity(protocol: &Protocol, testing: bool) -> Result<(), Error> {
 /// The protocol's name: snake case, and not the name of a kind of handle.
 fn naming(protocol: &Protocol) -> Result<(), Error> {
     let at = protocol.at;
-    name(at, &protocol.name, is_snake(&protocol.name), "protocol")?;
+    let kind = if protocol.id.is_some() {
+        "protocol"
+    } else {
+        "format"
+    };
+    name(at, &protocol.name, is_snake(&protocol.name), kind)?;
     if KINDS.contains(&protocol.name.as_str()) {
         return Err(Error::at(
             at,
@@ -216,16 +235,10 @@ fn naming(protocol: &Protocol) -> Result<(), Error> {
     Ok(())
 }
 
-/// Checks a protocol; `testing` allows only the identifiers kept for tests,
-/// and `protocols` are the others a `handle<...>` may name.
+/// Checks a protocol or a format; `testing` allows only the identifiers kept
+/// for tests, and `protocols` are the others a `handle<...>` may name.
 pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<Context, Error> {
-    naming(protocol)?;
-    identity(protocol, testing)?;
-    let mut context = Context {
-        protocols: protocols.iter().map(|&name| name.to_owned()).collect(),
-        ..Context::default()
-    };
-    context.protocols.insert(protocol.name.clone());
+    let mut context = start(protocol, testing, protocols)?;
     let mut names = generated_names();
     if protocol.named.is_some() {
         names.insert("NAME".to_owned());
@@ -286,6 +299,7 @@ pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<C
                 self::fields(protocol, &context, fields)?;
                 let shape = context.fields(fields);
                 context.types.insert(n.clone(), shape);
+                context.structs.insert(n.clone());
             }
             Decl::Union {
                 name: n,
@@ -314,6 +328,9 @@ pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<C
                 unique(*at, "LANE").and_then(|()| lane(protocol, methods, *at))?;
             }
         }
+    }
+    if context.format {
+        no_handles(protocol, &context)?;
     }
     Ok(context)
 }
@@ -372,7 +389,7 @@ fn lane(protocol: &Protocol, methods: &[(String, Position)], at: Position) -> Re
 fn handles(protocol: &Protocol, ty: &Type) -> bool {
     match ty {
         Type::Handle(_) => true,
-        Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) => false,
+        Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) | Type::Ref(_) => false,
         Type::List(item, _) | Type::Optional(item) => handles(protocol, item),
         Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
             Decl::Struct { name, fields, .. } if name == n => {
@@ -384,6 +401,52 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
             _ => false,
         }),
     }
+}
+
+/// Checks the name, the identifier and, for a format, what its records may
+/// hold, and gives the context to fill.
+fn start(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<Context, Error> {
+    naming(protocol)?;
+    identity(protocol, testing)?;
+    let format = protocol.id.is_none();
+    if format {
+        records(protocol)?;
+    }
+    let mut context = Context {
+        protocols: protocols.iter().map(|&name| name.to_owned()).collect(),
+        format,
+        ..Context::default()
+    };
+    context.protocols.insert(protocol.name.clone());
+    Ok(context)
+}
+
+/// A format has no methods, so no lane either.
+fn records(protocol: &Protocol) -> Result<(), Error> {
+    for decl in &protocol.decls {
+        let (at, problem) = match decl {
+            Decl::Method(method) => (method.at, "a format has no methods"),
+            Decl::Lane { at, .. } => (*at, "a format has no lane"),
+            _ => continue,
+        };
+        return Err(Error::at(at, problem.into()));
+    }
+    Ok(())
+}
+
+/// A record travels without handles: no type of a format can hold one.
+fn no_handles(protocol: &Protocol, context: &Context) -> Result<(), Error> {
+    for decl in &protocol.decls {
+        if let Decl::Struct { name, at, .. } | Decl::Union { name, at, .. } = decl
+            && context
+                .types
+                .get(name)
+                .is_some_and(|shape| shape.handles > 0)
+        {
+            return Err(Error::at(*at, "a record cannot carry a handle".into()));
+        }
+    }
+    Ok(())
 }
 
 /// The kinds of handle that are not a protocol.
@@ -522,6 +585,15 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
             format!(
                 "handle<{target}> must name `memory`, `channel` or a protocol generated with this one"
             ),
+        )),
+        Type::Ref(_) if !context.format => Err(Error::at(
+            at,
+            "only the records of a format hold a ref".into(),
+        )),
+        Type::Ref(name) if context.structs.contains(name) => Ok(()),
+        Type::Ref(name) => Err(Error::at(
+            at,
+            format!("{name} is not a struct declared above"),
         )),
         Type::Text(max) | Type::Bytes(max) => size(max),
         Type::List(item, max) => {

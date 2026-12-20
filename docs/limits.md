@@ -212,3 +212,5 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
 - `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.
+- `libs/protocols/src/sample_document.rs::MAX_NAME`: a format built only for the tests of the generated code.
+- `libs/protocols/src/sample_document.rs::MAX_PAGES`: a format built only for the tests of the generated code.
