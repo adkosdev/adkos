@@ -31,6 +31,7 @@ pub const HOST_PACKAGES: &[&str] = &[
     "adkos-serve",
     "adkos-shell",
     "adkos-sign",
+    "adkos-signed",
     "adkos-tpm",
     "adkos-user",
     "adkos-vault",

@@ -198,6 +198,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "adkos-signed"
+version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+ "adkos-sign",
+ "adkos-wire",
+]
+
+[[package]]
 name = "adkos-tpm"
 version = "0.1.0"
 dependencies = [
