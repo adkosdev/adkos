@@ -11,10 +11,17 @@
 //! ends with one line a script can count, and a failed boot prints the
 //! command that boots its machine again and keeps what it printed in
 //! `target/chaos/failed-seed-<seed>.txt`, which stays until it is removed.
+//!
+//! A seed whose boot once failed is kept as a file of its own in
+//! `xtask/chaos-seeds/`, named `<seed>.txt`, whose first line is the machine
+//! the seed draws and whose rest says what it found. `--kept` boots every
+//! kept seed again, and a host test fails once a seed no longer draws the
+//! machine its file names.
 
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,6 +31,8 @@ use crate::qemu::{self, Machine, Session};
 use crate::scenarios;
 
 const DEFAULT_BOOTS: u64 = 8;
+/// Where the seeds whose boots once failed are kept, one file each.
+const KEPT_SEEDS: &str = "xtask/chaos-seeds";
 
 /// How the CPUs of a machine are laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,17 +199,20 @@ fn pick<T: Copy>(choices: &[T], state: &mut u64) -> T {
 }
 
 /// What the command line asks for: the seed of the first boot, if given, and
-/// how many boots; each later boot takes the next seed.
+/// how many boots; each later boot takes the next seed. With `kept`, the kept
+/// seeds instead.
 #[derive(Debug, PartialEq, Eq)]
 struct Request {
     seed: Option<u64>,
     boots: u64,
+    kept: bool,
 }
 
 fn parse(options: &[String]) -> Result<Request> {
     let mut request = Request {
         seed: None,
         boots: DEFAULT_BOOTS,
+        kept: false,
     };
     let mut words = options.iter().map(String::as_str);
     while let Some(word) = words.next() {
@@ -213,6 +225,7 @@ fn parse(options: &[String]) -> Result<Request> {
         match word {
             "--seed" => request.seed = Some(number()?),
             "--boots" => request.boots = number()?.max(1),
+            "--kept" => request.kept = true,
             "--release" | "--kasan" => {}
             _ => return Err(format!("unknown option {word}\n\n{}", crate::USAGE).into()),
         }
@@ -245,23 +258,47 @@ fn boots_at_once(cores: usize, kvm: bool) -> usize {
     }
 }
 
+/// Every kept seed, read from its file's name, with the machine its first line names.
+fn kept_seeds(folder: &Path) -> Result<Vec<(u64, String)>> {
+    let mut seeds = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        let seed = path
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_suffix(".txt")?.parse::<u64>().ok())
+            .ok_or_else(|| format!("{} is not named <seed>.txt", path.display()))?;
+        let text = fs::read_to_string(&path)?;
+        let machine = text.lines().next().unwrap_or_default().to_owned();
+        seeds.push((seed, machine));
+    }
+    seeds.sort_unstable();
+    Ok(seeds)
+}
+
 /// Boots the drawn machines, several at once, and prints how each ended and
 /// the totals; fails if a boot failed.
 pub fn run(profile: Profile, options: &[String]) -> Result {
     let request = parse(options)?;
     let first = request.seed.unwrap_or_else(seed_from_the_clock);
+    let seeds: Vec<u64> = if request.kept {
+        kept_seeds(&build::workspace().join(KEPT_SEEDS))?
+            .into_iter()
+            .map(|(seed, _)| seed)
+            .collect()
+    } else {
+        (0..request.boots)
+            .map(|index| first.wrapping_add(index))
+            .collect()
+    };
     let esp = build::system(profile, true)?;
     let cores = thread::available_parallelism().map_or(1, usize::from);
-    let started = AtomicU64::new(0);
+    let started = AtomicUsize::new(0);
     let boots = |worker: usize| {
         let mut ends = Vec::new();
-        loop {
-            let index = started.fetch_add(1, Ordering::Relaxed);
-            if index >= request.boots {
-                return ends;
-            }
-            ends.push(boot(&esp, worker, first.wrapping_add(index), profile));
+        while let Some(&seed) = seeds.get(started.fetch_add(1, Ordering::Relaxed)) {
+            ends.push(boot(&esp, worker, seed, profile));
         }
+        ends
     };
     let ends: Vec<End> = thread::scope(|scope| {
         let workers: Vec<_> = (0..boots_at_once(cores, qemu::has_kvm()))
@@ -274,9 +311,14 @@ pub fn run(profile: Profile, options: &[String]) -> Result {
     });
     let count = |end: End| ends.iter().filter(|other| **other == end).count();
     let failed = count(End::Failed);
+    let from = if request.kept {
+        "kept".to_owned()
+    } else {
+        format!("seed={first}")
+    };
     println!(
-        "chaos seed={first} scenarios={} failed={failed} skipped={}",
-        request.boots,
+        "chaos {from} scenarios={} failed={failed} skipped={}",
+        seeds.len(),
         count(End::Skipped)
     );
     if failed == 0 {
@@ -406,6 +448,15 @@ mod tests {
     }
 
     #[test]
+    fn every_kept_seed_still_draws_the_machine_its_file_names() {
+        let seeds = kept_seeds(&build::workspace().join(KEPT_SEEDS)).unwrap();
+        assert!(!seeds.is_empty());
+        for (seed, machine) in seeds {
+            assert_eq!(Draw::from_seed(seed).to_string(), machine, "seed {seed}");
+        }
+    }
+
+    #[test]
     fn without_kvm_each_boot_has_a_core_per_cpu() {
         assert_eq!(boots_at_once(8, true), 8);
         assert_eq!(boots_at_once(8, false), 2);
@@ -458,7 +509,13 @@ mod tests {
             let options: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
             parse(&options).ok()
         };
-        let request = |seed, boots| Some(Request { seed, boots });
+        let request = |seed, boots| {
+            Some(Request {
+                seed,
+                boots,
+                kept: false,
+            })
+        };
         assert_eq!(parsed(&[]), request(None, DEFAULT_BOOTS));
         assert_eq!(
             parsed(&["--seed", "9", "--kasan"]),
@@ -472,5 +529,13 @@ mod tests {
         assert_eq!(parsed(&["--seed", "many"]), None);
         assert_eq!(parsed(&["--boots", "0"]), request(None, 1));
         assert_eq!(parsed(&["9"]), None);
+        assert_eq!(
+            parsed(&["--kept", "--release"]),
+            Some(Request {
+                seed: None,
+                boots: DEFAULT_BOOTS,
+                kept: true,
+            })
+        );
     }
 }

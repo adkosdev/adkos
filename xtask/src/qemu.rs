@@ -1,11 +1,12 @@
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{BufRead, BufReader, Read, Write as _};
+use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write as _};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -33,10 +34,8 @@ const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
-/// How long the serial port stays quiet once the lines a machine wrote
-/// before a reset or a stop have all arrived; the firmware takes longer to start the
-/// loader again.
-const RESET_SILENCE: Duration = Duration::from_millis(300);
+/// How often a reset is looked for in QEMU's log of CPU resets.
+const RESET_POLL: Duration = Duration::from_millis(10);
 /// A firmware that wrote nothing to its variables for this long while it
 /// printed nothing is not rewriting them.
 const FIRMWARE_QUIET: Duration = Duration::from_secs(10);
@@ -396,6 +395,7 @@ impl Machine {
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
+        let (console, console_writer) = io::pipe()?;
         let monitor = socket(&self.esp, "monitor")?;
         let resets = reset_log(&monitor);
         let _ = fs::remove_file(&resets);
@@ -404,19 +404,20 @@ impl Machine {
             .args(["-d", "cpu_reset", "-D"])
             .arg(resets)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(console_writer.try_clone()?)
             .stderr(Stdio::piped())
             .spawn()?;
+        let marks = Arc::new(Mutex::new(Some(console_writer)));
         wait_for_monitor(&mut child, &monitor)?;
         let (sender, lines) = mpsc::channel();
-        if let Some(stdout) = child.stdout.take() {
-            forward(stdout, "", sender.clone());
-        }
+        forward(console, "", sender.clone(), None);
         if let Some(stderr) = child.stderr.take() {
-            forward(stderr, "qemu: ", sender);
+            forward(stderr, "qemu: ", sender, Some(Arc::clone(&marks)));
         }
         Ok(Session {
             input: child.stdin.take(),
+            marks,
+            marked: 0,
             monitor,
             child,
             lines,
@@ -868,7 +869,39 @@ fn escape(path: &Path) -> String {
     path.display().to_string().replace(',', ",,")
 }
 
-fn forward(stream: impl Read + Send + 'static, prefix: &'static str, lines: Sender<String>) {
+/// Moves the lines from `lines` into `transcript` until the line `mark`, which it drops with the
+/// empty line a mark ends when nothing was cut short before it.
+fn read_to_mark(
+    lines: &Receiver<String>,
+    mark: &str,
+    deadline: Instant,
+    transcript: &mut Vec<String>,
+) -> std::result::Result<(), RecvTimeoutError> {
+    loop {
+        let line = lines.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+        if line == mark {
+            return Ok(());
+        }
+        if !line.is_empty() {
+            transcript.push(line);
+        }
+    }
+}
+
+/// The writing end of the pipe that carries a machine's console, which xtask holds beside
+/// QEMU: what is written through it lands behind everything QEMU wrote before. It is dropped
+/// once QEMU's standard error closes, as QEMU ends, so that the console's reader still sees
+/// the pipe end.
+type ConsoleMarks = Arc<Mutex<Option<PipeWriter>>>;
+
+/// Sends each line of `stream` to `lines`, after `prefix`; once the stream ends, drops the
+/// writer `closes` holds, if any.
+fn forward(
+    stream: impl Read + Send + 'static,
+    prefix: &'static str,
+    lines: Sender<String>,
+    closes: Option<ConsoleMarks>,
+) {
     thread::spawn(move || {
         let mut reader = BufReader::new(stream);
         let mut buffer = Vec::new();
@@ -878,9 +911,12 @@ fn forward(stream: impl Read + Send + 'static, prefix: &'static str, lines: Send
         {
             let line = printable(&String::from_utf8_lossy(&buffer));
             if lines.send(format!("{prefix}{line}")).is_err() {
-                return;
+                break;
             }
             buffer.clear();
+        }
+        if let Some(marks) = closes {
+            marks.lock().unwrap_or_else(PoisonError::into_inner).take();
         }
     });
 }
@@ -981,6 +1017,10 @@ impl Screen {
 pub struct Session {
     child: Child,
     input: Option<ChildStdin>,
+    /// The console's pipe, held beside QEMU so that [`Session::drain`] can mark a place in it.
+    marks: ConsoleMarks,
+    /// How many marks [`Session::drain`] has written.
+    marked: u32,
     monitor: PathBuf,
     lines: Receiver<String>,
     transcript: Vec<String>,
@@ -1058,17 +1098,26 @@ impl Session {
     }
 
     /// Resets the machine as its reset button does and forgets what it wrote
-    /// until then, so that every later check reads the new boot; a line the
-    /// reset cut short may start the new boot's first one. Fails if the boot
-    /// it interrupts had already gone wrong. The machine must be one that
-    /// [`Machine::restarts`].
+    /// until then, so that every later check reads the new boot only. Fails if
+    /// the boot it interrupts had already gone wrong. The machine must be one
+    /// that [`Machine::restarts`].
+    ///
+    /// The machine is stopped and reset before its console is drained, so the
+    /// old boot writes nothing after the mark: QEMU drops a character it still
+    /// held when it resets the UART.
     pub fn reset(&mut self) -> Result {
-        self.monitor("system_reset")
-            .map_err(|error| self.failure("the reset", &error.to_string()))?;
-        self.settle();
+        let resets = self.first_cpu_resets();
+        for command in ["stop", "system_reset"] {
+            self.monitor(command)
+                .map_err(|error| self.failure("the reset", &error.to_string()))?;
+        }
+        self.wait_for_reset(resets)?;
+        self.drain()?;
         self.reject("panic")?;
         self.reject("exception")?;
         self.transcript.clear();
+        self.monitor("cont")
+            .map_err(|error| self.failure("the restart", &error.to_string()))?;
         self.deadline = Instant::now() + BOOT_TIMEOUT;
         self.firmware = FirmwareStage::Running;
         Ok(())
@@ -1104,13 +1153,37 @@ impl Session {
         }
     }
 
-    /// Reads what the machine has written, until it stays quiet.
-    pub fn settle(&mut self) {
-        while Instant::now() < self.deadline
-            && let Ok(line) = self.lines.recv_timeout(RESET_SILENCE)
+    /// Reads every line a stopped machine wrote into the transcript, however
+    /// late the host delivers them: writes a mark into the console's pipe,
+    /// behind all QEMU wrote, and reads up to it. A line the stop cut short
+    /// ends at the mark.
+    pub fn drain(&mut self) -> Result {
+        self.marked += 1;
+        let mark = format!("xtask: console mark {}", self.marked);
+        let written = match self
+            .marks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
         {
-            self.transcript.push(line);
+            Some(pipe) => writeln!(pipe, "\n{mark}"),
+            None => Err(io::Error::other("QEMU has ended")),
+        };
+        written.map_err(|error| self.failure(&mark, &error.to_string()))?;
+        read_to_mark(&self.lines, &mark, self.deadline, &mut self.transcript)
+            .map_err(|error| self.failure(&mark, &error.to_string()))
+    }
+
+    /// Waits until QEMU's log shows the first CPU reset more than `before` times.
+    fn wait_for_reset(&self, before: usize) -> Result {
+        let end = Instant::now() + MONITOR_TIMEOUT;
+        while self.first_cpu_resets() <= before {
+            if Instant::now() >= end {
+                return Err(self.failure("the reset", "no CPU reset in QEMU's log"));
+            }
+            thread::sleep(RESET_POLL);
         }
+        Ok(())
     }
 
     /// Gives the session `more` time, for a long run of steps.
@@ -1704,6 +1777,53 @@ mod tests {
             printable("\u{1b}[0m\u{1b}[37m\u{1b}[40mBdsDxe: loading"),
             "BdsDxe: loading"
         );
+    }
+
+    #[test]
+    fn a_mark_splits_the_console_where_it_was_written_however_late_lines_arrive() {
+        let (console, mut writer) = io::pipe().unwrap();
+        let (sender, lines) = mpsc::channel();
+        writer
+            .write_all(b"old boot\r\nold input=19808 cut sh")
+            .unwrap();
+        writeln!(writer, "\nxtask: console mark 1").unwrap();
+        writer.write_all(b"new boot\r\n").unwrap();
+        forward(console, "", sender, None);
+        let mut transcript = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        read_to_mark(&lines, "xtask: console mark 1", deadline, &mut transcript).unwrap();
+        assert_eq!(transcript, ["old boot", "old input=19808 cut sh"]);
+        assert_eq!(lines.recv().unwrap(), "new boot");
+    }
+
+    #[test]
+    fn a_mark_after_whole_lines_adds_no_line() {
+        let (console, mut writer) = io::pipe().unwrap();
+        let (sender, lines) = mpsc::channel();
+        writer
+            .write_all(b"old boot\n\nxtask: console mark 2\n")
+            .unwrap();
+        forward(console, "", sender, None);
+        let mut transcript = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        read_to_mark(&lines, "xtask: console mark 2", deadline, &mut transcript).unwrap();
+        assert_eq!(transcript, ["old boot"]);
+    }
+
+    #[test]
+    fn the_console_still_ends_when_qemu_s_standard_error_closes() {
+        let (console, qemu_console) = io::pipe().unwrap();
+        let (errors, qemu_errors) = io::pipe().unwrap();
+        let marks = Arc::new(Mutex::new(Some(qemu_console.try_clone().unwrap())));
+        let (sender, lines) = mpsc::channel();
+        forward(console, "", sender.clone(), None);
+        forward(errors, "qemu: ", sender, Some(Arc::clone(&marks)));
+        drop((qemu_console, qemu_errors));
+        assert_eq!(
+            lines.recv_timeout(Duration::from_secs(5)),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        assert!(marks.lock().unwrap().is_none());
     }
 
     #[test]

@@ -672,16 +672,29 @@ const STALL_MOST_STRETCH: u64 = 10;
 /// QEMU's local APIC timer counts at 1 GHz, which the kernel divides by 16.
 const QEMU_TIMER_HZ: u64 = 1_000_000_000 / 16;
 
-/// The rate the kernel measured for its timer's input. Without ACPI the loader's `Stall` measure
-/// of the TSC may only come out high (Known debt), so the rate is checked from below there, and
-/// a sleep is timed by the machine's own clock.
+/// The kernel's line that names the hardware and its timer.
+const HARDWARE_LINE: &str = "adkos: cpus=";
+
+/// The rate the kernel measured for its timer's input, read from the hardware line alone: other
+/// lines carry an `input=` too, such as the initrd's size of its `input` program. Without ACPI
+/// the loader's `Stall` measure of the TSC may only come out high (Known debt), so the rate is
+/// checked from below there, and a sleep is timed by the machine's own clock.
 fn timer_input(session: &Session) -> Result<u64> {
-    let line = session.saw(" input=").ok_or("no timer input in the log")?;
-    line.split(" input=")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|hz| hz.parse::<u64>().ok())
-        .ok_or_else(|| format!("unreadable timer input: {line:?}").into())
+    let line = session
+        .saw(HARDWARE_LINE)
+        .ok_or("no hardware line in the log")?;
+    timer_input_of(line).ok_or_else(|| format!("unreadable timer input: {line:?}").into())
+}
+
+/// The `input=` rate in Hz of a hardware line, if `line` is one.
+fn timer_input_of(line: &str) -> Option<u64> {
+    if !line.starts_with(HARDWARE_LINE) {
+        return None;
+    }
+    line.split_whitespace()
+        .find_map(|word| word.strip_prefix("input="))?
+        .parse()
+        .ok()
 }
 
 /// The kernel chose a rate for the TSC, which it can, as QEMU's counter keeps one rate, and
@@ -1036,7 +1049,7 @@ fn writes_until_the_cut(machine: Machine, file: usize, after: Duration) -> Resul
     let mut session = writes_up_to(machine, file)?;
     thread::sleep(after);
     session.monitor("stop")?;
-    session.settle();
+    session.drain()?;
     session.reject("panic")?;
     session.reject("exception")?;
     let started = session.saw_all(&format!("{SHELL_SAYS}> set /cut-")).count();
@@ -4017,6 +4030,30 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_timer_input_is_read_from_the_hardware_line_only() {
+        let initrd = "adkos: initrd files=21 hello=25008 display=67000 input=19808 shell=351520";
+        assert_eq!(timer_input_of(initrd), None);
+        for hz in [
+            0,
+            1,
+            999_999,
+            1_000_000,
+            62_499_900,
+            62_500_000,
+            u64::from(u32::MAX),
+        ] {
+            let line = format!(
+                "adkos: cpus=4 online=2 io-apics=1 apic=xapic clock=acpi-pm timer=100 Hz input={hz} Hz"
+            );
+            assert_eq!(timer_input_of(&line), Some(hz), "{line}");
+        }
+        assert_eq!(
+            timer_input_of("adkos: cpus=1 online=1 clock=tsc timer=100 Hz input= Hz"),
+            None
+        );
+    }
 
     #[test]
     fn cpu_usage_is_read_and_settles_by_share_or_by_busy_cpus() {
