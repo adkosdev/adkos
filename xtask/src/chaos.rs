@@ -23,9 +23,10 @@
 //!
 //! A seed whose boot once failed is kept as a file of its own in
 //! `xtask/chaos-seeds/`, named `<seed>.txt`, whose first line is the machine
-//! the seed draws and whose rest says what it found. `--kept` boots every
-//! kept seed again, and a host test fails once a seed no longer draws the
-//! machine its file names. A run of the kept seeds ends with
+//! the seed drew and whose rest says what it found. `--kept` boots the
+//! machine each kept file names, which stays the same when later changes
+//! make the seed draw another; a host test fails if a file names a machine
+//! `--kept` cannot read. A run of the kept seeds ends with
 //! `chaos kept scenarios=<n> failed=<n> skipped=<n>`.
 
 use std::fmt;
@@ -228,6 +229,86 @@ impl fmt::Display for Draw {
     }
 }
 
+impl Draw {
+    /// The machine `line` names, as a draw prints it; `None` unless every word is read.
+    fn parse(line: &str) -> Option<Self> {
+        let mut words = line.split_whitespace();
+        let cpus: u32 = value(words.next()?, "cpus")?.parse().ok()?;
+        let online: u32 = value(words.next()?, "online")?.parse().ok()?;
+        let memory_mib = value(words.next()?, "memory")?.parse().ok()?;
+        let cpu_name = value(words.next()?, "cpu")?;
+        let topology = *TOPOLOGIES
+            .iter()
+            .find(|topology| topology.cpus == cpus && topology.online == online)?;
+        let cpu = *CPU_MODELS.iter().find(|model| **model == cpu_name)?;
+        let rest: Vec<&str> = words.collect();
+        Some(Self {
+            topology,
+            memory_mib,
+            cpu,
+            interruption: if rest.is_empty() {
+                None
+            } else {
+                Some(Interruption::parse(&rest)?)
+            },
+        })
+    }
+}
+
+impl Interruption {
+    /// The interruption `words` name, as a draw prints it.
+    fn parse(words: &[&str]) -> Option<Self> {
+        let (first, second) = match words {
+            [first] => (*first, None),
+            [first, second] => (*first, Some(*second)),
+            _ => return None,
+        };
+        let (key, text) = first.split_once('=')?;
+        let interruption = match (key, second) {
+            ("reset-after", None) => Self::Reset(Duration::from_millis(number(text, "ms")?)),
+            ("power-cut", None) => {
+                let (file, after) = in_file(text, '+', "ms")?;
+                Self::PowerCut(file, Duration::from_millis(after))
+            }
+            ("power-cut", Some(recovery)) => {
+                let (file, after) = in_file(text, '+', "ms")?;
+                let permille = number(value(recovery, "recovery-cut")?, "permille-of-mount")?;
+                Self::CutWhileRecovering(file, Duration::from_millis(after), permille)
+            }
+            ("rotten-bits", None) => {
+                let (flips, places) = text.split_once('@')?;
+                Self::RottenBits(flips.parse().ok()?, u64::from_str_radix(places, 16).ok()?)
+            }
+            ("freeze", None) => {
+                let (file, pause) = in_file(text, '+', "s")?;
+                Self::Freeze(file, Duration::from_secs(pause))
+            }
+            ("slow-disk", None) => {
+                let (file, iops) = in_file(text, '@', "iops")?;
+                Self::SlowDisk(file, iops)
+            }
+            _ => return None,
+        };
+        Some(interruption)
+    }
+}
+
+/// The value of `word` when it is `key=value`.
+fn value<'a>(word: &'a str, key: &str) -> Option<&'a str> {
+    word.strip_prefix(key)?.strip_prefix('=')
+}
+
+/// The number `text` gives before `unit`.
+fn number<T: std::str::FromStr>(text: &str, unit: &str) -> Option<T> {
+    text.strip_suffix(unit)?.parse().ok()
+}
+
+/// The file number and the number after `separator` and before `unit` of `file-<n><separator>`.
+fn in_file(text: &str, separator: char, unit: &str) -> Option<(usize, u64)> {
+    let (file, rest) = text.strip_prefix("file-")?.split_once(separator)?;
+    Some((file.parse().ok()?, number(rest, unit)?))
+}
+
 /// `SplitMix64`: enough to spread a seed over a few small tables.
 fn next(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -306,8 +387,9 @@ fn boots_at_once(cores: usize, kvm: bool) -> usize {
 }
 
 /// Every kept seed, read from its file's name, with the machine its first line names. Every
-/// file there must be named `<seed>.txt`, the seed written as it prints.
-fn kept_seeds(folder: &Path) -> Result<Vec<(u64, String)>> {
+/// file there must be named `<seed>.txt`, the seed written as it prints, and name a machine
+/// [`Draw::parse`] reads.
+fn kept_seeds(folder: &Path) -> Result<Vec<(u64, Draw)>> {
     let mut seeds = Vec::new();
     for entry in fs::read_dir(folder)? {
         let path = entry?.path();
@@ -316,10 +398,12 @@ fn kept_seeds(folder: &Path) -> Result<Vec<(u64, String)>> {
             .and_then(|name| seed_named(name.to_str()?))
             .ok_or_else(|| format!("{} is not named <seed>.txt", path.display()))?;
         let text = fs::read_to_string(&path)?;
-        let machine = text.lines().next().unwrap_or_default().to_owned();
+        let line = text.lines().next().unwrap_or_default();
+        let machine = Draw::parse(line)
+            .ok_or_else(|| format!("{} names no machine: {line:?}", path.display()))?;
         seeds.push((seed, machine));
     }
-    seeds.sort_unstable();
+    seeds.sort_unstable_by_key(|(seed, _)| *seed);
     Ok(seeds)
 }
 
@@ -334,29 +418,33 @@ fn seed_named(name: &str) -> Option<u64> {
 /// the totals; fails if a boot failed.
 pub fn run(profile: Profile, options: &[String]) -> Result {
     let request = parse(options)?;
-    let (from, seeds): (String, Vec<u64>) = if request.kept {
+    let (from, seeds): (String, Vec<(u64, Draw)>) = if request.kept {
         let kept = kept_seeds(&build::workspace().join(KEPT_SEEDS))?;
         if kept.is_empty() {
             return Err(format!("no seeds kept in {KEPT_SEEDS}").into());
         }
-        (
-            "kept".to_owned(),
-            kept.into_iter().map(|(seed, _)| seed).collect(),
-        )
+        ("kept".to_owned(), kept)
     } else {
         let first = request.seed.unwrap_or_else(seed_from_the_clock);
         let seeds = (0..request.boots)
             .map(|index| first.wrapping_add(index))
+            .map(|seed| (seed, Draw::from_seed(seed)))
             .collect();
         (format!("seed={first}"), seeds)
     };
+
     let esp = build::system(profile, true)?;
     let cores = thread::available_parallelism().map_or(1, usize::from);
     let started = AtomicUsize::new(0);
     let boots = |worker: usize| {
         let mut ends = Vec::new();
-        while let Some(&seed) = seeds.get(started.fetch_add(1, Ordering::Relaxed)) {
-            ends.push(boot(&esp, worker, seed, profile));
+        while let Some(&(seed, draw)) = seeds.get(started.fetch_add(1, Ordering::Relaxed)) {
+            let again = if request.kept {
+                format!("cargo xtask chaos --kept{}", flag(profile))
+            } else {
+                format!("cargo xtask chaos --seed {seed} --boots 1{}", flag(profile))
+            };
+            ends.push(boot(&esp, worker, seed, draw, &again));
         }
         ends
     };
@@ -391,8 +479,7 @@ enum End {
 }
 
 /// Boots the machine `seed` draws and prints how it ended.
-fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
-    let draw = Draw::from_seed(seed);
+fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: &str) -> End {
     let result = scenarios::prepare(esp, &format!("chaos-{worker}")).and_then(|copy| {
         let machine = draw.machine(copy);
         match draw.interruption {
@@ -431,8 +518,7 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
         }
         Err(error) => {
             let failure = format!(
-                "chaos boot seed={seed} {draw} ... FAILED\n{error}\nrepeat it with: cargo xtask chaos --seed {seed} --boots 1{}",
-                flag(profile)
+                "chaos boot seed={seed} {draw} ... FAILED\n{error}\nrepeat it with: {again}"
             );
             println!(
                 "{failure}\n{}",
@@ -520,11 +606,28 @@ mod tests {
     }
 
     #[test]
-    fn every_kept_seed_still_draws_the_machine_its_file_names() {
-        let seeds = kept_seeds(&build::workspace().join(KEPT_SEEDS)).unwrap();
-        assert!(!seeds.is_empty());
-        for (seed, machine) in seeds {
-            assert_eq!(Draw::from_seed(seed).to_string(), machine, "seed {seed}");
+    fn every_kept_file_names_a_machine() {
+        assert!(
+            !kept_seeds(&build::workspace().join(KEPT_SEEDS))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn every_machine_a_seed_draws_reads_back_from_its_line() {
+        for seed in 0..5000 {
+            let draw = Draw::from_seed(seed);
+            assert_eq!(Draw::parse(&draw.to_string()), Some(draw), "seed {seed}");
+        }
+        for line in [
+            "",
+            "cpus=4 online=3 memory=128 cpu=qemu64",
+            "cpus=4 online=2 memory=128 cpu=pentium",
+            "cpus=4 online=2 memory=128 cpu=qemu64 reset-after=9200",
+            "cpus=4 online=2 memory=128 cpu=qemu64 reset-after=9200ms extra",
+        ] {
+            assert_eq!(Draw::parse(line), None, "{line}");
         }
     }
 
