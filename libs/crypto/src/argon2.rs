@@ -137,11 +137,26 @@ impl Addresses {
     }
 }
 
-#[must_use]
-pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> bool {
+/// Why [`argon2id`] stretched nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// No passes, or an output shorter than 4 bytes.
+    BadCost,
+    /// The memory the cost asks for could not be had.
+    NoMemory,
+}
+
+/// Stretches `password` with `salt` into `out` at `cost`.
+///
+/// # Errors
+///
+/// [`Refused::BadCost`] for a cost Argon2id does not take, and
+/// [`Refused::NoMemory`] when the memory it asks for could not be had, so
+/// a caller can tell a secret it never checked from a wrong one.
+pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> Result<(), Refused> {
     let blocks = (cost.memory_kib as usize).max(2 * SLICES) / SLICES * SLICES;
     if cost.passes == 0 || out.len() < 4 {
-        return false;
+        return Err(Refused::BadCost);
     }
     let segment = blocks / SLICES;
     let word = |value: usize| u32::try_from(value).unwrap_or(u32::MAX).to_le_bytes();
@@ -165,7 +180,7 @@ pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> boo
     );
     let mut memory: Vec<Block> = Vec::new();
     if memory.try_reserve_exact(blocks).is_err() {
-        return false;
+        return Err(Refused::NoMemory);
     }
     memory.resize(blocks, [0; WORDS]);
     for (index, first) in memory.iter_mut().take(2).enumerate() {
@@ -236,5 +251,5 @@ pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> boo
     }
     memory.zeroize();
     long_hash(out, &[last.expose()]);
-    true
+    Ok(())
 }

@@ -65,6 +65,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | Not tested yet |
 | Bytes of one message's body | `libs/wire/src/lib.rs::MAX_BODY` | Not tested yet |
 | Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | Not tested yet |
+| Bytes of the name of a third-party protocol in its `hello` | `libs/wire/src/lib.rs::MAX_PROTOCOL_NAME` | `libs/wire/src/tests.rs::a_hello_takes_a_name_up_to_the_limit_and_refuses_longer_ones` |
 
 ## Boot and trust
 
@@ -204,6 +205,7 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `core/src/arch/x86_64/interrupts.rs::TABLE_LIMIT`: the interrupt table's size less one, as the processor reads it.
 - `core/src/arch/x86_64/smp.rs::GDT_LIMIT`: the startup table's size less one, as the processor reads it.
 - `kernel/src/pci.rs::PREFETCH_LIMIT_HIGH`: the offset of a bridge register.
+- `kernel/src/clock/tsc.rs::MAX_DIFFERENCE_PPM`: how far the TSC rate the hardware reports may be from the loader's measure and still be kept.
 - `libs/abi/src/lib.rs::MAX_ERROR_CODE`: the largest error code, which splits error results from handles and values.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.

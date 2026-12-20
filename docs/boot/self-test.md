@@ -123,7 +123,10 @@ when the firmware turned it off), each `unknown` when the line does not
 tell it, never from a line a program wrote. Without the line, or for an
 architecture without a decoder, every key is `unknown`, so reports of all
 architectures have the same keys. `[timing]` gives the
-kernel's `clock`, its timer's rate (`timer-hz`) and how long each stage
+kernel's `clock`, its timer's rate (`timer-hz`), the TSC's rate and who
+gave it (`tsc-hz`, `tsc-source`), the reported and measured rates and how far
+apart they are (`tsc-reported`, `tsc-measured`, `tsc-difference-ppm`, from the
+`adkos: tsc` line), how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
 `drivers-ms`), how many time stamp counter cycles each barrier against
 speculation takes, over 1,000 tries the kernel times at boot in a
