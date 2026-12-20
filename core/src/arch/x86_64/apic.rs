@@ -274,7 +274,7 @@ fn calibrate_with_pm_timer(timer: PmTimer) -> Option<u32> {
     )
 }
 
-/// Counts the timer's input against the time stamp counter, whose rate the loader measured, when
+/// Counts the timer's input against the time stamp counter, at the rate the kernel chose, when
 /// that rate holds: the CPU says its TSC is invariant, or a hypervisor runs it at a fixed rate.
 fn calibrate_with_counter(counter_hz: u64) -> Option<u32> {
     if !super::clock::steady() {

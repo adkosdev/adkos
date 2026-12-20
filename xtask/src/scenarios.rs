@@ -655,6 +655,7 @@ fn boots_without_acpi(esp: &Path) -> Result {
     if !plausible.contains(&input) {
         return Err(format!("timer input {input} Hz, outside {plausible:?}").into());
     }
+    measures_the_tsc(&session)?;
     sleeps_on_time(&mut session, input)?;
     session.expect("adkos: check user-mode ok processes=7")?;
     let started = session.expect("adkos: drivers started ")?;
@@ -683,6 +684,19 @@ fn timer_input(session: &Session) -> Result<u64> {
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|hz| hz.parse::<u64>().ok())
         .ok_or_else(|| format!("unreadable timer input: {line:?}").into())
+}
+
+/// The kernel chose a rate for the TSC, which it can, as QEMU's counter keeps one rate, and
+/// checked it against the loader's measure.
+fn measures_the_tsc(session: &Session) -> Result {
+    let line = session.saw("adkos: tsc ").ok_or("no TSC rate in the log")?;
+    if !line.starts_with("adkos: tsc hz=")
+        || line.starts_with("adkos: tsc hz=none")
+        || !line.contains(" measured=loader:")
+    {
+        return Err(format!("the TSC rate was not checked against the loader's: {line:?}").into());
+    }
+    Ok(())
 }
 
 /// A calibration within a hundredth of QEMU's rate proves the kernel's measure of its timer
@@ -1254,6 +1268,7 @@ fn boots_from(
         session.sees("against=pm-timer")?;
         timer_input_matches_qemu(&session)?;
     }
+    measures_the_tsc(&session)?;
     sleeps_on_time(&mut session, QEMU_TIMER_HZ)?;
     let online = hardware
         .split("online=")
@@ -2744,7 +2759,7 @@ fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
     let (sealer, blob, slot_header) = volume::unpack(header).ok_or("bad volume header")?;
     let code = volume::parse_code(code.as_bytes()).ok_or("bad recovery code")?;
     let key = volume::open(slot_header, Factor::Recovery, &code, &[], adkos_vault::COST)
-        .ok_or("the recovery code does not open the volume")?;
+        .map_err(|_| "the recovery code does not open the volume")?;
     let writer_key = volume::recorded_writer_key(slot_header).ok_or("no writer key")?;
     let mut records = slot_records(slot_header)?;
     let record = records
