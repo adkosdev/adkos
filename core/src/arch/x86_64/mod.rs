@@ -1,9 +1,10 @@
+//! Ports (2): only the ranges a process was granted through a ports handle.
+//!
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
-//!
-//! Size: at most 438 code lines
 
 mod apic;
+mod clock;
 mod context;
 mod entry;
 mod gdt;
@@ -11,12 +12,16 @@ mod interrupts;
 mod ioapic;
 mod iommu;
 mod isolation;
+pub mod layout;
 mod port;
 mod processor;
 mod serial;
 mod smp;
 mod speculation;
+mod steal;
 mod trampoline;
+mod tsc;
+mod usage;
 mod user;
 
 use core::arch::asm;
@@ -26,8 +31,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use adkos_kernel::Fault;
 pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, kick, message_address,
-    start_timer, ticks, usage, wait_for_interrupt, x2apic,
+    start_timer, ticking_cpus, ticks, wait_for_interrupt, x2apic,
 };
+pub use clock::{milliseconds, start as start_clock};
 pub use context::{enable_interrupts, initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use ioapic::{chipset_registers, keep_routing, route_legacy};
@@ -38,7 +44,10 @@ pub use smp::{MAX_CPUS, start_processors};
 pub use speculation::{
     barrier_costs, left_open as speculation_left_open, report_line as speculation,
 };
+pub use steal::start as start_stolen_time;
 pub use trampoline::set_thread_top as set_kernel_stack;
+pub use tsc::rate as counter_rate;
+pub use usage::usage;
 pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
@@ -307,7 +316,7 @@ pub fn cpu() -> usize {
 
 fn read_msr(msr: u32) -> u64 {
     let (low, high): (u32, u32);
-    // SAFETY: callers only read MSRs that exist on every x86_64 CPU or that CPUID reports.
+    // SAFETY: callers only read MSRs that exist on every x86_64 CPU, that CPUID reports, or that the CPU's family defines on bare metal.
     unsafe {
         asm!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
     }

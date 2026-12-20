@@ -2,6 +2,7 @@
 //! card answers
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -18,7 +19,7 @@ use adkos_net::{
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Text, clock, close, deadline,
+    Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Patience, Text, clock, close, deadline,
     driver::{self, Step},
     entropy,
     lane::{self, Bell, Lane},
@@ -144,10 +145,13 @@ impl Card {
             return Err(Error::BadAddress);
         }
         self.transmit.offer(0)?;
-        let limit = deadline(LIMIT);
-        while clock() < limit {
+        let mut patience = Patience::new(LIMIT);
+        loop {
             if self.transmit.take().is_some() {
                 return Ok(());
+            }
+            if patience.ran_out() {
+                break;
             }
             pause(self.line, PAUSE);
         }

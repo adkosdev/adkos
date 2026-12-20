@@ -6,8 +6,6 @@
 //!
 //! Attack: `loom/src/halted_tests.rs::a_cpu_never_halts_past_a_thread_made_ready`,
 //! `loom/src/halted_tests.rs::two_wakers_kick_a_halted_cpu_once`
-//!
-//! Size: at most 24 code lines
 
 use super::{AtomicU64, Ordering};
 

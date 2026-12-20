@@ -14,7 +14,7 @@ use crate::records::Function;
 
 /// The keys of the verdict section: whether each install mode would work,
 /// then each minimum the machine misses, with how to fix it.
-pub const VERDICT_KEYS: [&str; 6] = [
+pub const VERDICT_KEYS: &[&str] = &[
     "strict",
     "no-iommu",
     "iommu",
@@ -113,6 +113,10 @@ fn with_unlisted(mut listed: String, unlisted: usize) -> Option<String> {
         (true, _) => listed = alloc::format!("{unlisted} devices"),
         (false, 0) => {}
         (false, _) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "writing to a `String` never fails"
+            )]
             let _ = write!(listed, " and {unlisted} more");
         }
     }

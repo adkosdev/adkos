@@ -337,3 +337,23 @@ fn an_acs_register_that_reads_all_ones_does_not_isolate() {
     };
     assert!(!enable_acs(at_the_end, |_, _| {}));
 }
+
+/// An ACS capability at the last dword, 0xffc, would put its control
+/// register at 0x1000, past the 4 KiB extended configuration space: it is
+/// not used, and nothing outside the space is read or written.
+#[test]
+fn an_acs_capability_at_the_last_dword_stays_inside_the_extended_space() {
+    let furthest = std::cell::Cell::new(0_u16);
+    let read = |offset: u16| {
+        furthest.set(furthest.get().max(offset));
+        match offset {
+            0x100 => 0xffc << 20 | 1,
+            0xffc => ACS,
+            _ => 0x001f_001f,
+        }
+    };
+    let write = |offset: u16, _| furthest.set(furthest.get().max(offset));
+    let isolates = enable_acs(read, write);
+    assert!(furthest.get() < 0x1000, "{:#x}", furthest.get());
+    assert!(!isolates);
+}

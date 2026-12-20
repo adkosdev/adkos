@@ -1,6 +1,4 @@
 //! Attack: none, orders threads by the kernel's own state
-//!
-//! Size: at most 348 code lines
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -11,11 +9,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_kernel::Work;
 
+use crate::arch::layout::{STACKS_END, STACKS_START};
 use crate::arch::{self, MAX_CPUS, PAGE};
 use crate::sync::SpinLock;
 
-const STACKS_START: u64 = 0xffff_e000_0000_0000;
-const STACKS_END: u64 = 0xffff_f000_0000_0000;
 /// How far the stacks may slide: half their range.
 const STACKS_SLIDE: u64 = (STACKS_END - STACKS_START) / 2;
 const STACK_PAGES: u64 = 24 * crate::STACK_SCALE as u64;

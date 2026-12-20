@@ -1,7 +1,5 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
-//!
-//! Size: at most 297 code lines
 
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
@@ -313,7 +311,7 @@ extern "sysv64" fn report(frame: &Frame) -> ! {
     if frame.code_segment & 3 == 3 {
         crate::user::kill(name, frame.error_code, address);
     }
-    let mut serial = Serial::com1();
+    let mut serial = Serial::console();
     let _ = write!(
         serial,
         "adkos: exception {name} code={:#x} rip={:#x} rsp={:#x}",

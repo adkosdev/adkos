@@ -4,6 +4,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod rate;
+
 use core::fmt;
 use core::ops::Range;
 
@@ -797,6 +799,9 @@ pub fn edid_native(edid: &[u8]) -> Option<(u32, u32)> {
 
 #[cfg(kani)]
 mod proofs;
+
+#[cfg(test)]
+mod limits_tests;
 
 #[cfg(test)]
 mod tests {

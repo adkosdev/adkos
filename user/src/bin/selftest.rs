@@ -16,6 +16,7 @@
 //! tells the shell, which waits for it in test mode.
 //!
 //! Attack: pending LF-9, test programs leave the release image
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -306,8 +307,12 @@ fn replay_fields(
 /// How many times each measurement runs its operation.
 const TRIES: usize = 10_000;
 
-/// The cycle counter's rate and how long an empty system call takes, in
-/// nanoseconds; nothing on an architecture without a counter.
+/// How many account unlocks [`unlock`] times: one is milliseconds of work.
+const UNLOCKS: usize = 10;
+
+/// The cycle counter's rate and how long an empty system call and an
+/// account unlock take, in nanoseconds; nothing on an architecture without
+/// a counter.
 fn measure() -> Fields {
     let Some(rate) = measure::cycles_per_microsecond() else {
         return Vec::new();
@@ -318,7 +323,33 @@ fn measure() -> Fields {
     }) {
         fields.push(("syscall-ns", format!("{}", syscall.nanoseconds(rate))));
     }
+    if let Some(unlock) = unlock() {
+        fields.push(("unlock-ns", format!("{}", unlock.nanoseconds(rate))));
+    }
     fields
+}
+
+/// Times [`UNLOCKS`] key unwraps as an account unlock does them, at the
+/// cost a real account uses (Argon2id over the password, then the unwrap),
+/// of a throwaway record wrapped here under random values: no account is
+/// read. Nothing when the memory Argon2id needs is not there or an unwrap
+/// fails.
+fn unlock() -> Option<measure::Spread> {
+    use adkos_vault::{COST, KEY, WRAP_RANDOM};
+    let (mut password, mut machine) = ([0; 32], [0; 32]);
+    let (mut random, mut key) = ([0; WRAP_RANDOM], [0; KEY]);
+    for buffer in [&mut password[..], &mut machine, &mut random, &mut key] {
+        adkos_user::entropy(buffer).ok()?;
+    }
+    let name = "selftest";
+    let record = adkos_vault::wrap(name, &password, &machine, &random, &key, COST)?;
+    let mut unlocked = true;
+    let spread = measure::cycles_of(UNLOCKS, || {
+        let (password, record) = core::hint::black_box((&password, &record));
+        let key = adkos_vault::unlock(name, password, &machine, record, COST);
+        unlocked &= core::hint::black_box(key).is_some();
+    })?;
+    unlocked.then_some(spread)
 }
 
 /// Adds each PCI function the kernel lists in `log` with its driver, the
@@ -421,15 +452,14 @@ fn stick(channel: u64) -> Option<Stick> {
 fn quiet_log() -> Result<Vec<u8>, Error> {
     let until = clock().saturating_add(MOST);
     let mut log = read_all(LOG)?;
-    while clock() < until {
+    loop {
         sleep(QUIET);
         let now = read_all(LOG)?;
-        if now.len() == log.len() && display_said(&now) {
+        if now.len() == log.len() && display_said(&now) || clock() >= until {
             return Ok(now);
         }
         log = now;
     }
-    Ok(log)
 }
 
 /// Whether `log` has the display driver's own line, or no display driver.

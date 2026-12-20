@@ -15,8 +15,6 @@
 //! is instrumented too, and its calls would come straight back here.
 //!
 //! Attack: none, shadow memory for kernel accesses, a debug build only
-//!
-//! Size: at most 401 code lines
 
 #![expect(
     clippy::inline_always,
@@ -31,11 +29,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryKind, MemoryRegion};
 
+use crate::arch::layout::{KERNEL_HALF, SHADOW};
 use crate::arch::{self, PAGE};
 
-const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
-/// The shadow of the kernel half: 16 TiB above a physical window of at most 16 TiB.
-const SHADOW: u64 = 0xffff_9000_0000_0000;
 const GRANULE: u64 = 8;
 
 const STACK_LEFT: u8 = 0xf1;

@@ -23,7 +23,7 @@ pub const STAGING: [u8; 16] = *b"adkos-staging\0\0\0";
 /// `docs/installer.md`.
 pub const DATA: [u8; 16] = *b"adkos-data\0\0\0\0\0\0";
 /// The partition type of the zone a USB stick keeps boot reports in; see
-/// `docs/boot.md`.
+/// `docs/boot/self-test.md`.
 pub const REPORTS: [u8; 16] = *b"adkos-reports\0\0\0";
 pub const MAX_ENTRIES: usize = 128 * 128;
 
@@ -431,6 +431,25 @@ impl<'a> Table<'a> {
         self.of_kind(SLOT)
     }
 
+    /// The slot a boot with `token` started on trial, and its attributes
+    /// once confirmed: the one slot whose token is `token`, when it is on
+    /// trial. `None` for token 0 (the ESP files booted; no slot has it), for a slot already
+    /// confirmed, and when no slot or more than one has the token, since a
+    /// shared token does not say which one booted.
+    #[must_use]
+    pub fn confirmation(&self, token: u64) -> Option<(usize, u64)> {
+        let mut named = self
+            .slots()
+            .filter(|(_, partition)| partition.token() == token);
+        let (index, partition) = named.next()?;
+        if named.next().is_some() {
+            return None;
+        }
+        let slot = Slot::from_attributes(partition.attributes);
+        slot.trying
+            .then(|| (index, slot.confirmed().attributes(partition.attributes)))
+    }
+
     /// The only partition of type `kind`, when there is exactly one and it
     /// overlaps no other partition.
     #[must_use]
@@ -591,17 +610,10 @@ pub fn start(slots: &mut [Slot]) -> Option<usize> {
     Some(chosen)
 }
 
+/// The CRC-32 (IEEE 802.3) that the UEFI specification uses in GPT.
 #[must_use]
 pub fn crc32(bytes: &[u8]) -> u32 {
-    crc32_of(bytes)
-}
-
-fn crc32_of<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> u32 {
-    !bytes.into_iter().fold(u32::MAX, |crc, byte| {
-        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
-            (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1))
-        })
-    })
+    crc32fast::hash(bytes)
 }
 
 /// The CRC of the first `size` bytes of a header block, taken with its own
@@ -609,7 +621,7 @@ fn crc32_of<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> u32 {
 fn header_crc(block: &[u8; BLOCK], size: usize) -> u32 {
     let mut copy = *block;
     copy[16..20].fill(0);
-    crc32_of(copy.iter().take(size))
+    crc32(copy.get(..size).unwrap_or(&copy))
 }
 
 /// Copies the start of `from` over the start of `to`, as far as the shorter

@@ -1,7 +1,5 @@
 //! Attack: pending COB-4, fuzz the boot handoff and the release index
 
-use core::fmt::Write;
-
 use adkos_bootinfo::{
     BootInfo, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
     PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, covers, kernel_map, slide,
@@ -14,7 +12,7 @@ use crate::uefi::{
     Firmware, Kept, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status,
 };
 use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
-use crate::{BootError, Console, Kernel, Verified};
+use crate::{BootError, Kernel, Verified};
 
 const GIB: u64 = 1 << 30;
 const GIB_STEP: usize = 1 << 30;
@@ -60,15 +58,19 @@ pub struct Handoff {
 /// handover, both logged.
 fn prepare_dma_block(firmware: &Firmware, framebuffer: bool) -> (Config, Takeover) {
     let rsdp = firmware.acpi_rsdp();
-    let pci = Config::find(&Tables, rsdp);
-    let _ = writeln!(
-        Console(firmware),
+    let memory = firmware.memory_map_buffer().ok().and_then(|mut map| {
+        firmware.read_memory_map(&mut map).ok()?;
+        Some(map)
+    });
+    let pci = Config::find(&Tables, rsdp, memory.as_ref());
+    say!(
+        firmware,
         "adkos-boot: pci config={}",
         if pci.found() { "ecam" } else { "none" }
     );
     let takeover = Takeover::prepare(firmware, rsdp, &pci, framebuffer);
-    let _ = writeln!(
-        Console(firmware),
+    say!(
+        firmware,
         "adkos-boot: iommu units={} ready to block",
         takeover.units()
     );
@@ -136,7 +138,7 @@ pub fn prepare(
             .filter(|descriptor| {
                 !matches!(
                     descriptor.kind,
-                    MemoryType::Other | MemoryType::DeviceRegisters
+                    MemoryType::Reserved | MemoryType::Other | MemoryType::DeviceRegisters
                 )
             })
             .map(|descriptor| descriptor.start..end_of(&descriptor));
@@ -146,8 +148,8 @@ pub fn prepare(
             &ram,
         )?
     };
-    let _ = writeln!(
-        Console(firmware),
+    say!(
+        firmware,
         "adkos-boot: physical window {} GiB, {huge} in 1 GiB pages",
         top / GIB
     );
@@ -272,7 +274,7 @@ fn map_kernel(address_space: &mut AddressSpace, kernel: &Kernel) -> Result<(), S
 
 impl Handoff {
     pub fn start(self, firmware: Firmware) -> Status {
-        let _ = writeln!(Console(&firmware), "adkos-boot: starting kernel");
+        say!(&firmware, "adkos-boot: starting kernel");
         let Self {
             map,
             regions,
@@ -381,6 +383,8 @@ const fn kind(memory: MemoryType) -> MemoryKind {
             MemoryKind::FirmwareRuntime
         }
         MemoryType::Unusable => MemoryKind::Defective,
-        MemoryType::Other | MemoryType::DeviceRegisters => MemoryKind::Reserved,
+        MemoryType::Reserved | MemoryType::Other | MemoryType::DeviceRegisters => {
+            MemoryKind::Reserved
+        }
     }
 }

@@ -27,12 +27,12 @@ most useful contributions are the ones that test how well that works:
 ```sh
 cargo xtask ci-fast   # check of the generated protocol code, size budget, lint and documentation, dependency checks and host unit tests
 cargo xtask test      # also boots the scenarios in QEMU
-cargo xtask size --since origin/main   # the kernel's lines and what the change adds to the unsafe sites
+cargo xtask size --since origin/main   # what the change adds to the kernel's lines and the unsafe sites
 ```
 
-A change that adds `unsafe` sites says why in a line `Unsafe: <why>` in the
-body of one of its commit messages (not the subject); nothing else has to
-change for it. `ci-fast` checks this only
+A change that adds kernel lines says why in a line `Size: <why>`, and one
+that adds `unsafe` sites in a line `Unsafe: <why>`, in the body of one of its
+commit messages (not the subject); nothing else has to change for it. `ci-fast` checks this only
 when `ADKOS_SIZE_SINCE` names the base, as CI does.
 
 Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
@@ -119,11 +119,13 @@ reads them in full.
   when it changes what decides how the code is checked, built or which crates
   it trusts: `.github/`, `xtask/`, any `.cargo/` or `supply-chain/`
   directory, `Cargo.toml`, `Cargo.lock`, build script, linker script,
-  `rust-toolchain` or `deny`, `clippy` or `rustfmt` settings, and the lists
-  the checks read (`docs/guarantees.md`, `docs/naming.md`). Split it, or open
-  an issue first; when your change needs one of these, such as a row in
-  `xtask/src/attack_map.rs`, say so in the issue and the project adds it. Drafts are
-  checked once they are marked ready.
+  `rust-toolchain` or `deny`, `clippy` or `rustfmt` settings, `.config/`,
+  any `.gitattributes`, and the documents the checks read
+  (`docs/FOUNDATIONS.md`, `docs/guarantees.md`, `docs/guarantees/`,
+  `docs/limits.md`, `docs/naming.md`). Split it, or open an issue first;
+  when your change needs one of these, such as a row in
+  `xtask/src/attack_map.rs` or `docs/limits.md`, say so in the issue and the
+  project adds it. Drafts are checked once they are marked ready.
 - Pull requests and issues are then reviewed every few hours. Those that add
   nothing to the code or the design, such as cosmetic churn, untested changes,
   work outside the roadmap, or reports without a way to reproduce them, are

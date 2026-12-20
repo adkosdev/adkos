@@ -64,27 +64,73 @@ impl<S: Source> Heap<S> {
 
     /// # Safety
     /// `block` must come from `allocate` on this heap with the same `layout`, and must not be used afterwards.
+    /// A null `block`, what a failed `allocate` returns, is ignored.
     pub unsafe fn release(&mut self, block: *mut u8, layout: Layout) {
+        let Some(block) = NonNull::new(block) else {
+            return;
+        };
         if let Some(head) = class(layout).and_then(|index| self.free.get_mut(index)) {
             // SAFETY: the caller hands back a block of this class, which is large enough for one pointer.
             unsafe { block.cast::<*mut u8>().write_unaligned(*head) };
-            *head = block;
+            *head = block.as_ptr();
         } else if !self.give_back(block, layout) {
-            // SAFETY: the caller hands back a page-aligned run of whole pages, large enough for one `Run`.
-            unsafe {
-                block.cast::<Run>().write_unaligned(Run {
-                    next: self.runs,
-                    pages: layout.size().div_ceil(PAGE),
-                });
-            }
-            self.runs = block;
+            // SAFETY: the caller hands back a page-aligned run of whole pages, which this heap now owns.
+            unsafe { self.keep(block, layout.size().div_ceil(PAGE)) };
         }
     }
 
-    fn give_back(&mut self, block: *mut u8, layout: Layout) -> bool {
+    /// Lists the free run of `pages` pages at `block`, in address order,
+    /// merged with the free runs right before and after it, so that runs
+    /// freed in pieces serve larger blocks again.
+    ///
+    /// # Safety
+    /// `block` must be a run of `pages` whole pages this heap owns and no
+    /// one uses, not already listed.
+    unsafe fn keep(&mut self, block: NonNull<u8>, pages: usize) {
+        let end = |at: *mut u8, pages: usize| at.addr().saturating_add(pages.saturating_mul(PAGE));
+        // SAFETY: every listed run is a free run of whole pages owned by this heap, in address
+        // order, starting with its `Run`; the caller hands over `block`, large enough for one.
+        unsafe {
+            let mut previous: Option<NonNull<u8>> = None;
+            let mut next = NonNull::new(self.runs);
+            while let Some(at) = next.filter(|at| at.addr() < block.addr()) {
+                previous = Some(at);
+                next = NonNull::new(at.cast::<Run>().read_unaligned().next);
+            }
+            let mut run = Run {
+                next: next.map_or(ptr::null_mut(), NonNull::as_ptr),
+                pages,
+            };
+            if let Some(at) = next
+                && end(block.as_ptr(), pages) == at.addr().get()
+            {
+                let after = at.cast::<Run>().read_unaligned();
+                run = Run {
+                    next: after.next,
+                    pages: pages.saturating_add(after.pages),
+                };
+            }
+            if let Some(previous) = previous {
+                let before = previous.cast::<Run>().read_unaligned();
+                if end(previous.as_ptr(), before.pages) == block.addr().get() {
+                    let merged = Run {
+                        next: run.next,
+                        pages: before.pages.saturating_add(run.pages),
+                    };
+                    previous.cast::<Run>().write_unaligned(merged);
+                    return;
+                }
+                previous.cast::<*mut u8>().write_unaligned(block.as_ptr());
+            } else {
+                self.runs = block.as_ptr();
+            }
+            block.cast::<Run>().write_unaligned(run);
+        }
+    }
+
+    fn give_back(&mut self, block: NonNull<u8>, layout: Layout) -> bool {
         let pages = layout.size().div_ceil(PAGE);
-        pages >= RETURN_PAGES
-            && NonNull::new(block).is_some_and(|whole| self.source.release(whole, pages))
+        pages >= RETURN_PAGES && self.source.release(block, pages)
     }
 
     #[expect(

@@ -1,4 +1,4 @@
-//! The filters of a pipeline ([docs/shell.md](../../../docs/shell.md#filters))
+//! The filters of a pipeline ([docs/shell/grammar.md](../../../docs/shell/grammar.md#filters))
 //! applied to records written `name=value name=value ...`.
 //!
 //! A value with a unit compares as what it measures: `size > 10M` against
@@ -13,8 +13,10 @@ use core::cmp::Ordering;
 use core::fmt::{self, Write};
 use core::mem;
 
-use crate::grammar::{Compare, Filter, Words};
+use crate::grammar::{Compare, Filter, Options, Words};
 use crate::units;
+
+pub mod table;
 
 /// Why a pipeline cannot run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +35,30 @@ pub struct View<'a> {
     pub pick: Option<Words<'a>>,
     /// Whether only `len` is shown, as `count=<len>`.
     pub count: bool,
+}
+
+/// How records are written: as a table, which is what a person reads, or
+/// as JSON after `--json`, every value a string, so a script never parses
+/// the human form and a field never changes type between records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// A header line of field names, then one line per record, in columns
+    /// ([`table::MAX_COLUMNS`] of at most [`table::MAX_WIDTH`] characters).
+    Table,
+    /// A JSON array of objects, or `{"count":N}` after `count`.
+    Json,
+}
+
+impl Form {
+    /// The form a line's `options` ask for.
+    #[must_use]
+    pub fn of(options: Options) -> Self {
+        if options.has("json") {
+            Self::Json
+        } else {
+            Self::Table
+        }
+    }
 }
 
 /// Applies `filters` in order to `records`, moving the records that stay to
@@ -81,59 +107,144 @@ pub fn apply<'a>(
     Ok(view)
 }
 
-/// Writes what `view` leaves of `records`, one record per line: the picked
-/// fields in the order `pick` names them, or else every field. A control
-/// character in a record is written escaped (`\u{a}`), so a record can
-/// neither break its line nor drive the terminal.
+/// Writes what `view` leaves of `records` in `form`. As JSON, a record is
+/// an object of its fields, in the order `pick` names them or else in its
+/// own order, each name once with its first value, and every control
+/// character, quote and backslash escaped.
 ///
 /// # Errors
 ///
 /// Fails when `out` does.
-pub fn write(records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Result {
+pub fn write_as(form: Form, records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Result {
+    if form == Form::Json {
+        return write_json(records, view, out);
+    }
     if view.count {
         return writeln!(out, "count={}", view.len);
     }
-    for record in records.iter().take(view.len) {
-        write_record(record, view.pick, out)?;
-    }
-    Ok(())
+    table::write(records, view, out)
 }
 
-fn write_record(record: &str, pick: Option<Words<'_>>, out: &mut impl Write) -> fmt::Result {
-    let mut separator = "";
-    let mut field = |name: &str, value: &str| {
-        out.write_str(separator)?;
-        write_escaped(name, out)?;
-        out.write_char('=')?;
-        separator = " ";
-        write_escaped(value, out)
-    };
+/// Calls `visit` on each field of `record` that is shown: those `pick`
+/// names, in its order, or else every field in the record's order, each
+/// name once with its first value.
+fn each_field(
+    record: &str,
+    pick: Option<Words<'_>>,
+    mut visit: impl FnMut(&str, &str) -> fmt::Result,
+) -> fmt::Result {
     match pick {
         Some(names) => {
-            for name in names.iter() {
-                if let Some(value) = value_of(record, name, None) {
-                    field(name, value)?;
+            for (index, name) in names.iter().enumerate() {
+                let first = names.iter().take(index).all(|earlier| earlier != name);
+                if let Some(value) = value_of(record, name, None).filter(|_| first) {
+                    visit(name, value)?;
                 }
             }
         }
         None => {
-            for (name, value) in fields(record) {
-                field(name, value)?;
+            for (index, (name, value)) in fields(record).enumerate() {
+                if fields(record)
+                    .take(index)
+                    .all(|(earlier, _)| earlier != name)
+                {
+                    visit(name, value)?;
+                }
             }
         }
     }
-    writeln!(out)
+    Ok(())
+}
+
+fn write_json(records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Result {
+    if view.count {
+        return writeln!(out, "{{\"count\":{}}}", view.len);
+    }
+    out.write_char('[')?;
+    for (index, record) in records.iter().take(view.len).enumerate() {
+        out.write_str(if index == 0 { "\n" } else { ",\n" })?;
+        write_object(record, view.pick, out)?;
+    }
+    out.write_str(if view.len == 0 { "]\n" } else { "\n]\n" })
+}
+
+fn write_object(record: &str, pick: Option<Words<'_>>, out: &mut impl Write) -> fmt::Result {
+    out.write_char('{')?;
+    let mut separator = "";
+    each_field(record, pick, |name, value| {
+        out.write_str(separator)?;
+        write_json_text(name, out)?;
+        out.write_char(':')?;
+        separator = ",";
+        write_json_text(value, out)
+    })?;
+    out.write_char('}')
+}
+
+/// Writes `values` as a JSON array of strings.
+///
+/// # Errors
+///
+/// Fails when `out` does.
+pub(crate) fn write_json_values<'v>(
+    values: impl IntoIterator<Item = &'v str>,
+    out: &mut impl Write,
+) -> fmt::Result {
+    let mut separator = "\n";
+    out.write_char('[')?;
+    for value in values {
+        out.write_str(separator)?;
+        write_json_text(value, out)?;
+        separator = ",\n";
+    }
+    out.write_str(if separator == "\n" { "]\n" } else { "\n]\n" })
+}
+
+/// Writes `text` as a JSON string.
+fn write_json_text(text: &str, out: &mut impl Write) -> fmt::Result {
+    out.write_char('"')?;
+    for character in text.chars() {
+        match character {
+            '"' => out.write_str("\\\"")?,
+            '\\' => out.write_str("\\\\")?,
+            hidden if is_hidden(hidden) => write!(out, "\\u{:04x}", u32::from(hidden))?,
+            other => out.write_char(other)?,
+        }
+    }
+    out.write_char('"')
 }
 
 pub(crate) fn write_escaped(text: &str, out: &mut impl Write) -> fmt::Result {
     for character in text.chars() {
-        if character.is_control() {
+        if is_hidden(character) {
             write!(out, "{}", character.escape_unicode())?;
         } else {
             out.write_char(character)?;
         }
     }
     Ok(())
+}
+
+/// Whether `character` is written escaped: a control character, which
+/// could drive the terminal, a line or paragraph separator, which could
+/// break a line, a direction mark or override, which could reorder what
+/// the terminal shows, or a space other than the plain one or an invisible
+/// character, which could fake a column or hide a difference.
+#[must_use]
+pub fn is_hidden(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{a0}'
+                | '\u{ad}'
+                | '\u{61c}'
+                | '\u{2000}'..='\u{200f}'
+                | '\u{2028}'..='\u{202f}'
+                | '\u{205f}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{3000}'
+                | '\u{feff}'
+        )
 }
 
 fn as_len(count: u32) -> usize {
@@ -150,6 +261,10 @@ fn fields(record: &str) -> impl Iterator<Item = (&str, &str)> {
 fn narrow<'a>(pick: Option<Words<'a>>, fields: Words<'a>) -> Words<'a> {
     let mut kept = Words::new();
     for field in fields.iter().filter(|field| shows(pick, field)) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "`kept` never holds more than `fields`, so the push never fails"
+        )]
         let _ = kept.push(field);
     }
     kept

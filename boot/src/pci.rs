@@ -14,6 +14,7 @@
 use adkos_acpi::{PhysicalMemory, SegmentZero};
 
 use crate::arch;
+use crate::uefi::{MemoryMap, MemoryType, PAGE};
 
 const ABSENT: u32 = u32::MAX;
 
@@ -24,12 +25,21 @@ pub struct Config {
 }
 
 impl Config {
-    /// The ECAM regions of segment 0 in the MCFG table that lie below the CPU's physical limit.
-    pub fn find(tables: &impl PhysicalMemory, rsdp: u64) -> Self {
+    /// The ECAM regions of segment 0 in the MCFG table that lie below the CPU's physical limit
+    /// and outside every range of `memory` that is not device registers or the firmware's
+    /// reserved space; with no memory map, none.
+    pub fn find(tables: &impl PhysicalMemory, rsdp: u64, memory: Option<&MemoryMap>) -> Self {
         let limit = arch::physical_limit();
         let mut regions = SegmentZero::EMPTY;
+        let Some(memory) = memory else {
+            return Self { regions };
+        };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a missing or damaged table lists only the regions before the damage, and `Config::found` reports whether any is usable"
+        )]
         let _ = adkos_acpi::ecam(tables, rsdp, |found| {
-            regions.add(found, limit);
+            regions.add(found, limit, memory_ranges(memory));
         });
         Self { regions }
     }
@@ -61,6 +71,24 @@ impl Config {
     fn address(&self, source: u16, offset: u8) -> Option<u64> {
         self.regions.config_address(source, u16::from(offset))
     }
+}
+
+/// The ranges of `memory` where no register block may lie, `start..end`: all but device
+/// registers and the firmware's reserved space, so a type the loader does not name counts as
+/// memory.
+fn memory_ranges(memory: &MemoryMap) -> impl Iterator<Item = (u64, u64)> + '_ {
+    memory
+        .descriptors()
+        .filter(|descriptor| {
+            !matches!(
+                descriptor.kind,
+                MemoryType::DeviceRegisters | MemoryType::Reserved
+            )
+        })
+        .map(|descriptor| {
+            let bytes = descriptor.pages.saturating_mul(PAGE);
+            (descriptor.start, descriptor.start.saturating_add(bytes))
+        })
 }
 
 fn register(physical: u64) -> *mut u32 {

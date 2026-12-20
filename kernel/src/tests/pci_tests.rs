@@ -403,7 +403,8 @@ fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
     functions[1].vendor = 0x1af4;
     functions[1].id = 0x1001;
     let mut claims = pci::Claims::new(&[], Vec::new());
-    let ports = crate::reserve(&mut platform, &mut claims);
+    let present = pci::enumerate(&mut platform, true);
+    let ports = crate::reserve(&mut platform, &present, &mut claims);
     assert_eq!(ports, [(0x1800, 0x80), (0xc000, 0x20), (0xefa0, 0x20)]);
     assert!(
         !claims.take(0xfebd_0000, 0x1000),

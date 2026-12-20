@@ -5,8 +5,15 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# Its library is named `webpki`, which cargo-machete does not match.
+[package.metadata.cargo-machete]
+ignored = ["rustls-webpki"]
+
 [dependencies]
-adkos-crypto.workspace = true
+adkos-crypto = { workspace = true, features = ["unproven"] }
+rustls-pki-types.workspace = true
+rustls-webpki.workspace = true
+untrusted.workspace = true
 
 [dev-dependencies]
 adkos-bootinfo.workspace = true

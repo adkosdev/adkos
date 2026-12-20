@@ -1,6 +1,6 @@
 //! `ls`, `get` and `help` on the kinds the kernel answers through the
 //! shell's namespace handle: `proc`, `sys` and `dev`
-//! ([docs/shell.md](../../../docs/shell.md#status)).
+//! ([docs/shell/status.md](../../../docs/shell/status.md#status)).
 //!
 //! The kernel holds two levels under each kind: the kind's records and one
 //! record by its name. So `ls proc` asks for `/proc`, `get sys mem free`
@@ -17,19 +17,19 @@ use core::fmt::{self, Display, Formatter, Write};
 
 use crate::danger::Care;
 use crate::grammar::{self, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Own, Save, Verb};
-use crate::records::{self, View};
+use crate::records::{self, Form, View};
 use crate::{Error, MAX_RECORDS};
 
 /// The kinds the kernel answers, by the branch of its namespace and the
 /// kind's short and long words.
-const BRANCHES: [(Kind, &str, [&str; 2]); 3] = [
+const BRANCHES: &[(Kind, &str, [&str; 2])] = &[
     (Kind::Proc, "/proc", ["proc", "process"]),
     (Kind::Sys, "/sys", ["sys", "system"]),
     (Kind::Dev, "/dev", ["dev", "device"]),
 ];
 
 /// The verbs and the command this module runs.
-const ASKS: [&str; 3] = ["ls", "get", "help"];
+const ASKS: &[&str] = &["ls", "get", "help"];
 
 /// What a line asks of the kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +53,7 @@ pub struct Query<'a> {
     filters: Few<Filter<'a>, MAX_FILTERS>,
     save: Option<Save<'a>>,
     care: Care,
+    form: Form,
 }
 
 /// Why a line on `proc`, `sys` or `dev` cannot run. Its text says what to
@@ -157,6 +158,7 @@ fn checked<'a>(
         filters: line.filters,
         save: line.save,
         care: Care::of(line.options),
+        form: Form::of(line.options),
     })
 }
 
@@ -168,7 +170,8 @@ fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>>
     let parts = [
         (!line.fields.is_empty(), "field=value"),
         (
-            line.options.has_other_than(&["append", "dry", "force"]),
+            line.options
+                .has_other_than(&["append", "dry", "force", "json"]),
             "an --option",
         ),
         (
@@ -187,6 +190,14 @@ fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>>
             "| after help",
         ),
         (ask == Ask::Fields && line.save.is_some(), "> after help"),
+        (
+            ask == Ask::Fields && line.options.has("json"),
+            "--json after help",
+        ),
+        (
+            line.options.has("json") && line.options.has("append"),
+            "--append with --json, whose file holds one array",
+        ),
     ];
     match parts.iter().find(|&&(found, _)| found) {
         Some(&(_, part)) => Err(Refused::NotHere(part)),
@@ -261,8 +272,8 @@ impl<'a> Query<'a> {
         }
         let view = records::apply(lines, self.filters.iter()).map_err(|_| Error::BadFilter)?;
         match self.field {
-            Some(field) => values(lines, view, field, out),
-            None => Ok(records::write(lines, view, out)?),
+            Some(field) => values(lines, view, field, self.form, out),
+            None => Ok(records::write_as(self.form, lines, view, out)?),
         }
     }
 }
@@ -272,13 +283,26 @@ fn values(
     records: &[&str],
     view: View<'_>,
     field: &str,
+    form: Form,
     out: &mut impl Write,
 ) -> Result<(), Error> {
     if view.count {
-        return Ok(records::write(records, view, out)?);
+        return Ok(records::write_as(form, records, view, out)?);
     }
-    for record in records.iter().take(view.len) {
-        let value = records::value_of(record, field, view.pick).ok_or(Error::NoField)?;
+    let values = || {
+        records
+            .iter()
+            .take(view.len)
+            .map(|record| records::value_of(record, field, view.pick))
+    };
+    if values().any(|value| value.is_none()) {
+        return Err(Error::NoField);
+    }
+    let values = values().flatten();
+    if form == Form::Json {
+        return Ok(records::write_json_values(values, out)?);
+    }
+    for value in values {
         records::write_escaped(value, out)?;
         writeln!(out)?;
     }

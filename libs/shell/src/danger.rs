@@ -1,5 +1,5 @@
 //! Levels of danger: what a step asks before it changes anything, as
-//! [shell.md](../../../docs/shell.md#levels-of-danger) sets out.
+//! [docs/shell/safety.md](../../../docs/shell/safety.md#levels-of-danger) sets out.
 //!
 //! Attack: `fuzz shell_line`
 

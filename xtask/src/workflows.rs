@@ -1,6 +1,8 @@
 //! The workflows under `.github/workflows/` hold no secret and ask for no
 //! permission beyond reading the code, so a key cannot be slipped into CI
 //! unseen. The only extra permissions are those in `EXTRA_PERMISSIONS`.
+//! Every download they or their scripts start goes through
+//! `.github/scripts/retry.sh`, so a reset connection fails no job.
 
 use std::path::Path;
 
@@ -8,7 +10,7 @@ use crate::build;
 
 /// Each permission beyond `contents: read`: the workflow, the permission and
 /// why it needs it.
-const EXTRA_PERMISSIONS: [(&str, &str, &str); 3] = [
+const EXTRA_PERMISSIONS: &[(&str, &str, &str)] = &[
     (
         "ci-fast.yml",
         "issues: read",
@@ -26,25 +28,164 @@ const EXTRA_PERMISSIONS: [(&str, &str, &str); 3] = [
     ),
 ];
 
+/// Commands that download from a server outside the runner. A network
+/// fault there says nothing about the code, so each goes through
+/// `retry.sh`; what they fetch is checked by checksum or signature.
+const DOWNLOADS: &[&str] = &[
+    "apt-get install",
+    "apt-get update",
+    "cargo fetch",
+    "cargo install",
+    "cargo kani setup",
+    "curl",
+    "git clone",
+    "git fetch",
+    "npm ci",
+    "npm install",
+    "pip install",
+    "rustup component add",
+    "rustup target add",
+    "rustup toolchain install",
+    "wget",
+];
+
 /// Every workflow file's name and text.
 fn workflows() -> Vec<(String, String)> {
-    let directory = build::workspace().join(".github/workflows");
+    files_in(".github/workflows", &["yml", "yaml"])
+}
+
+/// The name and text of each file in `directory` of the workspace whose
+/// extension is one of `extensions`, sorted by name.
+fn files_in(directory: &str, extensions: &[&str]) -> Vec<(String, String)> {
+    let directory = build::workspace().join(directory);
     let mut found: Vec<(String, String)> = std::fs::read_dir(&directory)
-        .expect("the workflows directory")
+        .expect("a directory under .github")
         .map(|entry| entry.expect("a directory entry").path())
         .filter(|path| {
             path.extension()
-                .is_some_and(|extension| extension == "yml" || extension == "yaml")
+                .is_some_and(|extension| extensions.iter().any(|each| extension == *each))
         })
         .map(|path| {
             (
                 file_name(&path),
-                std::fs::read_to_string(&path).expect("a workflow"),
+                std::fs::read_to_string(&path).expect("a file under .github"),
             )
         })
         .collect();
     found.sort();
     found
+}
+
+/// The workflows, the local actions and the scripts they run.
+fn ci_files() -> Vec<(String, String)> {
+    let mut found = workflows();
+    found.extend(files_in(".github/scripts", &["sh"]));
+    let actions = build::workspace().join(".github/actions");
+    for entry in std::fs::read_dir(&actions).expect("the actions directory") {
+        let path = entry.expect("a directory entry").path().join("action.yml");
+        let text = std::fs::read_to_string(&path).expect("an action.yml");
+        found.push((
+            format!("actions/{}", file_name(path.parent().expect("a parent"))),
+            text,
+        ));
+    }
+    found
+}
+
+/// Words that may come before a command on its line.
+const COMMAND_PREFIXES: &[&str] = &[
+    "sudo", "if", "then", "else", "while", "until", "do", "!", "exec", "env", "time",
+];
+
+/// The lines of `text` that start a download without `retry.sh`. A command
+/// is each part of a line between `&`, `|`, `;`, `(` and a backquote, after
+/// `run:`, the words in `COMMAND_PREFIXES` and variable assignments; a curl
+/// that retries every error itself passes.
+fn downloads_without_retry(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    for (at, line) in text.lines().enumerate() {
+        let line = line.trim_start();
+        if line.starts_with('#') {
+            continue;
+        }
+        let unretried = line
+            .split(['&', '|', ';', '(', '`'])
+            .map(command)
+            .any(|command| {
+                DOWNLOADS
+                    .iter()
+                    .any(|download| starts_command(command, download))
+                    && !(command.starts_with("curl") && command.contains("--retry-all-errors"))
+            });
+        if unretried {
+            found.push(at + 1);
+        }
+    }
+    found
+}
+
+/// The command in `part`, without a leading `- run:`, prefix word or `NAME=value`.
+fn command(part: &str) -> &str {
+    let mut rest = part.trim();
+    for prefix in ["- run:", "run:"] {
+        rest = rest.strip_prefix(prefix).unwrap_or(rest).trim_start();
+    }
+    loop {
+        let first = rest.split_whitespace().next().unwrap_or_default();
+        let assignment = first.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if !COMMAND_PREFIXES.contains(&first) && !assignment {
+            return rest;
+        }
+        rest = rest[first.len()..].trim_start();
+    }
+}
+
+/// Whether `command` is `download` followed by nothing or by an argument.
+fn starts_command(command: &str, download: &str) -> bool {
+    command
+        .strip_prefix(download)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+#[test]
+fn every_download_in_ci_retries() {
+    let files = ci_files();
+    assert!(files.iter().any(|(name, _)| name == "retry.sh"));
+    for (name, text) in files {
+        let lines = downloads_without_retry(&text);
+        assert!(
+            lines.is_empty(),
+            "{name}: lines {lines:?} download without .github/scripts/retry.sh"
+        );
+    }
+}
+
+#[test]
+fn downloads_without_retry_are_found() {
+    let text = "\
+- run: cargo fetch --locked
+  run: sudo apt-get update -q
+# curl in a comment
+  CARGO_HOME=x cargo install kani-verifier
+  .github/scripts/retry.sh curl -sSf -o a b
+  rustup show active-toolchain || rustup toolchain install
+  curl --retry 3 --retry-all-errors -o a b
+  curl --retry 3 -o a b
+  .github/scripts/offline.sh curl -sS https://crates.io
+  cargo fetcher; wget x
+  echo curling
+  for w in a b; do cargo fetch; done
+  if ! curl -sf x; then :; fi
+  base=$(git fetch origin main)
+  env A=1 rustup target add x
+  echo \"$(dirname \"$0\")/retry.sh\" cargo fetch
+";
+    assert_eq!(
+        downloads_without_retry(text),
+        [1, 2, 4, 6, 8, 10, 12, 13, 14, 15]
+    );
 }
 
 fn file_name(path: &Path) -> String {
@@ -201,7 +342,7 @@ fn every_workflow_only_reads_the_code_unless_listed() {
             );
         }
     }
-    for (name, permission, _) in EXTRA_PERMISSIONS {
+    for &(name, permission, _) in EXTRA_PERMISSIONS {
         let still_used = workflows
             .iter()
             .any(|(each, text)| each == name && permissions(text).contains(&permission.to_owned()));
@@ -235,4 +376,47 @@ fn permissions_are_found_at_the_top_in_jobs_and_inline() {
     ] {
         assert!(!permissions_are_plain(hidden), "{hidden}");
     }
+}
+
+/// The jobs of a workflow that name `HEAD^1` without fetching it: a
+/// checkout holds one commit unless told to fetch more.
+fn jobs_without_their_base(text: &str) -> Vec<String> {
+    let mut missing = Vec::new();
+    let mut job = String::new();
+    let mut body = String::new();
+    for line in text.lines().chain(["  end:"]) {
+        let header = line.len() > 3
+            && line.starts_with("  ")
+            && !line.starts_with("   ")
+            && line.ends_with(':');
+        if header {
+            let fetches = body.contains("fetch-depth: 2") || body.contains("fetch-depth: 0");
+            if body.contains("HEAD^1") && !fetches {
+                missing.push(job.clone());
+            }
+            job = line.trim().trim_end_matches(':').to_owned();
+            body.clear();
+        } else if !line.trim_start().starts_with('#') {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    missing
+}
+
+#[test]
+fn every_job_that_compares_with_the_base_fetches_it() {
+    for (name, text) in workflows() {
+        let jobs = jobs_without_their_base(&text);
+        assert!(
+            jobs.is_empty(),
+            "{name}: {jobs:?} use HEAD^1 without fetch-depth: 2"
+        );
+    }
+}
+
+#[test]
+fn jobs_without_their_base_are_found() {
+    let text = "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@x\n        with:\n          fetch-depth: 2\n      - run: x --since HEAD^1\n  b:\n    steps:\n      - uses: actions/checkout@x\n      - run: x --since HEAD^1\n  c:\n    steps:\n      - run: true\n";
+    assert_eq!(jobs_without_their_base(text), ["b"]);
 }

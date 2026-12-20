@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use crate::{MAX_MESSAGE, Registers, clock, sleep};
+use crate::{MAX_MESSAGE, Patience, Registers, sleep};
 
 /// Milliseconds a TPM may take to answer an ordinary command.
 pub const PATIENCE: u64 = 10_000;
@@ -129,13 +129,13 @@ impl Tpm {
         self.within(PATIENCE, ready)
     }
 
-    fn within(&self, patience: u64, ready: impl Fn(&Self) -> bool) -> Option<()> {
-        let deadline = clock().saturating_add(patience);
+    fn within(&self, limit: u64, ready: impl Fn(&Self) -> bool) -> Option<()> {
+        let mut patience = Patience::new(limit);
         loop {
             if ready(self) {
                 return Some(());
             }
-            if clock() >= deadline {
+            if patience.ran_out() {
                 return None;
             }
             sleep(1);

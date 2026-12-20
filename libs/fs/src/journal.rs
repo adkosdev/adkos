@@ -11,7 +11,7 @@ use super::{
     MAX_TRANSACTION, Result, word,
 };
 
-const JOURNAL_MAGIC: [u8; 8] = *b"adkjrnl\x02";
+pub(crate) const JOURNAL_MAGIC: [u8; 8] = *b"adkjrnl\x02";
 /// The first journal slot, where the copy of the first pending block goes.
 const SLOTS: u64 = JOURNAL_START + DESCRIPTORS;
 
@@ -20,9 +20,7 @@ impl<D: Device> Fs<D> {
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        if self.failed {
-            return Err(Error::Device);
-        }
+        self.recover_if_failed()?;
         let result = work(self);
         if result.is_err() {
             self.pending.clear();
@@ -88,6 +86,7 @@ impl<D: Device> Fs<D> {
             };
             if !written {
                 self.failed = true;
+                self.landing = pending.get(&0).copied();
                 return Err(Error::Device);
             }
         }
@@ -195,17 +194,12 @@ pub(crate) fn checksum<'a>(
     descriptor: &[u8],
     blocks: impl Iterator<Item = &'a [u8; BLOCK]>,
 ) -> u32 {
-    let mut crc = u32::MAX;
-    let mut feed = |bytes: &[u8]| {
-        for &byte in bytes {
-            crc = crc_byte(crc, byte);
-        }
-    };
-    feed(descriptor);
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(descriptor);
     for block in blocks {
-        feed(block);
+        hasher.update(block);
     }
-    !crc
+    hasher.finalize()
 }
 
 /// The home blocks a journal descriptor lists, one per journaled block.
@@ -215,32 +209,4 @@ pub(crate) fn homes(descriptor: &[u8; DESCRIPTOR]) -> &[[u8; 8]] {
 
 fn homes_mut(descriptor: &mut [u8; DESCRIPTOR]) -> &mut [[u8; 8]] {
     descriptor[DESCRIPTOR_HEADER..].as_chunks_mut().0
-}
-
-#[expect(
-    clippy::indexing_slicing,
-    reason = "evaluated at compile time, where an index past the end fails the build"
-)]
-const CRC: [u32; 256] = {
-    let mut table = [0; 256];
-    let mut index: u32 = 0;
-    while index < 256 {
-        let mut crc = index;
-        let mut bit = 0;
-        while bit < 8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
-            bit += 1;
-        }
-        table[index as usize] = crc;
-        index += 1;
-    }
-    table
-};
-
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the index is masked to a byte, below the 256 entries of the table"
-)]
-fn crc_byte(crc: u32, byte: u8) -> u32 {
-    (crc >> 8) ^ CRC[((crc ^ u32::from(byte)) & 0xff) as usize]
 }
