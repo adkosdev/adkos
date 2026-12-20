@@ -12,8 +12,8 @@ image), with `Options`: text arguments, handles moved into the child and a
 `Quota` of memory pages, handles, queued messages and programs lent out of the
 caller's own (`0` lends a quarter of what is left). `Options` reach the
 kernel as `process::Launch`, little-endian words led by their own size, so a
-program built for an older or newer list of fields still launches; a newer
-field the kernel does not know must be zero. The child gets the moved
+program built since ABI level 23 for an older or newer list of fields
+still launches; a newer field the kernel does not know must be zero. The child gets the moved
 handles at `0..n` and its parent channel at `n`; `main` receives a `Start`
 word with `n` and the length of the arguments, read with
 `adkos_user::arguments` or `adkos_user::number`. The caller gets a `Child`: a

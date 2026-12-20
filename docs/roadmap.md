@@ -197,8 +197,8 @@ errors take the range −4095 to −1 (done: `MAX_ERROR_CODE`, with
 `NO_HANDLE` just below it); reserved fields must be zero and every
 structure passed by pointer carries its size and is little-endian, as the
 wire format is (done for `Launch`: its first word is its size, up to
-`MAX_LAUNCH`, missing fields read as zero and unknown ones must be zero); the rights of the handle a message came
-through are delivered with it, in the completion of `RECEIVE` and in the
+`MAX_LAUNCH`, missing fields read as zero and unknown ones must be zero);
+the rights of the handle a message came through are delivered with it, in the completion of `RECEIVE` and in the
 result registers of call 29; a lane keeps the
 rights of the handle it was opened through, and narrowing means opening a
 new lane through a narrower handle; the thread pointer register and the stack
