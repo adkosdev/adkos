@@ -100,7 +100,7 @@ mode ([modes](docs/installer.md#modes)) drops the IOMMU alone, and the
 such as Intel's before its 11th generation; both say so. The `selftest` boot option is test mode, for diagnosis
 only: it warns that it is not secure, opens no disk or account, relaxes the DMA
 rules to run on more machines and reports which devices needed it
-([self-test](docs/boot.md#self-test)).
+([self-test](docs/boot/self-test.md#self-test)).
 
 It is early work. It has booted in QEMU and on three physical machines (a
 laptop, a tower and a mini PC), with screen and keyboard; on all three test

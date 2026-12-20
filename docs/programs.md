@@ -69,4 +69,4 @@ To ship a program, add it to `user/Cargo.toml` and `USER_PROGRAMS` in
 in `RUNNABLE` in the kernel, and those only the boot scenarios run a place in
 `SCENARIO_PROGRAMS`, which keeps them out of the image that ships. Any other program runs from the file system as
 `run /bin/<name>` once it is signed with the programs key (see
-[boot.md](boot.md#signed-programs)).
+[boot.md](boot/loader.md#signed-programs)).

@@ -511,4 +511,6 @@ impl Grid {
 }
 
 #[cfg(test)]
+mod limits;
+#[cfg(test)]
 mod tests;

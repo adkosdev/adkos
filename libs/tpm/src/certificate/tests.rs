@@ -204,4 +204,7 @@ fn what_is_not_a_whole_sequence_is_kept_whole() {
     ] {
         assert_eq!(without_padding(stored), stored);
     }
+    let mut indefinite = std::vec![0x30, 0x80];
+    indefinite.resize(2 + 0x80 + 1, 0);
+    assert_eq!(without_padding(&indefinite), &indefinite[..]);
 }

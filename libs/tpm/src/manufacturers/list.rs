@@ -5,7 +5,20 @@
 //! Attack: `fuzz ek_chain`
 
 /// The certificates named, as `.bin` files of `folder`, and their names.
+/// The anchors end with the boot scenarios' test CA, whose key
+/// `cargo xtask` publishes, in a build with the `test-manufacturer` feature
+/// alone: images that ship are built without it.
 macro_rules! certificates {
+    ("anchors": $($name:literal,)*) => {
+        Certificates {
+            ders: &[
+                $(include_bytes!(concat!("../../manufacturers/anchors/", $name, ".bin")),)*
+                #[cfg(feature = "test-manufacturer")]
+                include_bytes!("../../manufacturers/scenarios/ek-ca.bin"),
+            ],
+            names: &[$($name),*],
+        }
+    };
     ($folder:literal: $($name:literal,)*) => {
         Certificates {
             ders: &[$(include_bytes!(concat!("../../manufacturers/", $folder, "/", $name, ".bin"))),*],
@@ -43,28 +56,7 @@ const ANCHORS_LIST: Certificates = certificates!("anchors":
     "st-tpm-ecc-root-01",
     "st-tpm-root",
 );
-#[cfg(not(feature = "test-manufacturer"))]
 pub const ANCHORS: &[&[u8]] = ANCHORS_LIST.ders;
-/// The anchors and, last, the boot scenarios' test CA, whose key
-/// `cargo xtask` publishes. Images that ship are built without it.
-#[cfg(feature = "test-manufacturer")]
-pub const ANCHORS: &[&[u8]] = &WITH_TEST_CA;
-
-#[cfg(feature = "test-manufacturer")]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "evaluated at compile time, where an index out of bounds fails the build"
-)]
-const WITH_TEST_CA: [&[u8]; ANCHORS_LIST.ders.len() + 1] = {
-    let mut all: [&[u8]; ANCHORS_LIST.ders.len() + 1] = [&[]; ANCHORS_LIST.ders.len() + 1];
-    let mut index = 0;
-    while index < ANCHORS_LIST.ders.len() {
-        all[index] = ANCHORS_LIST.ders[index];
-        index += 1;
-    }
-    all[index] = include_bytes!("../../manufacturers/scenarios/ek-ca.bin");
-    all
-};
 pub const ANCHORS_NAMES: &[&str] = ANCHORS_LIST.names;
 
 const INTERMEDIATES_LIST: Certificates = certificates!("intermediates":

@@ -6,7 +6,7 @@ release or key list, and reading the machine secret from a discrete TPM's
 bus. Both are built for disks sealed from now on, as the order of work
 below marks; what stays open is in the rows of
 [Known debt](debt.md#known-debt), and
-[boot](boot.md#encrypted-users-and-the-tpm) describes the code.
+[boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) describes the code.
 
 ## Rollback
 
@@ -299,7 +299,7 @@ closes in item 11 in two steps:
 
 ## The TPM in the test report
 
-The `[tpm]` section of the test mode report ([self-test](boot.md#self-test)) gives the
+The `[tpm]` section of the test mode report ([self-test](boot/self-test.md#self-test)) gives the
 `interface` from the kernel's `adkos: tpm interface=` line and, when the
 kernel kept a TPM, `unreachable` with the step at which `selftest` failed
 to open it or got no answer to any question (such as `locality`, `buffer`,
