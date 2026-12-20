@@ -18,5 +18,11 @@ untrusted.workspace = true
 [dev-dependencies]
 adkos-bootinfo.workspace = true
 
+[features]
+# For the boot scenarios only: trusts the test CA `cargo xtask` certifies
+# the scenarios' TPMs with, `manufacturers/scenarios/ek-ca.bin`, whose key
+# is published. Images that ship are built without it.
+test-manufacturer = []
+
 [lints]
 workspace = true

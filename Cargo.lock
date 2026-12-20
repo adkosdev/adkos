@@ -1620,6 +1620,7 @@ dependencies = [
  "adkos-sign",
  "adkos-tpm",
  "adkos-vault",
+ "libcrux-p256",
  "proc-macro2",
  "semver",
  "serde_json",

@@ -7,6 +7,9 @@
 
 use alloc::vec::Vec;
 
+use adkos_gpt::installed::Mode;
+use adkos_tpm::genuine::{Checks, Proof, Refusal};
+
 use crate::{MAX_MESSAGE, Patience, Registers, sleep};
 
 /// Milliseconds a TPM may take to answer an ordinary command.
@@ -367,6 +370,54 @@ pub const fn may_be_a_chip(argument: u64) -> bool {
     argument & INTERFACE_BITS != ACPI_STARTED_TPM
 }
 
+/// The code that may check the chain of a TPM's EK certificate in `mode`:
+/// only proved code in `strict`, and also code not proved yet in
+/// `no-iommu`, which gives what security it can.
+#[must_use]
+pub const fn certificate_checks(mode: Mode) -> Checks {
+    match mode {
+        Mode::Strict => Checks::Proven,
+        Mode::NoIommu => Checks::AlsoUnproven,
+    }
+}
+
+/// Why an EK certificate the check `refused` does not show a real TPM, as
+/// [`verdict`] reports it.
+#[must_use]
+pub const fn refusal_reason(refused: Refusal) -> Failure {
+    match refused {
+        Refusal::Malformed => "certificate malformed",
+        Refusal::OtherKey => "certificate of another key",
+        Refusal::NotForAnEk => "certificate not for a tpm",
+        Refusal::Unsupported => "certificate algorithm unsupported",
+        Refusal::Untrusted => "certificate untrusted",
+    }
+}
+
+/// Whether a first seal may go to a TPM, in `mode`, once its EK
+/// certificate `shown` the [`Proof`] that it is a manufacturer's, or why it
+/// did not. Proved code's proof seals as is (`Ok(None)`). For a TPM that
+/// may be a chip of its own ([`may_be_a_chip`]), anything less refuses in
+/// `strict` with its reason (`Err`), since a device on the TPM's bus could
+/// be answering for it, and seals with that reason as a warning in
+/// `no-iommu` (`Ok(Some)`). A firmware TPM, with no bus to answer for it
+/// on, only warns.
+pub const fn verdict(
+    may_be_a_chip: bool,
+    mode: Mode,
+    shown: Result<Proof, Failure>,
+) -> Result<Option<Failure>, Failure> {
+    let reason = match shown {
+        Ok(Proof::Proven) => return Ok(None),
+        Ok(Proof::Unproven) => "unproven signature",
+        Err(reason) => reason,
+    };
+    match (may_be_a_chip, mode) {
+        (true, Mode::Strict) => Err(reason),
+        (true, Mode::NoIommu) | (false, _) => Ok(Some(reason)),
+    }
+}
+
 /// Whether a CRB gave us locality 0, from its locality state and status
 /// registers: the status register's granted bit, or the state register
 /// valid with locality 0 assigned and active, which is all some firmware
@@ -387,7 +438,13 @@ fn crb_locality(state: u32, status: u32) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACPI_STARTED_TPM, CONTROL_SHIFT, CRB_TPM, FIFO_TPM, crb_locality, may_be_a_chip};
+    use adkos_gpt::installed::Mode;
+    use adkos_tpm::genuine::{Checks, Proof, Refusal};
+
+    use super::{
+        ACPI_STARTED_TPM, CONTROL_SHIFT, CRB_TPM, FIFO_TPM, certificate_checks, crb_locality,
+        may_be_a_chip, refusal_reason, verdict,
+    };
 
     #[test]
     fn only_a_crb_started_through_acpi_is_inside_the_processor() {
@@ -410,5 +467,63 @@ mod tests {
         assert_eq!(crb_locality(0x02, 0), Err("locality-invalid"));
         assert_eq!(crb_locality(0x80, 0), Err("locality-unassigned"));
         assert_eq!(crb_locality(0x86, 0), Err("locality-other"));
+    }
+
+    #[test]
+    fn strict_seals_only_with_a_proven_certificate() {
+        assert_eq!(verdict(true, Mode::Strict, Ok(Proof::Proven)), Ok(None));
+        assert_eq!(
+            verdict(true, Mode::Strict, Ok(Proof::Unproven)),
+            Err("unproven signature")
+        );
+        assert_eq!(
+            verdict(true, Mode::Strict, Err("no certificate")),
+            Err("no certificate")
+        );
+        assert_eq!(certificate_checks(Mode::Strict), Checks::Proven);
+    }
+
+    #[test]
+    fn no_iommu_seals_with_a_warning_without_a_proven_certificate() {
+        assert_eq!(verdict(true, Mode::NoIommu, Ok(Proof::Proven)), Ok(None));
+        assert_eq!(
+            verdict(true, Mode::NoIommu, Ok(Proof::Unproven)),
+            Ok(Some("unproven signature"))
+        );
+        assert_eq!(
+            verdict(true, Mode::NoIommu, Err("no endorsement key")),
+            Ok(Some("no endorsement key"))
+        );
+        assert_eq!(certificate_checks(Mode::NoIommu), Checks::AlsoUnproven);
+    }
+
+    #[test]
+    fn a_firmware_tpm_only_warns_in_either_mode() {
+        for mode in Mode::ALL {
+            assert_eq!(verdict(false, mode, Ok(Proof::Proven)), Ok(None));
+            assert_eq!(
+                verdict(false, mode, Err("no endorsement key")),
+                Ok(Some("no endorsement key"))
+            );
+            assert_eq!(
+                verdict(false, mode, Ok(Proof::Unproven)),
+                Ok(Some("unproven signature"))
+            );
+        }
+    }
+
+    #[test]
+    fn every_refusal_has_a_reason_of_its_own() {
+        let reasons = [
+            Refusal::Malformed,
+            Refusal::OtherKey,
+            Refusal::NotForAnEk,
+            Refusal::Unsupported,
+            Refusal::Untrusted,
+        ]
+        .map(refusal_reason);
+        for (index, reason) in reasons.iter().enumerate() {
+            assert!(reasons[..index].iter().all(|other| other != reason));
+        }
     }
 }
