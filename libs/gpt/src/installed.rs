@@ -19,9 +19,11 @@ pub const TABLE: usize = ENTRIES * ENTRY;
 pub const ALIGN: u64 = 2048;
 /// The staging partition's size: 4 MiB.
 pub const STAGING_BLOCKS: u64 = 8192;
-/// The least size of a base slot on a disk the installer writes: 256 MiB,
-/// room for releases larger than the first.
-pub const SLOT_BLOCKS: u64 = 524_288;
+/// The least size of a base slot on a disk the installer writes: 1 GiB.
+/// A slot's size is fixed at install, so it leaves room for every release a
+/// machine will run; `cargo xtask release` and the boot scenarios refuse a
+/// base over half of it.
+pub const SLOT_BLOCKS: u64 = 2_097_152;
 const TABLE_BLOCKS: u64 = (TABLE / BLOCK) as u64;
 /// The protective MBR and the primary header, before the primary table.
 const HEAD_BLOCKS: u64 = 2;

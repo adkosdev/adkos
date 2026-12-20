@@ -2202,7 +2202,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// its own shell before.
 fn boots_the_install_image(esp: &Path) -> Result {
     let target = esp.with_extension("target.img");
-    fs::File::create(&target)?.set_len(1 << 30)?;
+    fs::File::create(&target)?.set_len(5 << 29)?;
     let machine = Machine::new(esp.to_path_buf())
         .tpm()
         .certified_by(None)
@@ -2224,7 +2224,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
     session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
-    session.sees("adkos: process 9 says name=virtio0 size=1073741824 serial=et01 own=no model=")?;
+    session.sees("adkos: process 9 says name=virtio0 size=2684354560 serial=et01 own=no model=")?;
     session.type_serial("check sys\rinstall disk virtio0\r")?;
     session.sees("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
     session.expect("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
@@ -2236,7 +2236,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.type_serial("install disk virtio0 --no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
     session.expect(
-        "adkos: process 9 says this erases virtio0 (1073741824 bytes); to go on, type the end",
+        "adkos: process 9 says this erases virtio0 (2684354560 bytes); to go on, type the end",
     )?;
     session.type_serial("0000\r")?;
     session.sees("adkos: process 9 says error: what was typed does not name that disk")?;
