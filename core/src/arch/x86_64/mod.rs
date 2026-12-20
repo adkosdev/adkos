@@ -6,6 +6,7 @@
 mod apic;
 mod clock;
 mod context;
+mod entropy;
 mod entry;
 mod gdt;
 mod interrupts;
@@ -49,6 +50,10 @@ pub use trampoline::set_thread_top as set_kernel_stack;
 pub use tsc::rate as counter_rate;
 pub use usage::usage;
 pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
+
+/// `x86_64`, the architecture the kernel is built for: the type that
+/// implements the traits of [`crate::arch`] it has so far.
+pub enum Arch {}
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_ENTRIES: usize = 256;
@@ -211,51 +216,6 @@ pub fn cpu_brand() -> Option<[u8; 48]> {
         }
     }
     Some(brand)
-}
-
-pub fn hardware_random() -> Option<u64> {
-    if !HAS_RDRAND.load(Ordering::Relaxed) {
-        return None;
-    }
-    (0..16).find_map(|_| {
-        let (value, ok): (u64, u8);
-        // SAFETY: RDRAND is reported by CPUID and only writes its output registers.
-        unsafe {
-            asm!("rdrand {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
-        }
-        (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
-    })
-}
-
-/// A word from `RDSEED`, the CPU's entropy source, which may run dry.
-pub fn hardware_seed() -> Option<u64> {
-    if !HAS_RDSEED.load(Ordering::Relaxed) {
-        return None;
-    }
-    (0..16).find_map(|_| {
-        let (value, ok): (u64, u8);
-        // SAFETY: RDSEED is reported by CPUID and only writes its output registers.
-        unsafe {
-            asm!("rdseed {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
-        }
-        (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
-    })
-}
-
-/// Time stamp counter ticks taken by a short walk over a stack buffer, whose
-/// timing varies with caches, pipelines and interrupts.
-pub fn jitter() -> u64 {
-    let mut memory = [0u64; 64];
-    let start = timestamp();
-    let mut index = start;
-    for step in 0..64 {
-        index = index.wrapping_mul(5).wrapping_add(step) % 64;
-        #[expect(clippy::indexing_slicing, reason = "`index` is reduced modulo 64")]
-        let slot = &mut memory[index as usize];
-        *slot = core::hint::black_box(slot.wrapping_add(start));
-    }
-    core::hint::black_box(&memory);
-    timestamp().wrapping_sub(start)
 }
 
 pub fn timestamp() -> u64 {

@@ -142,7 +142,10 @@ on the one below:
    (bring-up, per-CPU state, features, idle), `Paging`, `InterruptController`,
    `Timer`, `Context` (context switch, user entry and exit, vector state),
    `Iommu`, `Entropy` and `EarlyConsole`, with atomics and barriers. Adding an
-   architecture means implementing these traits and nothing else.
+   architecture means implementing these traits and nothing else. The traits
+   live in `core/src/arch/traits.rs`, and each architecture implements them
+   on its own `Arch` type; `Entropy` is there today, and the others replace
+   the layer's `x86_64` functions one by one.
 2. **Platform discovery** (a device manager in user space; the kernel only
    reads what it needs to boot, such as CPUs and interrupt controllers): turns
    firmware descriptions into
