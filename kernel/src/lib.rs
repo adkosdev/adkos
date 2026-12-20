@@ -1495,10 +1495,11 @@ fn is_dma_probe(pci: &process::Pci) -> bool {
 
 /// Runs the DMA probe on `pci`'s registers at `base` before any other
 /// device is put in a domain, so that a device sharing the probe's IOMMU
-/// group cannot keep it from a domain of its own, and says whether the IOMMU may be trusted: only once the probe saw a
-/// stray DMA blocked. A probe that could not run with an IOMMU present proves
-/// nothing, so it fails closed like a stray DMA let through; without an IOMMU
-/// there is nothing to trust and the mode's own rules apply.
+/// group cannot keep it from a domain of its own, and says whether the
+/// IOMMU may be trusted: only once the probe saw a stray DMA blocked. A
+/// probe that could not run with an IOMMU present proves nothing, so it
+/// fails closed like a stray DMA let through; without an IOMMU there is
+/// nothing to trust and the mode's own rules apply.
 fn probe_isolation(platform: &mut impl Platform, pci: &process::Pci, base: u64) -> bool {
     let Some((allowed, blocked)) = platform.probe_isolation(pci, base) else {
         let _ = writeln!(platform, "adkos: iommu probe unavailable: no domain");
@@ -1911,8 +1912,9 @@ mod tests {
         probe: Option<(bool, bool)>,
         /// The registers the DMA probe was run on.
         probed_at: Option<u64>,
-        /// How many devices were put in a domain, and how many of them before the DMA probe ran.
+        /// How many devices were put in a domain.
         isolations: usize,
+        /// How many devices were put in a domain before the DMA probe ran.
         isolated_when_probed: Option<usize>,
         chipset_ports: Vec<(u16, u16)>,
         kernel_registers: Vec<(u64, u64)>,

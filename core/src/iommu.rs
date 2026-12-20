@@ -499,9 +499,9 @@ pub fn clear(pci: &Pci) -> bool {
 
 pub type ProbeFailure = (&'static str, u64);
 
-/// Leaves the probe in its domain, emptied and with bus mastering off, but
-/// no longer counted as isolated, so a device of its group can still get a
-/// domain of its own.
+/// Leaves the probe in its own domain, emptied, with its command register
+/// as it was before the probe, but no longer counted as isolated, so a
+/// device of its group can still get a domain of its own.
 fn give_back(pci: &Pci) {
     IOMMU.lock().isolated.retain(|&owner| owner != source(pci));
 }
