@@ -11,9 +11,9 @@ use alloc::vec::Vec;
 use crate::devices::is_address;
 
 /// The words of a controller's `xhci ok` line a report keeps.
-const CONTROLLER_WORDS: [&str; 4] = ["ports=", "version=", "scratchpad=", "interrupts="];
+const CONTROLLER_WORDS: &[&str] = &["ports=", "version=", "scratchpad=", "interrupts="];
 /// The words of an `xhci device` line a report keeps.
-const DEVICE_WORDS: [&str; 4] = ["speed=", "id=", "class=", "interfaces="];
+const DEVICE_WORDS: &[&str] = &["speed=", "id=", "class=", "interfaces="];
 
 /// Each controller, keyed by its PCI address, and each device, keyed by the
 /// controller's address, `/` and its port, as `03:00.3/2.1`, with what the
@@ -62,7 +62,7 @@ fn xhci_drivers(log: &str) -> Vec<(String, &str)> {
 /// what the report keeps of it.
 fn described(said: &str) -> Option<(Option<&str>, String)> {
     if let Some(rest) = said.strip_prefix("ok ") {
-        return Some((None, kept(rest, &CONTROLLER_WORDS)));
+        return Some((None, kept(rest, CONTROLLER_WORDS)));
     }
     if let Some(rest) = said.strip_prefix("iommu ") {
         return Some((None, kept(rest, &["blocked-dma="])));
@@ -79,7 +79,7 @@ fn described(said: &str) -> Option<(Option<&str>, String)> {
     let (kind, rest) = said.split_once(' ')?;
     let (port, rest) = port(rest)?;
     let value = match kind {
-        "device" => kept(rest, &DEVICE_WORDS),
+        "device" => kept(rest, DEVICE_WORDS),
         "keyboard" => String::from("use=keyboard"),
         "storage" => String::from("use=storage"),
         "hub" => format!("use=hub {}", kept(rest, &["ports="])),

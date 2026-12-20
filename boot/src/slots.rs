@@ -1,6 +1,5 @@
 //! Attack: pending COB-4, fuzz the boot handoff and the release index
 
-use core::fmt::Write;
 use core::ops::Range;
 
 use adkos_gpt::installed::{self, Data};
@@ -8,7 +7,7 @@ use adkos_gpt::{BLOCK, Disk, Slot, TABLE_BUFFER, Table};
 use adkos_keys::List;
 
 use crate::uefi::{Firmware, PAGE_SIZE};
-use crate::{BootError, Console, Image, check};
+use crate::{BootError, Image, check};
 
 const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
 const SIGNATURE_AT: usize = BLOCK;
@@ -17,8 +16,8 @@ const MAX_SLOTS: usize = 4;
 
 /// Says why the boot disk gives no base slots, so the ESP files boot.
 fn without_slots(firmware: &Firmware, reason: &str) {
-    let _ = writeln!(
-        Console(firmware),
+    say!(
+        firmware,
         "adkos-boot: no base slots on the boot disk ({reason})"
     );
 }
@@ -88,8 +87,8 @@ pub fn boot(
             .and_then(|layout| admit(firmware, &mut disk, (list, kept), &layout, &facts));
         match result {
             Ok(chosen) => {
-                let _ = writeln!(
-                    Console(firmware),
+                say!(
+                    firmware,
                     "adkos-boot: slot {} {}",
                     index,
                     if slot.successful {
@@ -98,15 +97,12 @@ pub fn boot(
                         "on trial"
                     }
                 );
-                let _ = writeln!(Console(firmware), "adkos-boot: tries left={}", slot.tries);
+                say!(firmware, "adkos-boot: tries left={}", slot.tries);
                 return Ok(Some(chosen));
             }
             Err(BootError::FloorUnrecorded) => return Err(BootError::FloorUnrecorded),
             Err(error) => {
-                let _ = writeln!(
-                    Console(firmware),
-                    "adkos-boot: slot {index} refused: {error}"
-                );
+                say!(firmware, "adkos-boot: slot {index} refused: {error}");
                 let refused = Slot {
                     priority: 0,
                     trying: false,

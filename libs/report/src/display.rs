@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The keys of the display section.
-pub const DISPLAY_KEYS: [&str; 7] = [
+pub const DISPLAY_KEYS: &[&str] = &[
     "mode",
     "format",
     "text",
@@ -21,8 +21,8 @@ pub const DISPLAY_KEYS: [&str; 7] = [
 const NAMED: &str = "adkos: driver display process=";
 
 /// The screen's mode, pixel format, text grid and scale, and in test mode
-/// how many milliseconds painting it, drawing every cell and scrolling 16
-/// times took, from the lines of the process the kernel names as `display`.
+/// how many milliseconds painting it, drawing every cell and writing 16
+/// lines on a full grid took, from the lines of the process the kernel names as `display`.
 /// Only the keys of `DISPLAY_KEYS` are kept.
 #[must_use]
 pub fn display(log: &str) -> Vec<(&'static str, String)> {

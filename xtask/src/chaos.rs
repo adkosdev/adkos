@@ -68,7 +68,7 @@ const MOST_CPUS: usize = 4;
 const MEMORY_MIB: [u32; 4] = [128, 256, 512, 1024];
 /// `qemu64` has no RDRAND, the others do: both sources of the address
 /// layout get their boots.
-const CPU_MODELS: [&str; 3] = ["qemu64", scenarios::PROTECTED_CPU, "max"];
+const CPU_MODELS: &[&str] = &["qemu64", scenarios::PROTECTED_CPU, "max"];
 /// A reset comes within this long of the start, in steps of a tenth of a
 /// second: from inside the firmware to, on a fast host, a kernel that waits
 /// for the disk's password.
@@ -175,7 +175,7 @@ impl Draw {
         Self {
             topology: pick(&TOPOLOGIES, &mut state),
             memory_mib: pick(&MEMORY_MIB, &mut state),
-            cpu: pick(&CPU_MODELS, &mut state),
+            cpu: pick(CPU_MODELS, &mut state),
             interruption: Interruption::draw(&mut state),
         }
     }

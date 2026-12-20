@@ -14,7 +14,7 @@ use crate::{Account, Request};
 
 /// Each line on a user: its first word, the word after the name, and what
 /// it asks of `users`.
-const FORMS: [(&str, Option<&str>, Account); 7] = [
+const FORMS: &[(&str, Option<&str>, Account)] = &[
     ("new", None, Account::Create),
     ("new", Some("recovery"), Account::RenewRecovery),
     ("unlock", None, Account::Unlock),
@@ -26,7 +26,7 @@ const FORMS: [(&str, Option<&str>, Account); 7] = [
 
 /// The words after a user's name that a line may hold; any other word may
 /// be a secret typed by mistake, so it is never shown.
-const SHOWN: [&str; 2] = ["recovery", "password"];
+const SHOWN: &[&str] = &["recovery", "password"];
 
 /// A line on a user, ready for `users`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

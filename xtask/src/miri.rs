@@ -15,7 +15,7 @@ use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, touched
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
-const PACKAGES: [&str; 26] = [
+const PACKAGES: &[&str] = &[
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -44,6 +44,27 @@ const PACKAGES: [&str; 26] = [
     "adkos-wire",
 ];
 
+/// The libraries of formats whose byte order is fixed by their
+/// specification, which a program in another language, the firmware, a disk
+/// or a network peer may write. `big_endian` runs their tests on a
+/// big-endian target. `adkos-fs`, `adkos-gpt`, `adkos-tpm` and `adkos-vault`
+/// are left out: their tests take far too long under Miri for one job.
+const BIG_ENDIAN_PACKAGES: &[&str] = &[
+    "adkos-abi",
+    "adkos-acpi",
+    "adkos-bytes",
+    "adkos-elf",
+    "adkos-initrd",
+    "adkos-keys",
+    "adkos-net",
+    "adkos-protocols",
+    "adkos-serve",
+    "adkos-wire",
+];
+
+/// A big-endian target that Miri runs on any host.
+const BIG_ENDIAN_TARGET: &str = "s390x-unknown-linux-gnu";
+
 /// The time of a test `TIMES` does not list: about the mean of those under
 /// `LISTED_SECONDS`.
 const DEFAULT_SECONDS: u32 = 4;
@@ -56,6 +77,21 @@ const TIMES: &str = "xtask/miri-times.txt";
 /// How many times its listed time a slow test may take before it fails,
 /// for runners slower than the slowest one measured.
 const LIMIT_FACTOR: u64 = 3;
+
+/// How many times its listed time a test may take before a run whose tests
+/// all passed fails and asks for its time to be measured again: under
+/// `LIMIT_FACTOR`, so a test that slows down is caught in the change that
+/// slows it, not when it reaches its limit in a later one, and above the
+/// spread between runners (at most 1.4 times for tests listed past
+/// `UNLISTED_DRIFT_SECONDS`).
+const DRIFT_FACTOR: f64 = 2.0;
+
+/// The seconds a test `TIMES` does not list may take before the run asks
+/// for its time to be listed: a third of `DEFAULT_LIMIT_MINUTES`, as
+/// `MAX_SECONDS` is of the longest limit. A listed test counts as taking at
+/// least this long, because shorter tests vary up to three times between
+/// runners, and twice this is still under `DEFAULT_LIMIT_MINUTES`.
+const UNLISTED_DRIFT_SECONDS: f64 = 100.0;
 
 /// The minutes any test may take, as `.config/nextest.toml` sets them.
 const DEFAULT_LIMIT_MINUTES: u64 = 5;
@@ -129,7 +165,7 @@ impl Options {
 /// doc tests, so the first shard runs those with Cargo.
 pub fn miri(options: &Options) -> Result {
     let selected = match &options.since {
-        Some(since) => touched::packages(since, &PACKAGES)?,
+        Some(since) => touched::packages(since, PACKAGES)?,
         None => PACKAGES.to_vec(),
     };
     if selected.is_empty() {
@@ -169,6 +205,10 @@ pub fn miri(options: &Options) -> Result {
     let base = read(&build::workspace().join(".config/nextest.toml"))?;
     std::fs::write(&config, overrides(&part, &times) + &base)?;
     tests.arg("--config-file").arg(config);
+    let report = build::target_directory().join("nextest/default-miri/junit.xml");
+    if report.exists() {
+        std::fs::remove_file(&report)?;
+    }
     let status = tests.status()?;
     let tested = if status.success() {
         Ok(())
@@ -178,6 +218,11 @@ pub fn miri(options: &Options) -> Result {
         )
         .into())
     };
+    let tested = tested.and_then(|()| {
+        let junit = read(&report)
+            .map_err(|error| format!("{error}: the run left no JUnit report to time its tests"))?;
+        check_drift(&times, &junit_times(&junit)?)
+    });
     if options.shard.is_some_and(|shard| shard.index > 0) {
         return tested;
     }
@@ -186,13 +231,78 @@ pub fn miri(options: &Options) -> Result {
     tested.and(run(&mut doc_tests))
 }
 
+/// Fails when a test took more than `DRIFT_FACTOR` times its listed time,
+/// naming each such test and how to fix it.
+fn check_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) -> Result {
+    let slow = drifted(times, measured);
+    if slow.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "these tests took more than {DRIFT_FACTOR} times their time in {TIMES}:\n{}\nshrink them under cfg(miri), or record their time with `cargo xtask miri-times` on this run's junit.xml",
+        slow.join("\n")
+    )
+    .into())
+}
+
+/// Each measured test slower than `DRIFT_FACTOR` times its listed time (at
+/// least `UNLISTED_DRIFT_SECONDS`), or than `UNLISTED_DRIFT_SECONDS` if
+/// `TIMES` does not list it.
+fn drifted(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) -> Vec<String> {
+    measured
+        .iter()
+        .filter_map(|(test @ (binary, name), seconds)| {
+            let listed = times.get(test).map(|&listed| f64::from(listed));
+            let allowed = listed.map_or(UNLISTED_DRIFT_SECONDS, |listed| {
+                DRIFT_FACTOR * listed.max(UNLISTED_DRIFT_SECONDS)
+            });
+            let was = listed.map_or_else(
+                || "not listed".into(),
+                |listed| format!("listed {listed:.0} s"),
+            );
+            (*seconds > allowed).then(|| format!("  {binary} {name}: {seconds:.0} s, {was}"))
+        })
+        .collect()
+}
+
+/// `cargo xtask big-endian [--since <rev>]`: the format libraries' tests
+/// under Miri on a big-endian target, so that a test that checks the bytes
+/// of a number written or read in the host's order fails on every runner.
+/// `--since <rev>` keeps only the libraries the changes since `rev` reach.
+pub fn big_endian(args: &[String]) -> Result {
+    let selected = match args {
+        [] => BIG_ENDIAN_PACKAGES.to_vec(),
+        [flag, since] if flag == "--since" => touched::packages(since, BIG_ENDIAN_PACKAGES)?,
+        _ => return Err(format!("big-endian takes only --since <rev>\n\n{USAGE}").into()),
+    };
+    if selected.is_empty() {
+        println!("big-endian: no change reaches a format library");
+        return Ok(());
+    }
+    let toolchain = nightly_toolchain();
+    let mut tests = nightly_cargo(&toolchain);
+    tests.args([
+        "miri",
+        "test",
+        "--no-fail-fast",
+        "--target",
+        BIG_ENDIAN_TARGET,
+    ]);
+    for package in selected {
+        tests.args(["--package", package]);
+    }
+    run(&mut tests).map_err(|error| {
+        format!("{error}\nif a tool is missing: rustup toolchain install {toolchain} --component miri,rust-src").into()
+    })
+}
+
 /// `cargo xtask miri-packages <rev>`: the packages with Miri tests that
 /// the changes since `rev` reach, on one line, empty if none.
 pub fn print_reached(args: &[String]) -> Result {
     let [since] = args else {
         return Err(format!("miri-packages takes one revision\n\n{USAGE}").into());
     };
-    println!("{}", touched::packages(since, &PACKAGES)?.join(" "));
+    println!("{}", touched::packages(since, PACKAGES)?.join(" "));
     Ok(())
 }
 
@@ -413,6 +523,45 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_test_twice_as_slow_as_listed_is_named() {
+        let times = BTreeMap::from([
+            (test("adkos-fs", "listed"), 100),
+            (test("adkos-fs", "short"), 34),
+        ]);
+        let measured = [
+            (test("adkos-fs", "listed"), 200.0),
+            (test("adkos-fs", "listed"), 201.0),
+            (test("adkos-fs", "short"), 200.0),
+            (test("adkos-fs", "short"), 201.0),
+            (test("adkos-fs", "new"), 100.0),
+            (test("adkos-fs", "new_and_slow"), 101.0),
+        ];
+        assert_eq!(
+            drifted(&times, &measured),
+            [
+                "  adkos-fs listed: 201 s, listed 100 s",
+                "  adkos-fs short: 201 s, listed 34 s",
+                "  adkos-fs new_and_slow: 101 s, not listed",
+            ]
+        );
+        assert!(check_drift(&times, &measured[..1]).is_ok());
+        assert!(check_drift(&times, &measured).is_err());
+    }
+
+    #[test]
+    fn drift_is_caught_well_before_the_limit() {
+        assert!(DRIFT_FACTOR < f64::from(u32::try_from(LIMIT_FACTOR).unwrap()));
+        assert!(
+            UNLISTED_DRIFT_SECONDS * 3.0
+                <= f64::from(u32::try_from(DEFAULT_LIMIT_MINUTES * 60).unwrap())
+        );
+        assert!(
+            DRIFT_FACTOR * UNLISTED_DRIFT_SECONDS
+                < f64::from(u32::try_from(DEFAULT_LIMIT_MINUTES * 60).unwrap())
+        );
+    }
+
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
     }
@@ -605,6 +754,58 @@ mod tests {
             assert!(read_times(bad).is_err(), "{bad}");
         }
         assert!(junit_times(r#"<testcase name="t" time="1"/>"#).is_err());
+    }
+
+    /// The most seconds one test may take under Miri on a ci-full runner, a
+    /// third of `MAX_LIMIT_MINUTES`, so a runner three times slower than the
+    /// slowest measured still ends it: a test past it shrinks its cases under
+    /// `cfg(miri)`, as the others do, or splits.
+    const MAX_SECONDS: u64 = MAX_LIMIT_MINUTES * 60 / LIMIT_FACTOR;
+
+    /// The tests `TIMES` still lists past `MAX_SECONDS`, by binary id and name,
+    /// in Known debt; the list only shrinks.
+    const OVER_MAX_SECONDS: &[(&str, &str)] = &[
+        (
+            "adkos-fs",
+            "tests::a_failed_write_cannot_replay_an_older_journal_into_force",
+        ),
+        (
+            "adkos-fs",
+            "tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_0",
+        ),
+        (
+            "adkos-tpm",
+            "genuine::tests::a_manufacturers_ek_certificate_proves_its_key",
+        ),
+        (
+            "adkos-tpm",
+            "genuine::tests::too_many_offered_cas_or_a_cut_root_are_refused",
+        ),
+    ];
+
+    #[test]
+    fn no_test_takes_more_than_a_third_of_the_longest_limit() -> Result {
+        let times = read_times(&std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("miri-times.txt"),
+        )?)?;
+        let over: Vec<(&str, &str)> = times
+            .iter()
+            .filter(|(_, seconds)| u64::from(**seconds) > MAX_SECONDS)
+            .map(|((binary, name), _)| (binary.as_str(), name.as_str()))
+            .collect();
+        for test in &over {
+            assert!(
+                OVER_MAX_SECONDS.contains(test),
+                "{test:?} takes over {MAX_SECONDS} s under Miri: shrink it under `cfg(miri)`"
+            );
+        }
+        for test in OVER_MAX_SECONDS {
+            assert!(
+                over.contains(test),
+                "{test:?} is back under {MAX_SECONDS} s: take it out of `OVER_MAX_SECONDS`"
+            );
+        }
+        Ok(())
     }
 
     #[test]

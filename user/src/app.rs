@@ -141,7 +141,7 @@ impl Network {
                     error => error,
                 }
             })?;
-        let handle = Handle(answer.channel.0);
+        let handle = Handle(answer.channel.raw());
         let lane = Lane::open(handle.raw())?;
         Ok(Self(handle, lane))
     }

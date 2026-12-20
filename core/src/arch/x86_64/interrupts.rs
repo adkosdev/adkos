@@ -1,7 +1,5 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
-//!
-//! Size: at most 286 code lines
 
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
@@ -141,7 +139,7 @@ global_asm!(
     ".p2align 4",
     ".global adkos_device_stubs",
     "adkos_device_stubs:",
-    ".irp vector, 48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63",
+    ".irp vector, 48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64",
     "device_stub \\vector",
     ".endr",
     "4:",
@@ -181,6 +179,13 @@ pub const TIMER_VECTOR: u8 = 32;
 pub const SPURIOUS_VECTOR: u8 = 255;
 const FIRST_DEVICE: u8 = 48;
 const DEVICES: usize = 16;
+/// Sent by `apic::kick` to a halted CPU when a thread becomes ready; its
+/// stub follows the device stubs.
+pub const RESCHEDULE_VECTOR: u8 = FIRST_DEVICE + DEVICES as u8;
+const _: () = assert!(
+    RESCHEDULE_VECTOR == 64,
+    "the device stubs' list ends with 64"
+);
 
 static OWNERS: [AtomicU32; DEVICES] = [const { AtomicU32::new(0) }; DEVICES];
 static PENDING: [AtomicBool; DEVICES] = [const { AtomicBool::new(false) }; DEVICES];
@@ -201,6 +206,11 @@ pub fn take(vector: u32) -> bool {
 }
 
 extern "sysv64" fn device(vector: u32) {
+    if vector == u32::from(RESCHEDULE_VECTOR) {
+        super::apic::end_of_interrupt();
+        crate::scheduler::run_if_idle();
+        return;
+    }
     let slot = vector.wrapping_sub(u32::from(FIRST_DEVICE)) as usize;
     if let (Some(pending), Some(owner)) = (PENDING.get(slot), OWNERS.get(slot)) {
         pending.store(true, Ordering::Release);
@@ -208,6 +218,7 @@ extern "sysv64" fn device(vector: u32) {
         let owner = owner.load(Ordering::Acquire);
         if owner != 0 {
             crate::scheduler::wake(owner);
+            crate::scheduler::kick_halted();
             crate::scheduler::run_if_idle();
         }
     } else {
@@ -260,7 +271,7 @@ pub fn load() {
             INTERRUPT_GATE,
         );
         let devices = (&raw const adkos_device_stubs).addr() as u64;
-        for (slot, entry) in entries[usize::from(FIRST_DEVICE)..][..DEVICES]
+        for (slot, entry) in entries[usize::from(FIRST_DEVICE)..=usize::from(RESCHEDULE_VECTOR)]
             .iter_mut()
             .enumerate()
         {

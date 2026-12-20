@@ -5,8 +5,6 @@
 //! events.
 //!
 //! Attack: pending COB-6, mutants over the crate, every survivor killed
-//!
-//! Size: at most 91 code lines
 
 /// Bits 51:12 of an entry or event: the address of a 4 KiB page.
 pub(super) const FRAME: u64 = 0x000f_ffff_ffff_f000;
