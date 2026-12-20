@@ -2,6 +2,7 @@ extern crate std;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use std::vec;
 use std::vec::Vec;
 
@@ -161,6 +162,17 @@ impl Random {
     }
 }
 
+/// Zeroes the argument words call `number` does not read, in seven rounds of
+/// eight, so the calls are reached past the check that refuses them.
+fn mostly_spare_zero(random: &mut Random, number: u64, mut arguments: [u64; 4]) -> [u64; 4] {
+    if !random.next().is_multiple_of(8) {
+        for word in arguments.iter_mut().skip(call::arguments(number)) {
+            *word = 0;
+        }
+    }
+    arguments
+}
+
 const VALUES: [u64; 19] = [
     0,
     1,
@@ -193,41 +205,77 @@ const STEP_ROUNDS: usize = 1_000;
 /// fuzzer's huge counts into a loop that never ends, or let state pile up
 /// until every round is slower than the last; this turns both into a failure
 /// that names the fuzzer instead of a test that never returns. The limit is
-/// on the pace, not on the whole run, so a slow build (a sanitizer, coverage,
-/// a slow runner) never trips it.
+/// on the pace, not on the whole run, so after the first step a slow build
+/// (a sanitizer, coverage, a slow runner) never trips it.
 const SLOWDOWN: u32 = 20;
-const STEP_FLOOR: std::time::Duration = std::time::Duration::from_secs(2);
+const STEP_FLOOR: Duration = Duration::from_secs(2);
 
-/// Runs `work`, which counts each round it finishes in the counter it is
-/// given, and fails if a step of [`STEP_ROUNDS`] takes longer than
-/// [`SLOWDOWN`] times the fastest one and [`STEP_FLOOR`]; a thread left
-/// looping ends with the test process. Miri, which runs the fuzzer shrunk
-/// and far slower, runs `work` directly.
+/// The time the first step may take: there is no fastest step to compare it
+/// with yet, and the loop that never ends may be in the first rounds.
+const FIRST_STEP: Duration = Duration::from_secs(30);
+
+/// How long the step under way may take, given the fastest one so far.
+fn step_limit(fastest: Option<Duration>, first_step: Duration) -> Duration {
+    fastest.map_or(first_step, |fastest| {
+        fastest.saturating_mul(SLOWDOWN).max(STEP_FLOOR)
+    })
+}
+
+/// Runs `work` under [`paced`] with [`FIRST_STEP`] for its first step. Miri,
+/// which runs the fuzzer shrunk and far slower, runs `work` directly.
 fn finishes_rounds(work: fn(&AtomicUsize)) {
     if cfg!(miri) {
         return work(&AtomicUsize::new(0));
     }
+    paced(work, FIRST_STEP);
+}
+
+/// Runs `work`, which counts each round it finishes in the counter it is
+/// given, and fails if a step of [`STEP_ROUNDS`] takes longer than
+/// [`step_limit`] allows; a thread left looping ends with the test process.
+fn paced(work: fn(&AtomicUsize), first_step: Duration) {
     let rounds = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&rounds);
     let worker = std::thread::spawn(move || work(&counted));
-    let (mut seen, mut since) = (0_usize, std::time::Instant::now());
-    let mut fastest = std::time::Duration::MAX;
+    let (mut seen, mut since) = (0_usize, Instant::now());
+    let mut fastest: Option<Duration> = None;
     while !worker.is_finished() {
         let now = rounds.load(Ordering::Relaxed);
         if now >= seen.saturating_add(STEP_ROUNDS) {
-            fastest = fastest.min(since.elapsed());
-            (seen, since) = (now, std::time::Instant::now());
+            let took = since.elapsed();
+            fastest = Some(fastest.map_or(took, |fastest| fastest.min(took)));
+            (seen, since) = (now, Instant::now());
         }
-        let limit = fastest.saturating_mul(SLOWDOWN).max(STEP_FLOOR);
+        let limit = step_limit(fastest, first_step);
         assert!(
             since.elapsed() < limit,
             "the fuzzer took over {limit:?} for {STEP_ROUNDS} rounds after round {seen}, its fastest took {fastest:?}: a loop that never ends or a state that keeps growing"
         );
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
     }
     if let Err(panic) = worker.join() {
         std::panic::resume_unwind(panic);
     }
+}
+
+#[test]
+fn the_first_step_has_a_limit_of_its_own_and_later_ones_follow_the_fastest() {
+    let second = Duration::from_secs(1);
+    assert_eq!(step_limit(None, FIRST_STEP), FIRST_STEP);
+    assert_eq!(step_limit(Some(second / 1000), FIRST_STEP), STEP_FLOOR);
+    assert_eq!(step_limit(Some(second), FIRST_STEP), second * SLOWDOWN);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "leaves a thread running, which Miri reports")]
+#[should_panic(expected = "took over 200ms for 1000 rounds after round 0")]
+fn a_loop_that_never_ends_in_the_first_rounds_is_cut() {
+    let stuck_in_its_first_step = |_: &AtomicUsize| {
+        loop {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    paced(stuck_in_its_first_step, Duration::from_millis(200));
 }
 
 #[test]
@@ -294,6 +342,7 @@ fn random_system_calls_never_panic_or_leak() {
             match random.next() % 32 {
                 0 => {
                     let number = random.next() % CALLS;
+                    let arguments = mostly_spare_zero(&mut random, number, arguments);
                     if let Outcome::Return(result) =
                         system.syscall(caller, &mut machine, number, arguments)
                     {
@@ -308,8 +357,11 @@ fn random_system_calls_never_panic_or_leak() {
                         let at = head.wrapping_add(step) % queue::SLOTS;
                         let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
                         machine.store(entry, step);
-                        machine.store(entry + 1, random.next() % CALLS);
-                        for (offset, value) in (2..).zip([(); 4].map(|()| random.pick(&VALUES))) {
+                        let number = random.next() % CALLS;
+                        machine.store(entry + 1, number);
+                        let arguments = [(); 4].map(|()| random.pick(&VALUES));
+                        let arguments = mostly_spare_zero(&mut random, number, arguments);
+                        for (offset, value) in (2..).zip(arguments) {
                             machine.store(entry + offset, value);
                         }
                         machine.store(0, head.wrapping_add(step + 1));

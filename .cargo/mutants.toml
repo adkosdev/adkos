@@ -4,10 +4,12 @@
 # file of the kernel and the libraries (see `mutants` in ci-full.yml), so
 # code outside this list does not merge with mutants alive either.
 # A test run may take four minutes before it counts as a hang. The kernel
-# fuzzer fails once it finishes no round for 30 s (`STALL_SECONDS`), so a
-# mutant that makes it loop fails it and counts as caught instead of timing
-# out; a mutant that only slows it down (an expiry sweep on every call takes
-# it from 6 to about 50 s) has room to finish and be caught by other tests.
+# fuzzer fails once a thousand of its rounds take far longer than its fastest
+# thousand, or its first thousand take over 30 s (`paced` in
+# kernel/src/process/fuzz.rs), so a mutant that makes it loop fails it and
+# counts as caught instead of timing out; a mutant that only slows it down
+# (an expiry sweep on every call takes it from 6 to about 50 s) has room to
+# finish and be caught by other tests.
 minimum_test_timeout = 240
 
 examine_globs = [
