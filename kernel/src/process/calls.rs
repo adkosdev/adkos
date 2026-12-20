@@ -23,6 +23,9 @@ impl<L: Locks> System<L> {
             return Outcome::Killed;
         }
         let number = speculation::below(number, CALLS).unwrap_or(u64::MAX);
+        if !call::unused_are_zero(number, &arguments) {
+            return Outcome::Return(Error::BadCall.code());
+        }
         let result = match number {
             call::EXIT => return Outcome::Exit(arguments[0]),
             call::SUBMIT => return self.submit(id, user),
@@ -102,6 +105,9 @@ impl<L: Locks> System<L> {
     ) -> Outcome {
         if self.doomed.contains(&id) {
             return Outcome::Killed;
+        }
+        if !call::unused_are_zero(number, &[first, second, third, fourth]) {
+            return Outcome::Return(Error::BadCall.code());
         }
         let mut call = Call { id, user };
         if self.expiry != FOREVER {

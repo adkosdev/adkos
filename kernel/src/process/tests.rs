@@ -294,6 +294,27 @@ fn call(system: &mut System, user: &mut User, id: u32, number: u64, arguments: [
 }
 
 #[test]
+fn every_call_refuses_a_nonzero_argument_it_does_not_read() {
+    for number in 0..CALLS {
+        for spare in call::arguments(number)..4 {
+            let (mut system, mut user) = system();
+            let mut arguments = [0; 4];
+            arguments[spare] = 1;
+            let outcome = if matches!(number, call::QUEUE | call::SUBMIT) {
+                system.syscall(A, &mut user, number, arguments)
+            } else {
+                submit(&mut system, &mut user, A, number, arguments)
+            };
+            assert_eq!(
+                outcome,
+                Outcome::Return(Error::BadCall.code()),
+                "call {number}, argument {spare}"
+            );
+        }
+    }
+}
+
+#[test]
 fn reads_the_boot_log_only_through_a_log_handle_with_the_read_right() {
     let (mut system, mut user) = system();
     let log = system

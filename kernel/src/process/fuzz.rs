@@ -162,6 +162,17 @@ impl Random {
     }
 }
 
+/// Zeroes the argument words call `number` does not read, in seven rounds of
+/// eight, so the calls are reached past the check that refuses them.
+fn mostly_spare_zero(random: &mut Random, number: u64, mut arguments: [u64; 4]) -> [u64; 4] {
+    if !random.next().is_multiple_of(8) {
+        for word in arguments.iter_mut().skip(call::arguments(number)) {
+            *word = 0;
+        }
+    }
+    arguments
+}
+
 const VALUES: [u64; 19] = [
     0,
     1,
@@ -331,6 +342,7 @@ fn random_system_calls_never_panic_or_leak() {
             match random.next() % 32 {
                 0 => {
                     let number = random.next() % CALLS;
+                    let arguments = mostly_spare_zero(&mut random, number, arguments);
                     if let Outcome::Return(result) =
                         system.syscall(caller, &mut machine, number, arguments)
                     {
@@ -345,8 +357,11 @@ fn random_system_calls_never_panic_or_leak() {
                         let at = head.wrapping_add(step) % queue::SLOTS;
                         let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
                         machine.store(entry, step);
-                        machine.store(entry + 1, random.next() % CALLS);
-                        for (offset, value) in (2..).zip([(); 4].map(|()| random.pick(&VALUES))) {
+                        let number = random.next() % CALLS;
+                        machine.store(entry + 1, number);
+                        let arguments = [(); 4].map(|()| random.pick(&VALUES));
+                        let arguments = mostly_spare_zero(&mut random, number, arguments);
+                        for (offset, value) in (2..).zip(arguments) {
                             machine.store(entry + offset, value);
                         }
                         machine.store(0, head.wrapping_add(step + 1));
