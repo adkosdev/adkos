@@ -78,12 +78,17 @@ const TIMES: &str = "xtask/miri-times.txt";
 /// for runners slower than the slowest one measured.
 const LIMIT_FACTOR: u64 = 3;
 
-/// How many times its listed time, or `LISTED_SECONDS` for a test `TIMES`
-/// does not list, a test may take before the run fails and asks for its
-/// time to be measured again: well under `LIMIT_FACTOR`, so a test that
-/// slows down is caught in the change that slows it, not when it reaches its
-/// limit in a later one.
+/// How many times its listed time a test may take before a run whose tests
+/// all passed fails and asks for its time to be measured again: under
+/// `LIMIT_FACTOR`, so a test that slows down is caught in the change that
+/// slows it, not when it reaches its limit in a later one, and above the
+/// spread between runners (at most 1.4 times).
 const DRIFT_FACTOR: f64 = 2.0;
+
+/// The seconds a test `TIMES` does not list may take before the run asks
+/// for its time to be listed: a third of `DEFAULT_LIMIT_MINUTES`, as
+/// `MAX_SECONDS` is of the longest limit.
+const UNLISTED_DRIFT_SECONDS: f64 = 100.0;
 
 /// The minutes any test may take, as `.config/nextest.toml` sets them.
 const DEFAULT_LIMIT_MINUTES: u64 = 5;
@@ -210,11 +215,11 @@ pub fn miri(options: &Options) -> Result {
         )
         .into())
     };
-    let tested = if report.exists() {
-        tested.and(check_drift(&times, &junit_times(&read(&report)?)?))
-    } else {
-        tested
-    };
+    let tested = tested.and_then(|()| {
+        let junit = read(&report)
+            .map_err(|error| format!("{error}: the run left no JUnit report to time its tests"))?;
+        check_drift(&times, &junit_times(&junit)?)
+    });
     if options.shard.is_some_and(|shard| shard.index > 0) {
         return tested;
     }
@@ -238,13 +243,13 @@ fn check_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) -> Result 
 }
 
 /// Each measured test slower than `DRIFT_FACTOR` times its listed time, or
-/// than `DRIFT_FACTOR` times `LISTED_SECONDS` if `TIMES` does not list it.
+/// than `UNLISTED_DRIFT_SECONDS` if `TIMES` does not list it.
 fn drifted(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) -> Vec<String> {
     measured
         .iter()
         .filter_map(|(test @ (binary, name), seconds)| {
             let listed = times.get(test).map(|&listed| f64::from(listed));
-            let allowed = DRIFT_FACTOR * listed.unwrap_or(LISTED_SECONDS);
+            let allowed = listed.map_or(UNLISTED_DRIFT_SECONDS, |listed| DRIFT_FACTOR * listed);
             let was = listed.map_or_else(
                 || "not listed".into(),
                 |listed| format!("listed {listed:.0} s"),
@@ -518,14 +523,14 @@ mod tests {
         let measured = [
             (test("adkos-fs", "listed"), 200.0),
             (test("adkos-fs", "listed"), 201.0),
-            (test("adkos-fs", "new"), 60.0),
-            (test("adkos-fs", "new_and_slow"), 61.0),
+            (test("adkos-fs", "new"), 100.0),
+            (test("adkos-fs", "new_and_slow"), 101.0),
         ];
         assert_eq!(
             drifted(&times, &measured),
             [
                 "  adkos-fs listed: 201 s, listed 100 s",
-                "  adkos-fs new_and_slow: 61 s, not listed",
+                "  adkos-fs new_and_slow: 101 s, not listed",
             ]
         );
         assert!(check_drift(&times, &measured[..1]).is_ok());
@@ -535,6 +540,10 @@ mod tests {
     #[test]
     fn drift_is_caught_well_before_the_limit() {
         assert!(DRIFT_FACTOR < f64::from(u32::try_from(LIMIT_FACTOR).unwrap()));
+        assert!(
+            UNLISTED_DRIFT_SECONDS * 3.0
+                <= f64::from(u32::try_from(DEFAULT_LIMIT_MINUTES * 60).unwrap())
+        );
     }
 
     fn options(text: &str) -> Vec<String> {
