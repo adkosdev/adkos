@@ -1,5 +1,5 @@
 use super::rust::{PROOF_BODY, PROOF_UNWIND, camel, literal};
-use super::{compile, registry};
+use super::{compile, is_protocol, registry};
 
 /// The protocols a test protocol's handles may name.
 const KNOWN: &[&str] = &["file"];
@@ -280,6 +280,7 @@ fn a_format_refuses_what_a_record_cannot_carry() {
             "union U { @1 h: handle; }",
             "a record cannot carry a handle",
         ),
+        ("struct S { s: S?; }", "S is not a type declared above"),
         (
             "struct S { r: ref<T>; }",
             "T is not a struct declared above",
@@ -302,6 +303,8 @@ fn a_format_refuses_what_a_record_cannot_carry() {
         assert!(message.ends_with(expected), "{body}: {message}");
     }
     assert!(error("format Demo @since(1) {}").ends_with("Demo is not a valid format name"));
+    assert!(!is_protocol(&format("struct S {}")));
+    assert!(is_protocol(&wrap("")));
     assert!(
         error(&wrap("struct P {}\nstruct S { r: ref<P>; }"))
             .ends_with("only the records of a format hold a ref")

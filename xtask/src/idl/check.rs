@@ -329,6 +329,9 @@ pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<C
             }
         }
     }
+    if context.format {
+        no_handles(protocol, &context)?;
+    }
     Ok(context)
 }
 
@@ -418,21 +421,30 @@ fn start(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<Conte
     Ok(context)
 }
 
-/// A format has no methods, so no lane either, and its records travel
-/// without handles: no field can hold one.
+/// A format has no methods, so no lane either.
 fn records(protocol: &Protocol) -> Result<(), Error> {
     for decl in &protocol.decls {
         let (at, problem) = match decl {
             Decl::Method(method) => (method.at, "a format has no methods"),
             Decl::Lane { at, .. } => (*at, "a format has no lane"),
-            Decl::Struct { name, at, .. } | Decl::Union { name, at, .. }
-                if handles(protocol, &Type::Named(name.clone())) =>
-            {
-                (*at, "a record cannot carry a handle")
-            }
             _ => continue,
         };
         return Err(Error::at(at, problem.into()));
+    }
+    Ok(())
+}
+
+/// A record travels without handles: no type of a format can hold one.
+fn no_handles(protocol: &Protocol, context: &Context) -> Result<(), Error> {
+    for decl in &protocol.decls {
+        if let Decl::Struct { name, at, .. } | Decl::Union { name, at, .. } = decl
+            && context
+                .types
+                .get(name)
+                .is_some_and(|shape| shape.handles > 0)
+        {
+            return Err(Error::at(*at, "a record cannot carry a handle".into()));
+        }
     }
     Ok(())
 }
