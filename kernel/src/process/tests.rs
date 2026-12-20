@@ -3998,39 +3998,40 @@ fn outside_test_mode_children_alive_together_share_their_parents_audit_line() {
 /// Whether each channel end lists exactly the processes whose wait names
 /// it, each once.
 pub(super) fn waiters_match(system: &System) -> bool {
-    let listed = |id: usize, end: usize| {
+    let listed_times = |id: usize, end: usize, waiter: u32| {
         system
             .channels
             .get(id)
             .and_then(Option::as_ref)
-            .map_or_else(Vec::new, |channel| {
-                channel.with(|channel| channel.waiters[end].clone())
+            .map_or(0, |channel| {
+                channel.with(|channel| {
+                    channel.waiters[end]
+                        .iter()
+                        .filter(|&&listed| listed == waiter)
+                        .count()
+                })
             })
     };
     let every_wait_is_listed_once = system.waiting.iter().all(|(&waiter, objects)| {
         objects.iter().all(|&object| match object {
-            Object::Channel { id, end } => {
-                listed(id, end)
-                    .iter()
-                    .filter(|&&listed| listed == waiter)
-                    .count()
-                    == 1
-            }
+            Object::Channel { id, end } => listed_times(id, end, waiter) == 1,
             _ => true,
         })
     });
+    let waits_on = |waiter: &u32, id: usize, end: usize| {
+        system
+            .waiting
+            .get(waiter)
+            .is_some_and(|objects| objects.contains(&Object::Channel { id, end }))
+    };
     let every_listed_waits = system.channels.iter().enumerate().all(|(id, channel)| {
         channel.iter().all(|channel| {
-            (0..2).all(|end| {
-                channel
-                    .with(|channel| channel.waiters[end].clone())
-                    .iter()
-                    .all(|waiter| {
-                        system
-                            .waiting
-                            .get(waiter)
-                            .is_some_and(|objects| objects.contains(&Object::Channel { id, end }))
-                    })
+            channel.with(|channel| {
+                (0..2).all(|end| {
+                    channel.waiters[end]
+                        .iter()
+                        .all(|waiter| waits_on(waiter, id, end))
+                })
             })
         })
     });
