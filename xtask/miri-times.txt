@@ -20,7 +20,8 @@
 199 adkos-crypto tests::xts_matches_openssl_and_round_trips
 282 adkos-crypto unproven::tests::p384_signatures_check_under_their_key_and_hash_only
 549 adkos-crypto unproven::tests::p521_signatures_check_under_their_key_and_hash_only
-624 adkos-crypto verify::tests::ecdsa_signatures_check_with_their_own_hash_and_key_only
+420 adkos-crypto verify::tests::an_ecdsa_signature_under_another_hash_body_or_key_fails
+210 adkos-crypto verify::tests::ecdsa_signatures_check_with_their_own_hash_and_key_only
 117 adkos-crypto verify::tests::rsa_keys_outside_the_limits_fail
 159 adkos-crypto verify::tests::rsa_signatures_changed_or_out_of_range_fail
 443 adkos-crypto verify::tests::rsa_signatures_check_with_their_own_hash_only
@@ -127,9 +128,9 @@
 149 adkos-sign tests::hybrid_keys_and_signatures_interoperate
 412 adkos-tpm endorsement::tests::a_credential_is_made_as_the_specification_makes_it
 482 adkos-tpm genuine::tests::a_chain_to_another_root_or_none_is_refused
-1112 adkos-tpm genuine::tests::a_changed_or_cut_certificate_is_refused
+400 adkos-tpm genuine::tests::a_changed_or_cut_certificate_is_refused
 741 adkos-tpm genuine::tests::a_manufacturers_ek_certificate_proves_its_key
-1315 adkos-tpm genuine::tests::a_p384_or_p521_ca_is_checked_only_with_unproven_code
+500 adkos-tpm genuine::tests::a_p384_or_p521_ca_is_checked_only_with_unproven_code
 421 adkos-tpm genuine::tests::a_root_named_in_printable_strings_reaches_a_ca_that_names_it_in_utf8
 347 adkos-tpm genuine::tests::a_signature_neither_mode_checks_is_unsupported
 491 adkos-tpm genuine::tests::an_ek_certificate_signed_over_sha384_proves_its_key
@@ -137,8 +138,10 @@
 555 adkos-tpm genuine::tests::an_expired_ca_of_the_same_name_hides_no_p384_chain
 253 adkos-tpm genuine::tests::known_cas_need_not_be_offered_and_do_not_count_as_offered
 750 adkos-tpm genuine::tests::too_many_offered_cas_or_a_cut_root_are_refused
+300 adkos-tpm genuine::tests::unproven_code_still_calls_a_p256_chain_proven_and_refuses_a_wrong_ca
 38 adkos-tpm manufacturers::tests::anchors_have_names_of_their_own
-690 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification
+360 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification_with_sha256
+360 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification_with_sha384
 41 adkos-user report::tests::finds_the_reports_zone_in_the_partition_table
 56 adkos-vault account::tests::a_counter_of_the_wrong_size_is_tampering
 98 adkos-vault account::tests::a_missing_record_is_not_found_and_not_counted

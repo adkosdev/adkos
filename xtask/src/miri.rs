@@ -750,10 +750,6 @@ mod tests {
     /// in Known debt; the list only shrinks.
     const OVER_MAX_SECONDS: &[(&str, &str)] = &[
         (
-            "adkos-crypto",
-            "verify::tests::ecdsa_signatures_check_with_their_own_hash_and_key_only",
-        ),
-        (
             "adkos-fs",
             "tests::a_failed_write_cannot_replay_an_older_journal_into_force",
         ),
@@ -763,23 +759,11 @@ mod tests {
         ),
         (
             "adkos-tpm",
-            "genuine::tests::a_changed_or_cut_certificate_is_refused",
-        ),
-        (
-            "adkos-tpm",
             "genuine::tests::a_manufacturers_ek_certificate_proves_its_key",
         ),
         (
             "adkos-tpm",
-            "genuine::tests::a_p384_or_p521_ca_is_checked_only_with_unproven_code",
-        ),
-        (
-            "adkos-tpm",
             "genuine::tests::too_many_offered_cas_or_a_cut_root_are_refused",
-        ),
-        (
-            "adkos-tpm",
-            "tests::the_salt_session_key_and_mask_match_the_specification",
         ),
     ];
 
