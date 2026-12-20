@@ -79,6 +79,10 @@ fn bad_lane_is_ended() -> bool {
     };
     let ended = Lane::offer(channel, memory).is_ok()
         && wait(channel, &mut [0; MAX_MESSAGE]) == Err(Error::PeerClosed);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the result is whether the peer closed first; closing our end after it cannot change that"
+    )]
     let _ = close(channel);
     ended
 }
@@ -88,5 +92,5 @@ fn network_channel() -> Result<u64, Error> {
     let request = socket::Request::Network(socket::NetworkRequest::default());
     let answer: socket::NetworkResponse =
         socket::call(PARENT, &request, &mut buffer, &mut slot).map_err(socket::error)?;
-    Ok(answer.channel.0)
+    Ok(answer.channel.raw())
 }

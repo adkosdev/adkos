@@ -5,6 +5,10 @@
     clippy::arithmetic_side_effects,
     reason = "host build tool that reads only the repository"
 )]
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "host build tool: it writes to strings, cleans up and stops QEMU on a best-effort basis, and checks what a dropped read or write meant at the next step"
+)]
 
 mod age;
 mod attack_map;
@@ -15,12 +19,15 @@ mod chaos;
 mod clocks;
 #[cfg(test)]
 mod deadlines;
+mod discarded;
 mod doc_lines;
+mod ek;
 mod fail_open;
 mod fat;
 mod guarantees;
 mod hidden_chars;
 mod idl;
+mod included_code;
 mod jump_tables;
 mod kani;
 mod limits;
@@ -28,9 +35,12 @@ mod markers;
 mod miri;
 mod nightly;
 mod outdated;
+mod ports;
 mod power_cuts;
 mod qemu;
 mod raw_bytes;
+#[cfg(test)]
+mod registries;
 mod release;
 mod report;
 mod scenarios;
@@ -39,6 +49,7 @@ mod secrets;
 mod shared_lists;
 mod size;
 mod slots;
+mod test_modules;
 mod touched;
 mod tracked;
 mod unsafe_ledger;
@@ -66,6 +77,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask miri [--shard <n>/<count>] [--since <rev>]
        cargo xtask miri-packages <rev>
        cargo xtask miri-times <junit.xml>...
+       cargo xtask big-endian [--since <rev>]
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
        cargo xtask release --root-public <file>
@@ -114,7 +126,7 @@ commands:
              an entry names no real test, or a crate not allowed unsafe does
              not forbid it
   guarantees fail if a guarantee of the security model has no entry in
-             docs/guarantees.md, or an entry names a test that does not exist
+             docs/guarantees/, or an entry names a test that does not exist
              or has no test
   attack-map fail if a source file or an on-disk format has no fuzz target,
              mutants or proof, no reason why outside input never reaches it,
@@ -148,11 +160,16 @@ commands:
   miri-packages
              print the packages with Miri tests that the changes since rev reach
   miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload
+  big-endian run the tests of the format libraries under Miri on s390x, a big-endian target
+             (needs the nightly miri and rust-src components); `--since <rev>` keeps only
+             the libraries that the changes since rev reach
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
-  mutants    find parser and handle changes that no test notices (needs cargo-mutants)
-  loom       explore every interleaving of the shared-memory ring and the kernel spin lock under Loom
+  mutants    find parser and handle changes that no test notices (needs cargo-mutants);
+             options go to cargo-mutants, and each process gets at most 4 GiB of heap
+  loom       explore every interleaving of the shared-memory ring, the kernel spin lock and
+             the scheduler's halted-CPU marks under Loom
   timing     check in a release build that every primitive that handles a secret takes the same time for every input
   sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
              the nightly rust-src component)
@@ -163,10 +180,10 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, hidden characters, doc lines, idl --check,
-             size, guarantees, limits, power cuts, attack map, lint, deny,
-             unused, vet, build-time and host unit tests: minutes, for every
-             pull request
+  ci-fast    conflict markers, hidden characters, doc lines, port use,
+             idl --check, size, guarantees, limits, power cuts, attack map,
+             lint, deny, unused, vet, build-time and host unit tests: minutes,
+             for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -204,7 +221,7 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
     },
     nightly::Stage {
         name: "mutants",
-        run: mutants,
+        run: || mutants(&[]),
         details: || nightly::figures::mutants(&mutants_output()),
     },
 ];
@@ -264,7 +281,9 @@ fn execute(args: &[String]) -> Result {
                     | "bench"
                     | "miri-times"
                     | "miri-packages"
+                    | "big-endian"
                     | "size"
+                    | "mutants"
             )
         ) || command == Some("release");
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
@@ -303,12 +322,13 @@ fn execute(args: &[String]) -> Result {
         Some("outdated") => outdated::check(),
         Some("build-time") => build_time::check(),
         Some("miri") => miri::miri(&miri_options),
-        Some("miri-times") => miri::write_times(options),
         Some("miri-packages") => miri::print_reached(options),
+        Some("miri-times") => miri::write_times(options),
+        Some("big-endian") => miri::big_endian(options),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
         Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
-        Some("mutants") => mutants(),
+        Some("mutants") => mutants(options),
         Some("loom") => loom(),
         Some("timing") => timing(),
         Some("sanitize") => sanitize(),
@@ -316,21 +336,25 @@ fn execute(args: &[String]) -> Result {
         Some("age") => age::check(since(options, "age")?),
         Some("report") => report::compare(options),
         Some("ci-fast") => ci_fast(),
-        Some("ci" | "ci-full") => {
-            ci_fast()?;
-            scenarios::run_all(Profile::from_flag(false))?;
-            scenarios::run_all(Profile::from_flag(true))?;
-            scenarios::run_all(Profile::Kasan)?;
-            coverage()?;
-            miri::miri(&miri::Options::default())?;
-            loom()?;
-            timing()?;
-            fuzz(SHORT_FUZZ_SECONDS)?;
-            verify(&[])
-        }
+        Some("ci" | "ci-full") => ci_full(),
         Some("nightly") => nightly::run(NIGHTLY_STAGES),
         _ => Err(USAGE.into()),
     }
+}
+
+/// Every stage of `ci-full`, one after the other.
+fn ci_full() -> Result {
+    ci_fast()?;
+    scenarios::run_all(Profile::from_flag(false))?;
+    scenarios::run_all(Profile::from_flag(true))?;
+    scenarios::run_all(Profile::Kasan)?;
+    coverage()?;
+    miri::miri(&miri::Options::default())?;
+    miri::big_endian(&[])?;
+    loom()?;
+    timing()?;
+    fuzz(SHORT_FUZZ_SECONDS)?;
+    verify(&[])
 }
 
 fn ci_fast() -> Result {
@@ -338,12 +362,18 @@ fn ci_fast() -> Result {
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
     clocks::check(&texts)?;
+    included_code::check(&texts)?;
+    test_modules::check(&texts)?;
     doc_lines::check(&texts)?;
+    ports::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     let since = std::env::var("ADKOS_SIZE_SINCE")
         .ok()
         .filter(|since| !since.is_empty());
     size::check(&build::workspace(), since.as_deref())?;
+    if let Some(since) = &since {
+        doc_lines::check_against(&build::workspace(), &texts, since)?;
+    }
     guarantees::check(&build::workspace())?;
     limits::check(&build::workspace())?;
     fail_open::check(&build::workspace())?;
@@ -384,7 +414,7 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 15] = [
+const VERIFIED: &[&str] = &[
     "libs/bootinfo",
     "libs/bytes",
     "libs/hid",
@@ -426,11 +456,7 @@ fn verified_crates(options: &[String]) -> Result<Vec<&'static str>> {
 /// Proves the crates named, or every crate of `VERIFIED` when none is. A
 /// crate that fails does not stop the others.
 fn verify(crates: &[&str]) -> Result {
-    let crates = if crates.is_empty() {
-        &VERIFIED[..]
-    } else {
-        crates
-    };
+    let crates = if crates.is_empty() { VERIFIED } else { crates };
     let failed: Vec<String> = crates
         .iter()
         .filter_map(|crate_path| prove(crate_path).err())
@@ -494,11 +520,11 @@ fn prove(crate_path: &str) -> Result {
 
 /// The other architectures, so code that only `x86_64` can build stays in the
 /// crates of `NON_PORTABLE_PACKAGES`. No image is built for them yet.
-const PORTABLE_TARGETS: [&str; 2] = ["aarch64-unknown-none", "riscv64gc-unknown-none-elf"];
+const PORTABLE_TARGETS: &[&str] = &["aarch64-unknown-none", "riscv64gc-unknown-none-elf"];
 
 /// Host packages that are not built for `PORTABLE_TARGETS`: the user runtime
 /// makes system calls in `x86_64` assembly, and xtask runs only on the host.
-const NON_PORTABLE_PACKAGES: [&str; 2] = ["adkos-user", "xtask"];
+const NON_PORTABLE_PACKAGES: &[&str] = &["adkos-user", "xtask"];
 
 /// `--package` arguments for the kernel logic and the libraries.
 fn portable_packages() -> Vec<&'static str> {
@@ -510,17 +536,23 @@ fn portable_packages() -> Vec<&'static str> {
 }
 
 /// The packages with features. Clippy reads them with every feature on and
-/// again with none, so code behind `cfg(not(feature = ...))` is read too.
-const FEATURED_PACKAGES: [&str; 4] = [
+/// again with none, so code behind `cfg(not(feature = ...))` is read too: a
+/// package built for a target of its own without features there, as its
+/// programs need that target's panic handler.
+const FEATURED_PACKAGES: &[&str] = &[
     "adkos-core",
+    "adkos-crypto",
     "adkos-kernel",
     "adkos-protocols",
+    "adkos-tpm",
+    "adkos-user",
     "adkos-wire",
 ];
 
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
     raw_bytes::check(&build::workspace())?;
+    discarded::check(&build::workspace())?;
     secrets::check(&build::workspace())?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()
@@ -530,9 +562,14 @@ fn lint() -> Result {
         .args(["clippy", "--all-targets", "--all-features"])
         .args(&host_packages)
         .args(["--", "-D", "warnings"]))?;
+    let on_a_target = |package: &&&str| {
+        build::TARGET_PACKAGES
+            .iter()
+            .any(|(target_package, _)| target_package == *package)
+    };
     let featured_host: Vec<&str> = FEATURED_PACKAGES
         .iter()
-        .filter(|package| build::HOST_PACKAGES.contains(package))
+        .filter(|package| build::HOST_PACKAGES.contains(package) && !on_a_target(package))
         .flat_map(|package| ["--package", package])
         .collect();
     run(build::cargo()
@@ -552,7 +589,7 @@ fn lint() -> Result {
             .arg("clippy")
             .args(package_and_target)
             .args(["--", "-D", "warnings"]))?;
-        if FEATURED_PACKAGES.contains(&package) {
+        if FEATURED_PACKAGES.contains(package) {
             run(build::cargo()
                 .args(["clippy", "--all-features"])
                 .args(package_and_target)
@@ -560,6 +597,15 @@ fn lint() -> Result {
         }
         run(documentation().args(package_and_target))?;
     }
+    run(build::cargo()
+        .args([
+            "check",
+            "--locked",
+            "--bins",
+            "--manifest-path",
+            "fuzz/Cargo.toml",
+        ])
+        .env("CARGO_TARGET_DIR", build::workspace().join("target")))?;
     run(&mut build::kasan_lint())
 }
 
@@ -691,7 +737,7 @@ fn timing() -> Result {
 }
 
 /// The sanitizers the host tests run under.
-const SANITIZERS: [&str; 2] = ["thread", "address"];
+const SANITIZERS: &[&str] = &["thread", "address"];
 
 /// The sanitizers instrument the standard library too, so it is rebuilt with
 /// them (`-Zbuild-std`), each into a target directory of its own. Tests
@@ -771,6 +817,11 @@ fn coverage() -> Result {
             .into()
     })
 }
+
+/// The longest one input may run before libFuzzer reports it as a hang.
+/// Its default, 1200 seconds, is longer than a whole run, so a loop that
+/// never ends would pass unseen.
+const FUZZ_INPUT_SECONDS: u32 = 10;
 
 /// The fuzz targets: one file each in `fuzz/fuzz_targets/`, named like the
 /// target, sorted by name. A new target needs no list to edit.
@@ -856,7 +907,8 @@ fn fuzz_targets_from(
         fuzz.args(["fuzz", "run", "--target", host, target])
             .args(inputs(target)?)
             .arg("--")
-            .arg(format!("-max_total_time={seconds}"));
+            .arg(format!("-max_total_time={seconds}"))
+            .arg(format!("-timeout={FUZZ_INPUT_SECONDS}"));
         run(&mut fuzz).map_err(|error| with_fuzz_hint(error.as_ref(), toolchain))?;
     }
     Ok(())
@@ -885,7 +937,7 @@ fn inputs(target: &str) -> Result<Vec<std::path::PathBuf>> {
 
 /// Crates whose public API apps build against, with their folders: the app
 /// library and the protocols generated from the IDL.
-const PUBLIC_API: [(&str, &str); 2] = [
+const PUBLIC_API: &[(&str, &str)] = &[
     ("adkos-user", "user"),
     ("adkos-protocols", "libs/protocols"),
 ];
@@ -992,15 +1044,38 @@ fn long_properties() -> Result {
         .env("POWER_CUT_MASKS", POWER_CUT_MASKS))
 }
 
-/// Which files are mutated is set in `.cargo/mutants.toml`. The lists of an
-/// earlier run are removed first, so that what is read afterwards is this
-/// run's. A failure names the mutants no test caught.
-fn mutants() -> Result {
+/// The heap a process of a mutants run may hold on Linux, in KiB. The
+/// workspace's builds and tests all pass within it; a mutant that turns a
+/// bound into a loop that allocates stops at this cap and fails alone, instead of filling the runner's memory
+/// until the runner is stopped and the log that names the mutant is lost.
+const MUTANT_HEAP_KIB: u64 = 4 * 1024 * 1024;
+
+/// Runs cargo-mutants with `options`, printing every mutant as it finishes so
+/// a run cut short still shows the last one, each process held to
+/// [`MUTANT_HEAP_KIB`] of heap. Which files are mutated is set in
+/// `.cargo/mutants.toml`. The lists of an earlier run are removed first, so
+/// that what is read afterwards is this run's. A failure names the mutants no
+/// test caught.
+fn mutants(options: &[String]) -> Result {
     let output = mutants_output();
     if output.exists() {
         std::fs::remove_dir_all(&output)?;
     }
-    run(build::cargo().arg("mutants")).map_err(|error| {
+    let cargo = build::cargo();
+    let mut command = Command::new("sh");
+    command
+        .current_dir(build::workspace())
+        .envs(
+            cargo
+                .get_envs()
+                .filter_map(|(key, value)| Some((key, value?))),
+        )
+        .arg("-c")
+        .arg(format!("ulimit -d {MUTANT_HEAP_KIB} && exec \"$0\" \"$@\""))
+        .arg(cargo.get_program())
+        .args(["mutants", "--caught", "--unviable"])
+        .args(options);
+    run(&mut command).map_err(|error| {
         let missed = nightly::figures::mutants_list(&output, "missed");
         let missed = if missed.is_empty() {
             String::new()
@@ -1042,7 +1117,7 @@ mod tests {
 
     /// Each `cfg` the workspace declares in `check-cfg`, and the pass that reads
     /// the code behind it. A new `cfg` needs a pass before it lands.
-    const CFG_PASSES: [(&str, &str); 3] = [
+    const CFG_PASSES: &[(&str, &str)] = &[
         (
             "kasan",
             "clippy of the kernel under `--cfg kasan` (`build::kasan_lint`)",
@@ -1085,7 +1160,7 @@ mod tests {
         }
         for (cfg, _) in CFG_PASSES {
             assert!(
-                names.contains(&cfg),
+                names.contains(cfg),
                 "CFG_PASSES names cfg({cfg}), which is not declared"
             );
         }
@@ -1284,6 +1359,25 @@ mod tests {
             .map_or(String::new(), |(_, value)| {
                 value.trim().trim_matches('"').to_owned()
             })
+    }
+
+    #[test]
+    fn every_workflow_runs_mutants_under_the_heap_cap() -> Result {
+        let workflows =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows");
+        for entry in std::fs::read_dir(workflows)? {
+            let path = entry?.path();
+            let text = std::fs::read_to_string(&path)?;
+            assert!(
+                !text
+                    .lines()
+                    .any(|line| !line.trim_start().starts_with('#')
+                        && line.contains("cargo mutants")),
+                "{} runs cargo mutants without `cargo xtask mutants` and its heap cap",
+                path.display()
+            );
+        }
+        Ok(())
     }
 
     #[test]

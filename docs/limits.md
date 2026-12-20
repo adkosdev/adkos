@@ -35,16 +35,18 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Pages no charge may take, kept for the kernel itself | `kernel/src/process.rs::RESERVE_PAGES` | Not tested yet |
+| Pages no charge may take, kept for the kernel itself | `kernel/src/process.rs::RESERVE_PAGES` | `kernel/src/process/tests/quotas.rs::the_free_memory_reserve_holds_against_every_charge_ten_times_over`, `kernel/src/process/tests/quotas.rs::extreme_a_million_requests_at_the_reserve_take_nothing` |
 | A launched program's share of the free memory, one in this many pages | `kernel/src/process.rs::LAUNCH_SHARE` | Not tested yet |
 | Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | Not tested yet |
-| Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | Not tested yet |
-| Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | Not tested yet |
-| Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | Not tested yet |
-| Pages of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA_PAGES` | Not tested yet |
+| Bytes of `Launch` options a caller passes, its size word included | `libs/abi/src/lib.rs::MAX_LAUNCH` | `libs/abi/src/tests.rs::launch_option_sizes_past_the_limit_or_not_whole_words_are_refused`, `kernel/src/process/tests.rs::launch_options_carry_their_size_and_zero_anything_newer` |
+| Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
+| Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | `kernel/src/process/tests/quotas.rs::shared_memory_over_the_largest_is_refused_whatever_the_free_memory` |
+| Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | `kernel/src/process/tests/quotas.rs::ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room`, `kernel/src/process/tests/quotas.rs::extreme_a_million_mappings_never_pass_the_limit` |
+| Pages of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA_PAGES` | `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused` |
 | Bytes of a program image a launch accepts | `libs/abi/src/lib.rs::MAX_IMAGE` | Not tested yet |
 | Bytes of a signed program: the image and its signature | `kernel/src/process/launch.rs::MAX_SIGNED_IMAGE` | Not tested yet |
 | Program headers of one ELF image | `libs/elf/src/lib.rs::MAX_PROGRAM_HEADERS` | Not tested yet |
+| Bytes of one file the initrd writer accepts, what a ustar size field holds | `libs/initrd/src/lib.rs::MAX_SIZE` | `libs/initrd/src/tests.rs::sizes_up_to_eleven_octal_digits_fit` |
 | Bytes of a user program's image in its address space | `core/src/user.rs::MAX_IMAGE` | Not tested yet |
 | Bytes of entropy in one request | `kernel/src/random.rs::MAX_REQUEST` | Not tested yet |
 | Pages of the TPM's command buffer | `kernel/src/tpm.rs::MAX_BUFFER_PAGES` | Not tested yet |
@@ -64,25 +66,26 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | Not tested yet |
 | Bytes of one message's body | `libs/wire/src/lib.rs::MAX_BODY` | Not tested yet |
 | Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | Not tested yet |
+| Bytes of the name of a third-party protocol in its `hello` | `libs/wire/src/lib.rs::MAX_PROTOCOL_NAME` | `libs/wire/src/tests.rs::a_hello_takes_a_name_up_to_the_limit_and_refuses_longer_ones` |
 
 ## Boot and trust
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Entries of a staged update's header | `libs/secure-boot/src/staging.rs::MAX_ENTRIES` | Not tested yet |
-| Bytes of a staged payload | `libs/secure-boot/src/staging.rs::MAX_PAYLOAD` | Not tested yet |
-| Bytes of the TPM event log handed to the kernel | `libs/bootinfo/src/lib.rs::MAX_EVENT_LOG` | Not tested yet |
-| Bytes of the loader the kernel accepts | `libs/bootinfo/src/lib.rs::MAX_LOADER` | Not tested yet |
-| Digests in one event log entry | `libs/bootinfo/src/lib.rs::MAX_DIGESTS` | Not tested yet |
+| Entries of a staged update's header | `libs/secure-boot/src/staging.rs::MAX_ENTRIES` | `libs/secure-boot/tests/limits.rs::a_header_holds_max_entries_payloads`, `libs/secure-boot/tests/limits.rs::ten_times_max_entries_payloads_are_not_staged`, `libs/secure-boot/tests/limits.rs::a_header_claiming_up_to_u8_max_entries_is_refused`, `libs/secure-boot/tests/limits.rs::extreme_a_million_payloads_are_refused_before_any_is_read` |
+| Bytes of a staged payload | `libs/secure-boot/src/staging.rs::MAX_PAYLOAD` | `libs/secure-boot/tests/limits.rs::a_payload_of_max_payload_bytes_is_staged_and_read_back`, `libs/secure-boot/tests/limits.rs::a_header_claiming_up_to_u32_max_payload_bytes_is_refused`, `libs/secure-boot/tests/limits.rs::extreme_ten_times_max_payload_bytes_are_not_staged` |
+| Bytes of the TPM event log handed to the kernel | `libs/bootinfo/src/lib.rs::MAX_EVENT_LOG` | `libs/bootinfo/tests/limits.rs::an_event_log_entry_of_max_event_log_bytes_is_sized`, `libs/bootinfo/tests/limits.rs::entries_claiming_ten_times_max_event_log_or_u32_max_bytes_are_refused_unread`, `libs/bootinfo/tests/limits.rs::an_event_log_span_beyond_max_event_log_is_not_handed_over` |
+| Bytes of the loader the kernel accepts | `libs/bootinfo/src/lib.rs::MAX_LOADER` | `libs/bootinfo/tests/limits.rs::a_loader_span_beyond_max_loader_is_not_handed_over` |
+| Digests in one event log entry | `libs/bootinfo/src/lib.rs::MAX_DIGESTS` | `libs/bootinfo/src/limits_tests.rs::an_entry_with_max_digests_digests_is_sized`, `libs/bootinfo/src/limits_tests.rs::entries_claiming_ten_times_max_digests_or_u32_max_are_refused_unread` |
 | Bytes of the framebuffer the boot screen maps | `libs/bootinfo/src/lib.rs::MAX_FRAMEBUFFER` | Not tested yet |
 | Bytes of a device path the loader follows | `libs/gpt/src/device_path.rs::MAX_LEN` | Not tested yet |
-| Entries of a partition table | `libs/gpt/src/lib.rs::MAX_ENTRIES` | Not tested yet |
+| Entries of a partition table | `libs/gpt/src/lib.rs::MAX_ENTRIES` | `libs/gpt/tests/limits.rs::a_table_of_max_entries_bytes_parses_and_loads`, `libs/gpt/tests/limits.rs::ten_times_max_entries_bytes_are_neither_sealed_nor_parsed`, `libs/gpt/tests/limits.rs::a_header_claiming_u32_max_entries_is_refused_and_the_backup_loads`, `libs/gpt/tests/limits.rs::a_buffer_short_of_two_tables_of_max_entries_loads_nothing` |
 | Boot slots the loader tries | `boot/src/slots.rs::MAX_SLOTS` | Not tested yet |
 | xHCI capabilities the loader walks | `boot/src/usb.rs::MAX_CAPABILITIES` | Not tested yet |
 | Bytes of the name of an event the loader measures | `boot/src/uefi.rs::MAX_EVENT_NAME` | Not tested yet |
-| I/O APICs read from the ACPI tables | `libs/acpi/src/lib.rs::MAX_IO_APICS` | Not tested yet |
-| Bytes of an SMBIOS table read | `libs/acpi/src/smbios.rs::MAX_TABLE` | Not tested yet |
-| Bytes of an SMBIOS name kept | `libs/acpi/src/smbios.rs::MAX_NAME` | Not tested yet |
+| I/O APICs read from the ACPI tables | `libs/acpi/src/lib.rs::MAX_IO_APICS` | `libs/acpi/tests/limits.rs::max_io_apics_are_all_kept`, `libs/acpi/tests/limits.rs::ten_times_max_io_apics_keep_the_first_and_count_them_all`, `libs/acpi/tests/limits.rs::a_madt_claiming_u32_max_bytes_is_unreadable`, `libs/acpi/tests/limits.rs::io_apic_entries_of_u8_max_bytes_are_counted_without_reading_past_them`, `libs/acpi/tests/limits.rs::extreme_a_million_io_apics_keep_the_first_and_count_them_all` |
+| Bytes of an SMBIOS table read | `libs/acpi/src/smbios.rs::MAX_TABLE` | `libs/acpi/src/smbios/limits_tests.rs::a_table_of_max_table_bytes_is_read_whole`, `libs/acpi/src/smbios/limits_tests.rs::ten_times_max_table_bytes_are_read_only_to_the_limit`, `libs/acpi/src/smbios/limits_tests.rs::a_table_claiming_u32_max_bytes_is_read_only_to_max_table`, `libs/acpi/src/smbios/limits_tests.rs::names_from_string_u8_max_of_u8_max_long_strings_are_cut_at_max_name` |
+| Bytes of an SMBIOS name kept | `libs/acpi/src/smbios.rs::MAX_NAME` | `libs/acpi/src/smbios/limits_tests.rs::a_name_of_max_name_bytes_is_kept_whole`, `libs/acpi/src/smbios/limits_tests.rs::a_name_of_ten_times_max_name_bytes_is_cut_at_the_limit`, `libs/acpi/src/smbios/limits_tests.rs::names_from_string_u8_max_of_u8_max_long_strings_are_cut_at_max_name` |
 | ECAM regions of PCI segment 0 kept | `libs/acpi/src/lib.rs::MAX_SEGMENT_ZERO_REGIONS` | Not tested yet |
 | Bytes of an endorsement key certificate read from the TPM | `libs/tpm/src/certificate.rs::MAX_SIZE` | `libs/tpm/src/certificate/tests.rs::the_read_buffer_is_at_least_one_byte_and_at_most_the_largest_certificate`, `libs/tpm/src/certificate/tests.rs::the_stored_size_is_read_only_from_a_written_index_of_a_sane_size` |
 | Intermediate CAs between an endorsement key certificate and its root | `libs/tpm/src/genuine.rs::MAX_INTERMEDIATES` | Not tested yet |
@@ -91,12 +94,12 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Key slots of an encrypted volume | `libs/vault/src/volume.rs::MAX_SLOTS` | Not tested yet |
-| Bytes of an encrypted volume's header | `libs/vault/src/volume.rs::MAX_HEADER` | Not tested yet |
-| Bytes of a volume's boot record | `libs/vault/src/volume.rs::MAX_BOOT` | Not tested yet |
-| Bytes of a release writer's name | `libs/vault/src/volume.rs::MAX_WRITER` | Not tested yet |
-| Bytes of a release writer's key blob | `libs/vault/src/volume.rs::MAX_WRITER_KEY` | Not tested yet |
-| Longest wait after wrong passwords, in milliseconds | `libs/vault/src/attempts.rs::MAX_DELAY` | Not tested yet |
+| Key slots of an encrypted volume | `libs/vault/src/volume.rs::MAX_SLOTS` | `libs/vault/tests/limits.rs::a_header_holds_max_slots_and_no_more` |
+| Bytes of an encrypted volume's header | `libs/vault/src/volume.rs::MAX_HEADER` | `libs/vault/tests/limits.rs::a_volume_header_stops_at_max_header` |
+| Bytes of a volume's boot record | `libs/vault/src/volume.rs::MAX_BOOT` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
+| Bytes of a release writer's name | `libs/vault/src/volume.rs::MAX_WRITER` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
+| Bytes of a release writer's key blob | `libs/vault/src/volume.rs::MAX_WRITER_KEY` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
+| Longest wait after wrong passwords, in milliseconds | `libs/vault/src/attempts.rs::MAX_DELAY` | `libs/vault/src/attempts/limits.rs::the_wait_stops_at_max_delay_whatever_the_count`, `libs/vault/src/attempts/limits.rs::a_clock_near_its_end_waits_without_overflowing`, `libs/vault/src/attempts/limits.rs::a_million_failures_keep_only_kept_names_and_no_wait_ends_early` |
 | Wrong auth values the TPM takes before it refuses | `user/src/bin/users.rs::MAX_TRIES` | Not tested yet |
 | Users unlocked at once | `libs/vault/src/keyring.rs::MAX_UNLOCKED` | Not tested yet |
 | Bytes of a user name | `libs/vault/src/account.rs::MAX_NAME` | Not tested yet |
@@ -106,12 +109,12 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Bytes of a file name | `libs/fs/src/lib.rs::MAX_NAME` | Not tested yet |
-| Blocks of a volume | `libs/fs/src/lib.rs::MAX_BLOCKS` | Not tested yet |
-| Bytes of a file | `libs/fs/src/lib.rs::MAX_FILE` | Not tested yet |
-| Blocks in one journal transaction | `libs/fs/src/lib.rs::MAX_TRANSACTION` | Not tested yet |
-| Blocks of the journal | `libs/fs/src/lib.rs::MAX_JOURNAL` | Not tested yet |
-| Bytes one block call moves | `libs/serve/src/block.rs::MAX_BYTES` | Not tested yet |
+| Bytes of a file name | `libs/fs/src/lib.rs::MAX_NAME` | `libs/fs/src/limits.rs::names_stop_cleanly_at_max_name` |
+| Blocks of a volume | `libs/fs/src/lib.rs::MAX_BLOCKS` | `libs/fs/src/limits.rs::a_volume_past_max_blocks_is_refused_before_anything_is_written`, `libs/fs/src/limits.rs::a_superblock_claiming_max_blocks_or_more_mounts_only_with_its_bounds` |
+| Bytes of a file | `libs/fs/src/lib.rs::MAX_FILE` | `libs/fs/src/limits.rs::files_stop_cleanly_at_max_file` |
+| Blocks in one journal transaction | `libs/fs/src/lib.rs::MAX_TRANSACTION` | `libs/fs/src/limits.rs::a_write_of_ten_transactions_is_split_and_survives_a_remount`, `libs/fs/src/limits.rs::a_journal_descriptor_past_max_transaction_is_never_replayed` |
+| Blocks of the journal | `libs/fs/src/lib.rs::MAX_JOURNAL` | `libs/fs/src/limits.rs::the_journal_never_passes_max_journal` |
+| Bytes one block call moves | `libs/serve/src/block.rs::MAX_BYTES` | `libs/serve/tests/limits.rs::a_block_call_moves_up_to_max_bytes_and_refuses_more` |
 | Disks the files service opens | `user/src/bin/files.rs::MAX_DISKS` | Not tested yet |
 | Disks the installer lists | `user/src/bin/install.rs::MAX_DISKS` | Not tested yet |
 
@@ -142,7 +145,7 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | Not tested yet |
+| Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
 | Pending keys dropped in one call before a question | `user/src/input.rs::MAX_DROPPED` | Not tested yet |
 | Entries of one directory the shell reads | `user/src/bin/shell.rs::MAX_LISTED` | Not tested yet |
 | Bytes of a shell path from the root | `libs/shell/src/files.rs::MAX_PATH` | Not tested yet |
@@ -154,10 +157,10 @@ counts in [Known debt](debt.md#known-debt).
 | Columns a shell table shows | `libs/shell/src/records/table.rs::MAX_COLUMNS` | Not tested yet |
 | Characters of a shell table column | `libs/shell/src/records/table.rs::MAX_WIDTH` | Not tested yet |
 | Bytes of one report record | `user/src/report.rs::MAX_TEXT` | Not tested yet |
-| Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | Not tested yet |
-| Columns of the console grid | `libs/console/src/lib.rs::MAX_COLUMNS` | Not tested yet |
-| Rows of the console grid | `libs/console/src/lib.rs::MAX_ROWS` | Not tested yet |
-| Numbers kept from one escape sequence | `libs/console/src/lib.rs::MAX_VALUES` | Not tested yet |
+| Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | `libs/console/src/limits.rs::an_edited_line_stops_at_max_line` |
+| Columns of the console grid | `libs/console/src/lib.rs::MAX_COLUMNS` | `libs/console/src/limits.rs::the_grid_never_passes_max_columns_by_max_rows`, `libs/console/src/limits.rs::a_million_bytes_and_moves_stay_inside_the_grid` |
+| Rows of the console grid | `libs/console/src/lib.rs::MAX_ROWS` | `libs/console/src/limits.rs::the_grid_never_passes_max_columns_by_max_rows`, `libs/console/src/limits.rs::a_million_bytes_and_moves_stay_inside_the_grid` |
+| Numbers kept from one escape sequence | `libs/console/src/lib.rs::MAX_VALUES` | `libs/console/src/limits.rs::an_escape_sequence_keeps_only_max_values_numbers` |
 
 ## Protocols
 
@@ -203,6 +206,8 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `core/src/arch/x86_64/interrupts.rs::TABLE_LIMIT`: the interrupt table's size less one, as the processor reads it.
 - `core/src/arch/x86_64/smp.rs::GDT_LIMIT`: the startup table's size less one, as the processor reads it.
 - `kernel/src/pci.rs::PREFETCH_LIMIT_HIGH`: the offset of a bridge register.
+- `kernel/src/clock/tsc.rs::MAX_DIFFERENCE_PPM`: how far the TSC rate the hardware reports may be from the loader's measure and still be kept.
+- `libs/abi/src/lib.rs::MAX_ERROR_CODE`: the largest error code, which splits error results from handles and values.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
 - `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.

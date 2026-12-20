@@ -11,7 +11,7 @@ use super::{
     MAX_TRANSACTION, Result, word,
 };
 
-const JOURNAL_MAGIC: [u8; 8] = *b"adkjrnl\x02";
+pub(crate) const JOURNAL_MAGIC: [u8; 8] = *b"adkjrnl\x02";
 /// The first journal slot, where the copy of the first pending block goes.
 const SLOTS: u64 = JOURNAL_START + DESCRIPTORS;
 
@@ -20,9 +20,7 @@ impl<D: Device> Fs<D> {
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        if self.failed {
-            return Err(Error::Device);
-        }
+        self.recover_if_failed()?;
         let result = work(self);
         if result.is_err() {
             self.pending.clear();
@@ -88,6 +86,7 @@ impl<D: Device> Fs<D> {
             };
             if !written {
                 self.failed = true;
+                self.landing = pending.get(&0).copied();
                 return Err(Error::Device);
             }
         }

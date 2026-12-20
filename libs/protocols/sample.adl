@@ -6,14 +6,14 @@ protocol sample = 0xF000_0000 @since(1) {
     /// What an entry is.
     enum Kind : u8 {
         file = 0,
-        directory = 1,
+        directory = 1 @deprecated(2, link),
         /// Added at level 2.
         link = 7 @since(2),
     }
 
     bits Flags : u16 {
         hidden = 0x1,
-        system = 0x2,
+        system = 0x2 @deprecated(3, sealed),
         sealed = 0x8 @since(3),
     }
 
@@ -28,7 +28,7 @@ protocol sample = 0xF000_0000 @since(1) {
         name: string<MAX_NAME>;
         kind: Kind;
         flags: Flags;
-        size: u64;
+        size: u64 @deprecated(3);
         /// Added at level 2.
         weight: f32 @since(2);
         origin: Point? @since(2);
@@ -36,7 +36,7 @@ protocol sample = 0xF000_0000 @since(1) {
 
     union Target {
         @1 point: Point;
-        @2 name: string<MAX_NAME>;
+        @2 name: string<MAX_NAME> @deprecated(2, raw);
         @5 raw: bytes<4> @since(2);
     }
 
@@ -45,9 +45,9 @@ protocol sample = 0xF000_0000 @since(1) {
     }
 
     @1 list(path: string<MAX_NAME>, limit: u8) -> (entries: vec<Entry, MAX_ITEMS>) ! Failure;
-    @2 lend(memory: handle, spare: handle?);
-    @3 close();
-    @4 aim(target: Target, shape: Shape, scale: f64, ok: bool, small: i8, mid: i16, big: i64, tiny: u16) -> () @since(2);
+    @2 lend(memory: handle<memory>, spare: handle<sample>?, other: handle<file>);
+    @3 close() @deprecated(3);
+    @4 aim(target: Target, shape: Shape, scale: f64, ok: bool, small: i8, mid: i16, big: i64, tiny: u16 @deprecated(3)) -> () @since(2) @deprecated(3, list);
     @5 event moved(to: Point);
-    @6 event renamed(name: string<MAX_NAME>) @since(3);
+    @6 event renamed(name: string<MAX_NAME>) @since(3) @deprecated(3, moved);
 }

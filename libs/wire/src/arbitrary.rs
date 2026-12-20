@@ -107,9 +107,9 @@ impl Arbitrary<'_> for bool {
     }
 }
 
-impl Arbitrary<'_> for Handle {
+impl<K> Arbitrary<'_> for Handle<K> {
     fn arbitrary(source: &mut Source<'_>, _level: u32) -> Self {
-        Self(source.u64())
+        Self::new(source.u64())
     }
 }
 
@@ -135,6 +135,10 @@ impl<'a, T: Arbitrary<'a> + Copy + Default, const MAX: usize> Arbitrary<'a> for 
     fn arbitrary(source: &mut Source<'a>, level: u32) -> Self {
         let mut list = Self::default();
         for _ in 0..source.below(MAX.saturating_add(1)) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "at most `MAX` items are pushed, which the list holds"
+            )]
             let _ = list.push(T::arbitrary(source, level));
         }
         list

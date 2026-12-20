@@ -2,7 +2,7 @@
 
 Who may administer a machine when there is no root. This is a design for
 stage 2 (roadmap item 10). What is built today is in the
-[roadmap](roadmap.md#done) and [boot](boot.md#encrypted-users-and-the-tpm).
+[roadmap](roadmap.md#done) and [boot](boot/encrypted-users.md#encrypted-users-and-the-tpm).
 
 Authority over a machine is not an account. It has three parts:
 
@@ -16,7 +16,7 @@ Authority over a machine is not an account. It has three parts:
   accounts, changes the profile and resets the machine, and reads no one's
   data. An account the owner creates waits for its first unlock, where its
   user types a one-use code the owner was given and sets their own password
-  (built, see [shell](shell.md#status)).
+  (built, see [shell](shell/status.md#status)).
 - **Users**: each logs in with a name and a strong password, which is their
   master key and keeps their own recovery key, apart from the phrase. Day to
   day they unlock with a short unlock PIN, a pattern or a fingerprint,
@@ -76,7 +76,7 @@ whose TPM changed but never one that was reset.
 - `users` keeps the list of owners, with a version that never goes back (a TPM
   counter, like the boot counter) and authenticated by a key derived from the
   volume key. It replaces the single device owner key of
-  [capsules](capsules.md#profiles) and [scripts](shell.md#scripts). Each owner
+  [capsules](capsules.md#profiles) and [scripts](shell/scripts.md#scripts). Each owner
   has a signing key (ML-DSA-65 + Ed25519) held by `users` under that owner's
   account key and used only after a confirmation on the trusted path; once the
   volume is open, `users` checks a profile or script signature (a script's

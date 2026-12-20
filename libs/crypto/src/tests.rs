@@ -105,7 +105,10 @@ fn argon2id_matches_the_reference_implementation() {
     ] {
         let mut out = [0; 32];
         let cost = Cost { memory_kib, passes };
-        assert!(argon2id(b"password", b"saltsaltsalt", cost, &mut out));
+        assert_eq!(
+            argon2id(b"password", b"saltsaltsalt", cost, &mut out),
+            Ok(())
+        );
         assert_eq!(out.to_vec(), hex(expected), "{memory_kib} {passes}");
     }
     let mut long = [0; 100];
@@ -113,7 +116,10 @@ fn argon2id_matches_the_reference_implementation() {
         memory_kib: 32,
         passes: 2,
     };
-    assert!(argon2id(b"password", b"saltsaltsalt", cost, &mut long));
+    assert_eq!(
+        argon2id(b"password", b"saltsaltsalt", cost, &mut long),
+        Ok(())
+    );
     assert_eq!(
         long.to_vec(),
         hex(
@@ -124,7 +130,22 @@ fn argon2id_matches_the_reference_implementation() {
         memory_kib: 8,
         passes: 0,
     };
-    assert!(!argon2id(b"password", b"salt", none, &mut [0; 32]));
+    assert_eq!(
+        argon2id(b"password", b"salt", none, &mut [0; 32]),
+        Err(super::Argon2Refused::BadCost)
+    );
+    let one_pass = Cost {
+        memory_kib: 8,
+        passes: 1,
+    };
+    assert_eq!(
+        argon2id(b"password", b"salt", one_pass, &mut [0; 3]),
+        Err(super::Argon2Refused::BadCost)
+    );
+    assert_eq!(
+        argon2id(b"password", b"salt", one_pass, &mut [0; 4]),
+        Ok(())
+    );
 }
 
 #[test]
@@ -238,4 +259,21 @@ fn a_secret_keeps_its_value_until_dropped() {
     let mut secret = Secret::new([1u8; 4]);
     secret.expose_mut()[0] = 9;
     assert_eq!(secret.expose(), &[9, 1, 1, 1]);
+}
+
+/// Argon2id that cannot have its memory says so, apart from a bad cost.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri stops on an allocation no machine can make, where a real allocator fails it"
+)]
+fn argon2id_without_its_memory_says_so() {
+    let too_much = Cost {
+        memory_kib: u32::MAX,
+        passes: 1,
+    };
+    assert_eq!(
+        argon2id(b"password", b"salt", too_much, &mut [0; 32]),
+        Err(super::Argon2Refused::NoMemory)
+    );
 }
