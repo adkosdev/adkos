@@ -312,6 +312,7 @@ impl Interruption {
                 let (flips, places) = text.split_once('@')?;
                 Self::RottenBits(flips.parse().ok()?, u64::from_str_radix(places, 16).ok()?)
             }
+            ("link-down", None) => Self::LinkDown(Duration::from_secs(number(text, "s")?)),
             ("disk-error", None) => {
                 let (kind, pick) = text.split_once('@')?;
                 let (operation, times) = kind.split_once('-')?;
@@ -677,7 +678,11 @@ mod tests {
     fn every_machine_a_seed_draws_reads_back_from_its_line() {
         for seed in 0..5000 {
             let draw = Draw::from_seed(seed);
-            assert_eq!(Draw::parse(&draw.to_string()), Some(draw), "seed {seed}");
+            assert_eq!(
+                Draw::parse(&draw.to_string()),
+                Some(draw),
+                "seed {seed}: a new kind of machine must be read back by `Draw::parse`"
+            );
         }
         for line in [
             "",
