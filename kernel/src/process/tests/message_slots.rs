@@ -62,3 +62,69 @@ fn spare_slots_never_outnumber_the_messages_left_to_send() {
     }
     assert_eq!(system.processes[A].spare.len(), 2);
 }
+
+#[test]
+fn a_reused_slot_shows_nothing_of_a_longer_message_before_it() {
+    let (mut system, mut user) = connected();
+    user.memory.insert(0x2000, vec![b's'; 64]);
+    let long = call(
+        &mut system,
+        &mut user,
+        A,
+        call::SEND,
+        [1, 0x2000, 64, NO_HANDLE],
+    );
+    assert_eq!(long, 64);
+    let received = call(
+        &mut system,
+        &mut user,
+        B,
+        call::RECEIVE,
+        [0, 0x3000, 64, 0x4000],
+    );
+    assert_eq!(received, 64);
+    user.memory.insert(0x2000, vec![b'p'; 4]);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND,
+            [1, 0x2000, 4, NO_HANDLE]
+        ),
+        4
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            B,
+            call::RECEIVE,
+            [0, 0x3000, 64, 0x4000]
+        ),
+        4
+    );
+    assert_eq!(user.memory[&0x3000], b"pppp");
+}
+
+#[test]
+fn a_slot_that_carried_a_handle_comes_back_without_it() {
+    let (mut system, mut user) = connected();
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [0, 9, FOREVER, 0],
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 4, lent]),
+        4
+    );
+    assert_eq!(receive(&mut system, &mut user), 4);
+    let slot = system.processes[A]
+        .spare
+        .front()
+        .expect("the slot came back");
+    assert_eq!(slot.handle, None);
+}

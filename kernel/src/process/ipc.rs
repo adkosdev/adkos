@@ -326,7 +326,8 @@ impl<L: Locks> System<L> {
         Ok(len)
     }
 
-    /// A slot for a message `id` sends: a spare one of its own, or a new one.
+    /// A slot for a message `id` sends, as a list of exactly one message: a
+    /// spare one of its own, or a new one.
     fn slot(&mut self, id: u32) -> Inbox {
         let spare = self
             .processes
@@ -340,17 +341,19 @@ impl<L: Locks> System<L> {
     }
 
     /// Wipes the messages in `slots` and keeps them for their sender
-    /// `owner` while it still runs and has a message left for each, or
-    /// frees them.
+    /// `owner`, one for each message it may still send, if it still runs;
+    /// frees the rest.
     fn keep(&mut self, (id, serial): Owner, mut slots: Inbox) {
         slots.iter_mut().for_each(Message::wipe);
-        if let Some(process) = self
+        let Some(process) = self
             .processes
             .get_mut(id)
             .filter(|process| process.serial == serial)
-            && (process.spare.len() as u64) < process.messages
-        {
-            process.spare.append(&mut slots);
+        else {
+            return;
+        };
+        while !slots.is_empty() && (process.spare.len() as u64) < process.messages {
+            process.spare.append(&mut take_first(&mut slots));
         }
     }
 }
@@ -378,11 +381,11 @@ fn read_handles(
 }
 
 impl Channel {
-    /// Takes the first message at `end`, as a list of its own, into the receiver's buffer at
-    /// `address` of `capacity` bytes, and its handle, if any, into
-    /// `handles`, writing the new handle's number or [`NO_HANDLE`] at
-    /// `received`. A message too long for the buffer stays queued and its
-    /// length is written at `received` instead.
+    /// Takes the first message at `end`, as a list of its own, into the
+    /// receiver's buffer at `address` of `capacity` bytes, and its handle,
+    /// if any, into `handles`, writing the new handle's number or
+    /// [`NO_HANDLE`] at `received`. A message too long for the buffer stays
+    /// queued and its length is written at `received` instead.
     fn take_message(
         &mut self,
         end: usize,
@@ -408,13 +411,13 @@ impl Channel {
         if !call.user.write(address, &message.bytes) {
             return Err(Error::BadAddress);
         }
-        let slot = match message.handle {
+        let number = match message.handle {
             Some(_) => Some(handles.vacant().ok_or(Error::NoMemory)?),
             None => None,
         };
         if !call
             .user
-            .write(received, &slot.unwrap_or(NO_HANDLE).to_le_bytes())
+            .write(received, &number.unwrap_or(NO_HANDLE).to_le_bytes())
         {
             return Err(Error::BadAddress);
         }
