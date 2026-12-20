@@ -1510,9 +1510,13 @@ impl Unlocked {
         found
     }
 
+    /// Ends the session, if any, and clears the screen and the display's
+    /// grid, so that nothing shown while the account was open, a recovery
+    /// key among it, is left on the screen or in memory.
     fn end(&mut self) {
         if let Some((_, handle)) = self.unlocked.take() {
             let _ = close(handle);
+            let _ = screen::text(SCREEN, b"\x1b[2J\x1b[H");
         }
     }
 }
