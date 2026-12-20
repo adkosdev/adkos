@@ -298,6 +298,13 @@ impl Interruption {
                 let (flips, places) = text.split_once('@')?;
                 Self::RottenBits(flips.parse().ok()?, u64::from_str_radix(places, 16).ok()?)
             }
+            ("disk-error", None) => {
+                let (kind, pick) = text.split_once('@')?;
+                let (operation, times) = kind.split_once('-')?;
+                let write = choice(operation, "write", "read")?;
+                let once = choice(times, "once", "always")?;
+                Self::DiskError(write, once, u64::from_str_radix(pick, 16).ok()?)
+            }
             ("freeze", None) => {
                 let (file, pause) = in_file(text, '+', "s")?;
                 Self::Freeze(file, Duration::from_secs(pause))
@@ -309,6 +316,17 @@ impl Interruption {
             _ => return None,
         };
         Some(interruption)
+    }
+}
+
+/// Whether `word` is `yes` rather than `no`; `None` when it is neither.
+fn choice(word: &str, yes: &str, no: &str) -> Option<bool> {
+    if word == yes {
+        Some(true)
+    } else if word == no {
+        Some(false)
+    } else {
+        None
     }
 }
 
