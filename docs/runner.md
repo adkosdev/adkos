@@ -97,8 +97,8 @@ gives the longest test to the runner with the least time so far, using the
 times in `xtask/miri-times.txt` and 4 seconds for a test not listed there.
 Every Miri job uploads its cargo-nextest JUnit report (`miri-junit-<n>`);
 `cargo xtask miri-times <junit.xml>...` rewrites the file from them when the
-runners drift apart, keeping each test's slowest time. It lowers a time only
-when three or more reports time the test, because one run can be several
+runners drift apart, keeping each test's slowest measured time. It lowers a time only
+when three or more different reports time the test, because one run can be several
 times faster than another depending on the tests that share its runner, and
 ci-fast warns about any time a change lowers (`cargo xtask miri-times --since
 <rev>`). A cargo-nextest test fails with its name once it passes its limit: five

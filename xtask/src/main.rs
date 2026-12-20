@@ -159,7 +159,7 @@ commands:
   miri-packages
              print the packages with Miri tests that the changes since rev reach
   miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload,
-             lowering a time only when 3 reports time its test; `--since <rev>` instead
+             lowering a time only when 3 or more reports time its test; `--since <rev>` instead
              warns about each time lower than at rev
   big-endian run the tests of the format libraries under Miri on s390x, a big-endian target
              (needs the nightly miri and rust-src components); `--since <rev>` keeps only

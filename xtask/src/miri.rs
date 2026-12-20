@@ -452,7 +452,11 @@ pub fn write_times(reports: &[String]) -> Result {
     let path = build::workspace().join(TIMES);
     let old = read(&path)?;
     let mut measured = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for report in reports {
+        if !seen.insert(std::fs::canonicalize(report)?) {
+            return Err(format!("{report} is given twice").into());
+        }
         let times = junit_times(&read(Path::new(report))?)?;
         if times.is_empty() {
             return Err(format!("{report} holds no test case").into());
@@ -514,11 +518,13 @@ fn warn_lowered(since: &str) -> Result {
     Ok(())
 }
 
-/// Each test listed in both, with a lower time in `now`.
+/// Each test listed in `before` with a lower time in `now`, where a test
+/// `now` leaves out counts as `DEFAULT_SECONDS`.
 fn lowered(before: &BTreeMap<Test, u32>, now: &BTreeMap<Test, u32>) -> Vec<String> {
-    now.iter()
-        .filter_map(|(test @ (binary, name), &seconds)| {
-            let was = *before.get(test)?;
+    before
+        .iter()
+        .filter_map(|(test @ (binary, name), &was)| {
+            let seconds = now.get(test).copied().unwrap_or(DEFAULT_SECONDS);
             (seconds < was)
                 .then(|| format!("{TIMES}: {binary} {name} went from {was} s to {seconds} s"))
         })
@@ -810,7 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn only_lowered_times_are_named() {
+    fn lowered_or_dropped_times_are_named() {
         let before = [
             (test("b", "down"), 90),
             (test("b", "up"), 10),
@@ -825,7 +831,10 @@ mod tests {
         .into();
         assert_eq!(
             lowered(&before, &now),
-            ["xtask/miri-times.txt: b down went from 90 s to 40 s"]
+            [
+                "xtask/miri-times.txt: b down went from 90 s to 40 s",
+                "xtask/miri-times.txt: b gone went from 5 s to 4 s",
+            ]
         );
     }
 
