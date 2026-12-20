@@ -118,6 +118,19 @@ fn two_disks_holding_the_booted_slot_give_no_image() {
 }
 
 #[test]
+fn every_mode_asked_is_installed_as_itself() {
+    use adkos_protocols::install::Mode as Asked;
+    for (asked, mode) in [
+        (Asked::Strict, Mode::Strict),
+        (Asked::NoIommu, Mode::NoIommu),
+        (Asked::UnprovenTpm, Mode::UnprovenTpm),
+    ] {
+        assert_eq!(super::mode(asked), Some(mode));
+        assert_eq!(asked.value(), mode.value());
+    }
+}
+
+#[test]
 fn every_install_failure_says_what_happened() {
     use adkos_protocols::install::Failure;
     let all = [

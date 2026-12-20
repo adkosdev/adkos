@@ -271,7 +271,7 @@ impl Tpm {
     /// with options, or with anything else there, is refused.
     fn measured_mode(&mut self, hash: Hash) -> Result<Mode, Failure> {
         let [.., options, _, _] = self.pcrs(hash)?;
-        mode_of(hash, &options)
+        installed_mode_of(hash, &options)
     }
 
     fn release_object(
@@ -361,7 +361,7 @@ impl Tpm {
         if cap.iter().any(|&byte| byte != 0) {
             return Err("pcr 15 in use");
         }
-        let mode = mode_of(hash, &options)?;
+        let mode = installed_mode_of(hash, &options)?;
         if [&manager, &measured]
             .iter()
             .any(|value| value.iter().all(|&byte| byte == 0))
@@ -2994,6 +2994,15 @@ fn mode_of(hash: Hash, options: &[u8]) -> Result<Mode, Failure> {
         .into_iter()
         .find(|mode| adkos_tpm::options_pcr(hash, mode.mark()) == options)
         .ok_or("boot options")
+}
+
+/// The mode PCR 13 in the `hash` bank holds as `options`, once it is the
+/// mode the kernel says the loader named ([`tpm::installed_mode`]).
+fn installed_mode_of(hash: Hash, options: &[u8]) -> Result<Mode, Failure> {
+    let named = sys_field("sys/machine", "mode")
+        .and_then(|value| u8::try_from(value).ok())
+        .and_then(Mode::from_value);
+    tpm::installed_mode(mode_of(hash, options)?, named)
 }
 
 /// `boot`, when it measured the mode the volume header `recorded`; a

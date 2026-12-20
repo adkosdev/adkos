@@ -31,8 +31,8 @@ use adkos_shell::help;
 use adkos_shell::system::{self, Query};
 use adkos_shell::users;
 use adkos_shell::{
-    Account, Command, Echo, Host, Install, Launch, Names, Peer, Request, Verb, account,
-    checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
+    Account, Command, Echo, Host, Install, InstallMode, Launch, Names, Peer, Request, Verb,
+    account, checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
 };
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
@@ -191,7 +191,7 @@ fn machine(reply: &mut [u8; MAX_MESSAGE]) -> Result<&str, Error> {
 /// installs.
 fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
     let mut reply = [0; MAX_MESSAGE];
-    match machine(&mut reply).map(|records| machine_problem(records, request.no_iommu)) {
+    match machine(&mut reply).map(|records| machine_problem(records, request.mode)) {
         Ok(None) => {}
         Ok(Some(problem)) => return writeln!(console, "error: {problem}"),
         Err(error) => return writeln!(console, "error: {}", unread_machine(error)),
@@ -220,11 +220,8 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
         (true, true) => "its name",
     };
     let size = disk.sectors.saturating_mul(SECTOR);
-    if request.no_iommu {
-        writeln!(
-            console,
-            "no-iommu mode, not secure: any device or its driver can reach all memory"
-        )?;
+    if let Some(warning) = request.mode.warning() {
+        writeln!(console, "{warning}")?;
     }
     if input::drop_pending(INPUT).is_err() {
         return writeln!(console, "error: the keys typed before could not be dropped");
@@ -292,10 +289,10 @@ fn ask_install(
     confirmation: Option<&str>,
     console: &mut Console,
 ) -> Result<(), protocol::Fault<install::Failure>> {
-    let mode = if request.no_iommu {
-        install::Mode::NoIommu
-    } else {
-        install::Mode::Strict
+    let mode = match request.mode {
+        InstallMode::Strict => install::Mode::Strict,
+        InstallMode::NoIommu => install::Mode::NoIommu,
+        InstallMode::UnprovenTpm => install::Mode::UnprovenTpm,
     };
     let call = install::Request::Install(
         install::InstallRequest::default()
@@ -1959,7 +1956,7 @@ fn execute(
         None => {}
     }
     if checks_the_machine(line) {
-        return match machine(reply).map(|records| machine_problem(records, false)) {
+        return match machine(reply).map(|records| machine_problem(records, InstallMode::Strict)) {
             Ok(None) => writeln!(console, "the machine can be installed on"),
             Ok(Some(problem)) => writeln!(console, "error: {problem}"),
             Err(error) => writeln!(console, "error: {}", unread_machine(error)),

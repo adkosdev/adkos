@@ -1047,6 +1047,98 @@ pub fn survives_a_cut_while_it_recovers(
     holds_what_was_finished(machine, finished)
 }
 
+/// Writes every cut file, cuts the power once the shell finished them, and
+/// flips `flips` bits of the encrypted volume between that boot and the
+/// next, in sectors the volume had written, as a disk whose cells rot does;
+/// `seed` picks them. The next boot reads what [`reads_whole_or_refused`]
+/// requires; a failure names the bits flipped.
+pub fn survives_rotten_bits(machine: Machine, flips: usize, seed: u64) -> Result {
+    let (mut session, _) = writes_up_to(machine.clone(), CUT_FILES - 1)?;
+    session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
+    holds_every_file_whole(&mut session)?;
+    cut_the_power(&mut session)?;
+    drop(session);
+    let rotten = rot(&machine.disk(), flips, seed)?;
+    reads_whole_or_refused(machine)
+        .map_err(|error| format!("after flipping the bits at {rotten:?}: {error}").into())
+}
+
+/// Boots from the disk a previous boot left and opens it, whether the
+/// volume then mounts or is refused: each cut file reads back as its whole
+/// text alone or as one error line, never as other content, neither the
+/// shell nor `files` is killed, and nothing faults.
+fn reads_whole_or_refused(machine: Machine) -> Result {
+    let mut session = machine.kept_disk().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
+    for index in 0..CUT_FILES {
+        session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
+    }
+    session.type_serial("get sys release --json\r")?;
+    session.expect("says {\"name\":\"release\",\"keys\":")?;
+    let said: Vec<&str> = session
+        .saw_all(SHELL_SAYS)
+        .filter_map(|line| line.split_once(SHELL_SAYS))
+        .map(|(_, said)| said)
+        .collect();
+    for index in 0..CUT_FILES {
+        let (name, text) = cut_file(index);
+        let answer = only_answer(&said, &format!("> get /{name}"));
+        if !answer.is_some_and(|answer| answer == text || answer.starts_with("error: ")) {
+            return Err(format!("{name} came back as {answer:?}: the shell said {said:?}").into());
+        }
+    }
+    for service in ["adkos: process 9 killed", "adkos: process 14 killed"] {
+        session.reject(service)?;
+    }
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
+/// The line the shell `said` after `echo`, when the echo of the next
+/// command follows it, so that no second line of output hides behind it.
+fn only_answer<'a>(said: &[&'a str], echo: &str) -> Option<&'a str> {
+    let asked = said.iter().position(|said| *said == echo)?;
+    match said.get(asked + 1..asked + 3)? {
+        [answer, next] if next.starts_with("> ") => Some(answer),
+        _ => None,
+    }
+}
+
+/// Flips `flips` bits of the disk image at `path`, in sectors of the
+/// volume past its header area that hold anything but zeros, picked by
+/// `seed`; returns the bit offsets it flipped.
+fn rot(path: &Path, flips: usize, seed: u64) -> Result<Vec<usize>> {
+    const SECTOR: usize = adkos_fs::BLOCK;
+    let mut image = fs::read(path)?;
+    let written: Vec<usize> = image
+        .as_chunks::<SECTOR>()
+        .0
+        .iter()
+        .enumerate()
+        .skip(adkos_vault::area::SECTORS)
+        .filter(|(_, sector)| sector.iter().any(|&byte| byte != 0))
+        .map(|(index, _)| index)
+        .collect();
+    if written.is_empty() {
+        return Err("the volume wrote no sector".into());
+    }
+    let mut state = seed;
+    let mut rotten = Vec::new();
+    for _ in 0..flips {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let pick = usize::try_from(state >> 33)?;
+        let sector = written[pick % written.len()];
+        let bit = sector * SECTOR * 8 + (pick / written.len()) % (SECTOR * 8);
+        image[bit / 8] ^= 1 << (bit % 8);
+        rotten.push(bit);
+    }
+    fs::write(path, image)?;
+    Ok(rotten)
+}
+
 /// Freezes the machine for good, as a power cut does: the disk keeps what
 /// the machine had written. Fails if the machine had already gone wrong.
 fn cut_the_power(session: &mut Session) -> Result {
@@ -2263,7 +2355,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// PCR 13 and `install` runs in place of `files` and `users`, its disks
 /// driven with DMA after the kernel warns of it: no disk is opened, and the shell is ready without one.
 /// `sys/machine` says the machine has a TPM and no IOMMU, so `check sys`
-/// and `install disk` in `strict` mode stop, and say to install with
+/// and `install disk` in `strict` and `unproven-tpm` modes stop, and say to install with
 /// `--no-iommu`. `ls disk`
 /// lists both disks, the install image's own the one holding the slot the
 /// loader booted, each serial number cut to the end that tells it from the
@@ -2298,9 +2390,11 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
     session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
     session.sees("adkos: process 9 says name=virtio0 size=2684354560 serial=et01 own=no model=")?;
-    session.type_serial("check sys\rinstall disk virtio0\r")?;
-    session.sees("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
-    session.expect("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
+    session
+        .type_serial("check sys\rinstall disk virtio0\rinstall disk virtio0 --unproven-tpm\r")?;
+    for _ in 0..3 {
+        session.expect("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
+    }
     session
         .type_serial("install disk virtio1 --no-iommu\rinstall disk virtio0 --no-iommu --dry\r")?;
     session.sees("adkos: process 9 says error: that is the install image's own disk")?;
@@ -2419,7 +2513,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: time drivers ms=")?;
     session.sees("adkos: process 19 says selftest time ms=")?;
     session.sees("adkos: process 19 says selftest done checks=7 failed=0")?;
-    session.sees("adkos: process 19 says verdict strict=no no-iommu=no")?;
+    session.sees("adkos: process 19 says verdict strict=no no-iommu=no unproven-tpm=no")?;
     session.sees(&format!(
         "adkos: process 26 says xhci reports zone sectors={}",
         REPORTS_ZONE.end - REPORTS_ZONE.start
@@ -2694,7 +2788,7 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     }
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
-    session.expect("adkos: process 19 says verdict strict=yes no-iommu=no")?;
+    session.expect("adkos: process 19 says verdict strict=yes no-iommu=no unproven-tpm=yes")?;
     session.expect("adkos: process 19 says [tpm]")?;
     for line in [
         "interface=crb",
@@ -3038,7 +3132,11 @@ fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
 /// In `strict`, a TPM that may be a chip of its own is refused before the
 /// first seal when it holds no certificate for its endorsement key, or one
 /// from a CA nobody trusts, as a device on its bus answering for the TPM
-/// could: the disk is not set up.
+/// could: the disk is not set up. Once the disk's data partition says
+/// `unproven-tpm`, the loader measures that mode, the kernel warns of it
+/// and the same TPM seals the disk, with a warning that it is unproven;
+/// once it says `strict` again, the password is refused, as with boot
+/// options.
 fn refuses_a_tpm_chip_without_its_certificate(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -3061,7 +3159,32 @@ fn refuses_a_tpm_chip_without_its_certificate(esp: &Path) -> Result {
         session.reject("users sealed")?;
         session.reject("created ana")?;
     }
-    Ok(())
+    let machine = || {
+        Machine::new(esp.to_path_buf())
+            .tpm()
+            .certified_by(Some(Issuer::Stranger))
+            .kept_disk()
+    };
+    let disk = machine().disk();
+    slots::set_mode(&disk, adkos_gpt::installed::Mode::UnprovenTpm)?;
+    let mut session = machine().boot()?;
+    session.sees("adkos-boot: mode unproven-tpm measured into pcr 13")?;
+    session.sees(UNPROVEN_TPM_WARNING)?;
+    session.reject(NO_IOMMU_WARNING)?;
+    sets_up_the_disk(&mut session)?;
+    session.sees(
+        "adkos: process 18 says users tpm unverified chip=maybe reason=certificate untrusted",
+    )?;
+    session.sees("adkos: process 18 says users sealed bank=")?;
+    drop(session);
+    slots::set_mode(&disk, adkos_gpt::installed::Mode::Strict)?;
+    let mut session = machine().boot()?;
+    session.reject("measured into pcr 13")?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.expect(
+        "adkos: process 9 says error: boot options keep the tpm secret: remove them or type the recovery code",
+    )?;
+    session.reject("users sealed")
 }
 
 /// The code a line that starts with `prefix` shows, of `len` characters.
@@ -3271,6 +3394,10 @@ fn nothing_in_clear(disk: &Path, clear_text: &[&[u8]]) -> Result {
 /// What the kernel shows on every boot of a disk installed in `no-iommu` mode.
 const NO_IOMMU_WARNING: &str =
     "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
+/// What the kernel says at every boot of a disk installed in `unproven-tpm`
+/// mode.
+const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM need not \
+prove it is genuine, so a device on its bus could have read the disk's secret at install";
 /// What the shell asks when the TPM changed and the disk can be sealed again.
 const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user then needs their recovery key";
 
