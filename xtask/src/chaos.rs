@@ -1,5 +1,5 @@
 //! Boots the system on machines drawn from a seed, to find the failures
-//! that show up only once in many boots. Each boot draws one of eight kinds:
+//! that show up only once in many boots. Each boot draws one of nine kinds:
 //!
 //! - none: the checks of an ordinary boot scenario, with the `stress`
 //!   option;
@@ -19,7 +19,11 @@
 //! - a disk that fails every read or every write of one sector, once or
 //!   every time, while the files are written and read: each write answers
 //!   `ok` or an error, each file reads back whole or as an error, and the
-//!   next boot holds every file whose write answered `ok`.
+//!   next boot holds every file whose write answered `ok`;
+//! - the network cable pulled for 1 to 20 seconds: the echo is silent
+//!   meanwhile, answers again after, and a TCP connection opened before
+//!   echoes what it sent while the cable was out or ends with an error,
+//!   never hangs.
 //!
 //! The run ends with one line a script can count, and a failed boot prints
 //! the command that boots its machine again and keeps what it printed in
@@ -84,6 +88,8 @@ const LATEST_RECOVERY_CUT_PERMILLE: u64 = 1500;
 /// are drawn from: 1 to 2^11 = 2048, from one bit, which most often hits a
 /// block no file uses, to enough that the volume no longer mounts.
 const ROTTEN_BITS_POWERS: u64 = 12;
+/// The longest the network cable stays out, in seconds.
+const LONGEST_LINK_DOWN_SECONDS: u64 = 20;
 /// The longest a machine stops while it writes, in seconds.
 const LONGEST_FREEZE_SECONDS: u64 = 30;
 /// The fewest and the most operations a second a slowed disk does.
@@ -116,16 +122,18 @@ enum Interruption {
     /// sector, which this number picks, once (`true`) or every time, while
     /// the files are written and read.
     DiskError(bool, bool, u64),
+    /// The network cable is out for this long once the echo answers.
+    LinkDown(Duration),
 }
 
 impl Interruption {
-    /// One boot of eight has each kind, and one has none. The moment is
+    /// One boot of nine has each kind, and one has none. The moment is
     /// drawn first, so that the draws after it do not depend on the kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
         let file = usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES;
         let (slowest, fastest) = SLOW_DISK_IOPS;
-        match next(state) % 8 {
+        match next(state) % 9 {
             0 => None,
             1 => Some(Self::Reset(Duration::from_millis(
                 100 * (moment % LATEST_RESET_TENTHS),
@@ -151,6 +159,9 @@ impl Interruption {
                 moment & 2 == 2,
                 next(state),
             )),
+            7 => Some(Self::LinkDown(Duration::from_secs(
+                1 + moment % LONGEST_LINK_DOWN_SECONDS,
+            ))),
             _ => Some(Self::CutWhileRecovering(
                 file,
                 Duration::from_millis(moment % LATEST_CUT_MS),
@@ -219,6 +230,9 @@ impl fmt::Display for Draw {
             ),
             Some(Interruption::RottenBits(flips, places)) => {
                 write!(formatter, " rotten-bits={flips}@{places:x}")
+            }
+            Some(Interruption::LinkDown(down)) => {
+                write!(formatter, " link-down={}s", down.as_secs())
             }
             Some(Interruption::DiskError(write, once, pick)) => write!(
                 formatter,
@@ -372,6 +386,9 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
             Some(Interruption::RottenBits(flips, places)) => {
                 scenarios::survives_rotten_bits(machine, flips, places)
             }
+            Some(Interruption::LinkDown(down)) => {
+                scenarios::reconnects_after_the_link_drops(machine, down)
+            }
             Some(Interruption::DiskError(write, once, pick)) => {
                 scenarios::survives_a_disk_error(machine, write, once, pick)
             }
@@ -456,38 +473,33 @@ mod tests {
     #[test]
     fn a_seed_keeps_drawing_the_machine_it_drew() {
         for (seed, machine) in [
+            (3, "cpus=1 online=1 memory=512 cpu=qemu64"),
             (
-                10,
-                "cpus=1 online=1 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand",
+                8,
+                "cpus=1 online=1 memory=128 cpu=qemu64,+smep,+smap,+umip,+rdrand reset-after=6400ms",
             ),
             (
-                4,
-                "cpus=3 online=3 memory=512 cpu=qemu64 reset-after=28200ms",
+                9,
+                "cpus=2 online=1 memory=512 cpu=max power-cut=file-22+84ms recovery-cut=150permille-of-mount",
             ),
             (
-                15,
-                "cpus=4 online=2 memory=1024 cpu=qemu64 power-cut=file-3+71ms",
+                38,
+                "cpus=4 online=4 memory=256 cpu=qemu64 power-cut=file-22+33ms",
             ),
+            (1, "cpus=2 online=1 memory=256 cpu=qemu64 freeze=file-8+6s"),
             (
-                6,
-                "cpus=4 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand power-cut=file-18+8ms recovery-cut=560permille-of-mount",
-            ),
-            (
-                13,
-                "cpus=4 online=4 memory=512 cpu=qemu64 freeze=file-13+8s",
+                0,
+                "cpus=4 online=4 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand slow-disk=file-16@35iops",
             ),
             (
                 11,
-                "cpus=2 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand slow-disk=file-9@87iops",
+                "cpus=2 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand rotten-bits=256@8d4bc9e17ab0580e",
             ),
             (
-                5,
-                "cpus=3 online=3 memory=256 cpu=max rotten-bits=32@616f9630b0074044",
+                13,
+                "cpus=4 online=4 memory=512 cpu=qemu64 disk-error=write-once@5973d0e7375fd624",
             ),
-            (
-                3,
-                "cpus=1 online=1 memory=512 cpu=qemu64 disk-error=write-once@a2df7737091f4f07",
-            ),
+            (2, "cpus=2 online=1 memory=128 cpu=qemu64 link-down=17s"),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
         }
@@ -533,9 +545,10 @@ mod tests {
             count(|draw| matches!(draw.interruption, Some(Interruption::SlowDisk(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::RottenBits(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskError(..)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))),
         ];
         assert!(
-            kinds.iter().all(|kind| (80..180).contains(kind)),
+            kinds.iter().all(|kind| (70..160).contains(kind)),
             "{kinds:?}"
         );
         let (slowest, fastest) = SLOW_DISK_IOPS;
