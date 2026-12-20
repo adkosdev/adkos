@@ -96,6 +96,10 @@ fn rsa_keys_outside_the_limits_fail() {
 fn ecdsa_signatures_check_with_their_own_hash_and_key_only() {
     assert!(ecdsa(SignedHash::Sha256, POINT, MESSAGE, ECDSA_SHA256));
     assert!(ecdsa(SignedHash::Sha384, POINT, MESSAGE, ECDSA_SHA384));
+}
+
+#[test]
+fn an_ecdsa_signature_under_another_hash_body_or_key_fails() {
     assert!(!ecdsa(SignedHash::Sha384, POINT, MESSAGE, ECDSA_SHA256));
     assert!(!ecdsa(
         SignedHash::Sha256,

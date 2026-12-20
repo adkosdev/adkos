@@ -3,14 +3,21 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 21;
+pub const VERSION: u64 = 23;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
 pub const MAX_ALLOCATION_PAGES: u64 = 1024;
 pub const MAX_MESSAGE: usize = 4096;
-pub const NO_HANDLE: u64 = u64::MAX;
+/// Stands where a handle may be absent. It lies just below the error
+/// range, so that it is never taken for an error, and no handle ever has
+/// this value.
+pub const NO_HANDLE: u64 = MAX_ERROR_CODE.wrapping_neg() - 1;
+/// Results from `MAX_ERROR_CODE.wrapping_neg()` to `u64::MAX` (−4095 to −1)
+/// are always errors: no call returns a value there, and a code a program
+/// does not know is still an error, [`Error::Unknown`], never a value.
+pub const MAX_ERROR_CODE: u64 = 4095;
 pub const MAX_IMAGE: u64 = 1 << 20;
 pub const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 
@@ -82,23 +89,45 @@ pub mod rights {
     pub const ALL: u64 = 31;
 }
 
+/// Why a call failed. A call returns the error as `-code`, a `u64` in the
+/// error range (see [`MAX_ERROR_CODE`]). Once the ABI is frozen, codes are
+/// only added and a code never changes its meaning (`docs/naming.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 #[repr(u64)]
 pub enum Error {
+    /// The call number, an argument or a reserved field is not valid.
     BadCall = 1,
+    /// The handle is not one the caller holds.
     BadHandle = 2,
+    /// The handle lacks a right the call needs, or the call is not allowed
+    /// on it, such as sending a channel through itself or launching an
+    /// image whose signature does not verify.
     AccessDenied = 3,
+    /// An address, length or width lies outside what the call accepts.
     BadAddress = 4,
+    /// The call cannot finish now: nothing has arrived yet, or the channel
+    /// or the sender's message quota is full.
     WouldBlock = 5,
+    /// The other end is gone: a closed channel, or a process that ended.
     PeerClosed = 6,
+    /// The handle names an object of another kind.
     WrongObject = 7,
+    /// A quota or the system's memory is used up, or a receive buffer is
+    /// too small for the message (the size it needs is written back).
     NoMemory = 8,
+    /// What was asked for does not exist.
     NotFound = 9,
+    /// The time limit passed first.
     TimedOut = 10,
+    /// A code in the error range that this build does not know, from a
+    /// newer kernel; the code itself is not kept. The kernel never returns
+    /// this one.
+    Unknown = MAX_ERROR_CODE,
 }
 
 impl Error {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::BadCall,
         Self::BadHandle,
         Self::AccessDenied,
@@ -109,6 +138,7 @@ impl Error {
         Self::NoMemory,
         Self::NotFound,
         Self::TimedOut,
+        Self::Unknown,
     ];
 
     #[must_use]
@@ -116,11 +146,47 @@ impl Error {
         (self as u64).wrapping_neg()
     }
 
+    /// A call's result as its value, or the error it carries.
     pub fn decode(value: u64) -> Result<u64, Self> {
-        match Self::ALL.iter().find(|error| error.code() == value) {
-            Some(&error) => Err(error),
-            None => Ok(value),
+        if value < MAX_ERROR_CODE.wrapping_neg() {
+            return Ok(value);
         }
+        Err(Self::ALL
+            .into_iter()
+            .find(|error| error.code() == value)
+            .unwrap_or(Self::Unknown))
+    }
+
+    /// What a caller can usually do about the error, for a person, a shell
+    /// or a tool that writes programs. The call's own documentation names
+    /// the exact cause.
+    #[must_use]
+    pub const fn advice(self) -> &'static str {
+        match self {
+            Self::BadCall => "check the call's number and arguments, and leave unused ones zero",
+            Self::BadHandle => "use a handle this process holds and has not closed",
+            Self::AccessDenied => {
+                "use a handle with the rights the call needs, on an object it allows"
+            }
+            Self::BadAddress => {
+                "pass memory the process owns, with a length or width the call takes"
+            }
+            Self::WouldBlock => "wait on the handle until it is ready, then try again",
+            Self::PeerClosed => "the other end is gone: drop the handle and start over",
+            Self::WrongObject => "pass a handle to the kind of object the call takes",
+            Self::NoMemory => {
+                "free memory or handles, ask for a larger quota, or receive into a larger buffer"
+            }
+            Self::NotFound => "check the name, index or device asked for",
+            Self::TimedOut => "try again later or with a longer time limit",
+            Self::Unknown => "update the program: the system is newer than it",
+        }
+    }
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(formatter, "{self:?}: {}", self.advice())
     }
 }
 
@@ -133,8 +199,17 @@ pub struct Quota {
 }
 
 pub mod process {
-    use super::Quota;
+    use super::{Error, Quota};
 
+    /// The most bytes of launch options a caller may pass, its own size word
+    /// included.
+    pub const MAX_LAUNCH: usize = 4096;
+
+    /// The options of a launch, passed by pointer as little-endian words: the
+    /// size of the whole structure in bytes, then the fields in the order
+    /// below. A caller built against an older list passes fewer fields, and
+    /// the missing ones read as zero; one built against a newer list passes
+    /// more, and the kernel refuses them unless they are zero.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Launch {
         pub arguments: (u64, u64),
@@ -143,17 +218,19 @@ pub mod process {
     }
 
     impl Launch {
-        pub const SIZE: usize = 64;
+        /// The bytes of the options this build knows, the size word included.
+        pub const SIZE: usize = 72;
 
         #[must_use]
-        pub const fn words(self) -> [u64; 8] {
+        pub fn encode(self) -> [u8; Self::SIZE] {
             let Quota {
                 pages,
                 handles,
                 messages,
                 programs,
             } = self.quota;
-            [
+            let words = [
+                Self::SIZE as u64,
                 self.arguments.0,
                 self.arguments.1,
                 self.handles.0,
@@ -162,21 +239,47 @@ pub mod process {
                 handles,
                 messages,
                 programs,
-            ]
+            ];
+            let mut bytes = [0; Self::SIZE];
+            for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+                *chunk = word.to_le_bytes();
+            }
+            bytes
         }
 
-        #[must_use]
-        pub fn decode(bytes: &[u8]) -> Option<Self> {
+        /// The size a caller's options declare in their first eight bytes:
+        /// whole words, from the size word alone up to `MAX_LAUNCH`.
+        pub fn size(first: &[u8]) -> Result<usize, Error> {
+            let size = adkos_bytes::Fields::new(first)
+                .u64_le(0)
+                .ok_or(Error::BadAddress)?;
+            usize::try_from(size)
+                .ok()
+                .filter(|size| (8..=MAX_LAUNCH).contains(size) && size % 8 == 0)
+                .ok_or(Error::BadCall)
+        }
+
+        /// Reads options of the size their first word declares, which must be
+        /// the length of `bytes`; words past the fields this build knows must
+        /// be zero.
+        pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+            if Self::size(bytes)? != bytes.len() {
+                return Err(Error::BadCall);
+            }
+            let unknown = bytes.get(Self::SIZE..).unwrap_or_default();
+            if unknown.iter().any(|byte| *byte != 0) {
+                return Err(Error::BadCall);
+            }
             let fields = adkos_bytes::Fields::new(bytes);
-            let word = |index: usize| fields.u64_le(index.checked_mul(8)?);
-            Some(Self {
-                arguments: (word(0)?, word(1)?),
-                handles: (word(2)?, word(3)?),
+            let word = |offset: usize| fields.u64_le(offset).unwrap_or(0);
+            Ok(Self {
+                arguments: (word(8), word(16)),
+                handles: (word(24), word(32)),
                 quota: Quota {
-                    pages: word(4)?,
-                    handles: word(5)?,
-                    messages: word(6)?,
-                    programs: word(7)?,
+                    pages: word(40),
+                    handles: word(48),
+                    messages: word(56),
+                    programs: word(64),
                 },
             })
         }

@@ -1,0 +1,456 @@
+# Self-test, screen and serial console
+
+Part of [boot](../boot.md). Test mode and the two ways the boot talks to a person.
+
+## Self-test
+
+The `selftest` option boots in test mode, which is for diagnosing a machine
+and the kernel, not for using the system. The kernel writes `adkos: test
+mode, not secure: for diagnosis only; disks and accounts stay closed` right
+after the boot's origin, and starts no `files` or `users` and serves no disk,
+so no disk, account or key is opened; each disk controller's decoding and
+bus mastering are turned off, but an NVMe or AHCI controller's, whose
+`nvme` or `ahci` driver starts only to show the IOMMU blocking its DMA
+(below) and then stops. The shell says the same, then waits until
+`selftest` writes to a channel the kernel gave both (the shell's handle 7)
+or ends, and only then says `shell ready, type help`; its argument is 1 in
+test mode. Commands that need the disk or the accounts fail. Since `files`
+does not start, a base slot on trial is not confirmed: the boot spends one of
+its tries (see [base slots](loader.md#base-slots-ab)).
+
+To reach machines the base does not support, test mode alone relaxes the
+DMA rules (`iommu::relax`, before any driven device is isolated): a driven
+device gets DMA on a machine without an IOMMU, where its addresses are
+physical ones, and behind an IOMMU without interrupt remapping; and every
+device of a group the hardware cannot split is isolated, each in a domain of
+its own, though they may reach each other without the IOMMU, unless a bridge
+alias of it already belongs to another device's domain. Each device that
+gets DMA only through this is logged as the record `adkos: dma
+only-in-test-mode=<bus>:<device>.<function>`, so the report shows what a
+normal boot would refuse. The `saves_the_report_without_an_iommu_in_test_mode` scenario boots
+QEMU without an IOMMU and expects that line and the report saved.
+
+Each check the boot runs reports one line, `adkos: check <name> ok
+<details>` or `adkos: check <name> failed: <error>`: `page-tables`, `locks`,
+`memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
+`stress`, `stress`. `adkos_user::checks::parse` reads them.
+
+With `selftest`, the kernel keeps a copy of everything written to the
+serial console from just after its page tables are set up, so that it can
+be read on a machine without a serial port: up to 256 KiB, kept in the
+kernel heap, past which output is no longer copied. The log is a kernel
+object that the kernel hands, with the read right, only to the `selftest`
+program; the `read` call copies up to 4 KiB of it from an offset, and
+returns 0 past its end. Without the option nothing is kept and no program
+gets the object.
+
+`selftest` starts after every check has run. It reads the log and shows each
+check on the screen, `ok` in green or `FAIL` in red, and on the console; each
+check of `adkos_user::checks::EXPECTED` that the log lacks, or a log it
+cannot read, counts as a failure. It ends with `selftest time ms=<n>`, the
+milliseconds since the timer started, and `selftest done checks=<n>
+failed=<n>`. Before it, the kernel logs how long each stage after the timer
+sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress` and `drivers`.
+Early on it logs the memory the firmware handed over (`adkos: memory
+usable=<n> KiB above-4g=<n> KiB reclaimable=<n> KiB regions=<n>`, the part
+at or above 4 GiB counted within the usable memory), and, once it has set
+up the drivers' devices and just before it starts them and the services,
+the memory still free (`adkos: memory free=<n> KiB before drivers`), so
+the number does not depend on how far they got.
+
+It then saves a report on the USB stick: a summary, then the line `[log]`
+and the whole log. The summary is text in the format of `libs/report`
+(`adkos_report`), whose first line, `adkos-report-text 1`, names it: the
+warning that test mode is not secure, then sections of `key=value` lines in
+a fixed order. `[header]` names the build and the machine: `commit`, the 12
+hex digits of the commit the image was built from, and `tree`, `clean` or
+`changed` for its tracked files (both `unknown` for an image built outside
+a git checkout; `cargo xtask build` passes them to the user programs'
+build), `arch`, `mode`, and `machine`, `board`, `cpu`, `firmware-clock` and
+`secure-boot`, taken from the first of the kernel's own lines that give
+them, never from a line a program wrote. `[checks]` gives each check as
+`ok`, `failed` or `missing`, and `[totals]` gives `checks`, `failed` and
+`time-ms`. `[verdict]` says whether the machine meets the
+[minimums](../FOUNDATIONS.md#hardware-target) of the `strict` install mode and of `no-iommu`
+(`strict=yes|no`, `no-iommu=yes|no`), then each one it misses, keyed
+`iommu`, `interrupt-remapping` or `tpm`, with how to fix it, such as
+turning the IOMMU on in the firmware settings (`adkos_report::verdict`),
+from the kernel's records, whether the TPM answered that the firmware
+started it, and whether a TPM that may be a chip of its own showed
+`ek-chain=proven`: one that did not fails `strict` only, under `tpm`, as
+`no-iommu` seals with it and says so ([TPM hardening](../tpm.md)). A record (`adkos_report::records`) is a kernel line that the
+kernel writes and the report reads through the same type, so rewording it
+changes both sides: `adkos: iommu`, `adkos: interrupt remapping`,
+`adkos: tpm` and `adkos: dma only-in-test-mode`, read by field name and only in a log
+holding `adkos: records version=1`, which the kernel writes as soon as it
+keeps the log and before any record. A log without that version has no
+records, and the verdict then counts the IOMMU as not started and the TPM
+as missing; so does a last TPM line that does not read as a record. These are settings the kernel reports, not proof that they protect:
+`strict=yes` says the machine meets the minimums, and `[proofs]` says what
+this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
+installer refuses that mode on one that does, so a machine fits one mode
+at most. When the IOMMU misses nothing, `dma-refused` then names the
+devices that only test mode gave DMA, as the IOMMU cannot hold them
+apart (a group the hardware cannot split, or a legacy virtio device that
+bypasses it): `strict` keeps the machine safe by leaving them without
+DMA, so their drivers cannot start (the kernel's `adkos: dma only in test
+mode for` lines, the first ones within 23 bytes, then a count of the rest;
+a comparison counts it as worse when it appears). A CPU without no-execute
+pages or whose microcode leaves the kernel open never gets a verdict: the loader or the kernel stops first. `selftest` also shows
+the verdict and the fixes on the screen. `[proofs]` says how this boot checked each guarantee, as
+`attack:`, `computed:`, `read:` or `untested:` followed by what it covers
+(`adkos_report::proofs`): `memory` is an attack when the kernel's own
+`user-mode` check passed, as its `fault` programs try to read the kernel,
+run a privileged instruction, write their own code and read a performance
+counter, and its
+`page-tables` check passed too; `dma`
+counts, for each kind of driver that tries the proof (one of its drivers
+says `iommu blocked-dma=`), how many of those the kernel started saw the
+IOMMU block the DMA they were told to make outside their memory, as
+`xhci 1/2`, and names the kinds none of which said `yes` (only `xhci`,
+`nvme` and `ahci` try one yet);
+`boot-log` is computed when the TPM event log replays to the PCRs, and
+otherwise gives the `replay` or `event-log` value that stopped it;
+`interrupts` and `cpu` are only read, since no forged interrupt is sent and
+no speculative leak is tried. A comparison counts a guarantee a boot proved
+and a later one left untested as worse. `[cpu]` decodes the kernel's `adkos: processor` line
+(`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),
+`family`, `model`, `stepping` and `microcode` in hexadecimal, `features`
+(such as `x2apic`, `invariant-tsc`, `aes-ni`, `avx2`, `la57`),
+`protections` (such as `nx`, `smep`, `smap`, `cet-ss`, `rdrand`) and
+`virt` (`vmx`, `ept`, `apicv`, `svm`, `npt`, `avic`, and `firmware-off`
+when the firmware turned it off), each `unknown` when the line does not
+tell it, never from a line a program wrote. Without the line, or for an
+architecture without a decoder, every key is `unknown`, so reports of all
+architectures have the same keys. `[timing]` gives the
+kernel's `clock`, its timer's rate (`timer-hz`), the TSC's rate and who
+gave it (`tsc-hz`, `tsc-source`), the reported and measured rates and how far
+apart they are (`tsc-reported`, `tsc-measured`, `tsc-difference-ppm`, from the
+`adkos: tsc` line), how long each stage
+after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
+`drivers-ms`), how many time stamp counter cycles each barrier against
+speculation takes, over 1,000 tries the kernel times at boot in a
+`selftest` boot alone, in the same `min:..,avg:..,p90:..,max:..,near:..,p99:..,slow:..%`
+form as `syscall-ns` below (`ibpb-cycles`, `none` on a CPU without IBPB;
+`verw-cycles`; `cr3-cycles`, reloading the current root, which empties
+the TLB but for global pages, without the misses that follow;
+`bhi-cycles`, the branch history clear; left out on an architecture other
+than x86-64), how many times system calls took the lock on the process
+table in the user-mode check (`user-mode-calls`; a call that blocks takes
+it again when it wakes) and how the cycles each time waited for it (from
+asking for it, after taking the CPU's event lists) and held it spread, in the same form, there and in the stress check
+(`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
+`stress-lock-hold`, `none` without calls), and how many kernel heap
+allocations each call made, from asking for the lock until its wakes and
+output are done, with interrupts off so that only the call allocates on
+its CPU (`user-mode-allocations`, `stress-allocations`), and how many
+cycles a thread waited in the ready queue from a wake that moved it there
+from blocked (not a wake that came before it blocked, nor its deadline)
+until a CPU ran it, apart for the CPU that woke it (`user-mode-wake-here`,
+`stress-wake-here`) and for another CPU (`user-mode-wake-elsewhere`,
+`stress-wake-elsewhere`), which shows whether a wake on another CPU waits
+for that CPU's timer tick. The kernel counts
+these only in a `selftest` boot, and keeps the figures of the first 1,024
+calls of each check; counting adds a counter read and an atomic increment
+to each kernel allocation in that boot, so these timings are only compared
+between versions that both count. It then gives what `selftest` measures with
+the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
+counter; left out on an architecture without one): the counter's rate against the system clock
+over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
+the same kernel entry every program uses, timed 10,000 times, as
+`syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
+and the key unwrap of an account unlock, timed 10 times in the same form
+(`unlock-ns`): Argon2id over a password at the cost a real account uses,
+then the unwrap, on a throwaway record `selftest` wraps itself, so no
+account is read; each try also takes and gives back Argon2id's memory, and
+the field is left out when that memory is not there.
+Every timing splits its tries, in the order they were taken, into ten
+repetitions (`r`; one a try when there are fewer than ten), each worth the
+median of its tries: `min`, `avg`, `p90` and `max` are the fastest, the
+mean, the 90th percentile and the slowest repetition, and `near` counts the
+repetitions, the slowest included, within 10 % of the slowest, so the
+report shows whether the slowest recurs (at least 2 of 10) or is a lone
+case. `p99` and `slow` are over every try: the 99th percentile and the
+share of tries that took more than twice their median (each time at most
+999999999). It also gives
+`ipc-rtt-ns`, in the same form: in a `selftest` boot the kernel asks
+`ping`, after its three checked pings to `pong` in the user-mode check, to
+time 1,000 more round trips through their channel, each an encoded `echo`
+request and its decoded answer, and `ping` says them as `ping rtt-ns=...`
+with how many times it entered the kernel for each round trip on average
+(`ipc-ping-entries`, such as `2.00`), then 100 round trips in which it polls
+for the answer with `receive` instead of waiting, as a program that goes on
+working after it wakes another does (`busy-rtt-ns=...`, the report's
+`ipc-busy-rtt-ns`: with a CPU halted, how soon the scheduler lets `pong`
+run elsewhere); `pong`, given the same count, says
+the same for each timed ping it answered as `pong entries=...`
+(`ipc-pong-entries`), so a round trip
+enters the kernel their sum of times. These are the only program lines
+`[timing]` reads, by `ping`'s and `pong`'s fixed process ids. The
+figures compare versions on one machine, and are rough on a CPU without
+`invariant-tsc`; test mode relaxes some rules, so they are never published. `[memory]` gives the
+`usable-kib`, `above-4g-kib`,
+`reclaimable-kib` and `free-kib` of those lines and `base-used-kib`, the
+usable memory less the free memory: the frames the kernel took for its
+heap and tables, those the boot checks left in use, the frame map and the
+first MiB, which is never handed out, but not the kernel's image nor the
+loader's memory, which are not usable memory, nor the drivers and services
+(`adkos_report::timing` and `adkos_report::memory`, from the kernel's own
+lines alone, except `ping`'s round trips). `[devices]` gives each PCI function the
+kernel lists, keyed by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
+`bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
+with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's
+driver and DMA lines. `[usb]` gives each USB
+controller, keyed by its address, with whether its IOMMU blocked a stray
+DMA (`blocked-dma=`, below), its ports, interface version,
+scratchpad pages, whether it has an interrupt and whether its stick has a
+reports zone (`reports-zone=yes|no`), and each device on its ports, keyed
+by the address, `/` and the port (`00:14.0/5.2`), with its speed, ids,
+class and interfaces and what the driver made of it (`use=hub ports=<n>`,
+`keyboard`, `storage` or `none`), or the stage at which it was skipped,
+put first so that a value cut at 96 bytes keeps it
+(`adkos_report::usb`). It reads only the lines of the processes the kernel
+names as `xhci` drivers and keeps only known words of them, so nothing a
+device wrote, such as its serial number or the first sector of a stick, is
+taken. `[display]` gives the screen's `mode`, pixel `format`, `text` grid and `scale`,
+and how long drawing took, `paint-ms`, `redraw-ms` and `scroll-16-ms`
+([Drivers in user space](drivers.md#drivers-in-user-space); `adkos_report::display`), from the lines of the
+process the kernel names as `display` alone. `[tpm]` gives the
+`interface` from the kernel's `adkos: tpm interface=` line and, when the
+kernel kept a TPM, `unreachable` with the step at which `selftest` failed
+to open it or got no answer to any question (such as `locality`, `buffer`,
+`not ready` or `no answer`), or else what `selftest` asks it: whether the firmware started it
+(`started=yes|no`), its `vendor` and `firmware` version (as `3.87 build 0.5`,
+which the address filter does not take for an IPv4 address), its dictionary
+attack `lockout` count and maximum with `lockout-interval-s` and
+`lockout-recovery-s`, the PCR `banks` it allocates, and for each NV
+index where a manufacturer may store the endorsement key certificate
+(`ek-cert-rsa`, `ek-cert-p256`, `ek-cert-p384`) `no` or the size it holds,
+rounded down to 64 bytes so that it tells the model and not the chip, from
+its public area alone (`adkos_tpm::probe`), then whether the ECC P-256
+certificate chains to the manufacturers' CAs, checked as `users` checks
+it but against the key the certificate names, since test mode makes no
+EK, so it shows the chain, not that this TPM holds the key
+(`ek-chain=proven` when `strict` takes it, `unproven` when only
+`no-iommu` does, or why neither does, such as `no certificate`,
+`certificate unreadable` or `certificate untrusted`, and `unread` when
+the TPM did not answer; `adkos_user::tpm::chain_report`), with the name
+of the CA that issued it (`ek-issuer`) when it is not proven, so a CA the
+store lacks can be added: as nothing vouches for that name, only its
+printable ASCII is kept, at most 64 characters, with every digit shown as
+`#`; the certificate itself is never reported, then whether the loader handed over a TPM event log
+(`event-log=yes|no|unreadable`), how many of its entries extend a
+register (`events`), and whether replaying their SHA-256 digests gives
+the values the TPM holds in PCRs 0 to 7 (`replay=matches`, `differs:`
+and the PCRs that do not, or `unchecked` when the TPM did not answer;
+`adkos_secure_boot::replay`). PCR 5 also matches with the two
+`ExitBootServices` actions the firmware measures after the loader copied
+the log. With a stick, `pcr4` and `pcr7` say whether PCR 4 (the loader
+the firmware ran) and PCR 7 (the Secure Boot state) are the `same` as on
+this machine's previous report on that stick, `changed`, or `first`,
+compared by keyed tags the record's header keeps and never by their
+values (`adkos_user::report::Marks`, below). In test mode the kernel
+hands the TPM and the event log to `selftest` instead of `users`, and
+`selftest` sends it only `GetCapability`, `PCR_Read` and `NV_ReadPublic`
+of those three indices, without sessions, the commands that change
+nothing in it: any other command is refused before it reaches the TPM
+(`adkos_user::tpm::ReadOnly`), so a test boot never seals, unseals,
+extends nor clears anything, and the report never carries a PCR value or
+a key. `[missing]` gives each function without a driver
+that needs one, with what the base offers for its kind: a base driver for
+the standard interface of its class that was not started for it, an open standard whose base driver is planned
+(roadmap item 20), a display shown through the firmware framebuffer, no
+open standard (a vendor's or the community's capsule), a legacy interface
+the base leaves out, or a class the report does not know. A section takes only the keys it allows (`Section::allows`: a
+fixed list for the header, the totals and the verdict, a check's name for the checks, a
+PCI address for the devices, the address and a port for the USB devices,
+a fixed list for the processor, the timing, the memory, the screen and the TPM), and a value only printable ASCII,
+cut at 96 bytes, so the summary carries nothing that was not chosen for it.
+Keys are only ever added; removing one or changing its meaning makes a new
+format. After the report is saved or refused, `selftest` writes the summary
+to the console one line at a time between `--- adkos report begin ---` and
+`--- adkos report end ---`, so a machine without a stick, such as a virtual
+machine, gives it on its serial port.
+
+In test mode each `xhci`, before it starts its controller, proves that
+the IOMMU blocks DMA its driver did not map: it points the reset
+controller's command ring at an address in the first MiB, which the kernel
+never hands out, so no DMA buffer lies there, rings it, and reads through
+its DMA handle, which the kernel gives the read right in test mode alone,
+the next DMA of its device that the IOMMU logged as blocked
+(`adkos_user::blocked_dma`; the kernel reads the unit's fault log, VT-d or
+AMD-Vi, for the caller's device, and keeps the faults of other devices it
+reads on the way for them). A unit with few fault records drops a fault
+that arrives while another device's is unread, so the proof runs the fetch
+up to three times. It says `xhci iommu blocked-dma=yes` when
+the fault names that address, `elsewhere` when it names another (QEMU's
+AMD-Vi logs address 0), `no` without a fault within 200 ms in any try, or `untested`
+when the controller did not reset or no IOMMU serves it, without ringing,
+since the controller would then run whatever lies at that address; it
+first reads away the faults its device left before. It then resets the
+controller and starts it as in a normal boot.
+
+In test mode the kernel also starts `nvme` for each NVMe controller, with
+the same flag, and the driver does only that proof (`adkos_user::driver`,
+shared with `xhci`, which also checks once that an IOMMU serves the device
+before it touches it, so without one the controller is never even reset):
+it resets the controller, puts one `GET FEATURES` command for the
+arbitration feature, which moves no data, on a submission queue in its own
+memory, points the admin completion queue at that same address, enables
+the controller and rings the queue's doorbell, so the stray DMA is the
+completion the controller writes; it reads the fault the same way, says
+`nvme iommu blocked-dma=<outcome>`, gives a ready controller a normal
+shutdown notification as before power-off, disables it and exits. An
+`untested` comes only before any stray DMA; once one was sent, a reset that
+then fails gives `no`. The controller only ever runs that command, so
+nothing reads or writes the disk, and even an IOMMU that let the stray DMA
+through would only get 16 bytes written in the first MiB, which the kernel
+never hands out, rather than a command fetched from memory nobody chose.
+The kernel also answers `blocked_dma` as if no IOMMU served the device once
+its own probe saw the units let a stray DMA through, so no driver sends a
+device there then. Nothing serves the disk; the kernel then
+turns the controller's bus mastering off and clears its domain, as for any
+driver that exits. `ahci` does the same for the first port with an ATA
+disk, and touches the controller only once it knows an IOMMU serves it: it
+takes the controller from the firmware, stops the port, turns FIS-based
+switching off, puts one `CHECK POWER MODE`, which moves no data, on a
+command list in its own memory (below 4 GiB when the controller only takes
+32-bit addresses), points the port's received FIS area at that address,
+starts the FIS receive engine and, once the disk is idle, the port and the
+command, so the stray DMA is the FIS the controller writes there (QEMU's
+controller already tries when the receive engine starts); even an IOMMU
+that let it through would get at most 256 bytes written in the first MiB.
+It says `untested` when no port has a disk. virtio disks stay off in test
+mode. The `proves_nvme_dma_blocked_in_test_mode` scenario boots test mode
+with an NVMe disk behind an Intel IOMMU and expects `blocked-dma=yes`, the
+report's `dma` naming `nvme 1/1`, and the disk image unchanged;
+`sends_no_stray_nvme_dma_without_an_iommu_in_test_mode` boots it without an
+IOMMU and expects `blocked-dma=untested` and the disk unchanged;
+`proves_ahci_dma_blocked_in_test_mode` and
+`sends_no_stray_ahci_dma_without_an_iommu_in_test_mode` do the same with a
+SATA disk.
+
+The stick keeps
+reports in a GPT partition of type `adkos-reports\0\0\0`
+(`adkos_gpt::REPORTS`), the reports zone, which the tool that writes the
+stick creates and fills with zeros. With `selftest` the kernel gives each
+`xhci` a channel of its own and `selftest` their other ends, in controller
+order, with their number in bits 16 to 31 of its argument (the shell's
+process id in bits 0 to 15, and the TPM's interface in bits 32 and up), so
+no two drivers ever answer on one channel. Each `xhci` looks for the zone on
+the first mass storage device it finds and serves the block protocol on its
+channel over the zone's sectors alone, or closes the channel when there is
+none. `selftest` waits until the log has not changed for 3 seconds and,
+when the kernel started `display`, the driver has logged what it drives
+(60 seconds at most), builds the summary from that log, so it lists what the drivers said
+after the checks (from the log it read first when that fails), adds the report to the zone of the first channel whose driver serves one,
+with the log's lines from the shell left out, since they can hold what its
+user was shown, such as a recovery key, and with every MAC address and IPv4
+address replaced by `<mac>` and `<ip>` (`adkos_user::report::scrub`), so a
+report can be shared without naming the machine's network, and shows
+`report saved` or `report not saved:` and why. Nothing else of the stick or of the machine's disks is written.
+
+After its length, a record's header may keep marks: the zone's salt, 32
+random bytes the first record to keep one draws and every later record
+repeats, then three tags, each the first 32 bytes of HMAC-SHA-512 under
+the salt: of the machine (its `machine`, `board` and `cpu` lines), of PCR
+4 and of PCR 7. `selftest` compares this boot's tags with the newest
+record of the same machine to say `same`, `changed` or `first`. The tags
+are never shown and stay on the stick: without its salt they say nothing
+about the values, and tags from two sticks never match. Whoever holds the
+stick holds the salt too, and can test a guess of a value, such as the
+hash of a known loader, against a tag. Headers without
+marks keep zeros there, as every header did before, so older reports read
+as before.
+
+The zone's format, `adkos-report-1` (`adkos_user::report`), is a run of
+records from the zone's first sector. A record is a header sector, the magic
+`adkos-report-1\0\0` and the text length as a little-endian `u64`, then the
+text in whole sectors, the last one padded with zeros. The first sector that
+does not start with the magic, or whose length runs past the zone, ends the
+run. A report is written text first, then a zeroed sector after it, then a
+cache flush, then its header and a second flush, so a report cut short by a
+power loss is never found; reports are never changed or removed, and a full
+zone refuses the new one.
+
+The `shows_every_check_in_selftest` scenario boots with the option and a USB
+stick that has a reports zone, expects every check, a summary without
+failures, `report saved`, the summary on the console and then `shell ready`,
+checks that `files` and `users` never ran, and reads the report back from
+the stick's image with `adkos_report::parse`, expecting the header, every
+check passed and the log. It keeps the report as `target/reports/selftest.txt`, and
+`ci-full` uploads it as the artifact `selftest-report-<profile>`.
+
+`cargo xtask report <before> <after>` compares two summaries, each a report
+saved from a stick or a serial console log (`adkos_report::from_console`
+takes the last summary between the marks, from the lines of the
+program that printed them). It prints each key whose value
+differs, or that only one has, as `section.key: before -> after`, and
+fails when a change is worse (`Change::is_worse`): a check that passed and
+no longer does, more failed checks, or a time in milliseconds (a key ending
+in `-ms`) or the memory the base uses (`base-used-kib`) more than 25 %
+larger. Times and memory only compare boots of the same machine.
+
+## Boot screen
+
+Everything written to the serial console is also drawn on the firmware's
+framebuffer (`core/src/screen.rs`), with the terminal font, from just after
+the frame allocator and the kernel's page tables are ready until a program,
+`display`, maps the framebuffer. A machine without a serial port then shows
+how far the boot got and why it stopped: a CPU refused for its microcode, a
+missing IOMMU, an exception or a panic. The framebuffer is mapped
+write-combining, as `display` maps it, and only written, since reading it is
+slow: past the last row, writing goes on at the top, and the row after the
+newest line is cleared as it starts. Drawing never waits: text that comes
+while the screen is being drawn, such as an exception's report, reaches only
+the serial port.
+
+The serial console is the 16550-compatible UART that the ACPI SPCR table
+names, behind I/O ports or memory-mapped registers of 8 or 32 bits inside the
+first 4 GiB, above the first MiB and on no memory the firmware's map lists as
+anything but reserved, the same check ECAM regions pass
+(`adkos_acpi::registers`); no UART is probed at a fixed address. The kernel reads the table right after
+it sets up its physical window (only a refusal of the boot information comes
+before, and reaches no output), sets the baud rate the table asks for (or
+keeps the firmware's) with 8 bits, no parity and one stop bit, and, once the
+boot log starts, prints `console uart ports=0x3f8 from=spcr`, `console uart
+memory=<address> stride=<bytes> from=spcr`, `console uart refused from=spcr`
+for a UART it cannot use, or `console uart none`. The console UART's ports
+and registers are the kernel's own: no driver is granted them. A machine without such a table has no serial
+console; only an image built for the boot scenarios falls back to the UART
+QEMU places at port `0x3f8` (`from=scenario`), for its machine without ACPI.
+QEMU makes no SPCR table on a PC, so the scenarios hand it one naming that
+UART, as server firmware does. The UART is checked through its scratch
+register when it is configured. One that does not answer, or whose
+transmitter does not empty within 100,000 polls, is not written again, so a
+missing or broken serial port can never stop the kernel. The scenario
+`finds_the_console_through_spcr` names the PC's second UART, at `0x2f8`, and
+reads the kernel only there.
+
+## Serial console
+
+Outside test mode the serial port carries the kernel's own messages alone:
+how the boot went (with the lines of the programs of its own user-mode
+check, which run before any service), audits and faults, none of which holds a secret a
+program shows. Those lines name the process and the event alone, never a
+number a program chooses: a program's end reads `process N exited` or
+`process N killed page-fault`, without its exit code, faulting address or
+stack, and an audit reads `process N used a bad handle`, without the handle,
+at most one line each second for a process and every program it launched,
+together, so a new child brings no fresh allowance
+(`kernel/src/process/audit.rs`),
+and the end of a program another one launched is told to its parent alone;
+test mode keeps the numbers, which the boot scenarios check. What
+programs write to the console (the shell's lines, with any recovery key,
+disk code or server secret it shows, the names of accounts and files, and
+every service's log) is dropped by the kernel, and `input` gets neither the
+port nor its interrupt, so nothing typed on it reaches the shell or a
+password prompt. A serial line often ends at a server's BMC
+(Serial-over-LAN) and its logs, so this keeps whoever runs the BMC or the
+data centre from reading the session or typing into it. In test mode, which
+opens no disk and no account, the serial port is a full console, as it is in
+an image built with the kernel's `scenarios` feature, which only the
+boot scenarios and `cargo xtask run` build: `cargo xtask build`, which makes
+the images that ship, leaves it out, and the
+`keeps_the_serial_port_quiet` check boots such an image and expects no
+program's line on the serial port.

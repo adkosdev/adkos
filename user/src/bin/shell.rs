@@ -6,6 +6,7 @@
     clippy::disallowed_types,
     reason = "moving its secrets to adkos_crypto::Secret"
 )]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -950,6 +951,10 @@ fn file_fault(fault: file::Fault, console: &mut Console) -> fmt::Result {
                 "error: the files service answered status {code:#x}"
             )
         }
+        file::Fault::Channel(Error::PeerClosed) => writeln!(
+            console,
+            "error: no storage: the files service has ended; its last line says why"
+        ),
         file::Fault::Channel(error) => {
             writeln!(
                 console,
@@ -1032,8 +1037,14 @@ fn run(
         if let Some((header, body)) = request {
             let body = Vec::from(body);
             let (session, levels) = match header.protocol {
-                file::PROTOCOL => (&mut files, (file::SINCE, file::SINCE)),
-                socket::PROTOCOL => (&mut sockets, (socket::SINCE, socket::SINCE)),
+                file::PROTOCOL => (
+                    &mut files,
+                    protocol::Speaks::levels(file::SINCE, file::SINCE),
+                ),
+                socket::PROTOCOL => (
+                    &mut sockets,
+                    protocol::Speaks::levels(socket::SINCE, socket::SINCE),
+                ),
                 _ => continue,
             };
             let accepted = protocol::accept(child.channel, session, &header, &body, levels);
@@ -1261,7 +1272,7 @@ fn lend(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (
         Ok(channel) => protocol::answer(
             child,
             header,
-            Ok(&socket::NetworkResponse::default().with_channel(wire::Handle(channel))),
+            Ok(&socket::NetworkResponse::default().with_channel(wire::Handle::new(channel))),
             socket::SINCE,
         ),
         Err(code) => protocol::answer::<u32>(child, header, Err(code), socket::SINCE),
@@ -1283,7 +1294,7 @@ fn network() -> Option<u64> {
         socket::OpenRequest::default()
             .with_connections(LENT.0)
             .with_ports(LENT.1)
-            .with_channel(wire::Handle(far)),
+            .with_channel(wire::Handle::new(far)),
     );
     if net_call::<socket::OpenResponse>(&request).is_ok() {
         Some(near)
@@ -1635,7 +1646,7 @@ fn first_unlock(
     let mut slot = 0;
     match accounts::call::<accounts::ClaimResponse<'_>>(USERS, &call, reply, &mut slot) {
         Ok(claimed) => {
-            session.start(name, claimed.session.0);
+            session.start(name, claimed.session.raw());
             writeln!(
                 console,
                 "unlocked {name}\nrecovery key {}",
@@ -1679,7 +1690,7 @@ fn answer_account(
         Account::Unlock | Account::Recover => {
             let unlocked =
                 accounts::call::<accounts::UnlockResponse>(channel, call, reply, &mut slot)?;
-            session.start(name, unlocked.session.0);
+            session.start(name, unlocked.session.raw());
             if request.action == Account::Unlock {
                 writeln!(console, "unlocked {name}")
             } else {

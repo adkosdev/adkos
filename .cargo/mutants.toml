@@ -3,6 +3,13 @@
 # tests catch up. Pull requests and the merge queue also mutate the changed lines of every
 # file of the kernel and the libraries (see `mutants` in ci-full.yml), so
 # code outside this list does not merge with mutants alive either.
+# A test run may take four minutes before it counts as a hang. The kernel
+# fuzzer fails once it finishes no round for 30 s (`STALL_SECONDS`), so a
+# mutant that makes it loop fails it and counts as caught instead of timing
+# out; a mutant that only slows it down (an expiry sweep on every call takes
+# it from 6 to about 50 s) has room to finish and be caught by other tests.
+minimum_test_timeout = 240
+
 examine_globs = [
     "libs/abi/src/lib.rs",
     "libs/acpi/src/lib.rs",
@@ -37,6 +44,9 @@ exclude_globs = [
 # entry is checked again.
 # Harness first, then equivalent mutants.
 exclude_re = [
+    # kernel: a lock's rank bit is added only after the order check proved
+    # every held rank lower, so the bits share none; | and ^ join them alike.
+    "^kernel/src/lock\\.rs:\\d+:\\d+: replace \\| with \\^ in Ranked<L, T>::with$",
     # hid: a hub's translator joins its slot (bits 7:0) and port (bits 11:8),
     # and a route adds a port in the 4 bits past the deepest hub, which are
     # still 0; disjoint bits join the same with | or ^.
@@ -75,8 +85,8 @@ exclude_re = [
     "^libs/acpi/src/lib\\.rs:\\d+:58: replace \\| with \\^ in source$",
     # Two handles or words packed as low | high << 32 share no bits.
     "^libs/abi/src/lib\\.rs:\\d+:32: replace \\| with \\^ in process::Start::word$",
-    "^kernel/src/process/ipc\\.rs:\\d+:16: replace \\| with \\^ in System::pair$",
-    "^kernel/src/process/launch\\.rs:\\d+:29: replace \\| with \\^ in System::launch$",
+    "^kernel/src/process/ipc\\.rs:\\d+:16: replace \\| with \\^ in System(<L>)?::pair$",
+    "^kernel/src/process/launch\\.rs:\\d+:29: replace \\| with \\^ in System(<L>)?::launch$",
     # bootinfo: two kinds of equal rank are the same kind, so the shared
     # pages keep it whichever way a tie goes.
     "^libs/bootinfo/src/lib\\.rs:\\d+:39: replace > with >= in collapse$",
@@ -92,22 +102,13 @@ exclude_re = [
     "^libs/bootinfo/src/lib\\.rs:\\d+:24: replace <= with > in separate$",
     "^libs/bootinfo/src/lib\\.rs:\\d+:5: replace insert_sorted with \\(\\)$",
     # The completion ring fills after SLOTS entries, so done never passes SLOTS.
-    "^kernel/src/process/calls\\.rs:\\d+:20: replace < with <= in System::submit$",
+    "^kernel/src/process/calls\\.rs:\\d+:20: replace < with <= in System(<L>)?::submit$",
     # The free-id search then runs through four billion ids: a hang, not a
     # silent change, which cargo mutants can only report as a timeout.
-    "^kernel/src/process/launch\\.rs:\\d+:24: delete ! in System::launch$",
-    "^kernel/src/process/launch\\.rs:\\d+:60: delete ! in System::launch$",
+    "^kernel/src/process/launch\\.rs:\\d+:24: delete ! in System(<L>)?::launch$",
+    "^kernel/src/process/launch\\.rs:\\d+:60: delete ! in System(<L>)?::launch$",
     # Loops that then never advance: the scopes never end, or a device entry
     # takes no bytes.
     "^libs/acpi/src/lib\\.rs:\\d+:9: replace <impl Iterator for Scopes<'a>>::next -> Option<Self::Item> with Some\\(Default::default\\(\\)\\)$",
     "^libs/acpi/src/lib\\.rs:\\d+:5: replace device_entry_len -> usize with 0$",
-    # Expiry mutants that sweep on every call: the handle tests catch them
-    # (checked with the fuzzer skipped), but the fuzzer then outlasts the timeout.
-    "^kernel/src/process\\.rs:\\d+:9: replace System::next_expiry -> u64 with [01]$",
-    "^kernel/src/process/handles\\.rs:\\d+:57: replace <= with > in Table<T>::expire$",
-    "^kernel/src/process/handles\\.rs:\\d+:73: replace != with == in Table<T>::expire$",
-    "^kernel/src/process/handles\\.rs:\\d+:9: replace Table<T>::next_expiry -> u64 with [01]$",
-    # No process can be found: the slot table's tests catch it (checked with
-    # the fuzzer skipped), but the fuzzer then outlasts the timeout.
-    "^kernel/src/process/processes\\.rs:\\d+:48: replace < with > in Processes<P>::index$",
 ]

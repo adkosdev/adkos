@@ -751,12 +751,20 @@ fn a_damaged_event_log_never_panics() {
         (7, 0x8000_0007, &[(SHA256, 3)]),
     ]);
     for len in 0..log.len() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "any answer will do; the test is that a damaged log never panics"
+        )]
         let _ = measured::last_application(&log[..len]);
     }
     for at in 0..log.len() {
         for byte in [0, 1, 0x7f, 0xff] {
             let mut damaged = log.clone();
             damaged[at] = byte;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "any answer will do; the test is that a damaged log never panics"
+            )]
             let _ = measured::last_application(&damaged);
         }
     }

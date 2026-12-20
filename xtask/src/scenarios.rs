@@ -10,6 +10,7 @@ use std::{env, fmt, fs};
 
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
+use crate::ek::Issuer;
 use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_gpt::Slot;
@@ -192,6 +193,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         Ok(())
     }),
     (
+        "refuses_a_tpm_chip_without_its_certificate",
+        refuses_a_tpm_chip_without_its_certificate,
+    ),
+    (
         "refuses_dma_to_legacy_virtio_behind_an_iommu",
         refuses_dma_to_legacy_virtio_behind_an_iommu,
     ),
@@ -211,6 +216,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         session.expect("adkos: dma refused for ")?;
         Ok(())
     }),
+    (
+        "refuses_to_open_a_damaged_volume",
+        refuses_to_open_a_damaged_volume,
+    ),
     (
         "rejects_kernel_that_is_not_elf",
         rejects_kernel_that_is_not_elf,
@@ -251,6 +260,7 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("stack_overflow_hits_the_guard_page", |esp| {
         faults(esp, "stack-overflow", &["exception double-fault"])
     }),
+    ("stays_idle_on_a_starved_host", stays_idle_on_a_starved_host),
     (
         "stops_on_a_pci_segment_other_than_0",
         stops_on_a_pci_segment_other_than_0,
@@ -343,9 +353,15 @@ const STREAM_BYTES: usize = 100_000;
 const STREAM_FLOOR_KBIT: u64 = 3200;
 const MIN_IDLE_PERCENT: u64 = 90;
 const IDLE_WINDOWS: usize = 4;
-/// Programs that use the network one after another: twice the 64 mappings a
-/// process may hold at once, so that `net` must let go of each one's lane.
-const NETWORK_PROGRAMS: u32 = 128;
+/// The busy loops that share a core with the machine on a starved host.
+const STARVED_LOOPS: usize = 4;
+/// How many answers of the shell fill the screen of a machine that has just
+/// opened its disk, so that each later answer scrolls it and costs the same.
+const SCREEN_FILLING_ASKS: usize = 12;
+/// Programs that use the network one after another: ten times the 64
+/// mappings a process may hold at once, so that `net` must let go of each
+/// one's lane, and a slot kept by each would run out ten times over.
+const NETWORK_PROGRAMS: u32 = 640;
 /// The time each of those programs adds to the session.
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
 /// Channels to `net` that `crowd` asks for at once: more than ten times the
@@ -367,9 +383,6 @@ const LIFECYCLE_WARM_ROUNDS: u32 = 16;
 const LIFECYCLE_ROUNDS: u32 = 72;
 /// The time each round adds to the session.
 const LIFECYCLE_ROUND_TIME: Duration = Duration::from_secs(3);
-/// The free memory the counted rounds may still take: a quarter of a page
-/// each, so a page kept by each round fails.
-const LIFECYCLE_SLACK_KIB: u64 = LIFECYCLE_ROUNDS as u64;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 /// The most a busy host adds to the upper limit of the sleep. The longest
 /// sleep seen on a host with fewer free cores than the machine had CPUs was
@@ -640,6 +653,7 @@ fn boots_without_acpi(esp: &Path) -> Result {
     if !plausible.contains(&input) {
         return Err(format!("timer input {input} Hz, outside {plausible:?}").into());
     }
+    measures_the_tsc(&session)?;
     sleeps_on_time(&mut session, input)?;
     session.expect("adkos: check user-mode ok processes=7")?;
     let started = session.expect("adkos: drivers started ")?;
@@ -668,6 +682,19 @@ fn timer_input(session: &Session) -> Result<u64> {
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|hz| hz.parse::<u64>().ok())
         .ok_or_else(|| format!("unreadable timer input: {line:?}").into())
+}
+
+/// The kernel chose a rate for the TSC, which it can, as QEMU's counter keeps one rate, and
+/// checked it against the loader's measure.
+fn measures_the_tsc(session: &Session) -> Result {
+    let line = session.saw("adkos: tsc ").ok_or("no TSC rate in the log")?;
+    if !line.starts_with("adkos: tsc hz=")
+        || line.starts_with("adkos: tsc hz=none")
+        || !line.contains(" measured=loader:")
+    {
+        return Err(format!("the TSC rate was not checked against the loader's: {line:?}").into());
+    }
+    Ok(())
 }
 
 /// A calibration within a hundredth of QEMU's rate proves the kernel's measure of its timer
@@ -1282,6 +1309,7 @@ fn boots_from(
         session.sees("against=pm-timer")?;
         timer_input_matches_qemu(&session)?;
     }
+    measures_the_tsc(&session)?;
     sleeps_on_time(&mut session, QEMU_TIMER_HZ)?;
     let online = hardware
         .split("online=")
@@ -1812,7 +1840,7 @@ fn no_echo(session: &Session) -> Result {
 
 /// The CPUs settle: within a few windows of 2 seconds, they are at least
 /// `MIN_IDLE_PERCENT` idle under KVM. Under emulation the guest's fixed work
-/// stretches with a loaded host, so there the busy ticks need only stay under
+/// stretches with a loaded host, so there the busy time need only stay under
 /// three quarters of one CPU's: a busy loop keeps a whole CPU busy, wherever
 /// the scheduler moves it. Several windows, because the display may still be
 /// drawing what a long run of programs printed; a busy loop fails them all.
@@ -1842,10 +1870,10 @@ fn stays_idle(session: &mut Session) -> Result {
         windows.push(window);
         before = after;
     }
-    Err(format!("cpus stayed busy: ticks per window {windows:?}").into())
+    Err(format!("cpus stayed busy: milliseconds per window {windows:?}").into())
 }
 
-/// Busy and idle ticks of the CPUs that tick, and how many they are.
+/// Busy and idle milliseconds of the CPUs that tick, and how many they are.
 #[derive(Debug, PartialEq, Eq)]
 struct CpuUsage {
     busy: u64,
@@ -1871,7 +1899,7 @@ impl CpuUsage {
         })
     }
 
-    /// The ticks counted after `before`.
+    /// The time counted after `before`.
     fn since(&self, before: &Self) -> Self {
         Self {
             busy: self.busy.saturating_sub(before.busy),
@@ -1883,13 +1911,38 @@ impl CpuUsage {
     /// Whether the CPUs settled in this window: `MIN_IDLE_PERCENT` idle, or
     /// under emulation busy for less than three quarters of one CPU.
     fn settled(&self, emulated: bool) -> bool {
-        let ticks = self.busy + self.idle;
+        let total = self.busy + self.idle;
+        if total == 0 {
+            return false;
+        }
         if emulated {
-            self.cpus > 0 && self.busy * self.cpus * 4 < ticks * 3
+            self.cpus > 0 && self.busy * self.cpus * 4 < total * 3
         } else {
-            self.idle * 100 >= ticks * MIN_IDLE_PERCENT
+            self.idle * 100 >= total * MIN_IDLE_PERCENT
         }
     }
+}
+
+/// A machine that answers `get sys cpu --json` once in each window of the
+/// idle check, its screen already full so that every answer scrolls it,
+/// stays idle on a host that runs it on one core beside `STARVED_LOOPS` busy
+/// loops, as a host busy with other work does: the time KVM makes it wait
+/// for that core mid-answer is stolen, not its own work. KVM only: under
+/// emulation no hypervisor reports stolen time.
+fn stays_idle_on_a_starved_host(esp: &Path) -> Result {
+    if !qemu::has_kvm() {
+        return skip("only KVM reports the time it steals from a machine");
+    }
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    session.sees("adkos: cpu time leaves out what the hypervisor steals")?;
+    session.sees("adkos: idle")?;
+    opens_the_scratch_disk(&mut session)?;
+    for _ in 0..SCREEN_FILLING_ASKS {
+        session.type_serial("get sys cpu --json\r")?;
+        session.expect("says {\"name\":\"cpu\",\"busy\":")?;
+    }
+    let _crowd = session.crowd(STARVED_LOOPS)?;
+    stays_idle(&mut session)
 }
 
 /// Streams `STREAM_BYTES` through the echo and back. In release, the echo
@@ -2054,21 +2107,41 @@ fn resolves_and_lends(session: &mut Session) -> Result {
 }
 
 /// Runs `fetch` against a closed port in program after program, each with
-/// its own lane to `net`, and then once more against `port`, which `net`
-/// must still serve.
+/// its own lane to `net`, then `crowd`, and then `fetch` once more against
+/// `port`, which `net` must still serve. Past the first
+/// [`LIFECYCLE_WARM_ROUNDS`] programs and a first `crowd`, which let `net`
+/// reach its size, the rest and a second `crowd` must give back every
+/// handle, process and page they took ([`gave_back`]).
 fn serves_program_after_program(session: &mut Session, port: u16) -> Result {
     session.allow(NETWORK_PROGRAM_TIME * NETWORK_PROGRAMS);
-    for round in 1..=NETWORK_PROGRAMS {
-        session.type_serial("run fetch 1 with /net\r")?;
-        let line = session.expect("process 9 says exited code=")?;
-        if !line.contains("code=2") {
-            return Err(format!("network program {round} ended with {line}").into());
-        }
+    for round in 1..=LIFECYCLE_WARM_ROUNDS {
+        fetches_from_a_closed_port(session, round)
+            .map_err(|error| format!("warm round {round}: {error}"))?;
+    }
+    refuses_a_crowd_cleanly(session).map_err(|error| format!("warm crowd: {error}"))?;
+    let before = held(session)?;
+    for round in LIFECYCLE_WARM_ROUNDS + 1..=NETWORK_PROGRAMS {
+        fetches_from_a_closed_port(session, round)?;
     }
     refuses_a_crowd_cleanly(session)?;
+    gave_back(
+        &before,
+        &held(session)?,
+        NETWORK_PROGRAMS - LIFECYCLE_WARM_ROUNDS,
+    )?;
     session.type_serial(&format!("run fetch {port} with /net\r"))?;
     session.expect("says fetch got hello fetch")?;
     session.expect("process 9 says exited code=0")?;
+    Ok(())
+}
+
+/// Runs `fetch` against a closed port, which ends it with code 2.
+fn fetches_from_a_closed_port(session: &mut Session, round: u32) -> Result {
+    session.type_serial("run fetch 1 with /net\r")?;
+    let line = session.expect("process 9 says exited code=")?;
+    if !line.contains("code=2") {
+        return Err(format!("network program {round} ended with {line}").into());
+    }
     Ok(())
 }
 
@@ -2184,14 +2257,16 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// loader booted, each serial number cut to the end that tells it from the
 /// other's. `install disk --no-iommu` writes the other once confirmed, and
 /// that disk then boots as an installed one, its mode measured into PCR 13
-/// and warned of by the kernel, and is set up and sealed in that mode; the
+/// and warned of by the kernel, and is set up and sealed in that mode, with
+/// a warning that its TPM, a chip with no EK certificate, is unproven; the
 /// firmware forgets its boot options first, which OVMF would otherwise try
 /// its own shell before.
 fn boots_the_install_image(esp: &Path) -> Result {
     let target = esp.with_extension("target.img");
-    fs::File::create(&target)?.set_len(1 << 30)?;
+    fs::File::create(&target)?.set_len(5 << 29)?;
     let machine = Machine::new(esp.to_path_buf())
         .tpm()
+        .certified_by(None)
         .kept_disk()
         .other_disk(target.clone())
         .legacy_virtio()
@@ -2210,7 +2285,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
     session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
-    session.sees("adkos: process 9 says name=virtio0 size=1073741824 serial=et01 own=no model=")?;
+    session.sees("adkos: process 9 says name=virtio0 size=2684354560 serial=et01 own=no model=")?;
     session.type_serial("check sys\rinstall disk virtio0\r")?;
     session.sees("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
     session.expect("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
@@ -2222,7 +2297,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.type_serial("install disk virtio0 --no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
     session.expect(
-        "adkos: process 9 says this erases virtio0 (1073741824 bytes); to go on, type the end",
+        "adkos: process 9 says this erases virtio0 (2684354560 bytes); to go on, type the end",
     )?;
     session.type_serial("0000\r")?;
     session.sees("adkos: process 9 says error: what was typed does not name that disk")?;
@@ -2242,6 +2317,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.reject("install image")?;
     session.sees(NO_IOMMU_WARNING)?;
     let (_, code) = sets_up_the_disk(&mut session)?;
+    session.sees("adkos: process 18 says users tpm unverified chip=maybe reason=no certificate")?;
     session.sees("adkos: process 18 says users sealed bank=")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     drop(session);
@@ -2419,6 +2495,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
+        && field("timing", "ipc-busy-rtt-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-ping-entries").is_some_and(entered)
         && field("timing", "ipc-pong-entries").is_some_and(entered)
         && field("timing", "user-mode-allocations").is_some_and(ten_repetitions)
@@ -2597,7 +2674,8 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 /// Test mode reads the TPM with questions that change nothing in it, the
 /// machine fits `strict` (and so not `no-iommu`, since it has an IOMMU),
 /// and the report names the TPM's interface, maker, lockout counter and
-/// banks, and replays its event log.
+/// banks, says that its EK certificate chains to a CA `users` trusts, and
+/// replays its event log.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -2612,6 +2690,8 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
         "vendor=",
         "lockout=",
         "banks=sha256",
+        "ek-cert-p256=",
+        "ek-chain=proven",
         "event-log=yes",
         "replay=matches",
     ] {
@@ -2739,7 +2819,7 @@ fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
     let (sealer, blob, slot_header) = volume::unpack(header).ok_or("bad volume header")?;
     let code = volume::parse_code(code.as_bytes()).ok_or("bad recovery code")?;
     let key = volume::open(slot_header, Factor::Recovery, &code, &[], adkos_vault::COST)
-        .ok_or("the recovery code does not open the volume")?;
+        .map_err(|_| "the recovery code does not open the volume")?;
     let writer_key = volume::recorded_writer_key(slot_header).ok_or("no writer key")?;
     let mut records = slot_records(slot_header)?;
     let record = records
@@ -2943,6 +3023,35 @@ fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
     Ok(())
 }
 
+/// In `strict`, a TPM that may be a chip of its own is refused before the
+/// first seal when it holds no certificate for its endorsement key, or one
+/// from a CA nobody trusts, as a device on its bus answering for the TPM
+/// could: the disk is not set up.
+fn refuses_a_tpm_chip_without_its_certificate(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    for (issuer, reason) in [
+        (None, "no certificate"),
+        (Some(Issuer::Stranger), "certificate untrusted"),
+    ] {
+        let _ = fs::remove_dir_all(esp.with_extension("tpm"));
+        let mut session = Machine::new(esp.to_path_buf())
+            .tpm()
+            .certified_by(issuer)
+            .boot()?;
+        session.expect("adkos: process 9 says new disk: type the first user's name")?;
+        session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+        session.sees(&format!(
+            "adkos: process 18 says users tpm refused chip=maybe reason={reason}"
+        ))?;
+        session.sees("reason=tpm unproven")?;
+        session.reject("users sealed")?;
+        session.reject("created ana")?;
+    }
+    Ok(())
+}
+
 /// The code a line that starts with `prefix` shows, of `len` characters.
 fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String> {
     let line = session.expect(prefix)?;
@@ -2964,6 +3073,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.sees("adkos-boot: signing key measured into pcr 12")?;
     let (_, code) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users sealed bank=sha384 aes=256")?;
+    session.reject("users tpm unverified")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     let key = signing_key(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
@@ -3443,6 +3553,37 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
     Ok(())
 }
 
+/// A volume whose superblock no longer decrypts to one is not opened: the
+/// password is right, but `files` says the volume is damaged and ends, the
+/// shell answers the password with the error that says why rather than
+/// `disk open`, and every later file command with the same error, never a
+/// bare channel error.
+fn refuses_to_open_a_damaged_volume(esp: &Path) -> Result {
+    let disk = qemu::scratch_disk(esp, false)?;
+    let mut image = fs::read(&disk)?;
+    let superblock = adkos_vault::area::SECTORS * adkos_fs::BLOCK;
+    let sector = image
+        .get_mut(superblock..superblock + adkos_fs::BLOCK)
+        .ok_or("the scratch disk holds no volume")?;
+    for byte in sector {
+        *byte ^= 0x5a;
+    }
+    fs::write(&disk, image)?;
+    let mut session = Machine::new(esp.to_path_buf()).kept_disk().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 14 says files cannot mount the volume: it is damaged")?;
+    let ended = "error: no storage: the files service has ended; its last line says why";
+    session.expect(&format!("{SHELL_SAYS}{ended}"))?;
+    session.sees(&format!("{SHELL_SAYS}shell ready"))?;
+    session.type_serial("get /notes\r")?;
+    session.expect(&format!("{SHELL_SAYS}> get /notes"))?;
+    session.expect(&format!("{SHELL_SAYS}{ended}"))?;
+    session.reject("disk open")?;
+    session.reject("PeerClosed")?;
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
 /// Creating an account with a wrong disk secret is refused; filling the
 /// volume must not stop failed passwords being counted.
 fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
@@ -3818,11 +3959,11 @@ fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
 
 /// Two lifecycles repeated: a file written and mapped into `shout`, and a
 /// directory made and removed. After [`LIFECYCLE_WARM_ROUNDS`] and then
-/// [`LIFECYCLE_ROUNDS`] more, `ls /proc` lists the same processes with the
-/// same handles, and free memory is within [`LIFECYCLE_SLACK_KIB`], so a
-/// handle, page or fixed table slot that a round keeps fails here. The
-/// network's programs are left out: QEMU's card reaches the network only in
-/// test mode, which opens no disk (see Known debt on legacy virtio).
+/// [`LIFECYCLE_ROUNDS`] more, they must have given back what they took
+/// ([`gave_back`]). The network's programs are counted the same way in
+/// [`serves_program_after_program`], in test mode: QEMU's card reaches the
+/// network only there, and test mode opens no disk (see Known debt on legacy
+/// virtio).
 fn gives_back_what_every_lifecycle_takes(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     opens_the_scratch_disk(&mut session)?;
@@ -3839,21 +3980,7 @@ fn gives_back_what_every_lifecycle_takes(esp: &Path) -> Result {
     for bad in ["panic", "process 9 says error", "process 9 says killed"] {
         session.reject(bad)?;
     }
-    if after.0 != before.0 {
-        return Err(format!(
-            "after {LIFECYCLE_ROUNDS} rounds ls /proc lists {:?}, before them {:?}",
-            after.0, before.0
-        )
-        .into());
-    }
-    if after.1 + LIFECYCLE_SLACK_KIB < before.1 {
-        return Err(format!(
-            "free memory after {LIFECYCLE_ROUNDS} rounds {} KiB, before them {} KiB",
-            after.1, before.1
-        )
-        .into());
-    }
-    Ok(())
+    gave_back(&before, &after, LIFECYCLE_ROUNDS)
 }
 
 /// One round of [`gives_back_what_every_lifecycle_takes`].
@@ -3866,6 +3993,28 @@ fn lives_once(session: &mut Session) -> Result {
     session.expect("process 9 says ok")?;
     session.expect("process 9 says ok")?;
     session.reject("process 9 says error")
+}
+
+/// Checks that `rounds` of a lifecycle gave back what they took: `ls /proc`
+/// lists the same processes with the same handles as `before` them, and
+/// free memory is within a quarter of a page a round of it, so a handle,
+/// page or fixed table slot that each round keeps fails here.
+fn gave_back(before: &(Vec<String>, u64), after: &(Vec<String>, u64), rounds: u32) -> Result {
+    if after.0 != before.0 {
+        return Err(format!(
+            "after {rounds} rounds ls /proc lists {:?}, before them {:?}",
+            after.0, before.0
+        )
+        .into());
+    }
+    if after.1 + u64::from(rounds) < before.1 {
+        return Err(format!(
+            "free memory after {rounds} rounds {} KiB, before them {} KiB",
+            after.1, before.1
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// The `id= handles=` line of each process `ls /proc` lists, and the

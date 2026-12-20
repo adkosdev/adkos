@@ -20,9 +20,14 @@ with a protective MBR, the same on x86-64 and, once its loader exists, AArch64:
 | Partition | Type | Size | Holds |
 | --- | --- | --- | --- |
 | ESP | EFI system | 64 MiB | FAT32 with the loader at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`; `BOOTAA64.EFI` once the AArch64 loader exists) and nothing else |
-| Base slot A, B | adkos base slot | 256 MiB each | A signed release, as [base slots](boot.md#base-slots-ab) describe, now with its loader |
+| Base slot A, B | adkos base slot | 1 GiB each | A signed release, as [base slots](boot/loader.md#base-slots-ab) describe, now with its loader |
 | Staging | adkos staging | 4 MiB | What the running system leaves for the loader to apply (below) |
 | Data | adkos data | the rest | The encrypted volume (`adkos-crypt4`), as on a whole disk today |
+
+A slot's size is fixed at install, so it leaves room for every release a
+machine will run: `cargo xtask release` and the boot scenarios refuse a
+base over half of it, 512 MiB, so a base that grows is noticed long before
+it no longer fits.
 
 `libs/gpt`'s `installed` module lays out this table and writes it with the
 protective MBR, for `cargo xtask` and the installer alike.
@@ -138,7 +143,7 @@ machine is installed yet (see the rows on physical machines in
   `block` protocol's `identity` gives the bus, model and serial number,
   which the NVMe, AHCI and virtio drivers read from the device's own
   identify data. The shell shows the list as `ls disk`
-  ([shell](shell.md#disks)), and the serial number's end has as many
+  ([shell](shell/safety.md#disks)), and the serial number's end has as many
   final characters as tell the disk from every other one attached, four
   at least; the whole serial number stays in `install`. `install disk
   <name>` asks to type that end back on the trusted path, or for a disk
@@ -146,7 +151,7 @@ machine is installed yet (see the rows on physical machines in
   model, size and name, refused while another disk attached has the same
   model and size. `--force` does not skip the
   confirmation and a script cannot give it ([levels of
-  danger](shell.md#levels-of-danger)). `install disk <name> --dry` shows
+  danger](shell/safety.md#levels-of-danger)). `install disk <name> --dry` shows
   what would be written, and `check sys` is the check of step 1. A simple
   screen for people without technical knowledge comes later, on the same
   protocol.
@@ -161,7 +166,7 @@ Asked to install on a disk, it:
 2. erases the GPT at both ends of the disk, copies its own ESP and the
    base slot it booted into slot A, clears the header of slot B and the
    staging area, and writes the data partition's scratch magic, the base
-   slots taking 256 MiB or the booted slot's size if larger
+   slots taking 1 GiB or the booted slot's size if larger
    (`installed::SLOT_BLOCKS`) and the data partition the rest of the disk
    (`installed::rest`); it then flushes and writes the GPT and protective
    MBR last, with random GUIDs and slot A confirmed, so a disk cut off in

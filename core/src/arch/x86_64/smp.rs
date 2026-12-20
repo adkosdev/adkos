@@ -1,6 +1,4 @@
 //! Attack: none, drives the processor or firmware state it set up itself
-//!
-//! Size: at most 287 code lines
 
 use core::arch::global_asm;
 use core::ptr::with_exposed_provenance_mut;
@@ -314,6 +312,6 @@ extern "sysv64" fn processor_main(cpu: usize) -> ! {
     }
     READY.fetch_add(1, Ordering::Release);
     loop {
-        wait_for_interrupt();
+        crate::scheduler::yield_now();
     }
 }

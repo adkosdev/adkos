@@ -73,7 +73,7 @@ system above the base, the same format on a server, a laptop and a kiosk.
   profile, the services started at boot get fixed quotas from the kernel). A
   profile may also bind memory to a NUMA node and grant isolated cores, which
   are capabilities like any other ([performance path](architecture.md#performance-path)).
-- **Tasks**: scheduled [scripts](shell.md#scripts), each with its handles,
+- **Tasks**: scheduled [scripts](shell/scripts.md#scripts), each with its handles,
   period and time limit.
 - **Publishers**: the keys accepted for third-party capsules beyond the
   system's sources, when sources are a fixed list.
@@ -200,8 +200,9 @@ no launcher.
   the capsule. Nothing else starts, which saves memory and boot time.
 - Failure: the capsule restarts with a growing delay; if it keeps failing, the
   base shows a fixed out-of-service screen, never a desktop.
-- Administration: through the trusted path with a FIDO2 key, or by a new signed
-  profile.
+- Administration: through the trusted path, with the administrator's key
+  registered at setup or, without one, the device phrase, which acts as owner
+  ([authority](authority.md#owners)); or by a new signed profile.
 - **Attestation**: a TPM quote over the measurements of the loader, the base,
   the profile and the capsule manifests lets a remote server, such as a bank's,
   check exactly what runs before it accepts a transaction.

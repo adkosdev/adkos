@@ -368,7 +368,7 @@ fn a_usb_device_keeps_why_it_was_skipped_before_its_interfaces() {
         adkos: process 17 says xhci port=12.15.15.15.15.15.15 skipped at hub port: NoMemory code=0\n";
     let fields = usb(log);
     let mut summary = Summary::new();
-    let _ = summary.section(Section::Usb);
+    summary.section(Section::Usb).unwrap();
     for (key, value) in &fields {
         assert_eq!(summary.field(key, value), Ok(()), "{key}");
     }
@@ -528,6 +528,8 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
     let log = "adkos: process 4 says adkos: memory usable=1 KiB above-4g=1 KiB\n\
         adkos: memory usable=8000 KiB above-4g=2000 KiB reclaimable=300 KiB regions=9\n\
         adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=100 Hz input=1000 Hz\n\
+        adkos: process 4 says adkos: tsc hz=1\n\
+        adkos: tsc hz=2002000000 source=cpuid-15 reported=cpuid-15:2002000000 measured=loader:2000000000 difference-ppm=1000\n\
         adkos: process 4 says adkos: barrier cycles ibpb=1\n\
         adkos: barrier cycles ibpb=none verw=min:20,avg:22,p90:40,max:600,near:1/10,p99:40,slow:0.1% cr3=min:150,avg:160,p90:250,max:900,near:1/10,p99:250,slow:0.0% bhi=min:90,avg:95,p90:120,max:400,near:1/10,p99:120,slow:0.0%\n\
         adkos: process 4 says adkos: lock cycles user-mode calls=1 wait=1 hold=1\n\
@@ -542,6 +544,11 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
         vec![
             ("clock", String::from("acpi-pm")),
             ("timer-hz", String::from("100")),
+            ("tsc-hz", String::from("2002000000")),
+            ("tsc-source", String::from("cpuid-15")),
+            ("tsc-reported", String::from("cpuid-15:2002000000")),
+            ("tsc-measured", String::from("loader:2000000000")),
+            ("tsc-difference-ppm", String::from("1000")),
             ("threads-ms", String::from("40")),
             ("user-mode-ms", String::from("120")),
             ("drivers-ms", String::from("900")),
@@ -603,7 +610,7 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
 fn reads_round_trip_times_only_from_pings_and_pongs_processes() {
     let log = "adkos: process 9 says ping rtt-ns=min:1,avg:1,p90:1,max:1,near:1/10,p99:1,slow:0.0% entries=9.00\n\
         adkos: process 9 says pong entries=9.00\n\
-        adkos: process 5 says ping rtt-ns=min:800,avg:950,p90:1500,max:4000,near:1/10,p99:1500,slow:0.3% entries=2.00\n\
+        adkos: process 5 says ping rtt-ns=min:800,avg:950,p90:1500,max:4000,near:1/10,p99:1500,slow:0.3% entries=2.00 busy-rtt-ns=min:900,avg:990,p90:1600,max:2000,near:2/10,p99:1600,slow:0.0%\n\
         adkos: process 6 says pong entries=2.01\n";
     assert_eq!(
         round_trips(log),
@@ -611,6 +618,10 @@ fn reads_round_trip_times_only_from_pings_and_pongs_processes() {
             (
                 "ipc-rtt-ns",
                 String::from("min:800,avg:950,p90:1500,max:4000,near:1/10,p99:1500,slow:0.3%")
+            ),
+            (
+                "ipc-busy-rtt-ns",
+                String::from("min:900,avg:990,p90:1600,max:2000,near:2/10,p99:1600,slow:0.0%")
             ),
             ("ipc-ping-entries", String::from("2.00")),
             ("ipc-pong-entries", String::from("2.01")),
@@ -670,7 +681,16 @@ const FIT: &str = "adkos: records version=1\n\
 
 /// The verdict's keys and values for `log`, each value checked to fit.
 fn verdict_of(log: &str, started: Option<bool>) -> Vec<(&'static str, String)> {
-    let fields = verdict(log, started);
+    proven_verdict_of(log, started, true)
+}
+
+/// As [`verdict_of`], with whether the TPM is `proven` genuine.
+fn proven_verdict_of(
+    log: &str,
+    started: Option<bool>,
+    proven: bool,
+) -> Vec<(&'static str, String)> {
+    let fields = verdict(log, started, proven);
     assert!(fields.iter().all(|(_, value)| value.len() <= MAX_VALUE));
     fields
 }
@@ -749,7 +769,7 @@ fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none(
             vec![],
         ),
     ] {
-        let verdict = decide(log, started);
+        let verdict = decide(log, started, true);
         let devices: Vec<String> = verdict
             .dma_refused
             .iter()
@@ -763,6 +783,29 @@ fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none(
             dma_refused: verdict.dma_refused.clone(),
         };
         assert_eq!(verdict, expected);
+    }
+}
+
+#[test]
+fn an_unproven_tpm_fails_strict_only() {
+    let no_iommu = FIT
+        .replace("units=1 active=yes", "units=0 active=no")
+        .replace("remapping=yes", "remapping=no");
+    for (log, keys_of, no_iommu_fits) in [
+        (FIT, vec!["strict", "no-iommu", "tpm"], "no"),
+        (
+            no_iommu.as_str(),
+            vec!["strict", "no-iommu", "iommu", "tpm"],
+            "yes",
+        ),
+    ] {
+        let fields = proven_verdict_of(log, Some(true), false);
+        assert_eq!(keys(&fields), keys_of);
+        assert_eq!(
+            (fields[0].1.as_str(), fields[1].1.as_str()),
+            ("no", no_iommu_fits)
+        );
+        assert!(fields.iter().any(|(_, fix)| fix.contains("ek-chain")));
     }
 }
 

@@ -5,7 +5,7 @@ format that item 8 of the [roadmap](roadmap.md#stage-2-the-base-complete-in-qemu
 freezes in part A of stage 2, before any volume holds real data: the
 encrypted volume's header and key slots, and the `adkfs` blocks inside it.
 Nothing here is built yet; today's format 6 is described in
-[boot](boot.md#file-system), its header in [boot](boot.md#encrypted-users-and-the-tpm) and their limits in
+[boot](boot/services.md#file-system), its header in [boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) and their limits in
 [Known debt](debt.md#known-debt). One change of format brings everything
 below, so no volume is converted twice.
 
@@ -26,7 +26,7 @@ below, so no volume is converted twice.
 - The superblock's transaction digest is keyed too, and the hybrid journal of
   item 8, with small changes as compact entries, is part of the same format.
 - The superblock keeps the boot counter's epoch, as format 6 does
-  ([boot](boot.md#pci-and-disks)), so a whole disk copied back from an
+  ([boot](boot/drivers.md#pci-and-disks)), so a whole disk copied back from an
   earlier boot is refused.
 - An older format is refused with a clear message, never read half-way.
   Volumes of format 6 hold no real data when this format ships, so it is

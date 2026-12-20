@@ -2,7 +2,7 @@
 name = "adkos-user"
 # Its own version: `cargo xtask semver` checks that a break of the API apps
 # build against comes with a new one.
-version = "0.17.0"
+version = "0.22.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -136,6 +136,11 @@ adkos-tpm.workspace = true
 adkos-vault.workspace = true
 adkos-wire.workspace = true
 zeroize.workspace = true
+
+[features]
+# A build for the boot scenarios: `users` trusts the test CA that certifies
+# the scenarios' TPMs. Images that ship are built without it.
+scenarios = ["adkos-tpm/test-manufacturer"]
 
 [lints]
 workspace = true

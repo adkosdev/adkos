@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 mod cpu;
 mod devices;
 mod display;
-mod proofs;
+mod evidence;
 pub mod records;
 mod spread;
 #[cfg(test)]
@@ -34,7 +34,7 @@ mod verdict;
 pub use cpu::{CPU_KEYS, cpu};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
-pub use proofs::{PROOF_KEYS, proofs};
+pub use evidence::{PROOF_KEYS, proofs};
 pub use spread::{MOST_SHOWN, NEAR_PERCENT, REPETITIONS, SLOW_TIMES, Spread};
 pub use timing::{MEMORY_KEYS, TIMING_KEYS, memory, round_trips, timing};
 pub use tpm::{TPM_KEYS, tpm_interface};
@@ -56,7 +56,7 @@ pub const END: &str = "--- adkos report end ---";
 pub const MAX_VALUE: usize = 96;
 
 /// The keys the header may hold.
-pub const HEADER_KEYS: [&str; 9] = [
+pub const HEADER_KEYS: &[&str] = &[
     "commit",
     "tree",
     "arch",
@@ -69,10 +69,10 @@ pub const HEADER_KEYS: [&str; 9] = [
 ];
 
 /// The keys the totals may hold.
-pub const TOTALS_KEYS: [&str; 3] = ["checks", "failed", "time-ms"];
+pub const TOTALS_KEYS: &[&str] = &["checks", "failed", "time-ms"];
 
 /// The header keys the kernel's own log lines give, after these prefixes.
-const FROM_LOG: [(&str, &str); 5] = [
+const FROM_LOG: &[(&str, &str)] = &[
     ("adkos: machine ", "machine"),
     ("adkos: board ", "board"),
     ("adkos: cpu ", "cpu"),
@@ -100,15 +100,16 @@ pub enum Section {
     /// The keys of `CPU_KEYS`: the processor's vendor, model, microcode and
     /// what it offers.
     Cpu,
-    /// The keys of `TIMING_KEYS`: the clock, the timer's rate, how long
+    /// The keys of `TIMING_KEYS`: the clock, the timer's rate, the TSC's
+    /// rate with who reported and measured it, how long
     /// each boot stage took and what `selftest` measures with the cycle
     /// counter.
     Timing,
     /// The keys of `MEMORY_KEYS`: the usable memory and what the base uses.
     Memory,
     /// The keys of `TPM_KEYS`: the TPM's interface, maker, firmware, lockout
-    /// counter, PCR banks and which endorsement key certificate slots hold
-    /// something.
+    /// counter, PCR banks, which endorsement key certificate slots hold
+    /// something and whether the P-256 one chains to a manufacturer.
     Tpm,
     /// Each PCI function by its address: its ids, class, kind and driver.
     Devices,

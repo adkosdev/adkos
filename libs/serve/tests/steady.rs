@@ -111,7 +111,7 @@ fn round(ask: &mut impl FnMut(file::Request<'_>) -> String) {
         file::Request::Map(
             file::MapRequest::default()
                 .with_path(at)
-                .with_into(Handle(1)),
+                .with_into(Handle::new(1)),
         ),
         file::Request::Write(
             file::WriteRequest::default()

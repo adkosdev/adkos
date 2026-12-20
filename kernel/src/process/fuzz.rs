@@ -1,11 +1,16 @@
 extern crate std;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec;
 use std::vec::Vec;
 
 use super::*;
 
-const ROUNDS: usize = if cfg!(miri) { 1_000 } else { 200_000 };
+/// The system as host tests build it, on standard mutexes.
+type System = super::System<crate::lock::host::Host>;
+
+const ROUNDS: usize = if cfg!(miri) { 300 } else { 200_000 };
 const LARGEST_READ: usize = 1 << 20;
 
 const QUEUE_AT: u64 = 0x6000_0000;
@@ -178,94 +183,149 @@ const VALUES: [u64; 19] = [
     0x9000_0000,
 ];
 
+/// The rounds the fuzzer is timed over. A round is one random call and
+/// takes microseconds, even under a sanitizer, so a step of rounds takes
+/// well under a second.
+const STEP_ROUNDS: usize = 1_000;
+
+/// How many times its fastest step a step of rounds may take, and the time
+/// it may take in any case. A change that drops a bound can turn one of the
+/// fuzzer's huge counts into a loop that never ends, or let state pile up
+/// until every round is slower than the last; this turns both into a failure
+/// that names the fuzzer instead of a test that never returns. The limit is
+/// on the pace, not on the whole run, so a slow build (a sanitizer, coverage,
+/// a slow runner) never trips it.
+const SLOWDOWN: u32 = 20;
+const STEP_FLOOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Runs `work`, which counts each round it finishes in the counter it is
+/// given, and fails if a step of [`STEP_ROUNDS`] takes longer than
+/// [`SLOWDOWN`] times the fastest one and [`STEP_FLOOR`]; a thread left
+/// looping ends with the test process. Miri, which runs the fuzzer shrunk
+/// and far slower, runs `work` directly.
+fn finishes_rounds(work: fn(&AtomicUsize)) {
+    if cfg!(miri) {
+        return work(&AtomicUsize::new(0));
+    }
+    let rounds = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&rounds);
+    let worker = std::thread::spawn(move || work(&counted));
+    let (mut seen, mut since) = (0_usize, std::time::Instant::now());
+    let mut fastest = std::time::Duration::MAX;
+    while !worker.is_finished() {
+        let now = rounds.load(Ordering::Relaxed);
+        if now >= seen.saturating_add(STEP_ROUNDS) {
+            fastest = fastest.min(since.elapsed());
+            (seen, since) = (now, std::time::Instant::now());
+        }
+        let limit = fastest.saturating_mul(SLOWDOWN).max(STEP_FLOOR);
+        assert!(
+            since.elapsed() < limit,
+            "the fuzzer took over {limit:?} for {STEP_ROUNDS} rounds after round {seen}, its fastest took {fastest:?}: a loop that never ends or a state that keeps growing"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[test]
 fn random_system_calls_never_panic_or_leak() {
-    let (a, b) = (7, 8);
-    let mut system = System::new();
-    system.programs(&[], None);
-    for id in [a, b] {
-        system.create(
-            id,
-            Quota {
-                pages: UNBOUNDED,
-                handles: 256,
-                messages: 64,
-                programs: 16,
-            },
-        );
-        system.grant(id, Object::Console, Rights::ALL);
-    }
-    system.keep_secure_boot(None, b"tcg events", b"MZ loader");
-    let [one, other] = system.channel();
-    system.grant(a, one, Rights::ALL);
-    system.grant(b, other, Rights::ALL);
-    for object in [
-        Object::Launcher,
-        Object::Namespace,
-        Object::Dma,
-        Object::Record(Record::BootLog),
-        Object::Record(Record::EventLog),
-        Object::Record(Record::Loader),
-    ] {
-        system.grant(a, object, Rights::ALL);
-    }
-    let device = Pci {
-        bus: 0,
-        device: 4,
-        function: 0,
-        vendor: 0x1b36,
-        id: 0x000d,
-        class: 0x0c03,
-    };
-    system.supervise(a, Some(device), 0);
-    let mut random = Random(0x9e37_79b9_7f4a_7c15);
-    let mut machine = Machine {
-        queue: vec![0; QUEUE_BYTES],
-        now: 0,
-    };
-    for id in [a, b] {
-        let placed = system.syscall(id, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
-        assert_eq!(placed, Outcome::Return(0));
-    }
-    for _ in 0..ROUNDS {
-        let caller = random.pick(&[a, b]);
-        let mut argument = || {
-            if random.next().is_multiple_of(4) {
-                random.next()
-            } else {
-                random.pick(&VALUES)
-            }
-        };
-        let arguments = [(); 4].map(|()| argument());
-        match random.next() % 32 {
-            0 => {
-                let number = random.next() % CALLS;
-                let _ = system.syscall(caller, &mut machine, number, arguments);
-                let _ = system.syscall(caller, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
-            }
-            1 => machine.store(random.next() % 4, random.pick(&VALUES)),
-            _ => {
-                let head = machine.load(0);
-                for step in 0..=random.next() % 4 {
-                    let at = head.wrapping_add(step) % queue::SLOTS;
-                    let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
-                    machine.store(entry, step);
-                    machine.store(entry + 1, random.next() % CALLS);
-                    for (offset, value) in (2..).zip([(); 4].map(|()| random.pick(&VALUES))) {
-                        machine.store(entry + offset, value);
-                    }
-                    machine.store(0, head.wrapping_add(step + 1));
-                }
-                let _ = system.syscall(caller, &mut machine, call::SUBMIT, [0; 4]);
-                let given = machine.load(2);
-                machine.store(3, given);
-            }
+    finishes_rounds(|rounds| {
+        let (a, b) = (7, 8);
+        let mut system = System::new();
+        system.programs(&[], None);
+        for id in [a, b] {
+            system.create(
+                id,
+                Quota {
+                    pages: UNBOUNDED,
+                    handles: 256,
+                    messages: 64,
+                    programs: 16,
+                },
+            );
+            system.grant(id, Object::Console, Rights::ALL);
         }
-    }
-    let ids: Vec<u32> = system.processes.keys().collect();
-    for id in ids {
-        system.finish(id, crate::UserRun::default());
-    }
-    assert_eq!(system.live(), (0, 0));
-    assert!(system.memories.iter().all(Option::is_none));
+        system.keep_secure_boot(None, b"tcg events", b"MZ loader");
+        let [one, other] = system.channel();
+        system.grant(a, one, Rights::ALL);
+        system.grant(b, other, Rights::ALL);
+        for object in [
+            Object::Launcher,
+            Object::Namespace,
+            Object::Dma,
+            Object::Record(Record::BootLog),
+            Object::Record(Record::EventLog),
+            Object::Record(Record::Loader),
+        ] {
+            system.grant(a, object, Rights::ALL);
+        }
+        let device = Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x000d,
+            class: 0x0c03,
+        };
+        system.supervise(a, Some(device), 0);
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        let mut machine = Machine {
+            queue: vec![0; QUEUE_BYTES],
+            now: 0,
+        };
+        for id in [a, b] {
+            let placed = system.syscall(id, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+            assert_eq!(placed, Outcome::Return(0));
+        }
+        for _ in 0..ROUNDS {
+            rounds.fetch_add(1, Ordering::Relaxed);
+            let caller = random.pick(&[a, b]);
+            let mut argument = || {
+                if random.next().is_multiple_of(4) {
+                    random.next()
+                } else {
+                    random.pick(&VALUES)
+                }
+            };
+            let arguments = [(); 4].map(|()| argument());
+            match random.next() % 32 {
+                0 => {
+                    let number = random.next() % CALLS;
+                    if let Outcome::Return(result) =
+                        system.syscall(caller, &mut machine, number, arguments)
+                    {
+                        assert_ne!(Error::decode(result), Err(Error::Unknown), "call {number}");
+                    }
+                    let _ = system.syscall(caller, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+                }
+                1 => machine.store(random.next() % 4, random.pick(&VALUES)),
+                _ => {
+                    let head = machine.load(0);
+                    for step in 0..=random.next() % 4 {
+                        let at = head.wrapping_add(step) % queue::SLOTS;
+                        let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
+                        machine.store(entry, step);
+                        machine.store(entry + 1, random.next() % CALLS);
+                        for (offset, value) in (2..).zip([(); 4].map(|()| random.pick(&VALUES))) {
+                            machine.store(entry + offset, value);
+                        }
+                        machine.store(0, head.wrapping_add(step + 1));
+                    }
+                    let _ = system.syscall(caller, &mut machine, call::SUBMIT, [0; 4]);
+                    let given = machine.load(2);
+                    machine.store(3, given);
+                }
+            }
+            assert!(super::tests::waiters_match(&system));
+        }
+        let ids: Vec<u32> = system.processes.keys().collect();
+        for id in ids {
+            system.finish(id, crate::UserRun::default());
+        }
+        assert_eq!(system.live(), (0, 0));
+        assert!(system.memories.iter().all(Option::is_none));
+    });
 }
