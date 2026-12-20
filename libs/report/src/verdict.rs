@@ -97,7 +97,7 @@ pub(crate) fn decide(log: &str, tpm_started: Option<bool>, tpm_proven: bool) -> 
     };
     Verdict {
         strict: iommu_miss.is_none() && tpm_miss.is_none(),
-        no_iommu: !listed && tpm_miss.is_none_or(|miss| miss == Miss::TpmUnproven),
+        no_iommu: !listed && matches!(tpm_miss, None | Some(Miss::TpmUnproven)),
         misses: iommu_miss.into_iter().chain(tpm_miss).collect(),
         dma_refused,
     }
