@@ -13,6 +13,8 @@ pub mod compute;
 pub mod device;
 pub mod echo;
 pub mod file;
+#[cfg(test)]
+pub mod greeter;
 pub mod input;
 pub mod install;
 pub mod lane;

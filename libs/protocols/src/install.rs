@@ -5,7 +5,13 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
+
 use adkos_wire as wire;
+
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 18;
@@ -109,6 +115,9 @@ pub enum Mode {
     /// Without an IOMMU, for machines that have none: not secure
     /// against a device or its driver.
     NoIommu,
+    /// Every device behind an IOMMU, with a TPM that may be a chip of
+    /// its own and cannot prove it is genuine.
+    UnprovenTpm,
 }
 
 impl Mode {
@@ -118,6 +127,7 @@ impl Mode {
         match self {
             Self::Strict => 0,
             Self::NoIommu => 1,
+            Self::UnprovenTpm => 2,
         }
     }
 
@@ -127,6 +137,7 @@ impl Mode {
         match value {
             0 => Some(Self::Strict),
             1 => Some(Self::NoIommu),
+            2 => Some(Self::UnprovenTpm),
             _ => None,
         }
     }
@@ -146,8 +157,9 @@ impl wire::Wire<'_> for Mode {
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for Mode {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true]) {
+        match source.pick(&[true, true, true]) {
             1 => Self::NoIommu,
+            2 => Self::UnprovenTpm,
             _ => Self::Strict,
         }
     }
@@ -609,6 +621,7 @@ mod tests {
             round_trip!(Failure::Failed, level);
             round_trip!(Mode::Strict, level);
             round_trip!(Mode::NoIommu, level);
+            round_trip!(Mode::UnprovenTpm, level);
             round_trip!(Disk::default(), level);
             round_trip!(Partition::default(), level);
             round_trip!(DisksRequest, level);
@@ -625,9 +638,9 @@ mod tests {
             wire::decode::<Failure>(&0_u32.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
-        assert_eq!(Mode::from_value(2), None);
+        assert_eq!(Mode::from_value(3), None);
         assert_eq!(
-            wire::decode::<Mode>(&2_u8.to_le_bytes(), &[], LATEST),
+            wire::decode::<Mode>(&3_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
     }

@@ -23,7 +23,7 @@ const THIS_CHECK: &str = "xtask/src/raw_bytes.rs";
 
 /// Crate roots still reading the old way, each allowing the lint for its
 /// whole crate.
-const NOT_YET_MOVED: [&str; 23] = [
+const NOT_YET_MOVED: &[&str] = &[
     "boot/src/main.rs",
     "core/src/main.rs",
     "kernel/src/lib.rs",
@@ -50,16 +50,16 @@ const NOT_YET_MOVED: [&str; 23] = [
 ];
 
 /// Every directory clippy lints with the workspace's `clippy.toml`.
-const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "xtask"];
+const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "xtask"];
 
 /// The lint's name, old and new; any text naming it outside the allowed
 /// files is refused, wherever it stands.
 const LINT: &str = "disallowed_method";
 
 /// Lints that are not the rule's but switch it off with them.
-const GROUPS: [&str; 3] = ["clippy::style", "clippy::all", "warnings"];
+const GROUPS: &[&str] = &["clippy::style", "clippy::all", "warnings"];
 
-const RAW_CONVERSIONS: [&str; 3] = ["from_le_bytes", "from_be_bytes", "from_ne_bytes"];
+const RAW_CONVERSIONS: &[&str] = &["from_le_bytes", "from_be_bytes", "from_ne_bytes"];
 
 pub fn check(workspace: &Path) -> Result {
     let mut wrong = Vec::new();
@@ -138,7 +138,7 @@ pub fn allows_a_group(source: &str) -> bool {
 /// `source` without its `//` and `/* */` comments, which an attribute may
 /// hold between its lints. A comment marker inside a string is taken as a
 /// comment too, which only makes the check stricter.
-fn without_comments(source: &str) -> String {
+pub fn without_comments(source: &str) -> String {
     let mut code = String::with_capacity(source.len());
     let mut rest = source;
     while let Some(start) = rest.find("//").into_iter().chain(rest.find("/*")).min() {

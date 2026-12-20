@@ -21,7 +21,7 @@ protocol audio = 12 @since(0) {
     @1 formats() -> (formats: vec<Format, MAX_FORMATS>);
     /// Starts a stream of `format` with a ring of `frames`; returns the
     /// shared memory that holds it.
-    @2 start(format: Format, frames: u32) -> (ring: handle) ! Failure;
+    @2 start(format: Format, frames: u32) -> (ring: handle<memory>) ! Failure;
     @3 stop(direction: Direction);
     /// Volume from 0 (silent) to 65535 (full).
     @4 volume(direction: Direction, volume: u16) -> () ! Failure;

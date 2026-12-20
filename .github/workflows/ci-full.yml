@@ -3,8 +3,8 @@
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
 # only the boot scenarios, the short fuzz (which also shows that every fuzz
-# target still builds), cargo mutants on the lines they change and Miri over
-# the packages their changes reach, and none of them when they change only
+# target still builds), cargo mutants on the lines they change, and Miri and
+# the big-endian run over the packages their changes reach, and none of them when they change only
 # Markdown files; the merge queue tests every pull request in full on top of
 # main before it merges, so main gets no run of its own. The nightly schedule
 # saves the caches that the other runs read. The `ci-full` job sums up and always
@@ -216,6 +216,31 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
+  # The format libraries' tests on a big-endian target; on a pull request,
+  # only when its changes reach a package with Miri tests.
+  big-endian:
+    needs: [changes, miri-packages]
+    if: >-
+      always() && needs.changes.outputs.code == 'true'
+      && (github.event_name != 'pull_request' || needs.miri-packages.outputs.packages != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # `--since HEAD^1` needs the base, the merge's first parent.
+          fetch-depth: 2
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-big-endian
+          save-cache: ${{ env.SAVE_CACHE }}
+          nightly: "true"
+          tools: ""
+      - run: cargo xtask big-endian ${SINCE:+--since "$SINCE"}
+        env:
+          SINCE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+
   loom:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -329,11 +354,13 @@ jobs:
           else
             base=$(git rev-parse HEAD^1)
           fi
-          git diff --no-renames "$base" HEAD > "$RUNNER_TEMP/changes.diff"
-          # grep: 0 found a Rust source, 1 found none, 2 or more failed.
+          # --text: a .gitattributes `-diff` must not hide Rust changes from mutants.
+          git diff --text --no-renames "$base" HEAD > "$RUNNER_TEMP/changes.diff"
+          # grep: 0 found a Rust source, 1 found none, 2 or more failed; -a, so
+          # a NUL in a binary file's text does not start a line.
           rust=true
           status=0
-          grep -qE '^\+\+\+ b/.*\.rs$' "$RUNNER_TEMP/changes.diff" || status=$?
+          grep -aqE '^\+\+\+ b/.*\.rs$' "$RUNNER_TEMP/changes.diff" || status=$?
           case $status in 0) ;; 1) rust=false ;; *) exit "$status" ;; esac
           echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
       # This job never saves a cache, so it reads the one `checks` saves.
@@ -347,7 +374,7 @@ jobs:
         run: .github/scripts/fetch.sh
       - if: steps.diff.outputs.rust == 'true'
         run: >-
-          .github/scripts/offline.sh cargo mutants --in-diff "$RUNNER_TEMP/changes.diff"
+          .github/scripts/offline.sh cargo xtask mutants --in-diff "$RUNNER_TEMP/changes.diff"
           --file 'kernel/src/**/*.rs' --file 'libs/**/*.rs'
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -392,7 +419,7 @@ jobs:
 
   ci-full:
     if: always()
-    needs: [changes, checks, scenarios, kasan, coverage, miri-packages, miri, loom, timing, fuzz, mutants, kani]
+    needs: [changes, checks, scenarios, kasan, coverage, miri-packages, miri, big-endian, loom, timing, fuzz, mutants, kani]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

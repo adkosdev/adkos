@@ -37,6 +37,9 @@ pub const ROOT: &str = "/users";
 pub const WRONG: Failure = "wrong password";
 /// Too many wrong attempts in a row: the next must wait.
 pub const WAIT: Failure = "too many attempts, wait";
+/// There was no memory to check the password, so it was neither right nor
+/// wrong and did not count as an attempt.
+pub const NO_MEMORY: Failure = "no memory";
 /// A file that holds a value of the wrong size or version.
 pub const TAMPERED: Failure = "tampered";
 /// A record made before records had a version.
@@ -173,7 +176,8 @@ impl core::fmt::Debug for Attempt<'_> {
 /// uncounted a record of another version or size ([`wrapped`]), on which no
 /// password is tried; counts
 /// the attempt on disk before trying the password, and refuses if it
-/// cannot; clears the count once the password is right. `clock` gives the
+/// cannot; clears the count once the password is right, and puts it back
+/// when there was no memory to try it. `clock` gives the
 /// time, read again after the password is tried, so a wait starts once the
 /// slow hash has ended.
 pub fn check(
@@ -208,11 +212,25 @@ pub fn check(
         .write(&counter, &failures.saturating_add(1).to_le_bytes())
         .map_err(|_| WAIT)?;
     let context = wrap_context(name, record);
-    let Some(key) = crate::unlock(&context, password, machine, sealed, cost) else {
-        waits.failed(name, clock());
-        return Err(WRONG);
+    let key = match crate::unlock(&context, password, machine, sealed, cost) {
+        Ok(key) => key,
+        Err(crate::Refused::NoMemory) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a count left at one more only makes the next attempt as strict as after one more failure"
+            )]
+            let _ = store.write(&counter, &failures.to_le_bytes());
+            return Err(NO_MEMORY);
+        }
+        Err(crate::Refused::Wrong) => {
+            waits.failed(name, clock());
+            return Err(WRONG);
+        }
     };
-    // A count left at one more only shortens the next run of free tries.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a count left at one more only makes the next attempt as strict as after one more failure"
+    )]
     let _ = store.write(&counter, &0u32.to_le_bytes());
     waits.forget(name);
     Ok(key)

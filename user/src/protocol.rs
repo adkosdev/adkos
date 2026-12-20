@@ -5,6 +5,7 @@
 //! protocol
 
 pub use adkos_wire::control::Session;
+pub use adkos_wire::control::Speaks;
 use adkos_wire::control::{Accepted, Welcome};
 use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, message};
 use zeroize::Zeroize;
@@ -210,9 +211,9 @@ pub fn accept(
     session: &mut Session,
     request: &Header,
     body: &[u8],
-    (min, max): (u32, u32),
+    speaks: Speaks<'_>,
 ) -> Result<Option<u32>, Error> {
-    match session.accept(request.method, body, min, max) {
+    match session.accept(request.method, body, speaks) {
         Accepted::Serve(level) => Ok(Some(level)),
         Accepted::Hello(agreed) => {
             answer::<Welcome>(channel, request, agreed.as_ref().map_err(|code| *code), 0)

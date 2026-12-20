@@ -1,6 +1,7 @@
-//! How a verdict reads in a report: `strict` and `no-iommu` as `yes` or
-//! `no`, then each minimum missed with how to fix it, then the devices
-//! `strict` leaves without DMA, each value within a report value's 96 bytes.
+//! How a verdict reads in a report: `strict`, `no-iommu` and
+//! `unproven-tpm` as `yes` or `no`, then each minimum missed with how to
+//! fix it, then the devices `strict` leaves without DMA, each value within
+//! a report value's 96 bytes.
 //!
 //! Attack: none, formats values the system measured itself into the test-mode
 //! report
@@ -14,9 +15,10 @@ use crate::records::Function;
 
 /// The keys of the verdict section: whether each install mode would work,
 /// then each minimum the machine misses, with how to fix it.
-pub const VERDICT_KEYS: [&str; 6] = [
+pub const VERDICT_KEYS: &[&str] = &[
     "strict",
     "no-iommu",
+    "unproven-tpm",
     "iommu",
     "interrupt-remapping",
     "tpm",
@@ -61,6 +63,10 @@ const fn fix(miss: Miss) -> (&'static str, &'static str) {
             "the firmware did not start the TPM: update the firmware, or turn the TPM off and on again",
         ),
         Miss::TpmSilent => ("tpm", "the TPM did not answer: update the firmware"),
+        Miss::TpmUnproven => (
+            "tpm",
+            "TPM may be a chip and proves no maker (see ek-chain): only no-iommu and unproven-tpm take it",
+        ),
     }
 }
 
@@ -70,6 +76,7 @@ pub(super) fn fields(verdict: &Verdict) -> Vec<(&'static str, String)> {
     let mut fields = Vec::from([
         ("strict", answer(verdict.strict)),
         ("no-iommu", answer(verdict.no_iommu)),
+        ("unproven-tpm", answer(verdict.unproven_tpm)),
     ]);
     fields.extend(verdict.misses.iter().map(|&miss| {
         let (key, fix) = fix(miss);
@@ -113,6 +120,10 @@ fn with_unlisted(mut listed: String, unlisted: usize) -> Option<String> {
         (true, _) => listed = alloc::format!("{unlisted} devices"),
         (false, 0) => {}
         (false, _) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "writing to a `String` never fails"
+            )]
             let _ = write!(listed, " and {unlisted} more");
         }
     }

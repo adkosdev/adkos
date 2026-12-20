@@ -223,15 +223,16 @@ fn place(payloads: &[(Kind, &[u8])], (start, end): (u64, u64)) -> Option<Vec<Ent
     let mut offset = start;
     let mut entries = Vec::with_capacity(payloads.len());
     for &(kind, payload) in payloads {
+        let len = u32::try_from(payload.len()).ok()?;
+        if len > MAX_PAYLOAD {
+            return None;
+        }
         let entry = Entry {
             kind,
             offset,
-            len: u32::try_from(payload.len()).ok()?,
+            len,
             digest: sha384(payload),
         };
-        if entry.len > MAX_PAYLOAD {
-            return None;
-        }
         offset = entry.end()?.checked_next_multiple_of(SECTOR_BYTES)?;
         entries.push(entry);
     }
