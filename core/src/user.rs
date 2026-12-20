@@ -11,6 +11,7 @@ use adkos_elf::{Executable, Machine};
 use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, UserAccess};
 use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
+use zeroize::Zeroize;
 
 use crate::arch::layout::KERNEL_HALF;
 use crate::arch::{self, AddressSpace, Caching, LARGE, MAX_CPUS, PAGE, Serial};
@@ -677,7 +678,7 @@ impl Events {
         if !self.output.is_empty() {
             let _guard = OUTPUT.lock();
             let _ = Serial::console().write_str(&self.output);
-            self.output.clear();
+            self.output.zeroize();
         }
         self.wakes.shrink_to(KEPT_EVENTS);
         self.freed.shrink_to(KEPT_EVENTS);

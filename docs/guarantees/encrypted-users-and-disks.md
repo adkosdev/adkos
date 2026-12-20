@@ -9,14 +9,16 @@ Part of the [guarantees](../guarantees.md).
   `scenario keeps_users_sealed_with_a_crb_tpm`.
 - The text of a `set` on a user, a new password, a wrong password and the
   password at an unlock, typed in the shell, never reach the serial port,
-  and once the user is locked no copy of their text is left in the
-  guest's memory (copies kept in other forms are a row of
+  and once the users are locked no copy of their text is left in the
+  guest's memory, nor of a recovery key, a disk recovery code or a first
+  unlock code, shown or typed (copies kept in other forms are a row of
   [Known debt](../debt.md#known-debt)): `scenario forgets_what_was_typed_as_a_secret`.
   The shell wipes a line, its replies and what it printed once they are
   done, and the line editor leaves nothing past a line's end; a program
   wipes each message it encoded once it is sent, `users` wipes each request
-  it served, and the kernel wipes each message, and the bytes it reads from
-  a program to queue or write them, when it frees them:
+  it served and `display` each line it drew, and the kernel wipes each
+  message, the bytes it reads from a program to queue or write them, and
+  each console line once written to the serial port, when it frees them:
   `libs/console/src/tests.rs::a_line_left_out_of_the_history_leaves_nothing_behind`,
   `libs/console/src/tests.rs::deleted_keys_leave_nothing_past_the_line`.
   Unlocking frees neither Argon2id's work area nor the stretched password

@@ -941,7 +941,7 @@ pub fn printable(raw: &str) -> String {
     text
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Screen {
     width: usize,
     pixels: Vec<u8>,

@@ -53,6 +53,7 @@ dependencies = [
  "adkos-iommu",
  "adkos-kernel",
  "adkos-report",
+ "zeroize",
 ]
 
 [[package]]
