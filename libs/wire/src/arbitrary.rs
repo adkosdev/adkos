@@ -107,9 +107,9 @@ impl Arbitrary<'_> for bool {
     }
 }
 
-impl Arbitrary<'_> for Handle {
+impl<K> Arbitrary<'_> for Handle<K> {
     fn arbitrary(source: &mut Source<'_>, _level: u32) -> Self {
-        Self(source.u64())
+        Self::new(source.u64())
     }
 }
 

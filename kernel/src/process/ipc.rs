@@ -10,8 +10,8 @@ use crate::lock::Locks;
 
 use super::handles::Table;
 use super::{
-    CHANNEL_DEPTH, Call, Channel, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object,
-    Rights, System, UserAccess, peer,
+    CHANNEL_DEPTH, Call, Channel, Error, FOREVER, Handle, Inbox, MAX_MESSAGE, Message, NO_HANDLE,
+    Object, Owner, Rights, System, UserAccess, peer, take_first,
 };
 
 /// How many handles waiting reads from user memory at a time.
@@ -92,27 +92,34 @@ impl<L: Locks> System<L> {
         if sender.messages == 0 || queued >= CHANNEL_DEPTH {
             return Err(Error::WouldBlock);
         }
-        let mut bytes = Vec::with_capacity(MAX_MESSAGE);
         let size = usize::try_from(len)
             .ok()
             .filter(|&size| size <= MAX_MESSAGE)
             .ok_or(Error::BadAddress)?;
-        bytes.resize(size, 0);
-        if !call.user.read_into(address, &mut bytes) {
-            return Err(Error::BadAddress);
-        }
-        let handle = if transfer == NO_HANDLE {
-            None
-        } else {
-            Some(self.take(call, transfer, Rights::TRANSFER, "transfer")?)
-        };
-        self.with_channel(id, |channel| {
-            channel.inbox_mut(peer(end)).push_back(Message {
-                bytes,
-                handle,
-                sender: Some(owner),
-            });
+        let mut slot = self.slot(call.id);
+        let read = slot.front_mut().is_some_and(|message| {
+            message.bytes.resize(size, 0);
+            call.user.read_into(address, &mut message.bytes)
         });
+        let handle = match (read, transfer) {
+            (false, _) => Err(Error::BadAddress),
+            (true, NO_HANDLE) => Ok(None),
+            (true, _) => self
+                .take(call, transfer, Rights::TRANSFER, "transfer")
+                .map(Some),
+        };
+        let handle = match handle {
+            Ok(handle) => handle,
+            Err(error) => {
+                self.keep(owner, slot);
+                return Err(error);
+            }
+        };
+        if let Some(message) = slot.front_mut() {
+            message.handle = handle;
+            message.sender = Some(owner);
+        }
+        self.with_channel(id, |channel| channel.inbox_mut(peer(end)).append(&mut slot));
         if let Some(sender) = self.processes.get_mut(call.id) {
             sender.messages = sender.messages.saturating_sub(1);
         }
@@ -303,13 +310,53 @@ impl<L: Locks> System<L> {
         };
         let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let channel = self.channel_lock(id).ok_or(Error::BadHandle)?;
-        let message = process.handles.with(|handles| {
+        let slot = process.handles.with(|handles| {
             channel.with(|channel| {
                 channel.take_message(end, call, handles, (address, capacity, received))
             })
         })?;
-        self.repay_message(&message);
-        Ok(message.bytes.len() as u64)
+        let Some(message) = slot.front() else {
+            return Err(Error::WouldBlock);
+        };
+        let len = message.bytes.len() as u64;
+        self.repay_message(message);
+        if let Some(sender) = message.sender {
+            self.keep(sender, slot);
+        }
+        Ok(len)
+    }
+
+    /// A slot for a message `id` sends, as a list of exactly one message: a
+    /// spare one of its own, or a new one.
+    fn slot(&mut self, id: u32) -> Inbox {
+        let spare = self
+            .processes
+            .get_mut(id)
+            .map(|process| take_first(&mut process.spare));
+        let mut slot = spare.unwrap_or_default();
+        if slot.is_empty() {
+            slot.push_back(Message::slot());
+        }
+        slot
+    }
+
+    /// Wipes the messages in `slots` and keeps them for their sender
+    /// `owner`, one for each message it may still send, if it still runs;
+    /// frees the rest.
+    pub(super) fn keep(&mut self, (id, serial): Owner, mut slots: Inbox) {
+        slots.iter_mut().for_each(Message::wipe);
+        let Some(process) = self
+            .processes
+            .get_mut(id)
+            .filter(|process| process.serial == serial)
+        else {
+            return;
+        };
+        let room = usize::try_from(process.messages)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(process.spare.len());
+        let _freed = slots.split_off(room.min(slots.len()));
+        process.spare.append(&mut slots);
     }
 }
 
@@ -336,18 +383,18 @@ fn read_handles(
 }
 
 impl Channel {
-    /// Takes the first message at `end` into the receiver's buffer at
-    /// `address` of `capacity` bytes, and its handle, if any, into
-    /// `handles`, writing the new handle's number or [`NO_HANDLE`] at
-    /// `received`. A message too long for the buffer stays queued and its
-    /// length is written at `received` instead.
+    /// Takes the first message at `end`, as a list of its own, into the
+    /// receiver's buffer at `address` of `capacity` bytes, and its handle,
+    /// if any, into `handles`, writing the new handle's number or
+    /// [`NO_HANDLE`] at `received`. A message too long for the buffer stays
+    /// queued and its length is written at `received` instead.
     fn take_message(
         &mut self,
         end: usize,
         call: &mut Call<'_, impl UserAccess>,
         handles: &mut Table<Object>,
         (address, capacity, received): (u64, u64, u64),
-    ) -> Result<Message, Error> {
+    ) -> Result<Inbox, Error> {
         let Some(message) = self.inbox(end).front() else {
             return Err(if self.peer_closed(end) {
                 Error::PeerClosed
@@ -366,21 +413,21 @@ impl Channel {
         if !call.user.write(address, &message.bytes) {
             return Err(Error::BadAddress);
         }
-        let slot = match message.handle {
+        let number = match message.handle {
             Some(_) => Some(handles.vacant().ok_or(Error::NoMemory)?),
             None => None,
         };
         if !call
             .user
-            .write(received, &slot.unwrap_or(NO_HANDLE).to_le_bytes())
+            .write(received, &number.unwrap_or(NO_HANDLE).to_le_bytes())
         {
             return Err(Error::BadAddress);
         }
-        let message = self.inbox_mut(end).pop_front().ok_or(Error::WouldBlock)?;
-        if let Some(handle) = message.handle {
+        let mut slot = take_first(self.inbox_mut(end));
+        if let Some(handle) = slot.front_mut().and_then(|message| message.handle.take()) {
             handles.insert(handle);
         }
-        Ok(message)
+        Ok(slot)
     }
 }
 

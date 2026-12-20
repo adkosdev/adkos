@@ -312,6 +312,6 @@ extern "sysv64" fn processor_main(cpu: usize) -> ! {
     }
     READY.fetch_add(1, Ordering::Release);
     loop {
-        wait_for_interrupt();
+        crate::scheduler::yield_now();
     }
 }

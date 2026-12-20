@@ -21,6 +21,7 @@ mod clocks;
 mod deadlines;
 mod discarded;
 mod doc_lines;
+mod ek;
 mod fail_open;
 mod fat;
 mod guarantees;
@@ -164,7 +165,8 @@ commands:
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants);
              options go to cargo-mutants, and each process gets at most 4 GiB of heap
-  loom       explore every interleaving of the shared-memory ring and the kernel spin lock under Loom
+  loom       explore every interleaving of the shared-memory ring, the kernel spin lock and
+             the scheduler's halted-CPU marks under Loom
   timing     check in a release build that every primitive that handles a secret takes the same time for every input
   sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
              the nightly rust-src component)
@@ -531,12 +533,16 @@ fn portable_packages() -> Vec<&'static str> {
 }
 
 /// The packages with features. Clippy reads them with every feature on and
-/// again with none, so code behind `cfg(not(feature = ...))` is read too.
+/// again with none, so code behind `cfg(not(feature = ...))` is read too: a
+/// package built for a target of its own without features there, as its
+/// programs need that target's panic handler.
 const FEATURED_PACKAGES: &[&str] = &[
     "adkos-core",
     "adkos-crypto",
     "adkos-kernel",
     "adkos-protocols",
+    "adkos-tpm",
+    "adkos-user",
     "adkos-wire",
 ];
 
@@ -553,9 +559,14 @@ fn lint() -> Result {
         .args(["clippy", "--all-targets", "--all-features"])
         .args(&host_packages)
         .args(["--", "-D", "warnings"]))?;
+    let on_a_target = |package: &&&str| {
+        build::TARGET_PACKAGES
+            .iter()
+            .any(|(target_package, _)| target_package == *package)
+    };
     let featured_host: Vec<&str> = FEATURED_PACKAGES
         .iter()
-        .filter(|package| build::HOST_PACKAGES.contains(package))
+        .filter(|package| build::HOST_PACKAGES.contains(package) && !on_a_target(package))
         .flat_map(|package| ["--package", package])
         .collect();
     run(build::cargo()
