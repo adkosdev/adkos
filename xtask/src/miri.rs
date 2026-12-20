@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, touched};
+use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, size, touched};
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
@@ -429,10 +429,23 @@ fn filterset(tests: &[Test]) -> String {
     }
 }
 
+/// The reports that must time a test before `cargo xtask miri-times` lowers
+/// its time: one run can be several times faster than another, depending on
+/// the tests that share its runner, and a time set too low stops later runs.
+const RUNS_TO_LOWER: usize = 3;
+
 /// `cargo xtask miri-times <junit.xml>...`: updates `TIMES` from the
 /// `JUnit` reports of Miri runs. A test the reports name takes its slowest
-/// time there; a test they do not name keeps the time the file gave it.
+/// time there, but never less than the file gave it unless at least
+/// `RUNS_TO_LOWER` reports name it; a test they do not name keeps its time.
+/// `cargo xtask miri-times --since <rev>` instead warns about each time
+/// lower than at `rev`.
 pub fn write_times(reports: &[String]) -> Result {
+    if let [flag, since] = reports
+        && flag == "--since"
+    {
+        return warn_lowered(since);
+    }
     if reports.is_empty() || reports.iter().any(|report| report.starts_with('-')) {
         return Err(format!("miri-times takes only JUnit reports\n\n{USAGE}").into());
     }
@@ -457,17 +470,59 @@ pub fn write_times(reports: &[String]) -> Result {
 }
 
 /// The times the file kept, with each measured test at its slowest
-/// measured time instead.
+/// measured time instead, or at the kept time if that is slower and fewer
+/// than `RUNS_TO_LOWER` reports timed the test.
 fn merge_times(kept: &BTreeMap<Test, u32>, measured: Vec<(Test, f64)>) -> BTreeMap<Test, f64> {
-    let mut slowest: BTreeMap<Test, f64> = BTreeMap::new();
+    let mut slowest: BTreeMap<Test, (f64, usize)> = BTreeMap::new();
     for (test, seconds) in measured {
-        let time = slowest.entry(test).or_default();
+        let (time, runs) = slowest.entry(test).or_default();
         *time = time.max(seconds);
+        *runs += 1;
+    }
+    let mut times: BTreeMap<Test, f64> = BTreeMap::new();
+    for (test, (seconds, runs)) in slowest {
+        let kept = kept.get(&test).map_or(0.0, |&kept| f64::from(kept));
+        let time = if runs >= RUNS_TO_LOWER {
+            seconds
+        } else {
+            seconds.max(kept)
+        };
+        times.insert(test, time);
     }
     for (test, seconds) in kept {
-        slowest.entry(test.clone()).or_insert(f64::from(*seconds));
+        times.entry(test.clone()).or_insert(f64::from(*seconds));
     }
-    slowest
+    times
+}
+
+/// Warns about each test whose time in `TIMES` is lower than at `since`,
+/// since only `cargo xtask miri-times` over `RUNS_TO_LOWER` reports should
+/// lower one. It does not fail: whether the time came from enough runs
+/// cannot be read from the file.
+fn warn_lowered(since: &str) -> Result {
+    let workspace = build::workspace();
+    let before = read_times(&size::git(
+        &workspace,
+        &["show", &format!("{since}:{TIMES}")],
+    )?)?;
+    let now = read_times(&read(&workspace.join(TIMES))?)?;
+    for line in lowered(&before, &now) {
+        println!(
+            "::warning::{line}: lower a time only with `cargo xtask miri-times` over {RUNS_TO_LOWER} or more Miri reports"
+        );
+    }
+    Ok(())
+}
+
+/// Each test listed in both, with a lower time in `now`.
+fn lowered(before: &BTreeMap<Test, u32>, now: &BTreeMap<Test, u32>) -> Vec<String> {
+    now.iter()
+        .filter_map(|(test @ (binary, name), &seconds)| {
+            let was = *before.get(test)?;
+            (seconds < was)
+                .then(|| format!("{TIMES}: {binary} {name} went from {was} s to {seconds} s"))
+        })
+        .collect()
 }
 
 fn read(path: &Path) -> Result<String> {
@@ -722,18 +777,56 @@ mod tests {
 
     #[test]
     fn measured_times_replace_kept_ones_and_the_slowest_run_wins() {
-        let kept = [(test("b", "old"), 50), (test("b", "remeasured"), 90)].into();
+        let kept = [
+            (test("b", "old"), 50),
+            (test("b", "remeasured"), 90),
+            (test("b", "slower"), 20),
+        ]
+        .into();
         let measured = vec![
             (test("b", "remeasured"), 40.0),
             (test("b", "remeasured"), 45.0),
+            (test("b", "remeasured"), 41.0),
+            (test("b", "slower"), 25.0),
             (test("b", "new"), 31.0),
         ];
         let expected = [
             (test("b", "new"), 31.0),
             (test("b", "old"), 50.0),
             (test("b", "remeasured"), 45.0),
+            (test("b", "slower"), 25.0),
         ];
         assert_eq!(merge_times(&kept, measured), expected.into());
+    }
+
+    #[test]
+    fn fewer_runs_than_needed_never_lower_a_time() {
+        let kept = [(test("b", "t"), 90)].into();
+        let measured = vec![(test("b", "t"), 40.0), (test("b", "t"), 45.0)];
+        assert_eq!(
+            merge_times(&kept, measured),
+            [(test("b", "t"), 90.0)].into()
+        );
+    }
+
+    #[test]
+    fn only_lowered_times_are_named() {
+        let before = [
+            (test("b", "down"), 90),
+            (test("b", "up"), 10),
+            (test("b", "gone"), 5),
+        ]
+        .into();
+        let now = [
+            (test("b", "down"), 40),
+            (test("b", "up"), 20),
+            (test("b", "new"), 1),
+        ]
+        .into();
+        assert_eq!(
+            lowered(&before, &now),
+            ["xtask/miri-times.txt: b down went from 90 s to 40 s"]
+        );
     }
 
     #[test]
