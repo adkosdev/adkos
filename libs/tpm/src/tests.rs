@@ -537,15 +537,19 @@ fn ephemeral() -> [u8; 32] {
 #[test]
 fn the_salt_session_key_and_mask_match_the_specification_with_sha256() {
     salt_session_key_and_mask_match(&MODELS[0]);
-    assert_eq!(
-        policy_auth_value(0x0300_0000),
-        hex("80010000000e0000016b03000000")
-    );
 }
 
 #[test]
 fn the_salt_session_key_and_mask_match_the_specification_with_sha384() {
     salt_session_key_and_mask_match(&MODELS[1]);
+}
+
+#[test]
+fn policy_auth_value_is_encoded_as_the_specification_says() {
+    assert_eq!(
+        policy_auth_value(0x0300_0000),
+        hex("80010000000e0000016b03000000")
+    );
 }
 
 /// One test per model, so each stays within Miri's time.
