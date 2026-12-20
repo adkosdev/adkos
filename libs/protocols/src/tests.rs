@@ -6,11 +6,11 @@
 extern crate std;
 
 use adkos_wire::{
-    Bytes, Error, HEADER_SIZE, Handle, Header, Kind as MessageKind, List, Text, Wire, decode,
-    encode, reply,
+    Bytes, Error, HEADER_SIZE, Handle, Header, Kind as MessageKind, List, REF_SIZE, Ref, Text,
+    Wire, decode, encode, reply,
 };
 
-use crate::{echo, greeter, sample};
+use crate::{echo, greeter, sample, sample_document};
 
 /// Encodes `value` at `level`, checks it decodes back equal, and returns the bytes.
 fn round_trip<'a, T: Wire<'a> + PartialEq + core::fmt::Debug>(
@@ -376,4 +376,37 @@ fn a_named_protocol_is_served_only_to_a_hello_with_its_name() {
         Accepted::Serve(greeter::SINCE)
     );
     assert_eq!(greeter::PROTOCOL, adkos_wire::NAMED);
+}
+
+#[test]
+fn records_carry_refs_as_bare_digests_and_no_handles() {
+    use sample_document::{Origin, Root, Seal};
+    let page = Ref::new([7; REF_SIZE]);
+    let root = Root::default()
+        .with_level(1)
+        .with_first(page)
+        .with_pages(List::from_slice(&[page]).unwrap())
+        .with_seal(Some(Ref::<Seal>::new([9; REF_SIZE])))
+        .with_origin(Origin::Page(page));
+    let mut storage = [0; 512];
+    let mut handles = [0; 4];
+    let bytes = round_trip(&root, 1, &mut handles, &mut storage);
+    let refs = |count: usize| count * REF_SIZE;
+    assert_eq!(
+        bytes.len(),
+        4 + refs(1) + 4 + refs(1) + 1 + refs(1) + 4 + refs(1)
+    );
+    assert_eq!(bytes[4..4 + REF_SIZE], [7; REF_SIZE]);
+    assert_eq!(
+        decode::<Root>(bytes, &[1], 1),
+        Err(Error::UnusedHandle),
+        "a record is decoded with no handles"
+    );
+    let mut storage = [0; 512];
+    let mut handles = [0; 4];
+    let later = root.with_late(page);
+    assert_eq!(
+        round_trip(&later, 2, &mut handles, &mut storage).len(),
+        bytes.len() + REF_SIZE
+    );
 }

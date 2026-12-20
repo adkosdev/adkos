@@ -5,7 +5,7 @@
 //!
 //! Attack: none, builds fuzz inputs; compiled only with the `arbitrary` feature
 
-use crate::{Bytes, Error, Handle, Header, List, Text, Wire, message, reply};
+use crate::{Bytes, Error, Handle, Header, List, REF_SIZE, Ref, Text, Wire, message, reply};
 
 /// Fuzzer input read front to back. Once it runs out, every number is 0.
 #[derive(Debug)]
@@ -122,6 +122,16 @@ impl<'a, const MAX: usize> Arbitrary<'a> for Text<'a, MAX> {
 impl<'a, const MAX: usize> Arbitrary<'a> for Bytes<'a, MAX> {
     fn arbitrary(source: &mut Source<'a>, _level: u32) -> Self {
         Self(source.bytes(MAX))
+    }
+}
+
+impl<T> Arbitrary<'_> for Ref<T> {
+    fn arbitrary(source: &mut Source<'_>, _level: u32) -> Self {
+        let mut digest = [0; REF_SIZE];
+        for chunk in digest.as_chunks_mut::<8>().0 {
+            *chunk = source.u64().to_le_bytes();
+        }
+        Self::new(digest)
     }
 }
 

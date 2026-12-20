@@ -88,6 +88,8 @@ pub enum Type {
     /// A handle, with what it must refer to: `memory`, `channel`, or the
     /// name of a protocol its channel speaks; `None` for any object.
     Handle(Option<String>),
+    /// `ref<T>`: the SHA-512 of a record of the struct `T`.
+    Ref(String),
     Named(String),
     Optional(Box<Type>),
 }
@@ -189,7 +191,8 @@ pub enum Decl {
 pub struct Protocol {
     pub docs: Vec<String>,
     pub name: String,
-    pub id: u64,
+    /// `None` for a format: records that travel outside messages.
+    pub id: Option<u64>,
     /// The reverse-domain name of a third-party protocol, whose `id` is
     /// then `NAMED`.
     pub named: Option<String>,
@@ -448,20 +451,19 @@ impl Parser {
     fn protocol(&mut self) -> Result<Protocol, Error> {
         let docs = self.docs();
         let at = self.at();
-        if !self.keyword("protocol") {
-            return Err(self.unexpected("`protocol`"));
+        let format = self.keyword("format");
+        if !format && !self.keyword("protocol") {
+            return Err(self.unexpected("`protocol` or `format`"));
         }
         let name = self.word()?;
-        self.expect("=")?;
-        let (id, named) = match self.peek() {
-            Token::Number(id) => (*id, None),
-            Token::Text(named) => (u64::from(NAMED), Some(named.clone())),
-            _ => return Err(self.unexpected("a number or a quoted name")),
+        let (id, named) = if format {
+            (None, None)
+        } else {
+            self.identity()?
         };
-        self.bump();
         let since = self
             .since()?
-            .ok_or_else(|| self.unexpected("`@since(<level>)` on the protocol"))?;
+            .ok_or_else(|| self.unexpected("`@since(<level>)` after the name"))?;
         self.expect("{")?;
         let mut decls = Vec::new();
         while !self.eat("}") {
@@ -673,6 +675,18 @@ impl Parser {
         }
     }
 
+    /// `= <number>` or `= "<reverse-domain name>"` after a protocol's name.
+    fn identity(&mut self) -> Result<(Option<u64>, Option<String>), Error> {
+        self.expect("=")?;
+        let identity = match self.peek() {
+            Token::Number(id) => (Some(*id), None),
+            Token::Text(named) => (Some(u64::from(NAMED)), Some(named.clone())),
+            _ => return Err(self.unexpected("a number or a quoted name")),
+        };
+        self.bump();
+        Ok(identity)
+    }
+
     fn ty(&mut self) -> Result<Type, Error> {
         let word = self.word()?;
         let ty = match word.as_str() {
@@ -700,6 +714,12 @@ impl Parser {
                 Type::Handle(Some(target))
             }
             "handle" => Type::Handle(None),
+            "ref" => {
+                self.expect("<")?;
+                let target = self.word()?;
+                self.expect(">")?;
+                Type::Ref(target)
+            }
             _ => Scalar::from_name(&word).map_or(Type::Named(word), Type::Scalar),
         };
         if self.eat("?") {

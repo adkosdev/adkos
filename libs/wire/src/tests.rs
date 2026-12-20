@@ -87,6 +87,35 @@ fn booleans_and_presence_bytes_are_only_zero_or_one() {
 }
 
 #[test]
+fn refs_are_sixty_four_bytes_with_no_length() {
+    let digest: [u8; REF_SIZE] = core::array::from_fn(|index| u8::try_from(index).unwrap());
+    let mut bytes = [0; REF_SIZE + 1];
+    assert_eq!(
+        encode(&Ref::<u8>::new(digest), 1, &mut bytes, &mut []),
+        Ok((REF_SIZE, 0))
+    );
+    assert_eq!(bytes[..REF_SIZE], digest);
+    let decoded: Ref<u8> = decode(&bytes[..REF_SIZE], &[], 1).unwrap();
+    assert_eq!(decoded.digest(), &digest);
+    assert_eq!(decoded, Ref::new(digest));
+    assert_ne!(decoded, Ref::default());
+    let text = std::format!("{decoded:?}");
+    assert!(
+        text.starts_with("Ref(000102") && text.ends_with("3e3f)"),
+        "{text}"
+    );
+    assert_eq!(
+        decode::<Ref<u8>>(&bytes[..REF_SIZE - 1], &[], 1),
+        Err(Error::Short)
+    );
+    assert_eq!(decode::<Ref<u8>>(&bytes, &[], 1), Err(Error::Trailing));
+    assert_eq!(
+        encode(&Ref::<u8>::default(), 1, &mut [0; REF_SIZE - 1], &mut []),
+        Err(Error::Full)
+    );
+}
+
+#[test]
 fn text_and_bytes_carry_their_length_and_respect_the_maximum() {
     let (bytes, len, _, _) = bytes_of(&Text::<4>("adk"), 1);
     assert_eq!(&bytes[..len], [3, 0, 0, 0, b'a', b'd', b'k']);

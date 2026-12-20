@@ -10,6 +10,11 @@
 //! anything left over, and a value decoded and encoded again gives back the
 //! same bytes.
 //!
+//! A record is a body that travels outside a message, such as a signed
+//! document: the same encoding with no handles, written and read with
+//! [`encode`] and [`decode`]; it names other records by their SHA-512, as
+//! [`Ref`].
+//!
 //! The code that the IDL generator writes into `libs/protocols` is built on
 //! [`Wire`]; nothing here allocates, panics or uses `unsafe`.
 //!
@@ -18,6 +23,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use core::fmt;
 use core::marker::PhantomData;
 
 /// Version of the header layout; it only changes if the header does.
@@ -38,6 +44,8 @@ pub const NAMED: u32 = 0xE000_0000;
 pub const MAX_PROTOCOL_NAME: usize = 96;
 /// Method ordinals from here up are the control methods of every protocol.
 pub const CONTROL: u32 = 0xFFFF_0000;
+/// Bytes in a [`Ref`]: a SHA-512 digest.
+pub const REF_SIZE: usize = 64;
 
 /// Why a message could not be encoded or decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -756,6 +764,80 @@ impl<'a, const MAX: usize> Wire<'a> for Bytes<'a, MAX> {
 
     fn decode(decoder: &mut Decoder<'a>) -> Result<Self, Error> {
         decoder.bytes(MAX).map(Self)
+    }
+}
+
+/// A record type of a format, so that [`Ref`] can name it without a
+/// lifetime: the generated code implements it for each struct of a format,
+/// on the struct itself, with `'static` when it borrows.
+pub trait Record {
+    /// The record decoded from bytes that live for `'a`.
+    type Value<'a>: Wire<'a>;
+}
+
+/// A record of type `T` (a [`Record`]), named by the SHA-512 of its bytes as
+/// encoded at its document's level. `T` only says which type the named
+/// record must be decoded as; nothing is checked here, so a reader hashes the
+/// record it fetches and compares it with [`Ref::digest`] before decoding it.
+pub struct Ref<T> {
+    digest: [u8; REF_SIZE],
+    record: PhantomData<fn() -> T>,
+}
+
+impl<T> Ref<T> {
+    #[must_use]
+    pub const fn new(digest: [u8; REF_SIZE]) -> Self {
+        Self {
+            digest,
+            record: PhantomData,
+        }
+    }
+
+    #[must_use]
+    pub const fn digest(&self) -> &[u8; REF_SIZE] {
+        &self.digest
+    }
+}
+
+impl<T> Clone for Ref<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Ref<T> {}
+
+impl<T> PartialEq for Ref<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.digest == other.digest
+    }
+}
+
+impl<T> Eq for Ref<T> {}
+
+impl<T> Default for Ref<T> {
+    fn default() -> Self {
+        Self::new([0; REF_SIZE])
+    }
+}
+
+impl<T> fmt::Debug for Ref<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Ref(")?;
+        self.digest
+            .iter()
+            .try_for_each(|byte| write!(f, "{byte:02x}"))?;
+        f.write_str(")")
+    }
+}
+
+impl<T> Wire<'_> for Ref<T> {
+    fn encode(&self, encoder: &mut Encoder<'_>) -> Result<(), Error> {
+        encoder.put(&self.digest)
+    }
+
+    fn decode(decoder: &mut Decoder<'_>) -> Result<Self, Error> {
+        decoder.array().map(Self::new)
     }
 }
 
