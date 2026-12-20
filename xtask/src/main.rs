@@ -102,7 +102,8 @@ commands:
              boot; ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
              its machine again; `--kept` boots instead every seed kept in
-             xtask/chaos-seeds/, one file per seed that once failed
+             xtask/chaos-seeds/, one file per seed that once failed, and
+             ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`
   bench      `bench net` measures the network from the host against the
              system's echo in test mode, or with `--peer` against any echo
              server on UDP and TCP at that address, 5 seconds a measure

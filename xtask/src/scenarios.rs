@@ -686,12 +686,11 @@ fn timer_input(session: &Session) -> Result<u64> {
     timer_input_of(line).ok_or_else(|| format!("unreadable timer input: {line:?}").into())
 }
 
-/// The `input=` rate in Hz of a hardware line, if `line` is one.
+/// The `input=` rate in Hz of a hardware line, if `line` holds one.
 fn timer_input_of(line: &str) -> Option<u64> {
-    if !line.starts_with(HARDWARE_LINE) {
-        return None;
-    }
-    line.split_whitespace()
+    let start = line.find(HARDWARE_LINE)?;
+    line[start..]
+        .split_whitespace()
         .find_map(|word| word.strip_prefix("input="))?
         .parse()
         .ok()
@@ -4035,6 +4034,10 @@ mod tests {
     fn the_timer_input_is_read_from_the_hardware_line_only() {
         let initrd = "adkos: initrd files=21 hello=25008 display=67000 input=19808 shell=351520";
         assert_eq!(timer_input_of(initrd), None);
+        assert_eq!(
+            timer_input_of("BdsDxe: loadadkos: cpus=1 online=1 timer=100 Hz input=62500000 Hz"),
+            Some(62_500_000)
+        );
         for hz in [
             0,
             1,

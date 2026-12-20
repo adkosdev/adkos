@@ -16,7 +16,8 @@
 //! `xtask/chaos-seeds/`, named `<seed>.txt`, whose first line is the machine
 //! the seed draws and whose rest says what it found. `--kept` boots every
 //! kept seed again, and a host test fails once a seed no longer draws the
-//! machine its file names.
+//! machine its file names. A run of the kept seeds ends with
+//! `chaos kept scenarios=<n> failed=<n> skipped=<n>`.
 
 use std::fmt;
 use std::fs;
@@ -230,6 +231,10 @@ fn parse(options: &[String]) -> Result<Request> {
             _ => return Err(format!("unknown option {word}\n\n{}", crate::USAGE).into()),
         }
     }
+    let counted = request.seed.is_some() || request.boots != DEFAULT_BOOTS;
+    if request.kept && counted {
+        return Err(format!("--kept takes no --seed or --boots\n\n{}", crate::USAGE).into());
+    }
     Ok(request)
 }
 
@@ -258,14 +263,15 @@ fn boots_at_once(cores: usize, kvm: bool) -> usize {
     }
 }
 
-/// Every kept seed, read from its file's name, with the machine its first line names.
+/// Every kept seed, read from its file's name, with the machine its first line names. Every
+/// file there must be named `<seed>.txt`, the seed written as it prints.
 fn kept_seeds(folder: &Path) -> Result<Vec<(u64, String)>> {
     let mut seeds = Vec::new();
     for entry in fs::read_dir(folder)? {
         let path = entry?.path();
         let seed = path
             .file_name()
-            .and_then(|name| name.to_str()?.strip_suffix(".txt")?.parse::<u64>().ok())
+            .and_then(|name| seed_named(name.to_str()?))
             .ok_or_else(|| format!("{} is not named <seed>.txt", path.display()))?;
         let text = fs::read_to_string(&path)?;
         let machine = text.lines().next().unwrap_or_default().to_owned();
@@ -275,20 +281,32 @@ fn kept_seeds(folder: &Path) -> Result<Vec<(u64, String)>> {
     Ok(seeds)
 }
 
+/// The seed a kept file's `name` gives, written as the seed prints.
+fn seed_named(name: &str) -> Option<u64> {
+    let digits = name.strip_suffix(".txt")?;
+    let seed = digits.parse::<u64>().ok()?;
+    (seed.to_string() == digits).then_some(seed)
+}
+
 /// Boots the drawn machines, several at once, and prints how each ended and
 /// the totals; fails if a boot failed.
 pub fn run(profile: Profile, options: &[String]) -> Result {
     let request = parse(options)?;
-    let first = request.seed.unwrap_or_else(seed_from_the_clock);
-    let seeds: Vec<u64> = if request.kept {
-        kept_seeds(&build::workspace().join(KEPT_SEEDS))?
-            .into_iter()
-            .map(|(seed, _)| seed)
-            .collect()
+    let (from, seeds): (String, Vec<u64>) = if request.kept {
+        let kept = kept_seeds(&build::workspace().join(KEPT_SEEDS))?;
+        if kept.is_empty() {
+            return Err(format!("no seeds kept in {KEPT_SEEDS}").into());
+        }
+        (
+            "kept".to_owned(),
+            kept.into_iter().map(|(seed, _)| seed).collect(),
+        )
     } else {
-        (0..request.boots)
+        let first = request.seed.unwrap_or_else(seed_from_the_clock);
+        let seeds = (0..request.boots)
             .map(|index| first.wrapping_add(index))
-            .collect()
+            .collect();
+        (format!("seed={first}"), seeds)
     };
     let esp = build::system(profile, true)?;
     let cores = thread::available_parallelism().map_or(1, usize::from);
@@ -311,11 +329,6 @@ pub fn run(profile: Profile, options: &[String]) -> Result {
     });
     let count = |end: End| ends.iter().filter(|other| **other == end).count();
     let failed = count(End::Failed);
-    let from = if request.kept {
-        "kept".to_owned()
-    } else {
-        format!("seed={first}")
-    };
     println!(
         "chaos {from} scenarios={} failed={failed} skipped={}",
         seeds.len(),
@@ -457,6 +470,17 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_file_is_named_after_its_seed_as_it_prints() {
+        assert_eq!(
+            seed_named("17945034163949841795.txt"),
+            Some(17_945_034_163_949_841_795)
+        );
+        for name in ["007.txt", "+7.txt", "7", "7.md", "README.txt", ".txt"] {
+            assert_eq!(seed_named(name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn without_kvm_each_boot_has_a_core_per_cpu() {
         assert_eq!(boots_at_once(8, true), 8);
         assert_eq!(boots_at_once(8, false), 2);
@@ -529,6 +553,8 @@ mod tests {
         assert_eq!(parsed(&["--seed", "many"]), None);
         assert_eq!(parsed(&["--boots", "0"]), request(None, 1));
         assert_eq!(parsed(&["9"]), None);
+        assert_eq!(parsed(&["--kept", "--seed", "9"]), None);
+        assert_eq!(parsed(&["--kept", "--boots", "2"]), None);
         assert_eq!(
             parsed(&["--kept", "--release"]),
             Some(Request {

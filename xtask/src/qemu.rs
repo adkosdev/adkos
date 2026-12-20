@@ -1106,11 +1106,11 @@ impl Session {
     /// old boot writes nothing after the mark: QEMU drops a character it still
     /// held when it resets the UART.
     pub fn reset(&mut self) -> Result {
+        self.monitor("stop")
+            .map_err(|error| self.failure("the stop", &error.to_string()))?;
         let resets = self.first_cpu_resets();
-        for command in ["stop", "system_reset"] {
-            self.monitor(command)
-                .map_err(|error| self.failure("the reset", &error.to_string()))?;
-        }
+        self.monitor("system_reset")
+            .map_err(|error| self.failure("the reset", &error.to_string()))?;
         self.wait_for_reset(resets)?;
         self.drain()?;
         self.reject("panic")?;
@@ -1153,31 +1153,57 @@ impl Session {
         }
     }
 
-    /// Reads every line a stopped machine wrote into the transcript, however
+    /// Reads the lines a stopped machine wrote into the transcript, however
     /// late the host delivers them: writes a mark into the console's pipe,
     /// behind all QEMU wrote, and reads up to it. A line the stop cut short
-    /// ends at the mark.
+    /// ends at the mark, and empty lines are left out. Only a character the
+    /// UART still held, when the host's pipe was full, may come after the
+    /// mark; a reset drops it.
     pub fn drain(&mut self) -> Result {
         self.marked += 1;
         let mark = format!("xtask: console mark {}", self.marked);
-        let written = match self
-            .marks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
-            Some(pipe) => writeln!(pipe, "\n{mark}"),
-            None => Err(io::Error::other("QEMU has ended")),
-        };
-        written.map_err(|error| self.failure(&mark, &error.to_string()))?;
-        read_to_mark(&self.lines, &mark, self.deadline, &mut self.transcript)
+        let end = Instant::now() + MONITOR_TIMEOUT;
+        self.write_mark(&mark, end)
+            .map_err(|error| self.failure(&mark, &error.to_string()))?;
+        read_to_mark(&self.lines, &mark, end, &mut self.transcript)
             .map_err(|error| self.failure(&mark, &error.to_string()))
     }
 
-    /// Waits until QEMU's log shows the first CPU reset more than `before` times.
-    fn wait_for_reset(&self, before: usize) -> Result {
+    /// Writes `mark` on a line of its own into the console's pipe, in one write so that nothing
+    /// QEMU writes lands inside it. QEMU makes the pipe non-blocking, so a full pipe is waited
+    /// for until `end`.
+    fn write_mark(&self, mark: &str, end: Instant) -> io::Result<()> {
+        let line = format!("\n{mark}\n");
+        loop {
+            let written = match self
+                .marks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+            {
+                Some(pipe) => pipe.write(line.as_bytes()),
+                None => return Err(io::Error::other("QEMU has ended")),
+            };
+            match written {
+                Ok(count) if count == line.len() => return Ok(()),
+                Ok(_) => return Err(io::Error::other("the mark was cut short")),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < end => {
+                    thread::sleep(RESET_POLL);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Waits until QEMU's log shows the first CPU reset more than `before` times; fails with
+    /// why QEMU ended if it ends first.
+    fn wait_for_reset(&mut self, before: usize) -> Result {
         let end = Instant::now() + MONITOR_TIMEOUT;
         while self.first_cpu_resets() <= before {
+            if self.child.try_wait()?.is_some() {
+                let reason = self.exit_reason();
+                return Err(self.failure("the reset", &reason));
+            }
             if Instant::now() >= end {
                 return Err(self.failure("the reset", "no CPU reset in QEMU's log"));
             }
