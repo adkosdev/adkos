@@ -99,6 +99,9 @@ fn refs_are_sixty_four_bytes_with_no_length() {
     assert_eq!(decoded.digest(), &digest);
     assert_eq!(decoded, Ref::new(digest));
     assert_ne!(decoded, Ref::default());
+    #[expect(clippy::clone_on_copy, reason = "Clone is written by hand for any T")]
+    let cloned = decoded.clone();
+    assert_eq!(cloned, decoded);
     let text = std::format!("{decoded:?}");
     assert!(
         text.starts_with("Ref(000102") && text.ends_with("3e3f)"),
