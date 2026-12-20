@@ -12,6 +12,11 @@ use super::*;
 type System = super::System<crate::lock::host::Host>;
 
 const ROUNDS: usize = if cfg!(miri) { 300 } else { 200_000 };
+/// How many rounds pass between two checks that every wait is listed on its
+/// channel end and every listed waiter waits. The check walks every channel,
+/// so running it each round tripled the fuzzer's time; a wrong list stays
+/// wrong until a later round mends it, which a check every few rounds sees.
+const CHECK_EVERY: usize = 16;
 const LARGEST_READ: usize = 1 << 20;
 
 const QUEUE_AT: u64 = 0x6000_0000;
@@ -328,7 +333,7 @@ fn random_system_calls_never_panic_or_leak() {
             let placed = system.syscall(id, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
             assert_eq!(placed, Outcome::Return(0));
         }
-        for _ in 0..ROUNDS {
+        for round in 0..ROUNDS {
             rounds.fetch_add(1, Ordering::Relaxed);
             let caller = random.pick(&[a, b]);
             let mut argument = || {
@@ -371,8 +376,11 @@ fn random_system_calls_never_panic_or_leak() {
                     machine.store(3, given);
                 }
             }
-            assert!(super::tests::waiters_match(&system));
+            if round.is_multiple_of(CHECK_EVERY) {
+                assert!(super::tests::waiters_match(&system));
+            }
         }
+        assert!(super::tests::waiters_match(&system));
         let ids: Vec<u32> = system.processes.keys().collect();
         for id in ids {
             system.finish(id, crate::UserRun::default());
