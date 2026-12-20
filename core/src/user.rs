@@ -173,6 +173,10 @@ impl UserAccess for Access<'_> {
 
     fn console(&mut self, process: u32, bytes: &[u8]) {
         let output = &mut self.events.output;
+        make_room(
+            output,
+            CONSOLE_PREFIX.saturating_add(bytes.len()).saturating_add(1),
+        );
         let _ = write!(output, "adkos: process {process} says ");
         output.extend(bytes.iter().map(|&byte| {
             if byte.is_ascii_graphic() || byte == b' ' {
@@ -189,7 +193,9 @@ impl UserAccess for Access<'_> {
     }
 
     fn audit(&mut self, event: fmt::Arguments<'_>) {
-        let _ = writeln!(self.events.output, "adkos: audit {event}");
+        let line = alloc::format!("adkos: audit {event}\n");
+        make_room(&mut self.events.output, line.len());
+        self.events.output.push_str(&line);
     }
 
     fn stats(&mut self) -> Stats {
@@ -636,6 +642,22 @@ struct Events {
 /// How many entries, or output bytes, each of a CPU's lists keeps room for
 /// between calls, so that one large exit does not hold memory until reboot.
 const KEPT_EVENTS: usize = 256;
+/// The longest prefix of a program's console line, `adkos: process <u32> says `.
+const CONSOLE_PREFIX: usize = 31;
+
+/// Makes room in `output` for `needed` more bytes. A string that grows by
+/// itself frees its old block unwiped, which would leave a copy of the
+/// lines it holds, a shown secret among them, in the kernel's heap.
+fn make_room(output: &mut String, needed: usize) {
+    if output.capacity().saturating_sub(output.len()) >= needed {
+        return;
+    }
+    let room = output.len().saturating_add(needed).max(KEPT_EVENTS);
+    let mut grown = String::with_capacity(room);
+    grown.push_str(output);
+    zeroize::Zeroize::zeroize(output);
+    *output = grown;
+}
 
 static EVENTS: [SpinLock<Events>; MAX_CPUS] = [const { SpinLock::new(Events::EMPTY) }; MAX_CPUS];
 
@@ -675,9 +697,10 @@ impl Events {
             crate::free_frame(frame);
         }
         if !self.output.is_empty() {
-            let _guard = OUTPUT.lock();
+            let guard = OUTPUT.lock();
             let _ = Serial::console().write_str(&self.output);
-            self.output.clear();
+            drop(guard);
+            zeroize::Zeroize::zeroize(&mut self.output);
         }
         self.wakes.shrink_to(KEPT_EVENTS);
         self.freed.shrink_to(KEPT_EVENTS);

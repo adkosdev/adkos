@@ -99,8 +99,8 @@ commands:
   chaos      boot machines drawn from a seed (default: the clock), 8 unless
              `--boots` says how many: CPUs, threads per core, memory, CPU
              model and whether a reset, a power cut, a second cut while the
-             disk recovers, a stop, a slow disk or rotten bits on the disk
-             interrupt a first boot;
+             disk recovers, a stop, a slow disk, rotten bits or a failing
+             sector on the disk interrupt a first boot;
              ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
              its machine again; `--kept` boots instead every seed kept in

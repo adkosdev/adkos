@@ -1,5 +1,5 @@
 //! Boots the system on machines drawn from a seed, to find the failures
-//! that show up only once in many boots. Each boot draws one of seven kinds:
+//! that show up only once in many boots. Each boot draws one of eight kinds:
 //!
 //! - none: the checks of an ordinary boot scenario, with the `stress`
 //!   option;
@@ -15,7 +15,11 @@
 //!   file read back whole, with no process killed and no fault or restart;
 //! - 1 to 2048 bits of the volume flipped after the files are written and
 //!   before the next boot: each file must then read back whole or be
-//!   refused, never with other content.
+//!   refused, never with other content;
+//! - a disk that fails every read or every write of one sector, once or
+//!   every time, while the files are written and read: each write answers
+//!   `ok` or an error, each file reads back whole or as an error, and the
+//!   next boot holds every file whose write answered `ok`.
 //!
 //! The run ends with one line a script can count, and a failed boot prints
 //! the command that boots its machine again and keeps what it printed in
@@ -119,16 +123,20 @@ enum Interruption {
     /// After the files are written, this many bits of the volume rot before
     /// the next boot, at places this number picks.
     RottenBits(usize, u64),
+    /// The disk fails every write (`true`) or every read that touches one
+    /// sector, which this number picks, once (`true`) or every time, while
+    /// the files are written and read.
+    DiskError(bool, bool, u64),
 }
 
 impl Interruption {
-    /// One boot of seven has each kind, and one has none. The moment is
+    /// One boot of eight has each kind, and one has none. The moment is
     /// drawn first, so that the draws after it do not depend on the kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
         let file = usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES;
         let (slowest, fastest) = SLOW_DISK_IOPS;
-        match next(state) % 7 {
+        match next(state) % 8 {
             0 => None,
             1 => Some(Self::Reset(Duration::from_millis(
                 100 * (moment % LATEST_RESET_TENTHS),
@@ -147,6 +155,11 @@ impl Interruption {
             )),
             5 => Some(Self::RottenBits(
                 1 << (moment % ROTTEN_BITS_POWERS),
+                next(state),
+            )),
+            6 => Some(Self::DiskError(
+                moment & 1 == 1,
+                moment & 2 == 2,
                 next(state),
             )),
             _ => Some(Self::CutWhileRecovering(
@@ -218,6 +231,12 @@ impl fmt::Display for Draw {
             Some(Interruption::RottenBits(flips, places)) => {
                 write!(formatter, " rotten-bits={flips}@{places:x}")
             }
+            Some(Interruption::DiskError(write, once, pick)) => write!(
+                formatter,
+                " disk-error={}-{}@{pick:x}",
+                if write { "write" } else { "read" },
+                if once { "once" } else { "always" }
+            ),
             Some(Interruption::Freeze(file, pause)) => {
                 write!(formatter, " freeze=file-{file}+{}s", pause.as_secs())
             }
@@ -495,6 +514,9 @@ fn boot(esp: &Path, worker: usize, seed: u64, draw: Draw, again: &str) -> End {
             Some(Interruption::RottenBits(flips, places)) => {
                 scenarios::survives_rotten_bits(machine, flips, places)
             }
+            Some(Interruption::DiskError(write, once, pick)) => {
+                scenarios::survives_a_disk_error(machine, write, once, pick)
+            }
             Some(Interruption::Freeze(file, pause)) => {
                 scenarios::writes_through(machine, file, |session| {
                     session.allow(pause);
@@ -575,30 +597,37 @@ mod tests {
     #[test]
     fn a_seed_keeps_drawing_the_machine_it_drew() {
         for (seed, machine) in [
-            (13, "cpus=4 online=4 memory=512 cpu=qemu64"),
             (
-                15,
-                "cpus=4 online=2 memory=1024 cpu=qemu64 reset-after=7100ms",
-            ),
-            (
-                12,
-                "cpus=2 online=1 memory=512 cpu=qemu64 power-cut=file-10+37ms",
+                10,
+                "cpus=1 online=1 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand",
             ),
             (
                 4,
-                "cpus=3 online=3 memory=512 cpu=qemu64 power-cut=file-12+82ms recovery-cut=145permille-of-mount",
+                "cpus=3 online=3 memory=512 cpu=qemu64 reset-after=28200ms",
+            ),
+            (
+                15,
+                "cpus=4 online=2 memory=1024 cpu=qemu64 power-cut=file-3+71ms",
+            ),
+            (
+                6,
+                "cpus=4 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand power-cut=file-18+8ms recovery-cut=560permille-of-mount",
+            ),
+            (
+                13,
+                "cpus=4 online=4 memory=512 cpu=qemu64 freeze=file-13+8s",
+            ),
+            (
+                11,
+                "cpus=2 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand slow-disk=file-9@87iops",
+            ),
+            (
+                5,
+                "cpus=3 online=3 memory=256 cpu=max rotten-bits=32@616f9630b0074044",
             ),
             (
                 3,
-                "cpus=1 online=1 memory=512 cpu=qemu64 freeze=file-11+18s",
-            ),
-            (
-                22,
-                "cpus=4 online=2 memory=1024 cpu=max slow-disk=file-15@12iops",
-            ),
-            (
-                7,
-                "cpus=3 online=3 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand rotten-bits=8@3fdabe86cbbeaa11",
+                "cpus=1 online=1 memory=512 cpu=qemu64 disk-error=write-once@a2df7737091f4f07",
             ),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
@@ -681,9 +710,10 @@ mod tests {
             count(|draw| matches!(draw.interruption, Some(Interruption::Freeze(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::SlowDisk(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::RottenBits(..)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::DiskError(..)))),
         ];
         assert!(
-            kinds.iter().all(|kind| (90..200).contains(kind)),
+            kinds.iter().all(|kind| (80..180).contains(kind)),
             "{kinds:?}"
         );
         let (slowest, fastest) = SLOW_DISK_IOPS;

@@ -1074,25 +1074,161 @@ fn reads_whole_or_refused(machine: Machine) -> Result {
     for index in 0..CUT_FILES {
         session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
     }
-    session.type_serial("get sys release --json\r")?;
-    session.expect("says {\"name\":\"release\",\"keys\":")?;
-    let said: Vec<&str> = session
-        .saw_all(SHELL_SAYS)
-        .filter_map(|line| line.split_once(SHELL_SAYS))
-        .map(|(_, said)| said)
-        .collect();
+    let said = shell_said(&mut session)?;
     for index in 0..CUT_FILES {
-        let (name, text) = cut_file(index);
-        let answer = only_answer(&said, &format!("> get /{name}"));
-        if !answer.is_some_and(|answer| answer == text || answer.starts_with("error: ")) {
-            return Err(format!("{name} came back as {answer:?}: the shell said {said:?}").into());
-        }
+        whole_or_refused(&said, index)?;
     }
+    lives_on(&session)
+}
+
+/// Checks that the cut file `index` read back, among the lines the shell
+/// `said`, as its whole text alone or as one error line.
+fn whole_or_refused(said: &[&str], index: usize) -> Result {
+    let (name, text) = cut_file(index);
+    let answer = only_answer(said, &format!("> get /{name}"));
+    if answer.is_some_and(|answer| answer == text || answer.starts_with("error: ")) {
+        Ok(())
+    } else {
+        Err(format!("{name} came back as {answer:?}: the shell said {said:?}").into())
+    }
+}
+
+/// Neither the shell nor `files` was killed, and nothing faulted.
+fn lives_on(session: &Session) -> Result {
     for service in ["adkos: process 9 killed", "adkos: process 14 killed"] {
         session.reject(service)?;
     }
     session.reject("panic")?;
     session.reject("exception")
+}
+
+/// Asks the shell for something only the kernel answers, waits for it, and
+/// returns every line the shell said until then: the answers to every
+/// command typed before.
+fn shell_said(session: &mut Session) -> Result<Vec<&str>> {
+    session.type_serial("get sys release --json\r")?;
+    session.expect("says {\"name\":\"release\",\"keys\":")?;
+    Ok(session
+        .saw_all(SHELL_SAYS)
+        .filter_map(|line| line.split_once(SHELL_SAYS))
+        .map(|(_, said)| said)
+        .collect())
+}
+
+/// The sectors the volume holds first: its superblock and the start of its
+/// journal, which every commit and every mount touch.
+const FIRST_HELD_SECTORS: usize = 32;
+
+/// Opens the disk, then writes and reads every cut file while the disk
+/// fails every read or every write of one sector, once or every time
+/// ([`qemu::DiskError`]). `pick` picks the sector among the first ones the
+/// volume holds or among the free ones just past them, which the new files
+/// take. Each write answers `ok` or an error; each file reads back whole or
+/// as an error, never as other content; neither the shell nor `files` is
+/// killed and nothing faults. The next boot, from a disk that no longer
+/// fails, mounts the same volume and holds whole every file whose write
+/// answered `ok`, and every other one whole or not at all.
+pub fn survives_a_disk_error(machine: Machine, write: bool, once: bool, pick: u64) -> Result {
+    let image = qemu::scratch_disk(machine.esp(), false)?;
+    let sector = failing_sector(&fs::read(image)?, pick)?;
+    let error = qemu::DiskError {
+        write,
+        sector,
+        once,
+    };
+    writes_and_reads_through(machine.clone().kept_disk().disk_error(error))
+        .and_then(|written| holds_what_was_written(machine, &written))
+        .map_err(|error| format!("with sector {sector} failing: {error}").into())
+}
+
+/// Boots from the disk a previous boot left, which mounts as the same
+/// volume: every cut file in `written` reads back whole, and every other one
+/// whole or as an error.
+fn holds_what_was_written(machine: Machine, written: &[usize]) -> Result {
+    let mut session = machine.kept_disk().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    let mounted = session.sees(MOUNTED)?;
+    if !mounted.ends_with(" formatted=no") {
+        return Err(format!("the next boot lost the volume: {mounted:?}").into());
+    }
+    session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
+    for index in 0..CUT_FILES {
+        session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
+    }
+    let said = shell_said(&mut session)?;
+    for index in 0..CUT_FILES {
+        let (name, text) = cut_file(index);
+        let answer = only_answer(&said, &format!("> get /{name}"));
+        if written.contains(&index) && answer != Some(text.as_str()) {
+            return Err(format!(
+                "{name}'s write answered ok, and the next boot lost it: the shell said {said:?}"
+            )
+            .into());
+        }
+        whole_or_refused(&said, index)?;
+    }
+    lives_on(&session)
+}
+
+/// Boots `machine`, opens its disk, writes and reads every cut file and
+/// checks the answers; returns the files whose write answered `ok`.
+fn writes_and_reads_through(machine: Machine) -> Result<Vec<usize>> {
+    let mut session = machine.boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.expect(&format!("{SHELL_SAYS}shell ready"))?;
+    session.allow(2 * READ_TIME * u32::try_from(CUT_FILES)?);
+    for index in 0..CUT_FILES {
+        let (name, text) = cut_file(index);
+        session.type_serial(&format!("set /{name} text={text}\r"))?;
+    }
+    for index in 0..CUT_FILES {
+        session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
+    }
+    let said = shell_said(&mut session)?;
+    let mut written = Vec::new();
+    for index in 0..CUT_FILES {
+        let (name, text) = cut_file(index);
+        match only_answer(&said, &format!("> set /{name} text={text}")) {
+            Some("ok") => written.push(index),
+            Some(answer) if answer.starts_with("error: ") => {}
+            answer => {
+                return Err(
+                    format!("{name}'s write answered {answer:?}: the shell said {said:?}").into(),
+                );
+            }
+        }
+        whole_or_refused(&said, index)?;
+    }
+    lives_on(&session)?;
+    Ok(written)
+}
+
+/// The sector [`survives_a_disk_error`] fails, from the disk `image`.
+fn failing_sector(image: &[u8], pick: u64) -> Result<u64> {
+    let held = held_sectors(image);
+    let last = *held.last().ok_or("the volume holds no sector")?;
+    let index = usize::try_from(pick >> 1)?;
+    let first = held.get(..FIRST_HELD_SECTORS).unwrap_or(&held);
+    let sector = if pick & 1 == 1 {
+        last + 1 + index % CUT_FILES
+    } else {
+        first[index % first.len()]
+    };
+    Ok(u64::try_from(sector)?)
+}
+
+/// The sectors of the volume past its header area that hold anything but
+/// zeros, in the disk `image`.
+fn held_sectors(image: &[u8]) -> Vec<usize> {
+    image
+        .as_chunks::<{ adkos_fs::BLOCK }>()
+        .0
+        .iter()
+        .enumerate()
+        .skip(adkos_vault::area::SECTORS)
+        .filter(|(_, sector)| sector.iter().any(|&byte| byte != 0))
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// The line the shell `said` after `echo`, when the echo of the next
@@ -1111,15 +1247,7 @@ fn only_answer<'a>(said: &[&'a str], echo: &str) -> Option<&'a str> {
 fn rot(path: &Path, flips: usize, seed: u64) -> Result<Vec<usize>> {
     const SECTOR: usize = adkos_fs::BLOCK;
     let mut image = fs::read(path)?;
-    let written: Vec<usize> = image
-        .as_chunks::<SECTOR>()
-        .0
-        .iter()
-        .enumerate()
-        .skip(adkos_vault::area::SECTORS)
-        .filter(|(_, sector)| sector.iter().any(|&byte| byte != 0))
-        .map(|(index, _)| index)
-        .collect();
+    let written = held_sectors(&image);
     if written.is_empty() {
         return Err("the volume wrote no sector".into());
     }
@@ -4034,16 +4162,18 @@ fn physical_window(tlb: &str) -> Result<String> {
 
 /// A user's sealed text, a new password, a wrong password and the password
 /// at an unlock, typed in the shell, never reach the serial port, and once
-/// the user is locked no part of them is left in the guest's memory: not in
-/// the shell's line editor and history, nor in a message buffer of the
+/// the users are locked no part of them is left in the guest's memory: not
+/// in the shell's line editor and history, nor in a message buffer of the
 /// shell, `users` or the kernel. Nor is the disk password typed at setup
-/// and as the old password, which `users` derives the seal's auth from.
+/// and as the old password, which `users` derives the seal's auth from, nor
+/// any recovery key, disk recovery code or first unlock code, shown or
+/// typed ([`types_every_recovery_secret`]).
 fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
     }
     let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
-    sets_up_the_disk(&mut session)?;
+    let (recovery, disk_code) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     unlocks_the_first_user(&mut session)?;
     let secrets = [
@@ -4068,8 +4198,11 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     ] {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
+    let mut typed = vec![item, password, wrong, DISK_PASSWORD];
+    let codes = types_every_recovery_secret(&mut session, &recovery, &disk_code)?;
+    typed.extend(codes.iter().map(String::as_str));
     session.reject("CANARY-")?;
-    let typed = [item, password, wrong, DISK_PASSWORD];
+    screen_settles(&session)?;
     let left = parts_left(&session.memory()?, &typed);
     if left.is_empty() {
         Ok(())
@@ -4078,22 +4211,81 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     }
 }
 
-/// The first and the last 8 bytes of each of `secrets` that are still in
-/// `memory`, so that a copy cut at either end, or split across two pages,
-/// is still found.
+/// Recovers ana with her recovery key `recovery`, which unlocks her with a
+/// new password, creates bob with the disk recovery code `disk_code`, and
+/// claims bob with his first unlock code, which locks ana, then locks bob. Returns every
+/// code shown or typed, and the new passwords.
+fn types_every_recovery_secret(
+    session: &mut Session,
+    recovery: &str,
+    disk_code: &str,
+) -> Result<Vec<String>> {
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    let [ana_password, bob_password] = ["CANARY-ANA-2c6e91", "CANARY-BOB-8f04b7"];
+    session.type_serial(&format!(
+        "unlock user ana recovery\r{recovery}\r{ana_password}\r{ana_password}\r\
+         new user bob\r{disk_code}\r"
+    ))?;
+    session.expect(&says("recovered ana"))?;
+    session.expect(&says("created bob"))?;
+    let first_code = shown_code(session, &says("first unlock code "), 49)?;
+    session.type_serial(&format!(
+        "unlock user bob\r{first_code}\r{bob_password}\r{bob_password}\r"
+    ))?;
+    session.expect(&says("unlocked bob"))?;
+    let bob_recovery = shown_code(session, &says("recovery key "), 49)?;
+    session.type_serial("lock user bob\r")?;
+    session.expect(&says("locked bob"))?;
+    Ok([
+        recovery,
+        disk_code,
+        &first_code,
+        &bob_recovery,
+        ana_password,
+        bob_password,
+    ]
+    .map(str::to_owned)
+    .into())
+}
+
+/// Waits until two screens taken half a second apart are the same, as a
+/// sign that `display` has drawn the lines queued for it. A line still
+/// queued would only make [`parts_left`] fail, never pass.
+fn screen_settles(session: &Session) -> Result {
+    let mut last = session.screen()?;
+    for _ in 0..SCREEN_ATTEMPTS {
+        thread::sleep(Duration::from_millis(500));
+        let now = session.screen()?;
+        if now == last {
+            return Ok(());
+        }
+        last = now;
+    }
+    Err("the screen kept changing".into())
+}
+
+/// Every 8 bytes of each of `secrets` that are still in `memory`, as text
+/// or as the display's glyphs, so that a copy cut anywhere, or split across
+/// two pages, is still found.
 fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
-    let parts: Vec<&[u8]> = secrets
-        .iter()
-        .map(|secret| secret.as_bytes())
-        .flat_map(|bytes| [bytes.get(..8), bytes.get(bytes.len().saturating_sub(8)..)])
-        .flatten()
-        .collect();
-    let left: std::collections::BTreeSet<String> = memory
+    let mut forms = Vec::new();
+    for secret in secrets {
+        let glyphs = secret.chars().map(adkos_console::glyph).collect();
+        forms.push((secret.as_bytes().to_vec(), *secret, "text"));
+        forms.push((glyphs, *secret, "glyphs"));
+    }
+    let mut parts = std::collections::HashMap::new();
+    for (bytes, secret, kind) in &forms {
+        for (at, part) in bytes.windows(8).enumerate() {
+            let text = secret.get(at..at + 8).unwrap_or(secret);
+            parts.insert(part, format!("{text} as {kind}"));
+        }
+    }
+    let left: std::collections::BTreeSet<&String> = memory
         .windows(8)
-        .filter_map(|window| parts.iter().find(|part| **part == window))
-        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .filter_map(|window| parts.get(window))
         .collect();
-    left.into_iter().collect()
+    left.into_iter().cloned().collect()
 }
 
 /// Two lifecycles repeated: a file written and mapped into `shout`, and a
@@ -4322,6 +4514,26 @@ mod tests {
         assert_eq!(kept(Some(4), Some("hole"), "whole"), None);
         assert_eq!(kept(Some(5), None, "whole"), None);
         assert_eq!(kept(Some(5), Some("who"), "whole"), None);
+    }
+
+    #[test]
+    fn fails_a_held_sector_or_one_the_new_files_take() {
+        const BLOCK: usize = adkos_fs::BLOCK;
+        let area = adkos_vault::area::SECTORS;
+        let mut image = vec![0; (area + 100) * BLOCK];
+        for sector in [0, area, area + 2, area + 40] {
+            image[sector * BLOCK + 7] = 1;
+        }
+        assert_eq!(held_sectors(&image), [area, area + 2, area + 40]);
+        let sector = |pick| failing_sector(&image, pick).unwrap();
+        assert_eq!(sector(0), u64::try_from(area).unwrap());
+        assert_eq!(sector(2 << 1), u64::try_from(area + 40).unwrap());
+        assert_eq!(sector(1), u64::try_from(area + 41).unwrap());
+        assert_eq!(
+            sector((u64::try_from(CUT_FILES).unwrap() << 1) | 1),
+            u64::try_from(area + 41).unwrap()
+        );
+        assert!(failing_sector(&vec![0; area * BLOCK], 0).is_err());
     }
 
     #[test]
