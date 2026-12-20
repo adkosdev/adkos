@@ -54,8 +54,8 @@ bytes, kernel entropy mixed with `GetRandom`, sealed under an ECC P-256
 storage primary as a keyed-hash object whose only authorization is a
 `PolicyPCR` on PCRs 4, 7 and 12 at their values when sealed, PCR 14 as the
 loader will measure the release index, PCR 13 at its reset value or, on a
-disk installed in the `no-iommu` mode, as the loader leaves it with that
-mode's mark alone (computed, never read back; see
+disk installed in another mode, `no-iommu` or `unproven-tpm`, as the
+loader leaves it with that mode's mark alone (computed, never read back; see
 [modes](../installer.md#modes)), and PCR 15 at its reset value, then `PolicyNV` on the release index and `PolicyAuthValue`. The firmware measures every UEFI application it
 starts into PCR 4 before running it, so the seal holds only for the loader
 that made it: any other system, booted from the ESP or a USB stick, has its
@@ -74,10 +74,11 @@ is answered the same way as one with options.
 It extends PCR 13 with `adkos install image` too when the slot it boots lies
 on a disk without a data partition (`install image measured into pcr 13`),
 so install mode never runs with the secret's PCRs, even on an installed disk
-whose data partition entry was removed, and with `adkos-mode-no-iommu` on a
-disk installed in that mode (`mode no-iommu measured into pcr 13`; see
-[modes](../installer.md#modes)), so a `strict` disk's secret is never released
-to it. A data partition naming no known mode stops
+whose data partition entry was removed, and with `adkos-mode-no-iommu` or
+`adkos-mode-unproven-tpm` on a disk installed in that mode (`mode no-iommu
+measured into pcr 13`, `mode unproven-tpm measured into pcr 13`; see
+[modes](../installer.md#modes)), so a disk's secret is never released to
+another mode. A data partition naming no known mode stops
 the boot.
 The loader also extends PCR 14 with the TPM's release index (see
 [signed images](loader.md#signed-images)). The seal binds PCR 14 as the loader will

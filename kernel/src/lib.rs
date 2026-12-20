@@ -20,6 +20,9 @@ pub mod speculation;
 mod terminal;
 pub mod topology;
 pub mod tpm;
+mod warnings;
+
+use warnings::{NO_IOMMU_WARNING, TEST_MODE_WARNING, UNKNOWN_MODE_WARNING, UNPROVEN_TPM_WARNING};
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -367,13 +370,17 @@ pub enum Mode {
 /// Warns that a boot in test mode, of a disk installed in an unknown mode,
 /// or with DMA without an IOMMU is not a normal one. A disk installed in
 /// `no-iommu` mode and an install image get DMA without an IOMMU, on a
-/// machine that has none.
+/// machine that has none. A disk installed in `unproven-tpm` mode keeps
+/// every DMA rule of `strict` and is warned about its TPM.
 fn apply_mode(platform: &mut impl Platform, mode: Mode, install_mode: Option<u32>) -> fmt::Result {
     if mode == Mode::SelfTest {
         writeln!(platform, "{TEST_MODE_WARNING}")?;
     }
     if install_mode.is_none() {
         writeln!(platform, "{UNKNOWN_MODE_WARNING}")?;
+    }
+    if install_mode == Some(adkos_bootinfo::UNPROVEN_TPM) {
+        writeln!(platform, "{UNPROVEN_TPM_WARNING}")?;
     }
     let no_iommu = install_mode == Some(adkos_bootinfo::NO_IOMMU);
     let install_without_iommu = mode == Mode::Install && !platform.iommu().0;
@@ -636,15 +643,6 @@ const STRESS_OPTION: &str = "stress";
 /// The boot option that runs every check, [`check_stress`] among them, keeps
 /// the boot log and starts `selftest`, which shows the results.
 const SELFTEST_OPTION: &str = "selftest";
-/// Shown at the start of a boot in test mode, which is for diagnosis only.
-const TEST_MODE_WARNING: &str = "adkos: test mode, not secure: for diagnosis only; \
-disks and accounts stay closed";
-/// Shown at the start of every boot of a disk installed in `no-iommu` mode,
-/// and of an install image on a machine without an IOMMU.
-const NO_IOMMU_WARNING: &str =
-    "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
-/// Shown at the start of a boot whose disk names an unknown install mode.
-const UNKNOWN_MODE_WARNING: &str = "adkos: unknown install mode: disks and accounts stay closed";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a
 /// network card, while [`testing`]; the boot scenarios set it to test the
 /// network.
@@ -931,7 +929,7 @@ fn start_drivers(
         .map(|entry| entry.0)
         .filter(|&id| is_usb(id))
         .collect();
-    let machine = process::Machine::new(tpm.is_ok(), platform.iommu());
+    let machine = process::Machine::new(tpm.is_ok(), platform.iommu(), boot.install_mode);
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
@@ -2471,8 +2469,9 @@ mod tests {
     fn an_unknown_install_mode_keeps_the_disk_and_the_accounts_closed() {
         assert_eq!(mode("", false, None), Mode::Closed);
         assert_eq!(mode("selftest", false, None), Mode::SelfTest);
-        let no_iommu = Some(adkos_bootinfo::NO_IOMMU);
-        assert_eq!(mode("", false, no_iommu), Mode::Normal);
+        for known in [adkos_bootinfo::NO_IOMMU, adkos_bootinfo::UNPROVEN_TPM] {
+            assert_eq!(mode("", false, Some(known)), Mode::Normal);
+        }
         let started = services(&[], false, false, Mode::Closed);
         assert_eq!(started, [(INPUT, "input"), (SHELL, "shell")]);
         let mut system = process::System::<lock::host::Host>::new();
@@ -3494,6 +3493,21 @@ mod tests {
                     .console
                     .contains("adkos: driver xhci for 00:04.0 process=17 isolated=")
             );
+        }
+    }
+
+    #[test]
+    fn unproven_tpm_mode_warns_and_keeps_strict_dma() {
+        for iommu in [None, Some(vec![4])] {
+            let mut platform = FakePlatform {
+                iommu,
+                ..FakePlatform::new()
+            };
+            let unproven = Some(adkos_bootinfo::UNPROVEN_TPM);
+            apply_mode(&mut platform, Mode::Normal, unproven).unwrap();
+            assert!(platform.dma == DmaRules::Strict);
+            assert!(platform.console.contains(UNPROVEN_TPM_WARNING));
+            assert!(!platform.console.contains(NO_IOMMU_WARNING));
         }
     }
 
