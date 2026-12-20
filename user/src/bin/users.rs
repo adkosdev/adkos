@@ -19,7 +19,7 @@ use adkos_crypto::Secret;
 use adkos_gpt::installed::Mode;
 use adkos_protocols::account::Request;
 use adkos_secure_boot::{enrol, measured, staging};
-use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement};
+use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement, genuine, manufacturers};
 use adkos_user::tpm::{self, PATIENCE};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, account, block, channel, clock, close, entropy, file, protocol,
@@ -90,6 +90,9 @@ const NOT_HELD: Failure = "release index not held";
 const NOT_GENUINE: Failure = "tpm not genuine";
 /// The TPM refused to create its endorsement key, or answered another one.
 const NO_ENDORSEMENT_KEY: Failure = "no endorsement key";
+/// A TPM that may be a chip of its own did not show, in `strict`, that its
+/// endorsement key is a manufacturer's (see [`tpm::verdict`]).
+const UNPROVEN_TPM: Failure = "tpm unproven";
 /// Why the machine secret is withheld after the disk opened: an update
 /// raised the values the loader enforces, and the TPM's release index could
 /// not be raised to them.
@@ -392,21 +395,11 @@ impl Tpm {
 
     /// The storage primary of the profile a seal on `hash` takes, once the
     /// TPM proves that it holds it beside its endorsement key (see
-    /// [`Self::prove_with_endorsement`]). A TPM that makes no endorsement
-    /// key cannot be checked: the seal goes on with a warning, while a
-    /// failed proof stops it.
-    fn proved_primary(&mut self, hash: Hash) -> Result<Pinned, Failure> {
+    /// [`Self::prove_with_endorsement`]), in the boot's `mode`.
+    fn proved_primary(&mut self, hash: Hash, mode: Mode) -> Result<Pinned, Failure> {
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
-        let mut proved = self.prove_with_endorsement(&primary);
-        if proved == Err(NO_ENDORSEMENT_KEY) {
-            report(if self.may_be_a_chip {
-                "users tpm unverified chip=maybe reason=no endorsement key"
-            } else {
-                "users tpm unverified chip=no reason=no endorsement key"
-            });
-            proved = Ok(());
-        }
+        let proved = self.prove_with_endorsement(&primary, mode);
         let _ = self.call(&adkos_tpm::flush(primary.handle));
         proved.map(|()| Pinned {
             profile,
@@ -415,17 +408,66 @@ impl Tpm {
     }
 
     /// Proves that `primary` lives in the TPM that holds the endorsement
-    /// key. Until the key's certificate is checked against its manufacturer,
-    /// which is to be done once the key is parsed here, this proves nothing
-    /// against a device that answers for the whole TPM with a key of its own.
-    fn prove_with_endorsement(&mut self, primary: &adkos_tpm::Primary) -> Result<(), Failure> {
+    /// key, and, for a TPM that may be a chip of its own, that the key is a
+    /// manufacturer's, as [`tpm::verdict`] requires in `mode`. A firmware
+    /// TPM, which has no bus to answer for it on, is not asked for the key's
+    /// certificate; one of either kind that makes no endorsement key is
+    /// judged as `tpm::verdict` says.
+    fn prove_with_endorsement(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        mode: Mode,
+    ) -> Result<(), Failure> {
         let answer = self.call(&endorsement::endorsement_key())?;
-        let handle = adkos_tpm::handle(&answer).map_err(|_| NO_ENDORSEMENT_KEY)?;
-        let proved = endorsement::endorsement_primary(&answer)
-            .map_err(|_| NO_ENDORSEMENT_KEY)
-            .and_then(|key| self.activate(primary, &key));
+        let Ok(handle) = adkos_tpm::handle(&answer) else {
+            return self.judge(mode, Err(NO_ENDORSEMENT_KEY));
+        };
+        let proved = match endorsement::endorsement_primary(&answer) {
+            Ok(key) => self
+                .check_endorsement(&key, mode)
+                .and_then(|()| self.activate(primary, &key)),
+            Err(_) => self.judge(mode, Err(NO_ENDORSEMENT_KEY)),
+        };
         let _ = self.call(&adkos_tpm::flush(handle));
         proved
+    }
+
+    /// Checks the certificate of the endorsement key `key` against the
+    /// manufacturers' CAs, with the code `mode` allows, when the TPM may be
+    /// a chip of its own.
+    fn check_endorsement(&mut self, key: &adkos_tpm::Primary, mode: Mode) -> Result<(), Failure> {
+        if !self.may_be_a_chip {
+            return Ok(());
+        }
+        let shown = tpm::read_certificate(|command| self.call(command))?.and_then(|der| {
+            let checks = tpm::certificate_checks(mode);
+            genuine::check(&der, &key.point, manufacturers::CAS, &[], checks)
+                .map_err(tpm::refusal_reason)
+        });
+        self.judge(mode, shown)
+    }
+
+    /// Whether a seal may go on once the TPM `shown` that its endorsement
+    /// key is a manufacturer's, or why not (see [`tpm::verdict`]), and says
+    /// why on the console when it is not shown.
+    fn judge(&self, mode: Mode, shown: Result<genuine::Proof, Failure>) -> Result<(), Failure> {
+        let verdict = tpm::verdict(self.may_be_a_chip, mode, shown);
+        let chip = if self.may_be_a_chip { "maybe" } else { "no" };
+        match verdict {
+            Ok(None) => Ok(()),
+            Ok(Some(reason)) => {
+                report(&alloc::format!(
+                    "users tpm unverified chip={chip} reason={reason}"
+                ));
+                Ok(())
+            }
+            Err(reason) => {
+                report(&alloc::format!(
+                    "users tpm refused chip={chip} reason={reason}"
+                ));
+                Err(UNPROVEN_TPM)
+            }
+        }
     }
 
     /// Makes a random credential for the endorsement key `key`, bound to
@@ -2304,7 +2346,7 @@ impl Service {
         let (writer, proved) = match kept {
             Some((kept, pinned)) => (kept, Some(pinned.ok_or(NOT_HELD)?)),
             None => self
-                .proved_writer(boot.hash)
+                .proved_writer(boot.hash, boot.mode)
                 .map(|(writer, proved)| (writer, Some(proved)))?,
         };
         let release = adkos_tpm::Requirement {
@@ -2345,9 +2387,9 @@ impl Service {
     /// on `hash`, once the TPM proves that it holds that primary beside its
     /// endorsement key, and the primary as proved: a first seal goes to no
     /// other.
-    fn proved_writer(&mut self, hash: Hash) -> Result<(Writer, Pinned), Failure> {
+    fn proved_writer(&mut self, hash: Hash, mode: Mode) -> Result<(Writer, Pinned), Failure> {
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let proved = tpm.proved_primary(hash)?;
+        let proved = tpm.proved_primary(hash, mode)?;
         Ok((self.new_writer(&proved)?, proved))
     }
 
@@ -3385,11 +3427,12 @@ fn reply(
         Ok(Answer::Claimed(code, session)) => {
             let response = account::ClaimResponse::default()
                 .with_recovery(wire::Text(code))
-                .with_session(wire::Handle(*session));
+                .with_session(wire::Handle::new(*session));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Session(session)) => {
-            let response = account::UnlockResponse::default().with_session(wire::Handle(*session));
+            let response =
+                account::UnlockResponse::default().with_session(wire::Handle::new(*session));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Data(data)) => {

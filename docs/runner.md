@@ -127,6 +127,9 @@ are what they are set to cover: the cases of each long property test, the
 sanitizers and the number of scenarios under KASAN.
 The report is rewritten after each stage, so a night cut short still
 shows what it finished.
+A runner that runs out of disk or memory is stopped without a word,
+so the log of the run says how much of each is free as every stage starts,
+and again every minute while either is under 2 GiB.
 
 The report also compares the night with the ones before it. `cargo xtask
 nightly` keeps one line per night in `target/nightly/history.tsv` (the

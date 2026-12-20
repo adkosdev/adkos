@@ -34,6 +34,9 @@ const KEPT_PRINTABLE: [&[u8]; 3] = [
     &[0x55, 0x04, 0x2e],
 ];
 
+/// `commonName` (2.5.4.3).
+const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+
 /// `subjectAltName` (2.5.29.17).
 const SUBJECT_ALT_NAME: &[u8] = &[0x55, 0x1d, 0x11];
 
@@ -265,6 +268,25 @@ fn tagged<'a>(reader: &mut Reader<'a>, tag: u8) -> Result<Input<'a>, InvalidSign
         (found, value) if found == tag => Ok(value),
         _ => Err(InvalidSignature),
     }
+}
+
+/// The first common name in the name `rdns`, written as `UTF8String` or
+/// `PrintableString`.
+pub(crate) fn common_name(rdns: &[u8]) -> Option<&str> {
+    let mut sets = Reader::new(Input::from(rdns));
+    while !sets.at_end() {
+        let mut attributes = Reader::new(tagged(&mut sets, SET).ok()?);
+        while !attributes.at_end() {
+            let mut attribute = Reader::new(tagged(&mut attributes, SEQUENCE).ok()?);
+            let oid = tagged(&mut attribute, OID).ok()?;
+            let (tag, value) = element(&mut attribute).ok()?;
+            let text = matches!(tag, UTF8_STRING | PRINTABLE_STRING);
+            if oid.as_slice_less_safe() == COMMON_NAME && text {
+                return core::str::from_utf8(value.as_slice_less_safe()).ok();
+            }
+        }
+    }
+    None
 }
 
 /// The tag and contents of the DER element at `reader`.

@@ -610,7 +610,7 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
 fn reads_round_trip_times_only_from_pings_and_pongs_processes() {
     let log = "adkos: process 9 says ping rtt-ns=min:1,avg:1,p90:1,max:1,near:1/10,p99:1,slow:0.0% entries=9.00\n\
         adkos: process 9 says pong entries=9.00\n\
-        adkos: process 5 says ping rtt-ns=min:800,avg:950,p90:1500,max:4000,near:1/10,p99:1500,slow:0.3% entries=2.00\n\
+        adkos: process 5 says ping rtt-ns=min:800,avg:950,p90:1500,max:4000,near:1/10,p99:1500,slow:0.3% entries=2.00 busy-rtt-ns=min:900,avg:990,p90:1600,max:2000,near:2/10,p99:1600,slow:0.0%\n\
         adkos: process 6 says pong entries=2.01\n";
     assert_eq!(
         round_trips(log),
@@ -618,6 +618,10 @@ fn reads_round_trip_times_only_from_pings_and_pongs_processes() {
             (
                 "ipc-rtt-ns",
                 String::from("min:800,avg:950,p90:1500,max:4000,near:1/10,p99:1500,slow:0.3%")
+            ),
+            (
+                "ipc-busy-rtt-ns",
+                String::from("min:900,avg:990,p90:1600,max:2000,near:2/10,p99:1600,slow:0.0%")
             ),
             ("ipc-ping-entries", String::from("2.00")),
             ("ipc-pong-entries", String::from("2.01")),
@@ -677,7 +681,16 @@ const FIT: &str = "adkos: records version=1\n\
 
 /// The verdict's keys and values for `log`, each value checked to fit.
 fn verdict_of(log: &str, started: Option<bool>) -> Vec<(&'static str, String)> {
-    let fields = verdict(log, started);
+    proven_verdict_of(log, started, true)
+}
+
+/// As [`verdict_of`], with whether the TPM is `proven` genuine.
+fn proven_verdict_of(
+    log: &str,
+    started: Option<bool>,
+    proven: bool,
+) -> Vec<(&'static str, String)> {
+    let fields = verdict(log, started, proven);
     assert!(fields.iter().all(|(_, value)| value.len() <= MAX_VALUE));
     fields
 }
@@ -756,7 +769,7 @@ fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none(
             vec![],
         ),
     ] {
-        let verdict = decide(log, started);
+        let verdict = decide(log, started, true);
         let devices: Vec<String> = verdict
             .dma_refused
             .iter()
@@ -770,6 +783,29 @@ fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none(
             dma_refused: verdict.dma_refused.clone(),
         };
         assert_eq!(verdict, expected);
+    }
+}
+
+#[test]
+fn an_unproven_tpm_fails_strict_only() {
+    let no_iommu = FIT
+        .replace("units=1 active=yes", "units=0 active=no")
+        .replace("remapping=yes", "remapping=no");
+    for (log, keys_of, no_iommu_fits) in [
+        (FIT, vec!["strict", "no-iommu", "tpm"], "no"),
+        (
+            no_iommu.as_str(),
+            vec!["strict", "no-iommu", "iommu", "tpm"],
+            "yes",
+        ),
+    ] {
+        let fields = proven_verdict_of(log, Some(true), false);
+        assert_eq!(keys(&fields), keys_of);
+        assert_eq!(
+            (fields[0].1.as_str(), fields[1].1.as_str()),
+            ("no", no_iommu_fits)
+        );
+        assert!(fields.iter().any(|(_, fix)| fix.contains("ek-chain")));
     }
 }
 

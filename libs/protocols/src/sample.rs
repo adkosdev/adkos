@@ -5,6 +5,10 @@
 
 use adkos_wire as wire;
 
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
+
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 0xf000_0000;
 /// The first API level with this protocol.
@@ -539,22 +543,30 @@ pub const LEND: u32 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct LendRequest {
-    pub memory: wire::Handle,
-    pub spare: Option<wire::Handle>,
+    pub memory: wire::Handle<wire::kind::Memory>,
+    pub spare: Option<wire::Handle<Endpoint>>,
+    pub other: wire::Handle<crate::file::Endpoint>,
 }
 
 impl LendRequest {
     /// Sets `memory`.
     #[must_use]
-    pub const fn with_memory(mut self, memory: wire::Handle) -> Self {
+    pub const fn with_memory(mut self, memory: wire::Handle<wire::kind::Memory>) -> Self {
         self.memory = memory;
         self
     }
 
     /// Sets `spare`.
     #[must_use]
-    pub const fn with_spare(mut self, spare: Option<wire::Handle>) -> Self {
+    pub const fn with_spare(mut self, spare: Option<wire::Handle<Endpoint>>) -> Self {
         self.spare = spare;
+        self
+    }
+
+    /// Sets `other`.
+    #[must_use]
+    pub const fn with_other(mut self, other: wire::Handle<crate::file::Endpoint>) -> Self {
+        self.other = other;
         self
     }
 }
@@ -563,6 +575,7 @@ impl wire::Wire<'_> for LendRequest {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.memory, encoder)?;
         wire::Wire::encode(&self.spare, encoder)?;
+        wire::Wire::encode(&self.other, encoder)?;
         Ok(())
     }
 
@@ -570,6 +583,7 @@ impl wire::Wire<'_> for LendRequest {
         Ok(Self {
             memory: wire::Wire::decode(decoder)?,
             spare: wire::Wire::decode(decoder)?,
+            other: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -580,6 +594,7 @@ impl wire::arbitrary::Arbitrary<'_> for LendRequest {
         Self {
             memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
             spare: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            other: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -1250,8 +1265,9 @@ mod tests {
         );
         assert_eq!(
             LendRequest::default()
-                .with_memory(<wire::Handle>::default())
-                .with_spare(<Option<wire::Handle>>::default()),
+                .with_memory(<wire::Handle<wire::kind::Memory>>::default())
+                .with_spare(<Option<wire::Handle<Endpoint>>>::default())
+                .with_other(<wire::Handle<crate::file::Endpoint>>::default()),
             LendRequest::default()
         );
         assert_eq!(

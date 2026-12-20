@@ -34,11 +34,15 @@ pub fn buffer_question() -> Vec<u8> {
     properties(NV_BUFFER_MAX, 1)
 }
 
+/// The fewest bytes a TPM may say one `TPM2_NV_Read` gives. Real TPMs give
+/// hundreds; fewer would let one make a reader send thousands of commands.
+pub const MIN_BUFFER: u16 = 64;
+
 /// The bytes one `TPM2_NV_Read` gives, from the answer to
-/// [`buffer_question`]: at least one, and at most [`MAX_SIZE`].
+/// [`buffer_question`]: at least [`MIN_BUFFER`], and at most [`MAX_SIZE`].
 pub fn buffer_max(response: &[u8]) -> Result<u16, u32> {
     match property_values(response, NV_BUFFER_MAX).as_deref() {
-        Some(&[value]) if value > 0 => {
+        Some(&[value]) if value >= u32::from(MIN_BUFFER) => {
             Ok(u16::try_from(value).map_or(MAX_SIZE, |value| value.min(MAX_SIZE)))
         }
         _ => Err(MALFORMED),
@@ -117,6 +121,24 @@ pub fn piece(response: &[u8], len: u16) -> Result<&[u8], u32> {
             Err(MALFORMED)
         }
     })
+}
+
+/// The certificate at the start of `stored`, without what follows its DER
+/// `SEQUENCE`: some manufacturers size the index larger than the
+/// certificate and pad it. Anything that does not start as a `SEQUENCE`
+/// whose length fits is answered whole, for the chain check to refuse.
+#[must_use]
+pub fn without_padding(stored: &[u8]) -> &[u8] {
+    let (header, len): (usize, usize) = match stored {
+        [0x30, short, ..] if *short < 0x80 => (2, usize::from(*short)),
+        [0x30, 0x81, len, ..] => (3, usize::from(*len)),
+        [0x30, 0x82, high, low, ..] => (4, usize::from(u16::from_be_bytes([*high, *low]))),
+        _ => return stored,
+    };
+    header
+        .checked_add(len)
+        .and_then(|end| stored.get(..end))
+        .unwrap_or(stored)
 }
 
 #[cfg(test)]

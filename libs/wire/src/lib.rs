@@ -18,6 +18,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use core::marker::PhantomData;
+
 /// Version of the header layout; it only changes if the header does.
 pub const VERSION: u16 = 2;
 /// Bytes in a [`Header`].
@@ -647,18 +649,82 @@ impl Wire<'_> for bool {
     }
 }
 
-/// A handle carried by a message, as the number it has in the process that
-/// holds it. On the wire it is only an index in the handles of the message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Handle(pub u64);
+/// What a handle in a message refers to, as a type, so that a handle of one
+/// kind cannot be passed where the IDL asks for another. The generated
+/// module of each protocol adds its own, `Endpoint`, for a channel that
+/// speaks that protocol.
+pub mod kind {
+    /// Any object.
+    #[derive(Debug)]
+    pub enum Any {}
+    /// Shared memory.
+    #[derive(Debug)]
+    pub enum Memory {}
+    /// A channel, whatever protocol it speaks.
+    #[derive(Debug)]
+    pub enum Channel {}
+}
 
-impl Wire<'_> for Handle {
+/// A handle carried by a message, as the number it has in the process that
+/// holds it, typed by what it refers to (`kind`). On the wire it is only an
+/// index in the handles of the message, whatever its kind.
+pub struct Handle<K = kind::Any> {
+    raw: u64,
+    kind: PhantomData<K>,
+}
+
+impl<K> Handle<K> {
+    /// The handle numbered `raw` in this process, taken to be of kind `K`.
+    #[must_use]
+    pub const fn new(raw: u64) -> Self {
+        Self {
+            raw,
+            kind: PhantomData,
+        }
+    }
+
+    /// Its number in this process, for a system call.
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.raw
+    }
+}
+
+impl<K> Clone for Handle<K> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K> Copy for Handle<K> {}
+
+impl<K> PartialEq for Handle<K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl<K> Eq for Handle<K> {}
+
+impl<K> Default for Handle<K> {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+impl<K> core::fmt::Debug for Handle<K> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.debug_tuple("Handle").field(&self.raw).finish()
+    }
+}
+
+impl<K> Wire<'_> for Handle<K> {
     fn encode(&self, encoder: &mut Encoder<'_>) -> Result<(), Error> {
-        encoder.handle(self.0)
+        encoder.handle(self.raw)
     }
 
     fn decode(decoder: &mut Decoder<'_>) -> Result<Self, Error> {
-        decoder.handle().map(Self)
+        decoder.handle().map(Self::new)
     }
 }
 
