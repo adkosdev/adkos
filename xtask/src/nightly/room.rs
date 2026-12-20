@@ -38,8 +38,9 @@ pub fn watch(directory: PathBuf) {
             if is_low(room) {
                 eprintln!("nightly: low on room: {}", describe(room));
                 thread::sleep(QUIET_AFTER_A_LINE);
+            } else {
+                thread::sleep(LOOK_EVERY);
             }
-            thread::sleep(LOOK_EVERY);
         }
     });
 }
