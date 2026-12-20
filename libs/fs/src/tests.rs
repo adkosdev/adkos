@@ -1675,4 +1675,3 @@ fn a_failed_write_cannot_swap_in_a_volume_of_another_geometry() {
     assert_eq!(fs.write_at(file, 0, b"x"), Err(Error::Device));
     assert_eq!(fs.lookup("/f").err(), Some(Error::Corrupt));
 }
-
