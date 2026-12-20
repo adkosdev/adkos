@@ -895,8 +895,7 @@ fn uncleared_journal() -> Disk {
 }
 
 /// A disk that remembers what its last write replaced, so that a test can
-/// take that write back as if power was lost just before it, without
-/// running the same writes twice to count them.
+/// take that write back as if power was lost just before it.
 struct LastWrite<'a> {
     disk: &'a mut Disk,
     before: Option<(usize, [u8; BLOCK])>,
@@ -1469,6 +1468,13 @@ fn read_all(fs: &mut Fs<&mut Flaky>, path: &str) -> Result<Vec<u8>, Error> {
     Ok(data)
 }
 
+/// The steps between the failures each part of the sweep tries under Miri:
+/// one failure for each of the `PARTS` parts, as a commit makes 29 writes
+/// and flushes on a sealed volume and 21 on a plain one.
+const fn miri_stride(sealed: bool) -> usize {
+    if sealed { 8 } else { 5 }
+}
+
 /// A write or flush error the disk does not repeat, at any step of a commit, fails
 /// that commit alone: the volume then reads the old or the new file, never
 /// damage, takes the next write, and mounts again as the session left it.
@@ -1482,7 +1488,12 @@ fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit(sealed: bool, pa
     let file = fs.create("/f", Kind::File).unwrap();
     fs.write(file, &counting()).unwrap();
     drop(fs);
-    for fail in (0..).step_by(scaled(1, 13)).skip(part).step_by(PARTS) {
+    let mut failed_one = false;
+    for fail in (0..)
+        .step_by(scaled(1, miri_stride(sealed)))
+        .skip(part)
+        .step_by(PARTS)
+    {
         assert!(fail < 1000, "sealed={sealed}: no step of the commit fails");
         let mut flaky = Flaky {
             disk: base.clone(),
@@ -1492,8 +1503,10 @@ fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit(sealed: bool, pa
         let (file, _, _) = fs.lookup("/f").unwrap();
         if fs.write_at(file, 0, &[8; 3000]).is_ok() {
             assert!(fail > 10, "sealed={sealed}: only {fail} writes");
+            assert!(failed_one, "sealed={sealed} part={part}: no step failed");
             break;
         }
+        failed_one = true;
         let seen = read_all(&mut fs, "/f");
         assert!(
             seen.as_deref() == Ok(&counting()[..]) || seen.as_deref() == Ok(&[8; 3000][..]),
