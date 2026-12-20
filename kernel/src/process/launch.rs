@@ -15,10 +15,10 @@ use super::{
 };
 
 fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
-    call.user
-        .read(address, Launch::SIZE)
-        .and_then(|bytes| Launch::decode(&bytes))
-        .ok_or(Error::BadAddress)
+    let first = call.user.read(address, 8).ok_or(Error::BadAddress)?;
+    let size = Launch::size(&first)?;
+    let bytes = call.user.read(address, size).ok_or(Error::BadAddress)?;
+    Launch::decode(&bytes)
 }
 
 const fn share(spare: u64, asked: u64) -> u64 {
