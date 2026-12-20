@@ -271,6 +271,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
     (
+        "types_on_a_usb_keyboard_beside_the_dma_probe",
+        types_on_a_usb_keyboard_beside_the_dma_probe,
+    ),
+    (
         "uses_the_network_in_test_mode",
         uses_the_network_in_test_mode,
     ),
@@ -2463,6 +2467,26 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.press_keys("get sys mem free\n")?;
     session.sees("adkos: process 26 says xhci first key")?;
     session.sees("adkos: process 9 says > get sys mem free")?;
+    session.reject("panic")
+}
+
+/// The DMA probe, function 0 of a device whose function 2 is a USB
+/// controller, shares that controller's IOMMU group: it runs before any
+/// device gets a domain, sees a stray DMA blocked and gives its place back,
+/// so the controller still gets a domain of its own and its keyboard types.
+fn types_on_a_usb_keyboard_beside_the_dma_probe(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "edu,addr=0x11.0,multifunction=on")
+        .option("-device", "qemu-xhci,id=beside,addr=0x11.2")
+        .option("-device", "usb-kbd,bus=beside.0")
+        .boot()?;
+    session.sees("adkos: iommu mapped dma=yes stray dma blocked=yes")?;
+    session.sees("adkos: driver xhci for 00:11.2 process=17 isolated=yes")?;
+    session.sees("adkos: process 17 says xhci keyboard port=")?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.press_keys("get sys mem free\n")?;
+    session.sees("adkos: process 17 says xhci first key")?;
     session.reject("panic")
 }
 
