@@ -667,10 +667,7 @@ mod tests {
 
     /// The tests `TIMES` still lists past `MAX_SECONDS`, by binary id and name,
     /// in Known debt; the list only shrinks.
-    const OVER_MAX_SECONDS: &[(&str, &str)] = &[(
-        "adkos-fs",
-        "tests::an_older_journal_put_back_is_not_replayed",
-    )];
+    const OVER_MAX_SECONDS: &[(&str, &str)] = &[];
 
     #[test]
     fn no_test_takes_more_than_a_third_of_the_longest_limit() -> Result {

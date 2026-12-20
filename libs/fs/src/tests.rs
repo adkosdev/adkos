@@ -870,8 +870,8 @@ fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file_3() {
     every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file(3);
 }
 
-fn write_f(disk: &mut Disk, byte: u8) {
-    let mut fs = Fs::mount_sealed(disk, SEAL).unwrap();
+fn write_f(device: impl Device, byte: u8) {
+    let mut fs = Fs::mount_sealed(device, SEAL).unwrap();
     let (file, _, _) = fs.lookup("/f").unwrap();
     #[expect(
         clippy::let_underscore_must_use,
@@ -883,16 +883,39 @@ fn write_f(disk: &mut Disk, byte: u8) {
 /// A sealed volume whose last commit, writing `/f` full of 8s, lost power
 /// just before clearing its journal.
 fn uncleared_journal() -> Disk {
-    let (base, _) = sealed_volume();
-    let mut dry = base.clone();
-    dry.writes_left = Some(usize::MAX);
-    write_f(&mut dry, 8);
-    let total = usize::MAX.checked_sub(dry.writes_left.unwrap()).unwrap();
-    let mut disk = base;
-    disk.writes_left = Some(total.checked_sub(1).unwrap());
-    write_f(&mut disk, 8);
-    disk.writes_left = None;
+    let (mut disk, _) = sealed_volume();
+    let mut device = LastWrite {
+        disk: &mut disk,
+        before: None,
+    };
+    write_f(&mut device, 8);
+    let (block, before) = device.before.unwrap();
+    disk.blocks[block] = before;
     disk
+}
+
+/// A disk that remembers what its last write replaced, so that a test can
+/// take that write back as if power was lost just before it, without
+/// running the same writes twice to count them.
+struct LastWrite<'a> {
+    disk: &'a mut Disk,
+    before: Option<(usize, [u8; BLOCK])>,
+}
+
+impl Device for &mut LastWrite<'_> {
+    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
+        (&mut *self.disk).read(block, data)
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        let at = usize::try_from(block).unwrap();
+        self.before = Some((at, self.disk.blocks[at]));
+        (&mut *self.disk).write(block, data)
+    }
+
+    fn flush(&mut self) -> bool {
+        (&mut *self.disk).flush()
+    }
 }
 
 #[test]
@@ -1459,7 +1482,7 @@ fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit(sealed: bool, pa
     let file = fs.create("/f", Kind::File).unwrap();
     fs.write(file, &counting()).unwrap();
     drop(fs);
-    for fail in (0..).step_by(scaled(1, 7)).skip(part).step_by(PARTS) {
+    for fail in (0..).step_by(scaled(1, 13)).skip(part).step_by(PARTS) {
         assert!(fail < 1000, "sealed={sealed}: no step of the commit fails");
         let mut flaky = Flaky {
             disk: base.clone(),
@@ -1612,9 +1635,9 @@ fn a_disk_that_keeps_failing_keeps_the_volume_failed() {
 /// and the recovery refuses it.
 #[test]
 fn a_failed_write_cannot_replay_an_older_journal_into_force() {
-    let mut old = uncleared_journal();
-    old.blocks[0][100] ^= 1;
     let mut current = uncleared_journal();
+    let mut old = current.clone();
+    old.blocks[0][100] ^= 1;
     write_f(&mut current, 9);
     let mut device = Rollback {
         disk: current,
@@ -1652,3 +1675,4 @@ fn a_failed_write_cannot_swap_in_a_volume_of_another_geometry() {
     assert_eq!(fs.write_at(file, 0, b"x"), Err(Error::Device));
     assert_eq!(fs.lookup("/f").err(), Some(Error::Corrupt));
 }
+

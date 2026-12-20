@@ -30,7 +30,7 @@
 388 adkos-fs tests::a_damaged_geometry_stops_replay_before_it_writes
 363 adkos-fs tests::a_damaged_superblock_and_journal_stop_the_mount_before_it_writes
 239 adkos-fs tests::a_disk_that_keeps_failing_keeps_the_volume_failed
-334 adkos-fs tests::a_failed_write_cannot_replay_an_older_journal_into_force
+430 adkos-fs tests::a_failed_write_cannot_replay_an_older_journal_into_force
 93 adkos-fs tests::a_failed_write_cannot_roll_a_sealed_volume_back
 251 adkos-fs tests::a_journal_with_a_second_superblock_is_not_replayed
 108 adkos-fs tests::a_keyed_volume_finds_its_names_after_a_remount
@@ -44,7 +44,7 @@
 288 adkos-fs tests::an_older_block_or_tree_node_fails_to_read_3
 502 adkos-fs tests::an_older_journal_behind_a_damaged_superblock_brings_back_its_epoch
 411 adkos-fs tests::an_older_journal_copied_home_by_hand_brings_back_its_epoch
-602 adkos-fs tests::an_older_journal_put_back_is_not_replayed
+480 adkos-fs tests::an_older_journal_put_back_is_not_replayed
 177 adkos-fs tests::checking_a_block_keeps_the_cache_true_to_the_disk
 106 adkos-fs tests::every_crash_point_leaves_the_old_or_the_new_state
 302 adkos-fs tests::every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file_0
@@ -56,10 +56,10 @@
 76 adkos-fs tests::fragmented_files_chain_their_extents
 129 adkos-fs tests::large_directories_find_long_names
 156 adkos-fs tests::large_files_use_few_extents_and_free_everything
-558 adkos-fs tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_0
-383 adkos-fs tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_1
-372 adkos-fs tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_2
-418 adkos-fs tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_3
+330 adkos-fs tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_0
+210 adkos-fs tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_1
+210 adkos-fs tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_2
+230 adkos-fs tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_3
 291 adkos-fs tests::removing_frees_blocks_and_slots
 110 adkos-fs tests::rename_moves_and_replaces_in_one_step
 90 adkos-iommu amd::registers::tests::every_pointer_lands_on_an_entry_inside_the_ring
