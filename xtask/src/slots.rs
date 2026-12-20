@@ -39,7 +39,29 @@ pub fn image(esp: &Path) -> Result<Vec<u8>> {
         image.extend_from_slice(part);
         image.resize(image.len().next_multiple_of(BLOCK), 0);
     }
+    fits_half_a_slot(image.len())?;
     Ok(image)
+}
+
+/// The size of the slot the installer makes, in bytes.
+const SLOT_BYTES: u64 = installed::SLOT_BLOCKS * BLOCK as u64;
+/// Half of it.
+const HALF_A_SLOT: u64 = SLOT_BYTES / 2;
+
+/// Refuses a slot image larger than half of the slot the installer makes,
+/// so a base that grows is noticed long before it no longer fits the slots
+/// of machines already installed.
+pub fn fits_half_a_slot(bytes: usize) -> Result {
+    if u64::try_from(bytes)? > HALF_A_SLOT {
+        return Err(format!(
+            "the base slot image takes {} MiB, over half of a {} MiB slot; \
+             see the base slots in docs/installer.md",
+            bytes.div_ceil(1 << 20),
+            SLOT_BYTES >> 20
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Where the loader starts in a slot `image`.
@@ -94,7 +116,7 @@ impl Disk for File {
 /// system partition with the FAT32 image of `esp`, base slot A holding the
 /// base built in `esp` and confirmed, an empty slot B, an empty staging
 /// partition, and the data partition holding `volume`. Slots are as large as
-/// the base, not the 256 MiB the installer gives them, to keep test disks
+/// the base, not the 1 GiB the installer gives them, to keep test disks
 /// small; the file is sparse.
 pub fn write_installed_disk(path: &Path, esp: &Path, volume: &[u8]) -> Result {
     write_disk(path, esp, Some(volume))
@@ -535,5 +557,13 @@ mod tests {
         assert!(!left.windows(8).any(|window| window == b"FAT32   "));
         assert_eq!(left[start(&partitions[4])], 7);
         Ok(())
+    }
+
+    #[test]
+    fn a_slot_image_may_take_half_a_slot_and_no_more() {
+        let half = usize::try_from(HALF_A_SLOT).unwrap();
+        assert!(fits_half_a_slot(half).is_ok());
+        let error = fits_half_a_slot(half + 1).unwrap_err().to_string();
+        assert!(error.contains("over half of a 1024 MiB slot"), "{error}");
     }
 }
