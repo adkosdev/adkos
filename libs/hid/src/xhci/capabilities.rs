@@ -2,6 +2,9 @@
 //! section 5.3), decoded over their whole range: the tests run every value
 //! each narrow field allows with the other bits set, so a mask or shift that
 //! takes in a neighbour fails.
+//!
+//! Attack: `libs/hid/src/xhci/capabilities.rs::every_scratchpad_count_is_read`,
+//! `libs/hid/src/xhci/capabilities.rs::offsets_keep_each_address_bit`
 
 /// CAPLENGTH (bits 7:0 of the first register): where the operational
 /// registers start.
@@ -108,6 +111,7 @@ mod tests {
         assert_eq!(context_size(!(1 << 2)), 32);
         assert_eq!(context_size(1 << 2), 64);
         assert_eq!(context_size(0), 32);
+        assert_eq!(context_size(u32::MAX), 64);
     }
 
     #[test]
