@@ -94,7 +94,11 @@ pub const USERS: [Step; 7] = [
         "opens it with its recovery key and sets a new password",
         Level::Normal,
     ),
-    step("lock user <name>", "closes it", Level::Normal),
+    step(
+        "lock user <name>",
+        "closes it and clears the screen",
+        Level::Normal,
+    ),
     step(
         "set user <name> password",
         "changes its password",
