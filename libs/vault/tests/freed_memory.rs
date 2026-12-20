@@ -86,10 +86,12 @@ fn unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped() {
     let record = record.expect("wrapped");
     let salt = &random[..adkos_vault::SALT];
     let mut stretched = [0; 32];
-    assert!(argon2id(b"a password", salt, COST, &mut stretched));
+    assert_eq!(argon2id(b"a password", salt, COST, &mut stretched), Ok(()));
     let mut unlocked = None;
     let freed = freed_while(stretched, || {
-        unlocked = unlock("ana", b"a password", &MACHINE, &record, COST).map(|key| *key.expose());
+        unlocked = unlock("ana", b"a password", &MACHINE, &record, COST)
+            .ok()
+            .map(|key| *key.expose());
     });
     assert_eq!(unlocked, Some(key));
     assert_eq!(freed, (0, 0));

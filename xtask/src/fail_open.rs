@@ -87,7 +87,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "kernel/src/process/ipc.rs",
-        "is_none_or(|channel| !channel.inbox",
+        ".unwrap_or(true),",
         "a channel already gone wakes its waiter, which then sees it closed",
     ),
     (
@@ -193,6 +193,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "user/src/bin/ping.rs",
         "let Some(timed) = timed",
+        "without a cycle counter there is nothing to time; the round trips already passed",
+    ),
+    (
+        "user/src/bin/ping.rs",
+        "let Some(busy) = busy",
         "without a cycle counter there is nothing to time; the round trips already passed",
     ),
     (

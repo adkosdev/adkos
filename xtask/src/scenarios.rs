@@ -10,6 +10,7 @@ use std::{env, fmt, fs};
 
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
+use crate::ek::Issuer;
 use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_gpt::Slot;
@@ -191,6 +192,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         session.expect("adkos-boot: error: this CPU cannot mark pages no-execute")?;
         Ok(())
     }),
+    (
+        "refuses_a_tpm_chip_without_its_certificate",
+        refuses_a_tpm_chip_without_its_certificate,
+    ),
     (
         "refuses_dma_to_legacy_virtio_behind_an_iommu",
         refuses_dma_to_legacy_virtio_behind_an_iommu,
@@ -650,6 +655,7 @@ fn boots_without_acpi(esp: &Path) -> Result {
     if !plausible.contains(&input) {
         return Err(format!("timer input {input} Hz, outside {plausible:?}").into());
     }
+    measures_the_tsc(&session)?;
     sleeps_on_time(&mut session, input)?;
     session.expect("adkos: check user-mode ok processes=7")?;
     let started = session.expect("adkos: drivers started ")?;
@@ -678,6 +684,19 @@ fn timer_input(session: &Session) -> Result<u64> {
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|hz| hz.parse::<u64>().ok())
         .ok_or_else(|| format!("unreadable timer input: {line:?}").into())
+}
+
+/// The kernel chose a rate for the TSC, which it can, as QEMU's counter keeps one rate, and
+/// checked it against the loader's measure.
+fn measures_the_tsc(session: &Session) -> Result {
+    let line = session.saw("adkos: tsc ").ok_or("no TSC rate in the log")?;
+    if !line.starts_with("adkos: tsc hz=")
+        || line.starts_with("adkos: tsc hz=none")
+        || !line.contains(" measured=loader:")
+    {
+        return Err(format!("the TSC rate was not checked against the loader's: {line:?}").into());
+    }
+    Ok(())
 }
 
 /// A calibration within a hundredth of QEMU's rate proves the kernel's measure of its timer
@@ -1249,6 +1268,7 @@ fn boots_from(
         session.sees("against=pm-timer")?;
         timer_input_matches_qemu(&session)?;
     }
+    measures_the_tsc(&session)?;
     sleeps_on_time(&mut session, QEMU_TIMER_HZ)?;
     let online = hardware
         .split("online=")
@@ -2176,7 +2196,8 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// loader booted, each serial number cut to the end that tells it from the
 /// other's. `install disk --no-iommu` writes the other once confirmed, and
 /// that disk then boots as an installed one, its mode measured into PCR 13
-/// and warned of by the kernel, and is set up and sealed in that mode; the
+/// and warned of by the kernel, and is set up and sealed in that mode, with
+/// a warning that its TPM, a chip with no EK certificate, is unproven; the
 /// firmware forgets its boot options first, which OVMF would otherwise try
 /// its own shell before.
 fn boots_the_install_image(esp: &Path) -> Result {
@@ -2184,6 +2205,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     fs::File::create(&target)?.set_len(1 << 30)?;
     let machine = Machine::new(esp.to_path_buf())
         .tpm()
+        .certified_by(None)
         .kept_disk()
         .other_disk(target.clone())
         .legacy_virtio()
@@ -2234,6 +2256,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.reject("install image")?;
     session.sees(NO_IOMMU_WARNING)?;
     let (_, code) = sets_up_the_disk(&mut session)?;
+    session.sees("adkos: process 18 says users tpm unverified chip=maybe reason=no certificate")?;
     session.sees("adkos: process 18 says users sealed bank=")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     drop(session);
@@ -2411,6 +2434,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
+        && field("timing", "ipc-busy-rtt-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-ping-entries").is_some_and(entered)
         && field("timing", "ipc-pong-entries").is_some_and(entered)
         && field("timing", "user-mode-allocations").is_some_and(ten_repetitions)
@@ -2731,7 +2755,7 @@ fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
     let (sealer, blob, slot_header) = volume::unpack(header).ok_or("bad volume header")?;
     let code = volume::parse_code(code.as_bytes()).ok_or("bad recovery code")?;
     let key = volume::open(slot_header, Factor::Recovery, &code, &[], adkos_vault::COST)
-        .ok_or("the recovery code does not open the volume")?;
+        .map_err(|_| "the recovery code does not open the volume")?;
     let writer_key = volume::recorded_writer_key(slot_header).ok_or("no writer key")?;
     let mut records = slot_records(slot_header)?;
     let record = records
@@ -2935,6 +2959,35 @@ fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
     Ok(())
 }
 
+/// In `strict`, a TPM that may be a chip of its own is refused before the
+/// first seal when it holds no certificate for its endorsement key, or one
+/// from a CA nobody trusts, as a device on its bus answering for the TPM
+/// could: the disk is not set up.
+fn refuses_a_tpm_chip_without_its_certificate(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    for (issuer, reason) in [
+        (None, "no certificate"),
+        (Some(Issuer::Stranger), "certificate untrusted"),
+    ] {
+        let _ = fs::remove_dir_all(esp.with_extension("tpm"));
+        let mut session = Machine::new(esp.to_path_buf())
+            .tpm()
+            .certified_by(issuer)
+            .boot()?;
+        session.expect("adkos: process 9 says new disk: type the first user's name")?;
+        session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+        session.sees(&format!(
+            "adkos: process 18 says users tpm refused chip=maybe reason={reason}"
+        ))?;
+        session.sees("reason=tpm unproven")?;
+        session.reject("users sealed")?;
+        session.reject("created ana")?;
+    }
+    Ok(())
+}
+
 /// The code a line that starts with `prefix` shows, of `len` characters.
 fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String> {
     let line = session.expect(prefix)?;
@@ -2956,6 +3009,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.sees("adkos-boot: signing key measured into pcr 12")?;
     let (_, code) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users sealed bank=sha384 aes=256")?;
+    session.reject("users tpm unverified")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     let key = signing_key(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;

@@ -37,6 +37,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
 use adkos_kernel::Message;
+use adkos_kernel::clock::tsc::LogLine;
 use adkos_kernel::pci::Config;
 use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
@@ -446,7 +447,9 @@ fn discover(
     let _ = writeln!(machine, "{}", records::Remapping { on: remapped });
     let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
     let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
-    let counter_hz = info.counter_hz();
+    let counter = arch::counter_rate(info.counter_hz());
+    let _ = writeln!(machine, "adkos: tsc {}", LogLine(counter));
+    let counter_hz = counter.and_then(|rate| rate.chosen).map(|chosen| chosen.hz);
     if let Err(reason) = arch::start_clock(counter_hz) {
         let _ = writeln!(
             machine,
@@ -682,7 +685,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         halt()
     }
     loop {
-        arch::wait_for_interrupt();
+        scheduler::yield_now();
     }
 }
 

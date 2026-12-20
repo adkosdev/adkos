@@ -31,7 +31,7 @@ mod query;
 use audit::Quiet;
 use handles::Table;
 
-use crate::lock::{Lock, Locks};
+use crate::lock::{Locks, Rank, Ranked};
 pub use processes::MAX_PROCESSES;
 use processes::Processes;
 
@@ -44,9 +44,9 @@ pub(crate) const FIRST_LAUNCHED: u32 = 100;
 /// arrays that grow by doubling and leave their old blocks in the kernel
 /// heap, and its share of a channel or exit.
 const HANDLE_BYTES: u64 = 768;
-/// Kernel heap bytes that one queued message takes: a body that always
+/// Kernel heap bytes that one message slot takes: a body that always
 /// holds `MAX_MESSAGE` bytes, so every body reuses blocks of one size, and
-/// its place in an inbox.
+/// its place in an inbox or among its sender's spare slots.
 const MESSAGE_BYTES: u64 = MAX_MESSAGE as u64 + 256;
 /// Kernel bytes that one process takes at most: its records and its 96 KiB
 /// kernel stack (384 KiB under KASAN, whose test builds may run short).
@@ -281,8 +281,9 @@ pub enum Outcome {
 
 type Owner = (u32, u64);
 
-/// The messages waiting at one end of a channel, a list so that a drained
-/// inbox keeps no buffer.
+/// The messages waiting at one end of a channel, or a process's spare
+/// message slots: a list, so that a drained inbox keeps no buffer and a
+/// slot moves between lists without the kernel heap.
 type Inbox = LinkedList<Message>;
 
 /// A queued message. Its bytes are wiped when it is dropped, received or
@@ -292,6 +293,32 @@ struct Message {
     bytes: Vec<u8>,
     handle: Option<Handle>,
     sender: Option<Owner>,
+}
+
+impl Message {
+    /// An empty slot with room for the longest message.
+    fn slot() -> Self {
+        Self {
+            bytes: Vec::with_capacity(MAX_MESSAGE),
+            handle: None,
+            sender: None,
+        }
+    }
+
+    /// Wipes the body and forgets the handle and sender, keeping the room.
+    fn wipe(&mut self) {
+        self.bytes.as_mut_slice().zeroize();
+        self.bytes.clear();
+        self.handle = None;
+        self.sender = None;
+    }
+}
+
+/// Takes the first message of `list` as a list of its own, so that it can
+/// move to another list without freeing or allocating.
+fn take_first(list: &mut Inbox) -> Inbox {
+    let rest = list.split_off(list.len().min(1));
+    core::mem::replace(list, rest)
 }
 
 impl Drop for Message {
@@ -333,6 +360,15 @@ const fn peer(end: usize) -> usize {
 
 #[expect(clippy::indexing_slicing, reason = "a channel end is 0 or 1")]
 impl Channel {
+    /// The soonest expiry of a handle travelling in either inbox.
+    fn next_expiry(&self) -> Option<u64> {
+        self.inbox
+            .iter()
+            .flatten()
+            .filter_map(|message| message.handle.map(|(_, _, until)| until))
+            .min()
+    }
+
     /// The messages waiting to be received at `end`.
     fn inbox(&self, end: usize) -> &Inbox {
         &self.inbox[end]
@@ -373,7 +409,7 @@ struct Launched {
 /// hold. `admit` checks the sum in debug builds.
 #[derive(Debug)]
 struct Process<L: Locks> {
-    handles: L::Of<Table<Object>>,
+    handles: Ranked<L, Table<Object>>,
     /// Every page charged: `lent`, `owned` and `overhead`.
     used: u64,
     /// Pages charged that lie outside the address space: shared memory it
@@ -387,7 +423,11 @@ struct Process<L: Locks> {
     /// image, its stack and its device's IOMMU tables, as last counted by
     /// `admit`.
     overhead: u64,
+    /// Messages it may still send.
     messages: u64,
+    /// Slots of messages it sent that were received, kept for its next
+    /// sends so that sending does not allocate; never more than `messages`.
+    spare: Inbox,
     programs: u64,
     serial: u64,
     mapped: Vec<Mapping>,
@@ -401,6 +441,14 @@ struct Process<L: Locks> {
 }
 
 impl<L: Locks> Process<L> {
+    /// Takes `count` from the messages it may send, and frees the spare
+    /// slots left without a message to carry.
+    fn lend_messages(&mut self, count: u64) {
+        self.messages = self.messages.saturating_sub(count);
+        let kept = usize::try_from(self.messages).unwrap_or(usize::MAX);
+        let _freed = self.spare.split_off(kept.min(self.spare.len()));
+    }
+
     fn check_charges(&self) {
         debug_assert_eq!(
             Some(self.used),
@@ -437,7 +485,7 @@ struct Exit {
 #[derive(Debug, Default)]
 pub struct System<L: Locks> {
     processes: Processes<Process<L>>,
-    channels: Vec<Option<Channel>>,
+    channels: Vec<Option<Ranked<L, Channel>>>,
     devices: Vec<(&'static str, Object)>,
     finished: BTreeMap<u32, Option<crate::UserRun>>,
     random: crate::random::Pool,
@@ -539,15 +587,17 @@ impl<L: Locks> System<L> {
         let created = self.processes.insert(
             id,
             Process {
-                handles: Lock::new(Table::new(
-                    usize::try_from(quota.handles).unwrap_or(usize::MAX),
-                )),
+                handles: Ranked::new(
+                    Rank::Process,
+                    Table::new(usize::try_from(quota.handles).unwrap_or(usize::MAX)),
+                ),
                 used: 0,
                 lent: 0,
                 budget: quota.pages,
                 owned: 0,
                 overhead: 0,
                 messages: quota.messages,
+                spare: Inbox::new(),
                 programs: quota.programs,
                 serial: self.serial,
                 mapped: Vec::new(),
@@ -582,17 +632,21 @@ impl<L: Locks> System<L> {
         !self.doomed.is_empty()
     }
 
-    /// The channel `id`, unless it was freed.
-    fn channel_at(&self, id: usize) -> Option<&Channel> {
+    /// The lock of channel `id`, unless the channel was freed.
+    fn channel_lock(&self, id: usize) -> Option<&Ranked<L, Channel>> {
         self.channels.get(id).and_then(Option::as_ref)
     }
 
-    fn channel_at_mut(&mut self, id: usize) -> Option<&mut Channel> {
-        self.channels.get_mut(id).and_then(Option::as_mut)
+    /// Runs `work` on channel `id` under its lock, unless it was freed.
+    fn with_channel<R>(&self, id: usize, work: impl FnOnce(&mut Channel) -> R) -> Option<R> {
+        self.channel_lock(id).map(|channel| channel.with(work))
     }
 
     pub fn channel(&mut self) -> [Object; 2] {
-        let id = store(&mut self.channels, Channel::default());
+        let id = store(
+            &mut self.channels,
+            Ranked::new(Rank::Channel, Channel::default()),
+        );
         [
             Object::Channel { id, end: 0 },
             Object::Channel { id, end: 1 },
@@ -913,7 +967,7 @@ impl<L: Locks> System<L> {
             .channels
             .iter_mut()
             .flatten()
-            .flat_map(|channel| &mut channel.inbox);
+            .flat_map(|channel| &mut channel.get_mut().inbox);
         for message in inboxes.flatten() {
             if let Some((object, ..)) = message
                 .handle
@@ -937,8 +991,7 @@ impl<L: Locks> System<L> {
             .channels
             .iter()
             .flatten()
-            .flat_map(|channel| channel.inbox.iter().flatten())
-            .filter_map(|message| message.handle.map(|(_, _, until)| until));
+            .filter_map(|channel| channel.with(|channel| channel.next_expiry()));
         held.chain(queued).fold(FOREVER, u64::min)
     }
 }

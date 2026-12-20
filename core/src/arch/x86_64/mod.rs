@@ -20,6 +20,7 @@ mod smp;
 mod speculation;
 mod steal;
 mod trampoline;
+mod tsc;
 mod usage;
 mod user;
 
@@ -29,8 +30,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_kernel::Fault;
 pub use apic::{
-    base as local_apic, id as apic_id, initial_id as initial_apic_id, message_address, start_timer,
-    ticking_cpus, ticks, wait_for_interrupt, x2apic,
+    base as local_apic, id as apic_id, initial_id as initial_apic_id, kick, message_address,
+    start_timer, ticking_cpus, ticks, wait_for_interrupt, x2apic,
 };
 pub use clock::{milliseconds, start as start_clock};
 pub use context::{enable_interrupts, initial_frame, switch};
@@ -45,6 +46,7 @@ pub use speculation::{
 };
 pub use steal::start as start_stolen_time;
 pub use trampoline::set_thread_top as set_kernel_stack;
+pub use tsc::rate as counter_rate;
 pub use usage::usage;
 pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
 
@@ -314,7 +316,7 @@ pub fn cpu() -> usize {
 
 fn read_msr(msr: u32) -> u64 {
     let (low, high): (u32, u32);
-    // SAFETY: callers only read MSRs that exist on every x86_64 CPU or that CPUID reports.
+    // SAFETY: callers only read MSRs that exist on every x86_64 CPU, that CPUID reports, or that the CPU's family defines on bare metal.
     unsafe {
         asm!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
     }

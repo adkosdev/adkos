@@ -121,7 +121,10 @@ when the firmware turned it off), each `unknown` when the line does not
 tell it, never from a line a program wrote. Without the line, or for an
 architecture without a decoder, every key is `unknown`, so reports of all
 architectures have the same keys. `[timing]` gives the
-kernel's `clock`, its timer's rate (`timer-hz`) and how long each stage
+kernel's `clock`, its timer's rate (`timer-hz`), the TSC's rate and who
+gave it (`tsc-hz`, `tsc-source`), the reported and measured rates and how far
+apart they are (`tsc-reported`, `tsc-measured`, `tsc-difference-ppm`, from the
+`adkos: tsc` line), how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
 `drivers-ms`), how many time stamp counter cycles each barrier against
 speculation takes, over 1,000 tries the kernel times at boot in a
@@ -173,7 +176,11 @@ share of tries that took more than twice their median (each time at most
 time 1,000 more round trips through their channel, each an encoded `echo`
 request and its decoded answer, and `ping` says them as `ping rtt-ns=...`
 with how many times it entered the kernel for each round trip on average
-(`ipc-ping-entries`, such as `2.00`); `pong`, given the same count, says
+(`ipc-ping-entries`, such as `2.00`), then 100 round trips in which it polls
+for the answer with `receive` instead of waiting, as a program that goes on
+working after it wakes another does (`busy-rtt-ns=...`, the report's
+`ipc-busy-rtt-ns`: with a CPU halted, how soon the scheduler lets `pong`
+run elsewhere); `pong`, given the same count, says
 the same for each timed ping it answered as `pong entries=...`
 (`ipc-pong-entries`), so a round trip
 enters the kernel their sum of times. These are the only program lines
