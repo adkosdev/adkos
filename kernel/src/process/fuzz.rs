@@ -194,8 +194,8 @@ const STEP_ROUNDS: usize = 1_000;
 /// fuzzer's huge counts into a loop that never ends, or let state pile up
 /// until every round is slower than the last; this turns both into a failure
 /// that names the fuzzer instead of a test that never returns. The limit is
-/// on the pace, not on the whole run, so a slow build (a sanitizer, coverage,
-/// a slow runner) never trips it.
+/// on the pace, not on the whole run, so after the first step a slow build
+/// (a sanitizer, coverage, a slow runner) never trips it.
 const SLOWDOWN: u32 = 20;
 const STEP_FLOOR: Duration = Duration::from_secs(2);
 
@@ -257,7 +257,7 @@ fn the_first_step_has_a_limit_of_its_own_and_later_ones_follow_the_fastest() {
 
 #[test]
 #[cfg_attr(miri, ignore = "leaves a thread running, which Miri reports")]
-#[should_panic(expected = "for 1000 rounds after round 0, its fastest took None")]
+#[should_panic(expected = "took over 200ms for 1000 rounds after round 0")]
 fn a_loop_that_never_ends_in_the_first_rounds_is_cut() {
     let stuck_in_its_first_step = |_: &AtomicUsize| {
         loop {
