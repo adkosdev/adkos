@@ -224,7 +224,7 @@ hard-coded keys.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
 on pull requests and in the merge queue, `node --test .github/scripts/*.test.mjs` for the
-contribution gate and `cargo mutants --in-diff <diff>` for the pull requests' and merge queue's
+contribution gate and `cargo xtask mutants --in-diff <diff>` for the pull requests' and merge queue's
 mutants, so any run can be reproduced locally. The gate itself,
 `contribution-gate`, closes a pull request from outside the project that
 misses the minimum in [CONTRIBUTING.md](CONTRIBUTING.md).
