@@ -23,7 +23,8 @@ Part of the [guarantees](../guarantees.md).
 - The TPM's lockout counts wrong disk secrets, and it is reached through
   salted, encrypted sessions:
   `libs/tpm/src/tests.rs::the_lockout_limits_match_the_specification_encoding`,
-  `libs/tpm/src/tests.rs::the_salt_session_key_and_mask_match_the_specification`,
+  `libs/tpm/src/tests.rs::the_salt_session_key_and_mask_match_the_specification_with_sha256`,
+  `libs/tpm/src/tests.rs::the_salt_session_key_and_mask_match_the_specification_with_sha384`,
   `libs/tpm/src/tests.rs::the_session_is_salted_and_encrypts_with_xor`.
 - A recovery key resets the password and binds the account to a new machine
   secret after the TPM changed: `xtask/src/scenarios.rs::reseals_to_a_new_tpm`.
