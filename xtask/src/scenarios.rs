@@ -2162,6 +2162,97 @@ fn no_echo(session: &Session) -> Result {
     Ok(())
 }
 
+/// The latest moment a TPM is lost after the first user's passwords are
+/// typed: past the sealing, the format and `shell ready` on an emulated
+/// machine, so that a draw loses it before, during or after them.
+pub const LATEST_TPM_LOSS: Duration = Duration::from_secs(8);
+
+/// Boots a new machine with a TPM, types the first user's name and
+/// passwords, and `after` that the TPM fails, as a chip that breaks: swtpm
+/// is killed and QEMU fails every later TPM command. The shell gets ready
+/// and answers a command, with what it lists or an error, nothing faults
+/// and no process is killed or restarted from the passwords on. On the next
+/// boot, with the TPM back, the machine either asks for a new disk again,
+/// since nothing was sealed, or opens the disk it sealed with the password;
+/// either way the TPM is then used again and the shell answers.
+pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let machine = machine.tpm();
+    let mut session = machine.clone().boot()?;
+    session.expect(NEW_DISK_PROMPT)?;
+    let ended_before = processes_ended(&session);
+    session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+    thread::sleep(after);
+    session.pull_the_tpm()?;
+    session.allow(after);
+    session.sees("adkos: process 9 says shell ready")?;
+    answers_a_command(&mut session)?;
+    session.settle();
+    if processes_ended(&session) != ended_before {
+        return Err("a process was killed or restarted after the passwords were typed".into());
+    }
+    session.reject("panic")?;
+    session.reject("exception")?;
+    drop(session);
+    let mut session = machine.kept_disk().boot()?;
+    opens_or_makes_the_disk(&mut session)?;
+    session.sees("adkos: process 18 says users ok tpm=yes")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    answers_a_command(&mut session)?;
+    session.settle();
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
+/// Answers the boot's first question: a new disk is made for ana with
+/// [`DISK_PASSWORD`], a locked one opened with it and mounted as it was.
+fn opens_or_makes_the_disk(session: &mut Session) -> Result {
+    let asked = first_of(session, &[NEW_DISK_PROMPT, LOCKED_PROMPT])?;
+    let made = asked.contains(NEW_DISK_PROMPT);
+    if made {
+        session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+    } else {
+        session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
+    }
+    let mounted = session.sees("adkos: process 14 says files ok disk=0 ")?;
+    let formatted = if made {
+        " formatted=yes"
+    } else {
+        " formatted=no"
+    };
+    if mounted.ends_with(formatted) {
+        Ok(())
+    } else {
+        Err(format!("unexpected mount {mounted:?}").into())
+    }
+}
+
+/// The shell answers `ls /`, with the names it lists or with an error.
+fn answers_a_command(session: &mut Session) -> Result {
+    session.type_serial("ls / | pick name\r")?;
+    session.expect("adkos: process 9 says > ls / | pick name")?;
+    let answer = session.expect("adkos: process 9 says ")?;
+    if answer.trim_end().ends_with(" says name") || answer.contains(" says error: ") {
+        Ok(())
+    } else {
+        Err(format!("the shell answered ls with {answer:?}").into())
+    }
+}
+
+/// Waits for the first line that holds one of `patterns`.
+fn first_of(session: &mut Session, patterns: &[&str]) -> Result<String> {
+    loop {
+        let line = session
+            .expect("")
+            .map_err(|error| format!("waiting for one of {patterns:?}: {error}"))?;
+        if patterns.iter().any(|pattern| line.contains(pattern)) {
+            return Ok(line);
+        }
+    }
+}
+
 /// The CPUs settle: within a few windows of 2 seconds, they are at least
 /// `MIN_IDLE_PERCENT` idle under KVM. Under emulation the guest's fixed work
 /// stretches with a loaded host, so there the busy time need only stay under
@@ -3290,7 +3381,7 @@ fn hands_over_the_event_log(session: &mut Session) -> Result {
 /// a password too weak for the disk are refused, then `ana` is created with
 /// [`DISK_PASSWORD`]. Returns her recovery key and the disk's recovery code.
 fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
-    let asked = "adkos: process 9 says new disk: type the first user's name";
+    let asked = NEW_DISK_PROMPT;
     session.expect(asked)?;
     session.type_serial("\r")?;
     session.expect("adkos: process 9 says error: type a name")?;
@@ -3671,6 +3762,8 @@ const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk re
 
 /// What the shell asks when the disk is locked.
 const LOCKED_PROMPT: &str = "adkos: process 9 says disk locked: type its password or recovery code";
+/// What the shell asks on a machine whose disk holds no volume yet.
+const NEW_DISK_PROMPT: &str = "adkos: process 9 says new disk: type the first user's name";
 
 /// Types `secret` at the next boot prompt of a locked disk.
 fn opens_the_disk(session: &mut Session, secret: &str) -> Result {

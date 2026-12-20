@@ -1269,6 +1269,15 @@ impl Session {
         Ok(crowd)
     }
 
+    /// Breaks the machine's TPM: swtpm is killed, the machine runs on, and
+    /// QEMU fails every later TPM command.
+    pub fn pull_the_tpm(&mut self) -> Result {
+        let tpm = self.tpm.as_mut().ok_or("the machine has no TPM")?;
+        tpm.kill()?;
+        tpm.wait()?;
+        Ok(())
+    }
+
     /// The host port whose datagrams reach the guest's UDP port 7.
     pub fn echo_port(&self) -> Result<u16> {
         self.forwarded_port("UDP")
