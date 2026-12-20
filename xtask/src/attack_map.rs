@@ -152,12 +152,7 @@ fn formats() -> Vec<(&'static str, Answer)> {
         ("adkos-boot-3", release()),
         ("adkos-slot-2", release()),
         ("adkos-program-1", release()),
-        (
-            "adkos-signed-1",
-            NoOutsideInput(
-                "planned; no code reads it yet, and its reader lands with its fuzz target".to_owned(),
-            ),
-        ),
+        ("adkos-signed-1", attacked(&["fuzz signed_envelope"])),
         (
             "adkos-report-1",
             NoOutsideInput(

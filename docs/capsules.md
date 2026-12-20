@@ -177,8 +177,8 @@ are little-endian:
   `adkos-script-1`. A reader asks for the kind it expects, so a document is
   never taken for another, and a signature never counts for another kind. The
   root record names everything else by hash, so a signature covers the whole
-  document. A document's identity is the SHA-512 of its domain and root
-  record, not of the envelope, since signatures differ each time.
+  document. A document's identity is the SHA-512 of `domain ‖ 0x00 ‖ root
+  record`, not of the envelope, since signatures differ each time.
 - **Suites.** 1 is Ed25519 and ML-DSA-65 with context `adkos`, as boot and
   programs; 2 adds SLH-DSA-SHAKE-192s, for root keys. Every algorithm of a
   suite must verify. A key is named by the SHA-512 of

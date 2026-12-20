@@ -52,7 +52,7 @@ Every format carries its own number in its magic or domain string,
 independent of the release: `adkfs` format 5 and its sealed variant, format 6, the journal format 2,
 `adkos-keys-2`, `adkos-boot-3`, `adkos-slot-2`, `adkos-program-1`, the
 envelope of capsule, profile, catalog and script records `adkos-signed-1`
-(planned, [capsules](capsules.md#encoding)), the
+([capsules](capsules.md#signed-documents)), the
 USB stick's boot reports `adkos-report-1`, the
 encrypted disk `adkos-crypt4` and its key slots `adkos-slots-1`, and the
 standard `GPT` that holds the base slots. A format is
