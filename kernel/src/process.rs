@@ -44,9 +44,9 @@ pub(crate) const FIRST_LAUNCHED: u32 = 100;
 /// arrays that grow by doubling and leave their old blocks in the kernel
 /// heap, and its share of a channel or exit.
 const HANDLE_BYTES: u64 = 768;
-/// Kernel heap bytes that one queued message takes: a body that always
+/// Kernel heap bytes that one message slot takes: a body that always
 /// holds `MAX_MESSAGE` bytes, so every body reuses blocks of one size, and
-/// its place in an inbox.
+/// its place in an inbox or among its sender's spare slots.
 const MESSAGE_BYTES: u64 = MAX_MESSAGE as u64 + 256;
 /// Kernel bytes that one process takes at most: its records and its 96 KiB
 /// kernel stack (384 KiB under KASAN, whose test builds may run short).
@@ -281,8 +281,9 @@ pub enum Outcome {
 
 type Owner = (u32, u64);
 
-/// The messages waiting at one end of a channel, a list so that a drained
-/// inbox keeps no buffer.
+/// The messages waiting at one end of a channel, or a process's spare
+/// message slots: a list, so that a drained inbox keeps no buffer and a
+/// slot moves between lists without the kernel heap.
 type Inbox = LinkedList<Message>;
 
 /// A queued message. Its bytes are wiped when it is dropped, received or
@@ -292,6 +293,32 @@ struct Message {
     bytes: Vec<u8>,
     handle: Option<Handle>,
     sender: Option<Owner>,
+}
+
+impl Message {
+    /// An empty slot with room for the longest message.
+    fn slot() -> Self {
+        Self {
+            bytes: Vec::with_capacity(MAX_MESSAGE),
+            handle: None,
+            sender: None,
+        }
+    }
+
+    /// Wipes the body and forgets the handle and sender, keeping the room.
+    fn wipe(&mut self) {
+        self.bytes.as_mut_slice().zeroize();
+        self.bytes.clear();
+        self.handle = None;
+        self.sender = None;
+    }
+}
+
+/// Takes the first message of `list` as a list of its own, so that it can
+/// move to another list without freeing or allocating.
+fn take_first(list: &mut Inbox) -> Inbox {
+    let rest = list.split_off(list.len().min(1));
+    core::mem::replace(list, rest)
 }
 
 impl Drop for Message {
@@ -396,7 +423,11 @@ struct Process<L: Locks> {
     /// image, its stack and its device's IOMMU tables, as last counted by
     /// `admit`.
     overhead: u64,
+    /// Messages it may still send.
     messages: u64,
+    /// Slots of messages it sent that were received, kept for its next
+    /// sends so that sending does not allocate; never more than `messages`.
+    spare: Inbox,
     programs: u64,
     serial: u64,
     mapped: Vec<Mapping>,
@@ -410,6 +441,15 @@ struct Process<L: Locks> {
 }
 
 impl<L: Locks> Process<L> {
+    /// Takes `count` from the messages it may send, and frees the spare
+    /// slots left without a message to carry.
+    fn lend_messages(&mut self, count: u64) {
+        self.messages = self.messages.saturating_sub(count);
+        while self.spare.len() as u64 > self.messages {
+            self.spare.pop_back();
+        }
+    }
+
     fn check_charges(&self) {
         debug_assert_eq!(
             Some(self.used),
@@ -558,6 +598,7 @@ impl<L: Locks> System<L> {
                 owned: 0,
                 overhead: 0,
                 messages: quota.messages,
+                spare: Inbox::new(),
                 programs: quota.programs,
                 serial: self.serial,
                 mapped: Vec::new(),
