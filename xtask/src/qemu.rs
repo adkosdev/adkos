@@ -9,9 +9,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+use crate::ek::Issuer;
 use crate::{Result, run};
 
 const SHIFT_HOLD_MS: u64 = 20;
+/// How long, in seconds, a busy loop of [`Session::crowd`] runs at most.
+const CROWD_LONGEST: &str = "300";
 const KEY_GAP_MS: u64 = 20;
 pub const SCRATCH_SECTORS: usize = 2048;
 const SCRATCH_PROGRAM: &str = "hello";
@@ -47,7 +50,7 @@ const STATE_GAP: Duration = Duration::from_secs(1);
 /// QEMU delays the failure by seconds, not minutes.
 const STATE_PATIENCE: Duration = Duration::from_secs(2);
 
-const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
+const FIRMWARE_CANDIDATES: &[(&str, &str)] = &[
     (
         "/usr/share/OVMF/OVMF_CODE_4M.fd",
         "/usr/share/OVMF/OVMF_VARS_4M.fd",
@@ -154,8 +157,10 @@ pub struct Machine {
     scratch: &'static str,
     /// The transport of the ESP, the network card and the other disk.
     virtio: Virtio,
-    /// The TPM's device and the PCR banks swtpm allocates in a new TPM.
-    tpm: Option<(&'static str, &'static str)>,
+    tpm: Option<Tpm>,
+    /// Who certifies a new TPM's endorsement key ([`crate::ek`]), if
+    /// anyone.
+    tpm_issuer: Option<Issuer>,
     installed: bool,
     kept: bool,
     /// Boots OVMF's Secure Boot build, which starts in setup mode with a
@@ -166,6 +171,21 @@ pub struct Machine {
     /// The I/O port and PC-AT line of the UART the session reads, which the
     /// SPCR table names; with the second UART, the first goes nowhere.
     console: (u16, u8),
+}
+
+/// A machine's TPM.
+#[derive(Debug, Clone, Copy)]
+struct Tpm {
+    /// QEMU's device.
+    device: &'static str,
+    /// The PCR banks swtpm allocates in a new TPM.
+    banks: &'static str,
+}
+
+impl Tpm {
+    const fn new(device: &'static str, banks: &'static str) -> Self {
+        Self { device, banks }
+    }
 }
 
 impl Machine {
@@ -179,6 +199,7 @@ impl Machine {
             scratch: "nvme,drive=scratch,serial=adkos",
             virtio: Virtio::Modern,
             tpm: None,
+            tpm_issuer: Some(Issuer::TestCa),
             installed: false,
             kept: false,
             secure_boot: false,
@@ -326,7 +347,7 @@ impl Machine {
     /// A FIFO TPM with SHA-256 and SHA-384 PCR banks.
     pub fn tpm(self) -> Self {
         Self {
-            tpm: Some(("tpm-tis", "sha256,sha384")),
+            tpm: Some(Tpm::new("tpm-tis", "sha256,sha384")),
             ..self
         }
         .installed()
@@ -345,10 +366,19 @@ impl Machine {
     /// A CRB TPM with only the SHA-256 PCR bank, as many PC TPMs have.
     pub fn crb_tpm(self) -> Self {
         Self {
-            tpm: Some(("tpm-crb", "sha256")),
+            tpm: Some(Tpm::new("tpm-crb", "sha256")),
             ..self
         }
         .installed()
+    }
+
+    /// A new TPM whose endorsement key `issuer` certifies, or nobody; by
+    /// default the test CA does.
+    pub fn certified_by(self, issuer: Option<Issuer>) -> Self {
+        Self {
+            tpm_issuer: issuer,
+            ..self
+        }
     }
 
     pub fn option(mut self, flag: &'static str, value: &'static str) -> Self {
@@ -362,7 +392,7 @@ impl Machine {
 
     pub fn boot(self) -> Result<Session> {
         let tpm = match self.tpm {
-            Some((_, banks)) => Some(start_tpm(&self.esp, banks)?),
+            Some(tpm) => Some(start_tpm(&self.esp, tpm.banks, self.tpm_issuer)?),
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
@@ -567,7 +597,7 @@ impl Machine {
             }))
             .args(self.options_for_accelerator())
             .args(self.console_args(serial)?)
-            .args(if let Some((device, _)) = self.tpm {
+            .args(if let Some(Tpm { device, .. }) = self.tpm {
                 vec![
                     "-chardev".to_owned(),
                     format!(
@@ -597,7 +627,7 @@ impl Machine {
 
 /// Starts swtpm on the TPM state the machine kept, or on a new TPM with
 /// `banks` allocated.
-fn start_tpm(esp: &Path, banks: &str) -> Result<Child> {
+fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
     let state = sibling(esp, "tpm");
     let socket = socket(esp, "tpm.sock")?;
     if !state.exists() {
@@ -606,6 +636,9 @@ fn start_tpm(esp: &Path, banks: &str) -> Result<Child> {
             .args(["--tpm2", "--pcr-banks", banks, "--tpmstate"])
             .arg(&state)
             .stdout(Stdio::null()))?;
+        if let Some(issuer) = issuer {
+            crate::ek::certify_tpm(esp, issuer)?;
+        }
     }
     let _ = fs::remove_file(&socket);
     let child = Command::new("swtpm")
@@ -1159,6 +1192,38 @@ impl Session {
         stopped.and(continued)
     }
 
+    /// Moves every thread of QEMU to one host core and starts `loops` busy
+    /// loops beside it there, as a host busy with other work does: the
+    /// machine waits for the core, while its clocks count the host's time.
+    /// The loops end when the returned guard is dropped, or after
+    /// `CROWD_LONGEST` if `xtask` is killed first.
+    pub fn crowd(&self, loops: usize) -> Result<Crowd> {
+        let core = first_allowed_core()?;
+        let pinned = Command::new("taskset")
+            .args(["-a", "-p", "-c", &core, &self.child.id().to_string()])
+            .stdout(Stdio::null())
+            .status()?;
+        if !pinned.success() {
+            return Err(format!("taskset could not move QEMU to core {core}").into());
+        }
+        let mut crowd = Crowd(Vec::new());
+        for _ in 0..loops {
+            let spinner = Command::new("taskset")
+                .args([
+                    "-c",
+                    &core,
+                    "timeout",
+                    CROWD_LONGEST,
+                    "sh",
+                    "-c",
+                    "while :; do :; done",
+                ])
+                .spawn()?;
+            crowd.0.push(spinner);
+        }
+        Ok(crowd)
+    }
+
     /// The host port whose datagrams reach the guest's UDP port 7.
     pub fn echo_port(&self) -> Result<u16> {
         self.forwarded_port("UDP")
@@ -1545,11 +1610,58 @@ fn spcr_body((port, line): (u16, u8)) -> Vec<u8> {
     body
 }
 
+/// The first host core this process may run on, from `Cpus_allowed_list`.
+fn first_allowed_core() -> Result<String> {
+    let status = fs::read_to_string("/proc/self/status")?;
+    first_core(&status)
+        .map(str::to_owned)
+        .ok_or_else(|| "no Cpus_allowed_list in /proc/self/status".into())
+}
+
+/// The first core of the `Cpus_allowed_list` line of a `/proc/<pid>/status` file.
+fn first_core(status: &str) -> Option<&str> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .and_then(|list| list.trim().split([',', '-']).next())
+        .filter(|core| !core.is_empty())
+}
+
+/// The busy loops [`Session::crowd`] started; they end when this is dropped.
+#[derive(Debug)]
+pub struct Crowd(Vec<Child>);
+
+impl Drop for Crowd {
+    /// Ends each loop with SIGTERM, which `timeout` passes on to its loop
+    /// before it exits; SIGKILL would leave the loop running.
+    fn drop(&mut self) {
+        for spinner in &mut self.0 {
+            let id = spinner.id().to_string();
+            let ended = Command::new("kill").args(["-TERM", &id]).status();
+            if !ended.is_ok_and(|status| status.success()) {
+                let _ = spinner.kill();
+            }
+            let _ = spinner.wait();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    #[test]
+    fn reads_the_first_allowed_core() {
+        assert_eq!(
+            first_core("Name:\tx\nCpus_allowed_list:\t2-3,8\n"),
+            Some("2")
+        );
+        assert_eq!(first_core("Cpus_allowed_list:\t5\n"), Some("5"));
+        assert_eq!(first_core("Cpus_allowed_list:\t\n"), None);
+        assert_eq!(first_core("Name:\tx\n"), None);
+    }
 
     #[test]
     fn reads_the_ports_qemu_picked() {

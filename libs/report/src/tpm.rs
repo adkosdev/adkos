@@ -10,7 +10,7 @@ use alloc::string::String;
 use crate::records::{self, Tpm};
 
 /// The keys of the TPM section.
-pub const TPM_KEYS: [&str; 17] = [
+pub const TPM_KEYS: &[&str] = &[
     "interface",
     "unreachable",
     "started",
@@ -28,6 +28,8 @@ pub const TPM_KEYS: [&str; 17] = [
     "ek-cert-rsa",
     "ek-cert-p256",
     "ek-cert-p384",
+    "ek-chain",
+    "ek-issuer",
 ];
 
 /// The interface of the TPM the kernel hands out (`fifo`, `crb`,

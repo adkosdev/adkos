@@ -8,7 +8,13 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
+
 use adkos_wire as wire;
+
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 6;
@@ -219,7 +225,7 @@ pub const OPEN: u32 = 0;
 pub struct OpenRequest {
     pub connections: u8,
     pub ports: u8,
-    pub channel: wire::Handle,
+    pub channel: wire::Handle<Endpoint>,
 }
 
 impl OpenRequest {
@@ -239,7 +245,7 @@ impl OpenRequest {
 
     /// Sets `channel`.
     #[must_use]
-    pub const fn with_channel(mut self, channel: wire::Handle) -> Self {
+    pub const fn with_channel(mut self, channel: wire::Handle<Endpoint>) -> Self {
         self.channel = channel;
         self
     }
@@ -326,13 +332,13 @@ impl wire::arbitrary::Arbitrary<'_> for NetworkRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct NetworkResponse {
-    pub channel: wire::Handle,
+    pub channel: wire::Handle<Endpoint>,
 }
 
 impl NetworkResponse {
     /// Sets `channel`.
     #[must_use]
-    pub const fn with_channel(mut self, channel: wire::Handle) -> Self {
+    pub const fn with_channel(mut self, channel: wire::Handle<Endpoint>) -> Self {
         self.channel = channel;
         self
     }
@@ -1717,11 +1723,11 @@ mod tests {
             OpenRequest::default()
                 .with_connections(<u8>::default())
                 .with_ports(<u8>::default())
-                .with_channel(<wire::Handle>::default()),
+                .with_channel(<wire::Handle<Endpoint>>::default()),
             OpenRequest::default()
         );
         assert_eq!(
-            NetworkResponse::default().with_channel(<wire::Handle>::default()),
+            NetworkResponse::default().with_channel(<wire::Handle<Endpoint>>::default()),
             NetworkResponse::default()
         );
         assert_eq!(

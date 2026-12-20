@@ -3,15 +3,15 @@
 //!
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
-//!
-//! Size: at most 177 code lines
+
+use crate::lock::Locks;
 
 use super::{
     CALLS, Call, Error, FOREVER, Outcome, PAGE_BYTES, Rights, System, USER_END, UserAccess,
     VERSION, call, queue, speculation,
 };
 
-impl System {
+impl<L: Locks> System<L> {
     pub fn syscall(
         &mut self,
         id: u32,
@@ -23,6 +23,9 @@ impl System {
             return Outcome::Killed;
         }
         let number = speculation::below(number, CALLS).unwrap_or(u64::MAX);
+        if !call::unused_are_zero(number, &arguments) {
+            return Outcome::Return(Error::BadCall.code());
+        }
         let result = match number {
             call::EXIT => return Outcome::Exit(arguments[0]),
             call::SUBMIT => return self.submit(id, user),
@@ -102,6 +105,9 @@ impl System {
     ) -> Outcome {
         if self.doomed.contains(&id) {
             return Outcome::Killed;
+        }
+        if !call::unused_are_zero(number, &[first, second, third, fourth]) {
+            return Outcome::Return(Error::BadCall.code());
         }
         let mut call = Call { id, user };
         if self.expiry != FOREVER {

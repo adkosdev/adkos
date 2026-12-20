@@ -1,4 +1,4 @@
-//! The filters of a pipeline ([docs/shell.md](../../../docs/shell.md#filters))
+//! The filters of a pipeline ([docs/shell/grammar.md](../../../docs/shell/grammar.md#filters))
 //! applied to records written `name=value name=value ...`.
 //!
 //! A value with a unit compares as what it measures: `size > 10M` against
@@ -261,6 +261,10 @@ fn fields(record: &str) -> impl Iterator<Item = (&str, &str)> {
 fn narrow<'a>(pick: Option<Words<'a>>, fields: Words<'a>) -> Words<'a> {
     let mut kept = Words::new();
     for field in fields.iter().filter(|field| shows(pick, field)) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "`kept` never holds more than `fields`, so the push never fails"
+        )]
         let _ = kept.push(field);
     }
     kept

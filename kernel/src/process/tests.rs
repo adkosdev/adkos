@@ -6,8 +6,13 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
-use adkos_abi::process::{Launch, Start};
+use adkos_abi::process::{Launch, MAX_LAUNCH, Start};
 use handles::Table;
+
+/// The system as host tests build it, on standard mutexes.
+type System = super::System<crate::lock::host::Host>;
+mod message_slots;
+mod quotas;
 
 #[derive(Default)]
 struct User {
@@ -285,6 +290,27 @@ fn call(system: &mut System, user: &mut User, id: u32, number: u64, arguments: [
     match submit(system, user, id, number, arguments) {
         Outcome::Return(value) => value,
         outcome => panic!("unexpected {outcome:?}"),
+    }
+}
+
+#[test]
+fn every_call_refuses_a_nonzero_argument_it_does_not_read() {
+    for number in 0..CALLS {
+        for spare in call::arguments(number)..4 {
+            let (mut system, mut user) = system();
+            let mut arguments = [0; 4];
+            arguments[spare] = 1;
+            let outcome = if matches!(number, call::QUEUE | call::SUBMIT) {
+                system.syscall(A, &mut user, number, arguments)
+            } else {
+                submit(&mut system, &mut user, A, number, arguments)
+            };
+            assert_eq!(
+                outcome,
+                Outcome::Return(Error::BadCall.code()),
+                "call {number}, argument {spare}"
+            );
+        }
     }
 }
 
@@ -835,7 +861,7 @@ fn a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room() {
     const C: u32 = 9;
     let (mut system, mut user) = connected();
     assert!(system.create(C, QUOTA));
-    let Some((object, _)) = system.processes[A].handles.get(1) else {
+    let Some((object, _)) = system.processes[A].handles.with(|handles| handles.get(1)) else {
         panic!("A holds its end");
     };
     let flooder = system.grant(C, object, Rights::WRITE).unwrap();
@@ -1652,7 +1678,7 @@ fn launcher() -> (System, User, u64) {
     let launcher = system.grant(A, Object::Launcher, Rights::WRITE).unwrap();
     let keys = adkos_keys::List::parse(program_keys()).map(|(keys, _)| keys);
     system.programs(
-        crate::tests::keep(adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")])),
+        crate::tests::keep(adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")]).unwrap()),
         keys,
     );
     user.memory.insert(0x2000, b"hello".to_vec());
@@ -1710,11 +1736,7 @@ fn launch(
         ..Launch::default()
     };
     user.memory.insert(0x2600, b"3".to_vec());
-    let bytes = options
-        .words()
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect();
+    let bytes = options.encode().to_vec();
     user.memory.insert(0x2400, bytes);
     call(
         system,
@@ -1959,11 +1981,7 @@ fn launched_programs_receive_the_handles_they_are_given() {
             .flat_map(|handle| handle.to_le_bytes())
             .collect();
         user.memory.insert(0x2800, words);
-        let bytes = options
-            .words()
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
+        let bytes = options.encode().to_vec();
         user.memory.insert(0x2400, bytes);
         call(system, user, A, call::SPAWN, [launcher, 0x2000, 5, 0x2400])
     };
@@ -1982,12 +2000,17 @@ fn launched_programs_receive_the_handles_they_are_given() {
     let started = send(&mut system, &mut user, &[given]);
     assert!(Error::decode(started).is_ok());
     assert_eq!(
-        system.processes[A].handles.get(given),
+        system.processes[A]
+            .handles
+            .with(|handles| handles.get(given)),
         Some((Object::Process { id: 0 }, Rights::ALL.without(Rights::MAP)))
     );
     let child = &system.processes[FIRST_LAUNCHED].handles;
-    assert_eq!(child.get(0), Some((end, movable)));
-    assert!(matches!(child.get(1), Some((Object::Channel { .. }, _))));
+    assert_eq!(child.with(|handles| handles.get(0)), Some((end, movable)));
+    assert!(matches!(
+        child.with(|handles| handles.get(1)),
+        Some((Object::Channel { .. }, _))
+    ));
     assert_eq!(
         user.started[0].2,
         Start {
@@ -2004,7 +2027,9 @@ fn launched_programs_receive_the_handles_they_are_given() {
         Error::NoMemory.code()
     );
     assert_eq!(
-        system.processes[A].handles.get(kept_handle),
+        system.processes[A]
+            .handles
+            .with(|handles| handles.get(kept_handle)),
         Some((kept, movable))
     );
 }
@@ -2036,7 +2061,7 @@ fn only_allowed_programs_start_and_failures_leave_nothing_behind() {
     assert_eq!(system.live(), (1, 0));
     assert_eq!(system.processes[A].programs, QUOTA.programs);
     assert_eq!(
-        system.processes[A].handles.limit(),
+        system.processes[A].handles.with(|handles| handles.limit()),
         usize::try_from(QUOTA.handles).unwrap()
     );
     user.refuse = false;
@@ -2052,7 +2077,7 @@ fn only_allowed_programs_start_and_failures_leave_nothing_behind() {
 fn quotas_lent_to_children_return_when_they_end() {
     let (mut system, mut user, launcher) = launcher();
     let before = (
-        system.processes[A].handles.limit(),
+        system.processes[A].handles.with(|handles| handles.limit()),
         system.processes[A].messages,
         system.processes[A].programs,
     );
@@ -2105,7 +2130,11 @@ fn quotas_lent_to_children_return_when_they_end() {
     call(&mut system, &mut user, A, call::CLOSE, [parent, 0, 0, 0]);
     let after = &system.processes[A];
     assert_eq!(
-        (after.handles.limit(), after.messages, after.programs),
+        (
+            after.handles.with(|handles| handles.limit()),
+            after.messages,
+            after.programs
+        ),
         before
     );
     assert_eq!(system.live(), (1, 0));
@@ -2129,7 +2158,8 @@ fn signed_by(seed: &[u8; adkos_sign::SEED], program: &[u8]) -> Vec<u8> {
 fn load(system: &mut System, user: &mut User, launcher: u64, bytes: Vec<u8>) -> u64 {
     let len = bytes.len() as u64;
     user.memory.insert(0x8000, bytes);
-    user.memory.insert(0x2400, vec![0; Launch::SIZE]);
+    user.memory
+        .insert(0x2400, Launch::default().encode().to_vec());
     call(system, user, A, call::LOAD, [launcher, 0x8000, len, 0x2400])
 }
 
@@ -2183,11 +2213,7 @@ fn signed_programs_load_and_others_are_refused_and_audited() {
 fn explicit_quotas_and_bad_launch_options_are_checked() {
     let (mut system, mut user, launcher) = launcher();
     let spawn_with = |system: &mut System, user: &mut User, options: Launch| {
-        let bytes = options
-            .words()
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
+        let bytes = options.encode().to_vec();
         user.memory.insert(0x2400, bytes);
         call(system, user, A, call::SPAWN, [launcher, 0x2000, 5, 0x2400])
     };
@@ -2240,7 +2266,7 @@ fn explicit_quotas_and_bad_launch_options_are_checked() {
     assert_eq!(
         (
             child.budget,
-            child.handles.limit() as u64,
+            child.handles.with(|handles| handles.limit()) as u64,
             child.messages,
             child.programs
         ),
@@ -2368,7 +2394,10 @@ fn expired_handles_are_revoked_and_release_their_objects() {
         call(&mut system, &mut user, B, call::RECEIVE, receive),
         Error::PeerClosed.code()
     );
-    assert_eq!(system.processes[A].handles.held(), 1);
+    assert_eq!(
+        system.processes[A].handles.with(|handles| handles.held()),
+        1
+    );
     assert_eq!(system.expiry, FOREVER);
     assert_eq!(
         user.audit,
@@ -2401,7 +2430,12 @@ fn duplicates_never_outlive_the_handle_they_come_from() {
         call(&mut system, &mut user, A, call::DUPLICATE, [1, 1, 95, 0]),
         3
     );
-    let expiry = |system: &System, slot| system.processes[A].handles.entry(slot).map(|h| h.2);
+    let expiry = |system: &System, slot| {
+        system.processes[A]
+            .handles
+            .with(|handles| handles.entry(slot))
+            .map(|h| h.2)
+    };
     assert_eq!(expiry(&system, 2), Some(100));
     assert_eq!(expiry(&system, 3), Some(95));
     user.now = 5;
@@ -2418,7 +2452,10 @@ fn duplicates_never_outlive_the_handle_they_come_from() {
         Error::BadHandle.code()
     );
     assert_eq!(call(&mut system, &mut user, A, call::WRITE, write(0)), 1);
-    assert_eq!(system.processes[A].handles.held(), 1);
+    assert_eq!(
+        system.processes[A].handles.with(|handles| handles.held()),
+        1
+    );
 }
 
 #[test]
@@ -2443,7 +2480,10 @@ fn handles_expire_while_queued_in_a_message() {
     assert_eq!(user.memory[&0x3000], NO_HANDLE.to_le_bytes());
     assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, receive), 4);
     assert_eq!(user.memory[&0x3000], 1_u64.to_le_bytes());
-    assert_eq!(system.processes[B].handles.held(), 2);
+    assert_eq!(
+        system.processes[B].handles.with(|handles| handles.held()),
+        2
+    );
     assert_eq!(system.expiry, 200);
     assert!(user.audit.is_empty());
 }
@@ -2606,12 +2646,49 @@ fn an_image_may_reach_the_limit_but_not_pass_it() {
     assert_eq!(full, Error::AccessDenied.code());
 }
 
+#[test]
+fn launch_options_carry_their_size_and_zero_anything_newer() {
+    let (mut system, mut user, launcher) = launcher();
+    let mut spawn_sized = |size: usize, tail: u8| {
+        let mut bytes = Launch::default().encode().to_vec();
+        bytes.resize(size.max(8), tail);
+        bytes.truncate(size.max(8));
+        bytes[..8].copy_from_slice(&(size as u64).to_le_bytes());
+        user.memory.insert(0x2400, bytes);
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SPAWN,
+            [launcher, 0x2000, 5, 0x2400],
+        )
+    };
+    assert_eq!(spawn_sized(Launch::SIZE + 8, 1), Error::BadCall.code());
+    assert_eq!(spawn_sized(MAX_LAUNCH + 8, 0), Error::BadCall.code());
+    assert_eq!(spawn_sized(0, 0), Error::BadCall.code());
+    assert_ne!(Error::decode(spawn_sized(8, 0)), Err(Error::BadCall));
+    assert_ne!(
+        Error::decode(spawn_sized(MAX_LAUNCH, 0)),
+        Err(Error::BadCall)
+    );
+    user.unreadable_from = Some(0x2400 + Launch::SIZE as u64);
+    let mut bytes = Launch::default().encode().to_vec();
+    bytes[..8].copy_from_slice(&(Launch::SIZE as u64 + 8).to_le_bytes());
+    user.memory.insert(0x2400, bytes);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SPAWN,
+            [launcher, 0x2000, 5, 0x2400]
+        ),
+        Error::BadAddress.code()
+    );
+}
+
 fn launch_with(system: &mut System, user: &mut User, launcher: u64, options: Launch) -> u64 {
-    let bytes = options
-        .words()
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect();
+    let bytes = options.encode().to_vec();
     user.memory.insert(0x2400, bytes);
     call(system, user, A, call::SPAWN, [launcher, 0x2000, 5, 0x2400])
 }
@@ -2646,7 +2723,7 @@ fn a_launch_lends_exactly_what_the_parent_can_spare() {
     };
     let (mut system, mut user, launcher) = launcher();
     system.processes.get_mut(A).unwrap().budget = 10;
-    let spare = (system.processes[A].handles.spare() - 2) as u64;
+    let spare = (system.processes[A].handles.with(|handles| handles.spare()) - 2) as u64;
     for (asked, fits) in [
         (quota(11, 0, 0), false),
         (quota(1, spare + 1, 0), false),
@@ -2670,7 +2747,7 @@ fn a_launch_charges_the_parent_for_what_it_lends() {
 fn moved_handles_count_toward_the_child_and_its_table() {
     let (mut system, mut user, handle) = launcher();
     user.memory.insert(0x2800, 0u64.to_le_bytes().to_vec());
-    let spare = system.processes[A].handles.spare();
+    let spare = system.processes[A].handles.with(|handles| handles.spare());
     let moving = |handles| Launch {
         handles: (0x2800, 1),
         quota: Quota {
@@ -2680,12 +2757,22 @@ fn moved_handles_count_toward_the_child_and_its_table() {
         ..Launch::default()
     };
     assert!(Error::decode(launch_with(&mut system, &mut user, handle, moving(1))).is_ok());
-    assert_eq!(system.processes[FIRST_LAUNCHED].handles.limit(), 2);
+    assert_eq!(
+        system.processes[FIRST_LAUNCHED]
+            .handles
+            .with(|handles| handles.limit()),
+        2
+    );
     let (mut system, mut user, handle) = launcher();
     user.memory.insert(0x2800, 0u64.to_le_bytes().to_vec());
     assert!(Error::decode(launch_with(&mut system, &mut user, handle, moving(0))).is_ok());
     let shared = ((spare + 1 - 2) as u64 / LAUNCH_SHARE) as usize;
-    assert_eq!(system.processes[FIRST_LAUNCHED].handles.limit(), shared);
+    assert_eq!(
+        system.processes[FIRST_LAUNCHED]
+            .handles
+            .with(|handles| handles.limit()),
+        shared
+    );
 }
 
 fn level(system: &mut System, user: &mut User, id: u32, handle: u64) -> u64 {
@@ -2902,11 +2989,13 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
             }
             system.retain(object(end));
             let inbox = place - 2;
-            system.channels[inbox / 2].as_mut().unwrap().inbox[inbox % 2].push_back(Message {
-                bytes: Vec::new(),
-                handle: Some((object(end), Rights::ALL, FOREVER)),
-                sender: Some((2, serial)),
-            });
+            system.channels[inbox / 2].as_mut().unwrap().get_mut().inbox[inbox % 2].push_back(
+                Message {
+                    bytes: Vec::new(),
+                    handle: Some((object(end), Rights::ALL, FOREVER)),
+                    sender: Some((2, serial)),
+                },
+            );
             system.processes.get_mut(2).unwrap().messages -= 1;
         }
         let mut reached = places.map(|place| place == 1);
@@ -2926,13 +3015,10 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
             );
             let Some(channel) = channel else { continue };
             let sent = places.iter().filter(|place| **place == end + 2).count();
-            let inbox = channel.inbox[end % 2].len();
+            let (inbox, references) =
+                channel.with(|channel| (channel.inbox[end % 2].len(), channel.references[end % 2]));
             assert_eq!(inbox, if reached[end] { sent } else { 0 }, "{places:?}");
-            assert_eq!(
-                channel.references[end % 2],
-                usize::from(reached[end]),
-                "{places:?}"
-            );
+            assert_eq!(references, usize::from(reached[end]), "{places:?}");
             queued += inbox as u64;
         }
         assert_eq!(
@@ -3525,12 +3611,15 @@ fn frames_the_kernel_holds_for_a_process_are_charged_to_it() {
 #[test]
 fn what_is_set_aside_for_quotas_covers_the_kernel_records() {
     let slot = size_of::<Option<handles::Entry<Object>>>();
-    let waiting = size_of::<Object>();
+    let waiting = size_of::<Object>() + size_of::<u32>();
     let shares = size_of::<Option<Channel>>() + size_of::<Option<Exit>>();
     assert!((4 * (slot + waiting) + shares) as u64 <= HANDLE_BYTES);
     let node = size_of::<Message>() + 2 * size_of::<usize>();
     assert!((MAX_MESSAGE + 2 * node) as u64 <= MESSAGE_BYTES);
-    assert!(2 * size_of::<Process>() as u64 + MAX_MAPPINGS as u64 * 64 <= 16 << 10);
+    assert!(
+        2 * size_of::<Process<crate::lock::host::Host>>() as u64 + MAX_MAPPINGS as u64 * 64
+            <= 16 << 10
+    );
     let quota = Quota {
         pages: 0,
         handles: 16,
@@ -3850,4 +3939,212 @@ fn a_wait_list_crossing_an_unreadable_page_is_refused_before_any_handle_is_check
         Outcome::Return(Error::BadAddress.code())
     );
     assert!(user.audit.is_empty());
+}
+
+/// DELTA-1 (attack review): outside test mode a parent that launches a
+/// child, has it cause one audit event and ends it gets one serial line per
+/// child, with no wait: the one line a second is kept per incarnation of a
+/// process, and every new child starts with a fresh allowance.
+#[test]
+fn delta_1_a_parent_cannot_write_one_audit_line_per_child_it_runs() {
+    let (mut system, mut user, launcher) = launcher();
+    let marked = 0x4141_4141;
+    for _ in 0..5 {
+        system.set_testing(true);
+        let (_, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+        let child = user.started.last().unwrap().0;
+        system.set_testing(false);
+        let answer = call(
+            &mut system,
+            &mut user,
+            child,
+            call::DUPLICATE,
+            [marked, 1, FOREVER, 0],
+        );
+        assert_eq!(answer, Error::BadHandle.code());
+        assert!(system.finish(child, crate::UserRun::default()));
+    }
+    assert!(
+        user.audit.len() == 1,
+        "{} audit lines in the same millisecond: {:?}",
+        user.audit.len(),
+        user.audit
+    );
+}
+
+#[test]
+fn outside_test_mode_children_alive_together_share_their_parents_audit_line() {
+    let (mut system, mut user, launcher) = launcher();
+    let mut children = Vec::new();
+    system.set_testing(true);
+    for _ in 0..3 {
+        let _ = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+        children.push(user.started.last().unwrap().0);
+    }
+    system.set_testing(false);
+    for child in children {
+        let answer = call(
+            &mut system,
+            &mut user,
+            child,
+            call::DUPLICATE,
+            [0x4141_4141, 1, FOREVER, 0],
+        );
+        assert_eq!(answer, Error::BadHandle.code());
+    }
+    assert_eq!(user.audit.len(), 1, "{:?}", user.audit);
+}
+
+/// Whether each channel end lists exactly the processes whose wait names
+/// it, each once.
+pub(super) fn waiters_match(system: &System) -> bool {
+    let listed = |id: usize, end: usize| {
+        system
+            .channels
+            .get(id)
+            .and_then(Option::as_ref)
+            .map_or_else(Vec::new, |channel| {
+                channel.with(|channel| channel.waiters[end].clone())
+            })
+    };
+    let every_wait_is_listed_once = system.waiting.iter().all(|(&waiter, objects)| {
+        objects.iter().all(|&object| match object {
+            Object::Channel { id, end } => {
+                listed(id, end)
+                    .iter()
+                    .filter(|&&listed| listed == waiter)
+                    .count()
+                    == 1
+            }
+            _ => true,
+        })
+    });
+    let every_listed_waits = system.channels.iter().enumerate().all(|(id, channel)| {
+        channel.iter().all(|channel| {
+            (0..2).all(|end| {
+                channel
+                    .with(|channel| channel.waiters[end].clone())
+                    .iter()
+                    .all(|waiter| {
+                        system
+                            .waiting
+                            .get(waiter)
+                            .is_some_and(|objects| objects.contains(&Object::Channel { id, end }))
+                    })
+            })
+        })
+    });
+    every_wait_is_listed_once && every_listed_waits
+}
+
+#[test]
+fn a_message_wakes_the_waiters_of_its_end_and_takes_them_off_every_other() {
+    let (mut system, mut user) = connected();
+    let [mine, theirs] = system.channel();
+    let other = system.grant(A, mine, Rights::READ).unwrap();
+    let sender = system.grant(B, theirs, Rights::WRITE).unwrap();
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1, other, 1], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    assert_eq!(
+        wait(&mut system, &mut user, B, &[0], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    assert!(waiters_match(&system));
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [sender, 0x2000, 1, NO_HANDLE],
+    );
+    assert_eq!(system.wakes(), [A]);
+    assert!(waiters_match(&system));
+    assert!(system.waiting.contains_key(&B));
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    assert!(system.wakes().is_empty());
+    assert!(waiters_match(&system));
+}
+
+#[test]
+fn a_process_that_ends_while_waiting_is_listed_nowhere() {
+    let (mut system, mut user) = connected();
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    system.finish(A, crate::UserRun::default());
+    assert!(waiters_match(&system));
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    assert!(system.wakes().is_empty());
+}
+
+#[test]
+fn a_channel_end_keeps_no_room_for_waiters_that_left() {
+    let (mut system, mut user) = connected();
+    let waiters = 20..84;
+    for id in waiters.clone() {
+        assert!(system.create(id, QUOTA));
+        let handle = system.grant(id, Object::Channel { id: 0, end: 0 }, Rights::READ);
+        assert_eq!(handle, Some(0));
+        assert_eq!(
+            wait(&mut system, &mut user, id, &[0], 100),
+            Outcome::Block(100)
+        );
+    }
+    user.now = 100;
+    for id in waiters.clone().skip(1) {
+        assert_eq!(
+            wait(&mut system, &mut user, id, &[0], 100),
+            Outcome::Return(Error::TimedOut.code())
+        );
+    }
+    let room = |system: &System| {
+        system.channels[0]
+            .as_ref()
+            .unwrap()
+            .with(|channel| channel.waiters[0].capacity())
+    };
+    assert!(room(&system) <= 4);
+    for id in waiters.clone().skip(1) {
+        assert_eq!(
+            wait(&mut system, &mut user, id, &[0], FOREVER),
+            Outcome::Block(FOREVER)
+        );
+    }
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    assert_eq!(system.wakes().len(), waiters.len());
+    assert_eq!(room(&system), 0);
+    assert!(waiters_match(&system));
+}
+
+#[test]
+fn a_waiter_list_keeps_four_times_its_waiters_and_no_more() {
+    let leave = |room: usize, waiting: u32| {
+        let mut waiters = Vec::with_capacity(room);
+        waiters.extend(0..=waiting);
+        super::ipc::leave(&mut waiters, waiting);
+        waiters.capacity()
+    };
+    assert_eq!(leave(16, 4), 16);
+    assert!(leave(30, 7) <= 14);
 }

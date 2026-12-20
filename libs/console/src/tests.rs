@@ -41,12 +41,6 @@ impl Screen for Cells {
             self.cursor = None;
         }
     }
-
-    fn scroll(&mut self) {
-        let blank = std::vec![Cell::blank(); self.rows[0].len()];
-        self.rows.remove(0);
-        self.rows.push(blank);
-    }
 }
 
 #[test]
@@ -314,13 +308,14 @@ fn a_scale_of_zero_draws_at_size() {
     );
 }
 
-#[test]
-fn any_byte_stream_stays_inside_the_grid() {
+/// A random stream of 25,000 bytes, rich in escapes and UTF-8 leads, written
+/// seven bytes at a time, leaves the cursor inside the grid; each `seed`
+/// gives another stream.
+fn any_byte_stream_stays_inside_the_grid(mut seed: u32) {
     let mut grid = Grid::new(3, 2);
     let mut cells = Cells::new(3, 2);
-    let mut seed = 1_u32;
     let alphabet = [0x1b, b'[', b'9', b';', b'\n', 0xc3, 0xe2, 0x94];
-    let bytes: Vec<u8> = (0..100_000)
+    let bytes: Vec<u8> = (0..25_000)
         .map(|_| {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             let [_, random, pick, _] = seed.to_le_bytes();
@@ -338,6 +333,26 @@ fn any_byte_stream_stays_inside_the_grid() {
             .cursor
             .is_some_and(|(column, row)| column < 3 && row < 2)
     );
+}
+
+#[test]
+fn any_byte_stream_stays_inside_the_grid_0() {
+    any_byte_stream_stays_inside_the_grid(1);
+}
+
+#[test]
+fn any_byte_stream_stays_inside_the_grid_1() {
+    any_byte_stream_stays_inside_the_grid(2);
+}
+
+#[test]
+fn any_byte_stream_stays_inside_the_grid_2() {
+    any_byte_stream_stays_inside_the_grid(3);
+}
+
+#[test]
+fn any_byte_stream_stays_inside_the_grid_3() {
+    any_byte_stream_stays_inside_the_grid(4);
 }
 
 #[test]
@@ -359,4 +374,76 @@ fn a_full_hd_screen_fits_at_scale_one() {
     let inside = |pixels: usize| pixels - 2 * super::MARGIN;
     assert!(inside(1920) / WIDTH <= super::MAX_COLUMNS);
     assert!(inside(1080) / HEIGHT <= super::MAX_ROWS);
+}
+
+/// Counts the cells drawn, to show that a scroll draws only what changes.
+struct Counted {
+    cells: Cells,
+    drawn: usize,
+}
+
+impl Screen for Counted {
+    fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool) {
+        self.drawn = self.drawn.saturating_add(1);
+        self.cells.draw(column, row, cell, cursor);
+    }
+}
+
+#[test]
+fn a_scroll_draws_only_the_cells_that_change() {
+    let mut grid = Grid::new(6, 3);
+    let mut screen = Counted {
+        cells: Cells::new(6, 3),
+        drawn: 0,
+    };
+    grid.write(b"ab\n\x1b[31mcd\x1b[0m\nef", &mut screen);
+    for line in [&b"\nghij"[..], b"\n", b"\n\x1b[42m \x1b[0m", b"\n\n\n\n"] {
+        grid.write(line, &mut screen);
+        let kept: Vec<_> = (0..3)
+            .map(|row| {
+                (0..6)
+                    .map(|column| grid.cell(column, row))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(screen.cells.rows, kept, "{:?}", screen.cells.text());
+    }
+    screen.drawn = 0;
+    grid.write(b"\n", &mut screen);
+    assert!(
+        screen.drawn <= 4,
+        "a blank screen redrew {} cells",
+        screen.drawn
+    );
+}
+
+#[test]
+fn a_full_height_grid_scrolls_inside_its_rows() {
+    let rows = super::MAX_ROWS;
+    let mut grid = Grid::new(2, rows);
+    let mut screen = Cells::new(2, rows);
+    for _ in 0..=rows {
+        grid.write(b"x\n", &mut screen);
+    }
+    assert_eq!(grid.cell(0, rows - 1), Cell::blank());
+    assert_eq!(grid.cell(0, rows - 2).glyph, glyph('x'));
+}
+
+#[test]
+fn a_glyph_row_picks_the_shade_of_each_pixel() {
+    let shades: super::Shades = core::array::from_fn(|level| u32::try_from(level).unwrap() * 10);
+    let mut full_ink = false;
+    for scale in [0, 1, 2] {
+        for y in 0..HEIGHT * scale.max(1) {
+            let mut pixels = [u32::MAX; 2 * WIDTH];
+            super::glyph_row(glyph('A'), scale, y, &shades, &mut pixels);
+            for (x, &pixel) in pixels.iter().enumerate() {
+                let level = coverage(glyph('A'), scale, x, y);
+                full_ink |= level == LEVELS;
+                assert_eq!(pixel, u32::from(level) * 10);
+            }
+        }
+    }
+    assert!(full_ink, "no pixel reached the last shade");
+    super::glyph_row(glyph('A'), 1, 0, &shades, &mut []);
 }

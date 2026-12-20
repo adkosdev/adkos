@@ -85,7 +85,7 @@ fn registers_refuse_misaligned_and_outside_offsets() {
 }
 
 #[test]
-fn framebuffer_draws_and_scrolls_inside_its_rows() {
+fn framebuffer_draws_inside_its_rows() {
     let mut pixels = [7_u32; 4 * 3];
     let mut screen = Framebuffer {
         base: pixels.as_mut_ptr(),
@@ -103,20 +103,14 @@ fn framebuffer_draws_and_scrolls_inside_its_rows() {
     screen.set(0, 3, 99);
     assert_eq!(screen.get(3, 0), None);
     assert_eq!(screen.get(0, 3), None);
-    screen.scroll(0..3, 1, 5);
-    assert_eq!(screen.get(1, 0), Some(11));
-    assert_eq!(screen.get(2, 1), Some(22));
-    assert_eq!(screen.get(0, 2), Some(5));
-    screen.scroll(0..3, 0, 5);
-    assert_eq!(screen.get(1, 1), Some(21));
-    screen.scroll(1..3, 1, 8);
-    assert_eq!(screen.get(1, 0), Some(11));
-    assert_eq!(screen.get(1, 1), Some(5));
-    assert_eq!(screen.get(1, 2), Some(8));
-    screen.scroll(2..9, 1, 4);
-    assert_eq!(screen.get(1, 2), Some(4));
-    screen.scroll(0..9, 5, 6);
-    assert!((0..3).all(|y| (0..3).all(|x| screen.get(x, y) == Some(6))));
+    assert_eq!(screen.get(1, 2), Some(21));
+    screen.set_row(1, 1, &[40, 41, 42, 43]);
+    assert_eq!((screen.get(1, 1), screen.get(2, 1)), (Some(40), Some(41)));
+    screen.set_row(3, 0, &[50]);
+    screen.set_row(0, 3, &[50]);
+    screen.set_row(usize::MAX, usize::MAX, &[50]);
+    screen.set_row(0, 2, &[]);
+    assert_eq!(screen.get(0, 2), Some(20));
     assert!([3, 7, 11].iter().all(|&index| pixels[index] == 7));
 }
 

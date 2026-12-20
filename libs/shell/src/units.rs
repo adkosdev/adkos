@@ -1,4 +1,4 @@
-//! Values with units ([docs/shell.md](../../../docs/shell.md#grammar)):
+//! Values with units ([docs/shell/grammar.md](../../../docs/shell/grammar.md#grammar)):
 //! sizes such as `10M`, durations such as `15m` and dates such as
 //! `2026-12-01T14:30`.
 //!

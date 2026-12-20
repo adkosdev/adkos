@@ -5,7 +5,13 @@
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
+
 use adkos_wire as wire;
+
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 12;
@@ -367,13 +373,13 @@ impl wire::arbitrary::Arbitrary<'_> for StartRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct StartResponse {
-    pub ring: wire::Handle,
+    pub ring: wire::Handle<wire::kind::Memory>,
 }
 
 impl StartResponse {
     /// Sets `ring`.
     #[must_use]
-    pub const fn with_ring(mut self, ring: wire::Handle) -> Self {
+    pub const fn with_ring(mut self, ring: wire::Handle<wire::kind::Memory>) -> Self {
         self.ring = ring;
         self
     }
@@ -877,7 +883,7 @@ mod tests {
             StartRequest::default()
         );
         assert_eq!(
-            StartResponse::default().with_ring(<wire::Handle>::default()),
+            StartResponse::default().with_ring(<wire::Handle<wire::kind::Memory>>::default()),
             StartResponse::default()
         );
         assert_eq!(

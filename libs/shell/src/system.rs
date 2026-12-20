@@ -1,6 +1,6 @@
 //! `ls`, `get` and `help` on the kinds the kernel answers through the
 //! shell's namespace handle: `proc`, `sys` and `dev`
-//! ([docs/shell.md](../../../docs/shell.md#status)).
+//! ([docs/shell/status.md](../../../docs/shell/status.md#status)).
 //!
 //! The kernel holds two levels under each kind: the kind's records and one
 //! record by its name. So `ls proc` asks for `/proc`, `get sys mem free`
@@ -22,14 +22,14 @@ use crate::{Error, MAX_RECORDS};
 
 /// The kinds the kernel answers, by the branch of its namespace and the
 /// kind's short and long words.
-const BRANCHES: [(Kind, &str, [&str; 2]); 3] = [
+const BRANCHES: &[(Kind, &str, [&str; 2])] = &[
     (Kind::Proc, "/proc", ["proc", "process"]),
     (Kind::Sys, "/sys", ["sys", "system"]),
     (Kind::Dev, "/dev", ["dev", "device"]),
 ];
 
 /// The verbs and the command this module runs.
-const ASKS: [&str; 3] = ["ls", "get", "help"];
+const ASKS: &[&str] = &["ls", "get", "help"];
 
 /// What a line asks of the kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

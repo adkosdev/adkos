@@ -4,6 +4,7 @@
     clippy::disallowed_types,
     reason = "moving its secrets to adkos_crypto::Secret"
 )]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -18,20 +19,21 @@ use adkos_crypto::Secret;
 use adkos_gpt::installed::Mode;
 use adkos_protocols::account::Request;
 use adkos_secure_boot::{enrol, measured, staging};
-use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement};
+use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement, genuine, manufacturers};
 use adkos_user::tpm::{self, PATIENCE};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, account, block, channel, clock, close, entropy, file, protocol,
     volume, wait_any, write,
 };
 use adkos_vault::account::{
-    self as records, Attempt, DiskAttempts, Record, Store, machine_tag, path, recovery_tie, valid,
+    self as records, Attempt, DiskAttempts, NO_MEMORY, Record, Store, machine_tag, path,
+    recovery_tie, valid,
 };
 use adkos_vault::attempts::Attempts;
 use adkos_vault::items;
 use adkos_vault::keyring::Keyring;
 use adkos_vault::volume::{self as slots, Factor, Sealer};
-use adkos_vault::{AFTER_FIRST_UNLOCK, COST, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM};
+use adkos_vault::{AFTER_FIRST_UNLOCK, COST, KEY, Key, RECOVERY, Refused, UNLOCKED, WRAP_RANDOM};
 use adkos_wire::{self as wire, Kind, status};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -88,6 +90,9 @@ const NOT_HELD: Failure = "release index not held";
 const NOT_GENUINE: Failure = "tpm not genuine";
 /// The TPM refused to create its endorsement key, or answered another one.
 const NO_ENDORSEMENT_KEY: Failure = "no endorsement key";
+/// A TPM that may be a chip of its own did not show, in `strict`, that its
+/// endorsement key is a manufacturer's (see [`tpm::verdict`]).
+const UNPROVEN_TPM: Failure = "tpm unproven";
 /// Why the machine secret is withheld after the disk opened: an update
 /// raised the values the loader enforces, and the TPM's release index could
 /// not be raised to them.
@@ -390,21 +395,11 @@ impl Tpm {
 
     /// The storage primary of the profile a seal on `hash` takes, once the
     /// TPM proves that it holds it beside its endorsement key (see
-    /// [`Self::prove_with_endorsement`]). A TPM that makes no endorsement
-    /// key cannot be checked: the seal goes on with a warning, while a
-    /// failed proof stops it.
-    fn proved_primary(&mut self, hash: Hash) -> Result<Pinned, Failure> {
+    /// [`Self::prove_with_endorsement`]), in the boot's `mode`.
+    fn proved_primary(&mut self, hash: Hash, mode: Mode) -> Result<Pinned, Failure> {
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
-        let mut proved = self.prove_with_endorsement(&primary);
-        if proved == Err(NO_ENDORSEMENT_KEY) {
-            report(if self.may_be_a_chip {
-                "users tpm unverified chip=maybe reason=no endorsement key"
-            } else {
-                "users tpm unverified chip=no reason=no endorsement key"
-            });
-            proved = Ok(());
-        }
+        let proved = self.prove_with_endorsement(&primary, mode);
         let _ = self.call(&adkos_tpm::flush(primary.handle));
         proved.map(|()| Pinned {
             profile,
@@ -413,17 +408,66 @@ impl Tpm {
     }
 
     /// Proves that `primary` lives in the TPM that holds the endorsement
-    /// key. Until the key's certificate is checked against its manufacturer,
-    /// which is to be done once the key is parsed here, this proves nothing
-    /// against a device that answers for the whole TPM with a key of its own.
-    fn prove_with_endorsement(&mut self, primary: &adkos_tpm::Primary) -> Result<(), Failure> {
+    /// key, and, for a TPM that may be a chip of its own, that the key is a
+    /// manufacturer's, as [`tpm::verdict`] requires in `mode`. A firmware
+    /// TPM, which has no bus to answer for it on, is not asked for the key's
+    /// certificate; one of either kind that makes no endorsement key is
+    /// judged as `tpm::verdict` says.
+    fn prove_with_endorsement(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        mode: Mode,
+    ) -> Result<(), Failure> {
         let answer = self.call(&endorsement::endorsement_key())?;
-        let handle = adkos_tpm::handle(&answer).map_err(|_| NO_ENDORSEMENT_KEY)?;
-        let proved = endorsement::endorsement_primary(&answer)
-            .map_err(|_| NO_ENDORSEMENT_KEY)
-            .and_then(|key| self.activate(primary, &key));
+        let Ok(handle) = adkos_tpm::handle(&answer) else {
+            return self.judge(mode, Err(NO_ENDORSEMENT_KEY));
+        };
+        let proved = match endorsement::endorsement_primary(&answer) {
+            Ok(key) => self
+                .check_endorsement(&key, mode)
+                .and_then(|()| self.activate(primary, &key)),
+            Err(_) => self.judge(mode, Err(NO_ENDORSEMENT_KEY)),
+        };
         let _ = self.call(&adkos_tpm::flush(handle));
         proved
+    }
+
+    /// Checks the certificate of the endorsement key `key` against the
+    /// manufacturers' CAs, with the code `mode` allows, when the TPM may be
+    /// a chip of its own.
+    fn check_endorsement(&mut self, key: &adkos_tpm::Primary, mode: Mode) -> Result<(), Failure> {
+        if !self.may_be_a_chip {
+            return Ok(());
+        }
+        let shown = tpm::read_certificate(|command| self.call(command))?.and_then(|der| {
+            let checks = tpm::certificate_checks(mode);
+            genuine::check(&der, &key.point, manufacturers::CAS, &[], checks)
+                .map_err(tpm::refusal_reason)
+        });
+        self.judge(mode, shown)
+    }
+
+    /// Whether a seal may go on once the TPM `shown` that its endorsement
+    /// key is a manufacturer's, or why not (see [`tpm::verdict`]), and says
+    /// why on the console when it is not shown.
+    fn judge(&self, mode: Mode, shown: Result<genuine::Proof, Failure>) -> Result<(), Failure> {
+        let verdict = tpm::verdict(self.may_be_a_chip, mode, shown);
+        let chip = if self.may_be_a_chip { "maybe" } else { "no" };
+        match verdict {
+            Ok(None) => Ok(()),
+            Ok(Some(reason)) => {
+                report(&alloc::format!(
+                    "users tpm unverified chip={chip} reason={reason}"
+                ));
+                Ok(())
+            }
+            Err(reason) => {
+                report(&alloc::format!(
+                    "users tpm refused chip={chip} reason={reason}"
+                ));
+                Err(UNPROVEN_TPM)
+            }
+        }
     }
 
     /// Makes a random credential for the endorsement key `key`, bound to
@@ -1154,6 +1198,16 @@ impl Files {
         }
     }
 
+    /// Whether `files` serves the volume it was answered: it ends, closing
+    /// its channel, when the volume does not mount or is out of step with
+    /// the boot counter.
+    fn serving(&self) -> Result<(), Failure> {
+        match Self::check(file::list(self.0, "/", 0, |_| {})) {
+            Err(failure @ "no storage") => Err(failure),
+            _ => Ok(()),
+        }
+    }
+
     fn directory(&self, path: &str) -> Result<(), Failure> {
         match Self::check(file::new(self.0, path, true)) {
             Ok(()) | Err("exists") => Ok(()),
@@ -1732,7 +1786,8 @@ impl Service {
             .with_key(wire::Bytes(&built.key))
             .with_header(wire::Bytes(&built.header))
             .with_epoch(built.epoch);
-        if let Err(failure) = answer_files(&request, &response) {
+        let answered = answer_files(&request, &response).and_then(|()| self.files.serving());
+        if let Err(failure) = answered {
             return self.fail(failure);
         }
         let machine = self.mounted(&built.sealed, &built.auth, Ok(built.machine));
@@ -1882,8 +1937,9 @@ impl Service {
             .with_epoch(resealed.epoch)
             .with_header(wire::Bytes(&resealed.header))
             .with_adopt(resealed.adopt);
-        let answered =
-            answer_files(&locked.request, &response).and_then(|()| self.answer_advance());
+        let answered = answer_files(&locked.request, &response)
+            .and_then(|()| self.answer_advance())
+            .and_then(|()| self.files.serving());
         if let Err(failure) = answered {
             return self.fail(failure);
         }
@@ -1985,15 +2041,23 @@ impl Service {
         if self.disk_attempts.waiting(clock()) {
             return Err("too many attempts, wait");
         }
-        let opened = slots::parse_code(typed.as_bytes()).and_then(|code| {
-            slots::open(header, Factor::Recovery, &code, &[], COST).map(|key| Opened { key, code })
-        });
-        let Some(opened) = opened else {
-            self.disk_attempts.failed(clock());
-            return Err("wrong password");
-        };
-        self.disk_attempts.succeeded();
-        Ok(opened)
+        let opened = slots::parse_code(typed.as_bytes())
+            .ok_or(Refused::Wrong)
+            .and_then(|code| {
+                slots::open(header, Factor::Recovery, &code, &[], COST)
+                    .map(|key| Opened { key, code })
+            });
+        match opened {
+            Ok(opened) => {
+                self.disk_attempts.succeeded();
+                Ok(opened)
+            }
+            Err(Refused::NoMemory) => Err(short_of_memory()),
+            Err(Refused::Wrong) => {
+                self.disk_attempts.failed(clock());
+                Err("wrong password")
+            }
+        }
     }
 
     /// Prepares the mounted volume for accounts and caps the TPM, once the
@@ -2091,7 +2155,8 @@ impl Service {
     }
 
     /// Answers `files` with the key and the boot counter, then its request
-    /// to move the counter on. A disk opened by the recovery code while the
+    /// to move the counter on, and opens the disk once `files` serves the
+    /// volume. A disk opened by the recovery code while the
     /// TPM does not release the secret, but cannot be sealed again (see
     /// [`Locked::resealable`]), is not checked against the counter, and its
     /// accounts stay unavailable.
@@ -2114,11 +2179,10 @@ impl Service {
                 response = response.with_header(wire::Bytes(header));
             }
             answer_files(&locked.request, &response)?;
-            if epoch == 0 {
-                Ok(())
-            } else {
-                self.answer_advance()
+            if epoch != 0 {
+                self.answer_advance()?;
             }
+            self.files.serving()
         });
         if let Err(failure) = answered {
             if epoch.is_err() {
@@ -2282,7 +2346,7 @@ impl Service {
         let (writer, proved) = match kept {
             Some((kept, pinned)) => (kept, Some(pinned.ok_or(NOT_HELD)?)),
             None => self
-                .proved_writer(boot.hash)
+                .proved_writer(boot.hash, boot.mode)
                 .map(|(writer, proved)| (writer, Some(proved)))?,
         };
         let release = adkos_tpm::Requirement {
@@ -2323,9 +2387,9 @@ impl Service {
     /// on `hash`, once the TPM proves that it holds that primary beside its
     /// endorsement key, and the primary as proved: a first seal goes to no
     /// other.
-    fn proved_writer(&mut self, hash: Hash) -> Result<(Writer, Pinned), Failure> {
+    fn proved_writer(&mut self, hash: Hash, mode: Mode) -> Result<(Writer, Pinned), Failure> {
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let proved = tpm.proved_primary(hash)?;
+        let proved = tpm.proved_primary(hash, mode)?;
         Ok((self.new_writer(&proved)?, proved))
     }
 
@@ -2383,7 +2447,13 @@ impl Service {
             password: password.as_bytes(),
             machine,
         };
-        records::check(&self.files, &mut self.attempts, clock, attempt, COST)
+        records::check(&self.files, &mut self.attempts, clock, attempt, COST).map_err(|failure| {
+            if failure == NO_MEMORY {
+                short_of_memory()
+            } else {
+                failure
+            }
+        })
     }
 
     /// Wraps `key` under `password` with `machine` and under the recovery
@@ -2542,12 +2612,17 @@ impl Service {
         }
         let (_, sealed, slots) = slots::unpack(header).ok_or("tampered")?;
         let machine = (!sealed.is_empty()).then_some(machine);
-        if !slots::proves_owner(slots, typed.as_bytes(), machine, COST) {
-            self.disk_attempts.failed(clock());
-            return Err("wrong password");
+        match slots::proves_owner(slots, typed.as_bytes(), machine, COST) {
+            Ok(()) => {
+                self.disk_attempts.succeeded();
+                Ok(())
+            }
+            Err(Refused::NoMemory) => Err(short_of_memory()),
+            Err(Refused::Wrong) => {
+                self.disk_attempts.failed(clock());
+                Err("wrong password")
+            }
         }
-        self.disk_attempts.succeeded();
-        Ok(())
     }
 
     /// Checks that `typed` is the account's own password or proves the
@@ -2811,7 +2886,9 @@ fn refuse_files(request: &wire::Header) {
 
 /// The volume key that `typed` opens: as the disk password or a server's
 /// secret, with the TPM's secret when the header holds one, or as the
-/// recovery code when it parses as one.
+/// recovery code when it parses as one. A code tried after the PIN slot
+/// refused it is wrong even when the recovery slot had no memory, since the
+/// PIN slot may have checked it: a checked guess is always counted.
 fn unlock_volume(locked: &Locked, typed: &str) -> Result<Secret<Key>, Failure> {
     let (_, sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
     let code = slots::parse_code(typed.as_bytes()).map(Zeroizing::new);
@@ -2822,18 +2899,23 @@ fn unlock_volume(locked: &Locked, typed: &str) -> Result<Secret<Key>, Failure> {
         locked
             .machine
             .as_ref()
-            .ok()
+            .map_err(|_| Refused::Wrong)
             .and_then(|machine| slots::open(header, Factor::TpmPin, &pin[..], machine, COST))
     };
-    let key = by_pin.or_else(|| {
-        let code = code.as_ref()?;
-        slots::open(header, Factor::Recovery, &code[..], &[], COST)
-    });
+    let key = match (by_pin, code.as_ref()) {
+        (Err(Refused::Wrong), Some(code)) => {
+            slots::open(header, Factor::Recovery, &code[..], &[], COST).map_err(|_| Refused::Wrong)
+        }
+        (by_pin, _) => by_pin,
+    };
     match key {
-        Some(key) => Ok(key),
-        None if code.is_none() && locked.machine == Err("boot options") => Err("boot options"),
-        None if code.is_none() && locked.machine.is_err() => Err("tpm changed"),
-        None => Err("wrong password"),
+        Ok(key) => Ok(key),
+        Err(Refused::NoMemory) => Err(short_of_memory()),
+        Err(Refused::Wrong) if code.is_none() && locked.machine == Err("boot options") => {
+            Err("boot options")
+        }
+        Err(Refused::Wrong) if code.is_none() && locked.machine.is_err() => Err("tpm changed"),
+        Err(Refused::Wrong) => Err("wrong password"),
     }
 }
 
@@ -3188,6 +3270,13 @@ fn report(text: &str) {
     let _ = write(CONSOLE, text.as_bytes());
 }
 
+/// Says that a secret went unchecked for want of memory, which is neither
+/// a right nor a wrong one and counts as no attempt, and answers why.
+fn short_of_memory() -> Failure {
+    report("users had no memory to check the secret; it counts as no attempt, try again");
+    NO_MEMORY
+}
+
 /// Writes to the console log whether the proof for creating or removing an
 /// account was accepted, before the change is made, and passes the result on.
 fn record(action: &str, name: &str, proved: Result<(), Failure>) -> Result<(), Failure> {
@@ -3283,7 +3372,7 @@ fn serve_one(
     if header.kind != Kind::Request {
         return Ok(());
     }
-    let levels = (account::SINCE, account::SINCE);
+    let levels = protocol::Speaks::levels(account::SINCE, account::SINCE);
     let Some(level) = protocol::accept(channel, wire, &header, body, levels)? else {
         return Ok(());
     };
@@ -3338,11 +3427,12 @@ fn reply(
         Ok(Answer::Claimed(code, session)) => {
             let response = account::ClaimResponse::default()
                 .with_recovery(wire::Text(code))
-                .with_session(wire::Handle(*session));
+                .with_session(wire::Handle::new(*session));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Session(session)) => {
-            let response = account::UnlockResponse::default().with_session(wire::Handle(*session));
+            let response =
+                account::UnlockResponse::default().with_session(wire::Handle::new(*session));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Data(data)) => {

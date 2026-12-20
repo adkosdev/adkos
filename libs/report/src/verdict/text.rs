@@ -14,7 +14,7 @@ use crate::records::Function;
 
 /// The keys of the verdict section: whether each install mode would work,
 /// then each minimum the machine misses, with how to fix it.
-pub const VERDICT_KEYS: [&str; 6] = [
+pub const VERDICT_KEYS: &[&str] = &[
     "strict",
     "no-iommu",
     "iommu",
@@ -61,6 +61,10 @@ const fn fix(miss: Miss) -> (&'static str, &'static str) {
             "the firmware did not start the TPM: update the firmware, or turn the TPM off and on again",
         ),
         Miss::TpmSilent => ("tpm", "the TPM did not answer: update the firmware"),
+        Miss::TpmUnproven => (
+            "tpm",
+            "the TPM may be a chip and shows no certificate its maker signs: see ek-chain",
+        ),
     }
 }
 
@@ -113,6 +117,10 @@ fn with_unlisted(mut listed: String, unlisted: usize) -> Option<String> {
         (true, _) => listed = alloc::format!("{unlisted} devices"),
         (false, 0) => {}
         (false, _) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "writing to a `String` never fails"
+            )]
             let _ = write!(listed, " and {unlisted} more");
         }
     }
