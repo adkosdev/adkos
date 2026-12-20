@@ -11,6 +11,11 @@ use super::*;
 type System = super::System<crate::lock::host::Host>;
 
 const ROUNDS: usize = if cfg!(miri) { 1_000 } else { 200_000 };
+
+/// Every how many rounds the fuzzer checks that each channel lists exactly
+/// its waiters. The check locks every channel, which under Miri costs more
+/// than the round itself.
+const WAITERS_EVERY: usize = if cfg!(miri) { 10 } else { 1 };
 const LARGEST_READ: usize = 1 << 20;
 
 const QUEUE_AT: u64 = 0x6000_0000;
@@ -280,7 +285,7 @@ fn random_system_calls_never_panic_or_leak() {
             let placed = system.syscall(id, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
             assert_eq!(placed, Outcome::Return(0));
         }
-        for _ in 0..ROUNDS {
+        for round in 1..=ROUNDS {
             rounds.fetch_add(1, Ordering::Relaxed);
             let caller = random.pick(&[a, b]);
             let mut argument = || {
@@ -319,7 +324,9 @@ fn random_system_calls_never_panic_or_leak() {
                     machine.store(3, given);
                 }
             }
-            assert!(super::tests::waiters_match(&system));
+            if round.is_multiple_of(WAITERS_EVERY) {
+                assert!(super::tests::waiters_match(&system), "round {round}");
+            }
         }
         let ids: Vec<u32> = system.processes.keys().collect();
         for id in ids {
