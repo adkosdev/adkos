@@ -2613,7 +2613,8 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 /// Test mode reads the TPM with questions that change nothing in it, the
 /// machine fits `strict` (and so not `no-iommu`, since it has an IOMMU),
 /// and the report names the TPM's interface, maker, lockout counter and
-/// banks, and replays its event log.
+/// banks, says that its EK certificate chains to a CA `users` trusts, and
+/// replays its event log.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -2628,6 +2629,8 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
         "vendor=",
         "lockout=",
         "banks=sha256",
+        "ek-cert-p256=",
+        "ek-chain=proven",
         "event-log=yes",
         "replay=matches",
     ] {

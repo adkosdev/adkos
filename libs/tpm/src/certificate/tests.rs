@@ -70,8 +70,10 @@ fn the_read_buffer_is_at_least_one_byte_and_at_most_the_largest_certificate() {
         buffer_question()[10..],
         [0, 0, 0, 6, 0, 0, 1, 0x2c, 0, 0, 0, 1]
     );
-    assert_eq!(buffer_max(&buffer_answer(0x12c, 0)), Err(MALFORMED));
-    for value in [1, 2, 512, 1024, u32::from(MAX_SIZE)] {
+    for value in [0, 1, u32::from(MIN_BUFFER) - 1] {
+        assert_eq!(buffer_max(&buffer_answer(0x12c, value)), Err(MALFORMED));
+    }
+    for value in [u32::from(MIN_BUFFER), 512, 1024, u32::from(MAX_SIZE)] {
         assert_eq!(
             buffer_max(&buffer_answer(0x12c, value)),
             Ok(u16::try_from(value).unwrap())
