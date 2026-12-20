@@ -535,40 +535,52 @@ fn ephemeral() -> [u8; 32] {
 }
 
 #[test]
-fn the_salt_session_key_and_mask_match_the_specification() {
-    for model in &MODELS {
-        let hash = model.hash;
-        let (share, salt) = salt(hash, &ephemeral(), &tpm_point()).unwrap();
-        assert_eq!(
-            share[..32],
-            hex("dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180")[..]
-        );
-        assert_eq!(salt, hex(model.salt));
-        let size = hash.size();
-        let key = session_key(hash, &salt, &vec![3; size], &vec![4; size]);
-        assert_eq!(key, hex(model.key));
-        assert_eq!(
-            kdfa(hash, &[7; 32], b"XOR", &[1; 16], &[2; 16], 40),
-            hex(model.mask)
-        );
-        assert_eq!(
-            kdfa(hash, &[7; 200], b"XOR", &[1; 16], &[2; 16], 40),
-            hex(model.long_key_mask)
-        );
-        let session = Session {
-            handle: 0x0300_0000,
-            hash,
-            key,
-            nonce: vec![3; size],
-        };
-        answers_are_checked_and_decrypted(&session, model);
-        requests_carry_the_hmac(&session, model);
-        assert_eq!(salt_of_point_off_the_curve(hash), None);
-    }
+fn the_salt_session_key_and_mask_match_the_specification_with_sha256() {
+    salt_session_key_and_mask_match(&MODELS[0]);
+}
+
+#[test]
+fn the_salt_session_key_and_mask_match_the_specification_with_sha384() {
+    salt_session_key_and_mask_match(&MODELS[1]);
+}
+
+#[test]
+fn policy_auth_value_is_encoded_as_the_specification_says() {
     assert_eq!(
         policy_auth_value(0x0300_0000),
         hex("80010000000e0000016b03000000")
     );
+}
+
+/// One test per model, so each stays within Miri's time.
+fn salt_session_key_and_mask_match(model: &Model) {
+    let hash = model.hash;
+    let (share, salt) = salt(hash, &ephemeral(), &tpm_point()).unwrap();
+    assert_eq!(
+        share[..32],
+        hex("dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180")[..]
+    );
+    assert_eq!(salt, hex(model.salt));
+    let size = hash.size();
+    let key = session_key(hash, &salt, &vec![3; size], &vec![4; size]);
+    assert_eq!(key, hex(model.key));
+    assert_eq!(
+        kdfa(hash, &[7; 32], b"XOR", &[1; 16], &[2; 16], 40),
+        hex(model.mask)
+    );
+    assert_eq!(
+        kdfa(hash, &[7; 200], b"XOR", &[1; 16], &[2; 16], 40),
+        hex(model.long_key_mask)
+    );
+    let session = Session {
+        handle: 0x0300_0000,
+        hash,
+        key,
+        nonce: vec![3; size],
+    };
+    answers_are_checked_and_decrypted(&session, model);
+    requests_carry_the_hmac(&session, model);
+    assert_eq!(salt_of_point_off_the_curve(hash), None);
 }
 
 fn answers_are_checked_and_decrypted(session: &Session, model: &Model) {
