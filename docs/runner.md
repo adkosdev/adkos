@@ -102,8 +102,9 @@ runner's 45-minute job. A new test that needs more than five minutes under
 Miri gets its line in `xtask/miri-times.txt` in the same pull request,
 and none may list more than 600 seconds, a third of that cap, or it
 shrinks its cases under `cfg(miri)`. The run also fails, naming the test,
-when a test takes more than twice its listed time, or more than 100 seconds
-if the file does not list it, so the change that slows a test records its
+when a test takes more than twice its listed time (counted as at least 100
+seconds, since shorter tests vary up to three times between runners), or
+more than 100 seconds if the file does not list it, so the change that slows a test records its
 new time from that run's report instead of leaving it to reach its limit
 in a later change.
 The shared setup action (`.github/actions/setup`) first prints the
