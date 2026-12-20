@@ -95,7 +95,9 @@ the disk still opens with its password alone, until roadmap item 11 refuses it.
 
 A normal boot in the default `strict` mode keeps every security rule with no
 exception, even if that leaves some hardware unused; the `no-iommu` install
-mode ([modes](docs/installer.md#modes)) drops the IOMMU alone, and says so. The `selftest` boot option is test mode, for diagnosis
+mode ([modes](docs/installer.md#modes)) drops the IOMMU alone, and the
+`unproven-tpm` mode keeps it but takes a TPM that cannot prove it is genuine,
+such as Intel's before its 11th generation; both say so. The `selftest` boot option is test mode, for diagnosis
 only: it warns that it is not secure, opens no disk or account, relaxes the DMA
 rules to run on more machines and reports which devices needed it
 ([self-test](docs/boot/self-test.md#self-test)).
@@ -176,7 +178,7 @@ cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
-cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, and a reset, a power cut, a second cut while the disk recovers, a stop of up to 30 s or a slow disk at some moment)
+cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, and a reset, a power cut, a second cut while the disk recovers, a stop of up to 30 s, a slow disk, rotten bits or a failing sector on the disk)
 cargo xtask bench net                      # measure the network against the system's echo: round trips, transactions, throughput
 ```
 

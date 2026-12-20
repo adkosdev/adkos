@@ -408,7 +408,7 @@ pub fn read_certificate(
 
 /// What the test mode's report says of the EK certificate `der`: whether
 /// it chains to the manufacturers' CAs (`proven` when `strict` takes it,
-/// `unproven` when only `no-iommu` does, or why neither does), checked
+/// `unproven` when only `no-iommu` and `unproven-tpm` do, or why none does), checked
 /// against the key it names, since test mode makes no EK, so it shows the
 /// chain and not that the TPM holds the key; and when it is not proven,
 /// the name of the CA that issued it ([`issuer_text`]), which says which
@@ -448,12 +448,12 @@ pub fn issuer_text(name: &str) -> String {
 
 /// The code that may check the chain of a TPM's EK certificate in `mode`:
 /// only proved code in `strict`, and also code not proved yet in
-/// `no-iommu`, which gives what security it can.
+/// `no-iommu` and `unproven-tpm`, which give what security they can.
 #[must_use]
 pub const fn certificate_checks(mode: Mode) -> Checks {
     match mode {
         Mode::Strict => Checks::Proven,
-        Mode::NoIommu => Checks::AlsoUnproven,
+        Mode::NoIommu | Mode::UnprovenTpm => Checks::AlsoUnproven,
     }
 }
 
@@ -470,14 +470,26 @@ pub const fn refusal_reason(refused: Refusal) -> Failure {
     }
 }
 
+/// The mode the TPM says the loader `measured` into PCR 13, once it is the
+/// mode the kernel says the loader `named`: the TPM's word alone is not
+/// enough, as a device answering for it on its bus could name a mode that
+/// takes an unproven TPM on a `strict` disk.
+pub fn installed_mode(measured: Mode, named: Option<Mode>) -> Result<Mode, Failure> {
+    match named {
+        Some(named) if named == measured => Ok(measured),
+        Some(_) => Err("mode not measured"),
+        None => Err("mode unknown"),
+    }
+}
+
 /// Whether a first seal may go to a TPM, in `mode`, once its EK
 /// certificate `shown` the [`Proof`] that it is a manufacturer's, or why it
 /// did not. Proved code's proof seals as is (`Ok(None)`). For a TPM that
 /// may be a chip of its own ([`may_be_a_chip`]), anything less refuses in
 /// `strict` with its reason (`Err`), since a device on the TPM's bus could
 /// be answering for it, and seals with that reason as a warning in
-/// `no-iommu` (`Ok(Some)`). A firmware TPM, with no bus to answer for it
-/// on, only warns.
+/// `no-iommu` and `unproven-tpm` (`Ok(Some)`). A firmware TPM, with no bus
+/// to answer for it on, only warns.
 pub const fn verdict(
     may_be_a_chip: bool,
     mode: Mode,
@@ -490,7 +502,7 @@ pub const fn verdict(
     };
     match (may_be_a_chip, mode) {
         (true, Mode::Strict) => Err(reason),
-        (true, Mode::NoIommu) | (false, _) => Ok(Some(reason)),
+        (true, Mode::NoIommu | Mode::UnprovenTpm) | (false, _) => Ok(Some(reason)),
     }
 }
 
@@ -525,7 +537,7 @@ mod tests {
 
     use super::{
         ACPI_STARTED_TPM, CONTROL_SHIFT, CRB_TPM, FIFO_TPM, certificate_checks, crb_locality,
-        may_be_a_chip, refusal_reason, verdict,
+        installed_mode, may_be_a_chip, refusal_reason, verdict,
     };
     use super::{
         Failure, NO_CERTIFICATE, UNREADABLE_CERTIFICATE, chain_report, issuer_text,
@@ -570,17 +582,33 @@ mod tests {
     }
 
     #[test]
-    fn no_iommu_seals_with_a_warning_without_a_proven_certificate() {
-        assert_eq!(verdict(true, Mode::NoIommu, Ok(Proof::Proven)), Ok(None));
-        assert_eq!(
-            verdict(true, Mode::NoIommu, Ok(Proof::Unproven)),
-            Ok(Some("unproven signature"))
-        );
-        assert_eq!(
-            verdict(true, Mode::NoIommu, Err("no endorsement key")),
-            Ok(Some("no endorsement key"))
-        );
-        assert_eq!(certificate_checks(Mode::NoIommu), Checks::AlsoUnproven);
+    fn a_tpm_cannot_name_another_mode_than_the_loader() {
+        for named in Mode::ALL {
+            assert_eq!(installed_mode(named, Some(named)), Ok(named));
+            assert_eq!(installed_mode(named, None), Err("mode unknown"));
+            for measured in Mode::ALL.into_iter().filter(|&mode| mode != named) {
+                assert_eq!(
+                    installed_mode(measured, Some(named)),
+                    Err("mode not measured")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_modes_besides_strict_seal_with_a_warning_without_a_proven_certificate() {
+        for mode in [Mode::NoIommu, Mode::UnprovenTpm] {
+            assert_eq!(verdict(true, mode, Ok(Proof::Proven)), Ok(None));
+            assert_eq!(
+                verdict(true, mode, Ok(Proof::Unproven)),
+                Ok(Some("unproven signature"))
+            );
+            assert_eq!(
+                verdict(true, mode, Err("no endorsement key")),
+                Ok(Some("no endorsement key"))
+            );
+            assert_eq!(certificate_checks(mode), Checks::AlsoUnproven);
+        }
     }
 
     #[test]

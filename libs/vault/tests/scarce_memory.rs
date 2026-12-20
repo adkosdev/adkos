@@ -10,14 +10,15 @@ use adkos_crypto::Cost;
 use adkos_vault::volume::{self, Factor};
 use adkos_vault::{Refused, WRAP_RANDOM};
 
+/// The least memory Argon2id takes, since every run is slow under Miri.
 const COST: Cost = Cost {
-    memory_kib: 64,
+    memory_kib: 8,
     passes: 1,
 };
 const KEY: [u8; adkos_vault::KEY] = [7; adkos_vault::KEY];
 const PIN: &[u8] = b"pin4adkos";
 /// A block this large or larger is one Argon2id run's memory.
-const LARGE: usize = 32 * 1024;
+const LARGE: usize = 8 * 1024;
 
 /// Grants [`LARGE_LEFT`] more large blocks, then refuses them.
 struct Scarce;
