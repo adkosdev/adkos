@@ -19,7 +19,7 @@ const NOT_TESTED: &str = "Not tested yet";
 /// a count in millions written with `_` separators.
 const ABSURD: &[&str] = &["::MAX", "_000_000"];
 /// Limits listed without their extreme tests. Lower it as tests land.
-const UNTESTED: usize = 113;
+const UNTESTED: usize = 91;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Row {
@@ -225,19 +225,14 @@ fn non_test_lines(source: &str) -> Vec<&str> {
 
 /// The `.rs` files under `directory`, leaving out test files and folders.
 fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
-    let mut files = Vec::new();
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name == "tests" || name == "tests.rs" || name == "target" {
-            continue;
-        }
-        if path.is_dir() {
-            files.extend(rust_files(&path)?);
-        } else if name.ends_with(".rs") {
-            files.push(path);
-        }
-    }
+    let is_test = |file: &std::path::PathBuf| {
+        file.strip_prefix(directory)
+            .unwrap_or(file)
+            .iter()
+            .any(|part| part == "tests" || part == "tests.rs")
+    };
+    let mut files = crate::size::rust_files(directory)?;
+    files.retain(|file| !is_test(file));
     Ok(files)
 }
 

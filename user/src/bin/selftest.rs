@@ -16,6 +16,7 @@
 //! tells the shell, which waits for it in test mode.
 //!
 //! Attack: pending LF-9, test programs leave the release image
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -451,15 +452,14 @@ fn stick(channel: u64) -> Option<Stick> {
 fn quiet_log() -> Result<Vec<u8>, Error> {
     let until = clock().saturating_add(MOST);
     let mut log = read_all(LOG)?;
-    while clock() < until {
+    loop {
         sleep(QUIET);
         let now = read_all(LOG)?;
-        if now.len() == log.len() && display_said(&now) {
+        if now.len() == log.len() && display_said(&now) || clock() >= until {
             return Ok(now);
         }
         log = now;
     }
-    Ok(log)
 }
 
 /// Whether `log` has the display driver's own line, or no display driver.

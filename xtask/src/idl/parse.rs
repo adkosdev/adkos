@@ -1,6 +1,6 @@
 //! Lexer and recursive-descent parser for `.adl` files.
 
-use super::Error;
+use super::{Error, NAMED};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scalar {
@@ -190,6 +190,9 @@ pub struct Protocol {
     pub docs: Vec<String>,
     pub name: String,
     pub id: u64,
+    /// The reverse-domain name of a third-party protocol, whose `id` is
+    /// then `NAMED`.
+    pub named: Option<String>,
     pub since: u64,
     pub decls: Vec<Decl>,
     pub at: Position,
@@ -205,6 +208,7 @@ pub struct Position {
 enum Token {
     Word(String),
     Number(u64),
+    Text(String),
     Doc(String),
     Punct(&'static str),
     End,
@@ -237,6 +241,14 @@ fn lex(source: &str) -> Result<Vec<(Token, Position)>, Error> {
             }
             if rest.starts_with("//") {
                 break;
+            }
+            if let Some(quoted) = rest.strip_prefix('"') {
+                let len = quoted
+                    .find('"')
+                    .ok_or_else(|| Error::at(at, "the text has no closing `\"`".into()))?;
+                tokens.push((Token::Text(quoted[..len].to_owned()), at));
+                rest = &quoted[len + 1..];
+                continue;
             }
             if let Some(punct) = PUNCTUATION.iter().find(|punct| rest.starts_with(**punct)) {
                 tokens.push((Token::Punct(punct), at));
@@ -314,6 +326,7 @@ impl Parser {
         let found = match self.peek() {
             Token::Word(word) => format!("`{word}`"),
             Token::Number(number) => format!("`{number}`"),
+            Token::Text(text) => format!("{text:?}"),
             Token::Doc(_) => "a doc comment".to_owned(),
             Token::Punct(punct) => format!("`{punct}`"),
             Token::End => "the end of the file".to_owned(),
@@ -440,7 +453,12 @@ impl Parser {
         }
         let name = self.word()?;
         self.expect("=")?;
-        let id = self.number()?;
+        let (id, named) = match self.peek() {
+            Token::Number(id) => (*id, None),
+            Token::Text(named) => (u64::from(NAMED), Some(named.clone())),
+            _ => return Err(self.unexpected("a number or a quoted name")),
+        };
+        self.bump();
         let since = self
             .since()?
             .ok_or_else(|| self.unexpected("`@since(<level>)` on the protocol"))?;
@@ -453,6 +471,7 @@ impl Parser {
             docs,
             name,
             id,
+            named,
             since,
             decls,
             at,

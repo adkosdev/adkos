@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 mod cpu;
 mod devices;
 mod display;
-mod proofs;
+mod evidence;
 pub mod records;
 mod spread;
 #[cfg(test)]
@@ -34,7 +34,7 @@ mod verdict;
 pub use cpu::{CPU_KEYS, cpu};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
-pub use proofs::{PROOF_KEYS, proofs};
+pub use evidence::{PROOF_KEYS, proofs};
 pub use spread::{MOST_SHOWN, NEAR_PERCENT, REPETITIONS, SLOW_TIMES, Spread};
 pub use timing::{MEMORY_KEYS, TIMING_KEYS, memory, round_trips, timing};
 pub use tpm::{TPM_KEYS, tpm_interface};
@@ -100,7 +100,8 @@ pub enum Section {
     /// The keys of `CPU_KEYS`: the processor's vendor, model, microcode and
     /// what it offers.
     Cpu,
-    /// The keys of `TIMING_KEYS`: the clock, the timer's rate, how long
+    /// The keys of `TIMING_KEYS`: the clock, the timer's rate, the TSC's
+    /// rate with who reported and measured it, how long
     /// each boot stage took and what `selftest` measures with the cycle
     /// counter.
     Timing,

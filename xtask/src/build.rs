@@ -52,7 +52,7 @@ const USER_PROGRAMS: &[&str] = &[
 /// Programs only the boot scenarios run, left out of an image that ships.
 const SCENARIO_PROGRAMS: &[&str] = &["shout", "fetch", "crowd"];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
-    --cfg chacha20_backend=\"soft\"";
+    --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\"";
 
 struct Artifact {
     package: &'static str,
@@ -620,7 +620,8 @@ fn initrd(
         .iter()
         .map(|(name, data)| (*name, data.as_slice()))
         .collect();
-    Ok(adkos_initrd::archive(&files))
+    adkos_initrd::archive(&files)
+        .map_err(|error| format!("the initrd cannot hold the programs: {error:?}").into())
 }
 
 /// The commit the workspace is at, in 12 hex digits, and `clean` or

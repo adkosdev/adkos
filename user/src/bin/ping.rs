@@ -52,6 +52,7 @@ fn hello(buffer: &mut [u8; MAX_MESSAGE]) -> Option<u32> {
     let range = Hello {
         min: echo::SINCE,
         max: echo::SINCE,
+        name: None,
     };
     protocol::send_with(CHANNEL, |bytes, handles| {
         message(header, &range, 0, bytes, handles)

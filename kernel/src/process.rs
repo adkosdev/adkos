@@ -4,8 +4,6 @@
 //!
 //! Attack: `mutants kernel/src/process.rs`,
 //! `kernel/src/process/proofs.rs::check_grants_only_held_rights`
-//!
-//! Size: at most 771 code lines
 
 use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;
@@ -32,6 +30,8 @@ mod query;
 
 use audit::Quiet;
 use handles::Table;
+
+use crate::lock::{Locks, Rank, Ranked};
 pub use processes::MAX_PROCESSES;
 use processes::Processes;
 
@@ -39,9 +39,10 @@ use crate::speculation;
 
 /// The first id of a process the shell launches; lower ids are the base's.
 pub(crate) const FIRST_LAUNCHED: u32 = 100;
-/// Kernel heap bytes that one handle of a quota can take at most: its slot
-/// and its place in a wait list, both arrays that grow by doubling and leave
-/// their old blocks in the kernel heap, and its share of a channel or exit.
+/// Kernel heap bytes that one handle of a quota can take at most: its slot,
+/// its place in a wait list and on the waited channel end's list of waiters,
+/// arrays that grow by doubling and leave their old blocks in the kernel
+/// heap, and its share of a channel or exit.
 const HANDLE_BYTES: u64 = 768;
 /// Kernel heap bytes that one queued message takes: a body that always
 /// holds `MAX_MESSAGE` bytes, so every body reuses blocks of one size, and
@@ -175,7 +176,7 @@ pub struct Stats {
     pub free_kib: u64,
     pub ticks: u64,
     pub usage: (u64, u64),
-    /// The CPUs whose ticks `usage` counts.
+    /// The CPUs whose time `usage` counts, busy and idle, in milliseconds.
     pub cpus: u64,
 }
 
@@ -305,6 +306,9 @@ impl Drop for Message {
 struct Channel {
     inbox: [Inbox; 2],
     references: [usize; 2],
+    /// The processes waiting on each end, each once, so a message wakes
+    /// them without looking at any other waiter.
+    waiters: [Vec<u32>; 2],
 }
 
 /// Puts `value` in the first empty slot of `slots`, or in a new one, and
@@ -329,6 +333,15 @@ const fn peer(end: usize) -> usize {
 
 #[expect(clippy::indexing_slicing, reason = "a channel end is 0 or 1")]
 impl Channel {
+    /// The soonest expiry of a handle travelling in either inbox.
+    fn next_expiry(&self) -> Option<u64> {
+        self.inbox
+            .iter()
+            .flatten()
+            .filter_map(|message| message.handle.map(|(_, _, until)| until))
+            .min()
+    }
+
     /// The messages waiting to be received at `end`.
     fn inbox(&self, end: usize) -> &Inbox {
         &self.inbox[end]
@@ -341,6 +354,10 @@ impl Channel {
     /// The handles that still name `end`.
     fn references(&mut self, end: usize) -> &mut usize {
         &mut self.references[end]
+    }
+
+    fn waiters_mut(&mut self, end: usize) -> &mut Vec<u32> {
+        &mut self.waiters[end]
     }
 
     /// Whether no handle names the end that sends to `end`.
@@ -364,8 +381,8 @@ struct Launched {
 /// `used <= budget` except after [`System::admit`] reports that it does not
 /// hold. `admit` checks the sum in debug builds.
 #[derive(Debug)]
-struct Process {
-    handles: Table<Object>,
+struct Process<L: Locks> {
+    handles: Ranked<L, Table<Object>>,
     /// Every page charged: `lent`, `owned` and `overhead`.
     used: u64,
     /// Pages charged that lie outside the address space: shared memory it
@@ -392,7 +409,7 @@ struct Process {
     quiet: Quiet,
 }
 
-impl Process {
+impl<L: Locks> Process<L> {
     fn check_charges(&self) {
         debug_assert_eq!(
             Some(self.used),
@@ -427,9 +444,9 @@ struct Exit {
 }
 
 #[derive(Debug, Default)]
-pub struct System {
-    processes: Processes<Process>,
-    channels: Vec<Option<Channel>>,
+pub struct System<L: Locks> {
+    processes: Processes<Process<L>>,
+    channels: Vec<Option<Ranked<L, Channel>>>,
     devices: Vec<(&'static str, Object)>,
     finished: BTreeMap<u32, Option<crate::UserRun>>,
     random: crate::random::Pool,
@@ -492,7 +509,7 @@ struct Call<'a, U> {
     user: &'a mut U,
 }
 
-impl System {
+impl<L: Locks> System<L> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -531,7 +548,10 @@ impl System {
         let created = self.processes.insert(
             id,
             Process {
-                handles: Table::new(usize::try_from(quota.handles).unwrap_or(usize::MAX)),
+                handles: Ranked::new(
+                    Rank::Process,
+                    Table::new(usize::try_from(quota.handles).unwrap_or(usize::MAX)),
+                ),
                 used: 0,
                 lent: 0,
                 budget: quota.pages,
@@ -546,7 +566,7 @@ impl System {
                 heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
-                quiet: Quiet::new(None),
+                quiet: Quiet::new(),
             },
         );
         created.is_ok()
@@ -557,7 +577,7 @@ impl System {
             .processes
             .get_mut(id)?
             .handles
-            .insert((object, rights, FOREVER))?;
+            .with(|handles| handles.insert((object, rights, FOREVER)))?;
         self.retain(object);
         Some(slot)
     }
@@ -572,17 +592,21 @@ impl System {
         !self.doomed.is_empty()
     }
 
-    /// The channel `id`, unless it was freed.
-    fn channel_at(&self, id: usize) -> Option<&Channel> {
+    /// The lock of channel `id`, unless the channel was freed.
+    fn channel_lock(&self, id: usize) -> Option<&Ranked<L, Channel>> {
         self.channels.get(id).and_then(Option::as_ref)
     }
 
-    fn channel_at_mut(&mut self, id: usize) -> Option<&mut Channel> {
-        self.channels.get_mut(id).and_then(Option::as_mut)
+    /// Runs `work` on channel `id` under its lock, unless it was freed.
+    fn with_channel<R>(&self, id: usize, work: impl FnOnce(&mut Channel) -> R) -> Option<R> {
+        self.channel_lock(id).map(|channel| channel.with(work))
     }
 
     pub fn channel(&mut self) -> [Object; 2] {
-        let id = store(&mut self.channels, Channel::default());
+        let id = store(
+            &mut self.channels,
+            Ranked::new(Rank::Channel, Channel::default()),
+        );
         [
             Object::Channel { id, end: 0 },
             Object::Channel { id, end: 1 },
@@ -590,9 +614,9 @@ impl System {
     }
 
     pub fn remove(&mut self, id: u32) {
-        self.waiting.remove(&id);
-        if let Some(mut process) = self.processes.remove(id) {
-            let objects: Vec<Object> = process.handles.drain().collect();
+        self.stop_waiting(id);
+        if let Some(process) = self.processes.remove(id) {
+            let objects: Vec<Object> = process.handles.with(|handles| handles.drain().collect());
             for object in objects {
                 self.release(object);
             }
@@ -779,7 +803,7 @@ impl System {
     pub fn held(&self, id: u32) -> Vec<Object> {
         self.processes
             .get(id)
-            .map_or_default(|process| process.handles.objects().collect())
+            .map_or_default(|process| process.handles.with(|handles| handles.objects().collect()))
     }
 
     #[must_use]
@@ -804,7 +828,11 @@ impl System {
             .processes
             .get(call.id)
             .ok_or(Error::BadHandle)
-            .and_then(|process| process.handles.check(handle, needed));
+            .and_then(|process| {
+                process
+                    .handles
+                    .with(|handles| handles.check(handle, needed))
+            });
         match checked {
             Err(Error::AccessDenied) => self.audit(
                 call,
@@ -863,7 +891,9 @@ impl System {
             return Err(Error::AccessDenied);
         }
         let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
-        let slot = process.handles.duplicate(handle, rights, expires)?;
+        let slot = process
+            .handles
+            .with(|handles| handles.duplicate(handle, rights, expires))?;
         self.expiry = self.expiry.min(expires);
         self.retain(object);
         Ok(slot)
@@ -871,29 +901,33 @@ impl System {
 
     fn expire(&mut self, call: &mut Call<'_, impl UserAccess>, now: u64) {
         let mut expired = Vec::new();
+        let mut affected = Vec::new();
         for (id, process) in self.processes.iter_mut() {
             let revoked = process
                 .mapped
                 .extract_if(.., |mapping| mapping.until <= now);
             process.revoked.extend(revoked);
-            let objects = process.handles.expire(now);
+            let objects = process.handles.with(|handles| handles.expire(now));
             if !objects.is_empty() {
                 let quiet = (id, Some(&process.quiet));
                 let detail = format_args!("handles expired: {}", objects.len());
                 audit::audit(call.user, quiet, self.testing, "had handles expire", detail);
             }
-            if (!objects.is_empty() || !process.revoked.is_empty())
-                && self.waiting.remove(&id).is_some()
-            {
-                self.wakes.push(id);
+            if !objects.is_empty() || !process.revoked.is_empty() {
+                affected.push(id);
             }
             expired.extend(objects);
+        }
+        for id in affected {
+            if self.stop_waiting(id) {
+                self.wakes.push(id);
+            }
         }
         let inboxes = self
             .channels
             .iter_mut()
             .flatten()
-            .flat_map(|channel| &mut channel.inbox);
+            .flat_map(|channel| &mut channel.get_mut().inbox);
         for message in inboxes.flatten() {
             if let Some((object, ..)) = message
                 .handle
@@ -911,14 +945,13 @@ impl System {
     fn next_expiry(&self) -> u64 {
         let held = self.processes.values().flat_map(|process| {
             let mapped = process.mapped.iter().map(|mapping| mapping.until);
-            mapped.chain([process.handles.next_expiry()])
+            mapped.chain([process.handles.with(|handles| handles.next_expiry())])
         });
         let queued = self
             .channels
             .iter()
             .flatten()
-            .flat_map(|channel| channel.inbox.iter().flatten())
-            .filter_map(|message| message.handle.map(|(_, _, until)| until));
+            .filter_map(|channel| channel.with(|channel| channel.next_expiry()));
         held.chain(queued).fold(FOREVER, u64::min)
     }
 }

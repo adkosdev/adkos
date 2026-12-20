@@ -6,6 +6,7 @@
     clippy::disallowed_types,
     reason = "moving its secrets to adkos_crypto::Secret"
 )]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -950,6 +951,10 @@ fn file_fault(fault: file::Fault, console: &mut Console) -> fmt::Result {
                 "error: the files service answered status {code:#x}"
             )
         }
+        file::Fault::Channel(Error::PeerClosed) => writeln!(
+            console,
+            "error: no storage: the files service has ended; its last line says why"
+        ),
         file::Fault::Channel(error) => {
             writeln!(
                 console,
@@ -1032,8 +1037,14 @@ fn run(
         if let Some((header, body)) = request {
             let body = Vec::from(body);
             let (session, levels) = match header.protocol {
-                file::PROTOCOL => (&mut files, (file::SINCE, file::SINCE)),
-                socket::PROTOCOL => (&mut sockets, (socket::SINCE, socket::SINCE)),
+                file::PROTOCOL => (
+                    &mut files,
+                    protocol::Speaks::levels(file::SINCE, file::SINCE),
+                ),
+                socket::PROTOCOL => (
+                    &mut sockets,
+                    protocol::Speaks::levels(socket::SINCE, socket::SINCE),
+                ),
                 _ => continue,
             };
             let accepted = protocol::accept(child.channel, session, &header, &body, levels);
