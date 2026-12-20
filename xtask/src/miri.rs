@@ -79,15 +79,13 @@ const TIMES: &str = "xtask/miri-times.txt";
 const LIMIT_FACTOR: u64 = 3;
 
 /// How many times its listed time a test may take before a run whose tests
-/// all passed fails and asks for its time to be measured again: under
-/// `LIMIT_FACTOR`, so a test that slows down is caught in the change that
-/// slows it, not when it reaches its limit in a later one, and above the
-/// spread between runners (at most 1.4 times for tests listed past
-/// `UNLISTED_DRIFT_SECONDS`).
+/// all passed warns and asks for its time to be measured again: under
+/// `LIMIT_FACTOR`, so a test that slows down is named in the change that
+/// slows it, not only when it reaches its limit in a later one.
 const DRIFT_FACTOR: f64 = 2.0;
 
-/// The seconds a test `TIMES` does not list may take before the run asks
-/// for its time to be listed: a third of `DEFAULT_LIMIT_MINUTES`, as
+/// The seconds a test `TIMES` does not list may take before the run warns
+/// and asks for its time to be listed: a third of `DEFAULT_LIMIT_MINUTES`, as
 /// `MAX_SECONDS` is of the longest limit. A listed test counts as taking at
 /// least this long, because shorter tests vary up to three times between
 /// runners, and twice this is still under `DEFAULT_LIMIT_MINUTES`.
@@ -221,7 +219,8 @@ pub fn miri(options: &Options) -> Result {
     let tested = tested.and_then(|()| {
         let junit = read(&report)
             .map_err(|error| format!("{error}: the run left no JUnit report to time its tests"))?;
-        check_drift(&times, &junit_times(&junit)?)
+        warn_drift(&times, &junit_times(&junit)?);
+        Ok(())
     });
     if options.shard.is_some_and(|shard| shard.index > 0) {
         return tested;
@@ -231,18 +230,16 @@ pub fn miri(options: &Options) -> Result {
     tested.and(run(&mut doc_tests))
 }
 
-/// Fails when a test took more than `DRIFT_FACTOR` times its listed time,
-/// naming each such test and how to fix it.
-fn check_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) -> Result {
-    let slow = drifted(times, measured);
-    if slow.is_empty() {
-        return Ok(());
+/// Warns about each test that took more than `DRIFT_FACTOR` times its
+/// listed time, and how to fix it. It does not fail the run: a test's time
+/// under Miri changes up to two and a half times with the tests that share
+/// its runner, too close to `LIMIT_FACTOR` to tell drift from that.
+fn warn_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) {
+    for slow in drifted(times, measured) {
+        println!(
+            "::warning::{slow}: shrink it under cfg(miri), or record its time in {TIMES} with `cargo xtask miri-times`"
+        );
     }
-    Err(format!(
-        "these tests took more than {DRIFT_FACTOR} times their time in {TIMES}:\n{}\nshrink them under cfg(miri), or record their time with `cargo xtask miri-times` on this run's junit.xml",
-        slow.join("\n")
-    )
-    .into())
 }
 
 /// Each measured test slower than `DRIFT_FACTOR` times its listed time (at
@@ -260,7 +257,7 @@ fn drifted(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) -> Vec<String>
                 || "not listed".into(),
                 |listed| format!("listed {listed:.0} s"),
             );
-            (*seconds > allowed).then(|| format!("  {binary} {name}: {seconds:.0} s, {was}"))
+            (*seconds > allowed).then(|| format!("{binary} {name}: {seconds:.0} s, {was}"))
         })
         .collect()
 }
@@ -540,13 +537,12 @@ mod tests {
         assert_eq!(
             drifted(&times, &measured),
             [
-                "  adkos-fs listed: 201 s, listed 100 s",
-                "  adkos-fs short: 201 s, listed 34 s",
-                "  adkos-fs new_and_slow: 101 s, not listed",
+                "adkos-fs listed: 201 s, listed 100 s",
+                "adkos-fs short: 201 s, listed 34 s",
+                "adkos-fs new_and_slow: 101 s, not listed",
             ]
         );
-        assert!(check_drift(&times, &measured[..1]).is_ok());
-        assert!(check_drift(&times, &measured).is_err());
+        assert!(drifted(&times, &measured[..1]).is_empty());
     }
 
     #[test]
