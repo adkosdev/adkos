@@ -165,11 +165,13 @@ fn launch_option_sizes_past_the_limit_or_not_whole_words_are_refused() {
 #[test]
 fn only_the_arguments_a_call_reads_may_be_nonzero() {
     use super::call;
-    assert_eq!(call::arguments(call::YIELD), 0);
-    assert_eq!(call::arguments(call::CLOSE), 1);
-    assert_eq!(call::arguments(call::FREE), 2);
-    assert_eq!(call::arguments(call::WAIT), 3);
-    assert_eq!(call::arguments(call::SEND), 4);
+    let read = [
+        1, 3, 3, 1, 0, 4, 4, 0, 3, 2, 3, 4, 4, 0, 2, 1, 3, 1, 4, 4, 0, 1, 1, 0, 1, 2, 4, 4, 4, 4, 1,
+    ];
+    for (number, read) in (0..).zip(read) {
+        assert_eq!(call::arguments(number), read, "call {number}");
+    }
+    assert_eq!(call::arguments(call::UNMAP), 1);
     assert_eq!(call::arguments(u64::MAX), 4);
     assert!(call::unused_are_zero(call::CLOSE, &[u64::MAX, 0, 0, 0]));
     assert!(!call::unused_are_zero(call::CLOSE, &[0, 0, 0, 1]));
