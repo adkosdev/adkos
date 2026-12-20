@@ -1,0 +1,308 @@
+//! Sending and receiving take nothing from the kernel heap once each
+//! sender holds slots for the messages it has in flight: a message travels
+//! in a slot of its sender's, which goes back to the sender when it is
+//! received. This test counts the allocations of whole system calls, made
+//! through the call queue as a program makes them.
+
+use std::alloc::{GlobalAlloc, Layout, System as Heap};
+use std::cell::Cell;
+use std::fmt;
+use std::ops::Range;
+use std::sync::{Mutex, PoisonError};
+
+use adkos_kernel::lock::{Lock, Locks};
+use adkos_kernel::process::{
+    Error, Image, NO_HANDLE, Object, Outcome, Pci, Quota, Rights, Stats, System, UserAccess, call,
+    queue,
+};
+
+std::thread_local! {
+    /// Allocations this thread made while counting, or `None`.
+    static ALLOCATIONS: Cell<Option<u64>> = const { Cell::new(None) };
+    static HELD: Cell<u8> = const { Cell::new(0) };
+}
+
+/// The host heap, counting the allocations of a thread that asks to.
+struct Counting;
+
+fn count() {
+    let next = |count: Option<u64>| count.map(|count| count.wrapping_add(1));
+    ALLOCATIONS
+        .try_with(|count| count.set(next(count.get())))
+        .unwrap_or_default();
+}
+
+// SAFETY: every call goes on to the host heap unchanged; the count only follows it.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count();
+        // SAFETY: the caller's layout goes on to the host heap as it came.
+        unsafe { Heap.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        // SAFETY: `block` came from `alloc`, so from the host heap, with `layout`.
+        unsafe { Heap.dealloc(block, layout) }
+    }
+
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        count();
+        // SAFETY: `block` came from the host heap with `layout`, as the caller promises.
+        unsafe { Heap.realloc(block, layout, size) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+/// How many allocations `work` makes on this thread.
+fn allocations(work: impl FnOnce()) -> u64 {
+    ALLOCATIONS.with(|count| count.set(Some(0)));
+    work();
+    ALLOCATIONS.with(|count| count.replace(None)).unwrap_or(0)
+}
+
+/// The standard mutex as a kernel lock.
+struct Locked<T>(Mutex<T>);
+
+impl<T> fmt::Debug for Locked<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Locked")
+    }
+}
+
+impl<T: Send> Lock<T> for Locked<T> {
+    fn new(value: T) -> Self {
+        Self(Mutex::new(value))
+    }
+
+    fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> R {
+        work(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        self.0.get_mut().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn into_inner(self) -> T {
+        self.0.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Debug, Default)]
+struct Host;
+
+impl Locks for Host {
+    type Of<T: Send> = Locked<T>;
+
+    fn held() -> u8 {
+        HELD.with(Cell::get)
+    }
+
+    fn set_held(ranks: u8) {
+        HELD.with(|held| held.set(ranks));
+    }
+}
+
+const PAGE: usize = 4096;
+const MEMORY_AT: u64 = 0x10_0000;
+/// Each process's call queue, one page.
+const QUEUE_AT: u64 = MEMORY_AT;
+const BODY: u64 = MEMORY_AT + PAGE as u64;
+const RECEIVED: u64 = MEMORY_AT + 2 * PAGE as u64;
+const SIZE: usize = 3 * PAGE;
+const LEN: u64 = 64;
+
+/// User memory of three pages, read and written in place so that it
+/// allocates nothing itself. Both processes share it; each submits its
+/// calls one at a time.
+struct Memory(Vec<u8>);
+
+impl Memory {
+    fn range(&self, address: u64, len: usize) -> Option<Range<usize>> {
+        let start = usize::try_from(address.checked_sub(MEMORY_AT)?).ok()?;
+        let end = start.checked_add(len)?;
+        (end <= self.0.len()).then_some(start..end)
+    }
+
+    /// The address of word `index` of the call queue.
+    const fn queue_word(index: u64) -> u64 {
+        QUEUE_AT.wrapping_add(index.wrapping_mul(8))
+    }
+
+    fn word(&mut self, index: u64) -> u64 {
+        let mut word = [0; 8];
+        assert!(self.read_into(Self::queue_word(index), &mut word));
+        let byte = |word: u64, &byte: &u8| word.wrapping_shl(8) | u64::from(byte);
+        word.iter().rev().fold(0, byte)
+    }
+
+    fn set_word(&mut self, index: u64, value: u64) {
+        assert!(self.write(Self::queue_word(index), &value.to_le_bytes()));
+    }
+
+    /// Makes call `number` through the queue and answers its value.
+    fn call(
+        &mut self,
+        system: &mut System<Host>,
+        id: u32,
+        number: u64,
+        arguments: [u64; 4],
+    ) -> u64 {
+        let submitted = self.word(0);
+        let slot = submitted.wrapping_rem(queue::SLOTS);
+        let entry = queue::SUBMISSIONS.wrapping_add(slot.wrapping_mul(queue::ENTRY_WORDS as u64));
+        let [first, second, third, fourth] = arguments;
+        let words = [submitted, number, first, second, third, fourth];
+        for (offset, word) in (0..).zip(words) {
+            self.set_word(entry.wrapping_add(offset), word);
+        }
+        self.set_word(0, submitted.wrapping_add(1));
+        assert_eq!(
+            system.syscall(id, self, call::SUBMIT, [0; 4]),
+            Outcome::Return(1)
+        );
+        let completed = self.word(3);
+        let slot = completed.wrapping_rem(queue::SLOTS).wrapping_mul(2);
+        let value = self.word(queue::COMPLETIONS.wrapping_add(slot).wrapping_add(1));
+        self.set_word(3, completed.wrapping_add(1));
+        value
+    }
+}
+
+impl UserAccess for Memory {
+    fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
+        self.range(address, len)
+            .and_then(|range| self.0.get(range))
+            .map(<[u8]>::to_vec)
+    }
+
+    fn read_into(&mut self, address: u64, buffer: &mut [u8]) -> bool {
+        let range = self.range(address, buffer.len());
+        let bytes = range.and_then(|range| self.0.get(range));
+        bytes.map(|bytes| buffer.copy_from_slice(bytes)).is_some()
+    }
+
+    fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
+        let range = self.range(address, bytes.len());
+        let place = range.and_then(|range| self.0.get_mut(range));
+        place.map(|place| place.copy_from_slice(bytes)).is_some()
+    }
+
+    fn write_frame(&mut self, _: u64, _: u64, _: &[u8]) {}
+    fn console(&mut self, _: u32, _: &[u8]) {}
+    fn log(&mut self, _: u64, _: usize) -> Vec<u8> {
+        Vec::new()
+    }
+    fn map_device(&mut self, _: u64, _: u64) -> Option<u64> {
+        None
+    }
+    fn map_registers(&mut self, _: u64, _: u64) -> Option<u64> {
+        None
+    }
+    fn port_in(&mut self, _: u16, _: u8) -> u32 {
+        0
+    }
+    fn port_out(&mut self, _: u16, _: u32, _: u8) {}
+    fn map_memory(&mut self, _: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
+        Err(false)
+    }
+    fn map_heap(&mut self, _: u64) -> Option<u64> {
+        None
+    }
+    fn audit(&mut self, _: fmt::Arguments<'_>) {}
+    fn stats(&mut self) -> Stats {
+        Stats {
+            free_kib: 1 << 30,
+            ticks: 0,
+            usage: (0, 0),
+            cpus: 1,
+        }
+    }
+    fn clock(&mut self) -> u64 {
+        0
+    }
+    fn entropy(&mut self, _: &mut adkos_kernel::random::Pool) {}
+    fn interrupted(&mut self, _: u32) -> bool {
+        false
+    }
+    fn share(&mut self, _: u64) -> Option<Vec<u64>> {
+        None
+    }
+    fn map_shared(&mut self, _: &[u64], _: bool) -> Option<u64> {
+        None
+    }
+    fn reserve_shared(&mut self, _: u64, _: u64) -> bool {
+        false
+    }
+    fn release_shared(&mut self, _: u64, _: u64) -> bool {
+        false
+    }
+    fn unmap_heap(&mut self, _: u64, _: u64) -> bool {
+        false
+    }
+    fn held(&mut self) -> u64 {
+        0
+    }
+    fn start(&mut self, _: u32, _: Image, _: u64) -> bool {
+        false
+    }
+    fn blocked_dma(&mut self, _: Pci) -> Result<Option<u64>, Error> {
+        Err(Error::NotFound)
+    }
+}
+
+const CLIENT: u32 = 7;
+const SERVER: u32 = 8;
+const DEPTH: usize = 16;
+
+/// `from` sends `count` messages on its handle 0, then `to` receives them
+/// on its handle 0.
+fn deliver(system: &mut System<Host>, memory: &mut Memory, (from, to): (u32, u32), count: usize) {
+    for _ in 0..count {
+        assert_eq!(
+            memory.call(system, from, call::SEND, [0, BODY, LEN, NO_HANDLE]),
+            LEN
+        );
+    }
+    for _ in 0..count {
+        assert_eq!(
+            memory.call(system, to, call::RECEIVE, [0, BODY, LEN, RECEIVED]),
+            LEN
+        );
+    }
+}
+
+#[test]
+fn round_trips_reuse_the_senders_slots_and_allocate_nothing() {
+    let mut system = System::<Host>::new();
+    let quota = Quota {
+        pages: u64::MAX,
+        handles: 16,
+        messages: 64,
+        programs: 1,
+    };
+    let mut memory = Memory(vec![b'x'; SIZE]);
+    let [client, server] = system.channel();
+    for (id, end) in [(CLIENT, client), (SERVER, server)] {
+        assert!(system.create(id, quota));
+        assert_eq!(
+            system.grant(id, end, Rights::READ.with(Rights::WRITE)),
+            Some(0)
+        );
+        assert_eq!(
+            system.syscall(id, &mut memory, call::QUEUE, [QUEUE_AT, 0, 0, 0]),
+            Outcome::Return(0)
+        );
+    }
+    assert!(matches!(client, Object::Channel { .. }));
+    deliver(&mut system, &mut memory, (CLIENT, SERVER), DEPTH);
+    deliver(&mut system, &mut memory, (SERVER, CLIENT), 1);
+    let made = allocations(|| {
+        for burst in [1, DEPTH, 3, 1] {
+            deliver(&mut system, &mut memory, (CLIENT, SERVER), burst);
+            deliver(&mut system, &mut memory, (SERVER, CLIENT), 1);
+        }
+    });
+    assert_eq!(made, 0);
+}
