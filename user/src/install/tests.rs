@@ -57,7 +57,7 @@ fn a_space_is_typed_as_an_underscore() {
 #[test]
 fn the_data_partition_takes_the_rest_of_the_disk() {
     let (esp, slot) = (4096, 8192);
-    let sectors = 1 << 21;
+    let sectors = 1 << 23;
     let mut entries = [0; installed::TABLE];
     let planned = layout(
         &parts(sectors, esp, slot, [[0; 16]; 5], Mode::Strict).unwrap(),
@@ -76,7 +76,7 @@ fn the_data_partition_takes_the_rest_of_the_disk() {
 #[test]
 fn slot_a_is_confirmed_and_a_larger_slot_is_kept() {
     let uniques = [[0; 16], [1; 16], [2; 16], [3; 16], [4; 16]];
-    let laid = parts(1 << 22, 4096, SLOT_BLOCKS + 1, uniques, Mode::NoIommu).unwrap();
+    let laid = parts(1 << 24, 4096, SLOT_BLOCKS + 1, uniques, Mode::NoIommu).unwrap();
     assert_eq!(laid[2].blocks, SLOT_BLOCKS + 1);
     assert_eq!(laid[3].unique, [3; 16]);
     let slot = Slot::from_attributes(laid[1].attributes);
