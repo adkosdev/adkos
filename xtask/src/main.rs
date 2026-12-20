@@ -1030,18 +1030,18 @@ fn long_properties() -> Result {
         .env("POWER_CUT_MASKS", POWER_CUT_MASKS))
 }
 
-/// Which files are mutated is set in `.cargo/mutants.toml`. The lists of an
-/// earlier run are removed first, so that what is read afterwards is this
-/// run's. A failure names the mutants no test caught.
-/// The heap a process of a mutants run may hold, in KiB. The workspace's
-/// builds and tests all pass within it; a mutant that turns a bound into a loop that allocates
-/// stops at this cap and fails alone, instead of filling the runner's memory
+/// The heap a process of a mutants run may hold on Linux, in KiB. The
+/// workspace's builds and tests all pass within it; a mutant that turns a
+/// bound into a loop that allocates stops at this cap and fails alone, instead of filling the runner's memory
 /// until the runner is stopped and the log that names the mutant is lost.
 const MUTANT_HEAP_KIB: u64 = 4 * 1024 * 1024;
 
 /// Runs cargo-mutants with `options`, printing every mutant as it finishes so
 /// a run cut short still shows the last one, each process held to
-/// [`MUTANT_HEAP_KIB`] of heap.
+/// [`MUTANT_HEAP_KIB`] of heap. Which files are mutated is set in
+/// `.cargo/mutants.toml`. The lists of an earlier run are removed first, so
+/// that what is read afterwards is this run's. A failure names the mutants no
+/// test caught.
 fn mutants(options: &[String]) -> Result {
     let output = mutants_output();
     if output.exists() {

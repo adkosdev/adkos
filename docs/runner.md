@@ -74,7 +74,7 @@ Each pull request, and the queue again, runs cargo mutants on the lines the chan
 the files of `.cargo/mutants.toml` and in every other file of the kernel and
 the libraries, whose host tests cover them; not the boot loader, `core`, the
 user runtime and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --file ...`;
-the nightly runs `cargo xtask mutants`). Each of its processes gets at most 4 GiB of heap, so a
+the nightly runs `cargo xtask mutants`). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.
 So a change whose tests miss a mutant, or let one hang, shows it on its own
 pull request, stops before it merges and not the night after, wherever its
