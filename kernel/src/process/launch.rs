@@ -2,11 +2,11 @@
 //!
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
-//!
-//! Size: at most 385 code lines
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+
+use crate::lock::{Lock, Locks};
 
 use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
@@ -32,7 +32,7 @@ const fn share(spare: u64, asked: u64) -> u64 {
 /// The largest signed program: an image of at most `MAX_IMAGE` bytes and its signature.
 const MAX_SIGNED_IMAGE: u64 = MAX_IMAGE + adkos_sign::SIGNATURE as u64;
 
-impl System {
+impl<L: Locks> System<L> {
     pub(super) fn spawn(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
@@ -126,7 +126,7 @@ impl System {
         let remaining = caller.budget.saturating_sub(caller.used);
         let spare = caller
             .handles
-            .spare()
+            .with(|handles| handles.spare())
             .saturating_add(moved)
             .saturating_sub(2) as u64;
         let quota = Quota {
@@ -158,10 +158,9 @@ impl System {
         options: Launch,
     ) -> Result<u64, Error> {
         let arguments = Self::arguments(call, options.arguments)?;
-        let limit = self
-            .processes
-            .get(call.id)
-            .map_or(0, |caller| caller.handles.limit() as u64);
+        let limit = self.processes.get(call.id).map_or(0, |caller| {
+            caller.handles.with(|handles| handles.limit()) as u64
+        });
         if options.handles.1 >= limit {
             return Err(Error::BadAddress);
         }
@@ -187,9 +186,10 @@ impl System {
             self.processes.remove(id);
             return Err(Error::BadHandle);
         };
+        child.quiet = caller.quiet.shared();
         for &handle in &moved {
-            if let Some(taken) = caller.handles.take(handle) {
-                child.handles.insert(taken);
+            if let Some(taken) = caller.handles.with(|handles| handles.take(handle)) {
+                child.handles.with(|handles| handles.insert(taken));
             }
         }
         let charged = if caller.budget == UNBOUNDED {
@@ -206,7 +206,7 @@ impl System {
         caller.lent = caller.lent.saturating_add(lent.pages);
         caller
             .handles
-            .lend(usize::try_from(quota.handles).unwrap_or(usize::MAX));
+            .with(|handles| handles.lend(usize::try_from(quota.handles).unwrap_or(usize::MAX)));
         caller.messages = caller.messages.saturating_sub(lent.messages);
         caller.programs = caller.programs.saturating_sub(lent.programs);
         let owner = (call.id, caller.serial);
@@ -262,8 +262,8 @@ impl System {
         }
         if let Some((caller, child)) = self.processes.pair_mut(call.id, id) {
             for (slot, &handle) in moved.iter().enumerate() {
-                if let Some(taken) = child.handles.take(slot as u64) {
-                    caller.handles.place(handle, taken);
+                if let Some(taken) = child.handles.with(|handles| handles.take(slot as u64)) {
+                    caller.handles.with(|handles| handles.place(handle, taken));
                 }
             }
         }
@@ -280,7 +280,7 @@ impl System {
         };
         if let Some(child) = self.exit(id).and_then(|exit| exit.child) {
             self.doomed.insert(child);
-            self.waiting.remove(&child);
+            self.stop_waiting(child);
             self.wakes.push(child);
         }
         Ok(0)
@@ -330,7 +330,7 @@ impl System {
         process.lent = process.lent.saturating_sub(lent.pages);
         process
             .handles
-            .repay(usize::try_from(lent.handles).unwrap_or(usize::MAX));
+            .with(|handles| handles.repay(usize::try_from(lent.handles).unwrap_or(usize::MAX)));
         process.messages = process.messages.saturating_add(lent.messages);
         process.programs = process.programs.saturating_add(lent.programs);
     }

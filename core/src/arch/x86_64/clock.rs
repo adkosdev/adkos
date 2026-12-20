@@ -5,10 +5,8 @@
 //! Each CPU reads its own counter against the boot CPU's start: a CPU whose counter runs ahead
 //! moves the clock forward by the gap (see Known debt).
 //!
-//! Attack: none, reads the CPU's own counter at a rate the loader measured; nothing outside the
-//! kernel reaches it
-//!
-//! Size: at most 37 code lines
+//! Attack: none, reads the CPU's own counter at a rate the CPU reported or the loader measured;
+//! nothing outside the kernel reaches it
 
 use core::arch::x86_64::__cpuid;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -26,11 +24,11 @@ static START: AtomicU64 = AtomicU64::new(0);
 static SCALE: AtomicU64 = AtomicU64::new(0);
 static LATEST: AtomicU64 = AtomicU64::new(0);
 
-/// Starts the clock at zero with the counter at `per_second`, the rate the loader measured, or
+/// Starts the clock at zero with the counter at `per_second`, the rate the kernel chose, or
 /// says why the counter cannot keep the time.
 pub fn start(per_second: Option<u64>) -> Result<(), &'static str> {
-    let per_second = per_second.ok_or("the loader measured no counter rate")?;
-    let scale = Scale::new(per_second).ok_or("the loader's counter rate is implausible")?;
+    let per_second = per_second.ok_or("no counter rate")?;
+    let scale = Scale::new(per_second).ok_or("the counter rate is implausible")?;
     if !steady() {
         return Err("this cpu's counter can change its rate");
     }
@@ -53,6 +51,13 @@ pub fn milliseconds() -> Option<u64> {
         return Some(latest);
     }
     Some(LATEST.fetch_max(now, Ordering::Relaxed).max(now))
+}
+
+/// The nanoseconds `counts` counts of the counter make, or `None` before [`start`]; meant for
+/// short spans, as the time between two timer ticks.
+pub fn nanoseconds(counts: u64) -> Option<u64> {
+    let scale = SCALE.load(Ordering::Acquire);
+    (scale != 0).then(|| Scale::milliseconds(scale, counts.saturating_mul(1_000_000)))
 }
 
 /// Whether the counter keeps its rate: the CPU says it is invariant, or a hypervisor runs the

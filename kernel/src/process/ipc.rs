@@ -3,10 +3,10 @@
 //!
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
-//!
-//! Size: at most 287 code lines
 
 use alloc::vec::Vec;
+
+use crate::lock::{Lock, Locks};
 
 use super::{
     CHANNEL_DEPTH, Call, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights,
@@ -16,7 +16,7 @@ use super::{
 /// How many handles waiting reads from user memory at a time.
 const WAIT_CHUNK: usize = 32;
 
-impl System {
+impl<L: Locks> System<L> {
     pub(super) fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
         let [first, second] = self.channel();
         let rights = Rights::READ.with(Rights::WRITE).with(Rights::TRANSFER);
@@ -39,7 +39,7 @@ impl System {
     ) -> Result<u64, Error> {
         self.check(call, handle, Rights::NONE, "close")?;
         let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
-        let object = process.handles.close(handle)?;
+        let object = process.handles.with(|handles| handles.close(handle))?;
         self.release(object);
         Ok(0)
     }
@@ -54,7 +54,7 @@ impl System {
         self.check(call, handle, needed, operation)?;
         self.processes
             .get_mut(call.id)
-            .and_then(|process| process.handles.take(handle))
+            .and_then(|process| process.handles.with(|handles| handles.take(handle)))
             .ok_or(Error::BadHandle)
     }
 
@@ -125,7 +125,7 @@ impl System {
         let limit = self
             .processes
             .get(call.id)
-            .map_or(0, |process| process.handles.limit());
+            .map_or(0, |process| process.handles.with(|handles| handles.limit()));
         let count = usize::try_from(count)
             .ok()
             .filter(|&count| count <= limit)
@@ -140,17 +140,16 @@ impl System {
                 objects.push(self.waitable(call, *handle)?);
             }
         }
+        self.stop_waiting(call.id);
         for (index, &object) in objects.iter().enumerate() {
             if self.ready(call, object) {
-                self.waiting.remove(&call.id);
                 return Ok(Some(index as u64));
             }
         }
         if deadline != FOREVER && call.user.clock() >= deadline {
-            self.waiting.remove(&call.id);
             return Err(Error::TimedOut);
         }
-        self.waiting.insert(call.id, objects);
+        self.start_waiting(call.id, objects);
         if self
             .processes
             .get(call.id)
@@ -194,7 +193,20 @@ impl System {
         }
     }
 
+    /// Wakes the processes waiting on `object`. A channel end lists its
+    /// own waiters; the rarer objects are looked for among all of them.
     pub(super) fn notify(&mut self, object: Object) {
+        if let Object::Channel { id, end } = object {
+            let Some(channel) = self.channel_at_mut(id) else {
+                return;
+            };
+            for waiter in core::mem::take(channel.waiters_mut(end)) {
+                if self.stop_waiting(waiter) {
+                    self.wakes.push(waiter);
+                }
+            }
+            return;
+        }
         let woken = self
             .waiting
             .iter()
@@ -202,9 +214,42 @@ impl System {
             .map(|(&id, _)| id)
             .collect::<Vec<_>>();
         for id in woken {
-            self.waiting.remove(&id);
+            self.stop_waiting(id);
             self.wakes.push(id);
         }
+    }
+
+    /// Records that `id` waits on `objects`, and lists it once on each
+    /// channel end among them. `id` was listed nowhere, so on an end it was
+    /// already listed on in this call it is the last.
+    fn start_waiting(&mut self, id: u32, objects: Vec<Object>) {
+        for &object in &objects {
+            if let Object::Channel { id: channel, end } = object
+                && let Some(channel) = self.channel_at_mut(channel)
+            {
+                let waiters = channel.waiters_mut(end);
+                if waiters.last() != Some(&id) {
+                    waiters.push(id);
+                }
+            }
+        }
+        self.waiting.insert(id, objects);
+    }
+
+    /// Ends the wait of `id`, if it waits, and takes it off every channel
+    /// end it is listed on; whether it was waiting.
+    pub(super) fn stop_waiting(&mut self, id: u32) -> bool {
+        let Some(objects) = self.waiting.remove(&id) else {
+            return false;
+        };
+        for object in objects {
+            if let Object::Channel { id: channel, end } = object
+                && let Some(channel) = self.channel_at_mut(channel)
+            {
+                leave(channel.waiters_mut(end), id);
+            }
+        }
+        true
     }
 
     pub(super) fn receive(
@@ -268,7 +313,12 @@ impl System {
         }
         let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let slot = match message.handle {
-            Some(_) => Some(process.handles.vacant().ok_or(Error::NoMemory)?),
+            Some(_) => Some(
+                process
+                    .handles
+                    .with(|handles| handles.vacant())
+                    .ok_or(Error::NoMemory)?,
+            ),
             None => None,
         };
         if !call
@@ -282,7 +332,7 @@ impl System {
             .and_then(|channel| channel.inbox_mut(end).pop_front())
             .ok_or(Error::WouldBlock)?;
         if let (Some(handle), Some(process)) = (message.handle, self.processes.get_mut(call.id)) {
-            process.handles.insert(handle);
+            process.handles.with(|handles| handles.insert(handle));
         }
         self.repay_message(&message);
         Ok(message.bytes.len() as u64)
@@ -309,4 +359,15 @@ fn read_handles(
         *handle = u64::from_le_bytes(*word);
     }
     Ok((handles, read))
+}
+
+/// Takes `id` off a list of waiters. The list keeps room for at most four
+/// times the waiters it holds, so room left by waiters that went is not kept
+/// without a handle paying for it, and halves its room only past that, so
+/// waiters coming and going do not reallocate it each time.
+pub(super) fn leave(waiters: &mut Vec<u32>, id: u32) {
+    waiters.retain(|&waiter| waiter != id);
+    if waiters.len().saturating_mul(4) < waiters.capacity() {
+        waiters.shrink_to(waiters.len().saturating_mul(2));
+    }
 }

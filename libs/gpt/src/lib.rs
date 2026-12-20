@@ -23,7 +23,7 @@ pub const STAGING: [u8; 16] = *b"adkos-staging\0\0\0";
 /// `docs/installer.md`.
 pub const DATA: [u8; 16] = *b"adkos-data\0\0\0\0\0\0";
 /// The partition type of the zone a USB stick keeps boot reports in; see
-/// `docs/boot.md`.
+/// `docs/boot/self-test.md`.
 pub const REPORTS: [u8; 16] = *b"adkos-reports\0\0\0";
 pub const MAX_ENTRIES: usize = 128 * 128;
 
@@ -429,6 +429,25 @@ impl<'a> Table<'a> {
 
     pub fn slots(&self) -> impl Iterator<Item = (usize, Partition)> + '_ {
         self.of_kind(SLOT)
+    }
+
+    /// The slot a boot with `token` started on trial, and its attributes
+    /// once confirmed: the one slot whose token is `token`, when it is on
+    /// trial. `None` for token 0 (the ESP files booted; no slot has it), for a slot already
+    /// confirmed, and when no slot or more than one has the token, since a
+    /// shared token does not say which one booted.
+    #[must_use]
+    pub fn confirmation(&self, token: u64) -> Option<(usize, u64)> {
+        let mut named = self
+            .slots()
+            .filter(|(_, partition)| partition.token() == token);
+        let (index, partition) = named.next()?;
+        if named.next().is_some() {
+            return None;
+        }
+        let slot = Slot::from_attributes(partition.attributes);
+        slot.trying
+            .then(|| (index, slot.confirmed().attributes(partition.attributes)))
     }
 
     /// The only partition of type `kind`, when there is exactly one and it

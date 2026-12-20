@@ -6,7 +6,7 @@ release or key list, and reading the machine secret from a discrete TPM's
 bus. Both are built for disks sealed from now on, as the order of work
 below marks; what stays open is in the rows of
 [Known debt](debt.md#known-debt), and
-[boot](boot.md#encrypted-users-and-the-tpm) describes the code.
+[boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) describes the code.
 
 ## Rollback
 
@@ -207,14 +207,26 @@ closes in item 11 in two steps:
    (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
    NV index (the commands and the reading in pieces are built, in
    `adkos_tpm::certificate`, and so is the chain check, in
-   `adkos_tpm::genuine`; `users` does not call it yet, nor is there a store
-   of the manufacturers' CAs). The chain is checked as it stood when the EK
+   `adkos_tpm::genuine`, and so is the store of the manufacturers' CAs,
+   in `adkos_tpm::manufacturers`, built from one file per CA under
+   `libs/tpm/manufacturers/`, whose README says where each comes from;
+   `users` does not call the check yet). The store trusts only the roots,
+   and holds the CAs between them and the EKs too, since a TPM keeps only
+   its EK certificate and nothing is fetched at boot; the signatures of
+   P-384 roots on their P-256 CAs are checked by the tests, so `strict`
+   takes them as they are and checks the rest of such a chain with proved
+   code. The roots also sign their makers'
+   other products, so an EK certificate must name a TPM maker in its
+   `subjectAltName`, as the TCG profile requires. The chain is checked as it stood when the EK
    certificate was issued, since there is no trusted clock at boot (one
    dated before 1970 as of 1 January 1970), and no revocation is checked
    ([debt](debt.md)); ECDSA
-   on P-256 and RSA with PKCS #1 v1.5 over SHA-256 or SHA-384 are checked,
-   and a CA on another curve, such as P-384, is refused until audited code
-   checks it ([dependencies](dependencies.md)). It comes with remote
+   on P-256 and RSA with PKCS #1 v1.5 over SHA-256 or SHA-384 are checked
+   with proved code. A CA on P-384 or P-521, as most manufacturers' ECC
+   roots are, has no proved or audited check yet: `strict` refuses it, and
+   `no-iommu` checks it with RustCrypto's `p384` and `p521`, over SHA-384, or for P-521 also SHA-512, as manufacturers pair them, and says so
+   (`Proof::Unproven`), until proved code covers these curves
+   ([dependencies](dependencies.md), [debt](debt.md)). It comes with remote
    attestation, which also needs it. Only a TPM that may be a chip of its
    own needs the certificate (`adkos_user::tpm::may_be_a_chip`). The
    firmware's ACPI table names the interface, and a device on the TPM's bus
