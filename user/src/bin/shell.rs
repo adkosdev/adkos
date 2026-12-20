@@ -1269,7 +1269,7 @@ fn lend(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (
         Ok(channel) => protocol::answer(
             child,
             header,
-            Ok(&socket::NetworkResponse::default().with_channel(wire::Handle(channel))),
+            Ok(&socket::NetworkResponse::default().with_channel(wire::Handle::new(channel))),
             socket::SINCE,
         ),
         Err(code) => protocol::answer::<u32>(child, header, Err(code), socket::SINCE),
@@ -1291,7 +1291,7 @@ fn network() -> Option<u64> {
         socket::OpenRequest::default()
             .with_connections(LENT.0)
             .with_ports(LENT.1)
-            .with_channel(wire::Handle(far)),
+            .with_channel(wire::Handle::new(far)),
     );
     if net_call::<socket::OpenResponse>(&request).is_ok() {
         Some(near)
@@ -1643,7 +1643,7 @@ fn first_unlock(
     let mut slot = 0;
     match accounts::call::<accounts::ClaimResponse<'_>>(USERS, &call, reply, &mut slot) {
         Ok(claimed) => {
-            session.start(name, claimed.session.0);
+            session.start(name, claimed.session.raw());
             writeln!(
                 console,
                 "unlocked {name}\nrecovery key {}",
@@ -1687,7 +1687,7 @@ fn answer_account(
         Account::Unlock | Account::Recover => {
             let unlocked =
                 accounts::call::<accounts::UnlockResponse>(channel, call, reply, &mut slot)?;
-            session.start(name, unlocked.session.0);
+            session.start(name, unlocked.session.raw());
             if request.action == Account::Unlock {
                 writeln!(console, "unlocked {name}")
             } else {

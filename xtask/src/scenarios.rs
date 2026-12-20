@@ -2436,6 +2436,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
+        && field("timing", "ipc-busy-rtt-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-ping-entries").is_some_and(entered)
         && field("timing", "ipc-pong-entries").is_some_and(entered)
         && field("timing", "user-mode-allocations").is_some_and(ten_repetitions)

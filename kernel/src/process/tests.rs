@@ -11,6 +11,7 @@ use handles::Table;
 
 /// The system as host tests build it, on standard mutexes.
 type System = super::System<crate::lock::host::Host>;
+mod message_slots;
 mod quotas;
 
 #[derive(Default)]

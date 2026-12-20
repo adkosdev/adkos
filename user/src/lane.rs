@@ -35,10 +35,7 @@ impl Bell {
         let (header, body) = Header::decode(bytes).ok()?;
         let handles = handle.as_slice();
         match Request::decode(&header, body, handles, SINCE).ok()? {
-            Request::Open(OpenRequest {
-                memory: Handle(memory),
-                ..
-            }) => Some(Self::Open(memory)),
+            Request::Open(OpenRequest { memory, .. }) => Some(Self::Open(memory.raw())),
             Request::Kick(_) => Some(Self::Kick),
             _ => None,
         }
@@ -67,7 +64,7 @@ impl Lane {
     /// a lane's, handing the handle over. [`Lane::open`] makes and maps that
     /// memory itself; a peer refuses memory too small for the two rings.
     pub fn offer(channel: u64, memory: u64) -> Result<(), Error> {
-        let open = Request::Open(OpenRequest::default().with_memory(Handle(memory)));
+        let open = Request::Open(OpenRequest::default().with_memory(Handle::new(memory)));
         protocol::send_with(channel, |bytes, handles| {
             open.encode(0, SINCE, bytes, handles)
         })

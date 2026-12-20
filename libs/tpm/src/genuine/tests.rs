@@ -41,16 +41,19 @@ const CA: &[u8] = include_bytes!("vectors/intermediate.bin");
 const POINT: &[u8; 64] = include_bytes!("vectors/ek-point.bin");
 
 /// [`check`] in both modes, which must agree on a chain of P-256 and RSA
-/// signatures.
+/// signatures. Under Miri, where each check takes minutes, only with proved
+/// code: the host run compares the modes.
 fn checked(certificate: &[u8], intermediates: &[&[u8]]) -> Result<(), Refusal> {
-    let both = check(
-        certificate,
-        POINT,
-        (&[ROOT], intermediates),
-        Checks::AlsoUnproven,
-    );
     let strict = proven(certificate, POINT, &[ROOT], intermediates);
-    assert_eq!(both.map(|_| ()), strict);
+    if !cfg!(miri) {
+        let both = check(
+            certificate,
+            POINT,
+            (&[ROOT], intermediates),
+            Checks::AlsoUnproven,
+        );
+        assert_eq!(both.map(|_| ()), strict);
+    }
     strict
 }
 
@@ -163,11 +166,18 @@ fn a_p384_or_p521_ca_is_checked_only_with_unproven_code() {
             Err(Refusal::Untrusted | Refusal::Unsupported)
         ));
         assert_eq!(unproven(ek, ca), Ok(Proof::Unproven));
-        let mut changed = ek.to_vec();
-        let last = changed.len() - 1;
-        changed[last] ^= 1;
-        assert_eq!(unproven(&changed, ca), Err(Refusal::Untrusted));
+        if !cfg!(miri) {
+            let mut changed = ek.to_vec();
+            let last = changed.len() - 1;
+            changed[last] ^= 1;
+            assert_eq!(unproven(&changed, ca), Err(Refusal::Untrusted));
+        }
     }
+}
+
+#[test]
+fn unproven_code_still_calls_a_p256_chain_proven_and_refuses_a_wrong_ca() {
+    let unproven = |ek: &[u8], ca: &[u8]| check(ek, POINT, (&[ROOT], &[ca]), Checks::AlsoUnproven);
     let ek = include_bytes!("vectors/ek.bin");
     assert_eq!(unproven(ek, CA), Ok(Proof::Proven));
     let p384 = include_bytes!("vectors/ek-by-p384.bin");

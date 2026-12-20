@@ -16,7 +16,8 @@
 193 adkos-crypto tests::xts_matches_openssl_and_round_trips
 192 adkos-crypto unproven::tests::p384_signatures_check_under_their_key_and_hash_only
 340 adkos-crypto unproven::tests::p521_signatures_check_under_their_key_and_hash_only
-364 adkos-crypto verify::tests::ecdsa_signatures_check_with_their_own_hash_and_key_only
+420 adkos-crypto verify::tests::an_ecdsa_signature_under_another_hash_body_or_key_fails
+210 adkos-crypto verify::tests::ecdsa_signatures_check_with_their_own_hash_and_key_only
 68 adkos-crypto verify::tests::rsa_keys_outside_the_limits_fail
 123 adkos-crypto verify::tests::rsa_signatures_changed_or_out_of_range_fail
 275 adkos-crypto verify::tests::rsa_signatures_check_with_their_own_hash_only
@@ -73,7 +74,7 @@
 95 adkos-iommu tests::unsupported_hardware_missing_memory_and_hangs_are_errors
 37 adkos-kernel lock_times::tests::keeps_the_first_calls_and_counts_them_all
 50 adkos-kernel memory::tests::storage_in_the_middle_of_a_region_splits_it
-433 adkos-kernel process::fuzz::random_system_calls_never_panic_or_leak
+330 adkos-kernel process::fuzz::random_system_calls_never_panic_or_leak
 296 adkos-kernel process::tests::a_process_maps_and_unmaps_shared_memory_without_end
 42 adkos-kernel process::tests::an_exit_collects_exactly_the_channels_no_survivor_reaches
 35 adkos-kernel random::tests::a_counter_without_jitter_gives_no_layout_word
@@ -119,9 +120,9 @@
 148 adkos-sign tests::hybrid_keys_and_signatures_interoperate
 406 adkos-tpm endorsement::tests::a_credential_is_made_as_the_specification_makes_it
 450 adkos-tpm genuine::tests::a_chain_to_another_root_or_none_is_refused
-589 adkos-tpm genuine::tests::a_changed_or_cut_certificate_is_refused
+400 adkos-tpm genuine::tests::a_changed_or_cut_certificate_is_refused
 400 adkos-tpm genuine::tests::a_manufacturers_ek_certificate_proves_its_key
-450 adkos-tpm genuine::tests::a_p384_or_p521_ca_is_checked_only_with_unproven_code
+500 adkos-tpm genuine::tests::a_p384_or_p521_ca_is_checked_only_with_unproven_code
 450 adkos-tpm genuine::tests::a_root_named_in_printable_strings_reaches_a_ca_that_names_it_in_utf8
 450 adkos-tpm genuine::tests::a_signature_neither_mode_checks_is_unsupported
 400 adkos-tpm genuine::tests::an_ek_certificate_signed_over_sha384_proves_its_key
@@ -129,8 +130,10 @@
 306 adkos-tpm genuine::tests::an_expired_ca_of_the_same_name_hides_no_p384_chain
 450 adkos-tpm genuine::tests::known_cas_need_not_be_offered_and_do_not_count_as_offered
 450 adkos-tpm genuine::tests::too_many_offered_cas_or_a_cut_root_are_refused
+300 adkos-tpm genuine::tests::unproven_code_still_calls_a_p256_chain_proven_and_refuses_a_wrong_ca
 40 adkos-tpm manufacturers::tests::anchors_have_names_of_their_own
-479 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification
+360 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification_with_sha256
+360 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification_with_sha384
 94 adkos-user report::tests::finds_the_reports_zone_in_the_partition_table
 90 adkos-vault account::tests::a_counter_of_the_wrong_size_is_tampering
 97 adkos-vault account::tests::a_missing_record_is_not_found_and_not_counted
