@@ -32,9 +32,14 @@ Part of the [guarantees](../guarantees.md).
   and 72 more of a file written by the shell and mapped into `shout`, and a
   directory made and removed, every process left holds the handles it held
   before them, and the kernel's free memory is within 1 KiB per round of it,
-  so a page kept per round fails (network programs are not covered: QEMU's
-  card reaches the network only in test mode, which opens no disk):
-  `scenario gives_back_what_every_lifecycle_takes`. The file system's page
+  so a page kept per round fails:
+  `scenario gives_back_what_every_lifecycle_takes`. Programs that use the
+  network give back the same way: after 16 warm-up runs of a program with
+  its own lane to the network service and a warm-up of one that holds as
+  many channels to it as it serves and more, 624 more runs of the first and
+  another of the second, in test mode,
+  where QEMU's card reaches the network:
+  `scenario uses_the_network_in_test_mode`. The file system's page
   cache and its cache of verified tree nodes are each allocated once at
   mount, and rewriting files and making and removing directories allocates
   nothing that stays: `libs/fs/tests/cache_memory.rs::the_caches_never_grow_after_mount`.

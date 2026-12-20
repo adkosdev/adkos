@@ -38,6 +38,7 @@ counts in [Known debt](debt.md#known-debt).
 | Pages no charge may take, kept for the kernel itself | `kernel/src/process.rs::RESERVE_PAGES` | `kernel/src/process/tests/quotas.rs::the_free_memory_reserve_holds_against_every_charge_ten_times_over`, `kernel/src/process/tests/quotas.rs::extreme_a_million_requests_at_the_reserve_take_nothing` |
 | A launched program's share of the free memory, one in this many pages | `kernel/src/process.rs::LAUNCH_SHARE` | Not tested yet |
 | Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | Not tested yet |
+| Bytes of `Launch` options a caller passes, its size word included | `libs/abi/src/lib.rs::MAX_LAUNCH` | `libs/abi/src/tests.rs::launch_option_sizes_past_the_limit_or_not_whole_words_are_refused`, `kernel/src/process/tests.rs::launch_options_carry_their_size_and_zero_anything_newer` |
 | Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
 | Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | `kernel/src/process/tests/quotas.rs::shared_memory_over_the_largest_is_refused_whatever_the_free_memory` |
 | Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | `kernel/src/process/tests/quotas.rs::ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room`, `kernel/src/process/tests/quotas.rs::extreme_a_million_mappings_never_pass_the_limit` |

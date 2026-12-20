@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 22;
+pub const VERSION: u64 = 23;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
@@ -199,8 +199,17 @@ pub struct Quota {
 }
 
 pub mod process {
-    use super::Quota;
+    use super::{Error, Quota};
 
+    /// The most bytes of launch options a caller may pass, its own size word
+    /// included.
+    pub const MAX_LAUNCH: usize = 4096;
+
+    /// The options of a launch, passed by pointer as little-endian words: the
+    /// size of the whole structure in bytes, then the fields in the order
+    /// below. A caller built against an older list passes fewer fields, and
+    /// the missing ones read as zero; one built against a newer list passes
+    /// more, and the kernel refuses them unless they are zero.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Launch {
         pub arguments: (u64, u64),
@@ -209,17 +218,19 @@ pub mod process {
     }
 
     impl Launch {
-        pub const SIZE: usize = 64;
+        /// The bytes of the options this build knows, the size word included.
+        pub const SIZE: usize = 72;
 
         #[must_use]
-        pub const fn words(self) -> [u64; 8] {
+        pub fn encode(self) -> [u8; Self::SIZE] {
             let Quota {
                 pages,
                 handles,
                 messages,
                 programs,
             } = self.quota;
-            [
+            let words = [
+                Self::SIZE as u64,
                 self.arguments.0,
                 self.arguments.1,
                 self.handles.0,
@@ -228,21 +239,47 @@ pub mod process {
                 handles,
                 messages,
                 programs,
-            ]
+            ];
+            let mut bytes = [0; Self::SIZE];
+            for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+                *chunk = word.to_le_bytes();
+            }
+            bytes
         }
 
-        #[must_use]
-        pub fn decode(bytes: &[u8]) -> Option<Self> {
+        /// The size a caller's options declare in their first eight bytes:
+        /// whole words, from the size word alone up to `MAX_LAUNCH`.
+        pub fn size(first: &[u8]) -> Result<usize, Error> {
+            let size = adkos_bytes::Fields::new(first)
+                .u64_le(0)
+                .ok_or(Error::BadAddress)?;
+            usize::try_from(size)
+                .ok()
+                .filter(|size| (8..=MAX_LAUNCH).contains(size) && size % 8 == 0)
+                .ok_or(Error::BadCall)
+        }
+
+        /// Reads options of the size their first word declares, which must be
+        /// the length of `bytes`; words past the fields this build knows must
+        /// be zero.
+        pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+            if Self::size(bytes)? != bytes.len() {
+                return Err(Error::BadCall);
+            }
+            let unknown = bytes.get(Self::SIZE..).unwrap_or_default();
+            if unknown.iter().any(|byte| *byte != 0) {
+                return Err(Error::BadCall);
+            }
             let fields = adkos_bytes::Fields::new(bytes);
-            let word = |index: usize| fields.u64_le(index.checked_mul(8)?);
-            Some(Self {
-                arguments: (word(0)?, word(1)?),
-                handles: (word(2)?, word(3)?),
+            let word = |offset: usize| fields.u64_le(offset).unwrap_or(0);
+            Ok(Self {
+                arguments: (word(8), word(16)),
+                handles: (word(24), word(32)),
                 quota: Quota {
-                    pages: word(4)?,
-                    handles: word(5)?,
-                    messages: word(6)?,
-                    programs: word(7)?,
+                    pages: word(40),
+                    handles: word(48),
+                    messages: word(56),
+                    programs: word(64),
                 },
             })
         }

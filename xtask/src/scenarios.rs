@@ -358,9 +358,10 @@ const STARVED_LOOPS: usize = 4;
 /// How many answers of the shell fill the screen of a machine that has just
 /// opened its disk, so that each later answer scrolls it and costs the same.
 const SCREEN_FILLING_ASKS: usize = 12;
-/// Programs that use the network one after another: twice the 64 mappings a
-/// process may hold at once, so that `net` must let go of each one's lane.
-const NETWORK_PROGRAMS: u32 = 128;
+/// Programs that use the network one after another: ten times the 64
+/// mappings a process may hold at once, so that `net` must let go of each
+/// one's lane, and a slot kept by each would run out ten times over.
+const NETWORK_PROGRAMS: u32 = 640;
 /// The time each of those programs adds to the session.
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
 /// Channels to `net` that `crowd` asks for at once: more than ten times the
@@ -382,9 +383,6 @@ const LIFECYCLE_WARM_ROUNDS: u32 = 16;
 const LIFECYCLE_ROUNDS: u32 = 72;
 /// The time each round adds to the session.
 const LIFECYCLE_ROUND_TIME: Duration = Duration::from_secs(3);
-/// The free memory the counted rounds may still take: a quarter of a page
-/// each, so a page kept by each round fails.
-const LIFECYCLE_SLACK_KIB: u64 = LIFECYCLE_ROUNDS as u64;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 /// The most a busy host adds to the upper limit of the sleep. The longest
 /// sleep seen on a host with fewer free cores than the machine had CPUs was
@@ -2066,21 +2064,41 @@ fn resolves_and_lends(session: &mut Session) -> Result {
 }
 
 /// Runs `fetch` against a closed port in program after program, each with
-/// its own lane to `net`, and then once more against `port`, which `net`
-/// must still serve.
+/// its own lane to `net`, then `crowd`, and then `fetch` once more against
+/// `port`, which `net` must still serve. Past the first
+/// [`LIFECYCLE_WARM_ROUNDS`] programs and a first `crowd`, which let `net`
+/// reach its size, the rest and a second `crowd` must give back every
+/// handle, process and page they took ([`gave_back`]).
 fn serves_program_after_program(session: &mut Session, port: u16) -> Result {
     session.allow(NETWORK_PROGRAM_TIME * NETWORK_PROGRAMS);
-    for round in 1..=NETWORK_PROGRAMS {
-        session.type_serial("run fetch 1 with /net\r")?;
-        let line = session.expect("process 9 says exited code=")?;
-        if !line.contains("code=2") {
-            return Err(format!("network program {round} ended with {line}").into());
-        }
+    for round in 1..=LIFECYCLE_WARM_ROUNDS {
+        fetches_from_a_closed_port(session, round)
+            .map_err(|error| format!("warm round {round}: {error}"))?;
+    }
+    refuses_a_crowd_cleanly(session).map_err(|error| format!("warm crowd: {error}"))?;
+    let before = held(session)?;
+    for round in LIFECYCLE_WARM_ROUNDS + 1..=NETWORK_PROGRAMS {
+        fetches_from_a_closed_port(session, round)?;
     }
     refuses_a_crowd_cleanly(session)?;
+    gave_back(
+        &before,
+        &held(session)?,
+        NETWORK_PROGRAMS - LIFECYCLE_WARM_ROUNDS,
+    )?;
     session.type_serial(&format!("run fetch {port} with /net\r"))?;
     session.expect("says fetch got hello fetch")?;
     session.expect("process 9 says exited code=0")?;
+    Ok(())
+}
+
+/// Runs `fetch` against a closed port, which ends it with code 2.
+fn fetches_from_a_closed_port(session: &mut Session, round: u32) -> Result {
+    session.type_serial("run fetch 1 with /net\r")?;
+    let line = session.expect("process 9 says exited code=")?;
+    if !line.contains("code=2") {
+        return Err(format!("network program {round} ended with {line}").into());
+    }
     Ok(())
 }
 
@@ -2202,7 +2220,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// its own shell before.
 fn boots_the_install_image(esp: &Path) -> Result {
     let target = esp.with_extension("target.img");
-    fs::File::create(&target)?.set_len(1 << 30)?;
+    fs::File::create(&target)?.set_len(5 << 29)?;
     let machine = Machine::new(esp.to_path_buf())
         .tpm()
         .certified_by(None)
@@ -2224,7 +2242,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
     session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
-    session.sees("adkos: process 9 says name=virtio0 size=1073741824 serial=et01 own=no model=")?;
+    session.sees("adkos: process 9 says name=virtio0 size=2684354560 serial=et01 own=no model=")?;
     session.type_serial("check sys\rinstall disk virtio0\r")?;
     session.sees("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
     session.expect("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
@@ -2236,7 +2254,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.type_serial("install disk virtio0 --no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
     session.expect(
-        "adkos: process 9 says this erases virtio0 (1073741824 bytes); to go on, type the end",
+        "adkos: process 9 says this erases virtio0 (2684354560 bytes); to go on, type the end",
     )?;
     session.type_serial("0000\r")?;
     session.sees("adkos: process 9 says error: what was typed does not name that disk")?;
@@ -2613,7 +2631,8 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 /// Test mode reads the TPM with questions that change nothing in it, the
 /// machine fits `strict` (and so not `no-iommu`, since it has an IOMMU),
 /// and the report names the TPM's interface, maker, lockout counter and
-/// banks, and replays its event log.
+/// banks, says that its EK certificate chains to a CA `users` trusts, and
+/// replays its event log.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -2628,6 +2647,8 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
         "vendor=",
         "lockout=",
         "banks=sha256",
+        "ek-cert-p256=",
+        "ek-chain=proven",
         "event-log=yes",
         "replay=matches",
     ] {
@@ -3895,11 +3916,11 @@ fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
 
 /// Two lifecycles repeated: a file written and mapped into `shout`, and a
 /// directory made and removed. After [`LIFECYCLE_WARM_ROUNDS`] and then
-/// [`LIFECYCLE_ROUNDS`] more, `ls /proc` lists the same processes with the
-/// same handles, and free memory is within [`LIFECYCLE_SLACK_KIB`], so a
-/// handle, page or fixed table slot that a round keeps fails here. The
-/// network's programs are left out: QEMU's card reaches the network only in
-/// test mode, which opens no disk (see Known debt on legacy virtio).
+/// [`LIFECYCLE_ROUNDS`] more, they must have given back what they took
+/// ([`gave_back`]). The network's programs are counted the same way in
+/// [`serves_program_after_program`], in test mode: QEMU's card reaches the
+/// network only there, and test mode opens no disk (see Known debt on legacy
+/// virtio).
 fn gives_back_what_every_lifecycle_takes(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     opens_the_scratch_disk(&mut session)?;
@@ -3916,21 +3937,7 @@ fn gives_back_what_every_lifecycle_takes(esp: &Path) -> Result {
     for bad in ["panic", "process 9 says error", "process 9 says killed"] {
         session.reject(bad)?;
     }
-    if after.0 != before.0 {
-        return Err(format!(
-            "after {LIFECYCLE_ROUNDS} rounds ls /proc lists {:?}, before them {:?}",
-            after.0, before.0
-        )
-        .into());
-    }
-    if after.1 + LIFECYCLE_SLACK_KIB < before.1 {
-        return Err(format!(
-            "free memory after {LIFECYCLE_ROUNDS} rounds {} KiB, before them {} KiB",
-            after.1, before.1
-        )
-        .into());
-    }
-    Ok(())
+    gave_back(&before, &after, LIFECYCLE_ROUNDS)
 }
 
 /// One round of [`gives_back_what_every_lifecycle_takes`].
@@ -3943,6 +3950,28 @@ fn lives_once(session: &mut Session) -> Result {
     session.expect("process 9 says ok")?;
     session.expect("process 9 says ok")?;
     session.reject("process 9 says error")
+}
+
+/// Checks that `rounds` of a lifecycle gave back what they took: `ls /proc`
+/// lists the same processes with the same handles as `before` them, and
+/// free memory is within a quarter of a page a round of it, so a handle,
+/// page or fixed table slot that each round keeps fails here.
+fn gave_back(before: &(Vec<String>, u64), after: &(Vec<String>, u64), rounds: u32) -> Result {
+    if after.0 != before.0 {
+        return Err(format!(
+            "after {rounds} rounds ls /proc lists {:?}, before them {:?}",
+            after.0, before.0
+        )
+        .into());
+    }
+    if after.1 + u64::from(rounds) < before.1 {
+        return Err(format!(
+            "free memory after {rounds} rounds {} KiB, before them {} KiB",
+            after.1, before.1
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// The `id= handles=` line of each process `ls /proc` lists, and the
