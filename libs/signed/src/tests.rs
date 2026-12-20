@@ -340,3 +340,14 @@ fn envelopes_take_their_limits_and_refuse_ten_times_them() {
         Err(Error::Long)
     );
 }
+
+#[test]
+fn the_message_buffer_holds_the_longest_domain_and_root_and_no_more() {
+    let longest = Kind::ALL
+        .iter()
+        .map(|kind| kind.domain().len())
+        .max()
+        .unwrap();
+    assert_eq!(longest, MAX_DOMAIN);
+    assert_eq!(MESSAGE_BYTES, longest + MAX_ROOT);
+}
