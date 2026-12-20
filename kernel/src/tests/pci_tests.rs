@@ -206,6 +206,13 @@ fn message_interrupts_need_a_memory_table() {
     ]);
     assert_eq!(wide, (Some((0x40, 0x1_febd_3000)), 0x0010_0000));
     let last = walk(&[(0x40, 0x0011), (0x44, 0x2005), (0x24, 0xfebd_1000)]);
+    let past_io = walk(&[
+        (0x40, 0x0011),
+        (0x44, 0x2001),
+        (0x10, 0xc005),
+        (0x14, 0xfebd_1000),
+    ]);
+    assert_eq!(past_io, (Some((0x40, 0xfebd_3000)), 0x0010_0000));
     assert_eq!(last, (Some((0x40, 0xfebd_3000)), 0x0010_0000));
     for registers in [
         &[(0x40, 0x0011), (0x44, 0x0006)][..],

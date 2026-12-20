@@ -3,6 +3,9 @@
 //! Architecture, "I/O Base and Limit", "Memory Base and Limit",
 //! "Prefetchable Memory Base and Limit"), the capability list and the
 //! MSI-X table (PCI Local Bus).
+//!
+//! Attack: `fuzz pci_config`,
+//! `kernel/src/pci/fields.rs::every_memory_window_bit_lands_on_its_address_bit`
 
 /// The first and last port of a bridge's I/O window: I/O Base (bits 7:4
 /// of `word`) and I/O Limit (bits 15:12) give ports 15:12, and `high`, the
