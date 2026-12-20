@@ -308,13 +308,14 @@ fn a_scale_of_zero_draws_at_size() {
     );
 }
 
-#[test]
-fn any_byte_stream_stays_inside_the_grid() {
+/// A random stream of 25,000 bytes, rich in escapes and UTF-8 leads, written
+/// seven bytes at a time, leaves the cursor inside the grid; each `seed`
+/// gives another stream.
+fn any_byte_stream_stays_inside_the_grid(mut seed: u32) {
     let mut grid = Grid::new(3, 2);
     let mut cells = Cells::new(3, 2);
-    let mut seed = 1_u32;
     let alphabet = [0x1b, b'[', b'9', b';', b'\n', 0xc3, 0xe2, 0x94];
-    let bytes: Vec<u8> = (0..100_000)
+    let bytes: Vec<u8> = (0..25_000)
         .map(|_| {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             let [_, random, pick, _] = seed.to_le_bytes();
@@ -332,6 +333,26 @@ fn any_byte_stream_stays_inside_the_grid() {
             .cursor
             .is_some_and(|(column, row)| column < 3 && row < 2)
     );
+}
+
+#[test]
+fn any_byte_stream_stays_inside_the_grid_0() {
+    any_byte_stream_stays_inside_the_grid(1);
+}
+
+#[test]
+fn any_byte_stream_stays_inside_the_grid_1() {
+    any_byte_stream_stays_inside_the_grid(2);
+}
+
+#[test]
+fn any_byte_stream_stays_inside_the_grid_2() {
+    any_byte_stream_stays_inside_the_grid(3);
+}
+
+#[test]
+fn any_byte_stream_stays_inside_the_grid_3() {
+    any_byte_stream_stays_inside_the_grid(4);
 }
 
 #[test]
