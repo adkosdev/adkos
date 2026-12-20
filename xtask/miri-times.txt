@@ -73,7 +73,7 @@
 95 adkos-iommu tests::unsupported_hardware_missing_memory_and_hangs_are_errors
 37 adkos-kernel lock_times::tests::keeps_the_first_calls_and_counts_them_all
 50 adkos-kernel memory::tests::storage_in_the_middle_of_a_region_splits_it
-433 adkos-kernel process::fuzz::random_system_calls_never_panic_or_leak
+330 adkos-kernel process::fuzz::random_system_calls_never_panic_or_leak
 296 adkos-kernel process::tests::a_process_maps_and_unmaps_shared_memory_without_end
 42 adkos-kernel process::tests::an_exit_collects_exactly_the_channels_no_survivor_reaches
 35 adkos-kernel random::tests::a_counter_without_jitter_gives_no_layout_word

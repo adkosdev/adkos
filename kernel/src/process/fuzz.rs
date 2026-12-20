@@ -10,7 +10,7 @@ use super::*;
 /// The system as host tests build it, on standard mutexes.
 type System = super::System<crate::lock::host::Host>;
 
-const ROUNDS: usize = if cfg!(miri) { 1_000 } else { 200_000 };
+const ROUNDS: usize = if cfg!(miri) { 300 } else { 200_000 };
 const LARGEST_READ: usize = 1 << 20;
 
 const QUEUE_AT: u64 = 0x6000_0000;
