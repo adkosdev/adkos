@@ -69,7 +69,11 @@ const FAULT_STATUS: u32 = 0x34;
 const PROTECTED_MEMORY: u32 = 0x64;
 const SET_ROOT: u32 = 1 << 30;
 const TRANSLATE: u32 = 1 << 31;
-const ONE_SHOT: u32 = 0x96ff_ffff;
+/// The status bits a command write carries forward: every persistent control except
+/// compatibility-format interrupts, which a command write always turns off, since with them on a
+/// unit in xAPIC mode lets interrupts that skip the remapping table through.
+const ONE_SHOT: u32 = 0x967f_ffff;
+const COMPATIBILITY_FORMAT: u32 = 1 << 23;
 const INVALIDATE: u64 = 1 << 63;
 const CONTEXT_GLOBAL: u64 = 1 << 61;
 const IOTLB_GLOBAL: u64 = 1 << 60;
@@ -466,6 +470,9 @@ impl Iommu {
         Self::command(hardware, SET_REMAP_TABLE)?;
         self.submit(hardware, &[ENTRY_CACHE_DESCRIPTOR])?;
         Self::command(hardware, REMAP_ON)?;
+        if hardware.read(STATUS, false) as u32 & COMPATIBILITY_FORMAT != 0 {
+            return Err(Error::Unsupported);
+        }
         self.remapping = Some(Remapping { table, x2apic });
         Ok(())
     }

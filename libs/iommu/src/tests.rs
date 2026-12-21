@@ -28,6 +28,8 @@ struct Fake {
     frames: usize,
     head: u64,
     descriptors: Vec<u64>,
+    /// Status bits the unit keeps on whatever a command write asks.
+    pinned: u32,
 }
 
 impl Fake {
@@ -44,6 +46,7 @@ impl Fake {
             frames: 16,
             head: 0,
             descriptors: Vec::new(),
+            pinned: 0,
         }
     }
 
@@ -87,8 +90,8 @@ impl Hardware for Fake {
         self.writes.push((offset, value));
         match offset {
             COMMAND => {
-                self.registers
-                    .insert(STATUS, value & !u64::from(FLUSH_WRITES));
+                let status = value & !u64::from(FLUSH_WRITES) | u64::from(self.pinned);
+                self.registers.insert(STATUS, status);
             }
             CONTEXT_COMMAND | IOTLB if !self.stuck && !self.queued() => {
                 let done = if offset == IOTLB { 1 << 57 } else { 1 << 59 };
@@ -607,4 +610,35 @@ fn the_span_comes_from_the_values_the_driver_keeps() {
     let iommu = Iommu::new(&mut fake).unwrap();
     assert_eq!(measured, 4096);
     assert_eq!(iommu.span(), 5 * 4096);
+}
+
+#[test]
+fn turning_remapping_on_turns_off_the_firmware_s_compatibility_format_interrupts() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    fake.registers
+        .insert(STATUS, u64::from(COMPATIBILITY_FORMAT));
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, false).unwrap();
+    assert!(iommu.remapping());
+    assert_eq!(fake.registers[&REMAP_TABLE] & X2APIC_MODE, 0);
+    let status = fake.registers[&STATUS] as u32;
+    assert_eq!(status & (REMAP_ON | COMPATIBILITY_FORMAT), REMAP_ON);
+    assert!(
+        fake.writes
+            .iter()
+            .filter(|(offset, _)| *offset == COMMAND)
+            .all(|(_, value)| *value as u32 & COMPATIBILITY_FORMAT == 0)
+    );
+}
+
+#[test]
+fn a_unit_that_keeps_compatibility_format_interrupts_on_does_not_count_as_remapping() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    fake.pinned = COMPATIBILITY_FORMAT;
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    assert_eq!(
+        iommu.start_remapping(&mut fake, false),
+        Err(Error::Unsupported)
+    );
+    assert!(!iommu.remapping());
 }
