@@ -1062,7 +1062,8 @@ const MUTANT_HEAP_KIB: u64 = 4 * 1024 * 1024;
 
 /// Runs cargo-mutants with `options`, printing every mutant as it finishes so
 /// a run cut short still shows the last one, each process held to
-/// [`MUTANT_HEAP_KIB`] of heap. Which files are mutated is set in
+/// [`MUTANT_HEAP_KIB`] of heap, with `ADKOS_MUTANTS` set so that long
+/// randomized tests run shallower. Which files are mutated is set in
 /// `.cargo/mutants.toml`. The lists of an earlier run are removed first, so
 /// that what is read afterwards is this run's. A failure names the mutants no
 /// test caught.
@@ -1083,6 +1084,7 @@ fn mutants(options: &[String]) -> Result {
         .arg("-c")
         .arg(format!("ulimit -d {MUTANT_HEAP_KIB} && exec \"$0\" \"$@\""))
         .arg(cargo.get_program())
+        .env("ADKOS_MUTANTS", "1")
         .args(["mutants", "--caught", "--unviable"])
         .args(options);
     run(&mut command).map_err(|error| {

@@ -12,6 +12,22 @@ use super::*;
 type System = super::System<crate::lock::host::Host>;
 
 const ROUNDS: usize = if cfg!(miri) { 300 } else { 200_000 };
+
+/// The rounds of a run under `cargo xtask mutants`, which sets
+/// `ADKOS_MUTANTS`. There the fuzzer only has to notice a change, which a
+/// mutant that breaks a check shows within a few thousand calls; one that
+/// only makes every call slower, such as a handle expiry that is always due,
+/// would otherwise keep all 200 000 rounds past the mutants timeout. Every
+/// other run keeps the full depth.
+const MUTANT_ROUNDS: usize = 20_000;
+
+fn depth() -> usize {
+    if std::env::var_os("ADKOS_MUTANTS").is_some() {
+        ROUNDS.min(MUTANT_ROUNDS)
+    } else {
+        ROUNDS
+    }
+}
 const LARGEST_READ: usize = 1 << 20;
 
 const QUEUE_AT: u64 = 0x6000_0000;
@@ -328,7 +344,7 @@ fn random_system_calls_never_panic_or_leak() {
             let placed = system.syscall(id, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
             assert_eq!(placed, Outcome::Return(0));
         }
-        for _ in 0..ROUNDS {
+        for _ in 0..depth() {
             rounds.fetch_add(1, Ordering::Relaxed);
             let caller = random.pick(&[a, b]);
             let mut argument = || {
