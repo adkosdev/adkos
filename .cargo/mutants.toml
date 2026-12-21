@@ -47,6 +47,10 @@ exclude_globs = [
 # entry is checked again.
 # Harness first, then equivalent mutants.
 exclude_re = [
+    # kernel: outside a build for the boot scenarios no function is the DMA
+    # probe, so claim_probe returns None anyway; the scenarios build's tests,
+    # which xtask runs, catch it (the probe runs before any domain is given).
+    "^kernel/src/lib\\.rs:\\d+:\\d+: replace claim_probe -> Option<\\(&'a process::Pci, u64\\)> with None$",
     # kernel: a lock's rank bit is added only after the order check proved
     # every held rank lower, so the bits share none; | and ^ join them alike.
     "^kernel/src/lock\\.rs:\\d+:\\d+: replace \\| with \\^ in Ranked<L, T>::with$",

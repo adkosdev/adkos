@@ -190,11 +190,14 @@ without ACPI tables has segment 0 alone.
    the isolation probe turns it on only for its own check. The probe runs
    only in an image built for the boot scenarios, never in one that ships,
    when QEMU's `edu` device (1234:11e8) is present, before any driver gets
-   DMA, on registers claimed before any driver's as a driver's are, so
-   never on memory or another device's registers: it copies a page through
-   a mapping, then sends a stray DMA, and prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
-   DMA is not seen blocked, or the probe cannot run on a machine with an
-   IOMMU (`iommu probe unavailable`), the kernel no longer trusts the IOMMU:
+   DMA and before any device is put in a domain, on registers claimed before
+   any driver's as a driver's are, so never on memory or another device's
+   registers: it copies a page through a mapping, then sends a stray DMA,
+   and prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. It then
+   gives its place in its IOMMU group back, so a device beside it can still
+   be isolated. If the stray DMA is not seen blocked, or the probe cannot
+   run on a machine with an IOMMU (`iommu probe unavailable: no registers`
+   or `no domain`), the kernel no longer trusts the IOMMU:
    no driven device gets DMA or counts as isolated, outside test mode.
 2. **Units block.** Once the kernel has read the DMAR and IVRS tables and
    started interrupt remapping, it turns every unit it started on with its
