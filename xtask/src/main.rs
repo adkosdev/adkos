@@ -33,6 +33,8 @@ mod kani;
 mod limits;
 mod markers;
 mod miri;
+#[cfg(test)]
+mod mutant_vec;
 mod nightly;
 mod outdated;
 mod ports;
@@ -109,7 +111,7 @@ commands:
              xtask/chaos-seeds/, one file per seed that once failed, and
              ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`
   bench      `bench net` measures the network from the host against the
-             system's echo in test mode, or with `--peer` against any echo
+             scenarios image's echo in test mode, or with `--peer` against any echo
              server on UDP and TCP at that address, 5 seconds a measure
              unless `--seconds` says how many: round trips, transactions,
              throughput, round trips under load and a flood of datagrams

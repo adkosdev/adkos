@@ -68,8 +68,9 @@ fn main(port: u64) -> u64 {
 ```
 
 To ship a program, add it to `user/Cargo.toml` and `USER_PROGRAMS` in
-`xtask/src/build.rs`. Test programs from the boot archive also need a place
-in `RUNNABLE` in the kernel, and those only the boot scenarios run a place in
-`SCENARIO_PROGRAMS`, which keeps them out of the image that ships. Any other program runs from the file system as
+`xtask/src/build.rs`. Test programs the shell runs from the boot archive also
+need a place in `RUNNABLE` in the kernel, and every program only the boot
+scenarios use, such as `echo`, a place in `SCENARIO_PROGRAMS`, which keeps it
+out of the image that ships. Any other program runs from the file system as
 `run /bin/<name>` once it is signed with the programs key (see
 [boot.md](boot/loader.md#signed-programs)).

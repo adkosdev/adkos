@@ -2,7 +2,10 @@
 //! permission beyond reading the code, so a key cannot be slipped into CI
 //! unseen. The only extra permissions are those in `EXTRA_PERMISSIONS`.
 //! Every download they or their scripts start goes through
-//! `.github/scripts/retry.sh`, so a reset connection fails no job.
+//! `.github/scripts/retry.sh`, so a reset connection fails no job. No test
+//! runs again when it fails: a test that passes on a second run is
+//! intermittent and is looked into, not hidden. The one exception, the
+//! timing test's second measurement, leaves a `retried` warning on the run.
 
 use std::path::Path;
 
@@ -59,7 +62,7 @@ fn workflows() -> Vec<(String, String)> {
 fn files_in(directory: &str, extensions: &[&str]) -> Vec<(String, String)> {
     let directory = build::workspace().join(directory);
     let mut found: Vec<(String, String)> = std::fs::read_dir(&directory)
-        .expect("a directory under .github")
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
         .map(|entry| entry.expect("a directory entry").path())
         .filter(|path| {
             path.extension()
@@ -68,7 +71,8 @@ fn files_in(directory: &str, extensions: &[&str]) -> Vec<(String, String)> {
         .map(|path| {
             (
                 file_name(&path),
-                std::fs::read_to_string(&path).expect("a file under .github"),
+                std::fs::read_to_string(&path)
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display())),
             )
         })
         .collect();
@@ -159,6 +163,93 @@ fn every_download_in_ci_retries() {
             lines.is_empty(),
             "{name}: lines {lines:?} download without .github/scripts/retry.sh"
         );
+    }
+}
+
+/// Whether `line` runs a failed test again: cargo-nextest's `retries`
+/// setting, `--retries` option or `NEXTEST_RETRIES` variable, a retry action,
+/// or `retry.sh` around a test run.
+fn reruns_failed_tests(line: &str) -> bool {
+    let words: Vec<&str> = line
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let key = |name: &str| {
+        line.split_once(name).is_some_and(|(before, after)| {
+            !before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                && after
+                    .trim_start_matches('"')
+                    .trim_start()
+                    .starts_with(['=', ':'])
+        })
+    };
+    key("retries")
+        || words.contains(&"NEXTEST_RETRIES")
+        || (words.contains(&"--retries") && words.contains(&"nextest"))
+        || (line.contains("uses:") && line.to_ascii_lowercase().contains("retry"))
+        || (line.contains("retry.sh")
+            && ["cargo test", "nextest", "xtask"]
+                .iter()
+                .any(|run| line.contains(run)))
+}
+
+/// The files that may set how tests run: the CI files, the cargo and
+/// cargo-nextest configuration, and the xtask code that starts the tests.
+fn test_runners() -> Vec<(String, String)> {
+    let mut files = ci_files();
+    files.extend(files_in(".config", &["toml"]));
+    files.extend(files_in(".cargo", &["toml"]));
+    files.extend(
+        files_in("xtask/src", &["rs"])
+            .into_iter()
+            .filter(|(name, _)| name != "workflows.rs"),
+    );
+    files
+}
+
+#[test]
+fn no_failed_test_runs_again() {
+    let found: Vec<String> = test_runners()
+        .into_iter()
+        .flat_map(|(name, text)| {
+            text.lines()
+                .enumerate()
+                .filter(|(_, line)| !line.trim_start().starts_with(['#', '/']))
+                .filter(|(_, line)| reruns_failed_tests(line))
+                .map(|(at, _)| format!("{name}:{}", at + 1))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "lines that run a failed test again, which would hide an intermittent one: {found:?}"
+    );
+}
+
+#[test]
+fn reruns_of_failed_tests_are_found() {
+    for rerun in [
+        "retries = 2",
+        "profile.ci.retries = 2",
+        "\"retries\" = { backoff = \"fixed\", count = 2 }",
+        "overrides = [{ filter = \"all()\", retries = 2 }]",
+        "  run: cargo nextest run --retries=3",
+        "      NEXTEST_RETRIES: 2",
+        "export NEXTEST_RETRIES=2",
+        "        .env(\"NEXTEST_RETRIES\", \"2\")",
+        "      - uses: nick-fields/retry@v3",
+        "  run: .github/scripts/retry.sh cargo xtask test",
+    ] {
+        assert!(reruns_failed_tests(rerun), "{rerun}");
+    }
+    for other in [
+        "slow-timeout = \"60s\"",
+        "  run: .github/scripts/retry.sh git fetch origin",
+        "  run: .github/scripts/retry.sh pip install --retries 5 x",
+        "max_retries_seen = 1",
+        "  it retries nothing",
+    ] {
+        assert!(!reruns_failed_tests(other), "{other}");
     }
 }
 

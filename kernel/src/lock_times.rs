@@ -4,7 +4,6 @@
 //!
 //! Attack: none, measures the kernel's own lock hold times
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
