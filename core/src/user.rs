@@ -21,7 +21,7 @@ const CODE_START: u64 = 1 << 32;
 const STACK_START: u64 = 1 << 46;
 const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
-const STACK_PAGES: u64 = 32;
+const STACK_PAGES: u64 = adkos_kernel::process::USER_STACK_PAGES;
 const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
 const _: () = assert!(Machine::X86_64.page_size().get() == PAGE);
 
@@ -499,6 +499,18 @@ pub fn check_page_tables() -> bool {
         && tops == [Some(1), Some(0)]
         && held == released
         && crate::free_frames() == before
+}
+
+/// Pages that `image` spans once [`load`] maps it, its zeroed data included;
+/// 0 if it is not a program this kernel runs.
+pub fn image_pages(image: &[u8]) -> u64 {
+    Executable::parse(image, Machine::X86_64)
+        .ok()
+        .filter(Executable::relocatable)
+        .map_or(0, |executable| {
+            let (start, end) = executable.span();
+            end.div_ceil(PAGE).saturating_sub(start / PAGE)
+        })
 }
 
 fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> bool {

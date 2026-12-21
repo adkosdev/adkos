@@ -92,7 +92,7 @@ const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 /// 204 makes vanishingly rare.
 const SIGNING_FAILED: &str = "ML-DSA signing gave up on this message";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     Debug,
     Release,

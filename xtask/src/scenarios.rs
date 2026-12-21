@@ -3,7 +3,7 @@ use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{env, fmt, fs};
@@ -164,6 +164,9 @@ const SCENARIOS: &[(&str, Check)] = &[
             &["exception page-fault code=0x11 ", " address=0xffffffff8"],
         )
     }),
+    ("lacks_memory_cleanly_below_the_least", |esp| {
+        lacks_memory_cleanly_below_the_least(esp)
+    }),
     ("moves_programs_on_every_boot", moves_programs_on_every_boot),
     ("null_dereference_faults", |esp| {
         faults(
@@ -171,6 +174,9 @@ const SCENARIOS: &[(&str, Check)] = &[
             "null-deref",
             &["exception page-fault code=0x0 ", " address=0x0"],
         )
+    }),
+    ("opens_the_disk_with_the_least_memory", |esp| {
+        opens_the_disk_with_the_least_memory(esp)
     }),
     (
         "proves_ahci_dma_blocked_in_test_mode",
@@ -397,13 +403,22 @@ const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_
 /// 4.3 s.
 const SLEEP_HOST_WAIT: Duration = Duration::from_secs(3);
 
-/// Whether the scenarios boot the release build: only then is a rate a
+/// The build the scenarios boot. Only in the release build is a rate a
 /// measure of how the programs wait rather than of unoptimized code or of a
-/// kernel slowed by KASAN.
-static RELEASE: AtomicBool = AtomicBool::new(false);
+/// kernel slowed by KASAN, and each build needs its own least memory.
+static PROFILE: Mutex<Profile> = Mutex::new(Profile::Debug);
 
-fn note_profile(profile: Profile) {
-    RELEASE.store(matches!(profile, Profile::Release), Ordering::Relaxed);
+/// Records the build the checks run against, for checks that differ by build.
+pub fn note_profile(profile: Profile) {
+    *PROFILE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = profile;
+}
+
+fn profile() -> Profile {
+    *PROFILE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
@@ -2278,50 +2293,187 @@ const NO_MEMORY_FOR_THE_SECRET: &str =
     "adkos: process 18 says users had no memory to check the secret";
 /// The last line the loader writes before it returns to the firmware.
 const LOADER_STOPPED: &str = "adkos-boot: stopped";
+/// What the kernel writes before it stops when the memory left for the
+/// services cannot start one of them.
+const KERNEL_STOPPED_FOR_MEMORY: &str = "adkos: stopped: not enough memory: ";
+/// What the shell says when `users` ended before it could answer, as when
+/// its share of the memory ran out as it began.
+const USERS_UNREACHABLE: &str =
+    "adkos: process 9 says error: the users service could not be reached";
+/// The least memory, in MiB, on which each build opens the disk on the
+/// first right password and the shell answers, on one CPU in QEMU with
+/// OVMF: debug, release and KASAN. Each is 2 MiB above what was measured
+/// (124, 78 and 111 MiB), for firmware that keeps a little more and for
+/// the page tables of randomly placed programs.
+const LEAST_MEMORY_MIB: [u32; 3] = [126, 80, 113];
+/// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
+const LEAST_MEMORY_HEADROOM_MIB: u32 = 2;
+/// The sizes where a KASAN build, whose shadow takes about 11.5 MiB, starts
+/// `users` but `users` runs out of memory as it begins.
+const KASAN_USERS_ENDS_MIB: [u32; 2] = [87, 88];
+
+/// The least memory on which `profile` opens the disk and answers.
+const fn least_memory_mib(profile: Profile) -> u32 {
+    let [debug, release, kasan] = LEAST_MEMORY_MIB;
+    match profile {
+        Profile::Debug => debug,
+        Profile::Release => release,
+        Profile::Kasan => kasan,
+    }
+}
+
+/// Whether a machine of `mib` may stop for lack of memory for its services,
+/// or lose `users` as it begins, in `profile`: only below its least memory.
+const fn may_fall_short(profile: Profile, mib: u32) -> bool {
+    mib < least_memory_mib(profile)
+}
+
+/// The memory sizes below its least that a boot of `profile` must fail
+/// cleanly on: one MiB below what was measured, and under KASAN where
+/// `users` runs out as it begins.
+fn below_the_least(profile: Profile) -> Vec<u32> {
+    let measured = least_memory_mib(profile).saturating_sub(LEAST_MEMORY_HEADROOM_MIB);
+    let mut sizes = Vec::from([measured.saturating_sub(1)]);
+    if profile == Profile::Kasan {
+        sizes.extend(KASAN_USERS_ENDS_MIB);
+    }
+    sizes
+}
+
+/// With the least memory its build needs, the disk opens on the first
+/// right password and the shell answers.
+fn opens_the_disk_with_the_least_memory(esp: &Path) -> Result {
+    let mib = least_memory_mib(profile());
+    let mut session = Machine::new(esp.to_path_buf()).memory(mib).boot()?;
+    let first = first_of(&mut session, LOW_MEMORY_OUTCOMES)?;
+    if !first.contains(LOCKED_PROMPT) {
+        return Err(format!("with {mib} MiB the machine went on to {first:?}").into());
+    }
+    if opens_with_the_password(&mut session)? != Answer::Opened {
+        return Err(format!("with {mib} MiB the right password did not open the disk").into());
+    }
+    answers_a_command(&mut session)?;
+    session.settle()?;
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
+/// Below the least memory its build needs, every boot fails cleanly or
+/// still works: the loader or the kernel stops and says why, or the disk
+/// stays closed and the shell says so, and nothing hangs.
+fn lacks_memory_cleanly_below_the_least(esp: &Path) -> Result {
+    for mib in below_the_least(profile()) {
+        opens_or_lacks_memory(Machine::new(esp.to_path_buf()).memory(mib))
+            .map_err(|error| format!("with {mib} MiB: {error}"))?;
+    }
+    Ok(())
+}
+
+/// The lines that end a low-memory boot's wait for the disk's prompt.
+const LOW_MEMORY_OUTCOMES: &[&str] = &[
+    LOCKED_PROMPT,
+    LOADER_STOPPED,
+    KERNEL_STOPPED_FOR_MEMORY,
+    USERS_UNREACHABLE,
+];
 
 /// Boots a machine with less memory than the 128 MiB the system is built
-/// for. Either the loader stops with an error of its own, or the shell asks
-/// for the disk's password: then, typed right up to
-/// [`LOW_MEMORY_ATTEMPTS`] times, it either opens the disk and the shell
-/// answers a command, or `users` says each time that it had no memory,
-/// which counts as no attempt, and the shell says the disk is unavailable
-/// and asks again. It is never taken for a wrong password, never makes the
-/// next attempt wait, and nothing panics or faults.
+/// for. Either the loader stops with an error of its own, or, where
+/// [`may_fall_short`], the kernel stops and says which service the memory
+/// left cannot start, or the shell says `users` cannot be reached and the
+/// disk stays closed, or the shell asks for the disk's password: then,
+/// typed right up to [`LOW_MEMORY_ATTEMPTS`] times, it either opens the
+/// disk and the shell answers a command, or `users` says each time that it
+/// had no memory, which counts as no attempt, and the shell says the disk
+/// is unavailable and asks again, or, where [`may_fall_short`], `users`
+/// ends and the shell says the disk stays closed. It is never taken for a
+/// wrong password, never makes the next attempt wait, and nothing panics
+/// or faults.
 pub fn opens_or_lacks_memory(machine: Machine) -> Result {
+    let short_allowed = may_fall_short(profile(), machine.memory_mib());
     let mut session = machine.boot()?;
-    let first = first_of(&mut session, &[LOCKED_PROMPT, LOADER_STOPPED])?;
+    let first = first_of(&mut session, LOW_MEMORY_OUTCOMES)?;
     if first.contains(LOADER_STOPPED) {
         session
             .saw("adkos-boot: error: ")
             .ok_or("the loader stopped without an error")?;
         return Ok(());
     }
+    if first.contains(KERNEL_STOPPED_FOR_MEMORY) {
+        if !short_allowed {
+            return Err(format!("the kernel stopped with enough memory: {first:?}").into());
+        }
+        session.settle()?;
+        session.reject("adkos: drivers started")?;
+        return no_panic_or_exception(&session);
+    }
+    if first.contains(USERS_UNREACHABLE) {
+        return stays_closed(&mut session, short_allowed);
+    }
     for _ in 0..LOW_MEMORY_ATTEMPTS {
-        if opens_with_the_password(&mut session)? {
-            answers_a_command(&mut session)?;
-            break;
+        match opens_with_the_password(&mut session)? {
+            Answer::Opened => {
+                answers_a_command(&mut session)?;
+                break;
+            }
+            Answer::NoMemory => {}
+            Answer::UsersEnded => return stays_closed(&mut session, short_allowed),
         }
     }
     session.settle()?;
     session.reject("error: wrong password")?;
     session.reject("error: too many attempts")?;
+    no_panic_or_exception(&session)
+}
+
+/// After the shell said it cannot reach `users`, which only a machine
+/// short of memory may: the shell says the disk stays closed, and nothing
+/// panics or faults.
+fn stays_closed(session: &mut Session, short_allowed: bool) -> Result {
+    if !short_allowed {
+        return Err("users ended with enough memory".into());
+    }
+    session.sees(&format!("{SHELL_SAYS}the disk stays closed"))?;
+    session.settle()?;
+    no_panic_or_exception(session)
+}
+
+fn no_panic_or_exception(session: &Session) -> Result {
     session.reject("panic")?;
     session.reject("exception")
 }
 
-/// Types [`DISK_PASSWORD`] at the locked disk's prompt: `true` once the
-/// disk is mounted and the shell ready, `false` once `users` had no memory
-/// for it and the shell said so and asked again; any other answer fails.
-fn opens_with_the_password(session: &mut Session) -> Result<bool> {
+/// How the shell answered the right password on a machine low on memory.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    /// The disk is mounted and the shell ready.
+    Opened,
+    /// `users` had no memory for it, and the shell said so and asked again.
+    NoMemory,
+    /// `users` ended, and the shell said it cannot reach it.
+    UsersEnded,
+}
+
+/// Types [`DISK_PASSWORD`] at the locked disk's prompt and reads how the
+/// shell answered; any answer but those of [`Answer`] fails.
+fn opens_with_the_password(session: &mut Session) -> Result<Answer> {
     session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
     let shell_error = format!("{SHELL_SAYS}error: ");
     let answer = first_of(
         session,
-        &[MOUNTED, NO_MEMORY_FOR_THE_SECRET, shell_error.as_str()],
+        &[
+            MOUNTED,
+            NO_MEMORY_FOR_THE_SECRET,
+            USERS_UNREACHABLE,
+            shell_error.as_str(),
+        ],
     )?;
     if answer.contains(MOUNTED) {
         session.sees(&format!("{SHELL_SAYS}shell ready"))?;
-        return Ok(true);
+        return Ok(Answer::Opened);
+    }
+    if answer.contains(USERS_UNREACHABLE) {
+        return Ok(Answer::UsersEnded);
     }
     if !answer.contains(NO_MEMORY_FOR_THE_SECRET) {
         return Err(format!("the right password was answered with {answer:?}").into());
@@ -2331,7 +2483,7 @@ fn opens_with_the_password(session: &mut Session) -> Result<bool> {
         return Err(format!("the shell answered a lack of memory with {refused:?}").into());
     }
     session.expect(LOCKED_PROMPT)?;
-    Ok(false)
+    Ok(Answer::NoMemory)
 }
 
 /// The CPUs settle: within a few windows of 2 seconds, they are at least
@@ -2447,7 +2599,7 @@ fn stays_idle_on_a_starved_host(esp: &Path) -> Result {
 /// machine's speed, fails here while one slow moment of the host does not.
 fn streams(session: &mut Session) -> Result {
     let mut kbit = stream_once(session)?;
-    if RELEASE.load(Ordering::Relaxed) && kbit < STREAM_FLOOR_KBIT {
+    if profile() == Profile::Release && kbit < STREAM_FLOOR_KBIT {
         kbit = kbit.max(stream_once(session)?);
         if kbit < STREAM_FLOOR_KBIT {
             return Err(
@@ -4725,6 +4877,26 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_build_falls_short_only_below_its_least_memory() {
+        let builds = [Profile::Debug, Profile::Release, Profile::Kasan];
+        for (profile, least) in builds.into_iter().zip(LEAST_MEMORY_MIB) {
+            assert_eq!(least_memory_mib(profile), least);
+            assert!(may_fall_short(profile, least - 1));
+            assert!(!may_fall_short(profile, least));
+            assert!(may_fall_short(profile, 0));
+            assert!(!may_fall_short(profile, u32::MAX));
+            assert!(
+                below_the_least(profile)
+                    .iter()
+                    .all(|&mib| may_fall_short(profile, mib))
+            );
+        }
+        assert_eq!(below_the_least(Profile::Kasan), [110, 87, 88]);
+        assert_eq!(below_the_least(Profile::Release), [77]);
+        assert_eq!(below_the_least(Profile::Debug), [123]);
+    }
 
     #[test]
     fn the_timer_input_is_read_from_the_hardware_line_only() {

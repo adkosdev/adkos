@@ -278,6 +278,14 @@ impl Platform for Machine {
         fadt::keyboard_controller()
     }
 
+    fn image_pages(&self, image: &[u8]) -> u64 {
+        user::image_pages(image)
+    }
+
+    fn stop(&mut self) {
+        halt()
+    }
+
     fn interrupt(
         &mut self,
         table: u64,

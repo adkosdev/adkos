@@ -17,6 +17,7 @@ mod memory;
 pub mod pci;
 pub mod process;
 pub mod random;
+mod shares;
 pub mod speculation;
 mod terminal;
 pub mod topology;
@@ -31,7 +32,6 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
-use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
@@ -184,6 +184,12 @@ pub trait Platform: Write + pci::Config {
     /// Whether the firmware says the machine has a PS/2 keyboard controller;
     /// never on an architecture without one.
     fn keyboard_controller(&mut self) -> bool;
+    /// Pages that `image` spans once loaded, its zeroed data included; 0 if
+    /// it is not a program this machine runs.
+    fn image_pages(&self, image: &[u8]) -> u64;
+    /// Stops this CPU for good, once the kernel has said why; the others
+    /// idle with nothing to run. Returns only on a test platform.
+    fn stop(&mut self);
 }
 
 /// A message interrupt: the device writes `data` to `address`, and the kernel
@@ -310,9 +316,8 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 stage.done(platform, "stress")?;
                 log_lock_cycles(platform, "stress")?;
             }
-            match start_drivers(platform, &boot, mode) {
-                Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
-                Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
+            if !drivers(platform, &boot, mode)? {
+                return Ok(());
             }
             stage.done(platform, "drivers")?;
         }
@@ -330,6 +335,21 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         }
     }
     writeln!(platform, "adkos: idle")
+}
+
+/// Starts the drivers and services and says how it went: `false` once the
+/// machine stopped because their memory could not start them.
+fn drivers(platform: &mut impl Platform, boot: &Boot<'_>, mode: Mode) -> Result<bool, fmt::Error> {
+    match start_drivers(platform, boot, mode) {
+        Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
+        Err(UserCheckError::NoMemory(shortfall)) => {
+            writeln!(platform, "adkos: stopped: {shortfall}")?;
+            platform.stop();
+            return Ok(false);
+        }
+        Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
+    }
+    Ok(true)
 }
 
 /// Names the machine and the firmware clock, so a boot log says where and
@@ -596,6 +616,7 @@ enum UserCheckError {
     LeakedFrames(u32, u64),
     Leftovers(usize, usize),
     SameLayout,
+    NoMemory(shares::Shortfall),
 }
 
 /// Logs the lock cycles of the calls made during `stage`, when the platform
@@ -738,9 +759,6 @@ const XHCI_BAR: u8 = 0x10;
 /// `ahci` only show the IOMMU blocking their DMA.
 const TEST_MODE: u64 = 1 << 8;
 const MAX_BLOCKS: usize = 4;
-/// Spare pages are shared so that one in every `RECORDS_PER_PAGE + 1` holds
-/// the records of the others.
-const RECORD_PAGE_SHARE: u64 = process::RECORDS_PER_PAGE + 1;
 const VIRTIO: u16 = 0x1af4;
 const VIRTIO_BLOCK: u16 = 0x1001;
 const VIRTIO_NET: u16 = 0x1000;
@@ -748,33 +766,6 @@ const NVME_CLASS: u16 = 0x0108;
 const NVME_BAR: u8 = 0x10;
 const AHCI_CLASS: u16 = 0x0106;
 const AHCI_BAR: u8 = 0x24;
-
-/// Splits the pages free at boot, less the kernel's reserve and the kernel
-/// heap their quotas and records can take, between the services in `ids` by
-/// weight, so their budgets never add up to more than was free.
-fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
-    let weight = |id| match id {
-        SHELL => 8,
-        FILES | USERS => 4,
-        _ => 1,
-    };
-    let quota = |id| process::Quota {
-        programs: if id == SHELL { SERVICE.programs } else { 0 },
-        ..SERVICE
-    };
-    let weights =
-        NonZeroU64::new(ids.iter().map(|&id| weight(id)).sum()).unwrap_or(NonZeroU64::MIN);
-    let kernel = ids
-        .iter()
-        .map(|&id| process::kernel_pages(quota(id)))
-        .sum::<u64>();
-    let spare = free.saturating_sub(kernel.saturating_add(process::RESERVE_PAGES));
-    let spare = spare.saturating_sub(spare.div_ceil(RECORD_PAGE_SHARE));
-    process::Quota {
-        pages: (spare / weights).saturating_mul(weight(id)),
-        ..quota(id)
-    }
-}
 
 /// The devices to drive, the number of disks and whether there is a network
 /// card. Test mode relaxes the DMA rules; it and a closed boot serve no
@@ -932,13 +923,13 @@ fn start_drivers(
         .filter(|&id| is_usb(id))
         .collect();
     let machine = process::Machine::new(tpm.is_ok(), platform.iommu(), boot.install_mode);
-    let free = platform.free_frames() as u64;
+    let free = shares::room(platform, &drivers, &images)?;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
         let both = Rights::READ.with(Rights::WRITE);
         let ids = drivers.iter().map(|&(id, _)| id).collect::<Vec<_>>();
         for &id in &ids {
-            system.create(id, service(free, &ids, id));
+            system.create(id, shares::service(free, &ids, id));
         }
         system.set_testing(testing(mode));
         terminal::grant(system, keys, reader, keyboard, serial);
@@ -1628,7 +1619,7 @@ fn check_user(
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
         for &id in &ids {
-            system.create(id, service(free, &ids, id));
+            system.create(id, shares::service(free, &ids, id));
             system.watch(id);
             if id != PONG {
                 system.grant(id, process::Object::Console, process::Rights::ALL);
@@ -1673,7 +1664,7 @@ fn check_stress(
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         for &id in &ids {
-            system.create(id, service(free, &ids, id));
+            system.create(id, shares::service(free, &ids, id));
             system.watch(id);
         }
     });
@@ -1918,6 +1909,8 @@ mod tests {
         isolated_when_probed: Option<usize>,
         chipset_ports: Vec<(u16, u16)>,
         kernel_registers: Vec<(u64, u64)>,
+        /// Whether the kernel stopped the machine.
+        stopped: bool,
     }
 
     /// The legacy interrupt lines: not routed, routed, or routed on a machine
@@ -1953,7 +1946,7 @@ mod tests {
 
     const MEMORY: [MemoryRegion; 1] = [MemoryRegion {
         start: 1 << 20,
-        pages: 256,
+        pages: 16_384,
         kind: MemoryKind::Usable,
     }];
 
@@ -2192,6 +2185,14 @@ mod tests {
 
         fn keyboard_controller(&mut self) -> bool {
             self.lines != Lines::NoKeyboard
+        }
+
+        fn image_pages(&self, image: &[u8]) -> u64 {
+            (image.len() as u64).div_ceil(FRAME_SIZE as u64)
+        }
+
+        fn stop(&mut self) {
+            self.stopped = true;
         }
 
         fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u32> {
@@ -2525,8 +2526,8 @@ mod tests {
              adkos: firmware clock 2026-12-06 09:05:07\n\
              adkos: secure-boot off\n\
              adkos: test mode, not secure: for diagnosis only; disks and accounts stay closed\n\
-             adkos: memory usable=1024 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n\
-             adkos: frames free=255\n\
+             adkos: memory usable=65536 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n\
+             adkos: frames free=16383\n\
              adkos: check memory ok frames=8\n\
              adkos: check heap ok mapped=0 KiB\n\
              adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
@@ -2552,7 +2553,7 @@ mod tests {
              adkos: process 25 code=0xe00000000 stack=0xe0000000000 exited code=0\n\
              adkos: check stress ok processes=6\n\
              adkos: time stress ms=\n\
-             adkos: memory free=1020 KiB before drivers\n\
+             adkos: memory free=65532 KiB before drivers\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: time drivers ms=\n\
              adkos: idle\n"
@@ -2756,6 +2757,31 @@ mod tests {
             check_stress(&mut FakePlatform::new(), missing, 10),
             Err(UserCheckError::MissingProgram("stress"))
         ));
+    }
+
+    #[test]
+    fn too_little_memory_for_the_services_stops_the_machine() {
+        const SMALL: [MemoryRegion; 1] = [MemoryRegion {
+            start: 1 << 20,
+            pages: 256,
+            kind: MemoryKind::Usable,
+        }];
+        let mut platform = FakePlatform::with_memory(&SMALL);
+        boot(&mut platform, "").unwrap();
+        assert!(platform.stopped);
+        assert!(platform.console.contains(
+            "adkos: stopped: not enough memory: input needs 188 KiB to start, \
+             its share of the 1020 KiB free is 0 KiB\n"
+        ));
+        assert!(!platform.console.contains("drivers started"));
+        assert!(!platform.console.contains("adkos: idle"));
+        let services = [INPUT, SHELL, FILES, USERS];
+        assert!(
+            !platform
+                .launched
+                .iter()
+                .any(|entry| services.contains(&entry.0))
+        );
     }
 
     #[test]
@@ -3064,27 +3090,6 @@ mod tests {
         assert_eq!(platform.tables, []);
         assert_eq!(platform.config[&0x8000_2804], 0x0010_0001);
         assert_eq!(platform.config[&0x8000_2860], 0x0000_0011);
-    }
-
-    #[test]
-    fn boot_services_split_the_free_memory_past_the_reserve() {
-        let ids = [SHELL, FILES, USERS, NET, INPUT];
-        let alone = process::Quota {
-            programs: 0,
-            ..SERVICE
-        };
-        let kernel = process::RESERVE_PAGES
-            + process::kernel_pages(SERVICE)
-            + 4 * process::kernel_pages(alone);
-        let records = 2304 / process::RECORDS_PER_PAGE;
-        let free = kernel + 2304 + records;
-        let pages = ids.map(|id| service(free, &ids, id).pages);
-        assert_eq!(pages, [1024, 512, 512, 128, 128]);
-        assert_eq!(pages.iter().sum::<u64>(), 2304);
-        assert_eq!(service(free, &ids, SHELL).handles, SERVICE.handles);
-        assert_eq!(service(free, &ids, SHELL).programs, SERVICE.programs);
-        assert_eq!(service(free, &ids, FILES).programs, 0);
-        assert_eq!(service(kernel, &ids, SHELL).pages, 0);
     }
 
     #[test]
