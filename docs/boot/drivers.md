@@ -324,9 +324,11 @@ claim it as a BAR.
   counts it as isolated and gives it DMA only where a device the IOMMU
   cannot isolate would get it, in test mode, or on a machine without an
   IOMMU in an install or `no-iommu` boot
-  (`refuses_dma_to_virtio_that_bypasses_the_iommu`). One that offers it,
-  whose driver accepts it, is isolated like any other device
-  (`drives_modern_virtio_behind_an_iommu`).
+  (`refuses_dma_to_virtio_that_bypasses_the_iommu`). One that offers it is
+  isolated like any other device (`drives_modern_virtio_behind_an_iommu`):
+  the kernel counts it as isolated from the feature word it offers at boot,
+  and trusts the hypervisor to keep its DMA behind the IOMMU whatever its
+  driver then accepts, as QEMU does ([Known debt](../debt.md#known-debt)).
 - **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
   contiguous frames, clears them, maps them writable and never executable at
   a random address, and returns their physical address too. They are freed

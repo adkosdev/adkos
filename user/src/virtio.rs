@@ -10,7 +10,7 @@
 
 use adkos_abi::CONFIG_BYTES;
 
-use super::{Dma, Error, Registers, barrier, clock, deadline, read_record, yield_now};
+use super::{Dma, Error, Patience, Registers, barrier, read_record, yield_now};
 
 pub const NEXT: u16 = 1;
 pub const DEVICE_WRITES: u16 = 2;
@@ -204,9 +204,9 @@ impl Device {
     /// longer touches the memory it was given.
     pub fn reset(&mut self) -> Result<(), Error> {
         self.set_status(0);
-        let limit = deadline(RESET_LIMIT);
+        let mut patience = Patience::new(RESET_LIMIT);
         while self.status() != 0 {
-            if clock() >= limit {
+            if patience.ran_out() {
                 return Err(Error::TimedOut);
             }
             yield_now();

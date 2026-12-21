@@ -777,9 +777,6 @@ const VIRTIO_NET: [u16; 2] = [0x1000, 0x1041];
 /// The bytes of a virtio device's common configuration the drivers use,
 /// up to and including `queue_device`.
 const VIRTIO_COMMON_SIZE: u64 = 0x38;
-/// `device_feature_select`, in the common configuration; `device_feature`
-/// follows it.
-const VIRTIO_FEATURE_SELECT: u64 = 0x00;
 /// `VIRTIO_F_ACCESS_PLATFORM`, feature bit 33, in the second feature word.
 const ACCESS_PLATFORM: u32 = 1 << 1;
 const NVME_CLASS: u16 = 0x0108;
@@ -854,9 +851,10 @@ fn program(initrd: &'static [u8], name: &'static str) -> Result<&'static [u8], U
         .unwrap_or(Err(UserCheckError::MissingProgram(name)))
 }
 
-/// Claims, for up to `limit` virtio devices of one kind, the registers that
-/// hold their common configuration (Virtio 1.2, 4.1.4.3), which must fit in
-/// them. A device that does not offer `VIRTIO_F_ACCESS_PLATFORM` is
+/// Claims, for the first `limit` virtio devices of one kind, the registers
+/// that hold their common configuration (Virtio 1.2, 4.1.4.3), which must
+/// fit in them; a device refused still counts, so each kind reads at most
+/// `limit` feature words through pages of the register window. A device that does not offer `VIRTIO_F_ACCESS_PLATFORM` is
 /// recorded as bypassing the IOMMU, since a hypervisor such as QEMU then
 /// sends its DMA around it.
 fn claim_virtio(
@@ -868,8 +866,8 @@ fn claim_virtio(
     functions
         .iter()
         .filter(|pci| pci.vendor == VIRTIO && ids.contains(&pci.id))
-        .filter_map(|pci| Some((claim_common(platform, claims, pci)?, *pci)))
         .take(limit)
+        .filter_map(|pci| Some((claim_common(platform, claims, pci)?, *pci)))
         .collect()
 }
 
@@ -878,14 +876,15 @@ fn claim_common(
     claims: &mut pci::Claims,
     pci: &process::Pci,
 ) -> Option<process::Object> {
-    let (bar, offset, length) = pci::virtio_common(platform, pci)?;
+    let Some((bar, offset, length)) = pci::virtio_common(platform, pci) else {
+        pci::allow_dma(platform, pci, false);
+        return None;
+    };
     let registers = claim_registers(platform, claims, pci, bar)?;
     let process::Object::Registers { base, size } = registers else {
         return None;
     };
-    let select = base
-        .saturating_add(offset)
-        .saturating_add(VIRTIO_FEATURE_SELECT);
+    let select = base.saturating_add(offset);
     let fits = length >= VIRTIO_COMMON_SIZE
         && offset.is_multiple_of(4)
         && offset
@@ -3577,6 +3576,29 @@ mod tests {
         assert_eq!(platform.config[&0x8000_1004] & 4, 0, "no bus mastering");
     }
 
+    /// A refused virtio device still counts against its kind's limit, so
+    /// hostile devices cannot make the kernel read more feature words, each
+    /// through a page of the register window, than it drives devices.
+    #[test]
+    fn a_refused_virtio_device_counts_against_the_limit_of_its_kind() {
+        let mut platform = FakePlatform::new();
+        let disks: Vec<_> = (2..7)
+            .map(|device| {
+                let base = 0xfeb0_0000 + u32::from(device) * 0x1_0000;
+                virtio_disk(&mut platform, device, base, false)
+            })
+            .collect();
+        platform.registers.remove(&(0xfeb2_0000 + 4));
+        let claims = &mut pci::Claims::new(&[], Vec::new());
+        let claimed = claim_virtio(&mut platform, claims, &disks, (VIRTIO_BLOCK, 4));
+        let devices: Vec<_> = claimed.iter().map(|(_, pci)| pci.device).collect();
+        assert_eq!(devices, [3, 4, 5]);
+        assert!(
+            !platform.registers.contains_key(&0xfeb6_0000),
+            "fifth probed"
+        );
+    }
+
     #[test]
     fn only_modern_virtio_nvme_ahci_and_xhci_functions_have_a_driver() {
         let mut platform = FakePlatform::new();
@@ -3973,9 +3995,10 @@ mod tests {
         assert!(platform.dma == DmaRules::WithoutIommu);
     }
 
-    /// A legacy virtio device is never counted or logged as isolated, since
-    /// its DMA can bypass the IOMMU, and gets DMA behind one only in test
-    /// mode, in neither the strict nor the `no-iommu` mode.
+    /// A virtio device whose DMA bypasses the IOMMU is never counted or
+    /// logged as isolated and gets DMA behind one only in test mode, in
+    /// neither the strict nor the `no-iommu` mode; one that does not bypass
+    /// it is isolated like any other device.
     #[test]
     fn a_virtio_device_that_bypasses_the_iommu_is_never_called_isolated_and_gets_dma_only_in_test_mode()
      {
