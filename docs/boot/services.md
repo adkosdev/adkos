@@ -23,8 +23,10 @@ blocks than that size or the volume holds mark the directory corrupt. A format 4
 volume, whose hash had no key, still mounts and keeps hashing names with
 unkeyed FNV-1a, so it stays readable by both releases; it is never converted
 in place, and only new volumes get a key. Older formats are refused. Writing replaces the whole content, spread over several
-transactions and swapped in atomically; writing at an offset extends or
-changes part of a file; `rename` is atomic; removing a directory needs it
+transactions and swapped in atomically, and a file created with its content
+(`set` on a new path) is named in the same transaction that takes the
+content, so a failure or a crash leaves it whole or absent, never empty;
+writing at an offset extends or changes part of a file; `rename` is atomic; removing a directory needs it
 empty, and large removals survive a crash through an orphan list. A cache of
 64 pages of 4 KiB keeps recent blocks: a miss reads the whole page in one disk
 request (`Device::read_blocks`), a failed page read falls back to the one
