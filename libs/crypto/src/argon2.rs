@@ -1,3 +1,5 @@
+//! Crypto: ours: Argon2id
+//!
 //! Attack: pending AUD-1, replaced by audited libraries
 
 use alloc::vec::Vec;

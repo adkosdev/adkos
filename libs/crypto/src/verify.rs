@@ -10,6 +10,8 @@
 //! equal, built here: the one part written for adkos, as no audited crate
 //! checks this padding (see docs/dependencies.md).
 //!
+//! Crypto: wraps libcrux-p256; wraps libcrux-hacl-rs; ours: PKCS #1 v1.5 padding
+//!
 //! Attack: `fuzz ek_chain`
 
 use alloc::vec;

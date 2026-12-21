@@ -18,6 +18,8 @@
 //! section's raw data in file order, then any data after the sections, up
 //! to the certificate table.
 //!
+//! Crypto: wraps adkos-crypto
+//!
 //! Attack: pending LF-11, mutants over the crate, every survivor killed
 #![no_std]
 #![forbid(unsafe_code)]

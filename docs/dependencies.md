@@ -154,12 +154,30 @@ that guards the most, or faces the most hostile input, first.
 
 ### Kept as ours
 
+Every source file of `libs/crypto` and `libs/sign`, and every other source
+file that names a primitive in a function or type or uses a block cipher or
+a cryptography crate directly, says in a `//! Crypto:` line of its header
+whose cryptography it is: `wraps <crate>` for a thin layer over a crate its
+package depends on, one of this repository or one this page names, and
+`ours: <part>` for code written here, where `<part>` is the first cell of a
+row below, or of a row above marked "to switch", up to its place in
+parentheses. The `xtask` test `every_piece_of_cryptography_says_whose_it_is`
+refuses a file without that line, a crate its package does not use or this
+page does not name, and a part with no row. A primitive under a neutral name
+is not found, so the review of each change still looks for one.
+
 | Part | Why |
 |------|-----|
 | SLH-DSA (`libs/sign`) | no audited or proved crate exists; it hashes with `libcrux-sha3`, and is checked by one NIST vector and our tests; the NIST ACVP vectors are not in the tests yet |
-| PKCS #1 v1.5 padding check and the DER of a signature's two integers (`libs/crypto`, `libs/tpm`) | no audited crate checks the padding: `libcrux-rsa` does PSS only, and RustCrypto's `rsa` has no imported audit. The check builds the one padding a signature may have and compares it whole, as RFC 8017 recommends, so it parses nothing; the DER reader takes only a sequence of two shortest positive integers. Both are fuzzed (`ek_chain`) and tested with valid and malformed signatures |
-| The DER an EK certificate's check reads beside `rustls-webpki` (`libs/tpm/src/genuine/der.rs`): the parts of a certificate, the TPM maker in its `subjectAltName`, and a name written again in `UTF8String` | `rustls-webpki` exposes none of these, and a DER crate such as `der` or `x509-cert` would add a second certificate parser and more crates to vet; the reader takes only shortest lengths of at most two bytes, fails closed on anything it cannot read, and is fuzzed (`ek_chain`) and tested with hand-written and generated certificates |
-| XTS mode, sealing construction, HKDF and the TPM's KDFa and KDFe (`libs/crypto`, `libs/tpm`) | a few lines each over the primitives above, HMAC included; XTS is checked against OpenSSL, HMAC against RFC 4231; `xts-mode`, the one XTS crate, is kept by one person rather than an organization, so it does not reach step 2 |
+| PKCS #1 v1.5 padding (`libs/crypto`) | no audited crate checks the padding: `libcrux-rsa` does PSS only, and RustCrypto's `rsa` has no imported audit. The check builds the one padding a signature may have and compares it whole, as RFC 8017 recommends, so it parses nothing; it is tested with valid and malformed signatures |
+| EK certificate DER (`libs/tpm/src/genuine/der.rs`): the two integers of a signature and of an RSA key, the parts of a certificate, the TPM maker in its `subjectAltName`, and a name written again in `UTF8String` | `rustls-webpki` exposes none of these, and a DER crate such as `der` or `x509-cert` would add a second certificate parser and more crates to vet; the reader takes only shortest lengths of at most two bytes, fails closed on anything it cannot read, and is fuzzed (`ek_chain`) and tested with hand-written and generated certificates |
+| Secure Boot DER (`libs/secure-boot`): the encoders of a certificate and an Authenticode signature | each writes one whole element from values the build already holds, and parses nothing; the one value read back, the RSA modulus, is read with `der`'s strict reader. The `der` crate's encoders need a type per structure, more lines than these encoders; the image tests check what they write |
+| XTS mode (`libs/crypto`) | a few lines over AES-256, checked against OpenSSL; `xts-mode`, the one XTS crate, is kept by one person rather than an organization, so it does not reach step 2 |
+| Sealing and HKDF (`libs/crypto`) | AES-256 in counter mode with an HMAC-SHA-512 tag over the nonce and the text, and HKDF over HMAC (RFC 5869), a few lines each over `libcrux-hmac`, which is checked against RFC 4231; the tag is compared in constant time with `subtle` |
+| TPM key derivations (`libs/tpm`) | `KDFa` and `KDFe`, the key derivations of TPM 2.0 (part 1, section 11.4), a few lines each over HMAC-SHA-256 or HMAC-SHA-384 from `libs/crypto`; no `no_std` crate offers them apart from a whole TPM stack, which `tss-esapi` is not (below). A wrong derivation fails the TPM's own check of the session or credential it keys |
+| Random pool (`kernel/src/random.rs`) | the sources are hashed into two SHA-512 pools, as in Fortuna, that key `chacha20`'s generator; the pools are a few lines over `libs/sign`'s SHA-512, and no `no_std` crate gathers the processor's and the TPM's entropy for a kernel |
+| Hybrid signature (`libs/sign`) | the combiner that accepts a signature only when every algorithm in it verifies, a few lines over the crates above |
+| adkfs tag tree (`libs/fs`) | part of our own format: keyed BLAKE2b tags from `libs/crypto` in a tree over the blocks |
 | Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS (`libs/net`), until roadmap item 16 | `smoltcp` reaches step 2 and replaces ours when the network stack is completed ([roadmap](roadmap.md) item 16), not before; it has no public audit, and it draws TCP initial sequence numbers from a generator seeded once per boot, which a peer that opens a few connections can predict (RFC 6528 asks for one secret-keyed number per connection), so the switch waits until they are keyed per connection, in the crate or in the thin layer of ours around it |
 | ELF (`libs/elf`) | `object` reaches step 2 but needs `alloc`, which the loader does not have (rule 3) |
 | VT escape sequences and UTF-8 (`libs/console`), to study | `vte` reaches step 2; it switches if it keeps what ours keeps: `utf8parse`, which it builds on, drops the byte that cuts a character short, which may be an escape or a newline |
