@@ -10,6 +10,7 @@ publish.workspace = true
 ignored = ["adkos-crypto"]
 
 [dependencies]
+argon2.workspace = true
 zeroize.workspace = true
 adkos-sign.workspace = true
 libcrux-sha2.workspace = true

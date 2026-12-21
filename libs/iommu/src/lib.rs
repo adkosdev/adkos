@@ -12,6 +12,11 @@
 //! reach the hardware only through [`Hardware`], which the kernel supplies today and the loader
 //! will supply too, each with its own register access and memory.
 
+#[expect(
+    unused_imports,
+    reason = "`vec!` is for cargo-mutants, which replaces a body that returns a `Vec` with one"
+)]
+#[macro_use]
 extern crate alloc;
 
 use alloc::vec::Vec;
