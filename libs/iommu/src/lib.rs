@@ -70,6 +70,7 @@ const PROTECTED_MEMORY: u32 = 0x64;
 const SET_ROOT: u32 = 1 << 30;
 const TRANSLATE: u32 = 1 << 31;
 const ONE_SHOT: u32 = 0x96ff_ffff;
+const COMPATIBILITY_FORMAT: u32 = 1 << 23;
 const INVALIDATE: u64 = 1 << 63;
 const CONTEXT_GLOBAL: u64 = 1 << 61;
 const IOTLB_GLOBAL: u64 = 1 << 60;
@@ -466,6 +467,11 @@ impl Iommu {
         Self::command(hardware, SET_REMAP_TABLE)?;
         self.submit(hardware, &[ENTRY_CACHE_DESCRIPTOR])?;
         Self::command(hardware, REMAP_ON)?;
+        if !x2apic && Self::stop_compatibility_format(hardware).is_err() {
+            Self::turn_off(hardware, REMAP_ON)?;
+            hardware.free(table);
+            return Err(Error::Timeout);
+        }
         self.remapping = Some(Remapping { table, x2apic });
         Ok(())
     }
@@ -526,6 +532,23 @@ impl Iommu {
         wait(|| hardware.read(QUEUE_HEAD, true) == hardware.read(QUEUE_TAIL, true))?;
         hardware.write(COMMAND, u64::from(status & !QUEUE_ON), false);
         wait(|| hardware.read(STATUS, false) as u32 & QUEUE_ON == 0)
+    }
+
+    /// Turns off compatibility-format interrupts the firmware may have left on, as the status
+    /// shows them once remapping is on: with them on, a unit in xAPIC mode lets interrupts that
+    /// skip the remapping table through. In x2APIC mode the unit ignores them.
+    fn stop_compatibility_format(hardware: &mut impl Hardware) -> Result<(), Error> {
+        if hardware.read(STATUS, false) as u32 & COMPATIBILITY_FORMAT == 0 {
+            return Ok(());
+        }
+        Self::turn_off(hardware, COMPATIBILITY_FORMAT)
+    }
+
+    /// Turns one persistent control off, in a write of its own.
+    fn turn_off(hardware: &mut impl Hardware, bit: u32) -> Result<(), Error> {
+        let status = hardware.read(STATUS, false) as u32 & ONE_SHOT;
+        hardware.write(COMMAND, u64::from(status & !bit), false);
+        wait(|| hardware.read(STATUS, false) as u32 & bit == 0)
     }
 
     fn command(hardware: &mut impl Hardware, bit: u32) -> Result<(), Error> {
