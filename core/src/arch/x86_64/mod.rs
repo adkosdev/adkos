@@ -530,7 +530,7 @@ pub fn disable_interrupts() -> bool {
 
 pub fn restore_interrupts(enabled: bool) {
     if enabled {
-        // SAFETY: interrupts were enabled before the matching `disable_interrupts`.
+        // SAFETY: the interrupt handlers are installed before anything turns interrupts on.
         unsafe { asm!("sti", options(nomem, nostack)) };
     }
 }
