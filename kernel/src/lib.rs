@@ -5,6 +5,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[macro_use]
 extern crate alloc;
 
 pub mod clock;
@@ -27,7 +28,6 @@ use warnings::{NO_IOMMU_WARNING, TEST_MODE_WARNING, UNKNOWN_MODE_WARNING, UNPROV
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -1716,7 +1716,7 @@ fn run_user(
             return Err(UserCheckError::NotStarted(*id));
         }
     }
-    let mut runs: Vec<Option<UserRun>> = alloc::vec![None; processes.len()];
+    let mut runs: Vec<Option<UserRun>> = vec![None; processes.len()];
     let start = platform.ticks();
     while let Some((waiting, id)) = first_unfinished(processes, &runs) {
         platform.system(&mut |system| {

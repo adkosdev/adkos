@@ -12,6 +12,7 @@
     reason = "the algorithms split 32- and 64-bit words into bytes and index tables with them"
 )]
 
+#[macro_use]
 extern crate alloc;
 
 use libcrux_secrets::Zeroize;
