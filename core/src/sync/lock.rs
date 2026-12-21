@@ -7,8 +7,7 @@ use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 
-use super::{AtomicBool, Ordering, spin};
-use crate::arch::{Arch, Cpu};
+use super::{AtomicBool, Ordering, disable_interrupts, restore_interrupts, spin};
 
 pub struct SpinLock<T> {
     pub(super) locked: AtomicBool,
@@ -20,7 +19,7 @@ unsafe impl<T: Send> Sync for SpinLock<T> {}
 
 impl<T> SpinLock<T> {
     pub fn lock(&self) -> Guard<'_, T> {
-        let interrupts = Arch::disable_interrupts();
+        let interrupts = disable_interrupts();
         while self
             .locked
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -40,13 +39,13 @@ impl<T> SpinLock<T> {
     /// Takes the lock when it is free, without waiting: for code that may
     /// run while this CPU already holds it, such as an exception report.
     pub fn try_lock(&self) -> Option<Guard<'_, T>> {
-        let interrupts = Arch::disable_interrupts();
+        let interrupts = disable_interrupts();
         let taken = self
             .locked
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_ok();
         if !taken {
-            Arch::restore_interrupts(interrupts);
+            restore_interrupts(interrupts);
             return None;
         }
         Some(Guard {
@@ -84,6 +83,6 @@ impl<T> DerefMut for Guard<'_, T> {
 impl<T> Drop for Guard<'_, T> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
-        Arch::restore_interrupts(self.interrupts);
+        restore_interrupts(self.interrupts);
     }
 }

@@ -27,6 +27,16 @@ fn spin() {
     core::hint::spin_loop();
 }
 
+/// The interrupt controls `lock.rs` takes from its parent, which Loom's
+/// copy of it replaces.
+fn disable_interrupts() -> bool {
+    Arch::disable_interrupts()
+}
+
+fn restore_interrupts(enabled: bool) {
+    Arch::restore_interrupts(enabled);
+}
+
 /// Whether a lock stays with its holder: a second attempt to take it fails
 /// and leaves it held, and it is free once the holder lets it go. A failed
 /// attempt that let it go would let two CPUs change what it guards at once.
