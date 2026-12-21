@@ -865,14 +865,6 @@ mod tests {
     /// in Known debt; the list only shrinks.
     const OVER_MAX_SECONDS: &[(&str, &str)] = &[
         (
-            "adkos-fs",
-            "tests::a_failed_write_cannot_replay_an_older_journal_into_force",
-        ),
-        (
-            "adkos-fs",
-            "tests::one_failed_write_or_flush_of_a_commit_costs_only_that_commit_sealed_0",
-        ),
-        (
             "adkos-tpm",
             "genuine::tests::a_manufacturers_ek_certificate_proves_its_key",
         ),
