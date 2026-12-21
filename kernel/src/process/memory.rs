@@ -405,12 +405,13 @@ impl<L: Locks> System<L> {
 }
 
 /// Whether `object` is of the kind `MAP`'s caller expects (`adkos_abi::map`).
+/// An object `MAP` cannot map passes here and is refused by `map` itself.
 fn is_kind(object: &Object, kind: u64) -> bool {
     match object {
         Object::Display(_) => matches!(kind, map::ANY | map::DISPLAY),
         Object::Registers { .. } => matches!(kind, map::ANY | map::REGISTERS),
         Object::Dma => matches!(kind, map::ANY | map::DMA),
         Object::Memory { .. } => matches!(kind, map::ANY | map::MEMORY),
-        _ => kind == map::ANY,
+        _ => true,
     }
 }
