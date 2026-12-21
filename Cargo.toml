@@ -105,6 +105,12 @@ opt-level = 3
 [profile.dev.package.adkos-crypto]
 opt-level = 3
 
+[profile.dev.package.aes]
+opt-level = 3
+
+[profile.dev.package.cfb-mode]
+opt-level = 3
+
 [profile.dev.package.adkos-gpt]
 opt-level = 3
 
