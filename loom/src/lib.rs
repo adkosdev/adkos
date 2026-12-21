@@ -4,7 +4,8 @@
 //!
 //! The code under test is the real source file, compiled here with Loom's
 //! atomics in place of `core`'s: the message ring of `libs/ring`, the
-//! kernel's spin lock and the scheduler's halted-CPU marks.
+//! kernel's spin lock, the scheduler's halted-CPU marks and the boot log's
+//! writer.
 
 #[cfg(test)]
 use loom::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -28,3 +29,9 @@ mod lock_tests;
 
 #[cfg(test)]
 mod halted_tests;
+
+#[cfg(test)]
+mod log;
+
+#[cfg(test)]
+mod log_tests;
