@@ -12,7 +12,6 @@
 //!
 //! Attack: `fuzz ek_chain`
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use libcrux_hacl_rs::bignum::base::{
