@@ -68,7 +68,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
        cargo xtask scenarios [<name>]
-       cargo xtask chaos [--seed <n>] [--boots <n>] [--release | --kasan]
+       cargo xtask chaos [--seed <n>] [--boots <n> | --kept] [--release | --kasan]
        cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
        cargo xtask semver [--since <rev>]
@@ -104,7 +104,9 @@ commands:
              while the disk is made interrupt a first boot;
              ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
-             its machine again
+             its machine again; `--kept` boots instead every seed kept in
+             xtask/chaos-seeds/, one file per seed that once failed, and
+             ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`
   bench      `bench net` measures the network from the host against the
              system's echo in test mode, or with `--peer` against any echo
              server on UDP and TCP at that address, 5 seconds a measure
@@ -191,7 +193,8 @@ commands:
              every merge
   ci         same as ci-full
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
-             the boot scenarios under KASAN, then mutants: every stage runs
+             the boot scenarios under KASAN, the kept chaos seeds, then
+             mutants: every stage runs
              even after one fails, and target/nightly/report.md says how each
              ended, how long it took and what it did, beside the nights before
              it";
@@ -220,6 +223,11 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
         name: "kasan",
         run: || scenarios::run_all(Profile::Kasan),
         details: || format!("{} scenarios", scenarios::count()),
+    },
+    nightly::Stage {
+        name: "chaos-seeds",
+        run: || chaos::run(Profile::Release, &["--kept".to_owned()]),
+        details: || "the kept chaos seeds, in release".to_owned(),
     },
     nightly::Stage {
         name: "mutants",
