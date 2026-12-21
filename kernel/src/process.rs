@@ -69,6 +69,26 @@ pub const fn kernel_pages(quota: Quota) -> u64 {
     bytes.div_ceil(PAGE_BYTES)
 }
 
+/// Pages of the stack each process starts with.
+pub const USER_STACK_PAGES: u64 = 32;
+
+/// Page table roots of one address space: its own and, under page table
+/// isolation, the user root.
+const ROOT_PAGES: u64 = 2;
+
+/// Budget pages that always start a process whose loaded image spans
+/// `image_pages`: the image, its stack, the most page tables both can add
+/// wherever they are placed, and the roots. A smaller budget may still
+/// start it, on a placement that needs fewer tables.
+#[must_use]
+pub const fn start_pages(image_pages: u64) -> u64 {
+    image_pages
+        .saturating_add(USER_STACK_PAGES)
+        .saturating_add(tables_for(image_pages))
+        .saturating_add(tables_for(USER_STACK_PAGES))
+        .saturating_add(ROOT_PAGES)
+}
+
 /// Pages no charge may take, kept for the kernel itself.
 pub const RESERVE_PAGES: u64 = 2048;
 const LAUNCH_SHARE: u64 = 4;

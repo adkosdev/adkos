@@ -2278,23 +2278,43 @@ const NO_MEMORY_FOR_THE_SECRET: &str =
     "adkos: process 18 says users had no memory to check the secret";
 /// The last line the loader writes before it returns to the firmware.
 const LOADER_STOPPED: &str = "adkos-boot: stopped";
+/// What the kernel writes before it stops when the memory left for the
+/// services cannot start one of them.
+const KERNEL_STOPPED_FOR_MEMORY: &str = "adkos: stopped: not enough memory: ";
+/// The most memory on which the kernel may stop for lack of memory for its
+/// services: a KASAN build, whose shadow takes about 11.5 MiB, does at
+/// 80 MiB, and both builds start them at 96 MiB.
+const MOST_MIB_SHORT_FOR_THE_SERVICES: u32 = 80;
 
 /// Boots a machine with less memory than the 128 MiB the system is built
-/// for. Either the loader stops with an error of its own, or the shell asks
-/// for the disk's password: then, typed right up to
+/// for. Either the loader stops with an error of its own, or, with at most
+/// [`MOST_MIB_SHORT_FOR_THE_SERVICES`], the kernel stops and says which
+/// service the memory left cannot start, or the shell
+/// asks for the disk's password: then, typed right up to
 /// [`LOW_MEMORY_ATTEMPTS`] times, it either opens the disk and the shell
 /// answers a command, or `users` says each time that it had no memory,
 /// which counts as no attempt, and the shell says the disk is unavailable
 /// and asks again. It is never taken for a wrong password, never makes the
 /// next attempt wait, and nothing panics or faults.
 pub fn opens_or_lacks_memory(machine: Machine) -> Result {
+    let short_allowed = machine.memory_mib() <= MOST_MIB_SHORT_FOR_THE_SERVICES;
     let mut session = machine.boot()?;
-    let first = first_of(&mut session, &[LOCKED_PROMPT, LOADER_STOPPED])?;
+    let stops = [LOCKED_PROMPT, LOADER_STOPPED, KERNEL_STOPPED_FOR_MEMORY];
+    let first = first_of(&mut session, &stops)?;
     if first.contains(LOADER_STOPPED) {
         session
             .saw("adkos-boot: error: ")
             .ok_or("the loader stopped without an error")?;
         return Ok(());
+    }
+    if first.contains(KERNEL_STOPPED_FOR_MEMORY) {
+        if !short_allowed {
+            return Err(format!("the kernel stopped with more memory: {first:?}").into());
+        }
+        session.settle()?;
+        session.reject("adkos: drivers started")?;
+        session.reject("panic")?;
+        return session.reject("exception");
     }
     for _ in 0..LOW_MEMORY_ATTEMPTS {
         if opens_with_the_password(&mut session)? {
