@@ -3,9 +3,9 @@
 //! probed at a fixed address; only an image built for the boot scenarios falls back to the
 //! UART QEMU places at port `0x3f8`, for a machine without ACPI.
 //!
-//! Attack: none, drives the processor or firmware state it set up itself
+//! Ports (1): the console UART's, as the SPCR table or the scenario fallback names them.
 //!
-//! Size: at most 141 code lines
+//! Attack: none, drives the processor or firmware state it set up itself
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};

@@ -221,6 +221,9 @@ pub struct Fs<D> {
     inode_cursor: u32,
     journaling: bool,
     failed: bool,
+    /// The superblock of a sealed commit that failed, which a recovery may
+    /// find in force once the journal replays.
+    landing: Option<[u8; BLOCK]>,
     sequence: u64,
     recovered: bool,
     seal: Option<Seal>,
@@ -360,26 +363,103 @@ impl<D: Device> Fs<D> {
         {
             return Err(Error::Corrupt);
         }
-        let current = match fs.seal.as_mut() {
+        fs.settle(&first)?;
+        fs.reap()?;
+        Ok(fs)
+    }
+
+    /// Replays the journal behind the superblock `first` read from the
+    /// device, and on a sealed volume takes the superblock in force after
+    /// it, which must be genuine and of the geometry mounted.
+    fn settle(&mut self, first: &[u8; BLOCK]) -> Result<()> {
+        let current = match self.seal.as_mut() {
             Some(seal) => {
-                seal.first = first;
-                seal.genuine(&first)
+                seal.first = *first;
+                seal.genuine(first)
             }
             None => true,
         };
-        fs.replay(current)?;
-        if let Some(seal) = &fs.seal {
+        self.replay(current)?;
+        if let Some(seal) = &self.seal {
             let first = seal.first;
-            let same = superblock::blocks(&first) == blocks
-                && superblock::inodes(&first) == inodes
-                && superblock::journal(&first) == journal;
-            if !seal.genuine(&first) || !same {
+            if !seal.genuine(&first) || !self.same_geometry(&first) {
                 return Err(Error::Corrupt);
             }
-            fs.key = Some(superblock::name_key(&first));
+            self.key = Some(superblock::name_key(&first));
         }
-        fs.reap()?;
-        Ok(fs)
+        Ok(())
+    }
+
+    fn same_geometry(&self, first: &[u8; BLOCK]) -> bool {
+        superblock::blocks(first) == self.blocks
+            && superblock::inodes(first) == self.inodes
+            && superblock::journal(first) == self.journal
+    }
+
+    /// Recovers the volume, when a write or flush of the device failed,
+    /// before anything else reads or changes it.
+    pub(crate) fn recover_if_failed(&mut self) -> Result<()> {
+        if self.failed { self.recover() } else { Ok(()) }
+    }
+
+    /// Brings a volume whose last commit failed back in step with the
+    /// device, as a mount after a power cut would: drops what is held in
+    /// memory and replays the journal, so the failed commit lands whole or
+    /// not at all, then removes the orphans it may leave. An error the disk
+    /// does not repeat so costs that commit alone; while the disk keeps
+    /// failing, this fails too, and so does every read.
+    ///
+    /// A sealed volume comes back only to the superblock in force before
+    /// the commit or the one that commit wrote: a device that serves an
+    /// older genuine volume, or a journal of one, after a failed write is
+    /// refused as corrupt, so a write error cannot roll the volume back.
+    fn recover(&mut self) -> Result<()> {
+        self.failed = false;
+        self.pending.clear();
+        for page in &mut self.cache {
+            page.first = u64::MAX;
+            page.checked.fill(false);
+        }
+        let before = self.seal.as_mut().map(|seal| {
+            seal.forget();
+            seal.dirty.clear();
+            seal.first
+        });
+        let recovered = self.settle_again(before.as_ref());
+        if let (Err(_), Some(seal), Some(before)) = (&recovered, self.seal.as_mut(), before) {
+            seal.first = before;
+        }
+        self.failed = recovered.is_err();
+        recovered?;
+        self.landing = None;
+        self.reap()
+    }
+
+    /// Reads the superblock again and replays the journal behind it; on a
+    /// sealed volume the superblock read, when genuine, and the one in
+    /// force after must each be `before` or the one the failed commit wrote.
+    fn settle_again(&mut self, before: Option<&[u8; BLOCK]>) -> Result<()> {
+        let mut first = [0; BLOCK];
+        if !self.device.read(0, &mut first) {
+            return Err(Error::Device);
+        }
+        let (Some(before), Some(seal)) = (before, &self.seal) else {
+            return if self.same_geometry(&first) {
+                self.settle(&first)
+            } else {
+                Err(Error::Corrupt)
+            };
+        };
+        let landing = self.landing;
+        let expected = |first: &[u8; BLOCK]| first == before || Some(*first) == landing;
+        if seal.genuine(&first) && !expected(&first) {
+            return Err(Error::Corrupt);
+        }
+        self.settle(&first)?;
+        match &self.seal {
+            Some(seal) if expected(&seal.first) => Ok(()),
+            _ => Err(Error::Corrupt),
+        }
     }
 
     fn new(device: D, blocks: u64, inodes: u32, journal: u64, key: Option<[u64; 2]>) -> Self {
@@ -401,6 +481,7 @@ impl<D: Device> Fs<D> {
             inode_cursor: 1,
             journaling: true,
             failed: false,
+            landing: None,
             sequence: 0,
             recovered: false,
             seal: None,
@@ -1216,6 +1297,8 @@ fn cut(leaf: &mut [u8; BLOCK], at: usize) -> Option<()> {
     Some(())
 }
 
+#[cfg(test)]
+mod limits;
 #[cfg(kani)]
 mod proofs;
 #[cfg(test)]

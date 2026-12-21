@@ -157,7 +157,7 @@ fn lengths_and_counts_of_u32_max_in_a_body_are_refused_without_reading_them() {
 fn a_message_carries_max_handles_and_ten_times_over_is_refused() {
     let mut bytes = [0; MAX_BODY];
     let mut handles = [0; TEN_HANDLE_LISTS];
-    let many = [Handle(9); TEN_HANDLE_LISTS];
+    let many = [Handle::new(9); TEN_HANDLE_LISTS];
     let at_limit = List::<Handle, MAX_HANDLES>::from_slice(&many[..MAX_HANDLES]).unwrap();
     let written = encode(&at_limit, 0, &mut bytes, &mut handles);
     assert_eq!(written.map(|(_, count)| count), Ok(MAX_HANDLES));

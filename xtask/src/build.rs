@@ -52,7 +52,7 @@ const USER_PROGRAMS: &[&str] = &[
 /// Programs only the boot scenarios run, left out of an image that ships.
 const SCENARIO_PROGRAMS: &[&str] = &["shout", "fetch", "crowd"];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
-    --cfg chacha20_backend=\"soft\"";
+    --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\"";
 
 struct Artifact {
     package: &'static str,
@@ -92,7 +92,7 @@ const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 /// 204 makes vanishingly rare.
 const SIGNING_FAILED: &str = "ML-DSA signing gave up on this message";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     Debug,
     Release,
@@ -609,6 +609,10 @@ fn initrd(
     if let Some((commit, tree)) = commit() {
         command.env("ADKOS_COMMIT", commit).env("ADKOS_TREE", tree);
     }
+    if scenarios {
+        crate::ek::check_test_ca()?;
+        command.args(["--features", "scenarios"]);
+    }
     run(command)?;
     let built = target.join(KERNEL.target).join(profile.cargo_directory());
     let programs = USER_PROGRAMS
@@ -620,7 +624,8 @@ fn initrd(
         .iter()
         .map(|(name, data)| (*name, data.as_slice()))
         .collect();
-    Ok(adkos_initrd::archive(&files))
+    adkos_initrd::archive(&files)
+        .map_err(|error| format!("the initrd cannot hold the programs: {error:?}").into())
 }
 
 /// The commit the workspace is at, in 12 hex digits, and `clean` or

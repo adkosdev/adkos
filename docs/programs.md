@@ -10,7 +10,10 @@ Launching is one call, `spawn` (a test program from the boot archive, only
 in test mode) or `load` (a signed
 image), with `Options`: text arguments, handles moved into the child and a
 `Quota` of memory pages, handles, queued messages and programs lent out of the
-caller's own (`0` lends a quarter of what is left). The child gets the moved
+caller's own (`0` lends a quarter of what is left). `Options` reach the
+kernel as `process::Launch`, little-endian words led by their own size, so a
+program built since ABI level 23 for an older or newer list of fields
+still launches; a newer field the kernel does not know must be zero. The child gets the moved
 handles at `0..n` and its parent channel at `n`; `main` receives a `Start`
 word with `n` and the length of the arguments, read with
 `adkos_user::arguments` or `adkos_user::number`. The caller gets a `Child`: a
@@ -69,4 +72,4 @@ To ship a program, add it to `user/Cargo.toml` and `USER_PROGRAMS` in
 in `RUNNABLE` in the kernel, and those only the boot scenarios run a place in
 `SCENARIO_PROGRAMS`, which keeps them out of the image that ships. Any other program runs from the file system as
 `run /bin/<name>` once it is signed with the programs key (see
-[boot.md](boot.md#signed-programs)).
+[boot.md](boot/loader.md#signed-programs)).

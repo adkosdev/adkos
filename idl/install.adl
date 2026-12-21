@@ -36,6 +36,9 @@ protocol install = 18 @since(0) {
         /// Without an IOMMU, for machines that have none: not secure
         /// against a device or its driver.
         no_iommu = 1,
+        /// Every device behind an IOMMU, with a TPM that may be a chip of
+        /// its own and cannot prove it is genuine.
+        unproven_tpm = 2,
     }
 
     struct Disk {

@@ -23,7 +23,7 @@ pub const STAGING: [u8; 16] = *b"adkos-staging\0\0\0";
 /// `docs/installer.md`.
 pub const DATA: [u8; 16] = *b"adkos-data\0\0\0\0\0\0";
 /// The partition type of the zone a USB stick keeps boot reports in; see
-/// `docs/boot.md`.
+/// `docs/boot/self-test.md`.
 pub const REPORTS: [u8; 16] = *b"adkos-reports\0\0\0";
 pub const MAX_ENTRIES: usize = 128 * 128;
 

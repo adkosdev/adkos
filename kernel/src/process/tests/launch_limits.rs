@@ -22,7 +22,8 @@ fn page_share(user: &mut User) -> u64 {
 
 /// A load of `len` bytes from memory the test never fills.
 fn load_claiming(system: &mut System, user: &mut User, launcher: u64, len: u64) -> u64 {
-    user.memory.insert(0x2400, vec![0; Launch::SIZE]);
+    user.memory
+        .insert(0x2400, Launch::default().encode().to_vec());
     call(
         system,
         user,
@@ -111,7 +112,10 @@ fn launch_in_a_loop(system: &mut System, user: &mut User, launcher: u64, tries: 
     for _ in 0..tries {
         let parent = &system.processes[A];
         let (messages, programs) = (parent.messages, parent.programs);
-        let spare = parent.handles.spare().saturating_sub(GRANTED) as u64;
+        let spare = parent
+            .handles
+            .with(|handles| handles.spare())
+            .saturating_sub(GRANTED) as u64;
         if Error::decode(spawn(system, user, launcher, (0x2000, 5))).is_err() {
             continue;
         }
@@ -120,7 +124,7 @@ fn launch_in_a_loop(system: &mut System, user: &mut User, launcher: u64, tries: 
         assert!(child.budget <= pages);
         assert!(child.messages <= messages / LAUNCH_SHARE);
         assert!(child.programs <= programs.saturating_sub(1) / LAUNCH_SHARE);
-        assert!(child.handles.limit() as u64 <= spare / LAUNCH_SHARE);
+        assert!(child.handles.with(|handles| handles.limit()) as u64 <= spare / LAUNCH_SHARE);
         messages_out = child.messages.saturating_add(messages_out);
         programs_out = child
             .programs
@@ -144,7 +148,7 @@ fn a_launcher_in_a_loop_takes_no_more_than_its_share() {
     assert_eq!(first.messages, QUOTA.messages / LAUNCH_SHARE);
     assert_eq!(first.budget, page_share(&mut user));
     assert!(system.processes[A].messages > 0);
-    assert!(system.processes[A].handles.spare() > GRANTED);
+    assert!(system.processes[A].handles.with(|handles| handles.spare()) > GRANTED);
     let allocated = call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]);
     assert!(Error::decode(allocated).is_ok());
 }
@@ -152,7 +156,7 @@ fn a_launcher_in_a_loop_takes_no_more_than_its_share() {
 #[test]
 fn a_launcher_cannot_hand_its_launcher_on_to_nest_launches_past_its_share() {
     let (mut system, mut user, launcher) = launcher();
-    let spare = system.processes[A].handles.spare();
+    let spare = system.processes[A].handles.with(|handles| handles.spare());
     user.memory.insert(0x2800, launcher.to_le_bytes().to_vec());
     let nesting = Launch {
         handles: (0x2800, 1),
@@ -163,7 +167,7 @@ fn a_launcher_cannot_hand_its_launcher_on_to_nest_launches_past_its_share() {
     assert!(user.started.is_empty());
     let parent = &system.processes[A];
     assert_eq!(parent.programs, QUOTA.programs);
-    assert_eq!(parent.handles.spare(), spare);
+    assert_eq!(parent.handles.with(|handles| handles.spare()), spare);
     assert_eq!(parent.messages, QUOTA.messages);
 }
 
@@ -172,7 +176,10 @@ fn quotas_one_over_ten_times_over_or_of_u64_max_are_refused() {
     const BUDGET: u64 = 10;
     let (mut system, mut user, launcher) = launcher();
     system.processes.get_mut(A).unwrap().budget = BUDGET;
-    let spare = system.processes[A].handles.spare().saturating_sub(GRANTED) as u64;
+    let spare = system.processes[A]
+        .handles
+        .with(|handles| handles.spare())
+        .saturating_sub(GRANTED) as u64;
     let asking = |pages, handles, messages, programs| Launch {
         quota: Quota {
             pages,
@@ -238,7 +245,7 @@ fn relaunch_in_a_loop(system: &mut System, user: &mut User, launcher: u64, round
     let held = |system: &System| {
         let parent = &system.processes[A];
         (
-            parent.handles.spare(),
+            parent.handles.with(|handles| handles.spare()),
             parent.messages,
             parent.programs,
             parent.used,

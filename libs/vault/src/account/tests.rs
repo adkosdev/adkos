@@ -197,6 +197,10 @@ fn a_restarted_service_still_makes_the_next_attempt_wait() {
     let store = account();
     let mut waits = Attempts::new(0);
     for _ in 0..attempts::FREE {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only the wrong attempt it counts matters here"
+        )]
         let _ = check_shown(
             &store,
             &mut waits,
@@ -501,6 +505,10 @@ fn a_wait_starts_once_the_hash_has_ended() {
         ticks.get()
     };
     for _ in 0..attempts::FREE {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only the wrong attempt it counts matters here"
+        )]
         let _ = check_shown(
             &store,
             &mut waits,
@@ -528,4 +536,46 @@ fn a_name_that_could_leave_the_directory_is_refused() {
     );
     let wrapped = rewrap(&store, outside, &KEY_BYTES, &RANDOM, CHEAP);
     assert_eq!(wrapped, Err(BAD_NAME));
+}
+
+/// A password that could not be checked for want of memory is neither
+/// right nor wrong: it answers [`NO_MEMORY`], leaves the count as it was and
+/// starts no wait, so a machine short of memory locks nobody out.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri stops on an allocation no machine can make, where a real allocator fails it"
+)]
+fn no_memory_to_check_a_password_counts_no_attempt() {
+    let unaffordable = Cost {
+        memory_kib: u32::MAX,
+        passes: 1,
+    };
+    let store = account();
+    let mut waits = Attempts::new(0);
+    for password in [&b"right"[..], b"wrong"] {
+        for _ in 0..8 {
+            assert_eq!(
+                check_shown(
+                    &store,
+                    &mut waits,
+                    at(0),
+                    attempt(password, Record::Key),
+                    unaffordable
+                ),
+                Err(NO_MEMORY)
+            );
+            assert_eq!(store.failures(), Some(0));
+        }
+    }
+    assert_eq!(
+        check_shown(
+            &store,
+            &mut waits,
+            at(0),
+            attempt(b"right", Record::Key),
+            CHEAP
+        ),
+        Ok(KEY_BYTES)
+    );
 }

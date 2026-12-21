@@ -10,8 +10,8 @@ use alloc::format;
 
 use adkos_protocols::echo::{self, LendRequest, PingResponse, Request};
 use adkos_user::{Ring, Shared, kernel_entries, measure, protocol, write};
-use adkos_wire::control::{HELLO, Hello};
-use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, decode, message, status};
+use adkos_wire::control::{Accepted, HELLO, Session, Speaks};
+use adkos_wire::{Header, Kind, MAX_MESSAGE, Text, message};
 
 adkos_user::entry!(main);
 
@@ -57,11 +57,9 @@ fn hello(buffer: &mut [u8; MAX_MESSAGE]) -> Option<u32> {
     if header.kind != Kind::Request || header.protocol != echo::PROTOCOL || header.method != HELLO {
         return None;
     }
-    let agreed = match decode::<Hello>(body, &[], 0) {
-        Ok(hello) => hello
-            .agree(echo::SINCE, echo::SINCE)
-            .ok_or(status::UNSUPPORTED),
-        Err(_) => Err(status::BAD_MESSAGE),
+    let levels = Speaks::levels(echo::SINCE, echo::SINCE);
+    let Accepted::Hello(agreed) = Session::default().accept(HELLO, body, levels) else {
+        return None;
     };
     let kind = if agreed.is_ok() {
         Kind::Response
@@ -104,13 +102,14 @@ fn main(timed: u64) -> u64 {
         _,
         Request::Lend(LendRequest {
             label: Text("console"),
-            handle: Handle(console),
+            handle: console,
             ..
         }),
     )) = next(&mut buffer, &mut [0], level)
     else {
         return 1;
     };
+    let console = console.raw();
     if write(console, b"pong got a console handle").is_err() {
         return 2;
     }
@@ -124,7 +123,7 @@ fn main(timed: u64) -> u64 {
                 _,
                 Request::Lend(LendRequest {
                     label: Text("ring"),
-                    handle: Handle(memory),
+                    handle: memory,
                     ..
                 }),
             )) if rounds >= ROUNDS => {
@@ -132,7 +131,7 @@ fn main(timed: u64) -> u64 {
                 if timed > 0 && !say_entries(console, entries, rounds.saturating_sub(ROUNDS)) {
                     return 10;
                 }
-                return drain(memory, console);
+                return drain(memory.raw(), console);
             }
             _ => return 3,
         };
