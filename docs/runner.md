@@ -21,6 +21,10 @@ those runners `xtask` makes the guest report QEMU's emulator signature, which
 the kernel trusts as it trusts any hypervisor, so the scenarios still run;
 the mitigations themselves are exercised only on runners that have them.
 
+The scenario `stays_idle_on_a_starved_host` needs `taskset` and `timeout`
+(util-linux and coreutils), which every Linux runner has, and holds one
+core of the runner busy for about ten seconds.
+
 The setup mounts `target/scenarios`, where the scenarios keep their machines'
 disks and TPM state, in memory, up to 6 GiB. `swtpm_setup` waits two seconds
 for a new TPM's first answer; on a runner whose disk is slow to sync that
@@ -29,8 +33,8 @@ to a disk time out.
 
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
-| `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request (boot scenarios, short fuzzing, mutants of the changed lines and Miri over the packages its changes reach), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the test time | 5 to 30 min on a pull request, by the packages it reaches; ~25 min in the queue |
+| `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch, or in the queue against the entry ahead | a few minutes |
+| `ci-full` | every pull request (boot scenarios, short fuzzing, mutants of the changed lines, and Miri and the big-endian run over the packages its changes reach), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the test time | 5 to 30 min on a pull request, by the packages it reaches; ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
@@ -44,7 +48,7 @@ check, already done on the pull request, and `ci-full` runs every job but
 Markdown-only change.
 
 On pull requests, `ci-full` runs only the boot scenarios, the short fuzz and
-the mutants of the changed lines (see below) and Miri, and none of them when
+the mutants of the changed lines (see below), Miri and the big-endian run, and none of them when
 the pull request changes only Markdown files (`*.md`); lint and host tests
 are `ci-fast`'s. The short fuzz builds every fuzz target, so a change that
 breaks one shows on its pull request; there it starts from an empty corpus.
@@ -52,7 +56,9 @@ Miri runs the packages whose files the pull request changes and every
 package that depends on them (`cargo xtask miri --since`), or all of them
 when it changes a file every build reads, such as `Cargo.lock`. A first job
 lists those packages (`cargo xtask miri-packages`), and the Miri runners
-start only when it finds some; a shard left with no test still lists the
+start only when it finds some, as does the big-endian run, which tests the
+format libraries those changes reach under Miri on s390x (`cargo xtask
+big-endian --since`); a shard left with no test still lists the
 tests before it stops. Undefined behaviour or a test too slow for Miri then
 shows on the pull request instead of failing its queue entry and every entry
 behind it. The scenarios under KASAN, coverage, the full Miri, Loom, timing and Kani
@@ -67,7 +73,10 @@ same command and runs only on the schedule and by hand. In the queue the timing 
 Each pull request, and the queue again, runs cargo mutants on the lines the change touches in
 the files of `.cargo/mutants.toml` and in every other file of the kernel and
 the libraries, whose host tests cover them; not the boot loader, `core`, the
-user runtime and programs, or `xtask` (`cargo mutants --in-diff <diff> --file ...`).
+user runtime and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --file ...`;
+the nightly runs `cargo xtask mutants`, with as many mutants at a time as
+the runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
+mutant that allocates without end fails alone instead of taking the runner down.
 So a change whose tests miss a mutant, or let one hang, shows it on its own
 pull request, stops before it merges and not the night after, wherever its
 code lives. On a pull request it takes one runner for under three minutes,
@@ -89,11 +98,22 @@ gives the longest test to the runner with the least time so far, using the
 times in `xtask/miri-times.txt` and 4 seconds for a test not listed there.
 Every Miri job uploads its cargo-nextest JUnit report (`miri-junit-<n>`);
 `cargo xtask miri-times <junit.xml>...` rewrites the file from them when the
-runners drift apart. A cargo-nextest test fails with its name once it passes its limit: five
+runners drift apart, keeping each test's slowest measured time. It lowers a time only
+when three or more different reports time the test, because one run can be several
+times faster than another depending on the tests that share its runner, and
+ci-fast warns about any time a change lowers (`cargo xtask miri-times --since
+<rev>`). A cargo-nextest test fails with its name once it passes its limit: five
 minutes, or three times its listed time for a test the file lists, never
 more than 30 minutes, so one test that hangs under Miri cannot use up its
 runner's 45-minute job. A new test that needs more than five minutes under
-Miri gets its line in `xtask/miri-times.txt` in the same pull request.
+Miri gets its line in `xtask/miri-times.txt` in the same pull request,
+and none may list more than 600 seconds, a third of that cap, or it
+shrinks its cases under `cfg(miri)`. The run also warns, naming the test,
+when a test takes more than twice its listed time (counted as at least 100
+seconds), or more than 100 seconds if the file does not list it, so the
+change that slows a test can record its new time from that run's report.
+It only warns, because a test's time under Miri changes up to two and a
+half times with the tests that share its runner.
 The shared setup action (`.github/actions/setup`) first prints the
 runner's CPU model, its cores and the time it takes to hash 256 MiB (about
 300 ms on a usual runner), so every job that uses it names its machine. On a
@@ -119,6 +139,9 @@ are what they are set to cover: the cases of each long property test, the
 sanitizers and the number of scenarios under KASAN.
 The report is rewritten after each stage, so a night cut short still
 shows what it finished.
+A runner that runs out of disk or memory is stopped without a word,
+so the log of the run says how much of each is free as every stage starts,
+and again every minute while either is under 2 GiB.
 
 The report also compares the night with the ones before it. `cargo xtask
 nightly` keeps one line per night in `target/nightly/history.tsv` (the
@@ -179,6 +202,7 @@ request could run its own code on that machine.
   that touches a file that decides how the code is checked, built or which
   crates it trusts (`.github/`, `xtask/`, any `.cargo/` or `supply-chain/`,
   manifests, lock files, build and linker scripts, toolchain and tool
-  settings, and the lists the checks read; see `MAINTAINER_ONLY`), or with a
-  commit that its author has not signed off (`sign-off.mjs`), with a
-  comment that lists what it missed.
+  settings, `.config/`, `.gitattributes`, and the documents the checks
+  read, which a test keeps in `MAINTAINER_ONLY`), or with a commit that its
+  author has not signed off (`sign-off.mjs`), with a comment that lists
+  what it missed.

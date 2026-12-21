@@ -1,4 +1,4 @@
-//! Files in the grammar ([docs/shell.md](../../../docs/shell.md#grammar)):
+//! Files in the grammar ([docs/shell/grammar.md](../../../docs/shell/grammar.md#grammar)):
 //! `ls`, `get`, `cd`, `new`, `set`, `mv`, `cp` and `rm` on a path, which starts
 //! at the root when it starts with `/` and at the current directory
 //! otherwise. `.` and `..` are resolved here, so the files service always
@@ -23,7 +23,7 @@ use crate::records::{self, Form};
 
 /// The branches of the first spelling, which its own parser still runs:
 /// a path below them is not taken as a file.
-const FIRST_SPELLING: [&str; 6] = ["/file", "/user", "/net", "/proc", "/sys", "/dev"];
+const FIRST_SPELLING: &[&str] = &["/file", "/user", "/net", "/proc", "/sys", "/dev"];
 
 /// The longest path from the root, the files service's own limit.
 pub const MAX_PATH: usize = 512;
@@ -279,7 +279,7 @@ impl Display for Refused<'_> {
 }
 
 /// The verbs that act on files here.
-const VERBS: [&str; 8] = ["ls", "get", "cd", "new", "set", "mv", "cp", "rm"];
+const VERBS: &[&str] = &["ls", "get", "cd", "new", "set", "mv", "cp", "rm"];
 
 /// What a typed line asks of the files service from the current directory
 /// `here`, or `None` when it is not one of the eight verbs on a file. Such

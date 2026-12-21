@@ -2,9 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::parse::{Decl, Field, Member, Method, Position, Protocol, Scalar, Size, Type, Variant};
+use super::parse::{
+    Decl, Deprecation, Field, Member, Method, Position, Protocol, Scalar, Size, Type, Variant,
+};
 use super::rust::camel;
-use super::{Error, MAX_BODY, MAX_HANDLES, TEST_IDS};
+use super::{Error, MAX_BODY, MAX_HANDLES, MAX_PROTOCOL_NAME, NAMED, TEST_IDS};
+
+/// The most members of a `bits`, as many as a WIT `flags` holds, so that
+/// every protocol stays translatable to WIT for WebAssembly.
+const MAX_FLAGS: usize = 32;
 
 /// The longest list a generated Kani proof decodes.
 pub const PROOF_LIST: u64 = 4;
@@ -28,6 +34,9 @@ pub struct Shape {
 pub struct Context {
     pub consts: BTreeMap<String, u64>,
     pub types: BTreeMap<String, Shape>,
+    /// The protocols a `handle<p>` may name: those generated with this one,
+    /// and itself.
+    pub protocols: BTreeSet<String>,
 }
 
 impl Context {
@@ -46,7 +55,7 @@ impl Context {
                 handles: 0,
                 heavy: false,
             },
-            Type::Handle => Shape {
+            Type::Handle(_) => Shape {
                 borrows: false,
                 max: 4,
                 handles: 1,
@@ -104,7 +113,7 @@ impl Context {
     }
 }
 
-const KEYWORDS: [&str; 52] = [
+const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
     "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl",
     "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
@@ -142,21 +151,85 @@ fn name(at: Position, name: &str, ok: bool, kind: &str) -> Result<(), Error> {
     }
 }
 
-/// Checks a protocol; `testing` allows only the identifiers kept for tests.
-pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
+/// Checks the identifier: a system protocol takes a number below `NAMED`, a
+/// test protocol one kept for tests or a name, and a name is a reverse
+/// domain, written as a capsule identifier is (`docs/naming.md`).
+fn identity(protocol: &Protocol, testing: bool) -> Result<(), Error> {
     let at = protocol.at;
-    name(at, &protocol.name, is_snake(&protocol.name), "protocol")?;
+    if let Some(named) = &protocol.named {
+        if !testing {
+            return Err(Error::at(
+                at,
+                format!(
+                    "{} takes its number from idl/registry, not a name",
+                    protocol.name
+                ),
+            ));
+        }
+        let parts: Vec<&str> = named.split('.').collect();
+        let part = |part: &&str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        };
+        if named.len() > MAX_PROTOCOL_NAME
+            || parts[0] == "adkos"
+            || !(3..=5).contains(&parts.len())
+            || !parts.iter().all(part)
+        {
+            return Err(Error::at(
+                at,
+                format!(
+                    "{named:?} must be a reverse domain like a capsule's: 3 to 5 parts of \
+                     lowercase letters, digits and `_`, not under the reserved `adkos`, at most \
+                     {MAX_PROTOCOL_NAME} bytes"
+                ),
+            ));
+        }
+        return Ok(());
+    }
     let id = u32::try_from(protocol.id)
         .map_err(|_| Error::at(at, "the identifier is past u32".into()))?;
-    if testing != (id >= TEST_IDS) {
-        let range = if testing { "at or above" } else { "below" };
+    let allowed = if testing { id >= TEST_IDS } else { id < NAMED };
+    if !allowed {
+        let range = if testing {
+            format!("at or above {TEST_IDS:#x}")
+        } else {
+            format!("below {NAMED:#x}")
+        };
+        return Err(Error::at(at, format!("{} must be {range}", protocol.name)));
+    }
+    Ok(())
+}
+
+/// The protocol's name: snake case, and not the name of a kind of handle.
+fn naming(protocol: &Protocol) -> Result<(), Error> {
+    let at = protocol.at;
+    name(at, &protocol.name, is_snake(&protocol.name), "protocol")?;
+    if KINDS.contains(&protocol.name.as_str()) {
         return Err(Error::at(
             at,
-            format!("{} must be {range} {TEST_IDS:#x}", protocol.name),
+            format!("{} is kept for a kind of handle", protocol.name),
         ));
     }
-    let mut context = Context::default();
-    let mut names = BTreeSet::from(GENERATED_CONSTANTS.map(str::to_owned));
+    Ok(())
+}
+
+/// Checks a protocol; `testing` allows only the identifiers kept for tests,
+/// and `protocols` are the others a `handle<...>` may name.
+pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<Context, Error> {
+    naming(protocol)?;
+    identity(protocol, testing)?;
+    let mut context = Context {
+        protocols: protocols.iter().map(|&name| name.to_owned()).collect(),
+        ..Context::default()
+    };
+    context.protocols.insert(protocol.name.clone());
+    let mut names = generated_names();
+    if protocol.named.is_some() {
+        names.insert("NAME".to_owned());
+    }
     let mut ordinals = BTreeSet::new();
     let mut variants = BTreeSet::new();
     let mut unique = |at: Position, name: &str| {
@@ -298,7 +371,7 @@ fn lane(protocol: &Protocol, methods: &[(String, Position)], at: Position) -> Re
 /// Whether a value of `ty` can hold a handle.
 fn handles(protocol: &Protocol, ty: &Type) -> bool {
     match ty {
-        Type::Handle => true,
+        Type::Handle(_) => true,
         Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) => false,
         Type::List(item, _) | Type::Optional(item) => handles(protocol, item),
         Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
@@ -313,16 +386,24 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
     }
 }
 
-/// Constants every generated module already has.
-const GENERATED_CONSTANTS: [&str; 2] = ["PROTOCOL", "SINCE"];
+/// The kinds of handle that are not a protocol.
+const KINDS: &[&str] = &["memory", "channel"];
+
+/// Names every generated module already declares.
+const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "Endpoint"];
+
+/// The names the generated code takes for itself, which no item may reuse.
+fn generated_names() -> BTreeSet<String> {
+    GENERATED_NAMES.iter().map(|&name| name.into()).collect()
+}
 
 /// Prelude names the generated code relies on, and `Self`.
-const RESERVED_NAMES: [&str; 8] = [
+const RESERVED_NAMES: &[&str] = &[
     "Option", "Result", "Default", "Some", "None", "Ok", "Err", "Self",
 ];
 
 /// Endings of the types the generated code adds.
-const GENERATED_SUFFIXES: [&str; 3] = ["Request", "Response", "Event"];
+const GENERATED_SUFFIXES: &[&str] = &["Request", "Response", "Event"];
 
 fn type_name(at: Position, n: &str) -> Result<(), Error> {
     name(at, n, is_camel(n), "type")?;
@@ -348,6 +429,77 @@ fn since(protocol: &Protocol, at: Position, level: Option<u64>) -> Result<(), Er
     }
 }
 
+/// An item beside a deprecated one, of the same kind and in the same list,
+/// that may be named as its replacement.
+struct Sibling<'p> {
+    name: &'p str,
+    since: Option<u64>,
+    deprecated: Option<u64>,
+}
+
+impl<'p> Sibling<'p> {
+    fn new(name: &'p str, since: Option<u64>, deprecated: Option<&Deprecation>) -> Self {
+        Self {
+            name,
+            since,
+            deprecated: deprecated.map(|deprecated| deprecated.level),
+        }
+    }
+}
+
+/// A deprecation starts no earlier than its item, at a level that fits in
+/// a `u32`, and names as the item to use instead a sibling that exists by
+/// then and is not deprecated itself at that level.
+fn deprecation<'p>(
+    protocol: &Protocol,
+    item: (&str, Option<u64>),
+    deprecated: Option<&Deprecation>,
+    mut siblings: impl Iterator<Item = Sibling<'p>>,
+) -> Result<(), Error> {
+    let Some(deprecated) = deprecated else {
+        return Ok(());
+    };
+    let (at, level) = (deprecated.at, deprecated.level);
+    since(protocol, at, Some(level))?;
+    let start = item.1.unwrap_or(protocol.since);
+    if level < start {
+        return Err(Error::at(
+            at,
+            format!("{} cannot be deprecated before level {start}", item.0),
+        ));
+    }
+    let Some(instead) = &deprecated.instead else {
+        return Ok(());
+    };
+    let usable = siblings.any(|other| {
+        other.name == instead
+            && other.since.unwrap_or(protocol.since) <= level
+            && other.deprecated.is_none_or(|gone| gone > level)
+    });
+    if usable {
+        return Ok(());
+    }
+    Err(Error::at(
+        at,
+        format!(
+            "{instead} must be another entry beside {}, present and not deprecated at level {level}",
+            item.0
+        ),
+    ))
+}
+
+/// The first member or variant is the default: it exists at every level
+/// and is never deprecated.
+fn undeprecated_default(n: &str, deprecated: Option<&Deprecation>) -> Result<(), Error> {
+    match deprecated {
+        Some(deprecated) => Err(Error::at(
+            deprecated.at,
+            format!("the first entry of {n} is its default and cannot be deprecated"),
+        )),
+        None => Ok(()),
+    }
+}
+
 fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
     let size = |size: &Size| match size {
         Size::Number(0) => Err(Error::at(at, "a maximum must be at least 1".into())),
@@ -359,7 +511,18 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
         )),
     };
     match ty {
-        Type::Scalar(_) | Type::Handle => Ok(()),
+        Type::Scalar(_) | Type::Handle(None) => Ok(()),
+        Type::Handle(Some(target))
+            if KINDS.contains(&target.as_str()) || context.protocols.contains(target) =>
+        {
+            Ok(())
+        }
+        Type::Handle(Some(target)) => Err(Error::at(
+            at,
+            format!(
+                "handle<{target}> must name `memory`, `channel` or a protocol generated with this one"
+            ),
+        )),
         Type::Text(max) | Type::Bytes(max) => size(max),
         Type::List(item, max) => {
             size(max)?;
@@ -386,6 +549,11 @@ fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<()
     for field in fields {
         name(field.at, &field.name, is_snake(&field.name), "field")?;
         since(protocol, field.at, field.since)?;
+        let siblings = fields
+            .iter()
+            .map(|other| Sibling::new(&other.name, other.since, other.deprecated.as_ref()));
+        let this = (&field.name[..], field.since);
+        deprecation(protocol, this, field.deprecated.as_ref(), siblings)?;
         ty(context, field.at, &field.ty)?;
         if !seen.insert(&field.name) {
             return Err(Error::at(
@@ -425,6 +593,16 @@ fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<()
 fn method(protocol: &Protocol, context: &Context, method: &Method) -> Result<(), Error> {
     name(method.at, &method.name, is_snake(&method.name), "method")?;
     since(protocol, method.at, method.since)?;
+    let siblings = protocol.decls.iter().filter_map(|decl| match decl {
+        Decl::Method(other) if other.event == method.event => Some(Sibling::new(
+            &other.name,
+            other.since,
+            other.deprecated.as_ref(),
+        )),
+        _ => None,
+    });
+    let this = (&method.name[..], method.since);
+    deprecation(protocol, this, method.deprecated.as_ref(), siblings)?;
     if method.ordinal >= u64::from(super::CONTROL) {
         return Err(Error::at(
             method.at,
@@ -473,10 +651,22 @@ fn enumeration(
     if members.is_empty() {
         return Err(Error::at(at, format!("{n} has no members")));
     }
+    if bits && members.len() > MAX_FLAGS {
+        return Err(Error::at(
+            at,
+            format!("{n} has more than {MAX_FLAGS} members, more than a WIT `flags` holds"),
+        ));
+    }
     default(protocol, n, members[0].since, at)?;
+    undeprecated_default(n, members[0].deprecated.as_ref())?;
     for member in members {
         name(member.at, &member.name, is_snake(&member.name), "member")?;
         since(protocol, member.at, member.since)?;
+        let siblings = members
+            .iter()
+            .map(|other| Sibling::new(&other.name, other.since, other.deprecated.as_ref()));
+        let this = (&member.name[..], member.since);
+        deprecation(protocol, this, member.deprecated.as_ref(), siblings)?;
         if !seen.insert(camel(&member.name)) {
             return Err(Error::at(
                 member.at,
@@ -521,6 +711,7 @@ fn union(
         return Err(Error::at(at, format!("{n} has no variants")));
     }
     default(protocol, n, variants[0].since, at)?;
+    undeprecated_default(n, variants[0].deprecated.as_ref())?;
     let mut seen = BTreeSet::new();
     let mut tags = BTreeSet::new();
     let mut shape = Shape {
@@ -537,6 +728,11 @@ fn union(
             "variant",
         )?;
         since(protocol, variant.at, variant.since)?;
+        let siblings = variants
+            .iter()
+            .map(|other| Sibling::new(&other.name, other.since, other.deprecated.as_ref()));
+        let this = (&variant.name[..], variant.since);
+        deprecation(protocol, this, variant.deprecated.as_ref(), siblings)?;
         ty(context, variant.at, &variant.ty)?;
         if u32::try_from(variant.ordinal).is_err() || !tags.insert(variant.ordinal) {
             return Err(Error::at(

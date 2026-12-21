@@ -35,11 +35,11 @@ protocol compute = 17 @since(0) {
 
     @1 capabilities() -> (capabilities: Capabilities);
     /// Device memory of `bytes`, as shared memory to map and to pass around.
-    @2 allocate(bytes: u64) -> (buffer: handle) ! Failure;
+    @2 allocate(bytes: u64) -> (buffer: handle<memory>) ! Failure;
     /// A queue on `engine`, as a channel of its own.
-    @3 open_queue(engine: Engine) -> (queue: handle) ! Failure;
+    @3 open_queue(engine: Engine) -> (queue: handle<channel>) ! Failure;
     /// Runs the commands in `commands` on queue `queue`; the fence reaches
     /// `fence` when they finish.
-    @4 submit(queue: u32, commands: handle, fence: u64) -> () ! Failure;
+    @4 submit(queue: u32, commands: handle<memory>, fence: u64) -> () ! Failure;
     @5 event signaled(queue: u32, fence: u64);
 }

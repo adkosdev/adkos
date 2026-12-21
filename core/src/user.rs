@@ -1,7 +1,5 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
-//!
-//! Size: at most 649 code lines
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -10,14 +8,14 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
-use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAccess};
+use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, UserAccess};
 use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
 use crate::arch::{self, AddressSpace, Caching, LARGE, MAX_CPUS, PAGE, Serial};
 use crate::scheduler::{self, UserThread};
-use crate::sync::SpinLock;
+use crate::sync::{SpinLock, SpinLocks};
 
 const CODE_START: u64 = 1 << 32;
 const STACK_START: u64 = 1 << 46;
@@ -25,6 +23,10 @@ const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
 const STACK_PAGES: u64 = 32;
 const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
+const _: () = assert!(Machine::X86_64.page_size().get() == PAGE);
+
+/// The kernel's records, each process behind a spin lock of its own.
+pub type System = adkos_kernel::process::System<SpinLocks>;
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
@@ -171,6 +173,10 @@ impl UserAccess for Access<'_> {
 
     fn console(&mut self, process: u32, bytes: &[u8]) {
         let output = &mut self.events.output;
+        make_room(
+            output,
+            CONSOLE_PREFIX.saturating_add(bytes.len()).saturating_add(1),
+        );
         let _ = write!(output, "adkos: process {process} says ");
         output.extend(bytes.iter().map(|&byte| {
             if byte.is_ascii_graphic() || byte == b' ' {
@@ -187,7 +193,9 @@ impl UserAccess for Access<'_> {
     }
 
     fn audit(&mut self, event: fmt::Arguments<'_>) {
-        let _ = writeln!(self.events.output, "adkos: audit {event}");
+        let line = alloc::format!("adkos: audit {event}\n");
+        make_room(&mut self.events.output, line.len());
+        self.events.output.push_str(&line);
     }
 
     fn stats(&mut self) -> Stats {
@@ -578,9 +586,10 @@ pub extern "sysv64" fn dispatch(
         device: session.device,
         events: Events::EMPTY,
     };
+    let mut woke = false;
     loop {
-        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         access.events = Events::borrow();
+        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         let (outcome, got) = {
             let mut system = SYSTEM.lock();
             let got = if start.is_some() {
@@ -598,12 +607,15 @@ pub extern "sysv64" fn dispatch(
             (outcome, got)
         };
         let released = arch::timestamp();
-        access.events.apply();
+        woke |= access.events.apply();
         if let Some(start) = start {
             count_call(start, got, released);
         }
         return match outcome {
-            Outcome::Return(value) => value,
+            Outcome::Return(value) => {
+                scheduler::returning(woke);
+                value
+            }
             Outcome::Yield => {
                 scheduler::yield_now();
                 0
@@ -630,6 +642,22 @@ struct Events {
 /// How many entries, or output bytes, each of a CPU's lists keeps room for
 /// between calls, so that one large exit does not hold memory until reboot.
 const KEPT_EVENTS: usize = 256;
+/// The longest prefix of a program's console line, `adkos: process <u32> says `.
+const CONSOLE_PREFIX: usize = 31;
+
+/// Makes room in `output` for `needed` more bytes. A string that grows by
+/// itself frees its old block unwiped, which would leave a copy of the
+/// lines it holds, a shown secret among them, in the kernel's heap.
+fn make_room(output: &mut String, needed: usize) {
+    if output.capacity().saturating_sub(output.len()) >= needed {
+        return;
+    }
+    let room = output.len().saturating_add(needed).max(KEPT_EVENTS);
+    let mut grown = String::with_capacity(room);
+    grown.push_str(output);
+    zeroize::Zeroize::zeroize(output);
+    *output = grown;
+}
 
 static EVENTS: [SpinLock<Events>; MAX_CPUS] = [const { SpinLock::new(Events::EMPTY) }; MAX_CPUS];
 
@@ -659,8 +687,9 @@ impl Events {
 
     /// Wakes, frees and writes what [`Self::gather`] and the call left,
     /// then gives the emptied lists to the CPU it runs on, whose own are
-    /// dropped if it held any.
-    fn apply(&mut self) {
+    /// dropped if it held any; says whether it woke anyone.
+    fn apply(&mut self) -> bool {
+        let woke = !self.wakes.is_empty();
         for id in self.wakes.drain(..) {
             scheduler::wake(id);
         }
@@ -668,9 +697,10 @@ impl Events {
             crate::free_frame(frame);
         }
         if !self.output.is_empty() {
-            let _guard = OUTPUT.lock();
+            let guard = OUTPUT.lock();
             let _ = Serial::console().write_str(&self.output);
-            self.output.clear();
+            drop(guard);
+            zeroize::Zeroize::zeroize(&mut self.output);
         }
         self.wakes.shrink_to(KEPT_EVENTS);
         self.freed.shrink_to(KEPT_EVENTS);
@@ -678,6 +708,7 @@ impl Events {
         if let Some(events) = EVENTS.get(arch::cpu()) {
             *events.lock() = core::mem::replace(self, Self::EMPTY);
         }
+        woke
     }
 }
 
