@@ -134,7 +134,7 @@ fn argon2id_matches_the_reference_implementation() {
         passes: 0,
     };
     assert_eq!(
-        argon2id(b"password", b"salt", none, &mut [0; 32]),
+        argon2id(b"password", b"saltsalt", none, &mut [0; 32]),
         Err(super::Argon2Refused::BadCost)
     );
     let one_pass = Cost {
@@ -142,12 +142,24 @@ fn argon2id_matches_the_reference_implementation() {
         passes: 1,
     };
     assert_eq!(
-        argon2id(b"password", b"salt", one_pass, &mut [0; 3]),
+        argon2id(b"password", b"saltsalt", one_pass, &mut [0; 3]),
         Err(super::Argon2Refused::BadCost)
     );
     assert_eq!(
-        argon2id(b"password", b"salt", one_pass, &mut [0; 4]),
+        argon2id(b"password", b"saltsalt", one_pass, &mut [0; 4]),
         Ok(())
+    );
+    assert_eq!(
+        argon2id(b"password", b"salt", one_pass, &mut [0; 32]),
+        Err(super::Argon2Refused::BadCost)
+    );
+    let too_little = Cost {
+        memory_kib: 7,
+        passes: 1,
+    };
+    assert_eq!(
+        argon2id(b"password", b"saltsalt", too_little, &mut [0; 32]),
+        Err(super::Argon2Refused::BadCost)
     );
 }
 
@@ -276,7 +288,11 @@ fn argon2id_without_its_memory_says_so() {
         passes: 1,
     };
     assert_eq!(
-        argon2id(b"password", b"salt", too_much, &mut [0; 32]),
+        argon2id(b"password", b"saltsalt", too_much, &mut [0; 32]),
         Err(super::Argon2Refused::NoMemory)
+    );
+    assert_eq!(
+        argon2id(b"password", b"salt", too_much, &mut [0; 32]),
+        Err(super::Argon2Refused::BadCost)
     );
 }
