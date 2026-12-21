@@ -76,7 +76,7 @@ fn populate(fs: &mut Fs<&mut Image>) -> Result<(), Error> {
         fs.write(inode, &vec![0xa5; len])?;
     }
     fs.create("/many", Kind::Directory)?;
-    for index in 0..40 {
+    for index in 0..64 {
         fs.create(&format!("/many/name-{index}"), Kind::File)?;
     }
     fs.remove("/many/name-7")?;
@@ -97,7 +97,6 @@ fn volume(sealed: bool) -> Image {
     if let Err(error) = populate(&mut fs) {
         panic!("a fresh volume takes its files: {error:?}");
     }
-    drop(fs);
     image
 }
 
@@ -126,7 +125,8 @@ fn cut_during_a_change(image: &mut Image, sealed: bool, writes: usize) {
     image.writes_left = None;
 }
 
-/// Reads every directory and file it can reach from the root.
+/// Reads every directory and file it can reach from the root, up to
+/// [`MAX_VISITS`] paths.
 fn walk(fs: &mut Fs<&mut Image>) {
     let mut pending = vec![String::from("/")];
     let mut visits = 0;
