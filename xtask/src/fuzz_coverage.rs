@@ -2,7 +2,7 @@
 //! inputs stop getting past a first check (a checksum, a magic number, a
 //! length) still runs for hours and finds nothing. libFuzzer says how many
 //! code edges a run reached; the night keeps that number for each target
-//! beside the corpus it grew from, and fails when one falls clearly below
+//! beside its history, and fails when one falls clearly below
 //! the night before. The corpus only grows, so a fall means the target or
 //! the code it attacks changed; the night after compares with the new number.
 
@@ -41,6 +41,7 @@ fn parse(text: &str) -> Coverage {
         .collect()
 }
 
+/// Writes `coverage` to `path` for [`load`] to read.
 pub fn save(path: &Path, coverage: &Coverage) -> io::Result<()> {
     let lines: Vec<String> = coverage
         .iter()
@@ -54,7 +55,8 @@ pub fn falls(before: &Coverage, now: &Coverage) -> Vec<String> {
     now.iter()
         .filter_map(|(target, &edges)| {
             let was = *before.get(target)?;
-            (edges * 100 <= was * (100 - FALL_PERCENT))
+            let fell = u128::from(edges) * 100 <= u128::from(was) * u128::from(100 - FALL_PERCENT);
+            (fell && was > 0)
                 .then(|| format!("{target} reaches {edges} code edges, {was} the night before"))
         })
         .collect()
@@ -81,7 +83,7 @@ mod tests {
 
     #[test]
     fn coverage_is_read_back_as_it_was_saved() {
-        let file = std::env::temp_dir().join(format!("fuzz-coverage-{}", std::process::id()));
+        let file = crate::build::target_directory().join("fuzz-coverage-test.tsv");
         let kept = coverage(&[("fs_image", 1755), ("wire_echo", 90)]);
         save(&file, &kept).unwrap();
         assert_eq!(load(&file).unwrap(), kept);
@@ -91,8 +93,8 @@ mod tests {
 
     #[test]
     fn a_target_falls_at_a_tenth_fewer_edges_and_a_new_one_never() {
-        let before = coverage(&[("a", 1000), ("b", 1000), ("gone", 5)]);
-        let now = coverage(&[("a", 901), ("b", 900), ("new", 1)]);
+        let before = coverage(&[("a", 1000), ("b", 1000), ("gone", 5), ("empty", 0)]);
+        let now = coverage(&[("a", 901), ("b", 900), ("new", 1), ("empty", 0)]);
         assert_eq!(
             falls(&before, &now),
             ["b reaches 900 code edges, 1000 the night before"]

@@ -59,8 +59,8 @@ mod workflows;
 
 use std::error::Error;
 use std::process::{Command, ExitCode};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use build::Profile;
@@ -903,17 +903,19 @@ fn fuzz(seconds: u32) -> Result<fuzz_coverage::Coverage> {
         jobs.into_iter().filter_map(failure_of).collect()
     });
     if failures.is_empty() {
-        Ok(coverage.into_inner().unwrap_or_default())
+        Ok(coverage
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner))
     } else {
         Err(failures.join("\n").into())
     }
 }
 
 /// The night's fuzzing: ten minutes per target, then each target's code
-/// edges against the ones kept beside the corpus the night before.
+/// edges against the ones kept, beside the history, the night before.
 fn nightly_fuzz() -> Result {
     let tonight = fuzz(600)?;
-    let kept = build::workspace().join("fuzz/corpus/coverage.tsv");
+    let kept = build::target_directory().join("nightly/fuzz-coverage.tsv");
     let before = fuzz_coverage::load(&kept)?;
     fuzz_coverage::save(&kept, &tonight)?;
     let falls = fuzz_coverage::falls(&before, &tonight);
@@ -956,9 +958,11 @@ impl FuzzJob<'_> {
                 .arg(format!("-timeout={FUZZ_INPUT_SECONDS}"));
             let edges = run_reading_edges(&mut fuzz)
                 .map_err(|error| with_fuzz_hint(error.as_ref(), self.toolchain))?;
-            if let (Some(edges), Ok(mut coverage)) = (edges, self.coverage.lock()) {
-                coverage.insert(target.clone(), edges);
-            }
+            let edges = edges.ok_or_else(|| format!("{target} reported no code edges"))?;
+            self.coverage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(target.clone(), edges);
         }
         Ok(())
     }

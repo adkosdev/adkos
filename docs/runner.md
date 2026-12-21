@@ -168,7 +168,7 @@ under KASAN and the long property tests, then runs cargo mutants over the files 
 report, an undetected mutant or a timeout. It also goes red when a fuzz
 target reaches a tenth fewer code edges than the night before: libFuzzer
 reports the edges of each run, and the night keeps them in
-`fuzz/corpus/coverage.tsv`, cached with the corpus they come from. The
+`target/nightly/fuzz-coverage.tsv`, cached from night to night, also after a night that failed. The
 corpus only grows, so a fall means the target or the code it attacks
 changed, for instance a new check that the inputs no longer get past; the
 night after compares with the new number. Equivalent mutants are excluded by
