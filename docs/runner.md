@@ -165,7 +165,13 @@ nights the history holds.
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
 under KASAN and the long property tests, then runs cargo mutants over the files listed in
 `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer or KASAN
-report, an undetected mutant or a timeout. Equivalent mutants are excluded by
+report, an undetected mutant or a timeout. It also goes red when a fuzz
+target reaches a tenth fewer code edges than the night before: libFuzzer
+reports the edges of each run, and the night keeps them in
+`fuzz/corpus/coverage.tsv`, cached with the corpus they come from. The
+corpus only grows, so a fall means the target or the code it attacks
+changed, for instance a new check that the inputs no longer get past; the
+night after compares with the new number. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
 green; editing one of those lines turns it red until its entry is checked. The
 report is kept as an artifact of the run. One run goes at a time: a scheduled
