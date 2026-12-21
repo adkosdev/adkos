@@ -533,9 +533,6 @@ impl<D: Device> Fs<D> {
     /// leaves the file whole or absent, never empty or partial. The data goes
     /// to an orphan first, and the transaction that names the file takes it.
     pub fn create_file(&mut self, path: &str, data: &[u8]) -> Result<u32> {
-        if data.len() as u64 > MAX_FILE {
-            return Err(Error::TooLarge);
-        }
         if data.len() <= self.budget() {
             let result = self.transaction(|fs| {
                 let inode = fs.create_now(path, Kind::File)?;

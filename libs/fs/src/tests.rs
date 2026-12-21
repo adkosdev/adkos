@@ -1739,6 +1739,30 @@ fn a_long_created_file_is_whole_or_absent_after_any_failed_step() {
     a_created_file_is_whole_or_absent_after_any_failed_step(&long_data(), 97);
 }
 
+/// Writes the disk takes for `change` on a fresh volume.
+fn writes_for(change: impl FnOnce(&mut Fs<&mut Disk>)) -> usize {
+    let mut disk = disk(1024);
+    drop(Fs::format(&mut disk, 1024).unwrap());
+    disk.writes_left = Some(usize::MAX);
+    change(&mut Fs::mount(&mut disk).unwrap());
+    usize::MAX.checked_sub(disk.writes_left.unwrap()).unwrap()
+}
+
+/// Data one transaction holds goes in that one transaction, without the
+/// orphan that long data needs.
+#[test]
+fn a_short_created_file_costs_less_than_a_create_and_a_write() {
+    let data = counting();
+    let together = writes_for(|fs| {
+        fs.create_file("/n", &data).unwrap();
+    });
+    let apart = writes_for(|fs| {
+        let inode = fs.create("/n", Kind::File).unwrap();
+        fs.write(inode, &data).unwrap();
+    });
+    assert!(together < apart, "{together} writes, {apart} apart");
+}
+
 /// A power cut at any write of `create_file` leaves the file whole or
 /// absent, whether one transaction holds its data or not.
 #[test]
