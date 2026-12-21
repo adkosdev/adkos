@@ -254,6 +254,14 @@ pub fn write_frame(physical: u64, offset: u64, bytes: &[u8]) {
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len()) };
 }
 
+/// The address of element `index` of the static array at `array`. Taking
+/// it needs no `unsafe`; only reading or writing through it does.
+#[track_caller]
+fn element<T, const N: usize>(array: *mut [T; N], index: usize) -> *mut T {
+    assert!(index < N, "index {index} past a static array of {N}");
+    array.cast::<T>().wrapping_add(index)
+}
+
 fn table(physical: u64) -> *mut [u64; 512] {
     core::ptr::with_exposed_provenance_mut(physical_window(physical))
 }

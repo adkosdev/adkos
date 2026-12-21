@@ -71,7 +71,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ("core/src/arch/x86_64/entry.rs", 2, PROGRAMS),
     (
         "core/src/arch/x86_64/gdt.rs",
-        5,
+        2,
         "scenario stack_overflow_hits_the_guard_page",
     ),
     (
@@ -97,7 +97,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ("core/src/arch/x86_64/mod.rs", 34, CPUS),
     ("core/src/arch/x86_64/port.rs", 7, BOOTS),
     ("core/src/arch/x86_64/serial.rs", 5, BOOTS),
-    ("core/src/arch/x86_64/smp.rs", 12, CPUS),
+    ("core/src/arch/x86_64/smp.rs", 6, CPUS),
     (
         "core/src/arch/x86_64/speculation.rs",
         8,
@@ -108,7 +108,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         1,
         "scenario stays_idle_on_a_starved_host",
     ),
-    ("core/src/arch/x86_64/trampoline.rs", 6, CPUS),
+    ("core/src/arch/x86_64/trampoline.rs", 4, CPUS),
     (
         "core/src/arch/x86_64/user.rs",
         22,
