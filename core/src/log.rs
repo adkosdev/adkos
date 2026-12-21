@@ -22,7 +22,9 @@ use crate::sync::SpinLock;
 pub const LOG_BYTES: usize = 256 * 1024;
 
 /// How many times a writer tries the lock before it counts its bytes as
-/// lost: far longer than any writer holds it, a few milliseconds.
+/// lost: far longer than any writer holds it (copying one line), and about
+/// 50 ms of PAUSE on a 3 GHz x86-64; the time differs by architecture. Only
+/// the first writer to give up waits this long ([`kept::record`]).
 const TRIES: usize = 1 << 20;
 
 static LOG: SpinLock<Option<Kept>> = SpinLock::new(None);

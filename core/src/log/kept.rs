@@ -2,12 +2,15 @@
 //! bounded number of times and never waits for it forever: a fault or panic
 //! report that arrives while its own CPU holds the lock, or while a CPU that
 //! died holding it, would otherwise hang before printing anything. Bytes it
-//! cannot add are counted, and the next writer that gets the lock first adds
-//! a line saying how many were lost. `log.rs` picks the lock and the wait;
-//! the Loom crate (loom/) includes this same file with Loom's.
+//! cannot add are counted, and the next writer that gets the lock, if any,
+//! adds a line saying how many were lost. Once one writer has given up, the
+//! next ones try only once until one gets in, so a lock that stays taken
+//! costs the full wait once, not on every write. `log.rs` picks the lock and
+//! the wait; the Loom crate (loom/) includes this same file with Loom's.
 //!
 //! Attack: `loom/src/log_tests.rs::a_writer_that_holds_the_log_is_not_stuck`,
-//! `loom/src/log_tests.rs::racing_writers_keep_or_count_every_byte`
+//! `loom/src/log_tests.rs::racing_writers_keep_or_count_every_byte`,
+//! `loom/src/log_tests.rs::a_lock_that_stays_taken_is_waited_for_once`
 
 use super::{AtomicUsize, Ordering, SpinLock, Vec, spin};
 
@@ -28,6 +31,17 @@ impl Kept {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Says how many bytes were lost, on a line of its own, even when the
+    /// writer before stopped mid-line.
+    fn note_lost(&mut self, missed: usize) {
+        if self.bytes.last().is_some_and(|last| *last != b'\n') {
+            self.push(b"\n");
+        }
+        self.push(b"adkos: boot log lost ");
+        self.push_number(missed);
+        self.push(b" bytes here\n");
     }
 
     /// Adds as much of `bytes` as there is room for.
@@ -55,17 +69,21 @@ impl Kept {
     }
 }
 
-/// Adds `bytes` to the log behind `log`, trying its lock `tries` times; if
-/// it stays taken, adds their length to `lost` instead.
+/// Adds `bytes` to the log behind `log`, trying its lock `tries` times, or
+/// once while bytes are already counted as lost; if it stays taken, adds
+/// their length to `lost` instead. With no log kept, the count is never read.
 pub fn record(log: &SpinLock<Option<Kept>>, lost: &AtomicUsize, bytes: &[u8], tries: usize) {
+    let tries = if lost.load(Ordering::Relaxed) > 0 {
+        1
+    } else {
+        tries
+    };
     for _ in 0..tries {
         if let Some(mut held) = log.try_lock() {
             if let Some(kept) = held.as_mut() {
                 let missed = lost.swap(0, Ordering::Relaxed);
                 if missed > 0 {
-                    kept.push(b"adkos: boot log lost ");
-                    kept.push_number(missed);
-                    kept.push(b" bytes here\n");
+                    kept.note_lost(missed);
                 }
                 kept.push(bytes);
             }

@@ -6,7 +6,13 @@ pub use std::vec::Vec;
 
 pub use super::sync::SpinLock;
 
+std::thread_local! {
+    /// How many times this thread waited for the log's lock.
+    pub static SPINS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn spin() {
+    SPINS.with(|spins| spins.set(spins.get() + 1));
     loom::thread::yield_now();
 }
 
