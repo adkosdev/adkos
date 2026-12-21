@@ -12,6 +12,12 @@
 # finish and be caught by other tests.
 minimum_test_timeout = 240
 
+# cargo-nextest runs the tests, under the `mutants` profile of
+# `.config/nextest.toml` that `cargo xtask mutants` names: the run of a
+# mutant stops at the first test that fails. It runs no doctests, so a
+# mutant that only a doctest catches counts as missed.
+test_tool = "nextest"
+
 examine_globs = [
     "libs/abi/src/lib.rs",
     "libs/acpi/src/lib.rs",

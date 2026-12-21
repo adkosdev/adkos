@@ -171,7 +171,8 @@ commands:
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
-  mutants    find parser and handle changes that no test notices (needs cargo-mutants);
+  mutants    find parser and handle changes that no test notices (needs cargo-mutants
+             and cargo-nextest);
              options go to cargo-mutants, and each process gets at most 4 GiB of heap
   loom       explore every interleaving of the shared-memory ring, the kernel spin lock and
              the scheduler's halted-CPU marks under Loom
@@ -1063,7 +1064,8 @@ const MUTANT_HEAP_KIB: u64 = 4 * 1024 * 1024;
 
 /// Runs cargo-mutants with `options`, printing every mutant as it finishes so
 /// a run cut short still shows the last one, each process held to
-/// [`MUTANT_HEAP_KIB`] of heap. Which files are mutated is set in
+/// [`MUTANT_HEAP_KIB`] of heap. cargo-nextest runs the tests under its
+/// `mutants` profile, which stops at the first test that fails. Which files are mutated is set in
 /// `.cargo/mutants.toml`. The lists of an earlier run are removed first, so
 /// that what is read afterwards is this run's. A failure names the mutants no
 /// test caught.
@@ -1081,6 +1083,7 @@ fn mutants(options: &[String]) -> Result {
                 .get_envs()
                 .filter_map(|(key, value)| Some((key, value?))),
         )
+        .env("NEXTEST_PROFILE", "mutants")
         .arg("-c")
         .arg(format!("ulimit -d {MUTANT_HEAP_KIB} && exec \"$0\" \"$@\""))
         .arg(cargo.get_program())
@@ -1093,7 +1096,7 @@ fn mutants(options: &[String]) -> Result {
         } else {
             format!("mutants no test caught:\n{}\n", missed.trim_end())
         };
-        format!("{error}\n{missed}if a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
+        format!("{error}\n{missed}if a tool is missing, mutants needs cargo-mutants and cargo-nextest: cargo install --locked cargo-mutants cargo-nextest").into()
     })
 }
 

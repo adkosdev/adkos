@@ -369,7 +369,7 @@ jobs:
         with:
           cache-key: ci-full-checks
           save-cache: ${{ env.SAVE_CACHE }}
-          tools: cargo-mutants
+          tools: cargo-mutants,cargo-nextest
       - if: steps.diff.outputs.rust == 'true'
         run: .github/scripts/fetch.sh
       - if: steps.diff.outputs.rust == 'true'
