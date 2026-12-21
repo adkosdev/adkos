@@ -53,6 +53,7 @@ mod test_modules;
 mod touched;
 mod tracked;
 mod unsafe_ledger;
+mod unsafe_ratchet;
 #[cfg(test)]
 mod workflows;
 

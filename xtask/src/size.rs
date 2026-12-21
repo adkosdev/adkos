@@ -5,7 +5,9 @@
 //! counts both at the merge base of `HEAD` and `<rev>`, and in the working
 //! tree, and fails when one
 //! grew, unless a commit after that base says why in a line of its message
-//! body: `Size: <why>` for the kernel, `Unsafe: <why>` for `unsafe`.
+//! body: `Size: <why>` for the kernel, `Unsafe: <why>` for `unsafe`. Each
+//! crate's `unsafe` blocks only go down, unless a commit names the queue
+//! row that approved one more (`crate::unsafe_ratchet`).
 //! Measuring each change against its own base keeps every limit out of the
 //! tree, so that no two pull requests edit the same number. `ci-fast` runs
 //! it on every pull request and merge queue entry against `HEAD^1` (set in
@@ -88,6 +90,12 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
             Err(error) => problems.push(format!("since {base}: {error}")),
         }
     }
+    match crate::unsafe_ratchet::verdict(&before.unsafe_blocks, &now.unsafe_blocks, &log) {
+        Ok(changes) => changes
+            .iter()
+            .for_each(|change| println!("size: since {base}: {change}")),
+        Err(error) => problems.push(format!("since {base}: {error}")),
+    }
     if problems.is_empty() {
         return Ok(());
     }
@@ -99,12 +107,14 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
 struct Counts {
     kernel_lines: usize,
     unsafe_sites: usize,
+    unsafe_blocks: std::collections::BTreeMap<String, usize>,
 }
 
 fn counts(tree: &Path) -> Result<Counts> {
     Ok(Counts {
         kernel_lines: kernel_lines_under(tree)?,
         unsafe_sites: unsafe_sites_under(tree)?,
+        unsafe_blocks: crate::unsafe_ratchet::blocks_by_crate(tree, SOURCE_ROOTS)?,
     })
 }
 
@@ -220,7 +230,7 @@ fn file_problem(file: &str, lines: usize) -> Option<String> {
 }
 
 /// directory yet.
-fn rust_files_if_any(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+pub(crate) fn rust_files_if_any(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     if directory.exists() {
         rust_files(directory)
     } else {
@@ -560,7 +570,8 @@ mod tests {
             counted?,
             Counts {
                 kernel_lines: 2,
-                unsafe_sites: 2
+                unsafe_sites: 2,
+                unsafe_blocks: [("kernel".to_owned(), 1)].into()
             }
         );
         Ok(())
