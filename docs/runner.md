@@ -202,8 +202,10 @@ request could run its own code on that machine.
   queue, where every pull request has already passed `ci-full` once, by the
   job that failed and with the pull request and the run of each. It writes
   the count to its log and to the summary of its run, and never fails on
-  what it counts. A count costs about 450 API requests of the 1000 an hour
-  that a workflow's token has.
+  what it counts. It asks the API once for each run's commit and once
+  more for each failed run, about 450 requests in a week of 375 runs, of the
+  1000 an hour that the workflows of the repository share; the API lists at
+  most 1000 runs for each of the two events.
 - `contribution-gate` may comment on and close pull
   requests. Every 15 minutes it runs from `main` over the open pull
   requests, reads them only through the API and never checks out their code.

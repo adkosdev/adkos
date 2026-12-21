@@ -30,7 +30,9 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - run: >-
+      # `shell: bash` makes a failed count fail the step despite the pipe.
+      - shell: bash
+        run: >-
           node --input-type=module -e
           'import { main } from "./.github/scripts/weekly-count.mjs"; await main();'
           | tee -a "$GITHUB_STEP_SUMMARY"

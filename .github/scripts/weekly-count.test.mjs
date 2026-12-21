@@ -7,6 +7,7 @@ import {
   queuedPullRequest,
   report,
   retriedTest,
+  runOf,
   tally,
 } from "./weekly-count.mjs";
 
@@ -28,6 +29,19 @@ function fakeApi(answers) {
 function run(fields) {
   return { status: "completed", conclusion: "success", ...fields };
 }
+
+function timingJob(id, runId, annotations) {
+  return {
+    id,
+    details_url: `https://example/owner/name/actions/runs/${runId}/job/${id}`,
+    output: { annotations_count: annotations },
+  };
+}
+
+test("a check run names its workflow run in the address of its page", () => {
+  assert.equal(runOf(timingJob(20, 2, 0)), 2);
+  assert.equal(runOf({ details_url: null }), null);
+});
 
 test("a list is read to its last page", async () => {
   const full = Array.from({ length: 100 }, (_, index) => index);
@@ -75,8 +89,8 @@ test("the count looks back a week and reports repeats and queue failures", async
     "event=schedule": {
       workflow_runs: [run({ id: 3, event: "schedule", head_sha: "bbb", conclusion: "failure", head_branch: "main" })],
     },
-    "/commits/aaa/check-runs": { check_runs: [{ id: 10, output: { annotations_count: 0 } }] },
-    "/commits/bbb/check-runs": { check_runs: [{ id: 20, output: { annotations_count: 3 } }] },
+    "/commits/aaa/check-runs": { check_runs: [timingJob(10, 1, 0)] },
+    "/commits/bbb/check-runs": { check_runs: [timingJob(20, 2, 3), timingJob(30, 99, 5)] },
     "/check-runs/20/annotations": [
       { title: "retried", message: "open_is_constant: t = 6.00, then 0.40 (limit 4.5)" },
       { title: "retried", message: "open_is_constant: t = 5.00, then 0.10 (limit 4.5)" },
@@ -94,15 +108,16 @@ test("the count looks back a week and reports repeats and queue failures", async
   const text = await count({ api, repository: REPOSITORY, now: NOW });
 
   assert.equal(DAYS, 7);
-  assert.ok(asked[0].includes("created=%3E%3D2026-12-14"), asked[0]);
+  assert.ok(asked[0].includes("created=%3E%3D2026-12-14T04%3A00%3A00.000Z"), asked[0]);
   assert.ok(asked[0].startsWith(`/repos/${REPOSITORY}/actions/workflows/ci-full.yml/runs`), asked[0]);
   assert.equal(asked.filter((path) => path.includes("/commits/bbb/")).length, 1, "a commit is read once");
   assert.ok(!asked.some((path) => path.includes("/check-runs/10/")), "no annotations, no request");
+  assert.ok(!asked.some((path) => path.includes("/check-runs/30/")), "a job of a run outside the count is not read");
   assert.ok(!asked.some((path) => path.includes("/actions/runs/3/")), "a scheduled run is no queue failure");
   assert.equal(
     text,
     [
-      "## Weekly count since 2026-12-14",
+      "## Weekly count since 2026-12-14T04:00:00.000Z",
       "",
       "Runs of ci-full in the merge queue and on the schedule: 3",
       "",
@@ -114,6 +129,8 @@ test("the count looks back a week and reports repeats and queue failures", async
       "",
       "- miri (2/6): 1",
       "",
+      "### Each failed run",
+      "",
       "- #12: miri (2/6) (https://example/runs/1)",
       "",
     ].join("\n"),
@@ -122,9 +139,9 @@ test("the count looks back a week and reports repeats and queue failures", async
 
 test("a quiet week reports zeros and no empty lists", () => {
   assert.equal(
-    report({ since: "2026-12-14", runs: 0, retried: [], failures: [] }),
+    report({ since: "2026-12-14T04:00:00.000Z", runs: 0, retried: [], failures: [] }),
     [
-      "## Weekly count since 2026-12-14",
+      "## Weekly count since 2026-12-14T04:00:00.000Z",
       "",
       "Runs of ci-full in the merge queue and on the schedule: 0",
       "",
