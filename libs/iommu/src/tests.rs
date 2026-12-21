@@ -663,3 +663,23 @@ fn a_unit_that_keeps_compatibility_format_interrupts_on_does_not_count_as_remapp
     let table = fake.registers[&REMAP_TABLE] & ADDRESS;
     assert!(fake.freed.contains(&table), "the table is freed");
 }
+
+#[test]
+fn a_table_the_unit_may_still_read_is_never_freed() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    fake.pinned = COMPATIBILITY_FORMAT | REMAP_ON;
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    assert_eq!(iommu.start_remapping(&mut fake, false), Err(Error::Timeout));
+    assert!(!iommu.remapping());
+    let table = fake.registers[&REMAP_TABLE] & ADDRESS;
+    assert!(!fake.freed.contains(&table));
+}
+
+#[test]
+fn compatibility_format_interrupts_are_left_alone_in_x2apic_mode() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING | HAS_X2APIC);
+    fake.pinned = COMPATIBILITY_FORMAT;
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, true).unwrap();
+    assert!(iommu.remapping());
+}
