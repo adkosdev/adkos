@@ -26,6 +26,16 @@ const EXTRA_PERMISSIONS: &[(&str, &str, &str)] = &[
         "contents: write",
         "uploads the crate sources to releases; runs no crate code",
     ),
+    (
+        "weekly-count.yml",
+        "actions: read",
+        "lists the runs of ci-full and the jobs that failed",
+    ),
+    (
+        "weekly-count.yml",
+        "checks: read",
+        "reads the warnings the timing job left",
+    ),
 ];
 
 /// Commands that download from a server outside the runner. A network
