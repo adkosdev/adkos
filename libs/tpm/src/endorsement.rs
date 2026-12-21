@@ -8,6 +8,8 @@
 //! the TPM can make an EK of its own. That check is not made yet; it belongs
 //! where [`endorsement_primary`] answers the EK.
 //!
+//! Crypto: wraps adkos-crypto
+//!
 //! Attack: pending COB-6, mutants over the crate, every survivor killed
 
 use alloc::vec::Vec;

@@ -1,3 +1,5 @@
+//! Crypto: wraps libcrux-hmac; wraps subtle; ours: Sealing and HKDF
+//!
 //! Attack: pending AUD-1, replaced by audited libraries
 
 #![no_std]

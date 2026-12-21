@@ -26,6 +26,8 @@ mod fail_open;
 mod fat;
 mod fuzz_coverage;
 mod guarantees;
+#[cfg(test)]
+mod handwritten;
 mod hidden_chars;
 mod idl;
 mod included_code;
