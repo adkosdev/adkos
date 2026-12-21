@@ -7,13 +7,14 @@
 //!
 //! Attack: none, drives the processor or firmware state it set up itself
 
-use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use adkos_acpi::spcr::{Uart, UartRegisters};
 use adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW;
 
+use super::Arch;
 use super::port::Port;
+use crate::arch::EarlyConsole;
 
 const DATA: u64 = 0;
 const INTERRUPTS: u64 = 1;
@@ -55,20 +56,10 @@ static BASE: AtomicU64 = AtomicU64::new(0);
 /// never emptied: nothing is sent to it again.
 static ABSENT: AtomicBool = AtomicBool::new(false);
 
-/// The console, as [`Serial::start`] chose it.
-#[derive(Debug, Clone, Copy)]
-pub struct Serial;
-
-impl Serial {
-    /// The console; until [`Serial::start`] runs, what is written reaches only the boot log and
-    /// the screen.
-    pub fn console() -> Self {
-        Self
-    }
-
+impl EarlyConsole for Arch {
     /// Uses `uart` as the console from now on, or, without one, the scenario UART in an image
     /// built for the boot scenarios; returns the UART used, if one answers.
-    pub fn start(uart: Option<Uart>, physical_offset: u64) -> Option<Uart> {
+    fn start_console(uart: Option<Uart>, physical_offset: u64) -> Option<Uart> {
         #[cfg(feature = "scenarios")]
         let uart = uart.or(Some(Uart {
             registers: UartRegisters::Ports(SCENARIO_PORT),
@@ -94,22 +85,14 @@ impl Serial {
         configure(uart.divisor).then_some(uart)
     }
 
-    pub fn write_bytes(bytes: &[u8]) {
-        crate::log::record(bytes);
+    /// Sends `bytes` to the UART, each `\n` as `\r\n`.
+    fn write_console(bytes: &[u8]) {
         for &byte in bytes {
             if byte == b'\n' {
                 send(b'\r');
             }
             send(byte);
         }
-        crate::screen::write(bytes);
-    }
-}
-
-impl fmt::Write for Serial {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        Self::write_bytes(text.as_bytes());
-        Ok(())
     }
 }
 
@@ -157,7 +140,7 @@ fn write(register: u64, value: u8) {
     let base = BASE.load(Ordering::Relaxed);
     match KIND.load(Ordering::Relaxed) {
         PORTS => port(base, register).write(value),
-        // SAFETY: `start` checked that the UART's registers lie in the physical window, and only this driver reaches them.
+        // SAFETY: `start_console` checked that the UART's registers lie in the physical window, and only this driver reaches them.
         BYTES => unsafe { memory::<u8>(base, register).write_volatile(value) },
         // SAFETY: as above, with dword registers.
         DWORDS => unsafe { memory::<u32>(base, register).write_volatile(u32::from(value)) },

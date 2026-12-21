@@ -10,6 +10,8 @@
 //! Attack: none, declares the traits each architecture implements, with no
 //! logic
 
+use adkos_acpi::spcr::Uart;
+
 /// The CPU's own sources of randomness, which feed the kernel's pools.
 pub trait Entropy {
     /// A word from the CPU's random number generator, or `None` when it has
@@ -77,4 +79,19 @@ pub trait Cpu {
 
     /// Stops this CPU for good, with its interrupts masked.
     fn halt() -> !;
+}
+
+/// The console the kernel writes its log to from the first lines of boot,
+/// before any driver runs.
+pub trait EarlyConsole {
+    /// Uses `uart`, the firmware's console UART that the kernel accepted,
+    /// as the console from now on, or a fallback the layer may keep for
+    /// test images; returns the UART used, if it answers.
+    /// `physical_offset` is where the loader mapped all physical memory,
+    /// for a UART whose registers are memory.
+    fn start_console(uart: Option<Uart>, physical_offset: u64) -> Option<Uart>;
+
+    /// Sends `bytes` to the console, or nothing when none answered; never
+    /// waits for long on a console that stopped.
+    fn write_console(bytes: &[u8]);
 }

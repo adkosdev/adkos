@@ -43,7 +43,8 @@ use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use adkos_report::records;
 use arch::layout::REGISTERS_START;
-use arch::{Arch, Cpu, Serial, Timer};
+use arch::{Arch, Cpu, Timer};
+use console::Serial;
 use user::System;
 
 /// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
