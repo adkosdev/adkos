@@ -2302,7 +2302,7 @@ pub fn opens_or_lacks_memory(machine: Machine) -> Result {
             break;
         }
     }
-    session.settle();
+    session.settle()?;
     session.reject("error: wrong password")?;
     session.reject("error: too many attempts")?;
     session.reject("panic")?;

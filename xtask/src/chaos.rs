@@ -333,10 +333,12 @@ impl Draw {
             topology,
             memory_mib,
             cpu,
-            interruption: if rest.is_empty() {
-                None
-            } else {
-                Some(Interruption::parse(&rest)?)
+            interruption: match rest.as_slice() {
+                [] => None,
+                ["low-memory"] => Some(Interruption::LowMemory(
+                    *LOW_MEMORY_MIB.iter().find(|mib| **mib == memory_mib)?,
+                )),
+                words => Some(Interruption::parse(words)?),
             },
         })
     }
@@ -773,6 +775,7 @@ mod tests {
             "cpus=4 online=2 memory=128 cpu=pentium",
             "cpus=4 online=2 memory=128 cpu=qemu64 reset-after=9200",
             "cpus=4 online=2 memory=128 cpu=qemu64 reset-after=9200ms extra",
+            "cpus=4 online=2 memory=128 cpu=qemu64 low-memory",
         ] {
             assert_eq!(Draw::parse(line), None, "{line}");
         }
