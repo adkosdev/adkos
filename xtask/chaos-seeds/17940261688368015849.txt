@@ -1,0 +1,6 @@
+cpus=2 online=2 memory=1024 cpu=max disk-error=write-once@fe80f8cb6948d5da
+With one write of sector 29 failing once, the shell's `set` of a new file
+answered an error, and the file then read back empty: `files` created the
+file in one transaction and wrote its content in another, and the failed
+write left the empty file behind. A file created with its content is now
+named in the transaction that takes the content, so it is whole or absent.
