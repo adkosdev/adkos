@@ -171,7 +171,8 @@ pub trait Platform: Write + pci::Config {
     fn iommu(&mut self) -> (bool, bool);
     /// Runs the DMA probe on `pci`, whose registers the kernel claimed at
     /// `registers`: whether a mapped DMA went through, and whether a stray
-    /// one was blocked; `None` when it cannot run.
+    /// one was blocked; `None` when it cannot run. The probe gives its domain
+    /// back once done, so the devices of its group can still be isolated.
     fn probe_isolation(&mut self, pci: &process::Pci, registers: u64) -> Option<(bool, bool)>;
     /// A probe saw the IOMMU let a stray DMA through: from now on a device
     /// gets DMA only in test mode, as on a machine without an IOMMU.
@@ -912,7 +913,8 @@ fn start_drivers(
     log_functions(platform, &present);
     let functions = pci::enumerate(platform, false);
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
-    let probe = claim_probe(platform, &mut claims, &functions);
+    let trusted = claim_probe(platform, &mut claims, &functions)
+        .is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
     let (hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
     let echo = net && testing(mode) && has_option(boot.command_line, ECHO_OPTION);
     let drivers = services(&hardware, display.is_some(), echo, mode);
@@ -923,7 +925,7 @@ fn start_drivers(
     let keyboard = terminal::keyboard_controller(platform);
     let serial = boot.serial.filter(|_| testing(mode));
     let legacy = (keyboard, serial.map(|port| port.line));
-    let (isolated, interrupts) = protect(platform, &mut claims, &hardware, probe, legacy);
+    let (isolated, interrupts) = protect(platform, &mut claims, &hardware, trusted, legacy);
     let usb: Vec<u32> = hardware
         .iter()
         .map(|entry| entry.0)
@@ -1426,16 +1428,15 @@ pub fn bypasses_iommu(pci: &process::Pci) -> bool {
 }
 
 /// Puts each driven device in a domain of its own, gives it DMA by the
-/// mode's rules and an interrupt, and counts those the IOMMU isolates; one
-/// that [`bypasses_iommu`] never counts.
+/// mode's rules and an interrupt, and counts those the IOMMU isolates, which
+/// only a `trusted` IOMMU does; one that [`bypasses_iommu`] never counts.
 fn protect(
     platform: &mut impl Platform,
     claims: &mut pci::Claims,
     hardware: &[Driven],
-    probe: Option<(&process::Pci, u64)>,
+    trusted: bool,
     (keyboard, serial_line): (bool, Option<u8>),
 ) -> (usize, Vec<(u32, u32)>) {
-    let trusted = probe.is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
     let mut isolated = 0_usize;
     for (id, _, pci) in hardware {
         let own_domain = platform.isolate(pci) && trusted && !bypasses_iommu(pci);
@@ -1484,7 +1485,7 @@ fn claim_probe<'a>(
     {
         return Some((pci, base));
     }
-    let _ = writeln!(platform, "adkos: iommu probe unavailable");
+    let _ = writeln!(platform, "adkos: iommu probe unavailable: no registers");
     None
 }
 
@@ -1492,14 +1493,16 @@ fn is_dma_probe(pci: &process::Pci) -> bool {
     cfg!(feature = "scenarios") && (pci.vendor, pci.id) == DMA_PROBE
 }
 
-/// Runs the DMA probe on `pci`'s registers at `base` before any driver gets
-/// DMA, and says whether the IOMMU may be trusted: only once the probe saw a
-/// stray DMA blocked. A probe that could not run with an IOMMU present proves
-/// nothing, so it fails closed like a stray DMA let through; without an IOMMU
-/// there is nothing to trust and the mode's own rules apply.
+/// Runs the DMA probe on `pci`'s registers at `base` before any other
+/// device is put in a domain, so that a device sharing the probe's IOMMU
+/// group cannot keep it from a domain of its own, and says whether the
+/// IOMMU may be trusted: only once the probe saw a stray DMA blocked. A
+/// probe that could not run with an IOMMU present proves nothing, so it
+/// fails closed like a stray DMA let through; without an IOMMU there is
+/// nothing to trust and the mode's own rules apply.
 fn probe_isolation(platform: &mut impl Platform, pci: &process::Pci, base: u64) -> bool {
     let Some((allowed, blocked)) = platform.probe_isolation(pci, base) else {
-        let _ = writeln!(platform, "adkos: iommu probe unavailable");
+        let _ = writeln!(platform, "adkos: iommu probe unavailable: no domain");
         if !platform.iommu().0 {
             return true;
         }
@@ -1909,6 +1912,10 @@ mod tests {
         probe: Option<(bool, bool)>,
         /// The registers the DMA probe was run on.
         probed_at: Option<u64>,
+        /// How many devices were put in a domain.
+        isolations: usize,
+        /// How many devices were put in a domain before the DMA probe ran.
+        isolated_when_probed: Option<usize>,
         chipset_ports: Vec<(u16, u16)>,
         kernel_registers: Vec<(u64, u64)>,
     }
@@ -2130,6 +2137,7 @@ mod tests {
         }
 
         fn isolate(&mut self, pci: &process::Pci) -> bool {
+            self.isolations = self.isolations.saturating_add(1);
             (!bypasses_iommu(pci) || self.dma == DmaRules::Relaxed)
                 && self
                     .iommu
@@ -2164,6 +2172,7 @@ mod tests {
 
         fn probe_isolation(&mut self, pci: &process::Pci, registers: u64) -> Option<(bool, bool)> {
             self.probed_at = Some(registers);
+            self.isolated_when_probed = Some(self.isolations);
             self.probe.filter(|_| (pci.vendor, pci.id) == DMA_PROBE)
         }
 
@@ -3480,7 +3489,7 @@ mod tests {
                 &mut platform,
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
-                None,
+                true,
                 (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
@@ -3553,7 +3562,7 @@ mod tests {
                 &mut platform,
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
-                None,
+                true,
                 (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
@@ -3600,10 +3609,51 @@ mod tests {
         };
         give_registers(&mut platform, &functions[0], PROBE_REGISTERS);
         let claims = &mut pci::Claims::new(&[], Vec::new());
-        let claimed = claim_probe(&mut platform, claims, &functions);
-        protect(&mut platform, claims, &[], claimed, (true, None));
+        if let Some((pci, base)) = claim_probe(&mut platform, claims, &functions) {
+            probe_isolation(&mut platform, pci, base);
+        }
         let scenarios = cfg!(feature = "scenarios");
         assert_eq!(platform.probed_at, scenarios.then_some(PROBE_REGISTERS));
+    }
+
+    /// A USB controller beside the probe, in its IOMMU group, is put in a
+    /// domain only after the probe ran, or the probe could not get one.
+    #[test]
+    fn the_dma_probe_runs_before_any_device_is_put_in_a_domain() {
+        let mut platform = FakePlatform::new();
+        let xhci = 2_u32 << 11;
+        add_xhci(&mut platform, xhci);
+        platform.config.insert(0x8000_0004 | xhci, 0x0006);
+        platform.config.insert(0x8000_0010 | xhci, 0xfebd_0000);
+        platform.masks.insert(0x8000_0010 | xhci, 0xffff_c000);
+        give_registers(&mut platform, &dma_probe_at(3), PROBE_REGISTERS);
+        platform.iommu = Some(vec![2, 3]);
+        platform.probe = Some((true, true));
+        platform.user_flaw = Some(UserFlaw::Running);
+        let names = ["input", "shell", "selftest", "xhci"];
+        let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
+        let boot = Boot {
+            memory: &MEMORY,
+            command_line: SELFTEST_OPTION,
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
+            program_keys: &[],
+            base_slot: 0,
+            display: None,
+            hardware: None,
+            machine: &[],
+            clock: None,
+            release: None,
+            secure_boot: None,
+            event_log: &[],
+            loader: &[],
+            install_image: false,
+            install_mode: Some(adkos_bootinfo::STRICT),
+            serial: None,
+        };
+        start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
+        assert!(platform.isolations > 0);
+        let scenarios = cfg!(feature = "scenarios");
+        assert_eq!(platform.isolated_when_probed, scenarios.then_some(0));
     }
 
     #[test]
@@ -3686,11 +3736,12 @@ mod tests {
                 ..FakePlatform::new()
             };
             platform.config.insert(command, 0x0010_0002);
+            let trusted = probe_isolation(&mut platform, &probe, PROBE_REGISTERS);
             let (isolated, _) = protect(
                 &mut platform,
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
-                Some((&probe, PROBE_REGISTERS)),
+                trusted,
                 (true, None),
             );
             let distrusted = probed.is_none_or(|(_, blocked)| !blocked);
@@ -3728,11 +3779,12 @@ mod tests {
             ..FakePlatform::new()
         };
         platform.config.insert(command, 0x0010_0002);
+        let trusted = probe_isolation(&mut platform, &probe, PROBE_REGISTERS);
         protect(
             &mut platform,
             &mut pci::Claims::new(&[], Vec::new()),
             &[(1, process::Object::Console, disk)],
-            Some((&probe, PROBE_REGISTERS)),
+            trusted,
             (true, None),
         );
         assert!(platform.config[&command] & 4 != 0);
@@ -3764,7 +3816,7 @@ mod tests {
             };
             let hardware = [(BLOCK, process::Object::Console, disk)];
             let claims = &mut pci::Claims::new(&[], Vec::new());
-            let (isolated, _) = protect(&mut platform, claims, &hardware, None, (true, None));
+            let (isolated, _) = protect(&mut platform, claims, &hardware, true, (true, None));
             assert_eq!(isolated, 0);
             assert!(
                 platform
@@ -3801,7 +3853,7 @@ mod tests {
                 &mut platform,
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
-                None,
+                true,
                 (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);

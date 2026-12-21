@@ -82,7 +82,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "kernel/src/lib.rs",
-        "let trusted = probe.is_none_or(",
+        ".is_none_or(|(pci, base)| probe_isolation(platform, pci, base))",
         "no probe device, or an image not built for the scenarios: nothing to probe, and the report counts DMA isolation as untested",
     ),
     (

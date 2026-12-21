@@ -275,6 +275,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
     (
+        "types_on_a_usb_keyboard_beside_the_dma_probe",
+        types_on_a_usb_keyboard_beside_the_dma_probe,
+    ),
+    (
         "uses_the_network_in_test_mode",
         uses_the_network_in_test_mode,
     ),
@@ -676,16 +680,28 @@ const STALL_MOST_STRETCH: u64 = 10;
 /// QEMU's local APIC timer counts at 1 GHz, which the kernel divides by 16.
 const QEMU_TIMER_HZ: u64 = 1_000_000_000 / 16;
 
-/// The rate the kernel measured for its timer's input. Without ACPI the loader's `Stall` measure
-/// of the TSC may only come out high (Known debt), so the rate is checked from below there, and
-/// a sleep is timed by the machine's own clock.
+/// The kernel's line that names the hardware and its timer.
+const HARDWARE_LINE: &str = "adkos: cpus=";
+
+/// The rate the kernel measured for its timer's input, read from the hardware line alone: other
+/// lines carry an `input=` too, such as the initrd's size of its `input` program. Without ACPI
+/// the loader's `Stall` measure of the TSC may only come out high (Known debt), so the rate is
+/// checked from below there, and a sleep is timed by the machine's own clock.
 fn timer_input(session: &Session) -> Result<u64> {
-    let line = session.saw(" input=").ok_or("no timer input in the log")?;
-    line.split(" input=")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|hz| hz.parse::<u64>().ok())
-        .ok_or_else(|| format!("unreadable timer input: {line:?}").into())
+    let line = session
+        .saw(HARDWARE_LINE)
+        .ok_or("no hardware line in the log")?;
+    timer_input_of(line).ok_or_else(|| format!("unreadable timer input: {line:?}").into())
+}
+
+/// The `input=` rate in Hz of a hardware line, if `line` holds one.
+fn timer_input_of(line: &str) -> Option<u64> {
+    let start = line.find(HARDWARE_LINE)?;
+    line[start..]
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("input="))?
+        .parse()
+        .ok()
 }
 
 /// The kernel chose a rate for the TSC, which it can, as QEMU's counter keeps one rate, and
@@ -1263,7 +1279,7 @@ fn rot(path: &Path, flips: usize, seed: u64) -> Result<Vec<usize>> {
 /// the machine had written. Fails if the machine had already gone wrong.
 fn cut_the_power(session: &mut Session) -> Result {
     session.monitor("stop")?;
-    session.settle();
+    session.drain()?;
     session.reject("panic")?;
     session.reject("exception")
 }
@@ -2189,7 +2205,7 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
     session.allow(after);
     session.sees("adkos: process 9 says shell ready")?;
     answers_a_command(&mut session)?;
-    session.settle();
+    session.settle()?;
     if processes_ended(&session) != ended_before {
         return Err("a process was killed or restarted after the passwords were typed".into());
     }
@@ -2201,7 +2217,7 @@ pub fn survives_losing_the_tpm(machine: Machine, after: Duration) -> Result {
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
     answers_a_command(&mut session)?;
-    session.settle();
+    session.settle()?;
     session.reject("panic")?;
     session.reject("exception")
 }
@@ -2723,6 +2739,26 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.press_keys("get sys mem free\n")?;
     session.sees("adkos: process 26 says xhci first key")?;
     session.sees("adkos: process 9 says > get sys mem free")?;
+    session.reject("panic")
+}
+
+/// The DMA probe, function 0 of a device whose function 2 is a USB
+/// controller, shares that controller's IOMMU group: it runs before any
+/// device gets a domain, sees a stray DMA blocked and gives its place back,
+/// so the controller still gets a domain of its own and its keyboard types.
+fn types_on_a_usb_keyboard_beside_the_dma_probe(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "edu,addr=0x11.0,multifunction=on")
+        .option("-device", "qemu-xhci,id=beside,addr=0x11.2")
+        .option("-device", "usb-kbd,bus=beside.0")
+        .boot()?;
+    session.sees("adkos: iommu mapped dma=yes stray dma blocked=yes")?;
+    session.sees("adkos: driver xhci for 00:11.2 process=17 isolated=yes")?;
+    session.sees("adkos: process 17 says xhci keyboard port=")?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.press_keys("get sys mem free\n")?;
+    session.sees("adkos: process 17 says xhci first key")?;
     session.reject("panic")
 }
 
@@ -4689,6 +4725,34 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_timer_input_is_read_from_the_hardware_line_only() {
+        let initrd = "adkos: initrd files=21 hello=25008 display=67000 input=19808 shell=351520";
+        assert_eq!(timer_input_of(initrd), None);
+        assert_eq!(
+            timer_input_of("BdsDxe: loadadkos: cpus=1 online=1 timer=100 Hz input=62500000 Hz"),
+            Some(62_500_000)
+        );
+        for hz in [
+            0,
+            1,
+            999_999,
+            1_000_000,
+            62_499_900,
+            62_500_000,
+            u64::from(u32::MAX),
+        ] {
+            let line = format!(
+                "adkos: cpus=4 online=2 io-apics=1 apic=xapic clock=acpi-pm timer=100 Hz input={hz} Hz"
+            );
+            assert_eq!(timer_input_of(&line), Some(hz), "{line}");
+        }
+        assert_eq!(
+            timer_input_of("adkos: cpus=1 online=1 clock=tsc timer=100 Hz input= Hz"),
+            None
+        );
+    }
 
     #[test]
     fn cpu_usage_is_read_and_settles_by_share_or_by_busy_cpus() {
