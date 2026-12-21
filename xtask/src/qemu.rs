@@ -36,6 +36,8 @@ const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 /// How often a reset is looked for in QEMU's log of CPU resets.
 const RESET_POLL: Duration = Duration::from_millis(10);
+/// How long a running machine must write nothing before [`Session::settle`] stops it.
+const QUIET: Duration = Duration::from_millis(300);
 /// A firmware that wrote nothing to its variables for this long while it
 /// printed nothing is not rewriting them.
 const FIRMWARE_QUIET: Duration = Duration::from_secs(10);
@@ -1198,6 +1200,19 @@ impl Session {
         }
     }
 
+    /// Lets the running machine write until it stays quiet for [`QUIET`], then stops it and
+    /// reads every line it wrote ([`Session::drain`]), so none still on its way is missed.
+    pub fn settle(&mut self) -> Result {
+        while Instant::now() < self.deadline
+            && let Ok(line) = self.lines.recv_timeout(QUIET)
+        {
+            self.transcript.push(line);
+        }
+        self.monitor("stop")
+            .map_err(|error| self.failure("the stop", &error.to_string()))?;
+        self.drain()
+    }
+
     /// Reads the lines a stopped machine wrote into the transcript, however
     /// late the host delivers them: writes a mark into the console's pipe,
     /// behind all QEMU wrote, and reads up to it. A line the stop cut short
@@ -1366,6 +1381,15 @@ impl Session {
             crowd.0.push(spinner);
         }
         Ok(crowd)
+    }
+
+    /// Breaks the machine's TPM: swtpm is killed, the machine runs on, and
+    /// QEMU fails every later TPM command.
+    pub fn pull_the_tpm(&mut self) -> Result {
+        let tpm = self.tpm.as_mut().ok_or("the machine has no TPM")?;
+        tpm.kill()?;
+        tpm.wait()?;
+        Ok(())
     }
 
     /// The host port whose datagrams reach the guest's UDP port 7.

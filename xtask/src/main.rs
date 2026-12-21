@@ -76,7 +76,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask age [--since <rev>]
        cargo xtask miri [--shard <n>/<count>] [--since <rev>]
        cargo xtask miri-packages <rev>
-       cargo xtask miri-times <junit.xml>...
+       cargo xtask miri-times <junit.xml>... | --since <rev>
        cargo xtask big-endian [--since <rev>]
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
@@ -100,8 +100,8 @@ commands:
              `--boots` says how many: CPUs, threads per core, memory, CPU
              model and whether a reset, a power cut, a second cut while the
              disk recovers, a stop, a slow disk, rotten bits or a failing
-             sector on the disk, or the network cable out interrupt a first
-             boot;
+             sector on the disk, the network cable out, or the TPM lost
+             while the disk is made interrupt a first boot;
              ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
              its machine again; `--kept` boots instead every seed kept in
@@ -161,7 +161,9 @@ commands:
              changes since rev reach, through their files or their dependencies
   miri-packages
              print the packages with Miri tests that the changes since rev reach
-  miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload
+  miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload,
+             lowering a time only when 3 or more reports time its test; `--since <rev>` instead
+             warns about each time lower than at rev
   big-endian run the tests of the format libraries under Miri on s390x, a big-endian target
              (needs the nightly miri and rust-src components); `--since <rev>` keeps only
              the libraries that the changes since rev reach
