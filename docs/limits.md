@@ -25,7 +25,8 @@ the nightly pass.
 - with `--since <rev>`, as on every pull request and in the merge queue, a
   row is marked `Not tested yet` that was not already so at the merge base
   with `<rev>`: a new limit comes with its extreme tests, and a tested one
-  keeps them. The run prints how many rows are still so marked.
+  keeps them. A constant that is renamed or moved counts as new. The run
+  prints how many rows are still so marked.
 
 A limit under another name is added by hand. Tests are named as in
 [the guarantees](guarantees.md): `path::function`, `scenario name` or

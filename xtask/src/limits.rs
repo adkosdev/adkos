@@ -3,9 +3,10 @@
 //! listed there, as a limit or as no limit at all. Each limit names the
 //! tests that drive it to the limit, ten times over it and to the largest
 //! value of its type or millions of times; each of those tests names the
-//! constant, and one of them a type's `MAX` or a count in millions. Limits without such tests yet are marked `Not tested yet`,
-//! and a change may not add one: against the base it is compared with, every
-//! such row was already there and already so marked.
+//! constant, and one of them a type's `MAX` or a count in millions. Limits
+//! without such tests yet are marked `Not tested yet`, and a change may not
+//! add one: with `--since`, every such row was already there and already so
+//! marked at the merge base.
 
 use std::fs;
 use std::path::Path;
@@ -66,7 +67,7 @@ pub fn check_since(workspace: &Path, since: &str) -> Result {
         return Ok(());
     }
     Err(format!(
-        "{TABLE} marks limits `{NOT_TESTED}` that {since} does not; add their extreme tests:\n  {}",
+        "{TABLE} marks limits `{NOT_TESTED}` that the merge base with {since} does not; add their extreme tests:\n  {}",
         added.join("\n  ")
     )
     .into())
@@ -75,16 +76,14 @@ pub fn check_since(workspace: &Path, since: &str) -> Result {
 /// The constants without tests in `now` that `before` does not list
 /// without tests: new limits, and limits that lost their tests.
 fn newly_untested(before: &[Row], now: &[Row]) -> Vec<String> {
-    let untested = |rows: &[Row]| -> Vec<String> {
-        rows.iter()
-            .filter(|row| row.tests.is_none())
-            .map(|row| row.constant.clone())
-            .collect()
+    let was_untested = |constant: &str| {
+        before
+            .iter()
+            .any(|row| row.tests.is_none() && row.constant == constant)
     };
-    let already = untested(before);
-    untested(now)
-        .into_iter()
-        .filter(|constant| !already.contains(constant))
+    now.iter()
+        .filter(|row| row.tests.is_none() && !was_untested(&row.constant))
+        .map(|row| row.constant.clone())
         .collect()
 }
 
