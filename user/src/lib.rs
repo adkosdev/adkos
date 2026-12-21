@@ -28,6 +28,7 @@ pub mod virtio;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use adkos_abi::map;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
     Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call,
@@ -130,8 +131,28 @@ fn word(index: u64) -> &'static AtomicU64 {
     &QUEUE.0[usize::try_from(index).unwrap_or(0)]
 }
 
-pub fn checked(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
+fn checked(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
     Error::decode(syscall(number, arguments))
+}
+
+/// Makes system call `number` with `arguments` as they are, for test
+/// programs that check how the kernel answers calls the safe functions here
+/// never make.
+///
+/// # Safety
+///
+/// Memory the call writes, frees or unmaps must be the caller's alone: no
+/// reference to it may be live, and no runtime value (the heap, a `Dma`,
+/// `Shared`, `Registers` or `Framebuffer`) may still use it. The kernel
+/// checks that an address is mapped, not that changing what is there leaves
+/// this process sound.
+pub unsafe fn raw_call(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
+    checked(number, arguments)
+}
+
+/// Creates `pages` of shared memory and returns its handle, unmapped.
+pub fn share(pages: u64) -> Result<u64, Error> {
+    checked(call::SHARE, [pages, 0, 0, 0])
 }
 
 pub fn exit(code: u64) -> ! {
@@ -449,11 +470,29 @@ pub fn port_write(handle: u64, offset: u64, value: u32, width: u64) -> Result<u6
 #[derive(Debug)]
 pub struct Dma {
     base: *mut u8,
-    pub len: usize,
-    pub physical: u64,
+    len: usize,
+    physical: u64,
 }
 
 impl Dma {
+    /// How many bytes are mapped.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether no byte is mapped, which `allocate` never gives.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The address a device uses for the first byte.
+    #[must_use]
+    pub const fn physical(&self) -> u64 {
+        self.physical
+    }
+
     /// The address a device uses for byte `offset` of this memory, or
     /// `BadAddress` when `offset` lies past its end.
     pub fn bus(&self, offset: usize) -> Result<u64, Error> {
@@ -467,7 +506,7 @@ impl Dma {
         let mut physical = 0_u64;
         let address = checked(
             call::MAP,
-            [handle, pages, (&raw mut physical).addr() as u64, 0],
+            [handle, pages, (&raw mut physical).addr() as u64, map::DMA],
         )?;
         Ok(Self {
             base: core::ptr::with_exposed_provenance_mut(
@@ -553,7 +592,10 @@ impl Shared {
 
     pub fn map(handle: u64) -> Result<Self, Error> {
         let mut pages = 0_u64;
-        let address = checked(call::MAP, [handle, 0, (&raw mut pages).addr() as u64, 0])?;
+        let address = checked(
+            call::MAP,
+            [handle, 0, (&raw mut pages).addr() as u64, map::MEMORY],
+        )?;
         Ok(Self {
             base: core::ptr::with_exposed_provenance(
                 usize::try_from(address).map_err(|_| Error::BadAddress)?,
@@ -672,7 +714,8 @@ impl<const N: usize> core::fmt::Write for Text<N> {
 struct Kernel;
 
 #[cfg(not(test))]
-impl adkos_heap::Source for Kernel {
+// SAFETY: ALLOCATE maps `count` fresh, page-aligned, writable pages into this process alone, which stay until FREE.
+unsafe impl adkos_heap::Source for Kernel {
     fn pages(&mut self, count: usize) -> Option<core::ptr::NonNull<u8>> {
         let address = checked(call::ALLOCATE, [u64::try_from(count).ok()?, 0, 0, 0]).ok()?;
         core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(
@@ -731,10 +774,10 @@ static HEAP: Global<Kernel> = Global::new(Kernel);
 #[derive(Debug)]
 pub struct Framebuffer {
     base: *mut u32,
-    pub width: usize,
-    pub height: usize,
-    pub stride: usize,
-    pub format: u64,
+    width: usize,
+    height: usize,
+    stride: usize,
+    format: u64,
 }
 
 static MAPPED: AtomicBool = AtomicBool::new(false);
@@ -752,8 +795,9 @@ impl Framebuffer {
         if MAPPED.swap(true, Ordering::AcqRel) {
             return Err(Error::AccessDenied);
         }
-        let address = usize::try_from(checked(call::MAP, [handle, 0, 0, 0])?)
-            .map_err(|_| Error::BadAddress)?;
+        let mapped = checked(call::MAP, [handle, 0, 0, map::DISPLAY])
+            .and_then(|address| usize::try_from(address).map_err(|_| Error::BadAddress));
+        let address = mapped.inspect_err(|_| MAPPED.store(false, Ordering::Release))?;
         Ok(Self {
             base: core::ptr::with_exposed_provenance_mut(address),
             width,
@@ -761,6 +805,22 @@ impl Framebuffer {
             stride,
             format,
         })
+    }
+
+    #[must_use]
+    pub const fn width(&self) -> usize {
+        self.width
+    }
+
+    #[must_use]
+    pub const fn height(&self) -> usize {
+        self.height
+    }
+
+    /// The pixel format, one of `display`'s.
+    #[must_use]
+    pub const fn format(&self) -> u64 {
+        self.format
     }
 
     fn pixel(&self, x: usize, y: usize) -> Option<*mut u32> {
@@ -804,7 +864,10 @@ pub struct Registers {
 impl Registers {
     pub fn map(handle: u64) -> Result<Self, Error> {
         let mut size = 0_u64;
-        let address = checked(call::MAP, [handle, 0, (&raw mut size).addr() as u64, 0])?;
+        let address = checked(
+            call::MAP,
+            [handle, 0, (&raw mut size).addr() as u64, map::REGISTERS],
+        )?;
         let convert = |value: u64| usize::try_from(value).map_err(|_| Error::BadAddress);
         Ok(Self {
             base: core::ptr::with_exposed_provenance_mut(convert(address)?),

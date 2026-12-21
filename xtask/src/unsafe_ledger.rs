@@ -116,15 +116,16 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     (
         "libs/heap/src/lib.rs",
-        9,
+        10,
         "libs/heap/src/tests.rs::runs_freed_out_of_order_merge_into_one",
     ),
     (
         "user/src/lib.rs",
-        19,
+        21,
         "user/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
     ),
     ("user/src/arch/x86_64.rs", 6, PROGRAMS),
+    ("user/src/bin/hello.rs", 1, PROGRAMS),
 ];
 
 const BOOTS: &str = "scenario boots_to_kernel_with_128_mib";
@@ -169,6 +170,8 @@ pub fn check(workspace: &Path) -> Result {
         problems.extend(test_problem(workspace, test).map(|problem| format!("{file}: {problem}")));
     }
     problems.extend(unforbidden_crates(workspace)?);
+    let listed: Vec<&str> = LEDGER.iter().map(|entry| entry.0).collect();
+    problems.extend(crate::unsafe_api::problems(workspace, &listed)?);
     println!("unsafe: {} files in the ledger", LEDGER.len());
     if problems.is_empty() {
         Ok(())

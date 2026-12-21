@@ -57,6 +57,7 @@ mod slots;
 mod test_modules;
 mod touched;
 mod tracked;
+mod unsafe_api;
 mod unsafe_ledger;
 #[cfg(test)]
 mod workflows;
