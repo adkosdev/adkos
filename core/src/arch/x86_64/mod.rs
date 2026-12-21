@@ -521,17 +521,20 @@ fn unmap_page(virtual_address: u64) -> bool {
     true
 }
 
+/// Disables interrupts and says whether they were on. Like
+/// `restore_interrupts`, it is a compiler barrier: memory accesses inside
+/// the section it opens stay inside it.
 pub fn disable_interrupts() -> bool {
     let flags: u64;
     // SAFETY: reading the flags and disabling interrupts has no other effect.
-    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem)) };
+    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
     flags & INTERRUPT_FLAG != 0
 }
 
 pub fn restore_interrupts(enabled: bool) {
     if enabled {
         // SAFETY: interrupts were enabled before the matching `disable_interrupts`.
-        unsafe { asm!("sti", options(nomem, nostack)) };
+        unsafe { asm!("sti", options(nostack)) };
     }
 }
 

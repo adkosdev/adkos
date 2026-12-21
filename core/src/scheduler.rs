@@ -143,6 +143,8 @@ fn this_cpu() -> *mut Cpu {
     CPUS.0[arch::cpu()].get()
 }
 
+/// Whether interrupts are off, read by turning them off and back to how
+/// they were.
 fn interrupts_are_off() -> bool {
     let were_on = arch::disable_interrupts();
     arch::restore_interrupts(were_on);
