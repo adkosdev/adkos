@@ -31,7 +31,8 @@
 //!   build boots this kind with at least 256 MiB, which its line shows;
 //! - 64, 80, 96 or 112 MiB of memory, below the 128 MiB the system is
 //!   built for, which the line shows as its memory: the loader stops with
-//!   an error, or the right password, typed up to four times, opens the
+//!   an error, or the kernel stops and names the service the memory left
+//!   cannot start, or the right password, typed up to four times, opens the
 //!   disk and the shell answers, or each time `users` says it had no
 //!   memory to check it, which counts as no attempt, and the shell asks
 //!   again; never a wrong password, never a wait, nothing faults.

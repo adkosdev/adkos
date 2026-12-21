@@ -4149,3 +4149,11 @@ fn a_waiter_list_keeps_four_times_its_waiters_and_no_more() {
     assert_eq!(leave(16, 4), 16);
     assert!(leave(30, 7) <= 14);
 }
+
+#[test]
+fn a_process_starts_with_its_image_its_stack_their_tables_and_roots() {
+    let stack = USER_STACK_PAGES + tables_for(USER_STACK_PAGES) + ROOT_PAGES;
+    assert_eq!(start_pages(0), stack);
+    assert_eq!(start_pages(7), 7 + tables_for(7) + stack);
+    assert_eq!(start_pages(u64::MAX), u64::MAX);
+}
