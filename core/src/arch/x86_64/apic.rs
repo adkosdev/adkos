@@ -366,7 +366,7 @@ fn register(offset: u32) -> *mut u32 {
     )
 }
 
-pub fn wait_for_interrupt() {
+pub(super) fn wait_for_interrupt() {
     // SAFETY: interrupt handlers are installed; enabling interrupts only around `hlt` keeps the rest of the kernel uninterrupted.
     unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
 }
