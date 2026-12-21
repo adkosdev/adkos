@@ -77,6 +77,10 @@ user runtime and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --f
 the nightly runs `cargo xtask mutants`, with as many mutants at a time as
 the runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.
+cargo-nextest runs the tests of each mutant and stops at the first one that
+fails, so a mutant a quick test catches does not wait for the package's
+slowest test; it runs no doctests, so a mutant only a doctest catches counts
+as missed.
 So a change whose tests miss a mutant, or let one hang, shows it on its own
 pull request, stops before it merges and not the night after, wherever its
 code lives. On a pull request it takes one runner for under three minutes,
