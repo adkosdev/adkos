@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use adkos_kernel::Work;
 
 use crate::arch::layout::{STACKS_END, STACKS_START};
-use crate::arch::{self, MAX_CPUS, PAGE};
+use crate::arch::{self, Arch, MAX_CPUS, PAGE, Timer};
 use crate::sync::SpinLock;
 
 /// How far the stacks may slide: half their range.
@@ -288,7 +288,7 @@ pub fn wake(id: u32) {
         Some((thread, _)) => {
             let woken = TIMING
                 .load(Ordering::Relaxed)
-                .then(|| (arch::timestamp(), arch::cpu()));
+                .then(|| (Arch::timestamp(), arch::cpu()));
             queue.ready.push_back((thread, woken));
         }
         None => {
@@ -356,7 +356,7 @@ fn schedule(after: After) {
     let next = match popped {
         Some((next, woken)) => {
             if let Some((woken_at, woken_on)) = woken {
-                let cycles = arch::timestamp().saturating_sub(woken_at);
+                let cycles = Arch::timestamp().saturating_sub(woken_at);
                 crate::user::count_wake(cycles, woken_on == arch::cpu());
             }
             next
