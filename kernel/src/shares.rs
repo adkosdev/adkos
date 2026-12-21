@@ -137,6 +137,12 @@ mod tests {
         let enough = (5000..1 << 20)
             .find(|&free| shortfall(&drivers, &images, free).is_none())
             .unwrap();
+        let alone = [(INPUT, "input")];
+        let exact = (0..1 << 20)
+            .find(|&free| service(free, &[INPUT], INPUT).pages == process::start_pages(1))
+            .unwrap();
+        assert_eq!(shortfall(&alone, &[1], exact), None);
+        assert!(shortfall(&alone, &[1], exact - 1).is_some());
         let users = service(enough, &[SHELL, USERS], USERS).pages;
         assert!(users >= process::start_pages(256));
         assert!(users < process::start_pages(256) + 4);
