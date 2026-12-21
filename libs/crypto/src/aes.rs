@@ -11,14 +11,19 @@
 #[cfg(all(any(target_os = "none", target_os = "uefi"), not(aes_force_soft)))]
 compile_error!("the images save no vector state: build with --cfg aes_force_soft");
 
+use alloc::boxed::Box;
+
 use aes::cipher::{AsyncStreamCipher, BlockDecrypt, BlockEncrypt, KeyInit, KeyIvInit};
 
-pub struct Aes256(aes::Aes256);
+/// The key schedule lives on the heap: at 960 bytes, four times our former
+/// one, its copies by value overflowed the stack of a service in a debug
+/// build.
+pub struct Aes256(Box<aes::Aes256>);
 
 impl Aes256 {
     #[must_use]
     pub fn new(key: &[u8; 32]) -> Self {
-        Self(aes::Aes256::new(key.into()))
+        Self(Box::new(aes::Aes256::new(key.into())))
     }
 
     #[must_use]
@@ -70,8 +75,8 @@ impl Xts {
     pub fn new(key: &[u8; 64]) -> Self {
         let (data, tweak) = key.split_at(32);
         Self {
-            data: Aes256(aes::Aes256::new(data.into())),
-            tweak: Aes256(aes::Aes256::new(tweak.into())),
+            data: Aes256(Box::new(aes::Aes256::new(data.into()))),
+            tweak: Aes256(Box::new(aes::Aes256::new(tweak.into()))),
         }
     }
 
