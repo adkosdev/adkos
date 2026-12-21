@@ -612,6 +612,15 @@ fn the_span_comes_from_the_values_the_driver_keeps() {
     assert_eq!(iommu.span(), 5 * 4096);
 }
 
+/// The values of the command writes, in order.
+fn commands(fake: &Fake) -> Vec<u32> {
+    fake.writes
+        .iter()
+        .filter(|(offset, _)| *offset == COMMAND)
+        .map(|&(_, value)| value as u32)
+        .collect()
+}
+
 #[test]
 fn turning_remapping_on_turns_off_the_firmware_s_compatibility_format_interrupts() {
     let mut fake = Fake::new(CAPABILITIES, REMAPPING);
@@ -623,11 +632,23 @@ fn turning_remapping_on_turns_off_the_firmware_s_compatibility_format_interrupts
     assert_eq!(fake.registers[&REMAP_TABLE] & X2APIC_MODE, 0);
     let status = fake.registers[&STATUS] as u32;
     assert_eq!(status & (REMAP_ON | COMPATIBILITY_FORMAT), REMAP_ON);
+    let commands = commands(&fake);
+    let [.., enable, last] = commands[..] else {
+        panic!("{commands:x?}");
+    };
+    assert_eq!(enable ^ last, COMPATIBILITY_FORMAT, "a write of its own");
+}
+
+#[test]
+fn compatibility_format_interrupts_already_off_cost_no_command_write() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, false).unwrap();
+    let commands = commands(&fake);
+    assert_eq!(commands.last().copied(), Some(QUEUE_ON | REMAP_ON));
     assert!(
-        fake.writes
-            .iter()
-            .filter(|(offset, _)| *offset == COMMAND)
-            .all(|(_, value)| *value as u32 & COMPATIBILITY_FORMAT == 0)
+        commands.windows(2).all(|pair| pair[0] != pair[1]),
+        "{commands:x?}"
     );
 }
 
@@ -635,28 +656,10 @@ fn turning_remapping_on_turns_off_the_firmware_s_compatibility_format_interrupts
 fn a_unit_that_keeps_compatibility_format_interrupts_on_does_not_count_as_remapping() {
     let mut fake = Fake::new(CAPABILITIES, REMAPPING);
     fake.pinned = COMPATIBILITY_FORMAT;
-    fake.registers
-        .insert(STATUS, u64::from(COMPATIBILITY_FORMAT));
     let mut iommu = Iommu::new(&mut fake).unwrap();
-    let frames = fake.tables.len();
     assert_eq!(iommu.start_remapping(&mut fake, false), Err(Error::Timeout));
     assert!(!iommu.remapping());
     assert_eq!(fake.registers[&STATUS] as u32 & REMAP_ON, 0);
-    assert_eq!(fake.tables.len(), frames, "no frame taken");
-}
-
-#[test]
-fn compatibility_format_interrupts_are_turned_off_in_a_write_of_their_own() {
-    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
-    fake.registers
-        .insert(STATUS, u64::from(COMPATIBILITY_FORMAT | QUEUE_ON));
-    let mut iommu = Iommu::new(&mut fake).unwrap();
-    iommu.start_remapping(&mut fake, false).unwrap();
-    let commands: Vec<u32> = fake
-        .writes
-        .iter()
-        .filter(|(offset, _)| *offset == COMMAND)
-        .map(|&(_, value)| value as u32)
-        .collect();
-    assert_eq!(commands[0], QUEUE_ON);
+    let table = fake.registers[&REMAP_TABLE] & ADDRESS;
+    assert!(fake.freed.contains(&table), "the table is freed");
 }
