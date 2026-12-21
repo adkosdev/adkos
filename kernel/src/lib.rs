@@ -666,8 +666,8 @@ const STRESS_OPTION: &str = "stress";
 /// the boot log and starts `selftest`, which shows the results.
 const SELFTEST_OPTION: &str = "selftest";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a
-/// network card, while [`testing`]; the boot scenarios set it to test the
-/// network.
+/// network card, in an image built for the boot scenarios
+/// ([`serves_echo`]); they set it to test the network.
 const ECHO_OPTION: &str = "echo";
 /// More processes than a four-CPU machine has CPUs, so that they migrate.
 const STRESS: &[(u32, &str, u64, Expected)] = &[
@@ -907,7 +907,7 @@ fn start_drivers(
     let trusted = claim_probe(platform, &mut claims, &functions)
         .is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
     let (hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
-    let echo = net && testing(mode) && has_option(boot.command_line, ECHO_OPTION);
+    let echo = serves_echo(cfg!(feature = "scenarios"), net, boot.command_line);
     let drivers = services(&hardware, display.is_some(), echo, mode);
     let images = drivers
         .iter()
@@ -1140,11 +1140,20 @@ fn grant_selftest<L: Locks>(
     zones
 }
 
+/// Whether `echo` starts: only in an image built for the boot scenarios
+/// (`scenarios`), whose boot archive alone carries it, on a machine with a
+/// network card and with the option. The image that ships opens no network
+/// port, test mode included.
+fn serves_echo(scenarios: bool, net: bool, command_line: &str) -> bool {
+    scenarios && net && has_option(command_line, ECHO_OPTION)
+}
+
 /// Whether this boot is for testing: test mode, or an image built with the
 /// `scenarios` feature, which boot scenarios drive. Only then is the serial
 /// port a full console, showing what programs write and taking keys, can
 /// the shell run the test programs of the boot archive, and are the test
-/// options (`stress`, `echo`, `fault=`) taken. Otherwise the
+/// options (`stress`, `fault=`) taken; `echo` only in the scenarios build
+/// ([`serves_echo`]). Otherwise the
 /// serial port shows the kernel's own messages alone, so no secret, account
 /// or file a program shows leaves the machine through it, and no one types
 /// through it.
@@ -2448,6 +2457,44 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "scenarios"))]
+    fn the_image_that_ships_serves_no_echo_even_in_test_mode() {
+        let address = 5_u32 << 11;
+        let mut platform = FakePlatform::new();
+        for (offset, value) in [(0x00, 0x1000_1af4), (0x04, 0), (0x10, 0xc001)] {
+            platform
+                .config
+                .insert(0x8000_0000 | address | offset, value);
+        }
+        platform.masks.insert(0x8000_0010 | address, 0xffff_ffe1);
+        platform.iommu = Some(vec![5]);
+        platform.user_flaw = Some(UserFlaw::Running);
+        let names = ["input", "shell", "selftest", "net"];
+        let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
+        let boot = Boot {
+            memory: &MEMORY,
+            command_line: "selftest echo",
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
+            program_keys: &[],
+            base_slot: 0,
+            display: None,
+            hardware: None,
+            machine: &[],
+            clock: None,
+            release: None,
+            secure_boot: None,
+            event_log: &[],
+            loader: &[],
+            install_image: false,
+            install_mode: Some(adkos_bootinfo::STRICT),
+            serial: None,
+        };
+        start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
+        assert!(platform.launched.iter().any(|entry| entry.0 == NET));
+        assert!(platform.launched.iter().all(|entry| entry.0 != ECHO));
+    }
+
+    #[test]
     fn test_mode_starts_no_files_or_users() {
         let ids = |mode| {
             services(&[], false, false, mode)
@@ -2826,6 +2873,15 @@ mod tests {
                     .ends_with(&std::format!("adkos: injecting fault={name}\n"))
             );
         }
+    }
+
+    #[test]
+    fn only_the_scenarios_build_serves_echo() {
+        assert!(serves_echo(true, true, "selftest echo"));
+        assert!(serves_echo(true, true, "echo"));
+        assert!(!serves_echo(false, true, "selftest echo"));
+        assert!(!serves_echo(true, false, "selftest echo"));
+        assert!(!serves_echo(true, true, "selftest"));
     }
 
     #[test]
