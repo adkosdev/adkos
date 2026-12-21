@@ -4,6 +4,7 @@
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
+use adkos_abi::map;
 use alloc::vec::Vec;
 
 use crate::lock::Locks;
@@ -19,10 +20,13 @@ impl<L: Locks> System<L> {
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
-        pages: u64,
-        physical: u64,
+        (pages, physical): (u64, u64),
+        kind: u64,
     ) -> Result<u64, Error> {
         let (object, rights) = self.check(call, handle, Rights::MAP, "map")?;
+        if !is_kind(&object, kind) {
+            return Err(Error::WrongObject);
+        }
         let until = self
             .processes
             .get(call.id)
@@ -396,5 +400,16 @@ impl<L: Locks> System<L> {
         if let Some(process) = self.processes.get_mut(id) {
             process.used = process.used.saturating_sub(pages);
         }
+    }
+}
+
+/// Whether `object` is of the kind `MAP`'s caller expects (`adkos_abi::map`).
+fn is_kind(object: &Object, kind: u64) -> bool {
+    match object {
+        Object::Display(_) => matches!(kind, map::ANY | map::DISPLAY),
+        Object::Registers { .. } => matches!(kind, map::ANY | map::REGISTERS),
+        Object::Dma => matches!(kind, map::ANY | map::DMA),
+        Object::Memory { .. } => matches!(kind, map::ANY | map::MEMORY),
+        _ => kind == map::ANY,
     }
 }

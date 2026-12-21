@@ -127,7 +127,7 @@ impl<L: Locks> System<L> {
             call::CLOSE => self.close(&mut call, first),
             call::SEND => self.send(&mut call, first, second, third, fourth),
             call::RECEIVE => self.receive(&mut call, first, second, third, fourth),
-            call::MAP => self.map(&mut call, first, second, third),
+            call::MAP => self.map(&mut call, first, (second, third), fourth),
             call::DESCRIBE => self.describe(&mut call, first, second),
             call::PORT_IN => self.port(&mut call, first, second, third, None),
             call::PORT_OUT => self.port(&mut call, first, second, fourth, Some(third)),
