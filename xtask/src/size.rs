@@ -180,7 +180,6 @@ fn unsafe_sites_under(tree: &Path) -> Result<usize> {
     Ok(sites)
 }
 
-/// The Rust files under `directory`, or none when the base has no such
 /// Every source file past its limit: [`FILE_LINES`], or its own in
 /// [`OVERSIZED`]; and every file listed there that is gone or no longer
 /// needs it.
@@ -229,6 +228,7 @@ fn file_problem(file: &str, lines: usize) -> Option<String> {
     }
 }
 
+/// The Rust files under `directory`, or none when the base has no such
 /// directory yet.
 pub(crate) fn rust_files_if_any(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     if directory.exists() {
