@@ -1776,7 +1776,12 @@ fn open_disk(console: &mut Console) -> fmt::Result {
         match state.map(|answer| answer.state) {
             Ok(accounts::Disk::New) => set_up_disk(console)?,
             Ok(accounts::Disk::Locked) => start_disk(console)?,
-            _ => return Ok(()),
+            Ok(accounts::Disk::Failed) => return writeln!(console, "the disk stays closed"),
+            Ok(_) => return Ok(()),
+            Err(fault) => {
+                refused(fault, console)?;
+                return writeln!(console, "the disk stays closed");
+            }
         }
     }
 }
