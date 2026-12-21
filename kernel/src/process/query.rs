@@ -3,17 +3,17 @@
 //!
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
-//!
-//! Size: at most 256 code lines
 
 use alloc::string::String;
 use core::fmt::Write;
+
+use crate::lock::Locks;
 
 use super::{
     Call, Error, MAX_MESSAGE, Object, Record, Rights, Stats, System, UserAccess, read_message,
 };
 
-impl System {
+impl<L: Locks> System<L> {
     pub(super) fn entropy(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
@@ -193,7 +193,7 @@ impl System {
             None => out.push_str("name=file\nname=proc\nname=sys\nname=dev\n"),
             Some("proc") => {
                 for (id, process) in self.processes.iter() {
-                    let handles = process.handles.held();
+                    let handles = process.handles.with(|handles| handles.held());
                     let _ = writeln!(out, "id={id} handles={handles}");
                 }
             }
@@ -214,13 +214,17 @@ impl System {
                 }
                 if let Some(machine) = self.machine {
                     let answer = |found: bool| if found { "yes" } else { "no" };
-                    let _ = writeln!(
+                    let _ = write!(
                         out,
                         "name=machine tpm={} iommu={} remapping={}",
                         answer(machine.tpm),
                         answer(machine.iommu),
                         answer(machine.remapping)
                     );
+                    if let Some(mode) = machine.mode {
+                        let _ = write!(out, " mode={mode}");
+                    }
+                    let _ = writeln!(out);
                 }
                 if let Some(state) = self.secure_boot {
                     let (enabled, setup) = (state.enabled, state.setup_mode);

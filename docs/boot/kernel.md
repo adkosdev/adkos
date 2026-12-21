@@ -1,0 +1,375 @@
+# Kernel start-up and user mode
+
+Part of [boot](../boot.md). How the kernel lays out memory, starts the other CPUs and schedules, and runs user programs.
+
+## Address space
+
+| Virtual range | Maps | Rights |
+|---|---|---|
+| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types; the loader prints how many | read, write, no execute |
+| `0xffff_c000_0000_0000` plus a random 2 MiB step inside 16 TiB (KASLR) | Kernel heap, mapped by the kernel as it grows | read, write, no execute |
+| `0xffff_e000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Kernel thread stacks, mapped by the kernel | read, write, no execute |
+| `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
+| 2 MiB above the device registers | The boot screen: the firmware's framebuffer, up to 64 MiB, until a program maps it | read, write, write-combining |
+| `0xffff_ffff_8000_0000` plus a random 4 KiB step inside 1 GiB (KASLR) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
+| One unmapped page below the kernel stack | Guard: overflow raises a double fault on its own stack | none |
+| Lower half | The loader trampoline (read, execute) until the kernel unmaps the whole half, so null pointers fault | none after boot |
+
+The loader takes each of its KASLR steps from `RDSEED`, `RDRAND` and 32 bytes
+of the firmware's `EFI_RNG_PROTOCOL` hashed together with SHA-512, so no one
+source decides it alone, and the kernel takes its own from its `ChaCha20`
+pool (`RDSEED`, `RDRAND` or credited TSC jitter); without them each region
+stays at its base.
+The loader chooses the kernel image and the physical window and passes the
+window's start in the boot information; the kernel chooses its heap, stacks and
+register pages before its first allocation. The loader maps the data it
+relocated (`__relro_start` to `__relro_end`, the image's `PT_GNU_RELRO`) read
+only and refuses a kernel with a relocation anywhere else. Under KASAN the
+linker script also puts there the compiler's descriptions of the globals it
+checks, which hold addresses and are only read, and `core` is built with
+`--cfg no_io_statics`, so it has no writable static that holds an address.
+The destructors (`.fini_array`), which never run, are discarded. At boot
+`adkos: check relocations read-only ok` says the running page tables still
+map it read only through the image, with CR0.WP on so the kernel cannot write
+it there either; the physical window still maps the same frames writable, a
+row of [Known debt](../debt.md#known-debt). No address is printed: the scenarios read the window's place from the page
+tables through the QEMU monitor. Then `adkos: check locks ok` says a kernel lock
+stays with its holder: an attempt that fails to take it, such as the boot
+screen's, which never waits, leaves it held.
+
+## Current limits
+
+- Only `x86_64` is supported.
+- An exception in the kernel is reported on the serial port, and on the boot
+  screen while it lasts, and stops that CPU;
+  only exceptions in user processes are recovered from.
+
+## Starting the other CPUs
+
+The bootstrap CPU copies a small startup routine to four free pages below
+1 MiB taken from the memory map (code and parameters, then a temporary PML4,
+PDPT and page directory that identity map the first 2 MiB and share the
+kernel's higher half). For each CPU it sends INIT, waits 20 ms, sends a
+STARTUP IPI and a second one if the CPU has not arrived after 20 ms, then
+waits up to 0.5 s.
+
+The CPU runs the routine in real mode, loads a temporary GDT, enters protected
+mode, enables PAE, long mode, no-execute, paging and write protection, clears
+the cache-disable bits that INIT sets, and jumps to the kernel. There it switches to the kernel page tables and its own
+stack, GDT, TSS with a double fault stack, and starts its local APIC timer in
+the same mode as the bootstrap CPU. After 10 of its own ticks it reports ready,
+stops its timer and halts. The kernel reports `cpus=` (enabled in the MADT)
+and `online=` (CPUs that reported ready). Only the first thread of each core
+is started (the SMT level of CPUID leaf 0xB, or leaf 0x8000001E on AMD CPUs
+without it, says which APIC ID bits number the threads), so two processes never
+run at once on siblings that share buffers. A CPU that reports neither leaf
+but has hyper-threading is read from the legacy fields (logical IDs per
+package in leaf 1, cores per package in leaf 4 on Intel; AMD had no SMT
+before Zen); without a core count only one processor per package starts. A guest trusts the topology its
+hypervisor reports. Up to 64 CPUs are
+started; xAPIC mode cannot address APIC IDs above 255.
+
+Each of those stacks sits above an unmapped guard page, so an overflow raises a
+double fault on that CPU's own fault stack. If a CPU does not arrive, no
+further CPUs are started, so a late arrival can never share a stack. The other
+CPUs halt until the scheduler exists.
+
+Each CPU also has a 4 KiB entry stack, where the task state sends every
+interrupt and system call from user mode. The stub copies the frame to the
+kernel stack of the running thread and continues there; on the way back to
+user mode it copies the frame to the entry stack of the CPU it is on and
+returns from there. The scheduler records that CPU's entry stack just above
+the thread's kernel stack whenever it switches to the thread, so a thread that
+moved to another CPU leaves through the right one. Only the entry stacks, the
+stubs and the descriptor tables have to stay mapped while user code runs,
+which page table isolation (Meltdown) needs. They sit, with the mitigation
+flags the stubs read on the way out, in their own page-aligned sections
+(`.text.user_entry`, `.data.user_entry`, `.bss.user_entry`; see
+`core/linker.ld`), so no other kernel data shares their pages. A double
+fault keeps its own stack and is never moved.
+
+## Kernel heap
+
+`core` owns the frame allocator behind a spin lock that also disables
+interrupts, and provides the global allocator for Rust's `alloc` crate. The
+heap lives in its own virtual range, at a random start (see the table above). Every
+request is rounded up to a power of two (at least 16 bytes and at least its
+alignment) and served from a free list per size. An empty list is refilled by
+mapping fresh frames into the range with 4 KiB pages (read, write, no execute):
+a whole page split into blocks for sizes below 4 KiB, or one block aligned to
+its own size for larger ones. Freed blocks return to their list and are reused,
+so the mapped size stops growing once a workload has been served; frames are
+not yet returned to the frame allocator.
+
+The kernel checks it at boot: it builds a large vector, boxed arrays and a
+B-tree of vectors twice, verifies their contents, and fails unless the second
+run reuses the memory of the first without mapping more.
+
+## Threads and scheduling
+
+Kernel threads run on every CPU from one global run queue. Each thread has a
+96 KiB stack (ML-DSA verification alone takes about 68 KiB) in its own virtual range, at a random start,
+above an unmapped guard page, and stacks of finished threads are reused. A
+switch saves the callee-saved registers on the old stack and loads the new
+stack pointer; the thread that was switched out is put back on the queue (or
+freed, if it finished) only after the switch completed, so no other CPU can
+resume it half-saved. Every local APIC timer tick (10 ms) preempts the running
+thread when another one is ready. Each CPU's boot context is its home thread:
+it is never queued and runs only when nothing else is ready, so it serves as
+the idle loop (and, on the bootstrap CPU, as the thread that runs the kernel's
+start-up code).
+
+The kernel checks it at boot: it starts 16 threads that each record their CPU
+and then spin until all 16 have started. They never yield, so the check only
+finishes if the timer preempts them, and it reports how many CPUs ran them.
+
+An idle CPU halts until an interrupt. Before it looks at the queue it marks
+itself halted, and a CPU that queues a thread looks at the marks afterwards,
+so the two cannot miss each other (a Loom model checks this order for one
+halting CPU and one waker, and that two wakers kick a CPU once). A CPU that
+leaves a thread waiting and will not run it soon takes one mark and sends
+that CPU a reschedule interrupt: when a device interrupt wakes a driver on a
+busy CPU, when a new thread starts, when a switch leaves threads waiting or
+puts the switched-out thread back on the queue, and when a system call
+returns for the third time since its thread woke another without waiting in
+between. Most programs that wake another wait within two calls (send, a
+receive that finds nothing yet, then wait), and the woken thread then runs
+on the same CPU with its caches warm; kicking at once made an IPC round trip
+on two CPUs twice as slow in QEMU. A thread woken by one that then computes
+without system calls, or by the timer's deadline check, still waits for the
+next tick, until each CPU has its own queue.
+
+
+## User mode
+
+Processes run in ring 3, each in its own address space. A process root table
+starts empty in the lower half and shares the kernel half with every other
+root: all 256 kernel entries are created at boot, so a later kernel mapping is
+visible everywhere without copying. The scheduler loads the root and the TSS
+kernel stack of the next thread on every switch.
+
+- **Programs.** User programs are position-independent ELF files (`user/`,
+  built with a tiny runtime) packed into a USTAR initrd that the loader reads
+  from `\adkos\initrd` and hands over in the boot information. Each segment
+  gets exactly its rights (code read and execute, data never execute), so no
+  two segments may share a page, and the `R_X86_64_RELATIVE` relocations are
+  applied for the chosen base; any other relocation, a relocation outside
+  writable data, or a table of relocations the loaders do not apply (`DT_REL`,
+  `DT_JMPREL`, `DT_RELR` or relocations of code) is refused.
+- **Layout.** The image and a 128 KiB stack (read, write, never execute) are
+  placed at random pages (ASLR), drawn from the kernel's `ChaCha20` pool,
+  which `RDSEED`, `RDRAND` and credited TSC jitter seed and each process start
+  refreshes. A CPU with no generator and a counter that does not change starts
+  no program (`adkos: process N no randomness for its layout`); a counter that
+  moves by a fixed rule is not detected, a row of [Known debt](../debt.md#known-debt). Nothing else is mapped,
+  so a stack overflow or a stray pointer faults.
+- **Protections.** SMEP, SMAP and UMIP are turned on when the CPU reports them,
+  and boot prints which ones are active (`adkos: protections ...`). The kernel
+  never reads user memory through user addresses: it checks each page in the
+  process tables and copies it through the physical window.
+- **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
+  and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
+  with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user
+  branch predictions do not steer the kernel; on CPUs with only plain IBRS
+  (for example Intel before Cascade Lake) and no IBPB on entry, IBRS set on
+  every entry from user mode and cleared on every return instead, which also
+  covers Retbleed on Intel. Then `BHI_DIS_S` against branch
+  history injection (on Intel CPUs without it and without `BHI_NO`, Intel's
+  loop of taken branches overwrites the history on every entry from user
+  mode instead, in its long form of twelve rounds of seven, since a
+  hypervisor may hide `BHI_CTRL` from Alder Lake or later), IBPB and a refilled return stack whenever another
+  process's address space is loaded, and VERW before every return to user
+  mode against MDS-class leaks and AMD TSA (Zen 3 and 4 never report
+  that VERW clears buffers, so on bare metal the kernel compares the
+  microcode patch level with the one AMD lists for each CPU signature).
+  On AMD CPUs open to Retbleed (families 0x15 to 0x17 and Hygon 0x18) or SRSO (Zen 3 to 5, families 0x19
+  and 0x1a, unless the CPU reports `SRSO_NO` or `SRSO_USER_KERNEL_NO`), IBPB
+  also runs on every entry from user mode, before the kernel's first return
+  (on Zen 3 and 4 it clears return predictions only with AMD's SRSO
+  microcode, which the kernel reads from CPUID `SBPB` or `IBPB_BRTYPE` or
+  from the patch level);
+  it costs a few thousand cycles per system call and interrupt from user
+  mode, because return thunks need a compiler option stable Rust lacks. On
+  the Retbleed families without `LFENCE_ALWAYS_SERIALIZING` the kernel sets
+  `DE_CFG` bit 1 so the barrier's LFENCE stops speculation, and leaves entry
+  IBPB off if the boot processor does not keep the bit; another processor that
+  does not keep it stays offline. Boot
+  prints them (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...
+  entry-ibpb=... kpti=... returns=...`, where `returns` says
+  whether user code can steer the kernel's returns: `unaffected`, `ibpb`
+  when entry IBPB clears them, or `open`); what is still missing is listed in Known debt.
+  Against Meltdown, Intel CPUs without `RDCL_NO` get page table isolation
+  (`kpti=on`): each process has a second root with the same lower half and
+  an upper half that maps only the `.user_entry` pages, and the entry stubs
+  switch to the full root on entry from user mode and back before
+  returning. The one walk that adds page tables to a process and the one
+  that removes them copy the top-level entry they touched to the second
+  root, before a removed table is freed. At boot, `adkos: check page-tables
+  ok` says that a process space mapped a page at each end of one top-level
+  entry (512 GiB), unmapped them in turn, kept the entry until the second
+  was gone, kept both roots equal below the kernel half and gave every frame
+  back; each process that ends with the roots different there prints
+  `user root differs from its root`, which the scenarios reject. Without
+  PCID every switch flushes the TLB. The scenario
+  `isolates_kernel_page_tables_on_intel` boots a QEMU CPU with an Intel
+  vendor and no `IA32_ARCH_CAPABILITIES` to run it. Against
+  Spectre v1, call numbers and handle indices from user mode are masked to
+  their bound without a branch before they select code or a table entry.
+  The kernel is built with `-C jump-tables=no`, so a `match` on such a
+  number compiles to compares and direct branches, never to an indirect
+  jump through a table that a program's value indexes and that would let
+  it steer the CPU's indirect branch predictor from the kernel (Training
+  Solo); every xtask build of the kernel reads its machine code and fails
+  if any function outside four of the precompiled `core` jumps through a
+  table (`xtask/src/jump_tables.rs`).
+  Against L1TF, every page table entry that maps nothing is all zeros, so it
+  points at frame 0, and the frame allocator never hands out the first MiB.
+- **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
+  number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
+  returns in `rax`; values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
+a code the program does not know reads as `Unknown`, never as a value.
+`NO_HANDLE`, −4096, stands where a handle may be absent: `send` and
+`pressure` take it for none, and `receive` writes it when no handle came. Only `queue`, `submit` and
+  `exit` are taken this way: every other call is an entry in the process's
+  submission queue, a page it names with `queue`, and `submit` runs up to 32
+  entries in order and writes their results to the completion queue; each
+  entry carries the call number and up to four arguments. Calls act on
+  handles that carry rights: `write` (up to 4 KiB, to the console), `fill`
+  (up to 4 KiB into shared memory at an offset), `duplicate` (rights can only shrink,
+  and an optional clock deadline revokes the copy and closes the memory
+  mapped through it), `close`, `send`,
+  `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
+  bytes), `query`, `read` (up to 4 KiB of a boot record from an offset, on its
+  handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` (only in test mode,
+  for the test programs of the boot archive) and `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
+  `channel`, `pressure`, `free` and `unmap` (of the caller's own shared
+  mappings) for the caller itself need none. The numbers, rights
+  and errors live in `libs/abi`, versioned.
+  Denied calls, bad handles and expired handles are written to the audit log.
+- **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
+  and never executable, at a random address, and counts them, together with
+  shared memory and DMA pages, against the process's memory budget. The
+  budget also pays for the frames the kernel maps for the process on its
+  own: its image, its stack, every page table and, for a driver, the IOMMU
+  tables of its device's DMA domain. They are charged before
+  the process first runs, which it does not if they do not fit, and after
+  each call; a call that maps memory needs room for the page tables it can
+  add, one per 2 MiB, 1 GiB and 512 GiB it spans plus three, and twice
+  that for a DMA buffer, whose IOMMU tables need as many. The
+  kernel splits the memory free at boot, less its 8 MiB reserve and the
+  kernel heap the services' quotas can take, between them by weight, so
+  their budgets never add up to more than was free: 8 for the shell, which lends from it to the programs it
+  runs, 4 for `files` and for `users`, whose Argon2id unlock of the disk
+  must fit on a machine of 128 MiB, and 1 for every other service. A
+  parent grants each program it launches a budget out of its own when it
+  calls `spawn` or `load`, and gets it back when the program
+  ends, less what the program still has out: its shared memory stays
+  charged to the parent until freed, and its queued messages count against
+  the parent's message quota until received. Asking for none gives a
+  quarter of the free memory, never more than the parent has left. The shell grants one with `run <program> ...
+  memory <MiB>`. Shared memory stays charged to its creator until its
+  frames are freed, and a restarted service keeps being charged for what
+  its last run lent. No allocation may leave less than 8 MiB free for the
+  kernel. Going over is audited. An allocation of 2 MiB or more starts on a
+  2 MiB boundary, and each whole 2 MiB of it is one large page when the frame
+  allocator has 512 free frames aligned to their size; anything else, and
+  every page when no such run is free, is a 4 KiB page. A process that got
+  large pages is reported as `adkos: process <id> large-pages=<n>` when it
+  ends. `free` returns any whole pages of an allocation, which leave the
+  budget and the address space at once, with the page tables they emptied; a
+  large page goes back only whole, and the page holding the registered
+  system call queue is never freed. The user runtime gives back freed blocks
+  of 64 KiB or more. The rest is freed with the process.
+- **Memory pressure.** `pressure` returns a handle (read, duplicate,
+  transfer) that tells how tight memory is for the caller, or for a child
+  through its process handle: `none`, `low` when the process has used three
+  quarters of its budget or less than 32 MiB is free, `critical` at fifteen
+  sixteenths or under 16 MiB free (`libs/abi::pressure`). `receive` on it
+  gives the level as 8 bytes and acknowledges it; `wait` on it wakes when the
+  level rises above the last one read, so a parent or supervisor learns before
+  allocations start failing and decides whether to stop a child. The kernel
+  stops nobody by itself. The handle names the process by its serial, so it
+  never follows a reused id; when the process ends, waiters wake and
+  `receive` answers "peer closed".
+- **User heap.** The user runtime turns heap pages into a global
+  allocator (`libs/heap`, tested on the host): blocks of 16 to 2048 bytes
+  come from per-size free lists carved out of 64 KiB chunks, and larger
+  blocks take whole page runs, first fit and split, which are reused once
+  freed. Every program can use `alloc` (`Vec`, `Box`).
+- **Clock and entropy.** Two calls need no handle. `clock` returns the
+  milliseconds since boot, counted by the timer interrupt. `entropy` fills 1
+  to 256 bytes from ChaCha20 in the kernel (the `chacha20` crate, checked
+  against RFC 8439, `kernel/src/random.rs`). No single source is trusted: each call
+  hashes up to four words from `RDSEED` and four from `RDRAND`, stopping at
+  the first failure, into one SHA-512 pool and timing jitter into another:
+  the time stamp counter ticks taken by a short walk over a stack buffer,
+  1024 samples before the first output and 64 after. A pool replaces the key
+  with the first 256 bits of SHA-512 over the pool and the old key. The CPU
+  pool does so on the next call after a CPU generator delivered; the jitter
+  pool only once it has earned 256 bits, as Fortuna batches its pools, so
+  one who knows the CPU words (a CPU generator with a back door) cannot
+  guess the few jitter bits of each call and follow the key. The first
+  reseed takes both pools. The generator also replaces its key after each
+  use, so earlier output cannot be rebuilt. A jitter sample earns 1/16 bit,
+  and only if its delta and the delta's first and second changes are all
+  non-zero (the stuck test of jitterentropy), so a batch needs 4096 such
+  samples. Until the first reseed no byte is handed out: on a CPU without
+  `RDSEED` and `RDRAND` the call blocks, retrying every millisecond, until
+  jitter has earned its 256 bits, so keys never come from the time stamp
+  counter alone, and on a counter that does not move it blocks for good.
+  `users` also mixes the TPM's `GetRandom` into every secret it draws.
+- **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB,
+  refusing more as a bad address (larger data goes through shared memory),
+  and can move one handle with the `transfer` right to the other side, where
+  `receive` installs it. A sender keeps at most 16 messages queued in
+  each direction of a channel, so a peer that reads slowly cannot take its
+  sender's whole message quota from the sender's other channels, and a
+  sender flooding an end it shares leaves the others their room; a sender
+  at that depth, a
+  sender out of its message quota or an empty queue answers "would block",
+  and a closed peer answers "peer closed". A channel and any
+  handles still in flight are freed when no handle to either end is left.
+  All processes and channels live in one table behind one lock for now;
+  each process's handles and each channel also sit behind a lock of their own, taken in a fixed order (the global lock, a process's handles, a channel, never two of one kind), which debug builds check.
+  Messages start with the versioned header of the IDL's
+  [wire format](../wire.md) and never carry pointers or local addresses, so a
+  channel can later be proxied to another machine unchanged. Every entry clears the alignment and direction flags, and every
+  register is cleared before the first jump to user mode.
+- **Faults.** An exception raised in ring 3 kills only that process, and its
+  pages and tables are freed. The end of a process nobody waits for, such as
+  a driver, is logged with its fault address. The CPU index lives in `IA32_KERNEL_GS_BASE`,
+  which user code cannot change.
+
+The kernel checks it at boot by starting seven processes from the initrd at the
+same time: `hello` exercises every handle rule and must exit with 0; four
+`fault` runs read kernel memory, run a privileged instruction, write their
+own code and read a performance counter, and must each be killed with the
+right fault (the kernel clears `CR4.PCE`, which firmware may leave set, so
+`rdpmc` faults in user mode; model-specific registers, which hold the
+energy counters, cannot be read outside the kernel at all, and no system call
+reads an energy or performance-counter register for a program); `ping` lends `pong` a
+console handle over a channel and trades three messages with it, and both must
+exit with 0. Every process must free as many frames as it used, no process or
+channel may be left over, and all must get different code and stack
+addresses.
+
+With the `stress` boot option it then loads the entry path on every CPU at
+once: six `stress` processes, more than a four-CPU machine has CPUs, so the
+timer preempts them and the shared run queue moves them between CPUs. For half
+a second each makes system calls in a tight loop (`clock`, `version`, a
+message sent over its own channel and received back, and `yield`), and after
+every round checks that the clock did not go back, that the version and the
+message are right, and that a value it carries across the calls (in a register
+or on its stack, as the compiler chooses) still matches a copy it wrote to
+memory. Each must exit with 0 and free its frames, and no channel may be left
+over (`adkos: check stress ok processes=6`). The check is an option because it
+costs half a second of every CPU: the scenarios that boot the whole system set
+it, among them `boots_with_512_mib_and_4_cpus` on four CPUs and the ones on
+other CPU models, and they reject any panic or exception. The window is
+counted by the guest clock, so a slow emulator or KASAN makes fewer rounds,
+not a longer check. Nothing counts the CPUs each process ran on: the
+migrations follow from the shared queue, not from a measurement.
+
+Not done yet: user processes do not save FPU or SSE state (nothing uses it
+yet), a process that never exits keeps its thread, and a program's read-only
+data after relocation stays writable.

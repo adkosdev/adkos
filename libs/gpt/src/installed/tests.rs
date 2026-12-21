@@ -178,8 +178,18 @@ fn a_unique_guid_is_marked_random() {
 
 #[test]
 fn a_mode_reads_back_and_an_unknown_one_is_refused() {
-    for mode in [Mode::Strict, Mode::NoIommu] {
+    for mode in Mode::ALL {
         assert_eq!(Mode::from_attributes(mode.attributes() | 1), Some(mode));
+    }
+    let marks: Vec<_> = Mode::ALL.iter().filter_map(|mode| mode.mark()).collect();
+    assert_eq!(marks.len().saturating_add(1), Mode::ALL.len());
+    for (at, mark) in marks.iter().enumerate() {
+        assert!(
+            marks
+                .iter()
+                .skip(at.saturating_add(1))
+                .all(|other| other != mark)
+        );
     }
     assert_eq!(Mode::Strict.attributes(), 0);
     assert_eq!(Mode::Strict.mark(), None);
@@ -187,7 +197,7 @@ fn a_mode_reads_back_and_an_unknown_one_is_refused() {
         assert_eq!(Mode::from_value(mode.value()), Some(mode));
     }
     assert_eq!(Mode::from_value(255), None);
-    assert_eq!(Mode::from_attributes(2 << 48), None);
+    assert_eq!(Mode::from_attributes(3 << 48), None);
     assert_eq!(Mode::from_attributes(1 << 63), None);
 }
 

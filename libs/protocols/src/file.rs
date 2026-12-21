@@ -10,6 +10,10 @@
 
 use adkos_wire as wire;
 
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
+
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 5;
 /// The first API level with this protocol.
@@ -860,7 +864,7 @@ pub const MAP: u32 = 10;
 #[non_exhaustive]
 pub struct MapRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
-    pub into: wire::Handle,
+    pub into: wire::Handle<wire::kind::Memory>,
 }
 
 impl<'a> MapRequest<'a> {
@@ -873,7 +877,7 @@ impl<'a> MapRequest<'a> {
 
     /// Sets `into`.
     #[must_use]
-    pub const fn with_into(mut self, into: wire::Handle) -> Self {
+    pub const fn with_into(mut self, into: wire::Handle<wire::kind::Memory>) -> Self {
         self.into = into;
         self
     }
@@ -1268,7 +1272,7 @@ mod tests {
         assert_eq!(
             MapRequest::default()
                 .with_path(<wire::Text<'_, MAX_PATH>>::default())
-                .with_into(<wire::Handle>::default()),
+                .with_into(<wire::Handle<wire::kind::Memory>>::default()),
             MapRequest::default()
         );
         assert_eq!(

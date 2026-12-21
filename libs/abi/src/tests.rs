@@ -1,6 +1,8 @@
 extern crate std;
 
 use std::string::ToString;
+use std::vec;
+use std::vec::Vec;
 
 use super::{Error, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE};
 
@@ -68,12 +70,13 @@ fn launch_options_and_start_words_round_trip() {
             programs: 7,
         },
     };
-    let mut bytes = [0; Launch::SIZE];
-    for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(launch.words()) {
-        chunk.copy_from_slice(&word.to_le_bytes());
-    }
-    assert_eq!(Launch::decode(&bytes), Some(launch));
-    assert_eq!(Launch::decode(&bytes[..Launch::SIZE - 1]), None);
+    let bytes = launch.encode();
+    assert_eq!(bytes[..8], (Launch::SIZE as u64).to_le_bytes());
+    assert_eq!(Launch::decode(&bytes), Ok(launch));
+    assert_eq!(
+        Launch::decode(&bytes[..Launch::SIZE - 8]),
+        Err(Error::BadCall)
+    );
     let start = Start {
         parent: 2,
         arguments: 9,
@@ -87,4 +90,91 @@ fn the_queue_layout_is_fixed() {
     use super::queue;
     assert_eq!(queue::COMPLETIONS, 200);
     assert!(queue::COMPLETIONS + 2 * queue::SLOTS <= u64::try_from(queue::WORDS).unwrap());
+}
+
+fn sized_launch(size: usize, fill: u8) -> Vec<u8> {
+    let mut bytes = vec![fill; size];
+    if let Some(first) = bytes.get_mut(..8) {
+        first.copy_from_slice(&(size as u64).to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn shorter_launch_options_read_their_missing_fields_as_zero() {
+    use super::process::Launch;
+    let full = Launch {
+        arguments: (1, 2),
+        handles: (3, 4),
+        ..Launch::default()
+    };
+    let mut older = full.encode()[..40].to_vec();
+    older[..8].copy_from_slice(&40_u64.to_le_bytes());
+    assert_eq!(Launch::decode(&older), Ok(full));
+    assert_eq!(Launch::decode(&sized_launch(8, 0)), Ok(Launch::default()));
+}
+
+#[test]
+fn longer_launch_options_pass_only_with_zero_words_past_the_known_fields() {
+    use super::process::{Launch, MAX_LAUNCH};
+    let mut newer = Launch::default().encode().to_vec();
+    newer.resize(Launch::SIZE + 8, 0);
+    newer[..8].copy_from_slice(&((Launch::SIZE + 8) as u64).to_le_bytes());
+    assert_eq!(Launch::decode(&newer), Ok(Launch::default()));
+    newer[Launch::SIZE] = 1;
+    assert_eq!(Launch::decode(&newer), Err(Error::BadCall));
+    assert_eq!(
+        Launch::decode(&sized_launch(MAX_LAUNCH, 0)),
+        Ok(Launch::default())
+    );
+    let mut last = sized_launch(MAX_LAUNCH, 0);
+    last[MAX_LAUNCH - 1] = 1;
+    assert_eq!(Launch::decode(&last), Err(Error::BadCall));
+}
+
+#[test]
+fn launch_option_sizes_past_the_limit_or_not_whole_words_are_refused() {
+    use super::process::{Launch, MAX_LAUNCH};
+    for size in [
+        0,
+        1,
+        7,
+        9,
+        Launch::SIZE as u64 - 1,
+        MAX_LAUNCH as u64 + 8,
+        MAX_LAUNCH as u64 * 10,
+        1 << 32,
+        u64::MAX,
+    ] {
+        assert_eq!(
+            Launch::size(&size.to_le_bytes()),
+            Err(Error::BadCall),
+            "{size}"
+        );
+    }
+    assert_eq!(Launch::size(&[8, 0, 0]), Err(Error::BadAddress));
+    assert_eq!(
+        Launch::decode(&sized_launch(MAX_LAUNCH * 10, 0)),
+        Err(Error::BadCall)
+    );
+    let mut lying = Launch::default().encode();
+    lying[..8].copy_from_slice(&16_u64.to_le_bytes());
+    assert_eq!(Launch::decode(&lying), Err(Error::BadCall));
+}
+
+#[test]
+fn only_the_arguments_a_call_reads_may_be_nonzero() {
+    use super::call;
+    let read = [
+        1, 3, 3, 1, 0, 4, 4, 0, 3, 2, 3, 4, 4, 0, 2, 1, 3, 1, 4, 4, 0, 1, 1, 0, 1, 2, 4, 4, 4, 4, 1,
+    ];
+    for (number, read) in (0..).zip(read) {
+        assert_eq!(call::arguments(number), read, "call {number}");
+    }
+    assert_eq!(call::arguments(call::UNMAP), 1);
+    assert_eq!(call::arguments(u64::MAX), 4);
+    assert!(call::unused_are_zero(call::CLOSE, &[u64::MAX, 0, 0, 0]));
+    assert!(!call::unused_are_zero(call::CLOSE, &[0, 0, 0, 1]));
+    assert!(!call::unused_are_zero(call::YIELD, &[1, 0, 0, 0]));
+    assert!(call::unused_are_zero(call::SEND, &[u64::MAX; 4]));
 }

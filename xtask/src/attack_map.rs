@@ -230,14 +230,6 @@ const STARTING_PENDING: &[&str] = &[
     "libs/protocols/src/serial.rs",
     "libs/protocols/src/socket.rs",
     "libs/protocols/src/volume.rs",
-    "libs/secure-boot/src/der.rs",
-    "libs/secure-boot/src/enrol.rs",
-    "libs/secure-boot/src/lib.rs",
-    "libs/secure-boot/src/measured.rs",
-    "libs/secure-boot/src/replay.rs",
-    "libs/secure-boot/src/sign.rs",
-    "libs/secure-boot/src/staging.rs",
-    "libs/secure-boot/src/variable.rs",
     "libs/shell/src/lib.rs",
     "libs/sign/src/ed25519.rs",
     "libs/sign/src/lib.rs",
@@ -246,7 +238,6 @@ const STARTING_PENDING: &[&str] = &[
     "libs/sign/src/slhdsa.rs",
     "libs/tpm/src/endorsement.rs",
     "libs/tpm/src/probe.rs",
-    "libs/vault/src/attempts.rs",
     "user/src/account.rs",
     "user/src/app.rs",
     "user/src/bin/ahci.rs",
@@ -418,25 +409,52 @@ fn source_roots(workspace: &Path) -> Result<Vec<String>> {
 }
 
 /// The module paths, such as `libs/fs/src/props`, that their parent
-/// declares only for tests or Kani proofs.
+/// declares only for tests or Kani proofs. Only a declaration at the start
+/// of a line outside block comments counts, with its gate among the whole
+/// attribute lines just above, and a name also declared without a gate is
+/// not gated.
 fn gated_modules(sources: &[(String, String)]) -> Vec<String> {
     let mut gated = Vec::new();
     for (path, source) in sources {
-        let lines: Vec<&str> = source.lines().map(str::trim).collect();
+        let lines = top_level_lines(source);
+        let mut ungated = Vec::new();
+        let mut found = Vec::new();
         for (index, line) in lines.iter().enumerate() {
             let Some(name) = declared_module(line) else {
                 continue;
             };
-            let attributes = lines[..index]
+            let mut attributes = lines[..index]
                 .iter()
                 .rev()
-                .take_while(|line| line.starts_with("#["));
-            if attributes.clone().any(|attribute| is_test_gate(attribute)) {
-                gated.push(format!("{}/{name}", module_directory(path)));
+                .take_while(|line| line.starts_with("#[") && line.ends_with(']'));
+            if attributes.any(|attribute| is_test_gate(attribute)) {
+                found.push(name);
+            } else {
+                ungated.push(name);
             }
         }
+        let directory = module_directory(path);
+        found.retain(|name| !ungated.contains(name));
+        gated.extend(found.into_iter().map(|name| format!("{directory}/{name}")));
     }
     gated
+}
+
+/// The lines of `source`, with those outside block comments that start
+/// indented, inside an inline module or another item, left blank.
+fn top_level_lines(source: &str) -> Vec<&str> {
+    let mut in_comment = false;
+    source
+        .lines()
+        .map(|line| {
+            let starts_comment = line.trim_start().starts_with("/*");
+            let shown = !in_comment && !starts_comment && !line.starts_with(char::is_whitespace);
+            if starts_comment || in_comment {
+                in_comment = !line.contains("*/");
+            }
+            if shown { line.trim_end() } else { "" }
+        })
+        .collect()
 }
 
 /// `name` in `mod name;` or `mod name {`, public or not.
@@ -447,11 +465,11 @@ fn declared_module(line: &str) -> Option<&str> {
     (rest.ends_with(';') || rest.ends_with('{')).then_some(name)
 }
 
-/// `#[cfg(test)]`, `#[cfg(kani)]` and the like, but not `not(test)`.
+/// `#[cfg(test)]` or `#[cfg(kani)]` exactly: a condition that merely names
+/// `test`, such as `any(test, feature = "x")`, can still build the module
+/// into the base.
 fn is_test_gate(attribute: &str) -> bool {
-    attribute.starts_with("#[cfg(")
-        && !attribute.contains("not(")
-        && (attribute.contains("test") || attribute.contains("kani"))
+    matches!(attribute, "#[cfg(test)]" | "#[cfg(kani)]")
 }
 
 /// Where the children of the module in `path` live: beside `lib.rs`,
@@ -816,7 +834,12 @@ mod tests {
             ),
             source(
                 "libs/a/src/area.rs",
-                "#[cfg(kani)]\nmod proofs;\n#[cfg(not(test))]\nmod real;\n",
+                "#[cfg(kani)]\nmod proofs;\n#[cfg(not(test))]\nmod real;\n\
+                 #[cfg(any(test, feature = \"x\"))]\nmod either;\n#[cfg(feature = \"testing\")]\nmod feature;\n\
+                 #[cfg(test)]\n#[inline] fn f() {}\nmod after_item;\n\
+                 #[cfg(test)]\nmod twice;\n#[cfg(not(test))]\nmod twice;\n\
+                 mod outer {\n    #[cfg(test)]\n    mod inner;\n}\n\
+                 /*\n#[cfg(test)]\nmod commented;\n*/\n",
             ),
         ];
         let gated = gated_modules(&sources);

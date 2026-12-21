@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 mod cpu;
 mod devices;
 mod display;
-mod proofs;
+mod evidence;
 pub mod records;
 mod spread;
 #[cfg(test)]
@@ -34,7 +34,7 @@ mod verdict;
 pub use cpu::{CPU_KEYS, cpu};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
-pub use proofs::{PROOF_KEYS, proofs};
+pub use evidence::{PROOF_KEYS, proofs};
 pub use spread::{MOST_SHOWN, NEAR_PERCENT, REPETITIONS, SLOW_TIMES, Spread};
 pub use timing::{MEMORY_KEYS, TIMING_KEYS, memory, round_trips, timing};
 pub use tpm::{TPM_KEYS, tpm_interface};
@@ -91,8 +91,8 @@ pub enum Section {
     /// the milliseconds since the timer started.
     Totals,
     /// The keys of `VERDICT_KEYS`: whether the machine meets the minimums
-    /// of the `strict` and `no-iommu` install modes, and how to fix each one
-    /// it misses.
+    /// of the `strict`, `no-iommu` and `unproven-tpm` install modes, and how
+    /// to fix each one it misses.
     Verdict,
     /// The keys of `PROOF_KEYS`: how each guarantee was checked on this
     /// boot, by an attack, a computation, only a reading, or not at all.
@@ -100,15 +100,16 @@ pub enum Section {
     /// The keys of `CPU_KEYS`: the processor's vendor, model, microcode and
     /// what it offers.
     Cpu,
-    /// The keys of `TIMING_KEYS`: the clock, the timer's rate, how long
+    /// The keys of `TIMING_KEYS`: the clock, the timer's rate, the TSC's
+    /// rate with who reported and measured it, how long
     /// each boot stage took and what `selftest` measures with the cycle
     /// counter.
     Timing,
     /// The keys of `MEMORY_KEYS`: the usable memory and what the base uses.
     Memory,
     /// The keys of `TPM_KEYS`: the TPM's interface, maker, firmware, lockout
-    /// counter, PCR banks and which endorsement key certificate slots hold
-    /// something.
+    /// counter, PCR banks, which endorsement key certificate slots hold
+    /// something and whether the P-256 one chains to a manufacturer.
     Tpm,
     /// Each PCI function by its address: its ids, class, kind and driver.
     Devices,

@@ -377,3 +377,46 @@ fn permissions_are_found_at_the_top_in_jobs_and_inline() {
         assert!(!permissions_are_plain(hidden), "{hidden}");
     }
 }
+
+/// The jobs of a workflow that name `HEAD^1` without fetching it: a
+/// checkout holds one commit unless told to fetch more.
+fn jobs_without_their_base(text: &str) -> Vec<String> {
+    let mut missing = Vec::new();
+    let mut job = String::new();
+    let mut body = String::new();
+    for line in text.lines().chain(["  end:"]) {
+        let header = line.len() > 3
+            && line.starts_with("  ")
+            && !line.starts_with("   ")
+            && line.ends_with(':');
+        if header {
+            let fetches = body.contains("fetch-depth: 2") || body.contains("fetch-depth: 0");
+            if body.contains("HEAD^1") && !fetches {
+                missing.push(job.clone());
+            }
+            job = line.trim().trim_end_matches(':').to_owned();
+            body.clear();
+        } else if !line.trim_start().starts_with('#') {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    missing
+}
+
+#[test]
+fn every_job_that_compares_with_the_base_fetches_it() {
+    for (name, text) in workflows() {
+        let jobs = jobs_without_their_base(&text);
+        assert!(
+            jobs.is_empty(),
+            "{name}: {jobs:?} use HEAD^1 without fetch-depth: 2"
+        );
+    }
+}
+
+#[test]
+fn jobs_without_their_base_are_found() {
+    let text = "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@x\n        with:\n          fetch-depth: 2\n      - run: x --since HEAD^1\n  b:\n    steps:\n      - uses: actions/checkout@x\n      - run: x --since HEAD^1\n  c:\n    steps:\n      - run: true\n";
+    assert_eq!(jobs_without_their_base(text), ["b"]);
+}
