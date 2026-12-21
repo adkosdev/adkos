@@ -689,10 +689,7 @@ fn image_load(nodes: &[[u8; 2]]) -> Vec<u8> {
         path.extend_from_slice(&[*kind, *subtype, 6, 0, 0, 0]);
     }
     path.extend_from_slice(&[0x7f, 0xff, 4, 0]);
-    let mut data = std::vec![0; 24];
-    data.extend_from_slice(&u64::try_from(path.len()).unwrap().to_le_bytes());
-    data.extend_from_slice(&path);
-    data
+    image_load_path(&path)
 }
 
 const APPLICATION: u32 = 0x8000_0003;
@@ -1360,4 +1357,141 @@ fn a_modulus_below_2048_bits_is_refused() {
     let certificate = SecureBootKey::new(modulus).certificate(&[0x5a; RSA_SIZE]);
     assert!(der::rsa_modulus(&key().certificate(&[0x5a; RSA_SIZE])).is_some());
     assert_eq!(der::rsa_modulus(&certificate), None);
+}
+
+/// `own` cut at `at` and followed by a well-formed certificate table of
+/// `payload` bytes, which its directory entry names.
+#[expect(clippy::arithmetic_side_effects, reason = "a fixed test image")]
+fn with_table_at(own: &[u8], at: usize, payload: usize) -> Vec<u8> {
+    let size = u32::try_from(8 + payload).unwrap();
+    let mut signed = own[..at].to_vec();
+    signed.extend_from_slice(&size.to_le_bytes());
+    signed.extend_from_slice(&[0x00, 0x02, 0x02, 0x00]);
+    signed.extend(std::iter::repeat_n(0x77, payload));
+    put(&mut signed, OPTIONAL + 144, u32::try_from(at).unwrap());
+    put(&mut signed, OPTIONAL + 148, size);
+    signed
+}
+
+/// The last section of the test image ends at 0x260.
+#[test]
+fn a_signed_copy_whose_table_starts_inside_a_section_is_refused() {
+    let own = unsigned_image();
+    assert!(enrol::in_place(&own, &with_table_at(&own, 0x260, 0x20)).is_some());
+    assert!(enrol::in_place(&own, &with_table_at(&own, 0x25f, 0x20)).is_none());
+}
+
+#[test]
+fn headers_shorter_than_the_certificate_entry_are_refused() {
+    let mut own = unsigned_image();
+    put(&mut own, OPTIONAL + 60, 0);
+    let signed = with_table_at(&own, own.len(), 0x20);
+    assert!(enrol::in_place(&own, &signed).is_none());
+}
+
+#[test]
+fn the_fewest_directories_and_the_shortest_optional_header_are_read() {
+    let image = image();
+    let mut five = image.clone();
+    put(&mut five, OPTIONAL + 108, 5);
+    assert!(authenticode_sha256(&five).is_some());
+    let table = OPTIONAL + 240;
+    let shortest = OPTIONAL + 152;
+    let mut short = image;
+    short.copy_within(table..table + 80, shortest);
+    short[0x54..0x56].copy_from_slice(&152u16.to_le_bytes());
+    assert!(authenticode_sha256(&short).is_some());
+    short[0x54..0x56].copy_from_slice(&151u16.to_le_bytes());
+    assert_eq!(authenticode_sha256(&short), None);
+}
+
+#[test]
+fn headers_past_the_image_are_refused() {
+    let image = image();
+    let mut long_headers = image.clone();
+    put(
+        &mut long_headers,
+        OPTIONAL + 60,
+        u32::try_from(image.len() + 1).unwrap(),
+    );
+    assert_eq!(authenticode_sha256(&long_headers), None);
+}
+
+#[test]
+fn every_month_has_its_last_day() {
+    let lasts = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    for (month, last) in (1..=12).zip(lasts) {
+        assert!(Time::new(2026, month, last, 0, 0, 0).is_some(), "{month}");
+        assert_eq!(Time::new(2026, month, last + 1, 0, 0, 0), None, "{month}");
+    }
+}
+
+/// A `UEFI_IMAGE_LOAD_EVENT` whose device path is `path` as given.
+fn image_load_path(path: &[u8]) -> Vec<u8> {
+    let mut data = std::vec![0; 24];
+    data.extend_from_slice(&u64::try_from(path.len()).unwrap().to_le_bytes());
+    data.extend_from_slice(path);
+    data
+}
+
+/// The cut node `5 5 2 0` is 2 bytes long; read on from 2 bytes later,
+/// `2 0 4 0` would be a whole node that reaches the end node, so only the
+/// check of a node's length refuses the path.
+#[test]
+fn a_rom_path_with_a_file_or_a_cut_node_is_no_option_rom() {
+    let rom = [&PCI[..], &[6, 0, 0, 0], &ROM_OFFSET, &[6, 0, 0, 0]].concat();
+    let end = [0x7f, 0xff, 4, 0];
+    let with = |tail: &[u8]| {
+        let path = [&rom[..], tail, &end].concat();
+        let log = event_log_with(&[((2, DRIVER, &[(SHA256, 2)]), &image_load_path(&path))]);
+        measured::option_roms(&log)
+    };
+    assert_eq!(with(&[]), [[2; 32]]);
+    assert_eq!(with(&[5, 5, 4, 0]), [[2; 32]]);
+    assert!(with(&[4, 4, 6, 0, 0, 0]).is_empty());
+    assert!(with(&[5, 5, 2, 0, 4, 0]).is_empty());
+}
+
+const CRTM_VERSION: u32 = 0x0000_0008;
+
+#[test]
+fn the_startup_locality_counts_only_for_pcr_0() {
+    let locality = [&b"StartupLocality\0"[..], &[3]].concat();
+    let log = event_log_with(&[
+        ((3, NO_ACTION, &[(SHA256, 0)]), &locality),
+        ((3, CRTM_VERSION, &[(SHA256, 0xa3)]), b"crtm"),
+    ]);
+    let replayed = replay::replay(&log).unwrap();
+    assert_eq!(replayed.pcrs[3], extend([0; 32], [0xa3; 32]));
+}
+
+#[test]
+fn of_two_headers_of_one_generation_the_first_copy_wins() {
+    use staging::Kind;
+    let loader: [(Kind, &[u8]); 1] = [(Kind::SignedLoader, b"loader")];
+    let first = staging::stage(None, STAGING_LEN, &loader, STAGING_KEY).unwrap();
+    let mut disk = Disk::new();
+    disk.apply(&first, &[b"loader"], true);
+    let second = staging::stage(disk.newest().as_ref(), STAGING_LEN, &loader, STAGING_KEY);
+    let same = forge(&second.unwrap().header, |body| body[14..18].fill(0));
+    disk.write(staging::COPY_OFFSETS[1], &same);
+    let newest = disk.newest().unwrap();
+    assert_eq!((newest.copy, newest.generation), (0, 0));
+}
+
+fn holds(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|window| window == part)
+}
+
+#[test]
+fn a_signature_names_its_certificate_its_signer_and_the_image_hash() {
+    let unsigned = unsigned_image();
+    let certificate_signature = [0x5a; RSA_SIZE];
+    let signed = key()
+        .signed_image(&unsigned, &certificate_signature, &[0xa5; RSA_SIZE])
+        .unwrap();
+    let signature = &signed[unsigned.len() + 8..];
+    assert!(holds(signature, &key().certificate(&certificate_signature)));
+    assert!(holds(signature, &key().issuer_and_serial()));
+    assert!(holds(signature, &authenticode_sha256(&unsigned).unwrap()));
 }
