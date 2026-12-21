@@ -14,11 +14,11 @@ type System = super::System<crate::lock::host::Host>;
 const ROUNDS: usize = if cfg!(miri) { 300 } else { 200_000 };
 
 /// The rounds of a run under `cargo xtask mutants`, which sets
-/// `ADKOS_MUTANTS`. There the fuzzer only has to notice a change, which a
-/// mutant that breaks a check shows within a few thousand calls; one that
-/// only makes every call slower, such as a handle expiry that is always due,
-/// would otherwise keep all 200 000 rounds past the mutants timeout. Every
-/// other run keeps the full depth.
+/// `ADKOS_MUTANTS`. A mutant that only makes every call slower, such as a
+/// handle expiry that is always due, would otherwise keep all 200 000 rounds
+/// past the mutants timeout before the tests that catch it can report. The
+/// mutants of the process code the fuzzer reaches most stay caught at this
+/// depth; every other run keeps the full depth.
 const MUTANT_ROUNDS: usize = 20_000;
 
 fn depth() -> usize {
@@ -28,6 +28,7 @@ fn depth() -> usize {
         ROUNDS
     }
 }
+
 const LARGEST_READ: usize = 1 << 20;
 
 const QUEUE_AT: u64 = 0x6000_0000;

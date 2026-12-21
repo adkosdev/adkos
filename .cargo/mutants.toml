@@ -7,9 +7,10 @@
 # fuzzer fails once a thousand of its rounds take far longer than its fastest
 # thousand, or its first thousand take over 30 s (`paced` in
 # kernel/src/process/fuzz.rs), so a mutant that makes it loop fails it and
-# counts as caught instead of timing out; a mutant that only slows it down
-# (an expiry sweep on every call takes it from 6 to about 50 s) has room to
-# finish and be caught by other tests.
+# counts as caught instead of timing out. A mutant that only slows it down
+# (an expiry sweep on every call took its 200 000 rounds past four minutes
+# on a CI runner) has room to finish and be caught by other tests because
+# `cargo xtask mutants` sets ADKOS_MUTANTS, under which it runs 20 000.
 minimum_test_timeout = 240
 
 examine_globs = [
