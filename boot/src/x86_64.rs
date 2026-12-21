@@ -1,5 +1,7 @@
 //! Attack: none, drives the processor or firmware state it set up itself
 
+mod port;
+
 use adkos_acpi::PmTimer;
 use adkos_bootinfo::rate;
 
@@ -193,7 +195,7 @@ pub fn counter_hz_against_pm_timer(timer: PmTimer) -> Option<u64> {
     } else {
         PM_NARROW_MASK
     };
-    let mut reference = || u64::from(read_pm_timer(timer.port));
+    let mut reference = || u64::from(port::read_pm_timer(timer.port));
     let first = reference();
     (0..PM_STUCK_READS).find(|_| reference() != first)?;
     let (start, width) = rate::read_pair(counter, &mut reference, mask);
@@ -207,15 +209,6 @@ pub fn counter_hz_against_pm_timer(timer: PmTimer) -> Option<u64> {
         .find(|_| reference().wrapping_sub(start.reference) & mask >= span)?;
     let (end, _) = rate::read_pair(counter, &mut reference, mask);
     rate::per_second(start, end, PM_FREQUENCY, mask).filter(|&hz| hz > 0)
-}
-
-fn read_pm_timer(port: u16) -> u32 {
-    let value: u32;
-    // SAFETY: the PM timer port from the FADT; a read changes nothing, an absent port reads ones.
-    unsafe {
-        core::arch::asm!("in eax, dx", in("dx") port, out("eax") value, options(nomem, nostack, preserves_flags));
-    }
-    value
 }
 
 /// The first physical address past those the CPU reaches (CPUID leaf `0x8000_0008`), or past

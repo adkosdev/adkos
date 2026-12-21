@@ -11,6 +11,7 @@ const PAGE_SPAN: u64 = PAGE_BLOCKS as u64;
 
 impl<D: Device> Fs<D> {
     pub(crate) fn get(&mut self, block: u64, data: &mut [u8; BLOCK]) -> Result<()> {
+        self.recover_if_failed()?;
         if let Some(pending) = self.pending.get(&block) {
             *data = *pending;
             return Ok(());

@@ -1,11 +1,13 @@
 //! The size budget: no source file may pass [`FILE_LINES`] code lines (the
 //! few already past it may not pass their limit in [`OVERSIZED`], which only
-//! goes down), and the kernel's code lines and the workspace's `unsafe`
-//! sites may not grow without a reason. `cargo xtask size --since <rev>`
-//! counts both at the merge base of `HEAD` and `<rev>`, and in the working
-//! tree, and fails when one
-//! grew, unless a commit after that base says why in a line of its message
-//! body: `Size: <why>` for the kernel, `Unsafe: <why>` for `unsafe`.
+//! goes down), and the kernel's code lines, the programs' code lines and the
+//! workspace's `unsafe` sites may not grow without a reason. The programs of
+//! `user/src/bin` have no host tests of their own, so their code is moved into
+//! libraries with tests rather than grown. `cargo xtask size --since <rev>`
+//! counts all three at the merge base of `HEAD` and `<rev>`, and in the
+//! working tree, and fails when one grew, unless a commit after that base
+//! says why in a line of its message body: `Size: <why>` for the kernel,
+//! `Programs: <why>` for the programs, `Unsafe: <why>` for `unsafe`.
 //! Measuring each change against its own base keeps every limit out of the
 //! tree, so that no two pull requests edit the same number. `ci-fast` runs
 //! it on every pull request and merge queue entry against `HEAD^1` (set in
@@ -18,9 +20,11 @@ use std::process::Command;
 use crate::Result;
 
 const KERNEL_CRATES: &[&str] = &["core/src", "kernel/src", "libs/iommu/src"];
+const PROGRAMS: &str = "user/src/bin";
 const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "fuzz"];
 const UNSAFE_FORMS: &[&str] = &["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
 const TEST_MODULES: &[&str] = &["tests", "fuzz", "proofs"];
+const TEST_CFGS: &[&str] = &["#[cfg(test)]", "#[cfg(kani)]", "#[cfg(any(test, kani))]"];
 
 /// A count that may not grow without a reason: what it counts and the key
 /// of the commit message line that gives the reason.
@@ -34,6 +38,11 @@ const KERNEL: Budget = Budget {
     name: "kernel",
     unit: "code lines",
     key: "Size:",
+};
+const PROGRAM_LINES: Budget = Budget {
+    name: "programs",
+    unit: "code lines",
+    key: "Programs:",
 };
 const UNSAFE: Budget = Budget {
     name: "unsafe",
@@ -53,9 +62,9 @@ const OVERSIZED: &[(&str, usize)] = &[
     ("user/src/bin/users.rs", 2_800),
 ];
 
-/// Fails on a file past its line limit, then prints the kernel's code lines
-/// and the `unsafe` sites; with `since`, fails when either grew past the
-/// base without a reason.
+/// Fails on a file past its line limit, then prints the kernel's and the
+/// programs' code lines and the `unsafe` sites; with `since`, fails when one
+/// grew past the base without a reason.
 pub fn check(workspace: &Path, since: Option<&str>) -> Result {
     let oversized = oversized(workspace)?;
     if !oversized.is_empty() {
@@ -64,8 +73,8 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
     let now = counts(workspace)?;
     let Some(since) = since else {
         println!(
-            "size: kernel {} code lines, unsafe {} sites",
-            now.kernel_lines, now.unsafe_sites
+            "size: kernel {} code lines, programs {} code lines, unsafe {} sites",
+            now.kernel_lines, now.program_lines, now.unsafe_sites
         );
         return Ok(());
     };
@@ -79,6 +88,7 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
     let mut problems = Vec::new();
     let budgets = [
         (KERNEL, before.kernel_lines, now.kernel_lines),
+        (PROGRAM_LINES, before.program_lines, now.program_lines),
         (UNSAFE, before.unsafe_sites, now.unsafe_sites),
     ];
     for (budget, before, now) in budgets {
@@ -97,22 +107,24 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
 #[derive(Debug, PartialEq)]
 struct Counts {
     kernel_lines: usize,
+    program_lines: usize,
     unsafe_sites: usize,
 }
 
 fn counts(tree: &Path) -> Result<Counts> {
     Ok(Counts {
-        kernel_lines: kernel_lines_under(tree)?,
+        kernel_lines: code_lines_under(tree, KERNEL_CRATES)?,
+        program_lines: code_lines_under(tree, &[PROGRAMS])?,
         unsafe_sites: unsafe_sites_under(tree)?,
     })
 }
 
-/// The code lines of the kernel's source files under `tree`, without test
-/// and proof modules.
-fn kernel_lines_under(tree: &Path) -> Result<usize> {
+/// The code lines of the source files in `directories` of `tree`, without
+/// test and proof modules.
+fn code_lines_under(tree: &Path, directories: &[&str]) -> Result<usize> {
     let mut lines = 0;
-    for crate_path in KERNEL_CRATES {
-        for file in rust_files_if_any(&tree.join(crate_path))? {
+    for directory in directories {
+        for file in rust_files_if_any(&tree.join(directory))? {
             if !is_test_file(file.strip_prefix(tree)?) {
                 lines += code_lines(&fs::read_to_string(&file)?);
             }
@@ -169,7 +181,6 @@ fn unsafe_sites_under(tree: &Path) -> Result<usize> {
     Ok(sites)
 }
 
-/// The Rust files under `directory`, or none when the base has no such
 /// Every source file past its limit: [`FILE_LINES`], or its own in
 /// [`OVERSIZED`]; and every file listed there that is gone or no longer
 /// needs it.
@@ -218,6 +229,7 @@ fn file_problem(file: &str, lines: usize) -> Option<String> {
     }
 }
 
+/// The Rust files under `directory`, or none when the base has no such
 /// directory yet.
 fn rust_files_if_any(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     if directory.exists() {
@@ -282,7 +294,7 @@ fn unpack(workspace: &Path, revision: &str, tree: &Path) -> Result {
 }
 
 /// Runs git in the workspace and returns what it printed, trimmed.
-fn git(workspace: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(workspace: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .current_dir(workspace)
         .args(args)
@@ -298,6 +310,7 @@ fn git(workspace: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
+/// The `.rs` files under `directory`, leaving out build output.
 pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
     let entries =
@@ -306,15 +319,20 @@ pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
         let entry = entry?;
         let path = entry.path();
         let kind = entry.file_type()?;
-        if kind.is_dir() {
-            if path.file_name().is_some_and(|name| name != "target") {
-                files.extend(rust_files(&path)?);
-            }
+        if kind.is_dir() && !is_build_output(&path) {
+            files.extend(rust_files(&path)?);
         } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "rs") {
             files.push(path);
         }
     }
     Ok(files)
+}
+
+/// Whether `folder` is a crate's build output: a `target` folder beside a
+/// `Cargo.toml` (`fuzz/target`). A `target` folder anywhere else, such as a
+/// module `src/target/`, is source like any other.
+pub(crate) fn is_build_output(folder: &Path) -> bool {
+    folder.ends_with("target") && folder.with_file_name("Cargo.toml").exists()
 }
 
 /// Test and proof modules (`tests`, `fuzz`, `proofs`) as their own file or directory.
@@ -323,8 +341,8 @@ pub fn is_test_file(path: &Path) -> bool {
     path.file_stem().is_some_and(is_test) || path.components().any(|part| is_test(part.as_os_str()))
 }
 
-/// Non-blank lines that are not comments, outside inline `cfg(test)` and
-/// `cfg(kani)` modules.
+/// Non-blank lines that are not comments, outside inline modules built only
+/// for tests or proofs.
 pub(crate) fn code_lines(source: &str) -> usize {
     production_lines(source)
         .into_iter()
@@ -332,14 +350,14 @@ pub(crate) fn code_lines(source: &str) -> usize {
         .count()
 }
 
-/// The trimmed lines of `source` outside inline `cfg(test)` and `cfg(kani)`
-/// modules.
+/// The trimmed lines of `source` outside inline modules built only for tests
+/// or proofs.
 pub(crate) fn production_lines(source: &str) -> Vec<&str> {
     let mut lines = source.lines().peekable();
     let mut kept = Vec::new();
     while let Some(line) = lines.next() {
         let line = line.trim();
-        let gated = line == "#[cfg(test)]" || line == "#[cfg(kani)]";
+        let gated = TEST_CFGS.contains(&line);
         let mut attributes = Vec::new();
         while gated && let Some(attribute) = lines.next_if(|next| next.trim().starts_with("#[")) {
             attributes.push(attribute.trim());
@@ -405,6 +423,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_source_file_states_a_line_limit_of_its_own() -> Result {
+        let workspace = crate::build::workspace();
+        let mut found = Vec::new();
+        for root in SOURCE_ROOTS {
+            for file in rust_files_if_any(&workspace.join(root))? {
+                if fs::read_to_string(&file)?
+                    .lines()
+                    .any(|line| line.starts_with("//! Size:"))
+                {
+                    found.push(file.display().to_string());
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "growth is measured against each change's base; drop these `//! Size:` lines: {found:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn code_lines_skip_blanks_comments_and_inline_tests() {
         let source = "fn a() {}\n\n// note\n/// doc\n#[cfg(kani)]\nmod proofs {\n    fn p() { q() }\n}\nfn b() {}\n#[cfg(test)]\nmod tests {\n    fn c() {}\n}\n";
         assert_eq!(code_lines(source), 2);
@@ -422,6 +461,14 @@ mod tests {
             1
         );
         assert_eq!(code_lines("#[cfg(test)]\n#[inline]\nfn a() {}\n"), 3);
+    }
+
+    #[test]
+    fn code_lines_skip_modules_built_for_tests_or_proofs() {
+        assert_eq!(
+            code_lines("#[cfg(any(test, kani))]\npub mod host {\n    fn h() {}\n}\nfn a() {}\n"),
+            1
+        );
     }
 
     #[test]
@@ -480,6 +527,16 @@ mod tests {
             verdict(&KERNEL, 10, 11, "Add a driver\n\nSize: the driver\n"),
             Ok("kernel 11 code lines (+1), allowed by: the driver".into())
         );
+        assert!(verdict(&PROGRAM_LINES, 10, 11, "Add a command\n\nSize: it\n").is_err());
+        assert_eq!(
+            verdict(
+                &PROGRAM_LINES,
+                10,
+                11,
+                "Add a command\n\nPrograms: its parser\n"
+            ),
+            Ok("programs 11 code lines (+1), allowed by: its parser".into())
+        );
     }
 
     #[test]
@@ -518,12 +575,18 @@ mod tests {
             tree.join("kernel/src/a.rs"),
             "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n",
         )?;
+        fs::create_dir_all(tree.join("user/src/bin"))?;
+        fs::write(
+            tree.join("user/src/bin/p.rs"),
+            "fn main() {}\n// a comment\nfn b() {}\n",
+        )?;
         let counted = counts(&tree);
         fs::remove_dir_all(&tree)?;
         assert_eq!(
             counted?,
             Counts {
                 kernel_lines: 2,
+                program_lines: 2,
                 unsafe_sites: 2
             }
         );
@@ -576,6 +639,24 @@ mod tests {
             problems.contains("user/src/bin/users.rs: gone"),
             "{problems}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn rust_files_walk_a_target_module_but_not_build_output() -> Result {
+        let tree = std::env::temp_dir().join(format!("size-target-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tree);
+        fs::create_dir_all(tree.join("src/target"))?;
+        fs::create_dir_all(tree.join("target"))?;
+        fs::write(tree.join("Cargo.toml"), "")?;
+        fs::write(tree.join("src/target/mod.rs"), "fn a() {}\n")?;
+        fs::write(tree.join("target/build.rs"), "fn b() {}\n")?;
+        let from_crate = rust_files(&tree);
+        let from_sources = rust_files(&tree.join("src"));
+        fs::remove_dir_all(&tree)?;
+        let module = tree.join("src/target/mod.rs");
+        assert_eq!(from_crate?, std::slice::from_ref(&module));
+        assert_eq!(from_sources?, [module]);
         Ok(())
     }
 }

@@ -50,5 +50,5 @@ protocol file = 5 @since(0) {
     /// pays for, and lends with the write right, as far as it fits, and
     /// returns the file's size. Writes made after the call do not change the
     /// copy.
-    @10 map(path: string<MAX_PATH>, into: handle) -> (size: u64) ! Failure;
+    @10 map(path: string<MAX_PATH>, into: handle<memory>) -> (size: u64) ! Failure;
 }

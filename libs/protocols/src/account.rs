@@ -14,6 +14,10 @@
 
 use adkos_wire as wire;
 
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
+
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 8;
 /// The first API level with this protocol.
@@ -389,13 +393,13 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for UnlockRequest<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct UnlockResponse {
-    pub session: wire::Handle,
+    pub session: wire::Handle<Endpoint>,
 }
 
 impl UnlockResponse {
     /// Sets `session`.
     #[must_use]
-    pub const fn with_session(mut self, session: wire::Handle) -> Self {
+    pub const fn with_session(mut self, session: wire::Handle<Endpoint>) -> Self {
         self.session = session;
         self
     }
@@ -985,13 +989,13 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for RecoverRequest<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RecoverResponse {
-    pub session: wire::Handle,
+    pub session: wire::Handle<Endpoint>,
 }
 
 impl RecoverResponse {
     /// Sets `session`.
     #[must_use]
-    pub const fn with_session(mut self, session: wire::Handle) -> Self {
+    pub const fn with_session(mut self, session: wire::Handle<Endpoint>) -> Self {
         self.session = session;
         self
     }
@@ -1540,7 +1544,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ClaimRequest<'a> {
 #[non_exhaustive]
 pub struct ClaimResponse<'a> {
     pub recovery: wire::Text<'a, MAX_CODE>,
-    pub session: wire::Handle,
+    pub session: wire::Handle<Endpoint>,
 }
 
 impl<'a> ClaimResponse<'a> {
@@ -1553,7 +1557,7 @@ impl<'a> ClaimResponse<'a> {
 
     /// Sets `session`.
     #[must_use]
-    pub const fn with_session(mut self, session: wire::Handle) -> Self {
+    pub const fn with_session(mut self, session: wire::Handle<Endpoint>) -> Self {
         self.session = session;
         self
     }
@@ -2047,7 +2051,7 @@ mod tests {
             UnlockRequest::default()
         );
         assert_eq!(
-            UnlockResponse::default().with_session(<wire::Handle>::default()),
+            UnlockResponse::default().with_session(<wire::Handle<Endpoint>>::default()),
             UnlockResponse::default()
         );
         assert_eq!(
@@ -2107,7 +2111,7 @@ mod tests {
             RecoverRequest::default()
         );
         assert_eq!(
-            RecoverResponse::default().with_session(<wire::Handle>::default()),
+            RecoverResponse::default().with_session(<wire::Handle<Endpoint>>::default()),
             RecoverResponse::default()
         );
         assert_eq!(
@@ -2170,7 +2174,7 @@ mod tests {
         assert_eq!(
             ClaimResponse::default()
                 .with_recovery(<wire::Text<'_, MAX_CODE>>::default())
-                .with_session(<wire::Handle>::default()),
+                .with_session(<wire::Handle<Endpoint>>::default()),
             ClaimResponse::default()
         );
         assert_eq!(

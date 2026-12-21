@@ -10,6 +10,8 @@ use core::fmt;
 
 use crate::{MAX_HUB_PORTS, port_speed};
 
+pub mod capabilities;
+
 /// The bytes of a TRB.
 pub const TRB: usize = 16;
 /// The TRBs of every ring, the last of a transfer or command ring being the

@@ -1,8 +1,7 @@
 //! Attack: pending AUD-4, the boot split from the self-test, then host tests
-//!
-//! Size: at most 1500 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -10,16 +9,21 @@ extern crate alloc;
 
 pub mod clock;
 pub mod cores;
+pub mod cpu_time;
 pub mod lock;
 mod lock_times;
 mod memory;
 pub mod pci;
 pub mod process;
 pub mod random;
+mod shares;
 pub mod speculation;
 mod terminal;
 pub mod topology;
 pub mod tpm;
+mod warnings;
+
+use warnings::{NO_IOMMU_WARNING, TEST_MODE_WARNING, UNKNOWN_MODE_WARNING, UNPROVEN_TPM_WARNING};
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -28,11 +32,11 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
-use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 use adkos_report::records;
+use lock::Locks;
 pub use lock_times::{LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
 use terminal::KEYBOARD_LINE;
@@ -143,7 +147,9 @@ pub trait Platform: Write + pci::Config {
     }
     fn wait_for_interrupt(&mut self);
     fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool;
-    fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
+    /// The lock each process's records sit behind.
+    type Locks: lock::Locks;
+    fn system(&mut self, work: &mut dyn FnMut(&mut process::System<Self::Locks>));
     /// Writes the first MSI-X entry at `table`, which the kernel checked is
     /// 16-byte aligned and lies on registers of `pci` that no memory, kernel
     /// register or other device holds, for an interrupt that `owner` waits on.
@@ -165,7 +171,8 @@ pub trait Platform: Write + pci::Config {
     fn iommu(&mut self) -> (bool, bool);
     /// Runs the DMA probe on `pci`, whose registers the kernel claimed at
     /// `registers`: whether a mapped DMA went through, and whether a stray
-    /// one was blocked; `None` when it cannot run.
+    /// one was blocked; `None` when it cannot run. The probe gives its domain
+    /// back once done, so the devices of its group can still be isolated.
     fn probe_isolation(&mut self, pci: &process::Pci, registers: u64) -> Option<(bool, bool)>;
     /// A probe saw the IOMMU let a stray DMA through: from now on a device
     /// gets DMA only in test mode, as on a machine without an IOMMU.
@@ -177,6 +184,12 @@ pub trait Platform: Write + pci::Config {
     /// Whether the firmware says the machine has a PS/2 keyboard controller;
     /// never on an architecture without one.
     fn keyboard_controller(&mut self) -> bool;
+    /// Pages that `image` spans once loaded, its zeroed data included; 0 if
+    /// it is not a program this machine runs.
+    fn image_pages(&self, image: &[u8]) -> u64;
+    /// Stops this CPU for good, once the kernel has said why; the others
+    /// idle with nothing to run. Returns only on a test platform.
+    fn stop(&mut self);
 }
 
 /// A message interrupt: the device writes `data` to `address`, and the kernel
@@ -303,9 +316,8 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 stage.done(platform, "stress")?;
                 log_lock_cycles(platform, "stress")?;
             }
-            match start_drivers(platform, &boot, mode) {
-                Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
-                Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
+            if !drivers(platform, &boot, mode)? {
+                return Ok(());
             }
             stage.done(platform, "drivers")?;
         }
@@ -323,6 +335,21 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         }
     }
     writeln!(platform, "adkos: idle")
+}
+
+/// Starts the drivers and services and says how it went: `false` once the
+/// machine stopped because their memory could not start them.
+fn drivers(platform: &mut impl Platform, boot: &Boot<'_>, mode: Mode) -> Result<bool, fmt::Error> {
+    match start_drivers(platform, boot, mode) {
+        Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
+        Err(UserCheckError::NoMemory(shortfall)) => {
+            writeln!(platform, "adkos: stopped: {shortfall}")?;
+            platform.stop();
+            return Ok(false);
+        }
+        Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
+    }
+    Ok(true)
 }
 
 /// Names the machine and the firmware clock, so a boot log says where and
@@ -364,13 +391,17 @@ pub enum Mode {
 /// Warns that a boot in test mode, of a disk installed in an unknown mode,
 /// or with DMA without an IOMMU is not a normal one. A disk installed in
 /// `no-iommu` mode and an install image get DMA without an IOMMU, on a
-/// machine that has none.
+/// machine that has none. A disk installed in `unproven-tpm` mode keeps
+/// every DMA rule of `strict` and is warned about its TPM.
 fn apply_mode(platform: &mut impl Platform, mode: Mode, install_mode: Option<u32>) -> fmt::Result {
     if mode == Mode::SelfTest {
         writeln!(platform, "{TEST_MODE_WARNING}")?;
     }
     if install_mode.is_none() {
         writeln!(platform, "{UNKNOWN_MODE_WARNING}")?;
+    }
+    if install_mode == Some(adkos_bootinfo::UNPROVEN_TPM) {
+        writeln!(platform, "{UNPROVEN_TPM_WARNING}")?;
     }
     let no_iommu = install_mode == Some(adkos_bootinfo::NO_IOMMU);
     let install_without_iommu = mode == Mode::Install && !platform.iommu().0;
@@ -585,6 +616,7 @@ enum UserCheckError {
     LeakedFrames(u32, u64),
     Leftovers(usize, usize),
     SameLayout,
+    NoMemory(shares::Shortfall),
 }
 
 /// Logs the lock cycles of the calls made during `stage`, when the platform
@@ -633,15 +665,6 @@ const STRESS_OPTION: &str = "stress";
 /// The boot option that runs every check, [`check_stress`] among them, keeps
 /// the boot log and starts `selftest`, which shows the results.
 const SELFTEST_OPTION: &str = "selftest";
-/// Shown at the start of a boot in test mode, which is for diagnosis only.
-const TEST_MODE_WARNING: &str = "adkos: test mode, not secure: for diagnosis only; \
-disks and accounts stay closed";
-/// Shown at the start of every boot of a disk installed in `no-iommu` mode,
-/// and of an install image on a machine without an IOMMU.
-const NO_IOMMU_WARNING: &str =
-    "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
-/// Shown at the start of a boot whose disk names an unknown install mode.
-const UNKNOWN_MODE_WARNING: &str = "adkos: unknown install mode: disks and accounts stay closed";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a
 /// network card, while [`testing`]; the boot scenarios set it to test the
 /// network.
@@ -736,9 +759,6 @@ const XHCI_BAR: u8 = 0x10;
 /// `ahci` only show the IOMMU blocking their DMA.
 const TEST_MODE: u64 = 1 << 8;
 const MAX_BLOCKS: usize = 4;
-/// Spare pages are shared so that one in every `RECORDS_PER_PAGE + 1` holds
-/// the records of the others.
-const RECORD_PAGE_SHARE: u64 = process::RECORDS_PER_PAGE + 1;
 const VIRTIO: u16 = 0x1af4;
 const VIRTIO_BLOCK: u16 = 0x1001;
 const VIRTIO_NET: u16 = 0x1000;
@@ -746,33 +766,6 @@ const NVME_CLASS: u16 = 0x0108;
 const NVME_BAR: u8 = 0x10;
 const AHCI_CLASS: u16 = 0x0106;
 const AHCI_BAR: u8 = 0x24;
-
-/// Splits the pages free at boot, less the kernel's reserve and the kernel
-/// heap their quotas and records can take, between the services in `ids` by
-/// weight, so their budgets never add up to more than was free.
-fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
-    let weight = |id| match id {
-        SHELL => 8,
-        FILES | USERS => 4,
-        _ => 1,
-    };
-    let quota = |id| process::Quota {
-        programs: if id == SHELL { SERVICE.programs } else { 0 },
-        ..SERVICE
-    };
-    let weights =
-        NonZeroU64::new(ids.iter().map(|&id| weight(id)).sum()).unwrap_or(NonZeroU64::MIN);
-    let kernel = ids
-        .iter()
-        .map(|&id| process::kernel_pages(quota(id)))
-        .sum::<u64>();
-    let spare = free.saturating_sub(kernel.saturating_add(process::RESERVE_PAGES));
-    let spare = spare.saturating_sub(spare.div_ceil(RECORD_PAGE_SHARE));
-    process::Quota {
-        pages: (spare / weights).saturating_mul(weight(id)),
-        ..quota(id)
-    }
-}
 
 /// The devices to drive, the number of disks and whether there is a network
 /// card. Test mode relaxes the DMA rules; it and a closed boot serve no
@@ -803,14 +796,6 @@ fn drivable(
     }
     hardware.retain(|entry| !stays_off(entry));
     (hardware, 0, net)
-}
-
-/// Grants the shell the channel on which `selftest` says it is done, and
-/// returns its other end.
-fn shell_waits(system: &mut process::System) -> process::Object {
-    let [done, finished] = system.channel();
-    system.grant(SHELL, finished, process::Rights::READ);
-    done
 }
 
 /// The process ids of the `xhci` drivers, one per USB controller.
@@ -890,7 +875,11 @@ fn claim(
 /// Keeps what the boot archive, the loader and the machine tell programs:
 /// the programs and their keys, the release, the Secure Boot state, the
 /// event log, the loader and `machine`.
-fn keep_boot(system: &mut process::System, boot: &Boot<'_>, machine: process::Machine) {
+fn keep_boot<L: Locks>(
+    system: &mut process::System<L>,
+    boot: &Boot<'_>,
+    machine: process::Machine,
+) {
     let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
     system.programs(boot.initrd, program_keys);
     system.keep_release(boot.release);
@@ -915,7 +904,8 @@ fn start_drivers(
     log_functions(platform, &present);
     let functions = pci::enumerate(platform, false);
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
-    let probe = claim_probe(platform, &mut claims, &functions);
+    let trusted = claim_probe(platform, &mut claims, &functions)
+        .is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
     let (hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
     let echo = net && testing(mode) && has_option(boot.command_line, ECHO_OPTION);
     let drivers = services(&hardware, display.is_some(), echo, mode);
@@ -926,20 +916,20 @@ fn start_drivers(
     let keyboard = terminal::keyboard_controller(platform);
     let serial = boot.serial.filter(|_| testing(mode));
     let legacy = (keyboard, serial.map(|port| port.line));
-    let (isolated, interrupts) = protect(platform, &mut claims, &hardware, probe, legacy);
+    let (isolated, interrupts) = protect(platform, &mut claims, &hardware, trusted, legacy);
     let usb: Vec<u32> = hardware
         .iter()
         .map(|entry| entry.0)
         .filter(|&id| is_usb(id))
         .collect();
-    let machine = process::Machine::new(tpm.is_ok(), platform.iommu());
-    let free = platform.free_frames() as u64;
+    let machine = process::Machine::new(tpm.is_ok(), platform.iommu(), boot.install_mode);
+    let free = shares::room(platform, &drivers, &images)?;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
         let both = Rights::READ.with(Rights::WRITE);
         let ids = drivers.iter().map(|&(id, _)| id).collect::<Vec<_>>();
         for &id in &ids {
-            system.create(id, service(free, &ids, id));
+            system.create(id, shares::service(free, &ids, id));
         }
         system.set_testing(testing(mode));
         terminal::grant(system, keys, reader, keyboard, serial);
@@ -952,7 +942,7 @@ fn start_drivers(
         system.grant(SHELL, shell_sockets, both);
         system.keep_tpm(tpm);
         let files_ends = users(system, tpm.ok(), mode);
-        let done = shell_waits(system);
+        let done = terminal::shell_waits(system);
         let text = display.map(|display| screen(system, display));
         let zones = if mode == Mode::SelfTest {
             grant_selftest(system, done, tpm.ok(), text, usb.len())
@@ -1009,8 +999,8 @@ fn start_drivers(
 /// sockets, and the disk drivers serve `files`. In test mode a driver may
 /// also read through its DMA handle the DMA of its device that the IOMMU
 /// blocked, to show that the IOMMU does block it.
-fn grant_hardware(
-    system: &mut process::System,
+fn grant_hardware<L: Locks>(
+    system: &mut process::System<L>,
     hardware: &[Driven],
     keys: process::Object,
     sockets: process::Object,
@@ -1100,7 +1090,7 @@ fn services(
 }
 
 /// Hands the display to `display` and returns the shell's text channel to it.
-fn screen(system: &mut process::System, display: process::Display) -> process::Object {
+fn screen<L: Locks>(system: &mut process::System<L>, display: process::Display) -> process::Object {
     use process::{Object, Rights};
     let [shown, text] = system.channel();
     system.register("display", Object::Display(display));
@@ -1122,8 +1112,8 @@ fn screen(system: &mut process::System, display: process::Display) -> process::O
 /// there is a display, the shell's text channel
 /// to it, in that order. Returns the zones' ends of the channels, one for each
 /// `xhci` to serve, so that no two drivers answer on one channel.
-fn grant_selftest(
-    system: &mut process::System,
+fn grant_selftest<L: Locks>(
+    system: &mut process::System<L>,
     done: process::Object,
     tpm: Option<tpm::Tpm>,
     text: Option<process::Object>,
@@ -1167,8 +1157,8 @@ fn testing(mode: Mode) -> bool {
 /// and the staging partition, which only a machine with a TPM uses. Outside
 /// a normal boot it answers none, so `install`, which runs as [`FILES`],
 /// gets no channel to `users`.
-fn users(
-    system: &mut process::System,
+fn users<L: Locks>(
+    system: &mut process::System<L>,
     tpm: Option<tpm::Tpm>,
     mode: Mode,
 ) -> Option<[process::Object; 2]> {
@@ -1265,14 +1255,19 @@ fn has_driver(platform: &mut impl Platform, pci: &process::Pci) -> bool {
         || pci::is_xhci(platform, pci)
 }
 
-/// The chipset's ports, and the ports and registers of every function no
-/// driver takes, those past a gap in a device's functions included, so that
-/// no driven device can claim them.
-fn reserve(platform: &mut impl Platform, claims: &mut pci::Claims) -> Vec<(u16, u16)> {
+/// The chipset's ports, and the ports and registers of every function of
+/// `present` (every function found, those past a gap in a device's functions
+/// included) that no driver takes, so that no driven device can claim them.
+fn reserve(
+    platform: &mut impl Platform,
+    present: &[process::Pci],
+    claims: &mut pci::Claims,
+) -> Vec<(u16, u16)> {
     let mut ports = platform.chipset_ports();
-    let mut functions = pci::enumerate(platform, true);
-    functions.retain(|pci| !has_driver(platform, pci));
-    for pci in &functions {
+    for pci in present {
+        if has_driver(platform, pci) {
+            continue;
+        }
         for (space, base, size) in pci::ranges(platform, pci) {
             match space {
                 pci::Space::Memory => claims.reserve(base, size),
@@ -1285,13 +1280,18 @@ fn reserve(platform: &mut impl Platform, claims: &mut pci::Claims) -> Vec<(u16, 
     ports
 }
 
+/// The devices to drive, how many of them are disks, and whether one is the
+/// network card. The buses are walked once for `reserve` and
+/// `usb_controllers`: claiming registers and isolating devices add or remove
+/// no function.
 fn hardware(
     platform: &mut impl Platform,
     functions: &[process::Pci],
     claims: &mut pci::Claims,
 ) -> (Vec<Driven>, usize, bool) {
     use process::Object;
-    let mut ports_taken = reserve(platform, claims);
+    let present = pci::enumerate(platform, true);
+    let mut ports_taken = reserve(platform, &present, claims);
     let ports = |(base, count)| Object::Ports { base, count };
     let mut disks: Vec<(Object, process::Pci)> = claim(
         platform,
@@ -1321,7 +1321,7 @@ fn hardware(
         .pop()
         .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
         .is_some();
-    let controllers = usb_controllers(platform, &hardware, claims);
+    let controllers = usb_controllers(platform, &present, &hardware, claims);
     for ((registers, pci), id) in controllers.into_iter().zip(usb_ids()) {
         hardware.push((id, registers, pci));
     }
@@ -1333,18 +1333,20 @@ fn hardware(
 /// are isolated, or else the first whose registers can be claimed, which
 /// then shows why it cannot work. A chipset often shares one group between
 /// its USB and SATA controllers, so only test mode, which relaxes the DMA
-/// rules, drives such a controller. Controllers past a gap in the functions
-/// of a device are found too.
+/// rules, drives such a controller. `present` holds every function found,
+/// so controllers past a gap in the functions of a device are found too.
 fn usb_controllers(
     platform: &mut impl Platform,
+    present: &[process::Pci],
     driven: &[Driven],
     claims: &mut pci::Claims,
 ) -> Vec<(process::Object, process::Pci)> {
     for (_, _, pci) in driven {
         platform.isolate(pci);
     }
-    let controllers: Vec<_> = pci::enumerate(platform, true)
-        .into_iter()
+    let controllers: Vec<_> = present
+        .iter()
+        .copied()
         .filter(|pci| pci::is_xhci(platform, pci))
         .collect();
     let mut claim = |platform: &mut _, pci: &process::Pci| {
@@ -1417,16 +1419,15 @@ pub fn bypasses_iommu(pci: &process::Pci) -> bool {
 }
 
 /// Puts each driven device in a domain of its own, gives it DMA by the
-/// mode's rules and an interrupt, and counts those the IOMMU isolates; one
-/// that [`bypasses_iommu`] never counts.
+/// mode's rules and an interrupt, and counts those the IOMMU isolates, which
+/// only a `trusted` IOMMU does; one that [`bypasses_iommu`] never counts.
 fn protect(
     platform: &mut impl Platform,
     claims: &mut pci::Claims,
     hardware: &[Driven],
-    probe: Option<(&process::Pci, u64)>,
+    trusted: bool,
     (keyboard, serial_line): (bool, Option<u8>),
 ) -> (usize, Vec<(u32, u32)>) {
-    let trusted = probe.is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
     let mut isolated = 0_usize;
     for (id, _, pci) in hardware {
         let own_domain = platform.isolate(pci) && trusted && !bypasses_iommu(pci);
@@ -1475,7 +1476,7 @@ fn claim_probe<'a>(
     {
         return Some((pci, base));
     }
-    let _ = writeln!(platform, "adkos: iommu probe unavailable");
+    let _ = writeln!(platform, "adkos: iommu probe unavailable: no registers");
     None
 }
 
@@ -1483,14 +1484,16 @@ fn is_dma_probe(pci: &process::Pci) -> bool {
     cfg!(feature = "scenarios") && (pci.vendor, pci.id) == DMA_PROBE
 }
 
-/// Runs the DMA probe on `pci`'s registers at `base` before any driver gets
-/// DMA, and says whether the IOMMU may be trusted: only once the probe saw a
-/// stray DMA blocked. A probe that could not run with an IOMMU present proves
-/// nothing, so it fails closed like a stray DMA let through; without an IOMMU
-/// there is nothing to trust and the mode's own rules apply.
+/// Runs the DMA probe on `pci`'s registers at `base` before any other
+/// device is put in a domain, so that a device sharing the probe's IOMMU
+/// group cannot keep it from a domain of its own, and says whether the
+/// IOMMU may be trusted: only once the probe saw a stray DMA blocked. A
+/// probe that could not run with an IOMMU present proves nothing, so it
+/// fails closed like a stray DMA let through; without an IOMMU there is
+/// nothing to trust and the mode's own rules apply.
 fn probe_isolation(platform: &mut impl Platform, pci: &process::Pci, base: u64) -> bool {
     let Some((allowed, blocked)) = platform.probe_isolation(pci, base) else {
-        let _ = writeln!(platform, "adkos: iommu probe unavailable");
+        let _ = writeln!(platform, "adkos: iommu probe unavailable: no domain");
         if !platform.iommu().0 {
             return true;
         }
@@ -1616,7 +1619,7 @@ fn check_user(
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
         for &id in &ids {
-            system.create(id, service(free, &ids, id));
+            system.create(id, shares::service(free, &ids, id));
             system.watch(id);
             if id != PONG {
                 system.grant(id, process::Object::Console, process::Rights::ALL);
@@ -1661,7 +1664,7 @@ fn check_stress(
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         for &id in &ids {
-            system.create(id, service(free, &ids, id));
+            system.create(id, shares::service(free, &ids, id));
             system.watch(id);
         }
     });
@@ -1888,7 +1891,7 @@ mod tests {
         heap_reads: std::cell::Cell<usize>,
         layouts: u64,
         user_flaw: Option<UserFlaw>,
-        system: process::System,
+        system: process::System<lock::host::Host>,
         config: HashMap<u32, u32>,
         tables: Vec<(u64, u32)>,
         legacy: Vec<(u8, u32)>,
@@ -1900,8 +1903,14 @@ mod tests {
         probe: Option<(bool, bool)>,
         /// The registers the DMA probe was run on.
         probed_at: Option<u64>,
+        /// How many devices were put in a domain.
+        isolations: usize,
+        /// How many devices were put in a domain before the DMA probe ran.
+        isolated_when_probed: Option<usize>,
         chipset_ports: Vec<(u16, u16)>,
         kernel_registers: Vec<(u64, u64)>,
+        /// Whether the kernel stopped the machine.
+        stopped: bool,
     }
 
     /// The legacy interrupt lines: not routed, routed, or routed on a machine
@@ -1937,7 +1946,7 @@ mod tests {
 
     const MEMORY: [MemoryRegion; 1] = [MemoryRegion {
         start: 1 << 20,
-        pages: 256,
+        pages: 16_384,
         kind: MemoryKind::Usable,
     }];
 
@@ -2114,11 +2123,14 @@ mod tests {
             true
         }
 
-        fn system(&mut self, work: &mut dyn FnMut(&mut process::System)) {
+        type Locks = lock::host::Host;
+
+        fn system(&mut self, work: &mut dyn FnMut(&mut process::System<lock::host::Host>)) {
             work(&mut self.system);
         }
 
         fn isolate(&mut self, pci: &process::Pci) -> bool {
+            self.isolations = self.isolations.saturating_add(1);
             (!bypasses_iommu(pci) || self.dma == DmaRules::Relaxed)
                 && self
                     .iommu
@@ -2153,6 +2165,7 @@ mod tests {
 
         fn probe_isolation(&mut self, pci: &process::Pci, registers: u64) -> Option<(bool, bool)> {
             self.probed_at = Some(registers);
+            self.isolated_when_probed = Some(self.isolations);
             self.probe.filter(|_| (pci.vendor, pci.id) == DMA_PROBE)
         }
 
@@ -2172,6 +2185,14 @@ mod tests {
 
         fn keyboard_controller(&mut self) -> bool {
             self.lines != Lines::NoKeyboard
+        }
+
+        fn image_pages(&self, image: &[u8]) -> u64 {
+            (image.len() as u64).div_ceil(FRAME_SIZE as u64)
+        }
+
+        fn stop(&mut self) {
+            self.stopped = true;
         }
 
         fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u32> {
@@ -2212,7 +2233,7 @@ mod tests {
         .into_iter()
         .map(|name| (name, name.as_bytes()))
         .collect();
-        keep(adkos_initrd::archive(&files))
+        keep(adkos_initrd::archive(&files).unwrap())
     }
 
     fn boot(platform: &mut FakePlatform, command_line: &str) -> fmt::Result {
@@ -2404,7 +2425,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
@@ -2458,17 +2479,18 @@ mod tests {
     fn an_unknown_install_mode_keeps_the_disk_and_the_accounts_closed() {
         assert_eq!(mode("", false, None), Mode::Closed);
         assert_eq!(mode("selftest", false, None), Mode::SelfTest);
-        let no_iommu = Some(adkos_bootinfo::NO_IOMMU);
-        assert_eq!(mode("", false, no_iommu), Mode::Normal);
+        for known in [adkos_bootinfo::NO_IOMMU, adkos_bootinfo::UNPROVEN_TPM] {
+            assert_eq!(mode("", false, Some(known)), Mode::Normal);
+        }
         let started = services(&[], false, false, Mode::Closed);
         assert_eq!(started, [(INPUT, "input"), (SHELL, "shell")]);
-        let mut system = process::System::new();
+        let mut system = process::System::<lock::host::Host>::new();
         assert!(users(&mut system, None, Mode::Closed).is_none());
     }
 
     #[test]
     fn a_killed_users_is_not_restarted_but_other_services_are() {
-        let mut system = process::System::new();
+        let mut system = process::System::<lock::host::Host>::new();
         for id in [USERS, FILES, SHELL] {
             system.create(id, SERVICE);
             system.supervise(id, None, restarts(id));
@@ -2480,7 +2502,7 @@ mod tests {
 
     #[test]
     fn only_a_normal_boot_gives_files_its_channels_to_users() {
-        let mut system = process::System::new();
+        let mut system = process::System::<lock::host::Host>::new();
         assert!(users(&mut system, None, Mode::Normal).is_some());
         assert!(users(&mut system, None, Mode::Install).is_none());
         assert!(users(&mut system, None, Mode::SelfTest).is_none());
@@ -2504,8 +2526,8 @@ mod tests {
              adkos: firmware clock 2026-12-06 09:05:07\n\
              adkos: secure-boot off\n\
              adkos: test mode, not secure: for diagnosis only; disks and accounts stay closed\n\
-             adkos: memory usable=1024 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n\
-             adkos: frames free=255\n\
+             adkos: memory usable=65536 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n\
+             adkos: frames free=16383\n\
              adkos: check memory ok frames=8\n\
              adkos: check heap ok mapped=0 KiB\n\
              adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
@@ -2531,7 +2553,7 @@ mod tests {
              adkos: process 25 code=0xe00000000 stack=0xe0000000000 exited code=0\n\
              adkos: check stress ok processes=6\n\
              adkos: time stress ms=\n\
-             adkos: memory free=1020 KiB before drivers\n\
+             adkos: memory free=65532 KiB before drivers\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: time drivers ms=\n\
              adkos: idle\n"
@@ -2599,7 +2621,7 @@ mod tests {
     fn input_keeps_its_handle_numbers_without_the_keyboard_or_serial_port() {
         for keyboard in [false, true] {
             for serial in [None, Some(TEST_SERIAL)] {
-                let mut system = process::System::new();
+                let mut system = process::System::<lock::host::Host>::new();
                 assert!(system.create(INPUT, SERVICE));
                 assert!(system.create(SHELL, SERVICE));
                 let [keys, reader] = system.channel();
@@ -2713,7 +2735,7 @@ mod tests {
             Err(UserCheckError::Leftovers(1, 0))
         ));
         let mut platform = FakePlatform::new();
-        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
+        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]).unwrap());
         assert!(matches!(
             check_user(&mut platform, missing, 10, 0),
             Err(UserCheckError::MissingProgram("fault"))
@@ -2730,11 +2752,36 @@ mod tests {
             check_stress(&mut platform, initrd(), 10),
             Err(UserCheckError::Unexpected(22, Some(UserOutcome::Exited(1))))
         ));
-        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
+        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]).unwrap());
         assert!(matches!(
             check_stress(&mut FakePlatform::new(), missing, 10),
             Err(UserCheckError::MissingProgram("stress"))
         ));
+    }
+
+    #[test]
+    fn too_little_memory_for_the_services_stops_the_machine() {
+        const SMALL: [MemoryRegion; 1] = [MemoryRegion {
+            start: 1 << 20,
+            pages: 256,
+            kind: MemoryKind::Usable,
+        }];
+        let mut platform = FakePlatform::with_memory(&SMALL);
+        boot(&mut platform, "").unwrap();
+        assert!(platform.stopped);
+        assert!(platform.console.contains(
+            "adkos: stopped: not enough memory: input needs 188 KiB to start, \
+             its share of the 1020 KiB free is 0 KiB\n"
+        ));
+        assert!(!platform.console.contains("drivers started"));
+        assert!(!platform.console.contains("adkos: idle"));
+        let services = [INPUT, SHELL, FILES, USERS];
+        assert!(
+            !platform
+                .launched
+                .iter()
+                .any(|entry| services.contains(&entry.0))
+        );
     }
 
     #[test]
@@ -3046,27 +3093,6 @@ mod tests {
     }
 
     #[test]
-    fn boot_services_split_the_free_memory_past_the_reserve() {
-        let ids = [SHELL, FILES, USERS, NET, INPUT];
-        let alone = process::Quota {
-            programs: 0,
-            ..SERVICE
-        };
-        let kernel = process::RESERVE_PAGES
-            + process::kernel_pages(SERVICE)
-            + 4 * process::kernel_pages(alone);
-        let records = 2304 / process::RECORDS_PER_PAGE;
-        let free = kernel + 2304 + records;
-        let pages = ids.map(|id| service(free, &ids, id).pages);
-        assert_eq!(pages, [1024, 512, 512, 128, 128]);
-        assert_eq!(pages.iter().sum::<u64>(), 2304);
-        assert_eq!(service(free, &ids, SHELL).handles, SERVICE.handles);
-        assert_eq!(service(free, &ids, SHELL).programs, SERVICE.programs);
-        assert_eq!(service(free, &ids, FILES).programs, 0);
-        assert_eq!(service(kernel, &ids, SHELL).pages, 0);
-    }
-
-    #[test]
     fn memory_registers_are_sized_then_enabled() {
         let pci = process::Pci {
             bus: 0,
@@ -3287,7 +3313,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
@@ -3325,7 +3351,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: Some(process::Display {
@@ -3367,7 +3393,7 @@ mod tests {
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
-            initrd: keep(adkos_initrd::archive(&[])),
+            initrd: keep(adkos_initrd::archive(&[]).unwrap()),
             program_keys: &[],
             base_slot: 0,
             display: None,
@@ -3468,7 +3494,7 @@ mod tests {
                 &mut platform,
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
-                None,
+                true,
                 (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
@@ -3481,6 +3507,21 @@ mod tests {
                     .console
                     .contains("adkos: driver xhci for 00:04.0 process=17 isolated=")
             );
+        }
+    }
+
+    #[test]
+    fn unproven_tpm_mode_warns_and_keeps_strict_dma() {
+        for iommu in [None, Some(vec![4])] {
+            let mut platform = FakePlatform {
+                iommu,
+                ..FakePlatform::new()
+            };
+            let unproven = Some(adkos_bootinfo::UNPROVEN_TPM);
+            apply_mode(&mut platform, Mode::Normal, unproven).unwrap();
+            assert!(platform.dma == DmaRules::Strict);
+            assert!(platform.console.contains(UNPROVEN_TPM_WARNING));
+            assert!(!platform.console.contains(NO_IOMMU_WARNING));
         }
     }
 
@@ -3526,7 +3567,7 @@ mod tests {
                 &mut platform,
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
-                None,
+                true,
                 (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
@@ -3573,10 +3614,51 @@ mod tests {
         };
         give_registers(&mut platform, &functions[0], PROBE_REGISTERS);
         let claims = &mut pci::Claims::new(&[], Vec::new());
-        let claimed = claim_probe(&mut platform, claims, &functions);
-        protect(&mut platform, claims, &[], claimed, (true, None));
+        if let Some((pci, base)) = claim_probe(&mut platform, claims, &functions) {
+            probe_isolation(&mut platform, pci, base);
+        }
         let scenarios = cfg!(feature = "scenarios");
         assert_eq!(platform.probed_at, scenarios.then_some(PROBE_REGISTERS));
+    }
+
+    /// A USB controller beside the probe, in its IOMMU group, is put in a
+    /// domain only after the probe ran, or the probe could not get one.
+    #[test]
+    fn the_dma_probe_runs_before_any_device_is_put_in_a_domain() {
+        let mut platform = FakePlatform::new();
+        let xhci = 2_u32 << 11;
+        add_xhci(&mut platform, xhci);
+        platform.config.insert(0x8000_0004 | xhci, 0x0006);
+        platform.config.insert(0x8000_0010 | xhci, 0xfebd_0000);
+        platform.masks.insert(0x8000_0010 | xhci, 0xffff_c000);
+        give_registers(&mut platform, &dma_probe_at(3), PROBE_REGISTERS);
+        platform.iommu = Some(vec![2, 3]);
+        platform.probe = Some((true, true));
+        platform.user_flaw = Some(UserFlaw::Running);
+        let names = ["input", "shell", "selftest", "xhci"];
+        let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
+        let boot = Boot {
+            memory: &MEMORY,
+            command_line: SELFTEST_OPTION,
+            initrd: keep(adkos_initrd::archive(&files).unwrap()),
+            program_keys: &[],
+            base_slot: 0,
+            display: None,
+            hardware: None,
+            machine: &[],
+            clock: None,
+            release: None,
+            secure_boot: None,
+            event_log: &[],
+            loader: &[],
+            install_image: false,
+            install_mode: Some(adkos_bootinfo::STRICT),
+            serial: None,
+        };
+        start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
+        assert!(platform.isolations > 0);
+        let scenarios = cfg!(feature = "scenarios");
+        assert_eq!(platform.isolated_when_probed, scenarios.then_some(0));
     }
 
     #[test]
@@ -3659,11 +3741,12 @@ mod tests {
                 ..FakePlatform::new()
             };
             platform.config.insert(command, 0x0010_0002);
+            let trusted = probe_isolation(&mut platform, &probe, PROBE_REGISTERS);
             let (isolated, _) = protect(
                 &mut platform,
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
-                Some((&probe, PROBE_REGISTERS)),
+                trusted,
                 (true, None),
             );
             let distrusted = probed.is_none_or(|(_, blocked)| !blocked);
@@ -3701,11 +3784,12 @@ mod tests {
             ..FakePlatform::new()
         };
         platform.config.insert(command, 0x0010_0002);
+        let trusted = probe_isolation(&mut platform, &probe, PROBE_REGISTERS);
         protect(
             &mut platform,
             &mut pci::Claims::new(&[], Vec::new()),
             &[(1, process::Object::Console, disk)],
-            Some((&probe, PROBE_REGISTERS)),
+            trusted,
             (true, None),
         );
         assert!(platform.config[&command] & 4 != 0);
@@ -3737,7 +3821,7 @@ mod tests {
             };
             let hardware = [(BLOCK, process::Object::Console, disk)];
             let claims = &mut pci::Claims::new(&[], Vec::new());
-            let (isolated, _) = protect(&mut platform, claims, &hardware, None, (true, None));
+            let (isolated, _) = protect(&mut platform, claims, &hardware, true, (true, None));
             assert_eq!(isolated, 0);
             assert!(
                 platform
@@ -3774,7 +3858,7 @@ mod tests {
                 &mut platform,
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
-                None,
+                true,
                 (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);

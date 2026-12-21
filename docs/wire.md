@@ -17,13 +17,15 @@ are served on it when their drivers come.
 A message is a 16-byte header followed by a body, at most 4096 bytes in all.
 Handles travel beside the bytes, never inside them. The format allows at most
 16 per message (`MAX_HANDLES`), enough for any call; the kernel carries one
-handle per message today. Every integer is little-endian.
+handle per message today. Every integer is little-endian; `ci-full` runs
+the tests of the format libraries on a big-endian target (`cargo xtask
+big-endian`).
 
 | Bytes  | Field                                                                 |
 |--------|-----------------------------------------------------------------------|
 | 0..2   | header version, `u16`, always 2                                       |
 | 2..4   | kind, `u16`: 0 request, 1 response, 2 event, 3 error                  |
-| 4..8   | protocol identifier, `u32`, from `idl/registry`                       |
+| 4..8   | protocol identifier, `u32`, from `idl/registry`, or `0xE000_0000`     |
 | 8..12  | method ordinal, `u32`                                                 |
 | 12..16 | transaction, `u32`: pairs a response or error with its request        |
 
@@ -38,6 +40,7 @@ common codes below. A decoder refuses any other header version or kind.
 | `0xFFFF_0001` | the request did not decode                      |
 | `0xFFFF_0002` | the two ends share no level                     |
 | `0xFFFF_0003` | a `hello` came after the channel's level was fixed |
+| `0xFFFF_0004` | the `hello` named another protocol, or none on a named one |
 
 ## Body
 
@@ -56,7 +59,7 @@ no padding and no alignment.
 | `T?`           | one byte, 0 absent or 1 present, then `T` if present            |
 | `union`        | ordinal `u32` of the variant, then its value                    |
 | `struct`       | its fields in order                                             |
-| `handle`       | index `u32` in the message's handles                            |
+| `handle<K>`    | index `u32` in the message's handles                            |
 
 Handle indices count up from 0 in the order the handles appear in the body,
 and every handle sent must appear exactly once. So each value has exactly one
@@ -81,7 +84,11 @@ A base keeps every released level for at least five years after the level
 that replaces it ([updates](updates.md#protocol-compatibility)).
 
 - **Negotiation.** The first message on a channel is the control method
-  `hello` (ordinal `0xFFFF_0000`, body: lowest and highest level, both `u32`).
+  `hello` (ordinal `0xFFFF_0000`, body: lowest and highest level, both `u32`,
+  then a presence byte, 0 or 1, and when it is 1 the name of a third-party
+  protocol as `string<96>`, see Identifiers). This layout is fixed at the
+  first public release and never changes after it: anything a later client
+  needs to say first is another control method.
   The server answers with the highest level both support (one `u32`), or with
   error `0xFFFF_0002`. Both ends then use that level for the life of the
   channel. A client that sends no `hello` speaks the protocol's first level.
@@ -89,7 +96,8 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   or a second one, gets error `0xFFFF_0003`, and a `hello` that fails fixes
   nothing. Servers keep the level of each channel in
   `adkos_wire::control::Session`, which the user runtime's
-  `protocol::accept` uses.
+  `protocol::accept` uses with the `Speaks` (levels and name) of the
+  server.
 - **Layout by level.** Fields are only ever added at the end of a struct or a
   parameter list, with a higher `@since`. At level L a field from a later
   level is left out when encoding and takes its default value when decoding.
@@ -107,7 +115,18 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   the base is removed in place, and its ordinal or value is never given
   again.
 - **Identifiers.** `idl/registry` lists every protocol identifier ever given,
-  and an identifier is never reused. `0xF000_0000` and up are kept for tests.
+  and an identifier is never reused. The base's own protocols take an
+  identifier below `0xE000_0000`. A third-party protocol needs no number
+  from the project: it is named by a reverse domain its author controls
+  (`protocol greeter = "dev.adkos.example.greeter" @since(1)`, written as a
+  [capsule identifier](naming.md#capsules) is, at most 96 bytes), every
+  header carries `0xE000_0000` (`adkos_wire::NAMED`), and the generated
+  `NAME` goes in its `hello`. A server of a named protocol answers every
+  request before a `hello` that names it, and a `hello` with another name or
+  none, with error `0xFFFF_0004`, so a client never speaks one protocol to a
+  server of another. `0xE000_0001` to `0xEFFF_FFFF` are kept, and
+  `0xF000_0000` and up are kept for tests. In this repository only test
+  protocols (`libs/protocols/*.adl`) may be named.
   Method ordinals are written in the IDL; `0xFFFF_0000` and up are kept for
   control methods.
 
@@ -131,7 +150,7 @@ protocol file = 5 @since(0) {
 
     union Where {
         @1 path: string<MAX_NAME>;
-        @2 handle: handle;
+        @2 handle: handle<file>;
     }
 
     /// Lists a directory.
@@ -157,6 +176,18 @@ those that move handles, travel only on the channel. The generator adds
 `LANE`, the listed ordinals, and `on_lane(method)`, which a server uses to
 refuse the rest when they arrive on the lane.
 
+A handle names what it must refer to: `handle<memory>` for shared memory,
+`handle<channel>` for a channel of any protocol, `handle<p>` for a channel
+that speaks protocol `p` (another protocol generated with it, or itself),
+and a bare `handle` for any object. The wire carries the same index for all
+of them. In the generated Rust the kind is part of the type,
+`adkos_wire::Handle<K>`, so a field of one kind cannot take a handle typed
+as another; `Handle::new` still gives any number any kind, so for now the
+kind states what a field expects rather than proving it. The kernel checks
+an object's class when it is used, not when it moves, and `hello` checks the
+protocol a channel speaks; a received handle's kind and rights are not yet
+checked when it arrives ([debt](debt.md)).
+
 Types are `CamelCase`, everything else `snake_case`, constants `UPPER_CASE`.
 A type must be declared before it is used, so no type can contain itself and
 decoding depth is bounded. `///` comments become documentation in the
@@ -166,7 +197,9 @@ every rule above and reports the line and column of the first one broken.
 
 ## Generated Rust
 
-For each protocol, `libs/protocols/src/<name>.rs` has `PROTOCOL`, one constant per
+For each protocol, `libs/protocols/src/<name>.rs` has `PROTOCOL`,
+`Endpoint` (the kind of a channel that speaks it, for
+`adkos_wire::Handle<Endpoint>`), one constant per
 method ordinal, one type per declaration, a `<Method>Request`,
 `<Method>Response` and `<Event>Event` type per method, and the enums `Request`
 and `Event` that decode a message by its ordinal and encode it with its
