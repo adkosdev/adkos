@@ -43,7 +43,7 @@ use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use adkos_report::records;
 use arch::layout::REGISTERS_START;
-use arch::{Serial, halt};
+use arch::{Arch, Serial, Timer, halt};
 use user::System;
 
 /// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
@@ -179,7 +179,7 @@ impl Platform for Machine {
     }
 
     fn ticks(&self) -> u64 {
-        arch::ticks()
+        Arch::ticks()
     }
 
     fn milliseconds(&self) -> u64 {
@@ -315,7 +315,7 @@ impl Platform for Machine {
 /// Milliseconds since the timer started: the architecture's counter, or, where it cannot keep
 /// the time, the timer's ticks, which miss the time a CPU does not run.
 fn clock() -> u64 {
-    arch::milliseconds().unwrap_or_else(|| arch::ticks().saturating_mul(MILLISECONDS_PER_TICK))
+    Arch::milliseconds().unwrap_or_else(|| Arch::ticks().saturating_mul(MILLISECONDS_PER_TICK))
 }
 
 const TIMER_HZ: u32 = 100;

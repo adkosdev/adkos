@@ -144,8 +144,12 @@ on the one below:
    `Iommu`, `Entropy` and `EarlyConsole`, with atomics and barriers. Adding an
    architecture means implementing these traits and nothing else. The traits
    live in `core/src/arch/traits.rs`, and each architecture implements them
-   on its own `Arch` type; `Entropy` is there today, and the others replace
-   the layer's `x86_64` functions one by one.
+   on its own `Arch` type; `Entropy` and `Timer` are there today, and the
+   others replace the layer's `x86_64` functions one by one. Starting the
+   timer and the clock still takes `x86_64` inputs (the ACPI power
+   management timer, the counter's reported rate), so those stay layer
+   functions until boot information reaches the layer in one form for
+   every architecture.
 2. **Platform discovery** (a device manager in user space; the kernel only
    reads what it needs to boot, such as CPUs and interrupt controllers): turns
    firmware descriptions into
