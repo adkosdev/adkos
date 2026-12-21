@@ -38,6 +38,7 @@ to a disk time out.
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
+| `weekly-count` | every Monday at 05:23 UTC | `.github/scripts/weekly-count.mjs` over the last seven days of `ci-full` in the merge queue and on the schedule | a few minutes |
 
 `ci-fast` and `ci-full` are the required checks for merging into `main`.
 Pull requests enter `main` through GitHub's merge queue, which runs both
@@ -165,7 +166,13 @@ nights the history holds.
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
 under KASAN and the long property tests, then runs cargo mutants over the files listed in
 `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer or KASAN
-report, an undetected mutant or a timeout. Equivalent mutants are excluded by
+report, an undetected mutant or a timeout. It also goes red when a fuzz
+target reaches a tenth fewer code edges than the night before: libFuzzer
+reports the edges of each run, and the night keeps them in
+`target/nightly/fuzz-coverage.tsv`, cached from night to night, also after a night that failed. The
+corpus only grows, so a fall means the target or the code it attacks
+changed, for instance a new check that the inputs no longer get past; the
+night after compares with the new number. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
 green; editing one of those lines turns it red until its entry is checked. The
 report is kept as an artifact of the run. One run goes at a time: a scheduled
@@ -194,6 +201,17 @@ request could run its own code on that machine.
   that is not kept yet, as the `.crate` checked against the lock's SHA-256,
   to the `sources-*` releases (see [dependencies](dependencies.md#sources-archive)).
   It only downloads; no crate's code runs there.
+- `weekly-count` may read the runs and their checks. It counts two signs of a
+  test that does not give the same answer twice: the `retried` warnings that
+  `cargo xtask timing` leaves on the `timing` job for each measurement it had
+  to repeat, by test, and the runs of `ci-full` that failed in the merge
+  queue, where every pull request has already passed `ci-full` once, by the
+  job that failed and with the pull request and the run of each. It writes
+  the count to its log and to the summary of its run, and never fails on
+  what it counts. It asks the API once for each run's commit and once
+  more for each failed run, about 450 requests in a week of 375 runs, of the
+  1000 an hour that the workflows of the repository share; the API lists at
+  most 1000 runs for each of the two events.
 - `contribution-gate` may comment on and close pull
   requests. Every 15 minutes it runs from `main` over the open pull
   requests, reads them only through the API and never checks out their code.
