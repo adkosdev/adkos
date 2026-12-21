@@ -82,7 +82,7 @@ fn ungated(text: &str) -> Vec<usize> {
 }
 
 /// The attributes written at the start of `line`, and what follows them.
-fn split_attributes(line: &str) -> (Vec<&str>, &str) {
+pub(crate) fn split_attributes(line: &str) -> (Vec<&str>, &str) {
     let mut attributes = Vec::new();
     let mut rest = line;
     while rest.starts_with("#[") {
@@ -135,7 +135,10 @@ fn declared_module(item: &str) -> Option<String> {
 
 /// The lines just above `index` that belong to its attributes: each opens with `#[`, closes
 /// one with `]` or lies inside one; a blank line, a comment or code ends them.
-fn attributes_above<'a>(lines: &'a [&'a str], index: usize) -> impl Iterator<Item = &'a str> {
+pub(crate) fn attributes_above<'a>(
+    lines: &'a [&'a str],
+    index: usize,
+) -> impl Iterator<Item = &'a str> {
     let mut unclosed = 0_usize;
     lines[..index]
         .iter()

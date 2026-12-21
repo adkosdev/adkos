@@ -68,12 +68,17 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/process/tests.rs::outside_test_mode_a_childs_end_is_told_only_to_its_parent`,
   `scenario keeps_the_serial_port_quiet`.
 - Outside test mode the image that ships ignores the test boot options, so a written
-  ESP cannot make it fault on purpose, run the stress check or open the
-  `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
+  ESP cannot make it fault on purpose or run the stress check:
+  `kernel/src/lib.rs::test_options_need_test_mode`.
+- The image that ships opens no `echo` port, test mode included: it does not
+  carry `echo`, and its kernel takes the option only in the `scenarios` build:
+  `kernel/src/lib.rs::the_image_that_ships_serves_no_echo_even_in_test_mode`,
+  `kernel/src/lib.rs::only_the_scenarios_build_serves_echo`.
 - Outside test mode the launcher starts none of the test programs of the
   boot archive, only signed programs from disk; the image that ships leaves
-  `shout`, `fetch` and `crowd` out of the archive:
-  `kernel/src/process/tests.rs::outside_test_mode_no_test_program_is_launched`.
+  `shout`, `fetch`, `crowd` and `echo` out of the archive:
+  `kernel/src/process/tests.rs::outside_test_mode_no_test_program_is_launched`,
+  `xtask/src/build.rs::an_image_that_ships_holds_no_program_only_the_scenarios_run`.
 - Each `xhci` serves the reports zone on a channel of its own, so no two
   drivers answer on one channel (`selftest` saves to the first channel that
   serves a zone, so a stick on an earlier controller still takes the report):

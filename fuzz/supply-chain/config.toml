@@ -43,6 +43,11 @@ dependency-criteria = { crabgrind = [], hax-lib = [] }
 [policy."libcrux-sha3:0.0.13"]
 dependency-criteria = { hax-lib = [] }
 
+[[exemptions.argon2]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto's Argon2id; no public audit and none imported, read before it shipped; checked against the reference implementation (argon2-cffi) over 336 costs and lengths"
+
 [[exemptions.autocfg]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
@@ -50,6 +55,16 @@ criteria = "safe-to-deploy"
 [[exemptions.base16ct]]
 version = "1.0.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.base64ct]]
+version = "1.8.3"
+criteria = "safe-to-deploy"
+notes = "Pulled by argon2; only its parameter-string parsing reaches its unsafe code, which adkos never calls; no imported audit"
+
+[[exemptions.blake2]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "Pulled by argon2 as its BLAKE2b; no imported audit, read before it shipped; Argon2id's reference outputs check it"
 
 [[exemptions.block-buffer]]
 version = "0.12.2"

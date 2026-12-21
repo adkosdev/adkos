@@ -16,7 +16,7 @@
 //! can write it. The loader needs no MAC, as the firmware checks every
 //! signature; `users` checks it before it trusts what it staged.
 //!
-//! Attack: pending LF-11, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 
 use alloc::vec::Vec;
 

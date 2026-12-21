@@ -1,11 +1,13 @@
 //! The size budget: no source file may pass [`FILE_LINES`] code lines (the
 //! few already past it may not pass their limit in [`OVERSIZED`], which only
-//! goes down), and the kernel's code lines and the workspace's `unsafe`
-//! sites may not grow without a reason. `cargo xtask size --since <rev>`
-//! counts both at the merge base of `HEAD` and `<rev>`, and in the working
-//! tree, and fails when one
-//! grew, unless a commit after that base says why in a line of its message
-//! body: `Size: <why>` for the kernel, `Unsafe: <why>` for `unsafe`. Each
+//! goes down), and the kernel's code lines, the programs' code lines and the
+//! workspace's `unsafe` sites may not grow without a reason. The programs of
+//! `user/src/bin` have no host tests of their own, so their code is moved into
+//! libraries with tests rather than grown. `cargo xtask size --since <rev>`
+//! counts all three at the merge base of `HEAD` and `<rev>`, and in the
+//! working tree, and fails when one grew, unless a commit after that base
+//! says why in a line of its message body: `Size: <why>` for the kernel,
+//! `Programs: <why>` for the programs, `Unsafe: <why>` for `unsafe`. Each
 //! crate's `unsafe` blocks only go down, unless a commit names the queue
 //! row that approved one more (`crate::unsafe_ratchet`).
 //! Measuring each change against its own base keeps every limit out of the
@@ -20,6 +22,7 @@ use std::process::Command;
 use crate::Result;
 
 const KERNEL_CRATES: &[&str] = &["core/src", "kernel/src", "libs/iommu/src"];
+const PROGRAMS: &str = "user/src/bin";
 const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "fuzz"];
 const UNSAFE_FORMS: &[&str] = &["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
 const TEST_MODULES: &[&str] = &["tests", "fuzz", "proofs"];
@@ -37,6 +40,11 @@ const KERNEL: Budget = Budget {
     name: "kernel",
     unit: "code lines",
     key: "Size:",
+};
+const PROGRAM_LINES: Budget = Budget {
+    name: "programs",
+    unit: "code lines",
+    key: "Programs:",
 };
 const UNSAFE: Budget = Budget {
     name: "unsafe",
@@ -56,9 +64,9 @@ const OVERSIZED: &[(&str, usize)] = &[
     ("user/src/bin/users.rs", 2_800),
 ];
 
-/// Fails on a file past its line limit, then prints the kernel's code lines
-/// and the `unsafe` sites; with `since`, fails when either grew past the
-/// base without a reason.
+/// Fails on a file past its line limit, then prints the kernel's and the
+/// programs' code lines and the `unsafe` sites; with `since`, fails when one
+/// grew past the base without a reason.
 pub fn check(workspace: &Path, since: Option<&str>) -> Result {
     let oversized = oversized(workspace)?;
     if !oversized.is_empty() {
@@ -67,8 +75,8 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
     let now = counts(workspace)?;
     let Some(since) = since else {
         println!(
-            "size: kernel {} code lines, unsafe {} sites",
-            now.kernel_lines, now.unsafe_sites
+            "size: kernel {} code lines, programs {} code lines, unsafe {} sites",
+            now.kernel_lines, now.program_lines, now.unsafe_sites
         );
         return Ok(());
     };
@@ -82,6 +90,7 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
     let mut problems = Vec::new();
     let budgets = [
         (KERNEL, before.kernel_lines, now.kernel_lines),
+        (PROGRAM_LINES, before.program_lines, now.program_lines),
         (UNSAFE, before.unsafe_sites, now.unsafe_sites),
     ];
     for (budget, before, now) in budgets {
@@ -106,24 +115,26 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
 #[derive(Debug, PartialEq)]
 struct Counts {
     kernel_lines: usize,
+    program_lines: usize,
     unsafe_sites: usize,
     unsafe_blocks: std::collections::BTreeMap<String, usize>,
 }
 
 fn counts(tree: &Path) -> Result<Counts> {
     Ok(Counts {
-        kernel_lines: kernel_lines_under(tree)?,
+        kernel_lines: code_lines_under(tree, KERNEL_CRATES)?,
+        program_lines: code_lines_under(tree, &[PROGRAMS])?,
         unsafe_sites: unsafe_sites_under(tree)?,
         unsafe_blocks: crate::unsafe_ratchet::blocks_by_crate(tree, SOURCE_ROOTS)?,
     })
 }
 
-/// The code lines of the kernel's source files under `tree`, without test
-/// and proof modules.
-fn kernel_lines_under(tree: &Path) -> Result<usize> {
+/// The code lines of the source files in `directories` of `tree`, without
+/// test and proof modules.
+fn code_lines_under(tree: &Path, directories: &[&str]) -> Result<usize> {
     let mut lines = 0;
-    for crate_path in KERNEL_CRATES {
-        for file in rust_files_if_any(&tree.join(crate_path))? {
+    for directory in directories {
+        for file in rust_files_if_any(&tree.join(directory))? {
             if !is_test_file(file.strip_prefix(tree)?) {
                 lines += code_lines(&fs::read_to_string(&file)?);
             }
@@ -526,6 +537,16 @@ mod tests {
             verdict(&KERNEL, 10, 11, "Add a driver\n\nSize: the driver\n"),
             Ok("kernel 11 code lines (+1), allowed by: the driver".into())
         );
+        assert!(verdict(&PROGRAM_LINES, 10, 11, "Add a command\n\nSize: it\n").is_err());
+        assert_eq!(
+            verdict(
+                &PROGRAM_LINES,
+                10,
+                11,
+                "Add a command\n\nPrograms: its parser\n"
+            ),
+            Ok("programs 11 code lines (+1), allowed by: its parser".into())
+        );
     }
 
     #[test]
@@ -564,12 +585,18 @@ mod tests {
             tree.join("kernel/src/a.rs"),
             "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n",
         )?;
+        fs::create_dir_all(tree.join("user/src/bin"))?;
+        fs::write(
+            tree.join("user/src/bin/p.rs"),
+            "fn main() {}\n// a comment\nfn b() {}\n",
+        )?;
         let counted = counts(&tree);
         fs::remove_dir_all(&tree)?;
         assert_eq!(
             counted?,
             Counts {
                 kernel_lines: 2,
+                program_lines: 2,
                 unsafe_sites: 2,
                 unsafe_blocks: [("kernel".to_owned(), 1)].into()
             }
