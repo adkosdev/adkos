@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -68,6 +68,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     ("boots_without_acpi", boots_without_acpi),
+    (
+        "drives_more_than_four_usb_controllers",
+        drives_more_than_four_usb_controllers,
+    ),
     (
         "enforces_the_base_security_floor",
         enforces_the_base_security_floor,
@@ -2044,6 +2048,106 @@ fn uses_the_network(session: &mut Session) -> Result {
     Err("no udp echo from the guest".into())
 }
 
+/// How long the connection kept through the drop may take to echo once the
+/// link is back, as QEMU's side retransmits what was sent while it was out.
+const LINK_BACK_TIME: Duration = Duration::from_secs(60);
+/// What the connection kept through the drop sends while the link is out.
+const SENT_DURING_THE_DROP: &[u8] = b"sent during the drop";
+
+/// Boots in test mode, where a legacy virtio network card gets DMA until
+/// the modern transport is driven, sees the UDP echo answer, opens a TCP
+/// connection whose echo answers once, and pulls the network cable for
+/// `down`: the echo stays silent meanwhile, and the connection sends.
+/// Once the cable is back, the UDP echo answers again, the connection
+/// either echoes what it sent or ends with an error within
+/// [`LINK_BACK_TIME`], never hangs, and a new connection streams; no
+/// process is killed or restarted from the drop on, and nothing faults.
+pub fn reconnects_after_the_link_drops(machine: Machine, down: Duration) -> Result {
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest echo\n")?;
+    let mut session = machine.legacy_virtio().boot()?;
+    session.expect("says echo listening on tcp and udp port 7")?;
+    echoes_udp(&session)?;
+    let mut connection = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
+    connection.set_read_timeout(Some(LINK_BACK_TIME))?;
+    echoes_on(&mut connection, b"before the drop")?;
+    let ended_before = processes_ended(&session);
+    session.monitor("set_link net off")?;
+    let pulled = Instant::now();
+    connection.write_all(SENT_DURING_THE_DROP)?;
+    no_echo(&session)?;
+    thread::sleep(down.saturating_sub(pulled.elapsed()));
+    session.monitor("set_link net on")?;
+    session.allow(down + 2 * LINK_BACK_TIME);
+    echoes_udp(&session)?;
+    echoes_or_ends(&mut connection)?;
+    stream_once(&mut session)?;
+    if processes_ended(&session) != ended_before {
+        return Err("a process was killed or restarted while the link was out".into());
+    }
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
+/// `connection` echoes `sent` whole.
+fn echoes_on(connection: &mut TcpStream, sent: &[u8]) -> Result {
+    connection.write_all(sent)?;
+    let mut answer = vec![0; sent.len()];
+    connection.read_exact(&mut answer)?;
+    if answer == sent {
+        Ok(())
+    } else {
+        Err(format!("tcp echo answered {answer:?}").into())
+    }
+}
+
+/// The connection kept through the drop, within [`LINK_BACK_TIME`],
+/// echoes [`SENT_DURING_THE_DROP`] whole, or ends with an error after
+/// echoing only its first bytes, or closes before it echoes a byte. A wrong
+/// echo fails, and so do a close in the middle of the echo and a connection
+/// that stays silent.
+fn echoes_or_ends(connection: &mut TcpStream) -> Result {
+    let deadline = Instant::now() + LINK_BACK_TIME;
+    let mut answer = Vec::new();
+    let mut chunk = [0; 64];
+    while answer.len() < SENT_DURING_THE_DROP.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        connection.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+        match connection.read(&mut chunk) {
+            Ok(0) if answer.is_empty() => return Ok(()),
+            Ok(0) => return Err(format!("the kept connection closed after {answer:?}").into()),
+            Ok(len) => answer.extend_from_slice(&chunk[..len]),
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Err(format!("the kept connection hung for {LINK_BACK_TIME:?}").into());
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+        if !SENT_DURING_THE_DROP.starts_with(&answer) {
+            return Err(format!("the kept connection echoed {answer:?}").into());
+        }
+    }
+    Ok(())
+}
+
+/// The UDP echo answers within [`ECHO_ATTEMPTS`] tries.
+fn echoes_udp(session: &Session) -> Result {
+    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let mut answer = [0; 64];
+    let echo = ("127.0.0.1", session.echo_port()?);
+    for _ in 0..ECHO_ATTEMPTS {
+        socket.send_to(b"hello adkos", echo)?;
+        if let Ok(len) = socket.recv(&mut answer) {
+            return if &answer[..len] == b"hello adkos" {
+                Ok(())
+            } else {
+                Err(format!("udp echo answered {:?}", &answer[..len]).into())
+            };
+        }
+    }
+    Err("no udp echo from the guest".into())
+}
+
 fn no_echo(session: &Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
@@ -2464,6 +2568,54 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.sees("adkos: process 26 says xhci first key")?;
     session.sees("adkos: process 9 says > get sys mem free")?;
     session.reject("panic")
+}
+
+/// The process ids of the `xhci` drivers of
+/// [`drives_more_than_four_usb_controllers`], in the order of their
+/// controllers: the fifth, 29, has the keyboard.
+const USB_DRIVERS: [u32; 7] = [17, 26, 27, 28, 29, 30, 31];
+
+/// Six USB controllers each get their driver, and a keyboard on the fifth
+/// types into the shell. Two more are function 2 of a device whose function
+/// 1 is missing: the one beside the sixth controller shares its IOMMU group,
+/// which that controller's driver holds, so it gets none; the one beside a
+/// device no driver takes gets its own.
+fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "qemu-xhci,id=usb1")
+        .option("-device", "qemu-xhci,id=usb2")
+        .option("-device", "qemu-xhci,id=usb3")
+        .option("-device", "qemu-xhci,id=usb4")
+        .option("-device", "qemu-xhci,id=keyboard")
+        .option("-device", "usb-kbd,bus=keyboard.0")
+        .option(
+            "-device",
+            "qemu-xhci,id=shared,addr=0x10.0,multifunction=on",
+        )
+        .option("-device", "qemu-xhci,id=past,addr=0x10.2")
+        .option("-device", "pci-testdev,addr=0x11.0,multifunction=on")
+        .option("-device", "qemu-xhci,id=alone,addr=0x11.2")
+        .boot()?;
+    session.sees("adkos: pci 00:10.2 1b36:000d class=0c03")?;
+    session.sees("adkos: pci 00:11.2 1b36:000d class=0c03")?;
+    session.sees("adkos: driver xhci for 00:11.2 ")?;
+    for id in USB_DRIVERS {
+        session.sees(&format!("adkos: process {id} says xhci ok ports=8"))?;
+    }
+    session.sees("adkos: process 29 says xhci keyboard port=")?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.press_keys("get sys mem free\n")?;
+    session.sees("adkos: process 29 says xhci first key")?;
+    session.sees("adkos: process 9 says > get sys mem free")?;
+    session.reject("adkos: driver xhci for 00:10.2 ")?;
+    session.reject("panic")?;
+    let driven = session.saw_all("adkos: driver xhci for ").count();
+    if driven == USB_DRIVERS.len() {
+        Ok(())
+    } else {
+        Err(format!("{driven} xhci drivers started, not {}", USB_DRIVERS.len()).into())
+    }
 }
 
 /// Booted from an install image, a disk with a base slot but no data
