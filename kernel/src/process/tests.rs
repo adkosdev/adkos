@@ -12,6 +12,7 @@ mod launch_limits;
 
 /// The system as host tests build it, on standard mutexes.
 type System = super::System<crate::lock::host::Host>;
+mod entropy;
 mod message_slots;
 mod quotas;
 

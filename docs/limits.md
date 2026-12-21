@@ -48,13 +48,13 @@ counts in [Known debt](debt.md#known-debt).
 | Program headers of one ELF image | `libs/elf/src/lib.rs::MAX_PROGRAM_HEADERS` | Not tested yet |
 | Bytes of one file the initrd writer accepts, what a ustar size field holds | `libs/initrd/src/lib.rs::MAX_SIZE` | `libs/initrd/src/tests.rs::sizes_up_to_eleven_octal_digits_fit` |
 | Bytes of a user program's image in its address space | `core/src/user.rs::MAX_IMAGE` | Not tested yet |
-| Bytes of entropy in one request | `kernel/src/random.rs::MAX_REQUEST` | Not tested yet |
-| Pages of the TPM's command buffer | `kernel/src/tpm.rs::MAX_BUFFER_PAGES` | Not tested yet |
+| Bytes of entropy in one request | `kernel/src/random.rs::MAX_REQUEST` | `kernel/src/process/tests/entropy.rs::entropy_requests_far_over_the_largest_are_refused_and_the_largest_still_works` |
+| Pages of the TPM's command buffer | `kernel/src/tpm.rs::MAX_BUFFER_PAGES` | `kernel/src/tpm.rs::buffers_far_over_the_largest_are_refused` |
 | Processors the kernel brings up | `core/src/arch/x86_64/gdt.rs::MAX_CPUS` | Not tested yet |
 | Block devices the kernel hands to drivers | `kernel/src/lib.rs::MAX_BLOCKS` | Not tested yet |
-| PCI capabilities walked in one device's list | `kernel/src/pci.rs::MAX_CAPABILITIES` | Not tested yet |
-| PCI capabilities walked to read a switch's topology | `kernel/src/topology.rs::MAX_CAPABILITIES` | Not tested yet |
-| PCI Express extended capabilities walked | `kernel/src/topology.rs::MAX_EXTENDED` | Not tested yet |
+| PCI capabilities walked in one device's list | `kernel/src/pci.rs::MAX_CAPABILITIES` | `kernel/src/pci.rs::a_capability_list_that_loops_is_walked_at_most_its_limit` |
+| PCI capabilities walked to read a switch's topology | `kernel/src/topology.rs::MAX_CAPABILITIES` | `kernel/src/topology/tests.rs::a_capability_list_that_loops_is_walked_at_most_its_limit` |
+| PCI Express extended capabilities walked | `kernel/src/topology.rs::MAX_EXTENDED` | `kernel/src/topology/tests.rs::an_extended_capability_list_that_loops_is_walked_at_most_its_limit` |
 | Highest device address an AMD IOMMU domain maps | `libs/iommu/src/amd.rs::LIMIT` | `libs/iommu/src/amd/tests/limits.rs::a_mapping_may_end_at_the_limit_but_not_pass_it`, `libs/iommu/src/amd/tests/limits.rs::mappings_ten_times_past_the_limit_or_wrapping_are_refused` |
 
 ## Kernel: channels and messages
