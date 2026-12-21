@@ -2,8 +2,6 @@
 //! management timer and whether there is a PS/2 keyboard controller.
 //!
 //! Attack: none, keeps what `adkos_acpi` parsed and attacks there
-//!
-//! Size: at most 30 code lines
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

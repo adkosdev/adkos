@@ -194,12 +194,28 @@ fn message_interrupts_need_a_memory_table() {
         (0x14, 1),
     ]);
     assert_eq!(wide, (Some((0x40, 0x1_febd_3000)), 0x0010_0000));
+    let last = walk(&[(0x40, 0x0011), (0x44, 0x2005), (0x24, 0xfebd_1000)]);
+    let past_io = walk(&[
+        (0x40, 0x0011),
+        (0x44, 0x2001),
+        (0x10, 0xc005),
+        (0x14, 0xfebd_1000),
+    ]);
+    assert_eq!(past_io, (Some((0x40, 0xfebd_3000)), 0x0010_0000));
+    assert_eq!(last, (Some((0x40, 0xfebd_3000)), 0x0010_0000));
     for registers in [
         &[(0x40, 0x0011), (0x44, 0x0006)][..],
         &[(0x40, 0x0011), (0x44, 0x0000), (0x10, 0xc001)],
         &[(0x40, 0x0011), (0x44, 0x0000), (0x10, 0)],
         &[(0x40, 0x0009)],
         &[(0x40, 0x4009)],
+        &[
+            (0x40, 0x0011),
+            (0x44, 0x0001),
+            (0x10, 0xfebd_1004),
+            (0x14, 0xfec0_0000),
+        ],
+        &[(0x40, 0x0011), (0x44, 0x0005), (0x24, 0xfebd_1004)],
     ] {
         assert_eq!(walk(registers), (None, 0x0010_0000), "{registers:x?}");
     }
@@ -396,7 +412,8 @@ fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
     functions[1].vendor = 0x1af4;
     functions[1].id = 0x1042;
     let mut claims = pci::Claims::new(&[], Vec::new());
-    crate::reserve(&mut platform, &mut claims);
+    let present = pci::enumerate(&mut platform, true);
+    crate::reserve(&mut platform, &present, &mut claims);
     assert!(
         !claims.take(0xfebd_0000, 0x1000),
         "the idle function's registers"

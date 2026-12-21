@@ -39,7 +39,8 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     ("boot/src/uefi.rs", 53, BOOTS),
     ("boot/src/usb.rs", 2, "scenario types_on_a_usb_keyboard"),
-    ("boot/src/x86_64.rs", 8, BOOTS),
+    ("boot/src/x86_64.rs", 7, BOOTS),
+    ("boot/src/x86_64/port.rs", 1, BOOTS),
     (
         "core/src/heap.rs",
         5,
@@ -57,7 +58,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         2,
         "scenario isolates_device_dma_with_an_iommu",
     ),
-    ("core/src/scheduler.rs", 10, CPUS),
+    ("core/src/scheduler.rs", 11, CPUS),
     ("core/src/screen.rs", 1, BOOTS),
     ("core/src/sync/lock.rs", 3, CPUS),
     ("core/src/user.rs", 5, PROGRAMS),
@@ -96,6 +97,11 @@ const LEDGER: &[(&str, usize, &str)] = &[
         "core/src/arch/x86_64/speculation.rs",
         8,
         "scenario runs_no_programs_on_a_cpu_without_branch_controls",
+    ),
+    (
+        "core/src/arch/x86_64/steal.rs",
+        1,
+        "scenario stays_idle_on_a_starved_host",
     ),
     ("core/src/arch/x86_64/trampoline.rs", 6, CPUS),
     (

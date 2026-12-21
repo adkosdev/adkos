@@ -1,17 +1,21 @@
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{BufRead, BufReader, Read, Write as _};
+use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write as _};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+use crate::ek::Issuer;
 use crate::{Result, run};
 
 const SHIFT_HOLD_MS: u64 = 20;
+/// How long, in seconds, a busy loop of [`Session::crowd`] runs at most.
+const CROWD_LONGEST: &str = "300";
 const KEY_GAP_MS: u64 = 20;
 pub const SCRATCH_SECTORS: usize = 2048;
 const SCRATCH_PROGRAM: &str = "hello";
@@ -30,10 +34,10 @@ const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
-/// How long the serial port stays quiet once the lines a machine wrote
-/// before a reset or a stop have all arrived; the firmware takes longer to start the
-/// loader again.
-const RESET_SILENCE: Duration = Duration::from_millis(300);
+/// How often a reset is looked for in QEMU's log of CPU resets.
+const RESET_POLL: Duration = Duration::from_millis(10);
+/// How long a running machine must write nothing before [`Session::settle`] stops it.
+const QUIET: Duration = Duration::from_millis(300);
 /// A firmware that wrote nothing to its variables for this long while it
 /// printed nothing is not rewriting them.
 const FIRMWARE_QUIET: Duration = Duration::from_secs(10);
@@ -165,8 +169,10 @@ pub struct Machine {
     scratch: &'static str,
     /// The transport of the ESP, the network card and the other disk.
     virtio: Virtio,
-    /// The TPM's device and the PCR banks swtpm allocates in a new TPM.
-    tpm: Option<(&'static str, &'static str)>,
+    tpm: Option<Tpm>,
+    /// Who certifies a new TPM's endorsement key ([`crate::ek`]), if
+    /// anyone.
+    tpm_issuer: Option<Issuer>,
     installed: bool,
     kept: bool,
     /// Boots OVMF's Secure Boot build, which starts in setup mode with a
@@ -174,9 +180,26 @@ pub struct Machine {
     secure_boot: bool,
     /// A second disk the machine has besides the one it boots.
     other_disk: Option<PathBuf>,
+    /// An error the scratch disk returns, as QEMU's `blkdebug` serves it.
+    disk_error: Option<DiskError>,
     /// The I/O port and PC-AT line of the UART the session reads, which the
     /// SPCR table names; with the second UART, the first goes nowhere.
     console: (u16, u8),
+}
+
+/// A machine's TPM.
+#[derive(Debug, Clone, Copy)]
+struct Tpm {
+    /// QEMU's device.
+    device: &'static str,
+    /// The PCR banks swtpm allocates in a new TPM.
+    banks: &'static str,
+}
+
+impl Tpm {
+    const fn new(device: &'static str, banks: &'static str) -> Self {
+        Self { device, banks }
+    }
 }
 
 impl Machine {
@@ -190,10 +213,12 @@ impl Machine {
             scratch: "nvme,drive=scratch,serial=adkos",
             virtio: Virtio::Legacy,
             tpm: None,
+            tpm_issuer: Some(Issuer::TestCa),
             installed: false,
             kept: false,
             secure_boot: false,
             other_disk: None,
+            disk_error: None,
             console: FIRST_UART,
         }
     }
@@ -332,6 +357,29 @@ impl Machine {
         }
     }
 
+    /// Makes the scratch disk fail as `error` says.
+    pub fn disk_error(self, error: DiskError) -> Self {
+        Self {
+            disk_error: Some(error),
+            ..self
+        }
+    }
+
+    /// The scratch disk's `-drive` option: through `blkdebug` when it fails
+    /// on purpose, with the rules in a file beside the disk.
+    fn scratch_drive_option(&self) -> Result<String> {
+        let disk = escape(&self.scratch_drive()?);
+        let Some(error) = self.disk_error else {
+            return Ok(format!("if=none,id=scratch,format=raw,file={disk}"));
+        };
+        let rules = sibling(&self.esp, "disk-error.conf");
+        fs::write(&rules, error.rules())?;
+        Ok(format!(
+            "if=none,id=scratch,driver=raw,file.driver=blkdebug,file.config={},file.image.filename={disk}",
+            escape(&rules)
+        ))
+    }
+
     /// Boots from the scratch disk a previous boot left, instead of a new one;
     /// an installed disk first gets the ESP image of the ESP directory.
     pub fn kept_disk(self) -> Self {
@@ -347,7 +395,7 @@ impl Machine {
     /// A FIFO TPM with SHA-256 and SHA-384 PCR banks.
     pub fn tpm(self) -> Self {
         Self {
-            tpm: Some(("tpm-tis", "sha256,sha384")),
+            tpm: Some(Tpm::new("tpm-tis", "sha256,sha384")),
             ..self
         }
         .installed()
@@ -366,10 +414,19 @@ impl Machine {
     /// A CRB TPM with only the SHA-256 PCR bank, as many PC TPMs have.
     pub fn crb_tpm(self) -> Self {
         Self {
-            tpm: Some(("tpm-crb", "sha256")),
+            tpm: Some(Tpm::new("tpm-crb", "sha256")),
             ..self
         }
         .installed()
+    }
+
+    /// A new TPM whose endorsement key `issuer` certifies, or nobody; by
+    /// default the test CA does.
+    pub fn certified_by(self, issuer: Option<Issuer>) -> Self {
+        Self {
+            tpm_issuer: issuer,
+            ..self
+        }
     }
 
     pub fn option(mut self, flag: &'static str, value: &'static str) -> Self {
@@ -383,10 +440,11 @@ impl Machine {
 
     pub fn boot(self) -> Result<Session> {
         let tpm = match self.tpm {
-            Some((_, banks)) => Some(start_tpm(&self.esp, banks)?),
+            Some(tpm) => Some(start_tpm(&self.esp, tpm.banks, self.tpm_issuer)?),
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
+        let (console, console_writer) = io::pipe()?;
         let monitor = socket(&self.esp, "monitor")?;
         let resets = reset_log(&monitor);
         let _ = fs::remove_file(&resets);
@@ -395,19 +453,20 @@ impl Machine {
             .args(["-d", "cpu_reset", "-D"])
             .arg(resets)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(console_writer.try_clone()?)
             .stderr(Stdio::piped())
             .spawn()?;
+        let marks = Arc::new(Mutex::new(Some(console_writer)));
         wait_for_monitor(&mut child, &monitor)?;
         let (sender, lines) = mpsc::channel();
-        if let Some(stdout) = child.stdout.take() {
-            forward(stdout, "", sender.clone());
-        }
+        forward(console, "", sender.clone(), None);
         if let Some(stderr) = child.stderr.take() {
-            forward(stderr, "qemu: ", sender);
+            forward(stderr, "qemu: ", sender, Some(Arc::clone(&marks)));
         }
         Ok(Session {
             input: child.stdin.take(),
+            marks,
+            marked: 0,
             monitor,
             child,
             lines,
@@ -591,7 +650,7 @@ impl Machine {
             }))
             .args(self.options_for_accelerator())
             .args(self.console_args(serial)?)
-            .args(if let Some((device, _)) = self.tpm {
+            .args(if let Some(Tpm { device, .. }) = self.tpm {
                 vec![
                     "-chardev".to_owned(),
                     format!(
@@ -608,10 +667,7 @@ impl Machine {
             })
             .args([
                 "-drive".to_owned(),
-                format!(
-                    "if=none,id=scratch,format=raw,file={}",
-                    escape(&self.scratch_drive()?)
-                ),
+                self.scratch_drive_option()?,
                 "-device".to_owned(),
                 self.scratch_device(),
             ]);
@@ -619,9 +675,31 @@ impl Machine {
     }
 }
 
+/// An input/output error a disk returns for every read or every write that
+/// touches one sector: once, as a disk that recovers on a retry, or every
+/// time, as a bad sector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskError {
+    pub write: bool,
+    pub sector: u64,
+    pub once: bool,
+}
+
+impl DiskError {
+    /// The `blkdebug` rules that make the error.
+    fn rules(self) -> String {
+        format!(
+            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\nsector = \"{}\"\nerrno = \"5\"\nonce = \"{}\"\n",
+            if self.write { "write" } else { "read" },
+            self.sector,
+            if self.once { "on" } else { "off" },
+        )
+    }
+}
+
 /// Starts swtpm on the TPM state the machine kept, or on a new TPM with
 /// `banks` allocated.
-fn start_tpm(esp: &Path, banks: &str) -> Result<Child> {
+fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
     let state = sibling(esp, "tpm");
     let socket = socket(esp, "tpm.sock")?;
     if !state.exists() {
@@ -630,6 +708,9 @@ fn start_tpm(esp: &Path, banks: &str) -> Result<Child> {
             .args(["--tpm2", "--pcr-banks", banks, "--tpmstate"])
             .arg(&state)
             .stdout(Stdio::null()))?;
+        if let Some(issuer) = issuer {
+            crate::ek::certify_tpm(esp, issuer)?;
+        }
     }
     let _ = fs::remove_file(&socket);
     let child = Command::new("swtpm")
@@ -859,7 +940,39 @@ fn escape(path: &Path) -> String {
     path.display().to_string().replace(',', ",,")
 }
 
-fn forward(stream: impl Read + Send + 'static, prefix: &'static str, lines: Sender<String>) {
+/// Moves the lines from `lines` into `transcript` until the line `mark`, which it drops with the
+/// empty line a mark ends when nothing was cut short before it.
+fn read_to_mark(
+    lines: &Receiver<String>,
+    mark: &str,
+    deadline: Instant,
+    transcript: &mut Vec<String>,
+) -> std::result::Result<(), RecvTimeoutError> {
+    loop {
+        let line = lines.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+        if line == mark {
+            return Ok(());
+        }
+        if !line.is_empty() {
+            transcript.push(line);
+        }
+    }
+}
+
+/// The writing end of the pipe that carries a machine's console, which xtask holds beside
+/// QEMU: what is written through it lands behind everything QEMU wrote before. It is dropped
+/// once QEMU's standard error closes, as QEMU ends, so that the console's reader still sees
+/// the pipe end.
+type ConsoleMarks = Arc<Mutex<Option<PipeWriter>>>;
+
+/// Sends each line of `stream` to `lines`, after `prefix`; once the stream ends, drops the
+/// writer `closes` holds, if any.
+fn forward(
+    stream: impl Read + Send + 'static,
+    prefix: &'static str,
+    lines: Sender<String>,
+    closes: Option<ConsoleMarks>,
+) {
     thread::spawn(move || {
         let mut reader = BufReader::new(stream);
         let mut buffer = Vec::new();
@@ -869,9 +982,12 @@ fn forward(stream: impl Read + Send + 'static, prefix: &'static str, lines: Send
         {
             let line = printable(&String::from_utf8_lossy(&buffer));
             if lines.send(format!("{prefix}{line}")).is_err() {
-                return;
+                break;
             }
             buffer.clear();
+        }
+        if let Some(marks) = closes {
+            marks.lock().unwrap_or_else(PoisonError::into_inner).take();
         }
     });
 }
@@ -932,7 +1048,7 @@ pub fn printable(raw: &str) -> String {
     text
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Screen {
     width: usize,
     pixels: Vec<u8>,
@@ -972,6 +1088,10 @@ impl Screen {
 pub struct Session {
     child: Child,
     input: Option<ChildStdin>,
+    /// The console's pipe, held beside QEMU so that [`Session::drain`] can mark a place in it.
+    marks: ConsoleMarks,
+    /// How many marks [`Session::drain`] has written.
+    marked: u32,
     monitor: PathBuf,
     lines: Receiver<String>,
     transcript: Vec<String>,
@@ -1049,17 +1169,26 @@ impl Session {
     }
 
     /// Resets the machine as its reset button does and forgets what it wrote
-    /// until then, so that every later check reads the new boot; a line the
-    /// reset cut short may start the new boot's first one. Fails if the boot
-    /// it interrupts had already gone wrong. The machine must be one that
-    /// [`Machine::restarts`].
+    /// until then, so that every later check reads the new boot only. Fails if
+    /// the boot it interrupts had already gone wrong. The machine must be one
+    /// that [`Machine::restarts`].
+    ///
+    /// The machine is stopped and reset before its console is drained, so the
+    /// old boot writes nothing after the mark: QEMU drops a character it still
+    /// held when it resets the UART.
     pub fn reset(&mut self) -> Result {
+        self.monitor("stop")
+            .map_err(|error| self.failure("the stop", &error.to_string()))?;
+        let resets = self.first_cpu_resets();
         self.monitor("system_reset")
             .map_err(|error| self.failure("the reset", &error.to_string()))?;
-        self.settle();
+        self.wait_for_reset(resets)?;
+        self.drain()?;
         self.reject("panic")?;
         self.reject("exception")?;
         self.transcript.clear();
+        self.monitor("cont")
+            .map_err(|error| self.failure("the restart", &error.to_string()))?;
         self.deadline = Instant::now() + BOOT_TIMEOUT;
         self.firmware = FirmwareStage::Running;
         Ok(())
@@ -1095,13 +1224,76 @@ impl Session {
         }
     }
 
-    /// Reads what the machine has written, until it stays quiet.
-    pub fn settle(&mut self) {
+    /// Lets the running machine write until it stays quiet for [`QUIET`], then stops it and
+    /// reads every line it wrote ([`Session::drain`]), so none still on its way is missed.
+    pub fn settle(&mut self) -> Result {
         while Instant::now() < self.deadline
-            && let Ok(line) = self.lines.recv_timeout(RESET_SILENCE)
+            && let Ok(line) = self.lines.recv_timeout(QUIET)
         {
             self.transcript.push(line);
         }
+        self.monitor("stop")
+            .map_err(|error| self.failure("the stop", &error.to_string()))?;
+        self.drain()
+    }
+
+    /// Reads the lines a stopped machine wrote into the transcript, however
+    /// late the host delivers them: writes a mark into the console's pipe,
+    /// behind all QEMU wrote, and reads up to it. A line the stop cut short
+    /// ends at the mark, and empty lines are left out. Only a character the
+    /// UART still held, when the host's pipe was full, may come after the
+    /// mark; a reset drops it.
+    pub fn drain(&mut self) -> Result {
+        self.marked += 1;
+        let mark = format!("xtask: console mark {}", self.marked);
+        let end = Instant::now() + MONITOR_TIMEOUT;
+        self.write_mark(&mark, end)
+            .map_err(|error| self.failure(&mark, &error.to_string()))?;
+        read_to_mark(&self.lines, &mark, end, &mut self.transcript)
+            .map_err(|error| self.failure(&mark, &error.to_string()))
+    }
+
+    /// Writes `mark` on a line of its own into the console's pipe, in one write so that nothing
+    /// QEMU writes lands inside it. QEMU makes the pipe non-blocking, so a full pipe is waited
+    /// for until `end`.
+    fn write_mark(&self, mark: &str, end: Instant) -> io::Result<()> {
+        let line = format!("\n{mark}\n");
+        loop {
+            let written = match self
+                .marks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+            {
+                Some(pipe) => pipe.write(line.as_bytes()),
+                None => return Err(io::Error::other("QEMU has ended")),
+            };
+            match written {
+                Ok(count) if count == line.len() => return Ok(()),
+                Ok(_) => return Err(io::Error::other("the mark was cut short")),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < end => {
+                    thread::sleep(RESET_POLL);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Waits until QEMU's log shows the first CPU reset more than `before` times; fails with
+    /// why QEMU ended if it ends first.
+    fn wait_for_reset(&mut self, before: usize) -> Result {
+        let end = Instant::now() + MONITOR_TIMEOUT;
+        while self.first_cpu_resets() <= before {
+            if self.child.try_wait()?.is_some() {
+                let reason = self.exit_reason();
+                return Err(self.failure("the reset", &reason));
+            }
+            if Instant::now() >= end {
+                return Err(self.failure("the reset", "no CPU reset in QEMU's log"));
+            }
+            thread::sleep(RESET_POLL);
+        }
+        Ok(())
     }
 
     /// Gives the session `more` time, for a long run of steps.
@@ -1181,6 +1373,47 @@ impl Session {
         }
         let continued = signal("-CONT");
         stopped.and(continued)
+    }
+
+    /// Moves every thread of QEMU to one host core and starts `loops` busy
+    /// loops beside it there, as a host busy with other work does: the
+    /// machine waits for the core, while its clocks count the host's time.
+    /// The loops end when the returned guard is dropped, or after
+    /// `CROWD_LONGEST` if `xtask` is killed first.
+    pub fn crowd(&self, loops: usize) -> Result<Crowd> {
+        let core = first_allowed_core()?;
+        let pinned = Command::new("taskset")
+            .args(["-a", "-p", "-c", &core, &self.child.id().to_string()])
+            .stdout(Stdio::null())
+            .status()?;
+        if !pinned.success() {
+            return Err(format!("taskset could not move QEMU to core {core}").into());
+        }
+        let mut crowd = Crowd(Vec::new());
+        for _ in 0..loops {
+            let spinner = Command::new("taskset")
+                .args([
+                    "-c",
+                    &core,
+                    "timeout",
+                    CROWD_LONGEST,
+                    "sh",
+                    "-c",
+                    "while :; do :; done",
+                ])
+                .spawn()?;
+            crowd.0.push(spinner);
+        }
+        Ok(crowd)
+    }
+
+    /// Breaks the machine's TPM: swtpm is killed, the machine runs on, and
+    /// QEMU fails every later TPM command.
+    pub fn pull_the_tpm(&mut self) -> Result {
+        let tpm = self.tpm.as_mut().ok_or("the machine has no TPM")?;
+        tpm.kill()?;
+        tpm.wait()?;
+        Ok(())
     }
 
     /// The host port whose datagrams reach the guest's UDP port 7.
@@ -1569,11 +1802,58 @@ fn spcr_body((port, line): (u16, u8)) -> Vec<u8> {
     body
 }
 
+/// The first host core this process may run on, from `Cpus_allowed_list`.
+fn first_allowed_core() -> Result<String> {
+    let status = fs::read_to_string("/proc/self/status")?;
+    first_core(&status)
+        .map(str::to_owned)
+        .ok_or_else(|| "no Cpus_allowed_list in /proc/self/status".into())
+}
+
+/// The first core of the `Cpus_allowed_list` line of a `/proc/<pid>/status` file.
+fn first_core(status: &str) -> Option<&str> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .and_then(|list| list.trim().split([',', '-']).next())
+        .filter(|core| !core.is_empty())
+}
+
+/// The busy loops [`Session::crowd`] started; they end when this is dropped.
+#[derive(Debug)]
+pub struct Crowd(Vec<Child>);
+
+impl Drop for Crowd {
+    /// Ends each loop with SIGTERM, which `timeout` passes on to its loop
+    /// before it exits; SIGKILL would leave the loop running.
+    fn drop(&mut self) {
+        for spinner in &mut self.0 {
+            let id = spinner.id().to_string();
+            let ended = Command::new("kill").args(["-TERM", &id]).status();
+            if !ended.is_ok_and(|status| status.success()) {
+                let _ = spinner.kill();
+            }
+            let _ = spinner.wait();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    #[test]
+    fn reads_the_first_allowed_core() {
+        assert_eq!(
+            first_core("Name:\tx\nCpus_allowed_list:\t2-3,8\n"),
+            Some("2")
+        );
+        assert_eq!(first_core("Cpus_allowed_list:\t5\n"), Some("5"));
+        assert_eq!(first_core("Cpus_allowed_list:\t\n"), None);
+        assert_eq!(first_core("Name:\tx\n"), None);
+    }
 
     #[test]
     fn reads_the_ports_qemu_picked() {
@@ -1616,6 +1896,53 @@ mod tests {
             printable("\u{1b}[0m\u{1b}[37m\u{1b}[40mBdsDxe: loading"),
             "BdsDxe: loading"
         );
+    }
+
+    #[test]
+    fn a_mark_splits_the_console_where_it_was_written_however_late_lines_arrive() {
+        let (console, mut writer) = io::pipe().unwrap();
+        let (sender, lines) = mpsc::channel();
+        writer
+            .write_all(b"old boot\r\nold input=19808 cut sh")
+            .unwrap();
+        writeln!(writer, "\nxtask: console mark 1").unwrap();
+        writer.write_all(b"new boot\r\n").unwrap();
+        forward(console, "", sender, None);
+        let mut transcript = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        read_to_mark(&lines, "xtask: console mark 1", deadline, &mut transcript).unwrap();
+        assert_eq!(transcript, ["old boot", "old input=19808 cut sh"]);
+        assert_eq!(lines.recv().unwrap(), "new boot");
+    }
+
+    #[test]
+    fn a_mark_after_whole_lines_adds_no_line() {
+        let (console, mut writer) = io::pipe().unwrap();
+        let (sender, lines) = mpsc::channel();
+        writer
+            .write_all(b"old boot\n\nxtask: console mark 2\n")
+            .unwrap();
+        forward(console, "", sender, None);
+        let mut transcript = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        read_to_mark(&lines, "xtask: console mark 2", deadline, &mut transcript).unwrap();
+        assert_eq!(transcript, ["old boot"]);
+    }
+
+    #[test]
+    fn the_console_still_ends_when_qemu_s_standard_error_closes() {
+        let (console, qemu_console) = io::pipe().unwrap();
+        let (errors, qemu_errors) = io::pipe().unwrap();
+        let marks = Arc::new(Mutex::new(Some(qemu_console.try_clone().unwrap())));
+        let (sender, lines) = mpsc::channel();
+        forward(console, "", sender.clone(), None);
+        forward(errors, "qemu: ", sender, Some(Arc::clone(&marks)));
+        drop((qemu_console, qemu_errors));
+        assert_eq!(
+            lines.recv_timeout(Duration::from_secs(5)),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        assert!(marks.lock().unwrap().is_none());
     }
 
     #[test]

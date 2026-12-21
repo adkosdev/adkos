@@ -1,6 +1,7 @@
 //! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
 //! mutants
 
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -332,31 +333,39 @@ fn advance(users: u64) -> Option<u64> {
 /// the counter to it. A volume that recorded it but lost power before the
 /// counter moved is one ahead, and is accepted. A counter of 0 means there is
 /// no TPM, and nothing to check.
-fn check_epoch(users: u64, fs: &mut Fs<Volume>, counter: u64) -> Option<()> {
+fn check_epoch(users: u64, fs: &mut Fs<Volume>, counter: u64) -> Result<(), Refusal> {
     if counter == 0 {
-        return Some(());
+        return Ok(());
     }
     let next = record_epoch(fs, counter)?;
-    (advance(users)? == next).then_some(())
+    if advance(users) == Some(next) {
+        Ok(())
+    } else {
+        Err(b"files cannot move the boot counter")
+    }
 }
 
-/// The next epoch, once the volume records it, or `None` when the volume is
+/// The next epoch, once the volume records it; refused when the volume is
 /// out of step with the boot counter or cannot record it.
-fn record_epoch(fs: &mut Fs<Volume>, counter: u64) -> Option<u64> {
-    let next = counter.checked_add(1)?;
-    let recorded = fs.epoch()?;
+fn record_epoch(fs: &mut Fs<Volume>, counter: u64) -> Result<u64, Refusal> {
+    let out_of_step: Refusal = b"files refused a volume out of step with the boot counter";
+    let next = counter.checked_add(1).ok_or(out_of_step)?;
+    let recorded = fs.epoch().ok_or(out_of_step)?;
     if recorded != counter && recorded != next {
-        let _ = write(
-            CONSOLE,
-            b"files refused a volume out of step with the boot counter",
-        );
-        return None;
+        return Err(out_of_step);
     }
     if recorded == counter {
-        fs.set_epoch(next).ok()?;
+        fs.set_epoch(next).map_err(|_| RECORD_EPOCH)?;
     }
-    Some(next)
+    Ok(next)
 }
+
+/// The line `files` says when it opens no volume on a disk that holds one,
+/// before it ends.
+type Refusal = &'static [u8];
+
+const RECORD_EPOCH: Refusal = b"files cannot record the boot counter in the volume";
+const NO_KEY: Refusal = b"files was refused the volume key";
 
 fn no_failure(_: u32) -> Option<()> {
     None
@@ -392,11 +401,11 @@ fn open(
     disk: Disk,
     (kind, sectors): (&Kind<'_>, u64),
     staging: Option<&mut StagingClient>,
-) -> Option<Fs<Volume>> {
+) -> Result<Fs<Volume>, Refusal> {
     match kind {
         Kind::Scratch => format_encrypted(users, disk, sectors, staging),
         Kind::Current(newest) => mount_encrypted(users, disk, newest, staging),
-        Kind::Older | Kind::Unknown => None,
+        Kind::Older | Kind::Unknown => Err(b"files cannot open that disk"),
     }
 }
 
@@ -411,33 +420,38 @@ fn mount_encrypted(
     disk: Disk,
     stored: &area::Newest<'_>,
     staging: Option<&mut StagingClient>,
-) -> Option<Fs<Volume>> {
+) -> Result<Fs<Volume>, Refusal> {
     let request = volume::OpenRequest::default().with_header(Bytes(stored.header));
-    let answer = ask(users, &volume::Request::Open(request), staging)?;
+    let answer = ask(users, &volume::Request::Open(request), staging).ok_or(NO_KEY)?;
     let volume = Volume {
         disk,
         cipher: Xts::new(&answer.key),
         first: area::SECTORS as u64,
     };
-    let mounted = Fs::mount_sealed(volume, *block_seal_key(&answer.key).expose());
-    if matches!(mounted, Err(Error::Denied)) {
-        let _ = write(
-            CONSOLE,
-            b"files refused an encrypted volume that is not sealed",
-        );
+    let mut fs =
+        Fs::mount_sealed(volume, *block_seal_key(&answer.key).expose()).map_err(unmounted)?;
+    if answer.adopt {
+        fs.set_epoch(answer.epoch).map_err(|_| RECORD_EPOCH)?;
     }
-    let mut fs = mounted.ok()?;
-    let adopted = !answer.adopt || fs.set_epoch(answer.epoch).is_ok();
-    let stored_new = answer.header.is_empty() || replace_header(&mut fs, stored, &answer.header);
-    if !adopted || !stored_new {
-        return None;
+    if !answer.header.is_empty() && !replace_header(&mut fs, stored, &answer.header) {
+        return Err(b"files cannot replace the volume header");
     }
     check_epoch(users, &mut fs, answer.epoch)?;
-    Some(fs)
+    Ok(fs)
+}
+
+/// What `files` says when the volume does not mount for `error`.
+fn unmounted(error: Error) -> Refusal {
+    match error {
+        Error::Denied => b"files refused an encrypted volume that is not sealed",
+        Error::Device => b"files cannot mount the volume: the disk failed to read or write it",
+        Error::Corrupt => b"files cannot mount the volume: it is damaged",
+        _ => b"files cannot mount the volume",
+    }
 }
 
 /// Writes `header` over the older copy of the header area, before the
-/// volume, and flushes it; tells the console either way.
+/// volume, and flushes it; says so once it is replaced.
 fn replace_header(fs: &mut Fs<Volume>, stored: &area::Newest<'_>, header: &[u8]) -> bool {
     let disk = &mut fs.device_mut().disk;
     let replaced = area::replace(stored, header).is_some_and(|(at, copy)| {
@@ -447,12 +461,9 @@ fn replace_header(fs: &mut Fs<Volume>, stored: &area::Newest<'_>, header: &[u8])
             .all(|(at, sector)| disk.write(at as u64, sector))
             && disk.flush()
     });
-    let line: &[u8] = if replaced {
-        b"files replaced the volume header"
-    } else {
-        b"files cannot replace the volume header"
-    };
-    let _ = write(CONSOLE, line);
+    if replaced {
+        let _ = write(CONSOLE, b"files replaced the volume header");
+    }
     replaced
 }
 
@@ -463,12 +474,13 @@ fn format_encrypted(
     mut disk: Disk,
     sectors: u64,
     staging: Option<&mut StagingClient>,
-) -> Option<Fs<Volume>> {
+) -> Result<Fs<Volume>, Refusal> {
     let request = volume::Request::New(volume::NewRequest::default());
     let Answer {
         key, header, epoch, ..
-    } = ask(users, &request, staging)?;
-    write_area(&mut disk, &header)?;
+    } = ask(users, &request, staging).ok_or(NO_KEY)?;
+    let not_formatted: Refusal = b"files cannot format the disk";
+    write_area(&mut disk, &header).ok_or(not_formatted)?;
     let first = area::SECTORS as u64;
     let volume = Volume {
         disk,
@@ -476,7 +488,7 @@ fn format_encrypted(
         first,
     };
     let mut directory_key = [0; 16];
-    adkos_user::entropy(&mut directory_key).ok()?;
+    adkos_user::entropy(&mut directory_key).map_err(|_| not_formatted)?;
     let blocks = sectors.saturating_sub(first).min(MAX_BLOCKS);
     let mut fs = Fs::format_sealed(
         volume,
@@ -484,9 +496,9 @@ fn format_encrypted(
         directory_key,
         *block_seal_key(&key).expose(),
     )
-    .ok()?;
-    fs.set_epoch(epoch).ok()?;
-    Some(fs)
+    .map_err(|_| not_formatted)?;
+    fs.set_epoch(epoch).map_err(|_| RECORD_EPOCH)?;
+    Ok(fs)
 }
 
 fn main(argument: u64) -> u64 {
@@ -509,8 +521,9 @@ fn main(argument: u64) -> u64 {
 /// Mounts the first disk with an encrypted volume, after confirming a trial
 /// base slot, with `users`' client of that disk's staging partition on
 /// `staging_channel`. Disks without a volume are skipped, and only the first
-/// volume is asked for: when it does not mount, `files` ends, which closes
-/// its channel and ends the wait of `users`. Kept out of `main` so its frame
+/// volume is asked for: when it does not mount, `files` says why and ends,
+/// which closes its channel and ends the wait of `users`, and `users` then
+/// refuses to open the disk. Kept out of `main` so its frame
 /// is gone while `files` serves.
 fn mount_first(
     disks: u64,
@@ -551,8 +564,12 @@ fn mount_first(
             _ => {}
         }
         let mut staging = staging_client(staging_channel, staging);
-        let Some(fs) = open(users, disk, (&kind, sectors), staging.as_mut()) else {
-            return Ok(None);
+        let fs = match open(users, disk, (&kind, sectors), staging.as_mut()) {
+            Ok(fs) => fs,
+            Err(refusal) => {
+                let _ = write(CONSOLE, refusal);
+                return Err(());
+            }
         };
         let mut line = Text::<128>::new();
         let answer = |yes: bool| if yes { "yes" } else { "no" };
@@ -691,7 +708,7 @@ fn reply_to(
     if header.kind != wire::Kind::Request {
         return Ok(());
     }
-    let levels = (file::SINCE, file::SINCE);
+    let levels = protocol::Speaks::levels(file::SINCE, file::SINCE);
     let Some(level) = protocol::accept(client, session, header, body, levels).map_err(drop)? else {
         return Ok(());
     };

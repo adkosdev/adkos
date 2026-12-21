@@ -3,12 +3,20 @@
 //!
 //! A file already past the default caps itself with a first line of the form
 //! `<!-- line-limit: N -->`. The cap may not leave more than `SLACK` lines
-//! unused, so it falls as the file is split and never climbs back unnoticed.
+//! unused, so it falls as the file is split, and against a base revision it
+//! may only fall: a change cannot add a cap or raise one to let a file grow.
+//! A file that uses 90 % of its limit or more draws a warning, so it is split
+//! before it fills.
 
-use crate::Result;
+use std::path::Path;
+use std::process::Command;
+
+use crate::{Result, size};
 
 const DEFAULT_LIMIT: usize = 800;
 const SLACK: usize = 50;
+/// A file warns once it uses this many percent of its limit.
+const WARN_PERCENT: usize = 90;
 const CAP_PREFIX: &str = "<!-- line-limit: ";
 const CAP_SUFFIX: &str = " -->";
 
@@ -21,6 +29,11 @@ pub fn check(texts: &[(String, String)]) -> Result {
             Some(format!("{path}: {problem}"))
         })
         .collect();
+    for (path, text) in texts.iter().filter(|(path, _)| is_markdown(path)) {
+        if let Some(warning) = near_limit(text) {
+            println!("::warning file={path}::{warning}");
+        }
+    }
     if problems.is_empty() {
         Ok(())
     } else {
@@ -28,10 +41,84 @@ pub fn check(texts: &[(String, String)]) -> Result {
     }
 }
 
+/// Fails with each Markdown file of `texts` whose cap is new or higher than
+/// at the `base` revision, read from the repository at `workspace`. A file
+/// absent at the base, renamed ones included, has no cap there.
+pub fn check_against(workspace: &Path, texts: &[(String, String)], base: &str) -> Result {
+    size::git(
+        workspace,
+        &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+    )?;
+    let mut problems = Vec::new();
+    for (path, text) in texts.iter().filter(|(path, _)| is_markdown(path)) {
+        let Some(cap) = first_cap(text) else {
+            continue;
+        };
+        let before = text_at(workspace, base, path)?;
+        if let Some(problem) = raised(cap, before.as_deref().and_then(first_cap)) {
+            problems.push(format!("{path}: {problem}"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "documentation size against {base}:\n{}",
+            problems.join("\n")
+        )
+        .into())
+    }
+}
+
+/// The text of `path` at `revision`, untrimmed, or `None` when it is absent.
+fn text_at(workspace: &Path, revision: &str, path: &str) -> Result<Option<String>> {
+    let object = format!("{revision}:{path}");
+    if size::git(workspace, &["cat-file", "-e", &object]).is_err() {
+        return Ok(None);
+    }
+    let output = Command::new("git")
+        .current_dir(workspace)
+        .args(["show", &object])
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("git show {object} failed").into());
+    }
+    Ok(Some(String::from_utf8(output.stdout)?))
+}
+
+/// The cap a text's first line declares, if it declares a well-formed one.
+fn first_cap(text: &str) -> Option<usize> {
+    declared_cap(text.lines().next().unwrap_or(""))
+        .ok()
+        .flatten()
+}
+
+/// Why a file's `cap` is not allowed against its cap at the base, if it is not.
+fn raised(cap: usize, base: Option<usize>) -> Option<String> {
+    match base {
+        None => Some(format!(
+            "adds a cap of {cap}: split it by topic to {DEFAULT_LIMIT} lines instead"
+        )),
+        Some(base) if cap > base => Some(format!(
+            "raises its cap from {base} to {cap}: split it by topic instead"
+        )),
+        Some(_) => None,
+    }
+}
+
 fn is_markdown(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+}
+
+/// A warning when a file within its limit uses `WARN_PERCENT` of it, so it is
+/// split before one more line makes the merge queue refuse it.
+fn near_limit(text: &str) -> Option<String> {
+    let lines = text.lines().count();
+    let limit = first_cap(text).unwrap_or(DEFAULT_LIMIT);
+    (lines <= limit && lines * 100 >= limit * WARN_PERCENT)
+        .then(|| format!("{lines} of {limit} lines: split it by topic before it fills"))
 }
 
 /// Checks one file's line count against its cap, or the default.
@@ -133,6 +220,16 @@ mod tests {
     }
 
     #[test]
+    fn a_cap_may_only_fall_against_the_base() {
+        assert!(raised(1000, Some(1000)).is_none());
+        assert!(raised(900, Some(1000)).is_none());
+        assert!(raised(1001, Some(1000)).is_some());
+        assert!(raised(1000, None).is_some());
+        assert_eq!(first_cap("\n<!-- line-limit: 900 -->\n"), None);
+        assert_eq!(first_cap("<!-- line-limit: 900 -->\n"), Some(900));
+    }
+
+    #[test]
     fn refuses_a_malformed_cap() {
         assert!(check_text(&text_of("<!-- line-limit: many -->", 10)).is_err());
         assert!(check_text(&text_of("<!-- line-limit: 1000", 10)).is_err());
@@ -163,6 +260,16 @@ mod tests {
         assert!(check_text(&text_of("<!-- line-limit: +900 -->", 900)).is_err());
         let huge = format!("<!-- line-limit: {}0 -->", usize::MAX);
         assert!(check_text(&text_of(&huge, 900)).is_err());
+    }
+
+    #[test]
+    fn warns_from_ninety_percent_of_the_limit() {
+        let near = DEFAULT_LIMIT * WARN_PERCENT / 100;
+        assert!(near_limit(&text_of("# Title", near - 1)).is_none());
+        assert!(near_limit(&text_of("# Title", near)).is_some());
+        assert!(near_limit(&text_of("# Title", DEFAULT_LIMIT)).is_some());
+        assert!(near_limit(&text_of("# Title", DEFAULT_LIMIT + 1)).is_none());
+        assert!(near_limit(&text_of("<!-- line-limit: 1000 -->", 1000)).is_some());
     }
 
     #[test]

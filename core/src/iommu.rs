@@ -5,8 +5,6 @@
 //!
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
-//!
-//! Size: at most 473 code lines
 
 use core::ptr::with_exposed_provenance_mut;
 
@@ -520,9 +518,16 @@ pub fn clear(pci: &Pci) -> bool {
 
 pub type ProbeFailure = (&'static str, u64);
 
+/// Leaves the probe in its own domain, emptied, with its command register
+/// as it was before the probe, but no longer counted as isolated, so a
+/// device of its group can still get a domain of its own.
+fn give_back(pci: &Pci) {
+    IOMMU.lock().isolated.retain(|&owner| owner != source(pci));
+}
+
 /// Drives QEMU's `edu` device through its registers at `bar`, which the
 /// kernel claimed as a driver's, to check that the IOMMU lets a mapped DMA
-/// through and blocks a stray one.
+/// through and blocks a stray one, then gives its place in the group back.
 pub fn probe(
     pci: &Pci,
     bar: u64,
@@ -608,6 +613,7 @@ pub fn probe(
     };
     let cleared = clear(pci);
     config(0x04, Some(command));
+    give_back(pci);
     if cleared {
         crate::free_frame(from);
         crate::free_frame(to);

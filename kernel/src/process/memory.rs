@@ -3,10 +3,10 @@
 //!
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
-//!
-//! Size: at most 367 code lines
 
 use alloc::vec::Vec;
+
+use crate::lock::Locks;
 
 use super::{
     Call, Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_MAPPINGS, MAX_SHARED_PAGES,
@@ -14,7 +14,7 @@ use super::{
     audit, pressure, pressure_level, store, tables_for,
 };
 
-impl System {
+impl<L: Locks> System<L> {
     pub(super) fn map(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
@@ -26,7 +26,7 @@ impl System {
         let until = self
             .processes
             .get(call.id)
-            .and_then(|process| process.handles.entry(handle))
+            .and_then(|process| process.handles.with(|handles| handles.entry(handle)))
             .map_or(FOREVER, |(_, _, until)| until);
         match object {
             Object::Display(display) => {
@@ -200,7 +200,7 @@ impl System {
             return Err(Error::BadAddress);
         }
         let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
-        if process.handles.spare() == 0 {
+        if process.handles.with(|handles| handles.spare()) == 0 {
             return Err(Error::NoMemory);
         }
         self.charge(call, pages, 0)?;
@@ -362,7 +362,7 @@ impl System {
             .map(|(&id, _)| id)
             .collect::<Vec<_>>();
         for id in woken {
-            self.waiting.remove(&id);
+            self.stop_waiting(id);
             self.wakes.push(id);
         }
     }

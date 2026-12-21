@@ -105,7 +105,7 @@ fuzz_target!(|data: &[u8]| {
             (_, Answer::Failed(Failure::Refused))
                 if carried && !adkos_protocols::block::on_lane(request.method()) => {}
             (Request::Buffer(buffer), Answer::Lend(memory)) => {
-                assert!(!carried && memory == buffer.memory.0);
+                assert!(!carried && memory == buffer.memory.raw());
                 if !std::mem::replace(&mut lent, true) {
                     page = Some(Lent(RefCell::new([0; 4096])));
                 }

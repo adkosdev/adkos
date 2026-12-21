@@ -28,6 +28,8 @@ pub const TPM_KEYS: &[&str] = &[
     "ek-cert-rsa",
     "ek-cert-p256",
     "ek-cert-p384",
+    "ek-chain",
+    "ek-issuer",
 ];
 
 /// The interface of the TPM the kernel hands out (`fifo`, `crb`,
