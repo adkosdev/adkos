@@ -278,6 +278,14 @@ impl Platform for Machine {
         fadt::keyboard_controller()
     }
 
+    fn image_pages(&self, image: &[u8]) -> u64 {
+        user::image_pages(image)
+    }
+
+    fn stop(&mut self) {
+        halt()
+    }
+
     fn interrupt(
         &mut self,
         table: u64,
@@ -685,7 +693,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         halt()
     }
     loop {
-        arch::wait_for_interrupt();
+        scheduler::yield_now();
     }
 }
 

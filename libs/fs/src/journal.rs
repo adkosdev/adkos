@@ -3,7 +3,6 @@
 //!
 //! Attack: `fuzz fs_image`, `fuzz serve_file`
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{

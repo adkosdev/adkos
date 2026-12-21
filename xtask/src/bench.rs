@@ -1,6 +1,7 @@
 //! `cargo xtask bench net` measures the network path from the host against
-//! an echo server on UDP and TCP. Without options that server is the system,
-//! booted in test mode with its echo on port 7 behind QEMU's user network.
+//! an echo server on UDP and TCP. Without options that server is the system
+//! built for the boot scenarios, booted in test mode with its echo on port 7
+//! behind QEMU's user network.
 //! With `--peer <address>` it is any other echo server, so that the same
 //! clients measure another system on the same machine and the numbers can
 //! be set side by side. Each measure is printed as one `net-...=` line.

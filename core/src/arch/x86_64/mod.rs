@@ -32,8 +32,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_kernel::Fault;
 pub use apic::{
-    base as local_apic, id as apic_id, initial_id as initial_apic_id, message_address, start_timer,
-    wait_for_interrupt, x2apic,
+    base as local_apic, id as apic_id, initial_id as initial_apic_id, kick, message_address,
+    start_timer, wait_for_interrupt, x2apic,
 };
 pub use clock::start as start_clock;
 pub use context::{enable_interrupts, initial_frame, switch};

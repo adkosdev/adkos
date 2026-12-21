@@ -70,8 +70,10 @@ fn the_read_buffer_is_at_least_one_byte_and_at_most_the_largest_certificate() {
         buffer_question()[10..],
         [0, 0, 0, 6, 0, 0, 1, 0x2c, 0, 0, 0, 1]
     );
-    assert_eq!(buffer_max(&buffer_answer(0x12c, 0)), Err(MALFORMED));
-    for value in [1, 2, 512, 1024, u32::from(MAX_SIZE)] {
+    for value in [0, 1, u32::from(MIN_BUFFER) - 1] {
+        assert_eq!(buffer_max(&buffer_answer(0x12c, value)), Err(MALFORMED));
+    }
+    for value in [u32::from(MIN_BUFFER), 512, 1024, u32::from(MAX_SIZE)] {
         assert_eq!(
             buffer_max(&buffer_answer(0x12c, value)),
             Ok(u16::try_from(value).unwrap())
@@ -176,4 +178,33 @@ fn a_piece_is_read_with_the_owners_password_and_must_be_whole() {
     assert_eq!(piece(&piece_answer(&bytes), 8), Err(MALFORMED));
     assert_eq!(piece(&piece_answer(&bytes[..6]), 7), Err(MALFORMED));
     assert_eq!(piece(&response(0x28b, &[]), 7), Err(0x28b));
+}
+
+#[test]
+fn padding_after_the_certificate_is_dropped() {
+    let short = [0x30, 2, 5, 0, 0xff, 0xff];
+    assert_eq!(without_padding(&short), &short[..4]);
+    let mut long = std::vec![0x30, 0x82, 1, 0];
+    long.resize(4 + 256, 7);
+    long.extend_from_slice(&[0; 9]);
+    assert_eq!(without_padding(&long).len(), 260);
+    let mut medium = std::vec![0x30, 0x81, 200];
+    medium.resize(3 + 200 + 1, 0);
+    assert_eq!(without_padding(&medium).len(), 203);
+}
+
+#[test]
+fn what_is_not_a_whole_sequence_is_kept_whole() {
+    for stored in [
+        &[0x31, 2, 0, 0][..],
+        &[0x30, 9, 0],
+        &[0x30, 0x82, 0xff],
+        &[0x30, 0x83, 0, 0, 1, 0],
+        &[],
+    ] {
+        assert_eq!(without_padding(stored), stored);
+    }
+    let mut indefinite = std::vec![0x30, 0x80];
+    indefinite.resize(2 + 0x80 + 1, 0);
+    assert_eq!(without_padding(&indefinite), &indefinite[..]);
 }

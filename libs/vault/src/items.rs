@@ -5,7 +5,7 @@
 //! one of the after-first-unlock class, once the account was unlocked
 //! since boot.
 //!
-//! Attack: `fuzz vault_items`, `mutants libs/vault/src/items.rs`
+//! Attack: `fuzz vault_items`, `mutants libs/vault/src/*.rs`
 
 use alloc::format;
 use alloc::string::String;

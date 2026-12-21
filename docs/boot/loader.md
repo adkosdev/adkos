@@ -380,7 +380,7 @@ All addresses are virtual, inside the physical memory window.
 | `secure_boot`, `event_log` | From version 9: the firmware's Secure Boot state and a copy of the TPM event log |
 | `loader` | From version 10: the loader the release signature covers |
 | `install_image` | From version 11: 1 when the slot booted lies on a disk without a data partition, which starts install mode (see [boot options](#boot-options)); any other value, or an older version, means no |
-| `mode` | From version 12: 0 when the disk booted was installed in the `strict` mode, 1 in the `no-iommu` one ([modes](../installer.md#modes)); any other value is a mode the kernel does not know, with which it starts neither `files` nor `users`; an older version means `strict` |
+| `mode` | From version 12: 0 when the disk booted was installed in the `strict` mode, 1 in the `no-iommu` one, 2 in the `unproven-tpm` one ([modes](../installer.md#modes)); any other value is a mode the kernel does not know, with which it starts neither `files` nor `users`; an older version means `strict` |
 | `counter_hz` | From version 13: ticks per second of the TSC the loader measured across `Stall`, or 0 when it could not; 0 or an older version means unknown |
 
 From version 6 the structure only grows at its end: a kernel accepts any
@@ -400,19 +400,21 @@ longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
 ## Boot options
 
 Space separated. Unknown options are reported and ignored. `fault=`,
-`stress` and `echo` are test options: they are taken only in test mode, or
-in an image built with the kernel's `scenarios` feature, which only the boot
+`stress` and `echo` are test options. `fault=` and `stress` are taken only
+in test mode, or in an image built with the kernel's `scenarios` feature, which only the boot
 scenarios and `cargo xtask run` build. Anywhere else the kernel ignores them
 (`fault=` with `adkos: fault=<kind> needs test mode`), so whoever can
 write the ESP cannot use them to stop a normal boot or open a network port in
-it; writing `selftest` with them still can, in a boot that opens no disk or
-account.
+it; writing `selftest` with them still can stop a boot that opens no disk or
+account. `echo` is taken only in the `scenarios` image, whose boot archive
+alone carries the `echo` program, so the image that ships opens no network
+port, test mode included.
 
 | Option | Effect |
 |---|---|
 | `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow` | Raise that fault after boot, to check memory protection and exception reporting |
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
-| `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, for the boot scenarios to test the network (see [Network](services.md#network)); without it no service listens on the network |
+| `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, in the `scenarios` image only, for the boot scenarios and `cargo xtask bench net` to test the network (see [Network](services.md#network)); without it no service listens on the network |
 | `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no `files` or `users` starts and no disk is served (see [Self-test](self-test.md#self-test)) |
 
 Install mode is not a boot option: the loader reports in the boot information

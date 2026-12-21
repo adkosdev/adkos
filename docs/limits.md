@@ -38,6 +38,7 @@ counts in [Known debt](debt.md#known-debt).
 | Pages no charge may take, kept for the kernel itself | `kernel/src/process.rs::RESERVE_PAGES` | `kernel/src/process/tests/quotas.rs::the_free_memory_reserve_holds_against_every_charge_ten_times_over`, `kernel/src/process/tests/quotas.rs::extreme_a_million_requests_at_the_reserve_take_nothing` |
 | A launched program's share of the free memory, one in this many pages | `kernel/src/process.rs::LAUNCH_SHARE` | Not tested yet |
 | Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | Not tested yet |
+| Bytes of `Launch` options a caller passes, its size word included | `libs/abi/src/lib.rs::MAX_LAUNCH` | `libs/abi/src/tests.rs::launch_option_sizes_past_the_limit_or_not_whole_words_are_refused`, `kernel/src/process/tests.rs::launch_options_carry_their_size_and_zero_anything_newer` |
 | Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
 | Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | `kernel/src/process/tests/quotas.rs::shared_memory_over_the_largest_is_refused_whatever_the_free_memory` |
 | Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | `kernel/src/process/tests/quotas.rs::ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room`, `kernel/src/process/tests/quotas.rs::extreme_a_million_mappings_never_pass_the_limit` |
@@ -65,6 +66,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | Not tested yet |
 | Bytes of one message's body | `libs/wire/src/lib.rs::MAX_BODY` | Not tested yet |
 | Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | Not tested yet |
+| Bytes of the name of a third-party protocol in its `hello` | `libs/wire/src/lib.rs::MAX_PROTOCOL_NAME` | `libs/wire/src/tests.rs::a_hello_takes_a_name_up_to_the_limit_and_refuses_longer_ones` |
 
 ## Boot and trust
 
@@ -143,6 +145,7 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
+| Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 2 MiB above what was measured; the scenarios `opens_the_disk_with_the_least_memory` and `lacks_memory_cleanly_below_the_least` boot at it and below it, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
 | Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
 | Pending keys dropped in one call before a question | `user/src/input.rs::MAX_DROPPED` | Not tested yet |
 | Entries of one directory the shell reads | `user/src/bin/shell.rs::MAX_LISTED` | Not tested yet |

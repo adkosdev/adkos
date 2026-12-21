@@ -6,11 +6,12 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
-use adkos_abi::process::{Launch, Start};
+use adkos_abi::process::{Launch, MAX_LAUNCH, Start};
 use handles::Table;
 
 /// The system as host tests build it, on standard mutexes.
 type System = super::System<crate::lock::host::Host>;
+mod message_slots;
 mod quotas;
 
 #[derive(Default)]
@@ -289,6 +290,27 @@ fn call(system: &mut System, user: &mut User, id: u32, number: u64, arguments: [
     match submit(system, user, id, number, arguments) {
         Outcome::Return(value) => value,
         outcome => panic!("unexpected {outcome:?}"),
+    }
+}
+
+#[test]
+fn every_call_refuses_a_nonzero_argument_it_does_not_read() {
+    for number in 0..CALLS {
+        for spare in call::arguments(number)..4 {
+            let (mut system, mut user) = system();
+            let mut arguments = [0; 4];
+            arguments[spare] = 1;
+            let outcome = if matches!(number, call::QUEUE | call::SUBMIT) {
+                system.syscall(A, &mut user, number, arguments)
+            } else {
+                submit(&mut system, &mut user, A, number, arguments)
+            };
+            assert_eq!(
+                outcome,
+                Outcome::Return(Error::BadCall.code()),
+                "call {number}, argument {spare}"
+            );
+        }
     }
 }
 
@@ -997,7 +1019,7 @@ fn the_namespace_answers_records_by_path() {
         setup_mode: 0,
     };
     system.keep_secure_boot(Some(state), b"log", b"");
-    system.keep_machine(Machine::new(true, (true, false)));
+    system.keep_machine(Machine::new(true, (true, false), Some(2)));
     system.keep_tpm(Err(crate::tpm::Missing::NoTable));
     let space = system.grant(A, Object::Namespace, Rights::READ).unwrap();
     let mut query = |path: &str| {
@@ -1027,7 +1049,7 @@ fn the_namespace_answers_records_by_path() {
         answer(concat!(
             "name=mem free=1048576\nname=time ticks=9\nname=cpu busy=3 idle=5 cpus=2\n",
             "name=release keys=3 floor=5\n",
-            "name=machine tpm=yes iommu=yes remapping=no\n",
+            "name=machine tpm=yes iommu=yes remapping=no mode=2\n",
             "name=secureboot enabled=1 setup=0 log=3\n",
             "name=tpm interface=none table=no\n"
         ))
@@ -1035,7 +1057,7 @@ fn the_namespace_answers_records_by_path() {
     assert_eq!(query("/sys/release"), answer("name=release keys=3 floor=5"));
     assert_eq!(
         query("/sys/machine"),
-        answer("name=machine tpm=yes iommu=yes remapping=no")
+        answer("name=machine tpm=yes iommu=yes remapping=no mode=2")
     );
     assert_eq!(
         query("/sys/secureboot"),
@@ -1714,11 +1736,7 @@ fn launch(
         ..Launch::default()
     };
     user.memory.insert(0x2600, b"3".to_vec());
-    let bytes = options
-        .words()
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect();
+    let bytes = options.encode().to_vec();
     user.memory.insert(0x2400, bytes);
     call(
         system,
@@ -1963,11 +1981,7 @@ fn launched_programs_receive_the_handles_they_are_given() {
             .flat_map(|handle| handle.to_le_bytes())
             .collect();
         user.memory.insert(0x2800, words);
-        let bytes = options
-            .words()
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
+        let bytes = options.encode().to_vec();
         user.memory.insert(0x2400, bytes);
         call(system, user, A, call::SPAWN, [launcher, 0x2000, 5, 0x2400])
     };
@@ -2144,7 +2158,8 @@ fn signed_by(seed: &[u8; adkos_sign::SEED], program: &[u8]) -> Vec<u8> {
 fn load(system: &mut System, user: &mut User, launcher: u64, bytes: Vec<u8>) -> u64 {
     let len = bytes.len() as u64;
     user.memory.insert(0x8000, bytes);
-    user.memory.insert(0x2400, vec![0; Launch::SIZE]);
+    user.memory
+        .insert(0x2400, Launch::default().encode().to_vec());
     call(system, user, A, call::LOAD, [launcher, 0x8000, len, 0x2400])
 }
 
@@ -2198,11 +2213,7 @@ fn signed_programs_load_and_others_are_refused_and_audited() {
 fn explicit_quotas_and_bad_launch_options_are_checked() {
     let (mut system, mut user, launcher) = launcher();
     let spawn_with = |system: &mut System, user: &mut User, options: Launch| {
-        let bytes = options
-            .words()
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
+        let bytes = options.encode().to_vec();
         user.memory.insert(0x2400, bytes);
         call(system, user, A, call::SPAWN, [launcher, 0x2000, 5, 0x2400])
     };
@@ -2635,12 +2646,49 @@ fn an_image_may_reach_the_limit_but_not_pass_it() {
     assert_eq!(full, Error::AccessDenied.code());
 }
 
+#[test]
+fn launch_options_carry_their_size_and_zero_anything_newer() {
+    let (mut system, mut user, launcher) = launcher();
+    let mut spawn_sized = |size: usize, tail: u8| {
+        let mut bytes = Launch::default().encode().to_vec();
+        bytes.resize(size.max(8), tail);
+        bytes.truncate(size.max(8));
+        bytes[..8].copy_from_slice(&(size as u64).to_le_bytes());
+        user.memory.insert(0x2400, bytes);
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SPAWN,
+            [launcher, 0x2000, 5, 0x2400],
+        )
+    };
+    assert_eq!(spawn_sized(Launch::SIZE + 8, 1), Error::BadCall.code());
+    assert_eq!(spawn_sized(MAX_LAUNCH + 8, 0), Error::BadCall.code());
+    assert_eq!(spawn_sized(0, 0), Error::BadCall.code());
+    assert_ne!(Error::decode(spawn_sized(8, 0)), Err(Error::BadCall));
+    assert_ne!(
+        Error::decode(spawn_sized(MAX_LAUNCH, 0)),
+        Err(Error::BadCall)
+    );
+    user.unreadable_from = Some(0x2400 + Launch::SIZE as u64);
+    let mut bytes = Launch::default().encode().to_vec();
+    bytes[..8].copy_from_slice(&(Launch::SIZE as u64 + 8).to_le_bytes());
+    user.memory.insert(0x2400, bytes);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SPAWN,
+            [launcher, 0x2000, 5, 0x2400]
+        ),
+        Error::BadAddress.code()
+    );
+}
+
 fn launch_with(system: &mut System, user: &mut User, launcher: u64, options: Launch) -> u64 {
-    let bytes = options
-        .words()
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect();
+    let bytes = options.encode().to_vec();
     user.memory.insert(0x2400, bytes);
     call(system, user, A, call::SPAWN, [launcher, 0x2000, 5, 0x2400])
 }
@@ -2941,11 +2989,13 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
             }
             system.retain(object(end));
             let inbox = place - 2;
-            system.channels[inbox / 2].as_mut().unwrap().inbox[inbox % 2].push_back(Message {
-                bytes: Vec::new(),
-                handle: Some((object(end), Rights::ALL, FOREVER)),
-                sender: Some((2, serial)),
-            });
+            system.channels[inbox / 2].as_mut().unwrap().get_mut().inbox[inbox % 2].push_back(
+                Message {
+                    bytes: Vec::new(),
+                    handle: Some((object(end), Rights::ALL, FOREVER)),
+                    sender: Some((2, serial)),
+                },
+            );
             system.processes.get_mut(2).unwrap().messages -= 1;
         }
         let mut reached = places.map(|place| place == 1);
@@ -2965,13 +3015,10 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
             );
             let Some(channel) = channel else { continue };
             let sent = places.iter().filter(|place| **place == end + 2).count();
-            let inbox = channel.inbox[end % 2].len();
+            let (inbox, references) =
+                channel.with(|channel| (channel.inbox[end % 2].len(), channel.references[end % 2]));
             assert_eq!(inbox, if reached[end] { sent } else { 0 }, "{places:?}");
-            assert_eq!(
-                channel.references[end % 2],
-                usize::from(reached[end]),
-                "{places:?}"
-            );
+            assert_eq!(references, usize::from(reached[end]), "{places:?}");
             queued += inbox as u64;
         }
         assert_eq!(
@@ -3951,33 +3998,39 @@ fn outside_test_mode_children_alive_together_share_their_parents_audit_line() {
 /// Whether each channel end lists exactly the processes whose wait names
 /// it, each once.
 pub(super) fn waiters_match(system: &System) -> bool {
-    let listed = |id: usize, end: usize| {
+    let listed_times = |id: usize, end: usize, waiter: u32| {
         system
             .channels
             .get(id)
             .and_then(Option::as_ref)
-            .map_or(&[][..], |channel| &channel.waiters[end])
+            .map_or(0, |channel| {
+                channel.with(|channel| {
+                    channel.waiters[end]
+                        .iter()
+                        .filter(|&&listed| listed == waiter)
+                        .count()
+                })
+            })
     };
     let every_wait_is_listed_once = system.waiting.iter().all(|(&waiter, objects)| {
         objects.iter().all(|&object| match object {
-            Object::Channel { id, end } => {
-                listed(id, end)
-                    .iter()
-                    .filter(|&&listed| listed == waiter)
-                    .count()
-                    == 1
-            }
+            Object::Channel { id, end } => listed_times(id, end, waiter) == 1,
             _ => true,
         })
     });
+    let waits_on = |waiter: &u32, id: usize, end: usize| {
+        system
+            .waiting
+            .get(waiter)
+            .is_some_and(|objects| objects.contains(&Object::Channel { id, end }))
+    };
     let every_listed_waits = system.channels.iter().enumerate().all(|(id, channel)| {
         channel.iter().all(|channel| {
-            (0..2).all(|end| {
-                channel.waiters[end].iter().all(|waiter| {
-                    system
-                        .waiting
-                        .get(waiter)
-                        .is_some_and(|objects| objects.contains(&Object::Channel { id, end }))
+            channel.with(|channel| {
+                (0..2).all(|end| {
+                    channel.waiters[end]
+                        .iter()
+                        .all(|waiter| waits_on(waiter, id, end))
                 })
             })
         })
@@ -4060,7 +4113,12 @@ fn a_channel_end_keeps_no_room_for_waiters_that_left() {
             Outcome::Return(Error::TimedOut.code())
         );
     }
-    let room = |system: &System| system.channels[0].as_ref().unwrap().waiters[0].capacity();
+    let room = |system: &System| {
+        system.channels[0]
+            .as_ref()
+            .unwrap()
+            .with(|channel| channel.waiters[0].capacity())
+    };
     assert!(room(&system) <= 4);
     for id in waiters.clone().skip(1) {
         assert_eq!(
@@ -4090,4 +4148,12 @@ fn a_waiter_list_keeps_four_times_its_waiters_and_no_more() {
     };
     assert_eq!(leave(16, 4), 16);
     assert!(leave(30, 7) <= 14);
+}
+
+#[test]
+fn a_process_starts_with_its_image_its_stack_their_tables_and_roots() {
+    let stack = USER_STACK_PAGES + tables_for(USER_STACK_PAGES) + ROOT_PAGES;
+    assert_eq!(start_pages(0), stack);
+    assert_eq!(start_pages(7), 7 + tables_for(7) + stack);
+    assert_eq!(start_pages(u64::MAX), u64::MAX);
 }

@@ -10,6 +10,10 @@
 
 use adkos_wire as wire;
 
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
+
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 11;
 /// The first API level with this protocol.
@@ -523,13 +527,13 @@ impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct OpenResponse {
-    pub channel: wire::Handle,
+    pub channel: wire::Handle<wire::kind::Channel>,
 }
 
 impl OpenResponse {
     /// Sets `channel`.
     #[must_use]
-    pub const fn with_channel(mut self, channel: wire::Handle) -> Self {
+    pub const fn with_channel(mut self, channel: wire::Handle<wire::kind::Channel>) -> Self {
         self.channel = channel;
         self
     }
@@ -919,7 +923,7 @@ mod tests {
             OpenRequest::default()
         );
         assert_eq!(
-            OpenResponse::default().with_channel(<wire::Handle>::default()),
+            OpenResponse::default().with_channel(<wire::Handle<wire::kind::Channel>>::default()),
             OpenResponse::default()
         );
         assert_eq!(

@@ -2,7 +2,9 @@
 //! a report a person reads in a minute: the machine it ran on, and how each
 //! stage ended and how long it took. The workflow shows the report on the
 //! page of the run. `history.tsv`, beside the report, keeps the nights before
-//! this one, and the report compares the night with them.
+//! this one, and the report compares the night with them. Each stage starts
+//! with a line of the disk and memory left (see `room`), for the night a
+//! runner does not live to report.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -14,6 +16,7 @@ use crate::{Result, build, qemu};
 
 pub mod figures;
 mod history;
+mod room;
 
 use history::{Night, StageRun};
 
@@ -48,7 +51,9 @@ pub fn run(stages: &[Stage]) -> Result {
     let history_file = directory.join("history.tsv");
     let mut nights = history::load(&history_file)?;
     let mut outcomes = Vec::new();
+    room::watch(directory.clone());
     for stage in stages {
+        eprintln!("nightly: {} starts: {}", stage.name, room::line(&directory));
         outcomes.push(timed(stage));
         fs::write(
             directory.join("report.md"),

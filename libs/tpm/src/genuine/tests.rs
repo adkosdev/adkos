@@ -41,16 +41,19 @@ const CA: &[u8] = include_bytes!("vectors/intermediate.bin");
 const POINT: &[u8; 64] = include_bytes!("vectors/ek-point.bin");
 
 /// [`check`] in both modes, which must agree on a chain of P-256 and RSA
-/// signatures.
+/// signatures. Under Miri, where each check takes minutes, only with proved
+/// code: the host run compares the modes.
 fn checked(certificate: &[u8], intermediates: &[&[u8]]) -> Result<(), Refusal> {
-    let both = check(
-        certificate,
-        POINT,
-        (&[ROOT], intermediates),
-        Checks::AlsoUnproven,
-    );
     let strict = proven(certificate, POINT, &[ROOT], intermediates);
-    assert_eq!(both.map(|_| ()), strict);
+    if !cfg!(miri) {
+        let both = check(
+            certificate,
+            POINT,
+            (&[ROOT], intermediates),
+            Checks::AlsoUnproven,
+        );
+        assert_eq!(both.map(|_| ()), strict);
+    }
     strict
 }
 
@@ -163,11 +166,18 @@ fn a_p384_or_p521_ca_is_checked_only_with_unproven_code() {
             Err(Refusal::Untrusted | Refusal::Unsupported)
         ));
         assert_eq!(unproven(ek, ca), Ok(Proof::Unproven));
-        let mut changed = ek.to_vec();
-        let last = changed.len() - 1;
-        changed[last] ^= 1;
-        assert_eq!(unproven(&changed, ca), Err(Refusal::Untrusted));
+        if !cfg!(miri) {
+            let mut changed = ek.to_vec();
+            let last = changed.len() - 1;
+            changed[last] ^= 1;
+            assert_eq!(unproven(&changed, ca), Err(Refusal::Untrusted));
+        }
     }
+}
+
+#[test]
+fn unproven_code_still_calls_a_p256_chain_proven_and_refuses_a_wrong_ca() {
+    let unproven = |ek: &[u8], ca: &[u8]| check(ek, POINT, (&[ROOT], &[ca]), Checks::AlsoUnproven);
     let ek = include_bytes!("vectors/ek.bin");
     assert_eq!(unproven(ek, CA), Ok(Proof::Proven));
     let p384 = include_bytes!("vectors/ek-by-p384.bin");
@@ -310,4 +320,16 @@ fn a_signature_neither_mode_checks_is_unsupported() {
     let ek = include_bytes!("vectors/ek-by-ed25519.bin");
     let ca = include_bytes!("vectors/intermediate-ed25519.bin");
     assert_eq!(checked(ek, &[ca]), Err(Refusal::Unsupported));
+}
+
+#[test]
+fn a_certificate_tells_its_point_and_its_issuer() {
+    let ek = include_bytes!("vectors/ek.bin");
+    assert_eq!(super::certified_point(ek).as_ref(), Ok(POINT));
+    assert_eq!(super::issuer_name(ek), Some("Test Maker TPM ECC CA 01"));
+    let p384 = include_bytes!("vectors/ek-by-p384.bin");
+    assert_eq!(super::issuer_name(p384), Some("Test Maker TPM ECC384 CA"));
+    assert_eq!(super::certified_point(ROOT), Err(Refusal::OtherKey));
+    assert_eq!(super::certified_point(&ek[1..]), Err(Refusal::Malformed));
+    assert_eq!(super::issuer_name(&[]), None);
 }

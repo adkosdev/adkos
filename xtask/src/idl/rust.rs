@@ -112,7 +112,13 @@ impl Writer<'_> {
             Type::List(item, size) => {
                 format!("wire::List<{}, {}>", self.ty(item), Self::size(size))
             }
-            Type::Handle => "wire::Handle".to_owned(),
+            Type::Handle(None) => "wire::Handle".to_owned(),
+            Type::Handle(Some(target)) => match target.as_str() {
+                "memory" => "wire::Handle<wire::kind::Memory>".to_owned(),
+                "channel" => "wire::Handle<wire::kind::Channel>".to_owned(),
+                own if *own == self.protocol.name => "wire::Handle<Endpoint>".to_owned(),
+                other => format!("wire::Handle<crate::{other}::Endpoint>"),
+            },
             Type::Named(name) => {
                 if self.context.shape(ty).borrows {
                     format!("{name}<'a>")
@@ -141,10 +147,16 @@ impl Writer<'_> {
         );
         let _ = writeln!(
             self.out,
-            "\nuse adkos_wire as wire;\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};\n/// The first API level with this protocol.\npub const SINCE: u32 = {};\n",
+            "\nuse adkos_wire as wire;\n\n/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.\n#[derive(Debug)]\npub enum Endpoint {{}}\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};\n/// The first API level with this protocol.\npub const SINCE: u32 = {};\n",
             literal(protocol.id),
             protocol.since
         );
+        if let Some(named) = &protocol.named {
+            let _ = writeln!(
+                self.out,
+                "/// The name a `hello` on this protocol carries, which servers check\n/// before they serve anything.\npub const NAME: &str = {named:?};\n"
+            );
+        }
         for decl in &protocol.decls {
             match decl {
                 Decl::Const {

@@ -95,7 +95,9 @@ the disk still opens with its password alone, until roadmap item 11 refuses it.
 
 A normal boot in the default `strict` mode keeps every security rule with no
 exception, even if that leaves some hardware unused; the `no-iommu` install
-mode ([modes](docs/installer.md#modes)) drops the IOMMU alone, and says so. The `selftest` boot option is test mode, for diagnosis
+mode ([modes](docs/installer.md#modes)) drops the IOMMU alone, and the
+`unproven-tpm` mode keeps it but takes a TPM that cannot prove it is genuine,
+such as Intel's before its 11th generation; both say so. The `selftest` boot option is test mode, for diagnosis
 only: it warns that it is not secure, opens no disk or account, relaxes the DMA
 rules to run on more machines and reports which devices needed it
 ([self-test](docs/boot/self-test.md#self-test)).
@@ -176,20 +178,27 @@ cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
-cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, a reset or a power cut at some moment)
+cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, and a reset, a power cut, a second cut while the disk recovers, a stop of up to 30 s, a slow disk, rotten bits or a failing sector on the disk, the network cable out, the TPM lost while the disk is made, or less memory than the system is built for)
 cargo xtask bench net                      # measure the network against the system's echo: round trips, transactions, throughput
 ```
 
 A boot of `chaos` that fails keeps what it printed in
 `target/chaos/failed-seed-<seed>.txt`. The files stay until they are removed,
-so a loop of runs keeps every failure it met. A wait for the machine's output
-that runs out says whether QEMU runs it, where its first CPU is and how often
-it was reset. The firmware's time does not count in a boot's: the boot's time
-starts again when the firmware starts the loader. Before that, a wait goes on
-while the firmware keeps writing its variable store, for up to five minutes
-from the first wait it holds up, and the firmware gets its time once more when
-it stops: after a reset in the middle of a variable write OVMF rewrites the
-whole store, which takes minutes on QEMU's emulated flash when the host is busy.
+so a loop of runs keeps every failure it met. A seed that found a failure is
+kept as `xtask/chaos-seeds/<seed>.txt`, whose first line is the machine it
+drew; `cargo xtask chaos --kept --release` boots each of those machines again,
+even once later changes make the seed draw another, and so does the nightly. A
+reset stops the machine and reads its console up to a mark written behind
+QEMU's output before the new boot starts, so no line of the old boot reaches
+the new boot's checks, however late a busy host delivers it. A wait for the
+machine's output that runs out says whether QEMU runs it, where its first CPU
+is and how often it was reset. The firmware's time does not count in a boot's:
+the boot's time starts again when the firmware starts the loader. Before that,
+a wait goes on while the firmware keeps writing its variable store, for up to
+five minutes from the first wait it holds up, and the firmware gets its time
+once more when it stops: after a reset in the middle of a variable write OVMF
+rewrites the whole store, which takes minutes on QEMU's emulated flash when the
+host is busy.
 
 Add `--release` to `build`, `run`, `test`, `chaos` or `bench` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
@@ -224,7 +233,7 @@ hard-coded keys.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
 on pull requests and in the merge queue, `node --test .github/scripts/*.test.mjs` for the
-contribution gate and `cargo mutants --in-diff <diff>` for the pull requests' and merge queue's
+contribution gate and `cargo xtask mutants --in-diff <diff>` for the pull requests' and merge queue's
 mutants, so any run can be reproduced locally. The gate itself,
 `contribution-gate`, closes a pull request from outside the project that
 misses the minimum in [CONTRIBUTING.md](CONTRIBUTING.md).

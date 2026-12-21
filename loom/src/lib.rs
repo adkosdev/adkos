@@ -3,11 +3,15 @@
 //! assertion instead of a rare hang on real hardware.
 //!
 //! The code under test is the real source file, compiled here with Loom's
-//! atomics in place of `core`'s: the message ring of `libs/ring` and the
-//! kernel's spin lock.
+//! atomics in place of `core`'s: the message ring of `libs/ring`, the
+//! kernel's spin lock and the scheduler's halted-CPU marks.
 
 #[cfg(test)]
-use loom::sync::atomic::{AtomicU32, Ordering};
+use loom::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+#[cfg(test)]
+#[path = "../../core/src/scheduler/halted.rs"]
+mod halted;
 
 #[cfg(test)]
 #[path = "../../libs/ring/src/ring.rs"]
@@ -21,3 +25,6 @@ mod sync;
 
 #[cfg(test)]
 mod lock_tests;
+
+#[cfg(test)]
+mod halted_tests;

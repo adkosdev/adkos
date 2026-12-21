@@ -205,10 +205,12 @@ rings, or `net`'s own budget or mappings spent) has its channel closed, so a
 call on it fails with `closed` instead of waiting. A program that ends gives
 its slot and its lane's mapping back.
 
-The `echo` program, started only with the `echo` boot option, is a test
-client: it listens on TCP and UDP port 7 and sends every byte back. A normal
-boot starts no listener. `net` ends a client whose channel has no other end,
-so it serves only the shell when `echo` is not started. `net` reports `net ok
+The `echo` program, started only with the `echo` boot option in an image
+built for the boot scenarios (the image that ships does not carry it), is a
+test client: it listens on TCP and UDP port 7 and sends every byte back. No
+boot of the image that ships starts a listener. `net` ends a client whose
+channel has no other end, so it serves only the shell when `echo` is not
+started. `net` reports `net ok
 mac=... ip=... mask=... router=...`, then the router's MAC, and logs every TCP
 connection it accepts and closes. The boot scenarios set `echo` and attach a
 QEMU user network that forwards a host UDP and a host TCP port to port 7.
@@ -229,8 +231,8 @@ round-trip estimates, lease renewal, and other network cards.
 
 `cargo xtask bench net` measures this path from the host, so that a change
 to `net` or to its driver can be set against what there was before. It boots
-the system in test mode with `echo` and runs five measures against port 7,
-five seconds each unless `--seconds` says otherwise, and prints one line for
+the `scenarios` image in test mode with `echo` and runs five measures against
+port 7, five seconds each unless `--seconds` says otherwise, and prints one line for
 each:
 
 - `net-udp-rtt-ns`: datagrams of 64 bytes sent one at a time, each after the
@@ -276,7 +278,9 @@ prints the records that come back, following [shell.md](../shell.md).
 - **Namespace.** `query` resolves `/`, `/proc`, `/sys` and `/dev` and one child
   below them (`/proc/9`, `/sys/mem`, `/sys/release`, `/sys/secureboot`, `/sys/tpm`, `/dev/display`;
   `/sys/machine` says whether the machine has the TPM and the IOMMU the
-  base requires: `name=machine tpm=yes iommu=yes remapping=yes`). The answer is text, one
+  base requires, and the install mode the loader named, as its value in
+  the boot information: `name=machine tpm=yes iommu=yes remapping=yes
+  mode=0`). The answer is text, one
   record per line and `field=value` pairs separated by spaces, at most 4 KiB,
   so it never holds a pointer and can cross a network later. A child is the
   record whose first field matches its name; anything else is "not found".

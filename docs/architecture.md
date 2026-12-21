@@ -383,7 +383,8 @@ after, and the simple path stays as the reference it must match.
    pages); CRC32C in hardware (SSE4.2, ARMv8 CRC32) for `adkfs` and its
    journal, with a table as the fallback, replacing today's CRC32 and so
    changing the on-disk format; accelerated cryptography (AES-NI or ARMv8 Crypto, SHA,
-   AVX2 for ML-DSA and Argon2) in user-space services, always in constant
+   AVX2 for ML-DSA, and for Argon2 once `argon2` can detect it without an
+   operating system) in user-space services, always in constant
    time; bit operations (`trailing_zeros`) in the frame allocator and bitmaps;
    time from a calibrated TSC with multiply and shift instead of division.
 3. **PCID**: each address space keeps its TLB entries across switches, with

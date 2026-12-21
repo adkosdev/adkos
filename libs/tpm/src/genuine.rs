@@ -10,7 +10,7 @@
 //! SHA-256 or SHA-384. A CA whose key is on P-384 or P-521 has no proved
 //! code to check it yet: [`Checks::Proven`] takes only the signatures of
 //! [`crate::manufacturers`]' roots on its own CAs, which its tests check,
-//! and [`Checks::AlsoUnproven`], for the `no-iommu` mode, checks any with
+//! and [`Checks::AlsoUnproven`], for the other modes, checks any with
 //! [`adkos_crypto::unproven`] and says so. A root named in
 //! `PrintableString` also links to a CA that names it in `UTF8String`.
 //!
@@ -60,7 +60,7 @@ pub enum Checks {
     /// Only proved code, as the `strict` mode requires.
     Proven,
     /// Proved code, and for what it cannot check, code that is not proved
-    /// yet, as the `no-iommu` mode allows.
+    /// yet, as the `no-iommu` and `unproven-tpm` modes allow.
     AlsoUnproven,
 }
 
@@ -157,6 +157,27 @@ pub fn check(
             .map(|()| Proof::Unproven)
             .map_err(|error| refusal(&error)),
     }
+}
+
+/// The P-256 point (`x || y`) `certificate` certifies, for a [`check`]
+/// with no EK at hand to compare it with, as the test mode's report makes:
+/// it shows only whether the chain holds, not that a TPM holds the key.
+/// [`Refusal::Malformed`] when it is no certificate, and
+/// [`Refusal::OtherKey`] when its key is not such a point.
+pub fn certified_point(certificate: &[u8]) -> Result<[u8; 64], Refusal> {
+    let parts = der::certificate(certificate).ok_or(Refusal::Malformed)?;
+    parts
+        .key
+        .strip_prefix(&[4])
+        .and_then(|point| point.try_into().ok())
+        .ok_or(Refusal::OtherKey)
+}
+
+/// The common name of the CA that issued `certificate`, which tells which
+/// CA a chain the store cannot follow needs; it names a CA, not a TPM.
+#[must_use]
+pub fn issuer_name(certificate: &[u8]) -> Option<&str> {
+    der::common_name(der::certificate(certificate)?.issuer)
 }
 
 /// Whether `leaf` chains to `anchors` as things stood at `time`. Alone, with

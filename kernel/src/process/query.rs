@@ -7,7 +7,7 @@
 use alloc::string::String;
 use core::fmt::Write;
 
-use crate::lock::{Lock, Locks};
+use crate::lock::Locks;
 
 use super::{
     Call, Error, MAX_MESSAGE, Object, Record, Rights, Stats, System, UserAccess, read_message,
@@ -214,13 +214,17 @@ impl<L: Locks> System<L> {
                 }
                 if let Some(machine) = self.machine {
                     let answer = |found: bool| if found { "yes" } else { "no" };
-                    let _ = writeln!(
+                    let _ = write!(
                         out,
                         "name=machine tpm={} iommu={} remapping={}",
                         answer(machine.tpm),
                         answer(machine.iommu),
                         answer(machine.remapping)
                     );
+                    if let Some(mode) = machine.mode {
+                        let _ = write!(out, " mode={mode}");
+                    }
+                    let _ = writeln!(out);
                 }
                 if let Some(state) = self.secure_boot {
                     let (enabled, setup) = (state.enabled, state.setup_mode);

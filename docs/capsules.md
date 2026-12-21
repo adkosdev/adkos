@@ -200,8 +200,9 @@ no launcher.
   the capsule. Nothing else starts, which saves memory and boot time.
 - Failure: the capsule restarts with a growing delay; if it keeps failing, the
   base shows a fixed out-of-service screen, never a desktop.
-- Administration: through the trusted path with a FIDO2 key, or by a new signed
-  profile.
+- Administration: through the trusted path, with the administrator's key
+  registered at setup or, without one, the device phrase, which acts as owner
+  ([authority](authority.md#owners)); or by a new signed profile.
 - **Attestation**: a TPM quote over the measurements of the loader, the base,
   the profile and the capsule manifests lets a remote server, such as a bank's,
   check exactly what runs before it accepts a transaction.
