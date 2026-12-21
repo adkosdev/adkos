@@ -20,7 +20,8 @@ impl<L: Locks> System<L> {
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
-        (pages, physical): (u64, u64),
+        pages: u64,
+        physical: u64,
         kind: u64,
     ) -> Result<u64, Error> {
         let (object, rights) = self.check(call, handle, Rights::MAP, "map")?;

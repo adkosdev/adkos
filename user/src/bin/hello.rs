@@ -59,7 +59,7 @@ fn main(_: u64) -> u64 {
 /// Makes a system call as it is, to see how the kernel answers calls the
 /// runtime's safe functions never make.
 fn raw(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
-    // SAFETY: this program passes only addresses in the kernel half, mappings it never wraps in a Rust value, or the buffer of a heap `Vec` that nothing borrows while the kernel writes it, or that is already dropped.
+    // SAFETY: the calls here write only to the kernel half (refused), to a stack word or a heap `Vec` that nothing borrows while the kernel writes it, or to mappings no Rust value wraps; a dropped `Vec`'s address is only read, by WAIT.
     unsafe { raw_call(number, arguments) }
 }
 
@@ -130,7 +130,7 @@ fn heap_returns() -> bool {
     let address = large.as_mut_ptr().addr() as u64;
     let filled = raw(call::ENTROPY, [address, 8, 0, 0]) == Ok(8);
     drop(large);
-    filled && raw(call::ENTROPY, [address, 8, 0, 0]) == Err(Error::BadAddress)
+    filled && raw(call::WAIT, [address, 1, 0, 0]) == Err(Error::BadAddress)
 }
 
 #[expect(

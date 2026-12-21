@@ -1,8 +1,8 @@
-//! Rules that keep the user runtime's safe API sound, so that a program
-//! which forbids `unsafe` cannot reach undefined behaviour through it:
+//! Three rules that close known ways for a program that forbids `unsafe`
+//! to reach the user runtime's `unsafe` blocks with values they trust:
 //!
-//! - a public struct that holds a raw pointer has no public field, so safe
-//!   code cannot change the length or address its `unsafe` blocks trust;
+//! - a public struct that holds a raw pointer (or `NonNull`) has no public
+//!   field, so safe code cannot change the length or address they trust;
 //! - no safe public function takes a raw system call's argument words
 //!   (`[u64; 4]`), which could name memory the program's Rust code owns;
 //! - every program forbids `unsafe`, unless the ledger lists it.
@@ -44,7 +44,7 @@ pub fn problems(workspace: &Path, ledger: &[&str]) -> Result<Vec<String>> {
         problems.extend(
             raw_call_functions(&lines)
                 .into_iter()
-                .map(|line| format!("{name}: `{line}` takes raw system call arguments: make it private or `unsafe fn` with a `# Safety` section")),
+                .map(|signature| format!("{name}: `{signature}` takes raw system call arguments: make it private or `unsafe fn` with a `# Safety` section")),
         );
     }
     Ok(problems)
@@ -56,41 +56,77 @@ fn forbids_unsafe(source: &str) -> bool {
         .any(|line| line.trim() == "#![forbid(unsafe_code)]")
 }
 
-/// The public structs among `lines` with a raw pointer field and a public
-/// field.
-fn open_pointer_structs(lines: &[&str]) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut open: Option<(String, bool, bool)> = None;
-    for line in lines {
-        if let Some((name, pointer, public)) = &mut open {
-            if *line == "}" {
-                if *pointer && *public {
-                    found.push(name.clone());
-                }
-                open = None;
-            } else {
-                *pointer |= line.contains("*mut ") || line.contains("*const ");
-                *public |= line.starts_with("pub ") || line.starts_with("pub(");
-            }
-        } else if let Some(rest) = line.strip_prefix("pub struct ")
-            && line.ends_with('{')
-        {
-            let name = rest.split([' ', '<', '{']).next().unwrap_or_default();
-            open = Some((name.to_owned(), false, false));
-        }
-    }
-    found
-}
-
-/// The safe public functions among `lines` that take `[u64; 4]`.
-fn raw_call_functions<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+/// The production code of `lines` on one line, without line comments, so
+/// that a declaration rustfmt wraps reads as one.
+fn joined(lines: &[&str]) -> String {
     lines
         .iter()
+        .filter(|line| !line.starts_with("//"))
         .copied()
-        .filter(|line| {
-            (line.starts_with("pub fn ") || line.starts_with("pub const fn "))
-                && line.contains("[u64; 4]")
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Each declaration in `code` that starts with `head`, up to where `end`
+/// says it ends in the text after `head`.
+fn declarations<'a>(code: &'a str, head: &str, end: fn(&str) -> Option<usize>) -> Vec<&'a str> {
+    code.match_indices(head)
+        .map(|(at, _)| {
+            let rest = &code[at..];
+            end(rest).map_or(rest, |end| &rest[..end])
         })
+        .collect()
+}
+
+/// Where a function's signature ends: at its body.
+fn signature_end(rest: &str) -> Option<usize> {
+    rest.find('{')
+}
+
+/// Where a struct ends: its closing brace, or for a tuple or unit struct its `;`
+/// after the fields.
+fn struct_end(rest: &str) -> Option<usize> {
+    let open = rest.find(['{', '(', ';'])?;
+    let close = match rest[open..].chars().next()? {
+        '{' => rest[open..].find('}'),
+        '(' => rest[open..].find(");"),
+        _ => Some(0),
+    }?;
+    Some(open + close + 1)
+}
+
+/// The public structs among `lines` with a raw pointer field and a public
+/// field, braced or tuple.
+fn open_pointer_structs(lines: &[&str]) -> Vec<String> {
+    let code = joined(lines);
+    declarations(&code, "pub struct ", struct_end)
+        .into_iter()
+        .filter(|declaration| {
+            let fields = &declaration["pub struct ".len()..];
+            let pointer = ["*mut ", "*const ", "NonNull<"]
+                .iter()
+                .any(|form| fields.contains(form));
+            pointer && (fields.contains("pub ") || fields.contains("pub("))
+        })
+        .map(|declaration| {
+            let name = &declaration["pub struct ".len()..];
+            name.split([' ', '<', '{', '('])
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The signatures of the safe public functions among `lines` that take
+/// `[u64; 4]`.
+fn raw_call_functions(lines: &[&str]) -> Vec<String> {
+    let code = joined(lines);
+    ["pub fn ", "pub const fn ", "pub extern "]
+        .iter()
+        .flat_map(|head| declarations(&code, head, signature_end))
+        .filter(|signature| signature.contains("[u64; 4]"))
+        .map(|signature| signature.trim().to_owned())
         .collect()
 }
 
@@ -106,6 +142,26 @@ mod tests {
         assert_eq!(open_pointer_structs(&open), ["Dma"]);
         assert!(open_pointer_structs(&closed).is_empty());
         assert!(open_pointer_structs(&plain).is_empty());
+        let tuple = ["pub struct Raw(pub NonNull<u8>);"];
+        let wrapped = [
+            "pub struct Raw<T>",
+            "where",
+            "T: Copy,",
+            "{",
+            "base: *const T,",
+            "pub len: usize,",
+            "}",
+        ];
+        assert_eq!(open_pointer_structs(&tuple), ["Raw"]);
+        let array = [
+            "pub struct Raw {",
+            "bytes: [u8; 4],",
+            "base: *mut u8,",
+            "pub len: usize,",
+            "}",
+        ];
+        assert_eq!(open_pointer_structs(&array), ["Raw"]);
+        assert_eq!(open_pointer_structs(&wrapped), ["Raw"]);
     }
 
     #[test]
@@ -115,6 +171,16 @@ mod tests {
             "pub unsafe fn raw_call(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {",
             "fn checked(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {",
         ];
-        assert_eq!(raw_call_functions(&lines), [lines[0]]);
+        assert_eq!(
+            raw_call_functions(&lines),
+            ["pub fn checked(number: u64, arguments: [u64; 4]) -> Result<u64, Error>"]
+        );
+        let wrapped = [
+            "pub fn call(",
+            "number: u64,",
+            "arguments: [u64; 4],",
+            ") -> u64 {",
+        ];
+        assert_eq!(raw_call_functions(&wrapped).len(), 1);
     }
 }

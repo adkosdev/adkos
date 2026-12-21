@@ -111,12 +111,12 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     (
         "libs/heap/src/lib.rs",
-        9,
+        10,
         "libs/heap/src/tests.rs::runs_freed_out_of_order_merge_into_one",
     ),
     (
         "user/src/lib.rs",
-        20,
+        21,
         "user/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
     ),
     ("user/src/arch/x86_64.rs", 6, PROGRAMS),

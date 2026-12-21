@@ -141,11 +141,11 @@ fn checked(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
 ///
 /// # Safety
 ///
-/// No argument may name memory this process's Rust code owns, borrows or
-/// has mapped (its heap, stacks, statics, or a `Dma`, `Shared`, `Registers`
-/// or `Framebuffer` still alive), unless the call only reads it: the kernel
-/// checks that an address is mapped, not that writing, freeing or unmapping
-/// it leaves this process sound.
+/// Memory the call writes, frees or unmaps must be the caller's alone: no
+/// reference to it may be live, and no runtime value (the heap, a `Dma`,
+/// `Shared`, `Registers` or `Framebuffer`) may still use it. The kernel
+/// checks that an address is mapped, not that changing what is there leaves
+/// this process sound.
 pub unsafe fn raw_call(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
     checked(number, arguments)
 }
@@ -481,6 +481,7 @@ impl Dma {
         self.len
     }
 
+    /// Whether no byte is mapped, which `allocate` never gives.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
@@ -713,7 +714,8 @@ impl<const N: usize> core::fmt::Write for Text<N> {
 struct Kernel;
 
 #[cfg(not(test))]
-impl adkos_heap::Source for Kernel {
+// SAFETY: ALLOCATE maps `count` fresh, page-aligned, writable pages into this process alone, which stay until FREE.
+unsafe impl adkos_heap::Source for Kernel {
     fn pages(&mut self, count: usize) -> Option<core::ptr::NonNull<u8>> {
         let address = checked(call::ALLOCATE, [u64::try_from(count).ok()?, 0, 0, 0]).ok()?;
         core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(
@@ -793,8 +795,9 @@ impl Framebuffer {
         if MAPPED.swap(true, Ordering::AcqRel) {
             return Err(Error::AccessDenied);
         }
-        let address = usize::try_from(checked(call::MAP, [handle, 0, 0, map::DISPLAY])?)
-            .map_err(|_| Error::BadAddress)?;
+        let mapped = checked(call::MAP, [handle, 0, 0, map::DISPLAY])
+            .and_then(|address| usize::try_from(address).map_err(|_| Error::BadAddress));
+        let address = mapped.inspect_err(|_| MAPPED.store(false, Ordering::Release))?;
         Ok(Self {
             base: core::ptr::with_exposed_provenance_mut(address),
             width,

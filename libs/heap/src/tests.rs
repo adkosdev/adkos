@@ -15,7 +15,8 @@ struct Pages {
     refuse: bool,
 }
 
-impl Source for Pages {
+// SAFETY: each run is a fresh, page-aligned allocation of its own.
+unsafe impl Source for Pages {
     fn pages(&mut self, count: usize) -> Option<NonNull<u8>> {
         let used: usize = self.given.iter().map(|&(_, pages)| pages).sum();
         if used.checked_add(count)? > self.limit {
