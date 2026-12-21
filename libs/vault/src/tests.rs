@@ -122,3 +122,12 @@ fn classes_have_their_own_keys_and_recovery_codes_are_grouped_hex() {
             .all(|group| group.len() == 4)
     );
 }
+
+#[test]
+fn a_sealed_file_holds_its_parts_in_order_and_grows_by_the_overhead() {
+    let parts: [u8; FILE_RANDOM] = random(60);
+    let sealed = seal_file(&random::<KEY>(40), "notes", &parts, b"some text");
+    assert_eq!(sealed.len(), b"some text".len() + OVERHEAD);
+    assert_eq!(&sealed[..NONCE], &parts[..NONCE]);
+    assert_eq!(&sealed[NONCE + KEY + TAG..][..NONCE], &parts[NONCE + KEY..]);
+}

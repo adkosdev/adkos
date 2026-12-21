@@ -5,7 +5,7 @@
 //! header names no parameter an attacker could weaken, and a MAC under the
 //! volume key covers the whole header.
 //!
-//! Attack: `fuzz vault_header`
+//! Attack: `fuzz vault_header`, `mutants libs/vault/src/*.rs`
 
 use alloc::vec::Vec;
 
