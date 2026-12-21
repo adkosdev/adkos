@@ -8,6 +8,8 @@
 //! only the transaction that follows the superblock in force is replayed.
 //! A tag of zeros marks a block never written, which reads as zeros.
 //!
+//! Crypto: ours: adkfs tag tree; wraps adkos-crypto
+//!
 //! Attack: pending COB-6, mutants over the crate, every survivor killed
 
 use alloc::collections::btree_map::Entry;
