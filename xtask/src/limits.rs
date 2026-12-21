@@ -4,12 +4,13 @@
 //! tests that drive it to the limit, ten times over it and to the largest
 //! value of its type or millions of times; each of those tests names the
 //! constant, and one of them a type's `MAX` or a count in millions. Limits without such tests yet are marked `Not tested yet`,
-//! and their count may only fall.
+//! and a change may not add one: against the base it is compared with, every
+//! such row was already there and already so marked.
 
 use std::fs;
 use std::path::Path;
 
-use crate::{Result, guarantees};
+use crate::{Result, age, guarantees};
 
 const TABLE: &str = "docs/limits.md";
 const SOURCES: &[&str] = &["kernel", "core", "libs", "user", "boot"];
@@ -18,8 +19,6 @@ const NOT_TESTED: &str = "Not tested yet";
 /// What an absurd value looks like in a test: a type's largest value, or
 /// a count in millions written with `_` separators.
 const ABSURD: &[&str] = &["::MAX", "_000_000"];
-/// Limits listed without their extreme tests. Lower it as tests land.
-const UNTESTED: usize = 91;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Row {
@@ -45,11 +44,6 @@ pub fn check(workspace: &Path) -> Result {
         }
     }
     let untested = rows.iter().filter(|row| row.tests.is_none()).count();
-    if untested != UNTESTED {
-        problems.push(format!(
-            "{untested} limits are `{NOT_TESTED}`, not {UNTESTED}: set `UNTESTED` in xtask/src/limits.rs to {untested}, and only ever lower it"
-        ));
-    }
     println!(
         "limits: {} listed, {untested} without extreme tests",
         rows.len()
@@ -58,6 +52,40 @@ pub fn check(workspace: &Path) -> Result {
         return Ok(());
     }
     Err(format!("{TABLE} is out of step:\n  {}", problems.join("\n  ")).into())
+}
+
+/// `check`, and then that no limit is `Not tested yet` here that was not
+/// already so at the merge base of HEAD and `since`.
+pub fn check_since(workspace: &Path, since: &str) -> Result {
+    check(workspace)?;
+    let base = age::merge_base(since)?;
+    let before = age::git(&["show", &format!("{base}:{TABLE}")])?;
+    let now = fs::read_to_string(workspace.join(TABLE))?;
+    let added = newly_untested(&parse(&before).0, &parse(&now).0);
+    if added.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{TABLE} marks limits `{NOT_TESTED}` that {since} does not; add their extreme tests:\n  {}",
+        added.join("\n  ")
+    )
+    .into())
+}
+
+/// The constants without tests in `now` that `before` does not list
+/// without tests: new limits, and limits that lost their tests.
+fn newly_untested(before: &[Row], now: &[Row]) -> Vec<String> {
+    let untested = |rows: &[Row]| -> Vec<String> {
+        rows.iter()
+            .filter(|row| row.tests.is_none())
+            .map(|row| row.constant.clone())
+            .collect()
+    };
+    let already = untested(before);
+    untested(now)
+        .into_iter()
+        .filter(|constant| !already.contains(constant))
+        .collect()
 }
 
 /// The rows of the tables, and the constants listed as no limits.
@@ -298,6 +326,26 @@ mod tests {
             ]
         );
         assert_eq!(not_limits, ["core/src/gdt.rs::TABLE_LIMIT"]);
+    }
+
+    #[test]
+    fn only_limits_untested_before_may_stay_untested() {
+        let row = |constant: &str, tested: bool| Row {
+            constant: constant.to_owned(),
+            tests: tested.then(Vec::new),
+        };
+        let before = [row("a.rs::MAX_OLD", false), row("a.rs::MAX_DONE", true)];
+        let now = [
+            row("a.rs::MAX_OLD", false),
+            row("a.rs::MAX_DONE", false),
+            row("a.rs::MAX_NEW", false),
+            row("a.rs::MAX_NEW_TESTED", true),
+        ];
+        assert_eq!(
+            newly_untested(&before, &now),
+            ["a.rs::MAX_DONE", "a.rs::MAX_NEW"]
+        );
+        assert!(newly_untested(&now, &before).is_empty());
     }
 
     #[test]

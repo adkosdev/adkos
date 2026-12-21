@@ -22,8 +22,10 @@ the nightly pass.
 - a named test does not exist, does not use its constant, or none of a
   row's tests reaches an absurd value: a type's `MAX`, or a count in
   millions written as `1_000_000`;
-- the number of rows marked `Not tested yet` is not the number written in
-  `xtask/src/limits.rs`, which may only fall.
+- with `--since <rev>`, as on every pull request and in the merge queue, a
+  row is marked `Not tested yet` that was not already so at the merge base
+  with `<rev>`: a new limit comes with its extreme tests, and a tested one
+  keeps them. The run prints how many rows are still so marked.
 
 A limit under another name is added by hand. Tests are named as in
 [the guarantees](guarantees.md): `path::function`, `scenario name` or
