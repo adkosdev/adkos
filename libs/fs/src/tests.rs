@@ -1688,3 +1688,93 @@ fn a_failed_write_cannot_swap_in_a_volume_of_another_geometry() {
     assert_eq!(fs.write_at(file, 0, b"x"), Err(Error::Device));
     assert_eq!(fs.lookup("/f").err(), Some(Error::Corrupt));
 }
+
+/// Data long enough that one transaction cannot hold it, so that
+/// `create_file` writes it to an orphan first.
+fn long_data() -> Vec<u8> {
+    (0..200 * BLOCK)
+        .map(|at| u8::try_from(at % 253).unwrap())
+        .collect()
+}
+
+/// A write or flush error the disk does not repeat, at any step of
+/// `create_file`, leaves the file whole or absent, never empty or partial;
+/// the next try creates it, and a remount keeps it.
+fn a_created_file_is_whole_or_absent_after_any_failed_step(data: &[u8], miri_stride: usize) {
+    let mut base = disk(1024);
+    drop(Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap());
+    let mut failed_one = false;
+    for fail in (0..).step_by(scaled(1, miri_stride)) {
+        assert!(fail < 5000, "no step of the creation fails");
+        let mut flaky = Flaky {
+            disk: base.clone(),
+            fail,
+        };
+        let mut fs = Fs::mount(&mut flaky).unwrap();
+        if fs.create_file("/n", data).is_ok() {
+            assert!(failed_one, "fail={fail}: no step failed");
+            break;
+        }
+        failed_one = true;
+        match read_all(&mut fs, "/n") {
+            Err(Error::NotFound) => {
+                fs.create_file("/n", data)
+                    .unwrap_or_else(|error| panic!("fail={fail}: {error:?}"));
+            }
+            seen => assert_eq!(seen.as_deref(), Ok(data), "fail={fail}"),
+        }
+        drop(fs);
+        let mut fs = Fs::mount(&mut flaky).unwrap();
+        assert_eq!(read_all(&mut fs, "/n").as_deref(), Ok(data), "fail={fail}");
+    }
+}
+
+#[test]
+fn a_short_created_file_is_whole_or_absent_after_any_failed_step() {
+    a_created_file_is_whole_or_absent_after_any_failed_step(&counting(), 5);
+}
+
+#[test]
+fn a_long_created_file_is_whole_or_absent_after_any_failed_step() {
+    a_created_file_is_whole_or_absent_after_any_failed_step(&long_data(), 97);
+}
+
+/// A power cut at any write of `create_file` leaves the file whole or
+/// absent, whether one transaction holds its data or not.
+#[test]
+fn every_crash_point_of_a_creation_leaves_the_file_whole_or_absent() {
+    every_crash_point_of_creating(&counting(), 5);
+    every_crash_point_of_creating(&long_data(), 97);
+}
+
+fn every_crash_point_of_creating(data: &[u8], miri_stride: usize) {
+    let mut base = disk(1024);
+    drop(Fs::format(&mut base, 1024).unwrap());
+    for budget in (0..).step_by(scaled(1, miri_stride)) {
+        assert!(budget < 5000, "no write budget lets the creation finish");
+        let mut disk = Disk {
+            blocks: base.blocks.clone(),
+            broken: false,
+            writes_left: Some(budget),
+        };
+        let done = Fs::mount(&mut disk)
+            .unwrap()
+            .create_file("/n", data)
+            .is_ok();
+        disk.writes_left = None;
+        let mut fs = Fs::mount(&mut disk).unwrap();
+        let seen = fs.lookup("/n").and_then(|(inode, _, size)| {
+            let mut read = std::vec![0; usize::try_from(size).unwrap()];
+            fs.read(inode, 0, &mut read).map(|_| read)
+        });
+        if done {
+            assert_eq!(seen.as_deref(), Ok(data), "budget {budget}");
+            break;
+        }
+        assert!(
+            seen == Err(Error::NotFound) || seen.as_deref() == Ok(data),
+            "budget {budget} left {:?}",
+            seen.map(|read| read.len())
+        );
+    }
+}
