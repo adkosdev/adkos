@@ -1803,7 +1803,12 @@ fn exercise_heap() -> Result<(), HeapCheckError> {
         .map(|item| Box::new([item.to_le_bytes()[0]; 100]))
         .collect();
     let map: BTreeMap<u64, Vec<u8>> = (0..HEAP_CHECK_ITEMS / 64)
-        .map(|item| (item, vec![item.to_le_bytes()[0]; (item % 300) as usize]))
+        .map(|item| {
+            (
+                item,
+                alloc::vec![item.to_le_bytes()[0]; (item % 300) as usize],
+            )
+        })
         .collect();
     let intact = numbers.iter().sum::<u64>() == HEAP_CHECK_ITEMS * (HEAP_CHECK_ITEMS - 1) / 2
         && boxes
