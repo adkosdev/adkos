@@ -1,7 +1,8 @@
 # cargo mutants, run by `cargo xtask mutants` and the nightly run: only the
-# parsers and the kernel's process code, so a run fits in the night. Widen as
-# tests catch up. Pull requests and the merge queue also mutate the changed lines of every
-# file of the kernel and the libraries (see `mutants` in ci-full.yml), so
+# parsers, the kernel's process code, the encrypted volume, Secure Boot and
+# the key lists, so a run fits in the night. Widen as tests catch up. Pull
+# requests and the merge queue also mutate the changed lines of every file of
+# the kernel and the libraries (see `mutants` in ci-full.yml), so
 # code outside this list does not merge with mutants alive either.
 # A test run may take four minutes before it counts as a hang. The kernel
 # fuzzer fails once a thousand of its rounds take far longer than its fastest
@@ -26,13 +27,13 @@ examine_globs = [
     "libs/elf/src/lib.rs",
     "libs/hid/src/xhci/capabilities.rs",
     "libs/initrd/src/lib.rs",
+    "libs/keys/src/lib.rs",
     "libs/keys/src/verdict.rs",
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",
-    "libs/vault/src/account.rs",
-    "libs/vault/src/items.rs",
-    "libs/vault/src/keyring.rs",
+    "libs/secure-boot/src/*.rs",
+    "libs/vault/src/*.rs",
     "libs/wire/src/lib.rs",
     "kernel/src/pci/fields.rs",
     "kernel/src/process.rs",
@@ -70,6 +71,16 @@ exclude_re = [
     # disk: the low and high bits of FLBAS's format index share no bit, so
     # joining them with | or ^ gives the same index.
     "^libs/disk/src/nvme\\.rs:\\d+:\\d+: replace \\| with \\^ in namespace_sectors$",
+    # vault: a recovery code's two hex digits share no bit.
+    "^libs/vault/src/volume\\.rs:\\d+:31: replace \\| with \\^ in parse_code$",
+    # secure-boot: a DER tag's class bits and its number, at most 30 in a
+    # one-byte tag, share no bit.
+    "^libs/secure-boot/src/der\\.rs:\\d+:10: replace \\| with \\^ in context(_primitive)?$",
+    # secure-boot: a DER long length's flag and its byte count, at most 8,
+    # share no bit.
+    "^libs/secure-boot/src/der\\.rs:\\d+:21: replace \\| with \\^ in length$",
+    # secure-boot: a variable's ATTRIBUTES are single, distinct bits.
+    "^libs/secure-boot/src/variable\\.rs:\\d+:(34|41|48): replace \\| with \\^$",
     # Wiping a key as it is freed: safe code cannot read the freed memory.
     "^libs/vault/src/keyring\\.rs:\\d+:9: replace <impl Drop for Held>::drop with \\(\\)$",
     # keys: the second comparison of a verdict repeats the first on purpose,

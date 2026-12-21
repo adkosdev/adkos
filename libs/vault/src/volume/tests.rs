@@ -447,3 +447,38 @@ fn no_memory_to_check_a_secret_is_not_a_wrong_secret() {
         Err(Refused::Wrong)
     );
 }
+
+#[test]
+fn each_factor_wraps_the_key_under_its_own_label() {
+    let random = [1; WRAP_RANDOM];
+    let pin = slot(Factor::Pin, PIN, &[], &random, &KEY, CHEAP).unwrap();
+    let recovery = slot(Factor::Recovery, PIN, &[], &random, &KEY, CHEAP).unwrap();
+    assert_ne!(pin[SLOT_HEADER..], recovery[SLOT_HEADER..]);
+}
+
+#[test]
+fn a_slot_of_another_version_is_skipped() {
+    let mut code = slot(Factor::Recovery, CODE, &[], &[2; WRAP_RANDOM], &KEY, CHEAP).unwrap();
+    code[1] = VERSION.wrapping_add(1);
+    let header = encode(&KEY, &[code]).unwrap();
+    assert!(factors(&header).is_empty());
+}
+
+#[test]
+fn the_longest_boot_record_holds_two_sha_512_values() {
+    assert!(boot_slot(&[0; 2 + 2 * 64]).is_some());
+}
+
+#[test]
+fn check_digits_have_known_values() {
+    assert_eq!(&code_text_shown(&sample_code())[..9], b"00254a6f6");
+    assert_eq!(&code_text_shown(&[0xff; super::CODE])[..9], b"ffffffff8");
+}
+
+#[test]
+fn a_swap_of_two_neighbouring_digits_is_caught() {
+    let text = code_text_shown(&sample_code());
+    let mut swapped = text;
+    swapped.swap(3, 4);
+    assert_eq!(parse_code(&swapped), None);
+}

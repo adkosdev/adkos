@@ -16,7 +16,7 @@
 //! The `failures` file is made with the account, so that a full volume
 //! cannot stop failures being counted.
 //!
-//! Attack: `mutants libs/vault/src/account.rs`
+//! Attack: `mutants libs/vault/src/*.rs`
 
 use alloc::format;
 use alloc::string::String;

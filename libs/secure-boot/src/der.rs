@@ -5,7 +5,7 @@
 //!
 //! Crypto: wraps der; ours: Secure Boot DER
 //!
-//! Attack: pending LF-11, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 
 use alloc::vec::Vec;
 
