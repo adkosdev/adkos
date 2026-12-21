@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -68,6 +68,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     ("boots_without_acpi", boots_without_acpi),
+    (
+        "drives_more_than_four_usb_controllers",
+        drives_more_than_four_usb_controllers,
+    ),
     (
         "enforces_the_base_security_floor",
         enforces_the_base_security_floor,
@@ -2048,6 +2052,106 @@ fn uses_the_network(session: &mut Session) -> Result {
     Err("no udp echo from the guest".into())
 }
 
+/// How long the connection kept through the drop may take to echo once the
+/// link is back, as QEMU's side retransmits what was sent while it was out.
+const LINK_BACK_TIME: Duration = Duration::from_secs(60);
+/// What the connection kept through the drop sends while the link is out.
+const SENT_DURING_THE_DROP: &[u8] = b"sent during the drop";
+
+/// Boots in test mode, where a legacy virtio network card gets DMA until
+/// the modern transport is driven, sees the UDP echo answer, opens a TCP
+/// connection whose echo answers once, and pulls the network cable for
+/// `down`: the echo stays silent meanwhile, and the connection sends.
+/// Once the cable is back, the UDP echo answers again, the connection
+/// either echoes what it sent or ends with an error within
+/// [`LINK_BACK_TIME`], never hangs, and a new connection streams; no
+/// process is killed or restarted from the drop on, and nothing faults.
+pub fn reconnects_after_the_link_drops(machine: Machine, down: Duration) -> Result {
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest echo\n")?;
+    let mut session = machine.legacy_virtio().boot()?;
+    session.expect("says echo listening on tcp and udp port 7")?;
+    echoes_udp(&session)?;
+    let mut connection = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
+    connection.set_read_timeout(Some(LINK_BACK_TIME))?;
+    echoes_on(&mut connection, b"before the drop")?;
+    let ended_before = processes_ended(&session);
+    session.monitor("set_link net off")?;
+    let pulled = Instant::now();
+    connection.write_all(SENT_DURING_THE_DROP)?;
+    no_echo(&session)?;
+    thread::sleep(down.saturating_sub(pulled.elapsed()));
+    session.monitor("set_link net on")?;
+    session.allow(down + 2 * LINK_BACK_TIME);
+    echoes_udp(&session)?;
+    echoes_or_ends(&mut connection)?;
+    stream_once(&mut session)?;
+    if processes_ended(&session) != ended_before {
+        return Err("a process was killed or restarted while the link was out".into());
+    }
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
+/// `connection` echoes `sent` whole.
+fn echoes_on(connection: &mut TcpStream, sent: &[u8]) -> Result {
+    connection.write_all(sent)?;
+    let mut answer = vec![0; sent.len()];
+    connection.read_exact(&mut answer)?;
+    if answer == sent {
+        Ok(())
+    } else {
+        Err(format!("tcp echo answered {answer:?}").into())
+    }
+}
+
+/// The connection kept through the drop, within [`LINK_BACK_TIME`],
+/// echoes [`SENT_DURING_THE_DROP`] whole, or ends with an error after
+/// echoing only its first bytes, or closes before it echoes a byte. A wrong
+/// echo fails, and so do a close in the middle of the echo and a connection
+/// that stays silent.
+fn echoes_or_ends(connection: &mut TcpStream) -> Result {
+    let deadline = Instant::now() + LINK_BACK_TIME;
+    let mut answer = Vec::new();
+    let mut chunk = [0; 64];
+    while answer.len() < SENT_DURING_THE_DROP.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        connection.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+        match connection.read(&mut chunk) {
+            Ok(0) if answer.is_empty() => return Ok(()),
+            Ok(0) => return Err(format!("the kept connection closed after {answer:?}").into()),
+            Ok(len) => answer.extend_from_slice(&chunk[..len]),
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Err(format!("the kept connection hung for {LINK_BACK_TIME:?}").into());
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+        if !SENT_DURING_THE_DROP.starts_with(&answer) {
+            return Err(format!("the kept connection echoed {answer:?}").into());
+        }
+    }
+    Ok(())
+}
+
+/// The UDP echo answers within [`ECHO_ATTEMPTS`] tries.
+fn echoes_udp(session: &Session) -> Result {
+    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let mut answer = [0; 64];
+    let echo = ("127.0.0.1", session.echo_port()?);
+    for _ in 0..ECHO_ATTEMPTS {
+        socket.send_to(b"hello adkos", echo)?;
+        if let Ok(len) = socket.recv(&mut answer) {
+            return if &answer[..len] == b"hello adkos" {
+                Ok(())
+            } else {
+                Err(format!("udp echo answered {:?}", &answer[..len]).into())
+            };
+        }
+    }
+    Err("no udp echo from the guest".into())
+}
+
 fn no_echo(session: &Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
@@ -2488,6 +2592,54 @@ fn types_on_a_usb_keyboard_beside_the_dma_probe(esp: &Path) -> Result {
     session.press_keys("get sys mem free\n")?;
     session.sees("adkos: process 17 says xhci first key")?;
     session.reject("panic")
+}
+
+/// The process ids of the `xhci` drivers of
+/// [`drives_more_than_four_usb_controllers`], in the order of their
+/// controllers: the fifth, 29, has the keyboard.
+const USB_DRIVERS: [u32; 7] = [17, 26, 27, 28, 29, 30, 31];
+
+/// Six USB controllers each get their driver, and a keyboard on the fifth
+/// types into the shell. Two more are function 2 of a device whose function
+/// 1 is missing: the one beside the sixth controller shares its IOMMU group,
+/// which that controller's driver holds, so it gets none; the one beside a
+/// device no driver takes gets its own.
+fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "qemu-xhci,id=usb1")
+        .option("-device", "qemu-xhci,id=usb2")
+        .option("-device", "qemu-xhci,id=usb3")
+        .option("-device", "qemu-xhci,id=usb4")
+        .option("-device", "qemu-xhci,id=keyboard")
+        .option("-device", "usb-kbd,bus=keyboard.0")
+        .option(
+            "-device",
+            "qemu-xhci,id=shared,addr=0x10.0,multifunction=on",
+        )
+        .option("-device", "qemu-xhci,id=past,addr=0x10.2")
+        .option("-device", "pci-testdev,addr=0x11.0,multifunction=on")
+        .option("-device", "qemu-xhci,id=alone,addr=0x11.2")
+        .boot()?;
+    session.sees("adkos: pci 00:10.2 1b36:000d class=0c03")?;
+    session.sees("adkos: pci 00:11.2 1b36:000d class=0c03")?;
+    session.sees("adkos: driver xhci for 00:11.2 ")?;
+    for id in USB_DRIVERS {
+        session.sees(&format!("adkos: process {id} says xhci ok ports=8"))?;
+    }
+    session.sees("adkos: process 29 says xhci keyboard port=")?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.press_keys("get sys mem free\n")?;
+    session.sees("adkos: process 29 says xhci first key")?;
+    session.sees("adkos: process 9 says > get sys mem free")?;
+    session.reject("adkos: driver xhci for 00:10.2 ")?;
+    session.reject("panic")?;
+    let driven = session.saw_all("adkos: driver xhci for ").count();
+    if driven == USB_DRIVERS.len() {
+        Ok(())
+    } else {
+        Err(format!("{driven} xhci drivers started, not {}", USB_DRIVERS.len()).into())
+    }
 }
 
 /// Booted from an install image, a disk with a base slot but no data
@@ -4174,16 +4326,18 @@ fn physical_window(tlb: &str) -> Result<String> {
 
 /// A user's sealed text, a new password, a wrong password and the password
 /// at an unlock, typed in the shell, never reach the serial port, and once
-/// the user is locked no part of them is left in the guest's memory: not in
-/// the shell's line editor and history, nor in a message buffer of the
+/// the users are locked no part of them is left in the guest's memory: not
+/// in the shell's line editor and history, nor in a message buffer of the
 /// shell, `users` or the kernel. Nor is the disk password typed at setup
-/// and as the old password, which `users` derives the seal's auth from.
+/// and as the old password, which `users` derives the seal's auth from, nor
+/// any recovery key, disk recovery code or first unlock code, shown or
+/// typed ([`types_every_recovery_secret`]).
 fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
     }
     let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
-    sets_up_the_disk(&mut session)?;
+    let (recovery, disk_code) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     unlocks_the_first_user(&mut session)?;
     let secrets = [
@@ -4208,8 +4362,11 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     ] {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
+    let mut typed = vec![item, password, wrong, DISK_PASSWORD];
+    let codes = types_every_recovery_secret(&mut session, &recovery, &disk_code)?;
+    typed.extend(codes.iter().map(String::as_str));
     session.reject("CANARY-")?;
-    let typed = [item, password, wrong, DISK_PASSWORD];
+    screen_settles(&session)?;
     let left = parts_left(&session.memory()?, &typed);
     if left.is_empty() {
         Ok(())
@@ -4218,22 +4375,81 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     }
 }
 
-/// The first and the last 8 bytes of each of `secrets` that are still in
-/// `memory`, so that a copy cut at either end, or split across two pages,
-/// is still found.
+/// Recovers ana with her recovery key `recovery`, which unlocks her with a
+/// new password, creates bob with the disk recovery code `disk_code`, and
+/// claims bob with his first unlock code, which locks ana, then locks bob. Returns every
+/// code shown or typed, and the new passwords.
+fn types_every_recovery_secret(
+    session: &mut Session,
+    recovery: &str,
+    disk_code: &str,
+) -> Result<Vec<String>> {
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    let [ana_password, bob_password] = ["CANARY-ANA-2c6e91", "CANARY-BOB-8f04b7"];
+    session.type_serial(&format!(
+        "unlock user ana recovery\r{recovery}\r{ana_password}\r{ana_password}\r\
+         new user bob\r{disk_code}\r"
+    ))?;
+    session.expect(&says("recovered ana"))?;
+    session.expect(&says("created bob"))?;
+    let first_code = shown_code(session, &says("first unlock code "), 49)?;
+    session.type_serial(&format!(
+        "unlock user bob\r{first_code}\r{bob_password}\r{bob_password}\r"
+    ))?;
+    session.expect(&says("unlocked bob"))?;
+    let bob_recovery = shown_code(session, &says("recovery key "), 49)?;
+    session.type_serial("lock user bob\r")?;
+    session.expect(&says("locked bob"))?;
+    Ok([
+        recovery,
+        disk_code,
+        &first_code,
+        &bob_recovery,
+        ana_password,
+        bob_password,
+    ]
+    .map(str::to_owned)
+    .into())
+}
+
+/// Waits until two screens taken half a second apart are the same, as a
+/// sign that `display` has drawn the lines queued for it. A line still
+/// queued would only make [`parts_left`] fail, never pass.
+fn screen_settles(session: &Session) -> Result {
+    let mut last = session.screen()?;
+    for _ in 0..SCREEN_ATTEMPTS {
+        thread::sleep(Duration::from_millis(500));
+        let now = session.screen()?;
+        if now == last {
+            return Ok(());
+        }
+        last = now;
+    }
+    Err("the screen kept changing".into())
+}
+
+/// Every 8 bytes of each of `secrets` that are still in `memory`, as text
+/// or as the display's glyphs, so that a copy cut anywhere, or split across
+/// two pages, is still found.
 fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
-    let parts: Vec<&[u8]> = secrets
-        .iter()
-        .map(|secret| secret.as_bytes())
-        .flat_map(|bytes| [bytes.get(..8), bytes.get(bytes.len().saturating_sub(8)..)])
-        .flatten()
-        .collect();
-    let left: std::collections::BTreeSet<String> = memory
+    let mut forms = Vec::new();
+    for secret in secrets {
+        let glyphs = secret.chars().map(adkos_console::glyph).collect();
+        forms.push((secret.as_bytes().to_vec(), *secret, "text"));
+        forms.push((glyphs, *secret, "glyphs"));
+    }
+    let mut parts = std::collections::HashMap::new();
+    for (bytes, secret, kind) in &forms {
+        for (at, part) in bytes.windows(8).enumerate() {
+            let text = secret.get(at..at + 8).unwrap_or(secret);
+            parts.insert(part, format!("{text} as {kind}"));
+        }
+    }
+    let left: std::collections::BTreeSet<&String> = memory
         .windows(8)
-        .filter_map(|window| parts.iter().find(|part| **part == window))
-        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .filter_map(|window| parts.get(window))
         .collect();
-    left.into_iter().collect()
+    left.into_iter().cloned().collect()
 }
 
 /// Two lifecycles repeated: a file written and mapped into `shout`, and a
