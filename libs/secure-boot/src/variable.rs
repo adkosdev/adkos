@@ -7,7 +7,7 @@
 //! it signs, and [`SecureBootKey::authenticated_update`] builds the bytes to
 //! pass to `SetVariable`.
 //!
-//! Attack: pending LF-11, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 
 use alloc::vec::Vec;
 

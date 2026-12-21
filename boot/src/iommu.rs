@@ -63,24 +63,27 @@ impl Takeover {
             });
         let tables = Tables;
         let mut regions = Vec::new();
-        let _ = adkos_acpi::reserved_regions(&tables, rsdp, |region| {
+        let read = adkos_acpi::reserved_regions(&tables, rsdp, |region| {
             if region.segment == 0 {
                 regions.extend(reserved(pci, &region, |range| covers(&kept, range)));
             }
         });
+        say_unreadable(firmware, "dmar reserved regions", read);
         let mut units = Vec::new();
-        let _ = adkos_acpi::remapping(&tables, rsdp, |unit| {
+        let read = adkos_acpi::remapping(&tables, rsdp, |unit| {
             let graphics =
                 framebuffer && !unit.all && serves_only_display(pci, unit.scopes.clone());
             if unit.segment == 0 && !graphics {
                 units.extend(build(firmware, unit.base, &regions));
             }
         });
-        let _ = adkos_acpi::amd_remapping(&tables, rsdp, |unit| {
+        say_unreadable(firmware, "dmar", read);
+        let read = adkos_acpi::amd_remapping(&tables, rsdp, |unit| {
             if unit.segment == 0 {
                 units.extend(build_amd(firmware, unit.base));
             }
         });
+        say_unreadable(firmware, "ivrs", read);
         Self { units }
     }
 
@@ -97,6 +100,10 @@ impl Takeover {
                 base,
                 firmware: None,
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a unit that does not answer is left running or off as it stands, for the kernel to take over"
+            )]
             let _ = match engine {
                 Engine::Intel(mut iommu) => iommu.enable(unit),
                 Engine::Amd(mut iommu) => iommu.enable(unit),
@@ -114,6 +121,10 @@ fn build(firmware: &Firmware, base: u64, regions: &[(u16, u64, u64)]) -> Option<
     };
     let mut iommu = Iommu::new(&mut unit).ok()?;
     for &(source, start, pages) in regions {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a device the unit refuses stays blocked, as every unlisted one is"
+        )]
         let _ = iommu
             .attach(&mut unit, source)
             .and_then(|()| iommu.map(&mut unit, source, start, start, pages));
@@ -275,4 +286,13 @@ impl Hardware for Unit<'_> {
 fn read_volatile<T>(address: u64) -> T {
     // SAFETY: the firmware maps the unit's registers and the loader's table pages at their own address, and only the loader drives the unit now.
     unsafe { core::ptr::with_exposed_provenance::<T>(address as usize).read_volatile() }
+}
+
+/// Says on the console that `table` could not be read. The units before
+/// the damage are still prepared; the kernel reads the table again and
+/// records what it finds.
+fn say_unreadable(firmware: &Firmware, table: &str, read: Result<bool, adkos_acpi::Error>) {
+    if let Err(error) = read {
+        say!(firmware, "adkos-boot: {table} unreadable ({error:?})");
+    }
 }

@@ -1,6 +1,7 @@
 //! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
 //! mutants
 
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -707,7 +708,7 @@ fn reply_to(
     if header.kind != wire::Kind::Request {
         return Ok(());
     }
-    let levels = (file::SINCE, file::SINCE);
+    let levels = protocol::Speaks::levels(file::SINCE, file::SINCE);
     let Some(level) = protocol::accept(client, session, header, body, levels).map_err(drop)? else {
         return Ok(());
     };

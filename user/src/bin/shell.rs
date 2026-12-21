@@ -6,6 +6,7 @@
     clippy::disallowed_types,
     reason = "moving its secrets to adkos_crypto::Secret"
 )]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -30,8 +31,8 @@ use adkos_shell::help;
 use adkos_shell::system::{self, Query};
 use adkos_shell::users;
 use adkos_shell::{
-    Account, Command, Echo, Host, Install, Launch, Names, Peer, Request, Verb, account,
-    checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
+    Account, Command, Echo, Host, Install, InstallMode, Launch, Names, Peer, Request, Verb,
+    account, checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
 };
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
@@ -190,7 +191,7 @@ fn machine(reply: &mut [u8; MAX_MESSAGE]) -> Result<&str, Error> {
 /// installs.
 fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
     let mut reply = [0; MAX_MESSAGE];
-    match machine(&mut reply).map(|records| machine_problem(records, request.no_iommu)) {
+    match machine(&mut reply).map(|records| machine_problem(records, request.mode)) {
         Ok(None) => {}
         Ok(Some(problem)) => return writeln!(console, "error: {problem}"),
         Err(error) => return writeln!(console, "error: {}", unread_machine(error)),
@@ -219,11 +220,8 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
         (true, true) => "its name",
     };
     let size = disk.sectors.saturating_mul(SECTOR);
-    if request.no_iommu {
-        writeln!(
-            console,
-            "no-iommu mode, not secure: any device or its driver can reach all memory"
-        )?;
+    if let Some(warning) = request.mode.warning() {
+        writeln!(console, "{warning}")?;
     }
     if input::drop_pending(INPUT).is_err() {
         return writeln!(console, "error: the keys typed before could not be dropped");
@@ -291,10 +289,10 @@ fn ask_install(
     confirmation: Option<&str>,
     console: &mut Console,
 ) -> Result<(), protocol::Fault<install::Failure>> {
-    let mode = if request.no_iommu {
-        install::Mode::NoIommu
-    } else {
-        install::Mode::Strict
+    let mode = match request.mode {
+        InstallMode::Strict => install::Mode::Strict,
+        InstallMode::NoIommu => install::Mode::NoIommu,
+        InstallMode::UnprovenTpm => install::Mode::UnprovenTpm,
     };
     let call = install::Request::Install(
         install::InstallRequest::default()
@@ -1036,8 +1034,14 @@ fn run(
         if let Some((header, body)) = request {
             let body = Vec::from(body);
             let (session, levels) = match header.protocol {
-                file::PROTOCOL => (&mut files, (file::SINCE, file::SINCE)),
-                socket::PROTOCOL => (&mut sockets, (socket::SINCE, socket::SINCE)),
+                file::PROTOCOL => (
+                    &mut files,
+                    protocol::Speaks::levels(file::SINCE, file::SINCE),
+                ),
+                socket::PROTOCOL => (
+                    &mut sockets,
+                    protocol::Speaks::levels(socket::SINCE, socket::SINCE),
+                ),
                 _ => continue,
             };
             let accepted = protocol::accept(child.channel, session, &header, &body, levels);
@@ -1265,7 +1269,7 @@ fn lend(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (
         Ok(channel) => protocol::answer(
             child,
             header,
-            Ok(&socket::NetworkResponse::default().with_channel(wire::Handle(channel))),
+            Ok(&socket::NetworkResponse::default().with_channel(wire::Handle::new(channel))),
             socket::SINCE,
         ),
         Err(code) => protocol::answer::<u32>(child, header, Err(code), socket::SINCE),
@@ -1287,7 +1291,7 @@ fn network() -> Option<u64> {
         socket::OpenRequest::default()
             .with_connections(LENT.0)
             .with_ports(LENT.1)
-            .with_channel(wire::Handle(far)),
+            .with_channel(wire::Handle::new(far)),
     );
     if net_call::<socket::OpenResponse>(&request).is_ok() {
         Some(near)
@@ -1506,9 +1510,13 @@ impl Unlocked {
         found
     }
 
+    /// Ends the session, if any, and clears the screen and the display's
+    /// grid, so that nothing shown while the account was open, a recovery
+    /// key among it, is left on the screen or in memory.
     fn end(&mut self) {
         if let Some((_, handle)) = self.unlocked.take() {
             let _ = close(handle);
+            let _ = screen::text(SCREEN, b"\x1b[2J\x1b[H");
         }
     }
 }
@@ -1639,7 +1647,7 @@ fn first_unlock(
     let mut slot = 0;
     match accounts::call::<accounts::ClaimResponse<'_>>(USERS, &call, reply, &mut slot) {
         Ok(claimed) => {
-            session.start(name, claimed.session.0);
+            session.start(name, claimed.session.raw());
             writeln!(
                 console,
                 "unlocked {name}\nrecovery key {}",
@@ -1683,7 +1691,7 @@ fn answer_account(
         Account::Unlock | Account::Recover => {
             let unlocked =
                 accounts::call::<accounts::UnlockResponse>(channel, call, reply, &mut slot)?;
-            session.start(name, unlocked.session.0);
+            session.start(name, unlocked.session.raw());
             if request.action == Account::Unlock {
                 writeln!(console, "unlocked {name}")
             } else {
@@ -1760,7 +1768,7 @@ fn wait_for_selftest(console: &mut Console) -> fmt::Result {
 /// or open it, until it is open or cannot be.
 fn open_disk(console: &mut Console) -> fmt::Result {
     let mut reply = [0; MAX_MESSAGE];
-    loop {
+    let closed = loop {
         let mut slot = 0;
         let request = accounts::Request::Disk(accounts::DiskRequest::default());
         let state =
@@ -1768,9 +1776,11 @@ fn open_disk(console: &mut Console) -> fmt::Result {
         match state.map(|answer| answer.state) {
             Ok(accounts::Disk::New) => set_up_disk(console)?,
             Ok(accounts::Disk::Locked) => start_disk(console)?,
-            _ => return Ok(()),
+            Err(fault) => break refused(fault, console),
+            Ok(_) => return Ok(()),
         }
-    }
+    };
+    closed.and_then(|()| writeln!(console, "the disk stays closed"))
 }
 
 /// Shows `prompt` and returns the secret typed after it. The shell never
@@ -1952,7 +1962,7 @@ fn execute(
         None => {}
     }
     if checks_the_machine(line) {
-        return match machine(reply).map(|records| machine_problem(records, false)) {
+        return match machine(reply).map(|records| machine_problem(records, InstallMode::Strict)) {
             Ok(None) => writeln!(console, "the machine can be installed on"),
             Ok(Some(problem)) => writeln!(console, "error: {problem}"),
             Err(error) => writeln!(console, "error: {}", unread_machine(error)),

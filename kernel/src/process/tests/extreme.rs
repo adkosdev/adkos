@@ -21,8 +21,8 @@ fn queued(system: &System) -> usize {
         .channels
         .iter()
         .flatten()
-        .flat_map(|channel| channel.inbox.iter().flatten())
-        .count()
+        .map(|channel| channel.with(|channel| channel.inbox.iter().flatten().count()))
+        .sum()
 }
 
 fn receive(system: &mut System, user: &mut User) -> u64 {
@@ -74,7 +74,7 @@ fn a_sender_with_an_unbounded_quota_still_queues_only_the_channel_depth() {
         ..QUOTA
     };
     assert!(system.create(C, unbounded));
-    let Some((object, _)) = system.processes[A].handles.get(1) else {
+    let Some((object, _)) = system.processes[A].handles.with(|handles| handles.get(1)) else {
         panic!("A holds its end");
     };
     let flooder = system.grant(C, object, Rights::WRITE).unwrap();

@@ -2,8 +2,6 @@
 //! the atomics, the wait in a busy loop and the interrupt controls.
 //!
 //! Attack: none, locks used by kernel code only
-//!
-//! Size: at most 66 code lines
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;

@@ -1,0 +1,7 @@
+cpus=1 online=1 memory=80 cpu=qemu64,+smep,+smap,+umip,+rdrand low-memory
+Under --kasan, whose shadow takes about 11.5 MiB, the memory left after the
+kernel's checks split into service budgets smaller than each service's own
+image and stack. No service could start, each was reported "not started", and
+the boot waited without a word. The kernel now checks that each service's
+share can start its image before it starts any, and otherwise says which one
+the memory cannot start and stops.
