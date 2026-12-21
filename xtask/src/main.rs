@@ -33,6 +33,8 @@ mod kani;
 mod limits;
 mod markers;
 mod miri;
+#[cfg(test)]
+mod mutant_vec;
 mod nightly;
 mod outdated;
 mod ports;

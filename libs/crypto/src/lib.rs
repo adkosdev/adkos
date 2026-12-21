@@ -17,6 +17,7 @@
     reason = "the names and loop counters follow the published specifications"
 )]
 
+#[macro_use]
 extern crate alloc;
 
 use libcrux_secrets::Zeroize;

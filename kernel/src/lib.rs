@@ -5,6 +5,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[macro_use]
 extern crate alloc;
 
 pub mod clock;
@@ -26,7 +27,6 @@ use warnings::{NO_IOMMU_WARNING, TEST_MODE_WARNING, UNKNOWN_MODE_WARNING, UNPROV
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -1716,7 +1716,7 @@ fn run_user(
             return Err(UserCheckError::NotStarted(*id));
         }
     }
-    let mut runs: Vec<Option<UserRun>> = alloc::vec![None; processes.len()];
+    let mut runs: Vec<Option<UserRun>> = vec![None; processes.len()];
     let start = platform.ticks();
     while let Some((waiting, id)) = first_unfinished(processes, &runs) {
         platform.system(&mut |system| {
@@ -1803,12 +1803,7 @@ fn exercise_heap() -> Result<(), HeapCheckError> {
         .map(|item| Box::new([item.to_le_bytes()[0]; 100]))
         .collect();
     let map: BTreeMap<u64, Vec<u8>> = (0..HEAP_CHECK_ITEMS / 64)
-        .map(|item| {
-            (
-                item,
-                alloc::vec![item.to_le_bytes()[0]; (item % 300) as usize],
-            )
-        })
+        .map(|item| (item, vec![item.to_le_bytes()[0]; (item % 300) as usize]))
         .collect();
     let intact = numbers.iter().sum::<u64>() == HEAP_CHECK_ITEMS * (HEAP_CHECK_ITEMS - 1) / 2
         && boxes
