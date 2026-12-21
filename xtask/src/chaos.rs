@@ -528,6 +528,7 @@ fn seed_named(name: &str) -> Option<u64> {
 /// the totals; fails if a boot failed.
 pub fn run(profile: Profile, options: &[String]) -> Result {
     let request = parse(options)?;
+    scenarios::note_profile(profile);
     let (from, seeds): (String, Vec<(u64, Draw)>) = if request.kept {
         let kept = kept_seeds(&build::workspace().join(KEPT_SEEDS))?;
         if kept.is_empty() {

@@ -111,6 +111,9 @@ fn t_over<const N: usize>(
 /// from the seed too, so a gap tied to one key value on one CPU is not confirmed, while a branch on
 /// the key shows under both keys (docs/debt.md). It refuses to measure a build without
 /// `--cfg aes_force_soft`, whose AES would be the host's AES-NI rather than the code the images run.
+///
+/// Each repeat prints a GitHub Actions warning titled `retried` on a line of its own, kept as an
+/// annotation of the run, so repeats can be counted and one that keeps coming back is looked into.
 #[expect(
     clippy::assertions_on_constants,
     reason = "the build flag is the constant checked"
@@ -126,7 +129,7 @@ fn assert_constant(name: &str, measure: impl Fn(u64) -> f64) {
         return;
     }
     let again = measure(2);
-    println!("{name}: t = {again:.2} on a second measurement");
+    println!("\n::warning title=retried::{name}: t = {t:.2}, then {again:.2} (limit {LIMIT})");
     assert!(
         again.abs() < LIMIT,
         "{name} leaks timing: t = {t:.2}, then {again:.2}"

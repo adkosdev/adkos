@@ -1768,7 +1768,7 @@ fn wait_for_selftest(console: &mut Console) -> fmt::Result {
 /// or open it, until it is open or cannot be.
 fn open_disk(console: &mut Console) -> fmt::Result {
     let mut reply = [0; MAX_MESSAGE];
-    loop {
+    let closed = loop {
         let mut slot = 0;
         let request = accounts::Request::Disk(accounts::DiskRequest::default());
         let state =
@@ -1776,9 +1776,11 @@ fn open_disk(console: &mut Console) -> fmt::Result {
         match state.map(|answer| answer.state) {
             Ok(accounts::Disk::New) => set_up_disk(console)?,
             Ok(accounts::Disk::Locked) => start_disk(console)?,
-            _ => return Ok(()),
+            Err(fault) => break refused(fault, console),
+            Ok(_) => return Ok(()),
         }
-    }
+    };
+    closed.and_then(|()| writeln!(console, "the disk stays closed"))
 }
 
 /// Shows `prompt` and returns the secret typed after it. The shell never

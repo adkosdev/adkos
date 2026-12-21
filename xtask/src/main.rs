@@ -109,7 +109,7 @@ commands:
              xtask/chaos-seeds/, one file per seed that once failed, and
              ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`
   bench      `bench net` measures the network from the host against the
-             system's echo in test mode, or with `--peer` against any echo
+             scenarios image's echo in test mode, or with `--peer` against any echo
              server on UDP and TCP at that address, 5 seconds a measure
              unless `--seconds` says how many: round trips, transactions,
              throughput, round trips under load and a flood of datagrams
@@ -120,9 +120,10 @@ commands:
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64 and riscv64
-  size       print the kernel's code lines and the unsafe sites; `--since <rev>`
-             fails when either grew since the merge base with <rev>, unless a
-             commit since then has a `Size: <why>` or `Unsafe: <why>` line
+  size       print the kernel's and the programs' (user/src/bin) code lines
+             and the unsafe sites; `--since <rev>` fails when one grew since
+             the merge base with <rev>, unless a commit since then has a
+             `Size: <why>`, `Programs: <why>` or `Unsafe: <why>` line
   fail-open  fail if production code turns a missing value into `true`
              without being listed with a reason in xtask/src/fail_open.rs
   unsafe     fail if a file's unsafe sites differ from xtask/src/unsafe_ledger.rs,
