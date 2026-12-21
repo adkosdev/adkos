@@ -24,6 +24,7 @@ mod doc_lines;
 mod ek;
 mod fail_open;
 mod fat;
+mod fuzz_coverage;
 mod guarantees;
 mod hidden_chars;
 mod idl;
@@ -33,6 +34,8 @@ mod kani;
 mod limits;
 mod markers;
 mod miri;
+#[cfg(test)]
+mod mutant_vec;
 mod nightly;
 mod outdated;
 mod ports;
@@ -59,6 +62,7 @@ mod workflows;
 use std::error::Error;
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use build::Profile;
@@ -109,7 +113,7 @@ commands:
              xtask/chaos-seeds/, one file per seed that once failed, and
              ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`
   bench      `bench net` measures the network from the host against the
-             system's echo in test mode, or with `--peer` against any echo
+             scenarios image's echo in test mode, or with `--peer` against any echo
              server on UDP and TCP at that address, 5 seconds a measure
              unless `--seconds` says how many: round trips, transactions,
              throughput, round trips under load and a flood of datagrams
@@ -207,7 +211,7 @@ commands:
 const NIGHTLY_STAGES: &[nightly::Stage] = &[
     nightly::Stage {
         name: "fuzz",
-        run: || fuzz(600),
+        run: nightly_fuzz,
         details: fuzz_figures,
     },
     nightly::Stage {
@@ -339,8 +343,8 @@ fn execute(args: &[String]) -> Result {
         Some("miri-times") => miri::write_times(options),
         Some("big-endian") => miri::big_endian(options),
         Some("coverage") => coverage(),
-        Some("fuzz") => fuzz(60),
-        Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
+        Some("fuzz") => fuzz(60).map(drop),
+        Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS).map(drop),
         Some("mutants") => mutants(options),
         Some("loom") => loom(),
         Some("timing") => timing(),
@@ -876,25 +880,51 @@ const SHORT_FUZZ_SECONDS: u32 = 10;
 /// Fuzzes every target for `seconds`, as many at a time as the machine has
 /// CPUs, since a libFuzzer run uses one. The targets are built first, in one
 /// cargo run, so that no job waits for another's build. Crashes land in
-/// `fuzz/artifacts/<target>/`.
-fn fuzz(seconds: u32) -> Result {
+/// `fuzz/artifacts/<target>/`. Returns the code edges each target reached.
+fn fuzz(seconds: u32) -> Result<fuzz_coverage::Coverage> {
     let toolchain = nightly_toolchain();
     let host = host_triple(&toolchain)?;
     let targets = fuzz_targets(&build::workspace().join("fuzz"))?;
     run(nightly_cargo(&toolchain).args(["fuzz", "build", "--target", &host]))
         .map_err(|error| with_fuzz_hint(error.as_ref(), &toolchain))?;
     let next = AtomicUsize::new(0);
+    let coverage = Mutex::new(fuzz_coverage::Coverage::new());
     let workers = thread::available_parallelism().map_or(1, usize::from);
+    let job = FuzzJob {
+        targets: &targets,
+        next: &next,
+        coverage: &coverage,
+        toolchain: &toolchain,
+        host: &host,
+        seconds,
+    };
     let failures: Vec<String> = thread::scope(|scope| {
         let jobs: Vec<_> = (0..workers.min(targets.len()))
-            .map(|_| scope.spawn(|| fuzz_targets_from(&targets, &next, &toolchain, &host, seconds)))
+            .map(|_| scope.spawn(|| job.run()))
             .collect();
         jobs.into_iter().filter_map(failure_of).collect()
     });
     if failures.is_empty() {
-        Ok(())
+        Ok(coverage
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner))
     } else {
         Err(failures.join("\n").into())
+    }
+}
+
+/// The night's fuzzing: ten minutes per target, then each target's code
+/// edges against the ones kept, beside the history, the night before.
+fn nightly_fuzz() -> Result {
+    let tonight = fuzz(600)?;
+    let kept = build::target_directory().join("nightly/fuzz-coverage.tsv");
+    let before = fuzz_coverage::load(&kept)?;
+    fuzz_coverage::save(&kept, &tonight)?;
+    let falls = fuzz_coverage::falls(&before, &tonight);
+    if falls.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("fuzz targets reach less code:\n  {}", falls.join("\n  ")).into())
     }
 }
 
@@ -906,25 +936,58 @@ fn failure_of(job: thread::ScopedJoinHandle<Result>) -> Option<String> {
     }
 }
 
-/// Takes targets from the shared list until none is left or one of its own
-/// fails; the other jobs go on with the rest.
-fn fuzz_targets_from(
-    targets: &[String],
-    next: &AtomicUsize,
-    toolchain: &str,
-    host: &str,
+/// What the fuzz jobs share: the targets and which is next, where each
+/// leaves its code edges, and how to run one.
+struct FuzzJob<'a> {
+    targets: &'a [String],
+    next: &'a AtomicUsize,
+    coverage: &'a Mutex<fuzz_coverage::Coverage>,
+    toolchain: &'a str,
+    host: &'a str,
     seconds: u32,
-) -> Result {
-    while let Some(target) = targets.get(next.fetch_add(1, Ordering::Relaxed)) {
-        let mut fuzz = nightly_cargo(toolchain);
-        fuzz.args(["fuzz", "run", "--target", host, target])
-            .args(inputs(target)?)
-            .arg("--")
-            .arg(format!("-max_total_time={seconds}"))
-            .arg(format!("-timeout={FUZZ_INPUT_SECONDS}"));
-        run(&mut fuzz).map_err(|error| with_fuzz_hint(error.as_ref(), toolchain))?;
+}
+
+impl FuzzJob<'_> {
+    /// Takes targets from the shared list until none is left or one of its
+    /// own fails; the other jobs go on with the rest.
+    fn run(&self) -> Result {
+        while let Some(target) = self.targets.get(self.next.fetch_add(1, Ordering::Relaxed)) {
+            let mut fuzz = nightly_cargo(self.toolchain);
+            fuzz.args(["fuzz", "run", "--target", self.host, target])
+                .args(inputs(target)?)
+                .arg("--")
+                .arg(format!("-max_total_time={}", self.seconds))
+                .arg(format!("-timeout={FUZZ_INPUT_SECONDS}"));
+            let edges = run_reading_edges(&mut fuzz)
+                .map_err(|error| with_fuzz_hint(error.as_ref(), self.toolchain))?;
+            let edges = edges.ok_or_else(|| format!("{target} reported no code edges"))?;
+            self.coverage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(target.clone(), edges);
+        }
+        Ok(())
     }
-    Ok(())
+}
+
+/// Runs a fuzz `command`, passing on what it writes to the standard error,
+/// and returns the code edges its last report gives.
+fn run_reading_edges(command: &mut Command) -> Result<Option<u64>> {
+    let mut child = command.stderr(std::process::Stdio::piped()).spawn()?;
+    let output = child.stderr.take().ok_or("no standard error to read")?;
+    let mut edges = None;
+    for line in std::io::BufRead::split(std::io::BufReader::new(output), b'\n') {
+        let line = line?;
+        let line = String::from_utf8_lossy(&line);
+        eprintln!("{line}");
+        edges = fuzz_coverage::edges(&line).or(edges);
+    }
+    let status = child.wait()?;
+    if status.success() {
+        Ok(edges)
+    } else {
+        Err(format!("{command:?} failed with {status}").into())
+    }
 }
 
 /// `error` with what fuzzing needs installed, in case a tool is missing.
@@ -1138,6 +1201,19 @@ fn run(command: &mut Command) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fuzz_run_gives_the_edges_of_its_last_report_and_fails_when_it_fails() {
+        let mut reports = Command::new("sh");
+        reports.args([
+            "-c",
+            "echo '#1 NEW cov: 5 ft: 9' >&2; echo '#9 DONE cov: 7 ft: 9' >&2",
+        ]);
+        assert_eq!(run_reading_edges(&mut reports).unwrap(), Some(7));
+        let mut silent = Command::new("true");
+        assert_eq!(run_reading_edges(&mut silent).unwrap(), None);
+        assert!(run_reading_edges(&mut Command::new("false")).is_err());
+    }
 
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
