@@ -69,10 +69,7 @@ const FAULT_STATUS: u32 = 0x34;
 const PROTECTED_MEMORY: u32 = 0x64;
 const SET_ROOT: u32 = 1 << 30;
 const TRANSLATE: u32 = 1 << 31;
-/// The status bits a command write carries forward: every persistent control except
-/// compatibility-format interrupts, which a command write always turns off, since with them on a
-/// unit in xAPIC mode lets interrupts that skip the remapping table through.
-const ONE_SHOT: u32 = 0x967f_ffff;
+const ONE_SHOT: u32 = 0x96ff_ffff;
 const COMPATIBILITY_FORMAT: u32 = 1 << 23;
 const INVALIDATE: u64 = 1 << 63;
 const CONTEXT_GLOBAL: u64 = 1 << 61;
@@ -450,6 +447,9 @@ impl Iommu {
         if !self.can_remap(x2apic) {
             return Err(Error::Unsupported);
         }
+        if !x2apic {
+            Self::stop_compatibility_format(hardware)?;
+        }
         self.stop_firmware_queue(hardware)?;
         let [frame, status, table] = allocate_all(hardware)?;
         if self.queue.is_none() {
@@ -470,9 +470,6 @@ impl Iommu {
         Self::command(hardware, SET_REMAP_TABLE)?;
         self.submit(hardware, &[ENTRY_CACHE_DESCRIPTOR])?;
         Self::command(hardware, REMAP_ON)?;
-        if hardware.read(STATUS, false) as u32 & COMPATIBILITY_FORMAT != 0 {
-            return Err(Error::Unsupported);
-        }
         self.remapping = Some(Remapping { table, x2apic });
         Ok(())
     }
@@ -533,6 +530,18 @@ impl Iommu {
         wait(|| hardware.read(QUEUE_HEAD, true) == hardware.read(QUEUE_TAIL, true))?;
         hardware.write(COMMAND, u64::from(status & !QUEUE_ON), false);
         wait(|| hardware.read(STATUS, false) as u32 & QUEUE_ON == 0)
+    }
+
+    /// Turns off compatibility-format interrupts the firmware may have left on: with them on, a
+    /// unit in xAPIC mode lets interrupts that skip the remapping table through. In x2APIC mode
+    /// the unit ignores them. A unit that keeps them on fails with `Timeout`.
+    fn stop_compatibility_format(hardware: &mut impl Hardware) -> Result<(), Error> {
+        let status = hardware.read(STATUS, false) as u32 & ONE_SHOT;
+        if status & COMPATIBILITY_FORMAT == 0 {
+            return Ok(());
+        }
+        hardware.write(COMMAND, u64::from(status & !COMPATIBILITY_FORMAT), false);
+        wait(|| hardware.read(STATUS, false) as u32 & COMPATIBILITY_FORMAT == 0)
     }
 
     fn command(hardware: &mut impl Hardware, bit: u32) -> Result<(), Error> {

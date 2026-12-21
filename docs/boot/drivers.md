@@ -366,7 +366,9 @@ Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
 with interrupt remapping where every unit supports it). While interrupts are
 not remapped, a driver's device behind an IOMMU gets no DMA and no memory or
 I/O decoding, since its writes could otherwise inject any interrupt; the limits are
-in [Known debt](../debt.md#known-debt). Without an IOMMU a device with bus
+in [Known debt](../debt.md#known-debt). In xAPIC mode the kernel first turns off
+the compatibility-format interrupts a VT-d unit's firmware left on, which would
+skip the remapping table, and a unit that keeps them on counts as not remapping. Without an IOMMU a device with bus
 mastering could reach any memory, so such a machine gives no driver DMA: the
 kernel and user mode run, and its disk, network and USB drivers start but
 cannot reach their devices. Every QEMU scenario therefore boots with an IOMMU

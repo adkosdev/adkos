@@ -635,10 +635,28 @@ fn turning_remapping_on_turns_off_the_firmware_s_compatibility_format_interrupts
 fn a_unit_that_keeps_compatibility_format_interrupts_on_does_not_count_as_remapping() {
     let mut fake = Fake::new(CAPABILITIES, REMAPPING);
     fake.pinned = COMPATIBILITY_FORMAT;
+    fake.registers
+        .insert(STATUS, u64::from(COMPATIBILITY_FORMAT));
     let mut iommu = Iommu::new(&mut fake).unwrap();
-    assert_eq!(
-        iommu.start_remapping(&mut fake, false),
-        Err(Error::Unsupported)
-    );
+    let frames = fake.tables.len();
+    assert_eq!(iommu.start_remapping(&mut fake, false), Err(Error::Timeout));
     assert!(!iommu.remapping());
+    assert_eq!(fake.registers[&STATUS] as u32 & REMAP_ON, 0);
+    assert_eq!(fake.tables.len(), frames, "no frame taken");
+}
+
+#[test]
+fn compatibility_format_interrupts_are_turned_off_in_a_write_of_their_own() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    fake.registers
+        .insert(STATUS, u64::from(COMPATIBILITY_FORMAT | QUEUE_ON));
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, false).unwrap();
+    let commands: Vec<u32> = fake
+        .writes
+        .iter()
+        .filter(|(offset, _)| *offset == COMMAND)
+        .map(|&(_, value)| value as u32)
+        .collect();
+    assert_eq!(commands[0], QUEUE_ON);
 }
