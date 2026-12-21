@@ -16,7 +16,7 @@ pub use x86_64::{
     AddressSpace, Caching, IommuEngine, LARGE, MAX_CPUS, PAGE, Roots, Serial, barrier_costs,
     chipset_registers, claim_message, clear_frame, counter_rate, cpu, cpu_brand,
     disable_interrupts, enable_interrupts, enter_user, flush_frame, halt, init, initial_frame,
-    inject, keep_routing, leave_user, map_framebuffer, map_page, map_registers, milliseconds,
+    inject, keep_routing, kick, leave_user, map_framebuffer, map_page, map_registers, milliseconds,
     physical_window, port_in, port_out, processor, protections, read_only, restore_interrupts,
     route_legacy, set_kernel_stack, set_root, share_kernel_half, speculation,
     speculation_left_open, start_clock, start_interrupt_remapping, start_iommus, start_processors,

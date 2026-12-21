@@ -70,7 +70,7 @@ pub fn answer<'a, D: Device>(
         return Reply::Failed(Failure::Denied);
     }
     let result = match request {
-        Request::Map(map) => copy(fs, path, (lent, map.into.0), data).map(Reply::Map),
+        Request::Map(map) => copy(fs, path, (lent, map.into.raw()), data).map(Reply::Map),
         Request::List(list) => {
             self::list(fs, path, list.start, listed).map(|more| Reply::List(listed, more))
         }

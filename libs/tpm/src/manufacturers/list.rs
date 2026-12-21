@@ -5,7 +5,20 @@
 //! Attack: `fuzz ek_chain`
 
 /// The certificates named, as `.bin` files of `folder`, and their names.
+/// The anchors end with the boot scenarios' test CA, whose key
+/// `cargo xtask` publishes, in a build with the `test-manufacturer` feature
+/// alone: images that ship are built without it.
 macro_rules! certificates {
+    ("anchors": $($name:literal,)*) => {
+        Certificates {
+            ders: &[
+                $(include_bytes!(concat!("../../manufacturers/anchors/", $name, ".bin")),)*
+                #[cfg(feature = "test-manufacturer")]
+                include_bytes!("../../manufacturers/scenarios/ek-ca.bin"),
+            ],
+            names: &[$($name),*],
+        }
+    };
     ($folder:literal: $($name:literal,)*) => {
         Certificates {
             ders: &[$(include_bytes!(concat!("../../manufacturers/", $folder, "/", $name, ".bin"))),*],

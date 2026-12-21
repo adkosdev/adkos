@@ -19,10 +19,10 @@ use core::fmt::Write;
 use adkos_hid::{
     BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
     capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
-    hub_ports, interface_class, pressed, read_command, scratchpad_pages, speed_name, write_command,
+    hub_ports, interface_class, pressed, read_command, speed_name, write_command,
     xhci::{
         COMMAND_EVENT, CYCLE, FULL_SPEED, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted,
-        TRANSFER_EVENT, TRB, TRBS, Trb, Wanted, legacy_support,
+        TRANSFER_EVENT, TRB, TRBS, Trb, Wanted, capabilities, legacy_support,
     },
 };
 use adkos_serve::block::{Disk, Window};
@@ -76,7 +76,6 @@ const RECOVERY_MS: u64 = 10;
 const CHANGES: u32 = 0x7f << 17;
 const FIRMWARE_OWNED: u32 = 1 << 16;
 const SYSTEM_OWNED: u32 = 1 << 24;
-const WIDE_CONTEXTS: u32 = 1 << 2;
 const PAGE: usize = 4096;
 const SLOTS_AT: usize = 0;
 const COMMANDS_AT: usize = PAGE;
@@ -302,12 +301,13 @@ fn deadline(milliseconds: u64) -> u64 {
 impl Controller {
     fn open(interrupts: bool, test_mode: bool) -> Result<Self, Failure> {
         let mut registers = Registers::map(REGISTERS).step("registers")?;
-        let operational = (registers.read(0) & 0xff) as usize;
+        let first = registers.read(0);
+        let operational = capabilities::operational_offset(first);
         let structure = registers.read(STRUCTURE);
         let features = registers.read(FEATURES);
-        let scratch = scratchpad_pages(registers.read(SCRATCHPADS));
-        let version = registers.read(0) >> 16;
-        let extended = ((features >> 16) as usize).saturating_mul(4);
+        let scratch = capabilities::scratchpad_pages(registers.read(SCRATCHPADS));
+        let version = capabilities::interface_version(first);
+        let extended = capabilities::extended_capabilities_offset(features);
         if extended != 0 {
             take_ownership(&mut registers, extended).step("firmware handoff")?;
         }
@@ -316,14 +316,10 @@ impl Controller {
         let buffers = scratchpad(scratch, sizes).step("scratchpad")?;
         let mut controller = Self {
             operational,
-            runtime: (registers.read(RUNTIME) & !0x1f) as usize,
-            doorbells: (registers.read(DOORBELLS) & !0x3) as usize,
-            stride: if features & WIDE_CONTEXTS == 0 {
-                32
-            } else {
-                64
-            },
-            ports: (structure >> 24) as usize,
+            runtime: capabilities::runtime_offset(registers.read(RUNTIME)),
+            doorbells: capabilities::doorbell_offset(registers.read(DOORBELLS)),
+            stride: capabilities::context_size(features),
+            ports: capabilities::root_ports(structure),
             registers,
             memory,
             scratch: Vec::new(),
@@ -342,7 +338,10 @@ impl Controller {
             driver::say_blocked(CONSOLE, "xhci", blocked);
         }
         controller
-            .start((structure & 0xff).min(MAX_DEVICES), &buffers)
+            .start(
+                capabilities::device_slots(structure).min(MAX_DEVICES),
+                &buffers,
+            )
             .step("controller start")?;
         controller.scratch = buffers;
         Ok(controller)

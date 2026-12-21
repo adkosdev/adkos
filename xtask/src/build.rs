@@ -92,7 +92,7 @@ const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 /// 204 makes vanishingly rare.
 const SIGNING_FAILED: &str = "ML-DSA signing gave up on this message";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     Debug,
     Release,
@@ -608,6 +608,10 @@ fn initrd(
     }
     if let Some((commit, tree)) = commit() {
         command.env("ADKOS_COMMIT", commit).env("ADKOS_TREE", tree);
+    }
+    if scenarios {
+        crate::ek::check_test_ca()?;
+        command.args(["--features", "scenarios"]);
     }
     run(command)?;
     let built = target.join(KERNEL.target).join(profile.cargo_directory());

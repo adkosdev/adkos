@@ -1,8 +1,11 @@
 use super::rust::{PROOF_BODY, PROOF_UNWIND, camel, literal};
 use super::{compile, registry};
 
+/// The protocols a test protocol's handles may name.
+const KNOWN: &[&str] = &["file"];
+
 fn error(source: &str) -> String {
-    match compile(source, "test", false) {
+    match compile(source, "test", false, KNOWN) {
         Ok(_) => panic!("accepted:\n{source}"),
         Err(error) => error.to_string(),
     }
@@ -18,7 +21,7 @@ fn a_small_protocol_compiles() {
         "/// Doc.\nconst MAX = 0x1_0;\nenum E : u32 { a = 1, b = 2 @since(2), }\n\
          @1 go(name: string<MAX>, more: vec<u8, 2>?) -> (ok: bool) ! E;",
     );
-    let (name, code, id) = compile(&source, "test", false).unwrap();
+    let (name, code, id) = compile(&source, "test", false, KNOWN).unwrap();
     assert_eq!((name.as_str(), id), ("demo", 3));
     assert!(code.contains("pub const MAX: usize = 16;"));
     assert!(code.contains("Fails with [`E`]."));
@@ -163,20 +166,83 @@ fn the_checker_refuses_more_handles_than_a_message_carries() {
         "{got}"
     );
     let fits = wrap("struct H { a: handle; } struct S { a: vec<H, 16>; }");
-    assert!(compile(&fits, "t.adl", false).is_ok());
+    assert!(compile(&fits, "t.adl", false, KNOWN).is_ok());
 }
 
 #[test]
 fn identifiers_are_split_between_the_system_and_tests() {
     assert!(
-        error("protocol demo = 0xF0000000 @since(1) {}").ends_with("demo must be below 0xf0000000")
+        error("protocol demo = 0xE0000000 @since(1) {}").ends_with("demo must be below 0xe0000000")
     );
-    assert!(compile("protocol demo = 3 @since(1) {}", "test", true).is_err());
-    assert!(compile("protocol demo = 0xF0000001 @since(1) {}", "test", true).is_ok());
+    assert!(compile("protocol demo = 3 @since(1) {}", "test", true, KNOWN).is_err());
+    assert!(
+        compile(
+            "protocol demo = 0xF0000001 @since(1) {}",
+            "test",
+            true,
+            KNOWN
+        )
+        .is_ok()
+    );
     assert!(
         error("protocol demo = 0x100000000 @since(1) {}").ends_with("the identifier is past u32")
     );
     assert!(error("protocol Demo = 1 @since(1) {}").ends_with("Demo is not a valid protocol name"));
+}
+
+#[test]
+fn third_party_protocols_go_by_a_reverse_domain_name() {
+    let named = |name: &str| format!("protocol greeter = \"{name}\" @since(1) {{ @1 greet(); }}");
+    let (_, code, id) = compile(&named("dev.adkos.example.greeter"), "test", true, KNOWN).unwrap();
+    assert_eq!(id, 0xE000_0000);
+    assert!(
+        code.contains("pub const PROTOCOL: u32 = 0xe000_0000;"),
+        "{code}"
+    );
+    assert!(
+        code.contains("pub const NAME: &str = \"dev.adkos.example.greeter\";"),
+        "{code}"
+    );
+    assert!(
+        error(&named("dev.adkos.example.greeter"))
+            .ends_with("greeter takes its number from idl/registry, not a name")
+    );
+    let long = format!("com.example.{}", "a".repeat(85));
+    assert!(compile(&named("io.github.some_user.greeter_2"), "test", true, KNOWN).is_ok());
+    for bad in [
+        "adkos.greeter",
+        "Dev.adkos.greeter",
+        "dev..greeter",
+        "dev.adkos.greeter.",
+        "dev.adkos.gr-eeter",
+        "a.b.c.d.e.f",
+        "adkos.system.greeter",
+        "dev.adkos.gr eeter",
+        "",
+        &long,
+    ] {
+        let got = compile(&named(bad), "test", true, KNOWN)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(got.contains("must be a reverse domain"), "{bad}: {got}");
+    }
+    assert!(compile(&named(&long[1..]), "test", true, KNOWN).is_ok());
+    assert!(
+        error("protocol greeter = \"dev.adkos.greeter @since(1) {}")
+            .ends_with("the text has no closing `\"`")
+    );
+    assert!(
+        error("protocol greeter = greeter @since(1) {}")
+            .ends_with("expected a number or a quoted name, found `greeter`")
+    );
+    let clash = "protocol greeter = \"dev.adkos.greeter\" @since(1) { const NAME = 1; }";
+    let got = compile(clash, "test", true, KNOWN)
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    assert!(got.ends_with("NAME is declared twice"), "{got}");
+    assert!(compile(&wrap("@1 name();"), "test", false, KNOWN).is_ok());
 }
 
 #[test]
@@ -185,7 +251,7 @@ fn the_registry_only_grows() {
         registry("# comment\n1 echo\n\n2 input # trailing\n"),
         Ok(vec![(1, "echo".to_owned()), (2, "input".to_owned())])
     );
-    for bad in ["2 a\n1 b", "1 a\n2 a", "1", "x a", "1 a b", "4026531840 a"] {
+    for bad in ["2 a\n1 b", "1 a\n2 a", "1", "x a", "1 a b", "3758096384 a"] {
         assert!(registry(bad).is_err(), "{bad}");
     }
 }
@@ -213,7 +279,7 @@ fn the_example_in_the_wire_format_document_compiles() {
         .nth(1)
         .and_then(|rest| rest.split("```").next())
         .unwrap();
-    let (name, _, id) = compile(example, "docs/wire.md", false).unwrap();
+    let (name, _, id) = compile(example, "docs/wire.md", false, KNOWN).unwrap();
     assert_eq!((name.as_str(), id), ("file", 5));
 }
 
@@ -223,6 +289,7 @@ fn a_lane_lists_calls_without_handles() {
         &wrap("@1 go(x: u8) -> ();\n@2 stop() -> ();\n/// Doc.\nlane { go, stop, }"),
         "test",
         false,
+        KNOWN,
     )
     .unwrap();
     assert!(code.contains("pub const LANE: [u32; 2] = [GO, STOP];"));
@@ -263,7 +330,7 @@ fn every_message_without_text_or_long_lists_gets_a_kani_proof() {
          @4 event moved(at: u64);\n\
          @5 many() -> (all: vec<u8, 5>);",
     );
-    let (_, code, _) = compile(&source, "test", false).unwrap();
+    let (_, code, _) = compile(&source, "test", false, KNOWN).unwrap();
     let (_, proofs) = code.split_once("mod proofs").unwrap();
     let unwind = format!("#[kani::unwind({PROOF_UNWIND})]");
     let names: Vec<&str> = proofs
@@ -286,7 +353,7 @@ fn deprecated_items_name_their_level_and_replacement() {
          struct S { x: u8 @deprecated(3); }\n\
          @1 go() @since(1) @deprecated(2, run);\n@2 run();",
     );
-    let (_, code, _) = compile(&source, "test", false).unwrap();
+    let (_, code, _) = compile(&source, "test", false, KNOWN).unwrap();
     assert!(code.contains("#[deprecated(note = \"since level 2: use `C` instead\")]"));
     assert!(code.contains("#[deprecated(note = \"since level 3: kept only for older programs\")]"));
     assert!(code.contains("#[deprecated(note = \"since level 2: use `RUN` instead\")]"));
@@ -351,7 +418,7 @@ fn the_checker_refuses_a_deprecation_that_cannot_hold() {
 #[test]
 fn a_replacement_may_be_deprecated_later() {
     let body = "enum E : u8 { a = 1, b = 2 @deprecated(2, c), c = 3 @deprecated(5, d), d = 4 }";
-    assert!(compile(&wrap(body), "test", false).is_ok());
+    assert!(compile(&wrap(body), "test", false, KNOWN).is_ok());
 }
 
 #[test]
@@ -366,7 +433,8 @@ fn bits_fit_in_a_wit_flags() {
         compile(
             &wrap(&format!("bits B : u64 {{ {} }}", members(32))),
             "test",
-            false
+            false,
+            KNOWN
         )
         .is_ok()
     );
@@ -374,4 +442,32 @@ fn bits_fit_in_a_wit_flags() {
         error(&wrap(&format!("bits B : u64 {{ {} }}", members(33))))
             .ends_with("B has more than 32 members, more than a WIT `flags` holds")
     );
+}
+
+#[test]
+fn handles_carry_what_they_refer_to() {
+    let source = wrap(
+        "@1 go(memory: handle<memory>, any: handle<channel>, back: handle<demo>, other: handle<file>?, raw: handle);",
+    );
+    let (_, code, _) = compile(&source, "test", false, KNOWN).unwrap();
+    for typed in [
+        "memory: wire::Handle<wire::kind::Memory>",
+        "any: wire::Handle<wire::kind::Channel>",
+        "back: wire::Handle<Endpoint>",
+        "other: Option<wire::Handle<crate::file::Endpoint>>",
+        "raw: wire::Handle,",
+    ] {
+        assert!(code.contains(typed), "{typed}");
+    }
+    for target in ["Memory", "gone"] {
+        let found = error(&wrap(&format!("@1 go(x: handle<{target}>);")));
+        let wanted = format!(
+            "handle<{target}> must name `memory`, `channel` or a protocol generated with this one"
+        );
+        assert!(found.ends_with(&wanted), "{found}");
+    }
+    assert!(
+        error("protocol memory = 3 @since(1) {}").ends_with("memory is kept for a kind of handle")
+    );
+    assert!(error(&wrap("struct Endpoint { a: u8; }")).ends_with("Endpoint is declared twice"));
 }

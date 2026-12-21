@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, touched};
+use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, size, touched};
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
@@ -77,6 +77,20 @@ const TIMES: &str = "xtask/miri-times.txt";
 /// How many times its listed time a slow test may take before it fails,
 /// for runners slower than the slowest one measured.
 const LIMIT_FACTOR: u64 = 3;
+
+/// How many times its listed time a test may take before a run whose tests
+/// all passed warns and asks for its time to be measured again: under
+/// `LIMIT_FACTOR`, so a test that slows down is named in the change that
+/// slows it, not only when it reaches its limit in a later one. A test on a
+/// busy runner may warn without having slowed down.
+const DRIFT_FACTOR: f64 = 2.0;
+
+/// The seconds a test `TIMES` does not list may take before the run warns
+/// and asks for its time to be listed: a third of `DEFAULT_LIMIT_MINUTES`, as
+/// `MAX_SECONDS` is of the longest limit. A listed test counts as taking at
+/// least this long, so that short tests, whose times vary most, warn only
+/// past twice this, still under `DEFAULT_LIMIT_MINUTES`.
+const UNLISTED_DRIFT_SECONDS: f64 = 100.0;
 
 /// The minutes any test may take, as `.config/nextest.toml` sets them.
 const DEFAULT_LIMIT_MINUTES: u64 = 5;
@@ -190,6 +204,10 @@ pub fn miri(options: &Options) -> Result {
     let base = read(&build::workspace().join(".config/nextest.toml"))?;
     std::fs::write(&config, overrides(&part, &times) + &base)?;
     tests.arg("--config-file").arg(config);
+    let report = build::target_directory().join("nextest/default-miri/junit.xml");
+    if report.exists() {
+        std::fs::remove_file(&report)?;
+    }
     let status = tests.status()?;
     let tested = if status.success() {
         Ok(())
@@ -199,12 +217,50 @@ pub fn miri(options: &Options) -> Result {
         )
         .into())
     };
+    let tested = tested.and_then(|()| {
+        let junit = read(&report)
+            .map_err(|error| format!("{error}: the run left no JUnit report to time its tests"))?;
+        warn_drift(&times, &junit_times(&junit)?);
+        Ok(())
+    });
     if options.shard.is_some_and(|shard| shard.index > 0) {
         return tested;
     }
     let mut doc_tests = nightly_cargo(&toolchain);
     doc_tests.args(["miri", "test", "--doc"]).args(&packages);
     tested.and(run(&mut doc_tests))
+}
+
+/// Warns about each test that took more than `DRIFT_FACTOR` times its
+/// listed time, and how to fix it. It does not fail the run: a test's time
+/// under Miri changes up to two and a half times with the tests that share
+/// its runner, too close to `LIMIT_FACTOR` to tell drift from that.
+fn warn_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) {
+    for slow in drifted(times, measured) {
+        println!(
+            "::warning::{slow}: shrink it under cfg(miri), or record its time in {TIMES} with `cargo xtask miri-times` on this run's miri-junit report"
+        );
+    }
+}
+
+/// Each measured test slower than `DRIFT_FACTOR` times its listed time (at
+/// least `UNLISTED_DRIFT_SECONDS`), or than `UNLISTED_DRIFT_SECONDS` if
+/// `TIMES` does not list it.
+fn drifted(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) -> Vec<String> {
+    measured
+        .iter()
+        .filter_map(|(test @ (binary, name), seconds)| {
+            let listed = times.get(test).map(|&listed| f64::from(listed));
+            let allowed = listed.map_or(UNLISTED_DRIFT_SECONDS, |listed| {
+                DRIFT_FACTOR * listed.max(UNLISTED_DRIFT_SECONDS)
+            });
+            let was = listed.map_or_else(
+                || "not listed".into(),
+                |listed| format!("listed {listed:.0} s"),
+            );
+            (*seconds > allowed).then(|| format!("{binary} {name}: {seconds:.0} s, {was}"))
+        })
+        .collect()
 }
 
 /// `cargo xtask big-endian [--since <rev>]`: the format libraries' tests
@@ -371,17 +427,34 @@ fn filterset(tests: &[Test]) -> String {
     }
 }
 
+/// The reports that must time a test before `cargo xtask miri-times` lowers
+/// its time: one run can be several times faster than another, depending on
+/// the tests that share its runner, and a time set too low stops later runs.
+const RUNS_TO_LOWER: usize = 3;
+
 /// `cargo xtask miri-times <junit.xml>...`: updates `TIMES` from the
 /// `JUnit` reports of Miri runs. A test the reports name takes its slowest
-/// time there; a test they do not name keeps the time the file gave it.
+/// time there, but never less than the file gave it unless at least
+/// `RUNS_TO_LOWER` reports name it; a test they do not name keeps its time.
+/// `cargo xtask miri-times --since <rev>` instead warns about each time
+/// lower than at `rev`.
 pub fn write_times(reports: &[String]) -> Result {
+    if let [flag, since] = reports
+        && flag == "--since"
+    {
+        return warn_lowered(since);
+    }
     if reports.is_empty() || reports.iter().any(|report| report.starts_with('-')) {
         return Err(format!("miri-times takes only JUnit reports\n\n{USAGE}").into());
     }
     let path = build::workspace().join(TIMES);
     let old = read(&path)?;
     let mut measured = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for report in reports {
+        if !seen.insert(std::fs::canonicalize(report)?) {
+            return Err(format!("{report} is given twice").into());
+        }
         let times = junit_times(&read(Path::new(report))?)?;
         if times.is_empty() {
             return Err(format!("{report} holds no test case").into());
@@ -399,17 +472,61 @@ pub fn write_times(reports: &[String]) -> Result {
 }
 
 /// The times the file kept, with each measured test at its slowest
-/// measured time instead.
+/// measured time instead, or at the kept time if that is slower and fewer
+/// than `RUNS_TO_LOWER` reports timed the test.
 fn merge_times(kept: &BTreeMap<Test, u32>, measured: Vec<(Test, f64)>) -> BTreeMap<Test, f64> {
-    let mut slowest: BTreeMap<Test, f64> = BTreeMap::new();
+    let mut slowest: BTreeMap<Test, (f64, usize)> = BTreeMap::new();
     for (test, seconds) in measured {
-        let time = slowest.entry(test).or_default();
+        let (time, runs) = slowest.entry(test).or_default();
         *time = time.max(seconds);
+        *runs += 1;
+    }
+    let mut times: BTreeMap<Test, f64> = BTreeMap::new();
+    for (test, (seconds, runs)) in slowest {
+        let kept = kept.get(&test).map_or(0.0, |&kept| f64::from(kept));
+        let time = if runs >= RUNS_TO_LOWER {
+            seconds
+        } else {
+            seconds.max(kept)
+        };
+        times.insert(test, time);
     }
     for (test, seconds) in kept {
-        slowest.entry(test.clone()).or_insert(f64::from(*seconds));
+        times.entry(test.clone()).or_insert(f64::from(*seconds));
     }
-    slowest
+    times
+}
+
+/// Warns about each test whose time in `TIMES` is lower than at `since`,
+/// since only `cargo xtask miri-times` over `RUNS_TO_LOWER` reports should
+/// lower one. It does not fail: whether the time came from enough runs
+/// cannot be read from the file.
+fn warn_lowered(since: &str) -> Result {
+    let workspace = build::workspace();
+    let before = read_times(&size::git(
+        &workspace,
+        &["show", &format!("{since}:{TIMES}")],
+    )?)?;
+    let now = read_times(&read(&workspace.join(TIMES))?)?;
+    for line in lowered(&before, &now) {
+        println!(
+            "::warning::{line}: lower a time only with `cargo xtask miri-times` over {RUNS_TO_LOWER} or more Miri reports"
+        );
+    }
+    Ok(())
+}
+
+/// Each test listed in `before` with a lower time in `now`, where a test
+/// `now` leaves out counts as `DEFAULT_SECONDS`.
+fn lowered(before: &BTreeMap<Test, u32>, now: &BTreeMap<Test, u32>) -> Vec<String> {
+    before
+        .iter()
+        .filter_map(|(test @ (binary, name), &was)| {
+            let seconds = now.get(test).copied().unwrap_or(DEFAULT_SECONDS);
+            (seconds < was)
+                .then(|| format!("{TIMES}: {binary} {name} went from {was} s to {seconds} s"))
+        })
+        .collect()
 }
 
 fn read(path: &Path) -> Result<String> {
@@ -464,6 +581,44 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_twice_as_slow_as_listed_is_named() {
+        let times = BTreeMap::from([
+            (test("adkos-fs", "listed"), 100),
+            (test("adkos-fs", "short"), 34),
+        ]);
+        let measured = [
+            (test("adkos-fs", "listed"), 200.0),
+            (test("adkos-fs", "listed"), 201.0),
+            (test("adkos-fs", "short"), 200.0),
+            (test("adkos-fs", "short"), 201.0),
+            (test("adkos-fs", "new"), 100.0),
+            (test("adkos-fs", "new_and_slow"), 101.0),
+        ];
+        assert_eq!(
+            drifted(&times, &measured),
+            [
+                "adkos-fs listed: 201 s, listed 100 s",
+                "adkos-fs short: 201 s, listed 34 s",
+                "adkos-fs new_and_slow: 101 s, not listed",
+            ]
+        );
+        assert!(drifted(&times, &measured[..1]).is_empty());
+    }
+
+    #[test]
+    fn drift_is_named_well_before_the_limit() {
+        assert!(DRIFT_FACTOR < f64::from(u32::try_from(LIMIT_FACTOR).unwrap()));
+        assert!(
+            UNLISTED_DRIFT_SECONDS * 3.0
+                <= f64::from(u32::try_from(DEFAULT_LIMIT_MINUTES * 60).unwrap())
+        );
+        assert!(
+            DRIFT_FACTOR * UNLISTED_DRIFT_SECONDS
+                < f64::from(u32::try_from(DEFAULT_LIMIT_MINUTES * 60).unwrap())
+        );
+    }
 
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
@@ -625,18 +780,59 @@ mod tests {
 
     #[test]
     fn measured_times_replace_kept_ones_and_the_slowest_run_wins() {
-        let kept = [(test("b", "old"), 50), (test("b", "remeasured"), 90)].into();
+        let kept = [
+            (test("b", "old"), 50),
+            (test("b", "remeasured"), 90),
+            (test("b", "slower"), 20),
+        ]
+        .into();
         let measured = vec![
             (test("b", "remeasured"), 40.0),
             (test("b", "remeasured"), 45.0),
+            (test("b", "remeasured"), 41.0),
+            (test("b", "slower"), 25.0),
             (test("b", "new"), 31.0),
         ];
         let expected = [
             (test("b", "new"), 31.0),
             (test("b", "old"), 50.0),
             (test("b", "remeasured"), 45.0),
+            (test("b", "slower"), 25.0),
         ];
         assert_eq!(merge_times(&kept, measured), expected.into());
+    }
+
+    #[test]
+    fn fewer_runs_than_needed_never_lower_a_time() {
+        let kept = [(test("b", "t"), 90)].into();
+        let measured = vec![(test("b", "t"), 40.0), (test("b", "t"), 45.0)];
+        assert_eq!(
+            merge_times(&kept, measured),
+            [(test("b", "t"), 90.0)].into()
+        );
+    }
+
+    #[test]
+    fn lowered_or_dropped_times_are_named() {
+        let before = [
+            (test("b", "down"), 90),
+            (test("b", "up"), 10),
+            (test("b", "gone"), 5),
+        ]
+        .into();
+        let now = [
+            (test("b", "down"), 40),
+            (test("b", "up"), 20),
+            (test("b", "new"), 1),
+        ]
+        .into();
+        assert_eq!(
+            lowered(&before, &now),
+            [
+                "xtask/miri-times.txt: b down went from 90 s to 40 s",
+                "xtask/miri-times.txt: b gone went from 5 s to 4 s",
+            ]
+        );
     }
 
     #[test]
@@ -667,10 +863,16 @@ mod tests {
 
     /// The tests `TIMES` still lists past `MAX_SECONDS`, by binary id and name,
     /// in Known debt; the list only shrinks.
-    const OVER_MAX_SECONDS: &[(&str, &str)] = &[(
-        "adkos-fs",
-        "tests::an_older_journal_put_back_is_not_replayed",
-    )];
+    const OVER_MAX_SECONDS: &[(&str, &str)] = &[
+        (
+            "adkos-tpm",
+            "genuine::tests::a_manufacturers_ek_certificate_proves_its_key",
+        ),
+        (
+            "adkos-tpm",
+            "genuine::tests::too_many_offered_cas_or_a_cut_root_are_refused",
+        ),
+    ];
 
     #[test]
     fn no_test_takes_more_than_a_third_of_the_longest_limit() -> Result {

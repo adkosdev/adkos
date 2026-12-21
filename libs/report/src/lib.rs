@@ -91,8 +91,8 @@ pub enum Section {
     /// the milliseconds since the timer started.
     Totals,
     /// The keys of `VERDICT_KEYS`: whether the machine meets the minimums
-    /// of the `strict` and `no-iommu` install modes, and how to fix each one
-    /// it misses.
+    /// of the `strict`, `no-iommu` and `unproven-tpm` install modes, and how
+    /// to fix each one it misses.
     Verdict,
     /// The keys of `PROOF_KEYS`: how each guarantee was checked on this
     /// boot, by an attack, a computation, only a reading, or not at all.
@@ -108,8 +108,8 @@ pub enum Section {
     /// The keys of `MEMORY_KEYS`: the usable memory and what the base uses.
     Memory,
     /// The keys of `TPM_KEYS`: the TPM's interface, maker, firmware, lockout
-    /// counter, PCR banks and which endorsement key certificate slots hold
-    /// something.
+    /// counter, PCR banks, which endorsement key certificate slots hold
+    /// something and whether the P-256 one chains to a manufacturer.
     Tpm,
     /// Each PCI function by its address: its ids, class, kind and driver.
     Devices,

@@ -1,14 +1,23 @@
 # cargo mutants, run by `cargo xtask mutants` and the nightly run: only the
-# parsers and the kernel's process code, so a run takes minutes. Widen as
-# tests catch up. Pull requests and the merge queue also mutate the changed lines of every
-# file of the kernel and the libraries (see `mutants` in ci-full.yml), so
+# parsers, the kernel's process code, the encrypted volume, Secure Boot and
+# the key lists, so a run fits in the night. Widen as tests catch up. Pull
+# requests and the merge queue also mutate the changed lines of every file of
+# the kernel and the libraries (see `mutants` in ci-full.yml), so
 # code outside this list does not merge with mutants alive either.
 # A test run may take four minutes before it counts as a hang. The kernel
-# fuzzer fails once it finishes no round for 30 s (`STALL_SECONDS`), so a
-# mutant that makes it loop fails it and counts as caught instead of timing
-# out; a mutant that only slows it down (an expiry sweep on every call takes
-# it from 6 to about 50 s) has room to finish and be caught by other tests.
+# fuzzer fails once a thousand of its rounds take far longer than its fastest
+# thousand, or its first thousand take over 30 s (`paced` in
+# kernel/src/process/fuzz.rs), so a mutant that makes it loop fails it and
+# counts as caught instead of timing out; a mutant that only slows it down
+# (an expiry sweep on every call takes it from 6 to about 50 s) has room to
+# finish and be caught by other tests.
 minimum_test_timeout = 240
+
+# cargo-nextest runs the tests, under the `mutants` profile of
+# `.config/nextest.toml` that `cargo xtask mutants` names: the run of a
+# mutant stops at the first test that fails. It runs no doctests, so a
+# mutant that only a doctest catches counts as missed.
+test_tool = "nextest"
 
 examine_globs = [
     "libs/abi/src/lib.rs",
@@ -16,15 +25,17 @@ examine_globs = [
     "libs/acpi/src/registers.rs",
     "libs/acpi/src/spcr.rs",
     "libs/elf/src/lib.rs",
+    "libs/hid/src/xhci/capabilities.rs",
     "libs/initrd/src/lib.rs",
+    "libs/keys/src/lib.rs",
     "libs/keys/src/verdict.rs",
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",
-    "libs/vault/src/account.rs",
-    "libs/vault/src/items.rs",
-    "libs/vault/src/keyring.rs",
+    "libs/secure-boot/src/*.rs",
+    "libs/vault/src/*.rs",
     "libs/wire/src/lib.rs",
+    "kernel/src/pci/fields.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
 ]
@@ -44,13 +55,32 @@ exclude_globs = [
 # entry is checked again.
 # Harness first, then equivalent mutants.
 exclude_re = [
+    # kernel: outside a build for the boot scenarios no function is the DMA
+    # probe, so claim_probe returns None anyway; the scenarios build's tests,
+    # which xtask runs, catch it (the probe runs before any domain is given).
+    "^kernel/src/lib\\.rs:\\d+:\\d+: replace claim_probe -> Option<\\(&'a process::Pci, u64\\)> with None$",
+    # kernel: a lock's rank bit is added only after the order check proved
+    # every held rank lower, so the bits share none; | and ^ join them alike.
+    "^kernel/src/lock\\.rs:\\d+:\\d+: replace \\| with \\^ in Ranked<L, T>::with$",
     # hid: a hub's translator joins its slot (bits 7:0) and port (bits 11:8),
     # and a route adds a port in the 4 bits past the deepest hub, which are
     # still 0; disjoint bits join the same with | or ^.
     "^libs/hid/src/xhci\\.rs:\\d+:\\d+: replace \\| with \\^ in Place::below$",
+    # hid: the high scratchpad bits sit above the low ones, never on them.
+    "^libs/hid/src/xhci/capabilities\\.rs:\\d+:\\d+: replace \\| with \\^ in scratchpad_pages$",
     # disk: the low and high bits of FLBAS's format index share no bit, so
     # joining them with | or ^ gives the same index.
     "^libs/disk/src/nvme\\.rs:\\d+:\\d+: replace \\| with \\^ in namespace_sectors$",
+    # vault: a recovery code's two hex digits share no bit.
+    "^libs/vault/src/volume\\.rs:\\d+:31: replace \\| with \\^ in parse_code$",
+    # secure-boot: a DER tag's class bits and its number, at most 30 in a
+    # one-byte tag, share no bit.
+    "^libs/secure-boot/src/der\\.rs:\\d+:10: replace \\| with \\^ in context(_primitive)?$",
+    # secure-boot: a DER long length's flag and its byte count, at most 8,
+    # share no bit.
+    "^libs/secure-boot/src/der\\.rs:\\d+:21: replace \\| with \\^ in length$",
+    # secure-boot: a variable's ATTRIBUTES are single, distinct bits.
+    "^libs/secure-boot/src/variable\\.rs:\\d+:(34|41|48): replace \\| with \\^$",
     # Wiping a key as it is freed: safe code cannot read the freed memory.
     "^libs/vault/src/keyring\\.rs:\\d+:9: replace <impl Drop for Held>::drop with \\(\\)$",
     # keys: the second comparison of a verdict repeats the first on purpose,
@@ -77,6 +107,10 @@ exclude_re = [
     "^libs/net/src/tcp/receive\\.rs:\\d+:54: replace \\| with \\^ in Stack::on_tcp$",
     "^libs/net/src/tcp/receive\\.rs:\\d+:26: replace \\| with \\^ in Stack::reset$",
     "^libs/net/src/tcp/receive\\.rs:\\d+:38: replace \\| with \\^ in on_segment$",
+    # pci: the window fields land on disjoint address bits.
+    "^kernel/src/pci/fields\\.rs:\\d+:(28|31|54): replace \\| with \\^ in io_window$",
+    "^kernel/src/pci/fields\\.rs:\\d+:41: replace \\| with \\^ in memory_window$",
+    "^kernel/src/pci/fields\\.rs:\\d+:(34|35): replace \\| with \\^ in prefetch_window$",
     # acpi: bus, device and function bits are disjoint in a valid PCI path.
     "^libs/acpi/src/lib\\.rs:\\d+:25: replace \\| with \\^ in source$",
     "^libs/acpi/src/lib\\.rs:\\d+:58: replace \\| with \\^ in source$",

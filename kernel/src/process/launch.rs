@@ -6,7 +6,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::lock::{Lock, Locks};
+use crate::lock::Locks;
 
 use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
@@ -15,10 +15,10 @@ use super::{
 };
 
 fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
-    call.user
-        .read(address, Launch::SIZE)
-        .and_then(|bytes| Launch::decode(&bytes))
-        .ok_or(Error::BadAddress)
+    let first = call.user.read(address, 8).ok_or(Error::BadAddress)?;
+    let size = Launch::size(&first)?;
+    let bytes = call.user.read(address, size).ok_or(Error::BadAddress)?;
+    Launch::decode(&bytes)
 }
 
 const fn share(spare: u64, asked: u64) -> u64 {
@@ -207,20 +207,20 @@ impl<L: Locks> System<L> {
         caller
             .handles
             .with(|handles| handles.lend(usize::try_from(quota.handles).unwrap_or(usize::MAX)));
-        caller.messages = caller.messages.saturating_sub(lent.messages);
+        caller.lend_messages(lent.messages);
         caller.programs = caller.programs.saturating_sub(lent.programs);
         let owner = (call.id, caller.serial);
         let [parent, channel] = self.channel();
         let both = Rights::READ.with(Rights::WRITE);
         self.grant(id, channel, both);
         self.retain(channel);
-        if let (Some(bytes), Object::Channel { id, end }) = (arguments.as_ref(), channel)
-            && let Some(channel) = self.channel_at_mut(id)
-        {
-            channel.inbox_mut(end).push_back(Message {
-                bytes: bytes.clone(),
-                handle: None,
-                sender: None,
+        if let (Some(bytes), Object::Channel { id, end }) = (arguments.as_ref(), channel) {
+            self.with_channel(id, |channel| {
+                channel.inbox_mut(end).push_back(Message {
+                    bytes: bytes.clone(),
+                    handle: None,
+                    sender: None,
+                });
             });
         }
         let record = Exit {
@@ -347,7 +347,7 @@ impl<L: Locks> System<L> {
             .channels
             .iter_mut()
             .flatten()
-            .flat_map(|channel| channel.inbox.iter_mut().flatten());
+            .flat_map(|channel| channel.get_mut().inbox.iter_mut().flatten());
         for message in messages.filter(|message| message.sender == child) {
             message.sender = Some(parent);
             kept.messages = kept.messages.saturating_add(1);

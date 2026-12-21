@@ -71,12 +71,13 @@ build), `arch`, `mode`, and `machine`, `board`, `cpu`, `firmware-clock` and
 them, never from a line a program wrote. `[checks]` gives each check as
 `ok`, `failed` or `missing`, and `[totals]` gives `checks`, `failed` and
 `time-ms`. `[verdict]` says whether the machine meets the
-[minimums](../FOUNDATIONS.md#hardware-target) of the `strict` install mode and of `no-iommu`
-(`strict=yes|no`, `no-iommu=yes|no`), then each one it misses, keyed
+[minimums](../FOUNDATIONS.md#hardware-target) of the `strict` install mode, of `no-iommu` and of
+`unproven-tpm` (`strict=yes|no`, `no-iommu=yes|no`, `unproven-tpm=yes|no`), then each one it misses, keyed
 `iommu`, `interrupt-remapping` or `tpm`, with how to fix it, such as
 turning the IOMMU on in the firmware settings (`adkos_report::verdict`),
-from the kernel's records and whether the TPM answered that the firmware
-started it. A record (`adkos_report::records`) is a kernel line that the
+from the kernel's records, whether the TPM answered that the firmware
+started it, and whether a TPM that may be a chip showed `ek-chain=proven`,
+which only `strict` needs ([TPM hardening](../tpm.md)). A record (`adkos_report::records`) is a kernel line that the
 kernel writes and the report reads through the same type, so rewording it
 changes both sides: `adkos: iommu`, `adkos: interrupt remapping`,
 `adkos: tpm` and `adkos: dma only-in-test-mode`, read by field name and only in a log
@@ -176,7 +177,11 @@ share of tries that took more than twice their median (each time at most
 time 1,000 more round trips through their channel, each an encoded `echo`
 request and its decoded answer, and `ping` says them as `ping rtt-ns=...`
 with how many times it entered the kernel for each round trip on average
-(`ipc-ping-entries`, such as `2.00`); `pong`, given the same count, says
+(`ipc-ping-entries`, such as `2.00`), then 100 round trips in which it polls
+for the answer with `receive` instead of waiting, as a program that goes on
+working after it wakes another does (`busy-rtt-ns=...`, the report's
+`ipc-busy-rtt-ns`: with a CPU halted, how soon the scheduler lets `pong`
+run elsewhere); `pong`, given the same count, says
 the same for each timed ping it answered as `pong entries=...`
 (`ipc-pong-entries`), so a round trip
 enters the kernel their sum of times. These are the only program lines
@@ -209,37 +214,9 @@ device wrote, such as its serial number or the first sector of a stick, is
 taken. `[display]` gives the screen's `mode`, pixel `format`, `text` grid and `scale`,
 and how long drawing took, `paint-ms`, `redraw-ms` and `scroll-16-ms`
 ([Drivers in user space](drivers.md#drivers-in-user-space); `adkos_report::display`), from the lines of the
-process the kernel names as `display` alone. `[tpm]` gives the
-`interface` from the kernel's `adkos: tpm interface=` line and, when the
-kernel kept a TPM, `unreachable` with the step at which `selftest` failed
-to open it or got no answer to any question (such as `locality`, `buffer`,
-`not ready` or `no answer`), or else what `selftest` asks it: whether the firmware started it
-(`started=yes|no`), its `vendor` and `firmware` version (as `3.87 build 0.5`,
-which the address filter does not take for an IPv4 address), its dictionary
-attack `lockout` count and maximum with `lockout-interval-s` and
-`lockout-recovery-s`, the PCR `banks` it allocates, and for each NV
-index where a manufacturer may store the endorsement key certificate
-(`ek-cert-rsa`, `ek-cert-p256`, `ek-cert-p384`) `no` or the size it holds,
-rounded down to 64 bytes so that it tells the model and not the chip, from
-its public area alone, never the certificate (`adkos_tpm::probe`), then whether the loader handed over a TPM event log
-(`event-log=yes|no|unreadable`), how many of its entries extend a
-register (`events`), and whether replaying their SHA-256 digests gives
-the values the TPM holds in PCRs 0 to 7 (`replay=matches`, `differs:`
-and the PCRs that do not, or `unchecked` when the TPM did not answer;
-`adkos_secure_boot::replay`). PCR 5 also matches with the two
-`ExitBootServices` actions the firmware measures after the loader copied
-the log. With a stick, `pcr4` and `pcr7` say whether PCR 4 (the loader
-the firmware ran) and PCR 7 (the Secure Boot state) are the `same` as on
-this machine's previous report on that stick, `changed`, or `first`,
-compared by keyed tags the record's header keeps and never by their
-values (`adkos_user::report::Marks`, below). In test mode the kernel
-hands the TPM and the event log to `selftest` instead of `users`, and
-`selftest` sends it only `GetCapability`, `PCR_Read` and `NV_ReadPublic`
-of those three indices, without sessions, the commands that change
-nothing in it: any other command is refused before it reaches the TPM
-(`adkos_user::tpm::ReadOnly`), so a test boot never seals, unseals,
-extends nor clears anything, and the report never carries a PCR value or
-a key. `[missing]` gives each function without a driver
+process the kernel names as `display` alone. `[tpm]` gives what `selftest`
+reads of the TPM, never a key, a PCR value or a certificate
+([TPM hardening](../tpm.md#the-tpm-in-the-test-report)). `[missing]` gives each function without a driver
 that needs one, with what the base offers for its kind: a base driver for
 the standard interface of its class that was not started for it, an open standard whose base driver is planned
 (roadmap item 20), a display shown through the firmware framebuffer, no

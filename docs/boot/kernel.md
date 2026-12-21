@@ -123,6 +123,22 @@ The kernel checks it at boot: it starts 16 threads that each record their CPU
 and then spin until all 16 have started. They never yield, so the check only
 finishes if the timer preempts them, and it reports how many CPUs ran them.
 
+An idle CPU halts until an interrupt. Before it looks at the queue it marks
+itself halted, and a CPU that queues a thread looks at the marks afterwards,
+so the two cannot miss each other (a Loom model checks this order for one
+halting CPU and one waker, and that two wakers kick a CPU once). A CPU that
+leaves a thread waiting and will not run it soon takes one mark and sends
+that CPU a reschedule interrupt: when a device interrupt wakes a driver on a
+busy CPU, when a new thread starts, when a switch leaves threads waiting or
+puts the switched-out thread back on the queue, and when a system call
+returns for the third time since its thread woke another without waiting in
+between. Most programs that wake another wait within two calls (send, a
+receive that finds nothing yet, then wait), and the woken thread then runs
+on the same CPU with its caches warm; kicking at once made an IPC round trip
+on two CPUs twice as slow in QEMU. A thread woken by one that then computes
+without system calls, or by the timer's deadline check, still waits for the
+next tick, until each CPU has its own queue.
+
 
 ## User mode
 
@@ -314,7 +330,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
   All processes and channels live in one table behind one lock for now;
-  each process's handles also sit behind a lock of their own.
+  each process's handles and each channel also sit behind a lock of their own, taken in a fixed order (the global lock, a process's handles, a channel, never two of one kind), which debug builds check.
   Messages start with the versioned header of the IDL's
   [wire format](../wire.md) and never carry pointers or local addresses, so a
   channel can later be proxied to another machine unchanged. Every entry clears the alignment and direction flags, and every

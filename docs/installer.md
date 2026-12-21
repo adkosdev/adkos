@@ -20,9 +20,14 @@ with a protective MBR, the same on x86-64 and, once its loader exists, AArch64:
 | Partition | Type | Size | Holds |
 | --- | --- | --- | --- |
 | ESP | EFI system | 64 MiB | FAT32 with the loader at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`; `BOOTAA64.EFI` once the AArch64 loader exists) and nothing else |
-| Base slot A, B | adkos base slot | 256 MiB each | A signed release, as [base slots](boot/loader.md#base-slots-ab) describe, now with its loader |
+| Base slot A, B | adkos base slot | 1 GiB each | A signed release, as [base slots](boot/loader.md#base-slots-ab) describe, now with its loader |
 | Staging | adkos staging | 4 MiB | What the running system leaves for the loader to apply (below) |
 | Data | adkos data | the rest | The encrypted volume (`adkos-crypt4`), as on a whole disk today |
+
+A slot's size is fixed at install, so it leaves room for every release a
+machine will run: `cargo xtask release` and the boot scenarios refuse a
+base over half of it, 512 MiB, so a base that grows is noticed long before
+it no longer fits.
 
 `libs/gpt`'s `installed` module lays out this table and writes it with the
 protective MBR, for `cargo xtask` and the installer alike.
@@ -154,14 +159,15 @@ machine is installed yet (see the rows on physical machines in
 Asked to install on a disk, it:
 
 1. checks the machine as the kernel's `sys/machine` describes it: a TPM
-   2.0, and in `strict` mode an IOMMU that remaps interrupts, while
-   `--no-iommu` is refused on a machine that has an IOMMU; otherwise it
+   2.0, and in `strict` and `unproven-tpm` modes an IOMMU that remaps
+   interrupts, while `--no-iommu` is refused on a machine that has an
+   IOMMU; otherwise it
    stops and says how to turn them on (the screens come with the rest of
    item 10);
 2. erases the GPT at both ends of the disk, copies its own ESP and the
    base slot it booted into slot A, clears the header of slot B and the
    staging area, and writes the data partition's scratch magic, the base
-   slots taking 256 MiB or the booted slot's size if larger
+   slots taking 1 GiB or the booted slot's size if larger
    (`installed::SLOT_BLOCKS`) and the data partition the rest of the disk
    (`installed::rest`); it then flushes and writes the GPT and protective
    MBR last, with random GUIDs and slot A confirmed, so a disk cut off in
@@ -182,43 +188,52 @@ format, and `users` stages Secure Boot on every boot with it off.
 
 ## Modes
 
-A machine is installed in one of two modes, kept for good: `strict`, the
-default, where every device sits behind an IOMMU as the base requires, and
-`no-iommu`, for machines that have none, which is not secure against a
-device or its driver and is always shown as such (the shell warns before
-the confirmation of `install disk <name> --no-iommu`). `no-iommu` also
-takes a TPM that may be a chip of its own but cannot prove it is genuine,
-such as an Intel firmware TPM older than the 11th generation, which
-`strict` refuses ([TPM hardening](tpm.md)): it still seals the disk to
-the TPM and says what is unproven, giving what security the machine
-allows. Test mode is the
-third, a boot option for diagnosis rather than a way to install.
+A machine is installed in one of three modes, kept for good: `strict`, the
+default, where every device sits behind an IOMMU as the base requires and
+a TPM that may be a chip of its own proves it is genuine; `no-iommu`, for
+machines that have no IOMMU, which is not secure against a device or its
+driver; and `unproven-tpm`, for machines with an IOMMU whose TPM may be a
+chip but cannot prove it is genuine, such as an Intel firmware TPM older
+than the 11th generation, which `strict` refuses ([TPM hardening](tpm.md)).
+`unproven-tpm` keeps every rule of `strict` but that proof, so a device on
+the TPM's bus when the disk is first sealed could read its secret. Both
+are always shown as not fully secure: the shell warns before the confirmation
+of `install disk <name> --no-iommu` or `--unproven-tpm`, and the kernel
+on every boot. `no-iommu` also takes such a TPM. Both still seal the disk
+to the TPM and say what is unproven, giving what security the machine
+allows. Test mode is a boot option for diagnosis rather than a way to
+install.
 
 The installer writes the mode in bits 48 to 55 of the data partition's
-attributes, bits 56 to 63 staying zero: 0 for `strict`, 1 for `no-iommu`.
+attributes, bits 56 to 63 staying zero: 0 for `strict`, 1 for `no-iommu`,
+2 for `unproven-tpm`.
 Each mode is one whole policy with one mark, not a set of flags, and a
 zeroed attribute reads as `strict`. The GPT is not authenticated, so the
 attribute only tells the loader what to measure: it extends PCR 13 with
-`adkos-mode-no-iommu` on a `no-iommu` disk and with nothing on a `strict`
+`adkos-mode-no-iommu` on a `no-iommu` disk, `adkos-mode-unproven-tpm` on
+an `unproven-tpm` one and with nothing on a `strict`
 one, which stays so for good while every other mode has a mark; it stops
 on any other value, and passes the mode in the boot information, where a
 value the kernel does not know makes it start neither `files` nor
 `users`. The boot options are measured as their SHA-512, so no options
 extend PCR 13 as a mark does, and the events come in a fixed order:
-options, install image, mode. A `strict` disk's secret is therefore never
-released to a boot that measured the other mode.
+options, install image, mode. A disk's secret is therefore never released
+to a boot that measured another mode.
 
 `users` reads the mode back from PCR 13, the reset value for `strict` and
 one extend with the mark for any other, and refuses anything else as a
-boot with options. It seals a disk to PCR 13 as that mode leaves it,
+boot with options. It also refuses a mode other than the one the kernel
+says the loader named (`mode=` in `sys/machine`), as a device answering
+for the TPM on its bus could otherwise name a mode that takes an
+unproven TPM on a `strict` disk. It seals a disk to PCR 13 as that mode leaves it,
 computed rather than read, and the volume header records the mode in a
 slot of its own that the header's MAC covers, as the boot and writer
 records are (a header without one is `strict`), since a byte outside the
 MAC could be flipped along with the attribute. Before it seals again,
 after the recovery code or to raise the release index, `users` compares
 that record with the measured mode and refuses a mismatch in either
-direction (`tampered`), so a flipped attribute cannot move a disk to the
-other mode. A boot whose measured mode differs from the record is answered
+direction (`tampered`), so a flipped attribute cannot move a disk to
+another mode. A boot whose measured mode differs from the record is answered
 as one with options: the password is refused, and the recovery code opens
 the disk without offering to seal it again. A disk set up without a TPM
 records no mode, so it reads as `strict`.
@@ -228,7 +243,10 @@ information names a mode it does not know. In `no-iommu` mode it warns on
 every boot, before the disk prompt (`no-iommu mode, not secure: any device
 or its driver can reach all memory`), and gives drivers DMA without an
 IOMMU only on a machine that has none: a machine with one keeps every
-rule of `strict`. The install image does the same, warning too, so it can install on
+rule of `strict`. In `unproven-tpm` mode it keeps every DMA rule of
+`strict` and warns on every boot (`unproven-tpm mode, not fully secure:
+the TPM need not prove it is genuine, so a device on its bus could have
+read the disk's secret at install`). The install image does the same, warning too, so it can install on
 such a machine; it opens no secret, and the slot it copies is checked
 against its signature on every boot.
 

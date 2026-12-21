@@ -18,3 +18,9 @@ priority = 50
 # Each test's time, for `cargo xtask miri-times`.
 [profile.default-miri.junit]
 path = "junit.xml"
+
+# `cargo xtask mutants`: a mutant is caught by the first test that fails, so
+# the run stops there and ends the tests still running, instead of waiting
+# for the slowest test of the package once for every mutant.
+[profile.mutants]
+fail-fast = { max-fail = 1, terminate = "immediate" }

@@ -13,6 +13,7 @@ use adkos_console::{
 };
 use adkos_user::screen::{Request, SINCE, TextRequest};
 use adkos_user::{Framebuffer, MAX_MESSAGE, Text, clock, display, driver, protocol, write};
+use zeroize::Zeroize;
 
 adkos_user::entry!(main);
 
@@ -147,9 +148,7 @@ fn main(argument: u64) -> u64 {
                 reason = "the display takes no handles: one sent to it is closed, and a failed close leaves nothing to undo"
             )]
             let _ = adkos_user::close(handle);
-            continue;
-        }
-        if let Ok(Request::Text(TextRequest { data, .. })) =
+        } else if let Ok(Request::Text(TextRequest { data, .. })) =
             Request::decode(&header, body, &[], SINCE)
         {
             let mut cells = Cells {
@@ -158,6 +157,7 @@ fn main(argument: u64) -> u64 {
             };
             grid.write(data.0, &mut cells);
         }
+        buffer.zeroize();
     }
 }
 
