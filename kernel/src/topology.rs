@@ -161,13 +161,12 @@ pub fn enable_acs(mut config: impl FnMut(u16) -> u32, mut write: impl FnMut(u16,
 }
 
 /// Finds the bridge whose secondary bus is `bus`, or `None` for a root bus. `Err` means the bridges
-/// are inconsistent: two claim the bus, none does although it is not one of the `roots`, or the one
-/// that does sits on a bus that is not above it.
+/// are inconsistent: two claim the bus, or none does although it is not one of the `roots`.
 fn parent(bus: u8, roots: Option<Buses>, bridges: &[Bridge]) -> Result<Option<Bridge>, ()> {
     let mut parents = bridges.iter().filter(|bridge| bridge.secondary == bus);
     match (parents.next(), parents.next()) {
         (None, _) if roots.is_none_or(|roots| roots.contains(bus)) => Ok(None),
-        (Some(parent), None) if parent.source >> 8 < u16::from(bus) => Ok(Some(*parent)),
+        (Some(parent), None) => Ok(Some(*parent)),
         _ => Err(()),
     }
 }
@@ -258,7 +257,8 @@ impl Topology {
         }
     }
 
-    /// What lies above the bus `source` is on.
+    /// What lies above the bus `source` is on. While the topology is built, a bus not worked out yet is
+    /// unknown, so a bridge that claims its own bus or a lower one leads nowhere.
     fn above(&self, source: u16) -> Above {
         let bus = usize::from(source >> 8);
         self.above.get(bus).copied().unwrap_or(Above::Unknown)

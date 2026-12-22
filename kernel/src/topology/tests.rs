@@ -83,10 +83,10 @@ fn requests_through_bridges_take_the_ids_linux_would_alias() {
         bridge(0x0010, 2, 2, Link::Express),
     ];
     assert_eq!(devices(&clash, &[], &[]).aliases(0x0200), None);
-    assert_eq!(
-        devices(&[bridge(0x0300, 2, 2, Link::Express)], &[], &[]).aliases(0x0200),
-        None
-    );
+    for source in [0x0200, 0x0300] {
+        let own_or_higher_bus = [bridge(source, 2, 2, Link::Express)];
+        assert_eq!(devices(&own_or_higher_bus, &[], &[]).aliases(0x0200), None);
+    }
 }
 
 /// A topology whose functions are the bridges and `others`, with ACS on those listed in `acs`,
@@ -647,13 +647,12 @@ fn a_switch_that_fills_every_bus_is_grouped_without_walking_it_for_each_function
 }
 
 #[test]
-fn a_function_never_found_does_not_isolate_and_a_bridge_to_pci_does_not_count_as_isolating() {
-    let bridges = [
-        bridge(0x0008, 1, 1, Link::Express),
-        bridge(0x0010, 2, 2, Link::ToPci),
-    ];
-    let topology = devices(&bridges, &[0x0100], &[0x0008, 0x0010, 0x0100]);
+fn only_functions_with_acs_count_as_isolating_and_one_never_found_does_not_isolate() {
+    let bridges = [bridge(0x0008, 1, 1, Link::Express)];
+    let topology = devices(&bridges, &[0x0100, 0x0010], &[0x0008, 0x0100]);
     assert_eq!(topology.isolating(), 2);
-    assert_eq!(topology.group(0x0100), Some(0x0100));
+    assert_eq!(devices(&bridges, &[], &[]).isolating(), 0);
+    let to_pci = [bridge(0x0008, 1, 1, Link::ToPci)];
+    assert_eq!(devices(&to_pci, &[], &[0x0008]).isolating(), 0);
     assert_eq!(topology.group(0x0101), Some(0x0100), "never found");
 }
