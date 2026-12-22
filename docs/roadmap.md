@@ -30,7 +30,7 @@ of the base is outside the stages.
 
 ## Stage 1: real technical debt
 
-**Closed** on 22 December 2026, on `main` at `ce1eac1`, where the nightly run finished green; the seven green nightly runs in a row were reached on 14 December. In 3,043 random boots from `5fc799c` to `d531d41`, `cargo xtask chaos` failed 3 times: twice a disk write that failed once left a file empty (fixed after `ce1eac1`), and once a boot stopped in the loader after resets (open, being traced). Each reference machine gave a test mode report on 18 December, on an earlier commit. The closing reviews' findings are fixed, except a denial of service by a device posing as a PCI bridge, listed in Known debt. The rows this stage left open move to stage 2, and what only the installer can close of the TPM bus row opens it, as the exit below allows.
+**Closing** (to be completed with the commit, the nightly run and the random boots of the `main` that carries the last fixes).
 
 Critical debt is closed before anything else is built.
 
@@ -121,7 +121,7 @@ in test mode, as the [security model](FOUNDATIONS.md#security-model) says.
 **Exit**: items 1 to 4, the critical debt from later items, test mode and the audited code done; the findings of the outside reviews of `main` fixed; every entry in Known debt carries its class,
 reason and stage; no critical entry is open, except the parts of the TPM bus row (with its release index gaps)
 that only the installer can close, which become the
-first work of stage 2 and part of its exit; `ci-fast` and `ci-full` pass, seven nightly runs in a
+first work of stage 2 and part of its exit, and what Rowhammer can still reach once page tables and IOMMU tables are kept apart from user pages, which no software removes and which stays a critical row accepted in writing at the close; `ci-fast` and `ci-full` pass, seven nightly runs in a
 row have finished green (a cancelled run does not count), the nightly run is green on the
 `main` the stage closes on, with the failure rate of the random boots of `cargo xtask chaos` on that `main` reported.
 
