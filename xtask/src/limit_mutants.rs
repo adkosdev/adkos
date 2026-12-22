@@ -21,8 +21,8 @@
 //!
 //! With `--since`, only the limits a change touches are mutated: the rows
 //! that are new or differ from the merge base's, and the rows whose
-//! constant or tests are in a file the change touches. A change that
-//! touches none runs nothing.
+//! constant or tests are in a file the change touches, or whose constant a
+//! file it touches names. A change that touches none runs nothing.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,20 +48,29 @@ pub fn run(workspace: &Path) -> Result {
 pub fn run_since(workspace: &Path, since: &str) -> Result {
     let base = age::merge_base(since)?;
     let before = limits::rows_at(&base)?;
-    let changed = age::git(&["diff", "--name-only", &base, "HEAD"])?;
-    let changed: Vec<&str> = changed.lines().collect();
+    let names = age::git(&["diff", "--name-only", &base, "HEAD"])?;
+    let source = |file: &str| {
+        let rust = Path::new(file).extension().is_some_and(|kind| kind == "rs");
+        let text = rust.then(|| fs::read_to_string(workspace.join(file)).ok());
+        text.flatten().unwrap_or_default()
+    };
+    let changed: Vec<(&str, String)> = names.lines().map(|file| (file, source(file))).collect();
     run_rows(workspace, |row| touched(row, &before, &changed))
 }
 
-/// Whether `row` is new or differs from the rows `before`, or its constant
-/// or one of its tests is in one of the `changed` files.
-fn touched(row: &Row, before: &[Row], changed: &[&str]) -> bool {
-    let tests = row.tests.iter().flatten();
-    let mut files = std::iter::once(&row.constant)
-        .chain(tests)
+/// Whether `row` is new or differs from the rows `before`, or one of the
+/// `changed` files, each with its text if it is Rust, holds its constant or one of its
+/// tests, or names the constant.
+fn touched(row: &Row, before: &[Row], changed: &[(&str, String)]) -> bool {
+    let items = std::iter::once(&row.constant).chain(row.tests.iter().flatten());
+    let files: Vec<&str> = items
         .filter_map(|item| item.split_once("::"))
-        .map(|(file, _)| file);
-    !before.contains(row) || files.any(|file| changed.contains(&file))
+        .map(|(file, _)| file)
+        .collect();
+    let name = row.constant.rsplit("::").next().unwrap_or_default();
+    let holds =
+        |(file, text): &(&str, String)| files.contains(file) || identifiers(text).contains(&name);
+    !before.contains(row) || changed.iter().any(holds)
 }
 
 fn run_rows(workspace: &Path, chosen: impl Fn(&Row) -> bool) -> Result {
@@ -475,9 +484,23 @@ mod tests {
             kept(),
             row("libs/b/src/lib.rs::MAX_B", "libs/b/src/lib.rs::old"),
         ];
-        assert!(!touched(&kept(), &before, &["libs/c/src/lib.rs"]));
-        assert!(touched(&kept(), &before, &["libs/a/src/lib.rs"]));
-        assert!(touched(&kept(), &before, &["libs/a/src/tests.rs"]));
+        let file = |path: &'static str, text: &str| (path, text.to_owned());
+        assert!(!touched(
+            &kept(),
+            &before,
+            &[file("libs/c/src/lib.rs", "MAX_AB")]
+        ));
+        assert!(touched(&kept(), &before, &[file("libs/a/src/lib.rs", "")]));
+        assert!(touched(
+            &kept(),
+            &before,
+            &[file("libs/a/src/tests.rs", "")]
+        ));
+        assert!(touched(
+            &kept(),
+            &before,
+            &[file("libs/c/src/lib.rs", "n < a::MAX_A")]
+        ));
         let retested = row("libs/b/src/lib.rs::MAX_B", "libs/b/src/lib.rs::new");
         assert!(touched(&retested, &before, &[]));
         let added = row(
