@@ -6,6 +6,7 @@
 mod apic;
 mod clock;
 mod context;
+mod cpu;
 mod entropy;
 mod entry;
 mod gdt;
@@ -33,10 +34,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use adkos_kernel::{Fault, Use};
 pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, kick, message_address,
-    start_timer, wait_for_interrupt, x2apic,
+    start_timer, x2apic,
 };
 pub use clock::start as start_clock;
-pub use context::{enable_interrupts, initial_frame, switch};
+pub use context::{initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use ioapic::{chipset_registers, keep_routing, route_legacy};
 pub use iommu::{Engine as IommuEngine, claim_message, start_interrupt_remapping, start_iommus};
@@ -104,7 +105,7 @@ static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
 static HAS_RDRAND: AtomicBool = AtomicBool::new(false);
 static HAS_RDSEED: AtomicBool = AtomicBool::new(false);
 
-pub fn init(physical_offset: u64) {
+fn init(physical_offset: u64) {
     PHYSICAL_OFFSET.store(physical_offset, Ordering::Relaxed);
     gdt::load(0);
     write_msr(CPU_INDEX, 0);
@@ -288,7 +289,7 @@ fn unmap_lower_half(physical_offset: u64) {
     }
 }
 
-pub fn cpu() -> usize {
+fn cpu() -> usize {
     read_msr(CPU_INDEX) as usize
 }
 
@@ -509,14 +510,14 @@ fn unmap_page(virtual_address: u64) -> bool {
 /// Disables interrupts and says whether they were on. Like
 /// `restore_interrupts`, it is a compiler barrier: memory accesses inside
 /// the section it opens stay inside it.
-pub fn disable_interrupts() -> bool {
+fn disable_interrupts() -> bool {
     let flags: u64;
     // SAFETY: reading the flags and disabling interrupts has no other effect.
     unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
     flags & INTERRUPT_FLAG != 0
 }
 
-pub fn restore_interrupts(enabled: bool) {
+fn restore_interrupts(enabled: bool) {
     if enabled {
         // SAFETY: the interrupt handlers are installed before anything turns interrupts on.
         unsafe { asm!("sti", options(nostack)) };
@@ -547,7 +548,7 @@ pub fn inject(fault: Fault) -> ! {
     halt()
 }
 
-pub fn halt() -> ! {
+fn halt() -> ! {
     loop {
         // SAFETY: halting with interrupts disabled stops this CPU for good.
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };

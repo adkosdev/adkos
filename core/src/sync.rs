@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use adkos_kernel::lock::{Lock, Locks};
 
-use crate::arch::{self, MAX_CPUS, disable_interrupts, restore_interrupts};
+use crate::arch::{Arch, Cpu, MAX_CPUS};
 
 mod lock;
 
@@ -25,6 +25,16 @@ impl<T> SpinLock<T> {
 
 fn spin() {
     core::hint::spin_loop();
+}
+
+/// The interrupt controls `lock.rs` takes from its parent, which Loom's
+/// copy of it replaces.
+fn disable_interrupts() -> bool {
+    Arch::disable_interrupts()
+}
+
+fn restore_interrupts(enabled: bool) {
+    Arch::restore_interrupts(enabled);
 }
 
 /// Whether a lock stays with its holder: a second attempt to take it fails
@@ -76,17 +86,17 @@ impl Locks for SpinLocks {
 
     #[expect(
         clippy::indexing_slicing,
-        reason = "`arch::cpu` numbers CPUs below `MAX_CPUS`"
+        reason = "`Arch::cpu` numbers CPUs below `MAX_CPUS`"
     )]
     fn held() -> u8 {
-        HELD[arch::cpu()].load(Ordering::Relaxed)
+        HELD[Arch::cpu()].load(Ordering::Relaxed)
     }
 
     #[expect(
         clippy::indexing_slicing,
-        reason = "`arch::cpu` numbers CPUs below `MAX_CPUS`"
+        reason = "`Arch::cpu` numbers CPUs below `MAX_CPUS`"
     )]
     fn set_held(ranks: u8) {
-        HELD[arch::cpu()].store(ranks, Ordering::Relaxed);
+        HELD[Arch::cpu()].store(ranks, Ordering::Relaxed);
     }
 }
