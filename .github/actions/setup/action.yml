@@ -78,7 +78,12 @@ runs:
             sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources
           .github/scripts/retry.sh sudo apt-get update -q
         fi
-        .github/scripts/retry.sh sudo apt-get install -yq --no-install-recommends qemu-system-x86 ovmf swtpm swtpm-tools
+        # A mirror that answers slowly fails nothing and can take the whole
+        # job, so each try to fetch the packages ends after three minutes and
+        # the next one resumes what apt already has.
+        packages="qemu-system-x86 ovmf swtpm swtpm-tools"
+        .github/scripts/retry.sh sudo timeout 180 apt-get install -yq --download-only --no-install-recommends $packages
+        .github/scripts/retry.sh sudo apt-get install -yq --no-download --no-install-recommends $packages
         # Ubuntu 26.04 splits ovmf into ovmf-generic and friends; look for the files.
         find /usr/share -name 'OVMF_*.fd' | sort
         code=$(find /usr/share -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' | sort -r | head -1)
