@@ -1,16 +1,17 @@
 //! The console UART: the one the ACPI SPCR table names, refused when its registers lie where
 //! no firmware registers may, and the scenario fallback otherwise; what the kernel keeps from
-//! drivers while it writes its log there.
+//! drivers while it writes its log there; and [`Serial`], which writes each line to the boot
+//! log, that UART and the screen.
 //!
 //! Attack: none, places what `adkos_acpi::spcr`, attacked there, reads from the firmware's table
 
-use core::fmt::Write;
+use core::fmt::{self, Write};
 
 use adkos_acpi::spcr::{Uart, UartRegisters};
 use adkos_bootinfo::{BootInfo, MemoryRegion};
 use adkos_kernel::SerialPort;
 
-use crate::arch::Serial;
+use crate::arch::{Arch, EarlyConsole};
 use crate::{Firmware, Machine, registers, slice, sync};
 
 /// The I/O ports of a 16550, which no driver may be granted while it is the console.
@@ -33,7 +34,7 @@ pub fn start(info: &BootInfo) -> (Option<Uart>, Option<Uart>) {
         .ok()
         .flatten();
     let usable = named.filter(|uart| may_hold(memory, uart.registers));
-    let used = Serial::start(usable, info.physical_offset);
+    let used = Arch::start_console(usable, info.physical_offset);
     *CONSOLE.lock() = used;
     (named, used)
 }
@@ -91,5 +92,32 @@ pub fn serial_port() -> Option<SerialPort> {
             ..
         }) => Some(SerialPort { base, line }),
         _ => None,
+    }
+}
+
+/// The kernel's console: the boot log, the UART [`start`] chose and the
+/// screen.
+#[derive(Debug, Clone, Copy)]
+pub struct Serial;
+
+impl Serial {
+    /// The console; until [`start`] runs, what is written reaches only the
+    /// boot log and the screen.
+    pub fn console() -> Self {
+        Self
+    }
+
+    /// Writes `bytes` to the boot log, the console UART and the screen.
+    pub fn write_bytes(bytes: &[u8]) {
+        crate::log::record(bytes);
+        Arch::write_console(bytes);
+        crate::screen::write(bytes);
+    }
+}
+
+impl fmt::Write for Serial {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        Self::write_bytes(text.as_bytes());
+        Ok(())
     }
 }

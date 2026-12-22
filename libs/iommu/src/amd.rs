@@ -16,6 +16,10 @@ const DEVICE_TABLE: u32 = 0x00;
 const COMMAND_BUFFER: u32 = 0x08;
 const EVENT_LOG: u32 = 0x10;
 const CONTROL: u32 = 0x18;
+/// While on, the exclusion range lets a device it covers (every device, by its `Allow` bit)
+/// reach the range's memory without translation.
+const EXCLUSION_BASE: u32 = 0x20;
+const EXCLUSION_LIMIT: u32 = 0x28;
 const EXTENDED_FEATURES: u32 = 0x30;
 const COMMAND_HEAD: u32 = 0x2000;
 const COMMAND_TAIL: u32 = 0x2008;
@@ -133,7 +137,14 @@ impl AmdIommu {
         );
         hardware.write(COMMAND_BUFFER, with_ring_length(self.commands), true);
         hardware.write(EVENT_LOG, with_ring_length(self.events), true);
-        for register in [COMMAND_HEAD, COMMAND_TAIL, EVENT_HEAD, EVENT_TAIL] {
+        for register in [
+            EXCLUSION_BASE,
+            EXCLUSION_LIMIT,
+            COMMAND_HEAD,
+            COMMAND_TAIL,
+            EVENT_HEAD,
+            EVENT_TAIL,
+        ] {
             hardware.write(register, 0, true);
         }
         self.command_tail = 0;

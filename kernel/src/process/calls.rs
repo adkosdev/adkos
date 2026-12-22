@@ -164,7 +164,8 @@ impl<L: Locks> System<L> {
             _ => Err(Error::BadCall),
         };
         let held = call.user.held();
-        self.admit(id, held);
+        let tables = call.user.tables();
+        self.admit(id, held, tables);
         Outcome::Return(result.unwrap_or_else(Error::code))
     }
 }

@@ -33,6 +33,7 @@ examine_globs = [
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",
+    "libs/pci/src/*.rs",
     "libs/secure-boot/src/*.rs",
     "libs/vault/src/*.rs",
     "libs/wire/src/lib.rs",
@@ -41,8 +42,10 @@ examine_globs = [
     "kernel/src/process/*.rs",
 ]
 
-# Test, fuzz and proof modules beside the examined code.
+# Test, fuzz and proof modules beside the examined code, and the library for
+# programs, whose system calls only the boot scenarios run.
 exclude_globs = [
+    "libs/adkos/**",
     "**/tests.rs",
     "**/fuzz.rs",
     "**/proofs.rs",
@@ -109,9 +112,12 @@ exclude_re = [
     "^libs/net/src/tcp/receive\\.rs:\\d+:26: replace \\| with \\^ in Stack::reset$",
     "^libs/net/src/tcp/receive\\.rs:\\d+:38: replace \\| with \\^ in on_segment$",
     # pci: the window fields land on disjoint address bits.
-    "^kernel/src/pci/fields\\.rs:\\d+:(28|31|54): replace \\| with \\^ in io_window$",
-    "^kernel/src/pci/fields\\.rs:\\d+:41: replace \\| with \\^ in memory_window$",
-    "^kernel/src/pci/fields\\.rs:\\d+:(34|35): replace \\| with \\^ in prefetch_window$",
+    "^libs/pci/src/fields\\.rs:\\d+:(28|31|54): replace \\| with \\^ in io_window$",
+    "^libs/pci/src/fields\\.rs:\\d+:41: replace \\| with \\^ in memory_window$",
+    "^libs/pci/src/fields\\.rs:\\d+:(34|35): replace \\| with \\^ in prefetch_window$",
+    # pci: bus, device and function bits are disjoint.
+    "^libs/pci/src/lib\\.rs:\\d+:(32|41): replace \\| with \\^ in downstream$",
+    "^kernel/src/pci\\.rs:\\d+:(51|76): replace \\| with \\^ in inside_bridges$",
     # acpi: bus, device and function bits are disjoint in a valid PCI path.
     "^libs/acpi/src/lib\\.rs:\\d+:25: replace \\| with \\^ in source$",
     "^libs/acpi/src/lib\\.rs:\\d+:58: replace \\| with \\^ in source$",

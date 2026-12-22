@@ -66,7 +66,10 @@ behind it. The scenarios under KASAN, coverage, the full Miri, Loom, timing and 
 run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
 and a full `ci-full` takes about 20 of them, so running it on every push of
-every pull request left jobs waiting longer than they ran. The nightly
+every pull request left jobs waiting longer than they ran. Outside pull
+requests every job but the summary asks for its runner as the run starts, and
+cancelling a run frees its runners once any report upload ends: only the
+summary job outlives it. The nightly
 schedule runs `ci-full` on `main` and saves the caches that every other run
 reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
 same command and runs only on the schedule and by hand. In the queue the timing check runs only when the change touches what the timed primitives are built from (see [Known debt](debt.md#known-debt)).
@@ -74,7 +77,7 @@ same command and runs only on the schedule and by hand. In the queue the timing 
 Each pull request, and the queue again, runs cargo mutants on the lines the change touches in
 the files of `.cargo/mutants.toml` and in every other file of the kernel and
 the libraries, whose host tests cover them; not the boot loader, `core`, the
-user runtime and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --file ...`;
+`adkos` library and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --file ...`;
 the nightly runs `cargo xtask mutants`, with as many mutants at a time as
 the runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.

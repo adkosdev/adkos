@@ -21,7 +21,7 @@ use std::process::Command;
 
 use crate::Result;
 
-const KERNEL_CRATES: &[&str] = &["core/src", "kernel/src", "libs/iommu/src"];
+const KERNEL_CRATES: &[&str] = &["core/src", "kernel/src", "libs/iommu/src", "libs/pci/src"];
 const PROGRAMS: &str = "user/src/bin";
 const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "fuzz"];
 const UNSAFE_FORMS: &[&str] = &["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];

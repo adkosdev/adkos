@@ -30,7 +30,7 @@ const ARCH_LAYERS: &[&str] = &[
     "boot/src/x86_64.rs",
     "boot/src/x86_64/",
     "core/src/arch/",
-    "user/src/arch/",
+    "libs/adkos/src/arch/",
 ];
 
 /// The words that assemble code or place bytes where code runs.
