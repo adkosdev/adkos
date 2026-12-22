@@ -10,7 +10,7 @@ export const DAYS = 7;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WORKFLOW = "ci-full.yml";
-/** The events on which `ci-full` runs its `timing` job. */
+/** The events on which `ci-full` runs its `timing` job; `merge_group` no longer does, but stays for the weeks before. */
 const EVENTS = ["merge_group", "schedule"];
 const TIMING_JOB = "timing";
 const RETRIED = "retried";

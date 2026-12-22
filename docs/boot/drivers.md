@@ -145,11 +145,16 @@ device behind a bridge, and no USB controller is taken from the firmware.
   the firmware's USB SMIs off: firmware code in system management mode that
   still drives a USB keyboard would otherwise wait forever for DMA the
   blocked unit refuses, and the machine would stop. It reads and writes a
-  controller's registers only below the CPU's physical limit and where the
-  firmware's memory map lists nothing but device registers, so a device
-  that declares its registers on memory, the kernel's image among it,
-  cannot make the loader write there; a controller with a refused register
-  is left to the firmware.
+  controller's registers only below the CPU's physical limit, where the
+  firmware's memory map lists nothing but device registers and inside a
+  window of every bridge between bus 0 and the controller (`libs/pci`, the
+  check the kernel makes before it gives a driver a device's registers), so
+  a device that declares its registers on memory, the kernel's image among
+  it, or one behind a PCI Express root port that declares them on an IOMMU
+  unit or behind another port, cannot make the loader write there. Where no
+  bridge on bus 0 leads to the controller, such as on another root bus, no
+  window is checked ([Known debt](../debt.md#known-debt)). A controller with
+  a refused register is left to the firmware.
 - **Then**, before it enters the kernel, it points
   each unit at those tables and turns translation on, or swaps them in under
   translation the firmware left on; an AMD-Vi unit is turned off, given its

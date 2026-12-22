@@ -102,17 +102,6 @@ pub fn prepare(
     let display = firmware.display();
     let (pci, takeover) = prepare_dma_block(firmware, display.is_usable());
     let mut map = firmware.memory_map_buffer()?;
-    let empty = MemoryRegion {
-        start: 0,
-        pages: 0,
-        kind: MemoryKind::Reserved,
-    };
-    let kept = firmware.take_kept();
-    let room = map
-        .capacity()
-        .saturating_mul(2)
-        .saturating_add(kept.len().saturating_mul(2));
-    let regions = firmware.allocate_array(room, empty)?;
     firmware.read_memory_map(&mut map)?;
     let top = map
         .descriptors()
@@ -131,7 +120,19 @@ pub fn prepare(
         end.saturating_add(kernel.slide),
     );
     let tables = table_count(offset, top, kernel_span).ok_or(Status::OUT_OF_RESOURCES)?;
-    let mut address_space = AddressSpace::new(firmware.allocate_array::<Table>(tables, [0; 512])?);
+    let mut address_space =
+        AddressSpace::new(firmware.allocate_kept_array::<Table>(tables, [0; 512])?);
+    let empty = MemoryRegion {
+        start: 0,
+        pages: 0,
+        kind: MemoryKind::Reserved,
+    };
+    let kept = firmware.take_kept();
+    let room = map
+        .capacity()
+        .saturating_mul(2)
+        .saturating_add(kept.len().saturating_mul(2));
+    let regions = firmware.allocate_array(room, empty)?;
     let huge = {
         let ram = map
             .descriptors()

@@ -3,8 +3,9 @@
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
 # only the boot scenarios, the short fuzz (which also shows that every fuzz
-# target still builds), cargo mutants on the lines they change, and Miri and
-# the big-endian run over the packages their changes reach, and none of them when they change only
+# target still builds), cargo mutants on the lines they change, Miri and the
+# big-endian run over the packages their changes reach, and the secret-flow
+# check when they touch the primitives, and none of them when they change only
 # Markdown files; the merge queue tests every pull request in full on top of
 # main before it merges, so main gets no run of its own. The nightly schedule
 # saves the caches that the other runs read. The `ci-full` job sums up and always
@@ -35,31 +36,30 @@ env:
 jobs:
   # `code` is false only for a pull request whose changed files all end in
   # `.md`, a rename counting as a deletion and an addition. Any doubt (an
-  # empty or failed diff) runs everything or fails.
+  # empty or failed diff) runs everything or fails. Every other event runs
+  # everything without this job, whose wait for a runner would come on top of
+  # the wait of the jobs behind it.
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
-      - if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
       - id: diff
         env:
-          EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
         run: |
           code=true
-          if [ "$EVENT" = pull_request ]; then
-            files=$(git diff --name-only --no-renames "origin/$BASE...HEAD")
-            # grep: 0 found a non-Markdown file, 1 found none, 2 or more failed.
-            status=0
-            grep -qvE '\.md$' <<<"$files" || status=$?
-            case $status in 0) ;; 1) code=false ;; *) exit "$status" ;; esac
-          fi
+          files=$(git diff --name-only --no-renames "origin/$BASE...HEAD")
+          # grep: 0 found a non-Markdown file, 1 found none, 2 or more failed.
+          status=0
+          grep -qvE '\.md$' <<<"$files" || status=$?
+          case $status in 0) ;; 1) code=false ;; *) exit "$status" ;; esac
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 
   # Pull requests and the merge queue run the same command in ci-fast; here it
@@ -81,7 +81,7 @@ jobs:
 
   scenarios:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true') }}
     name: scenarios (${{ matrix.profile }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -172,14 +172,17 @@ jobs:
           save-cache: "false"
           tools: ""
       - id: reach
-        run: echo "packages=$(cargo xtask miri-packages HEAD^1)" | tee -a "$GITHUB_OUTPUT"
+        # On its own line, so that a failure of the command fails the job.
+        run: |
+          packages=$(cargo xtask miri-packages HEAD^1)
+          echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
 
   # On a pull request, only the packages its changes reach: Miri finds there
   # what would otherwise first fail in the merge queue.
   miri:
     needs: [changes, miri-packages]
     if: >-
-      always() && needs.changes.outputs.code == 'true'
+      !cancelled()
       && (github.event_name != 'pull_request' || needs.miri-packages.outputs.packages != '')
     name: miri (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
@@ -221,7 +224,7 @@ jobs:
   big-endian:
     needs: [changes, miri-packages]
     if: >-
-      always() && needs.changes.outputs.code == 'true'
+      !cancelled()
       && (github.event_name != 'pull_request' || needs.miri-packages.outputs.packages != '')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -257,15 +260,12 @@ jobs:
       - run: .github/scripts/fetch.sh
       - run: .github/scripts/offline.sh cargo xtask loom
 
-  # Timing runs in full at night and by hand. In the merge queue it runs only
-  # when the queued change touches what the timed primitives are built from:
-  # on some runner CPUs (AMD EPYC 7763) the sealing checks sit past their limit
-  # for reasons not yet found, and it must not block changes that cannot
-  # alter its result. See docs/debt.md.
-  timing:
-    if: github.event_name != 'pull_request'
+  # Whether a branch or memory address follows a secret, under MemorySanitizer: deterministic, so
+  # it gates pull requests and merges that touch what the primitives are built from. Build-std
+  # needs the standard library's crates, fetched before going offline.
+  secret-flow:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -273,10 +273,10 @@ jobs:
       - id: inputs
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.merge_group.base_sha }}
+          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: |
           crypto=true
-          if [ "$EVENT" = merge_group ]; then
+          if [ "$EVENT" = merge_group ] || [ "$EVENT" = pull_request ]; then
             .github/scripts/retry.sh git fetch --quiet --depth=1 origin "$BASE"
             files=$(git diff --name-only --no-renames "$BASE" HEAD)
             # grep: 0 found an input, 1 found none, 2 or more failed.
@@ -288,17 +288,40 @@ jobs:
       - if: steps.inputs.outputs.crypto == 'true'
         uses: ./.github/actions/setup
         with:
+          cache-key: ci-full-secret-flow
+          save-cache: ${{ env.SAVE_CACHE }}
+          nightly: "true"
+          tools: ""
+      - if: steps.inputs.outputs.crypto == 'true'
+        run: |
+          .github/scripts/fetch.sh
+          library="$(rustup run nightly rustc --print sysroot)/lib/rustlib/src/rust/library"
+          .github/scripts/retry.sh rustup run nightly cargo fetch --locked --manifest-path "$library/Cargo.toml"
+      - if: steps.inputs.outputs.crypto == 'true'
+        run: .github/scripts/offline.sh cargo xtask secret-flow
+
+  # The clock check, at night and by hand only, as an alarm: a shared runner's CPU can time one
+  # fixed input apart from random ones with no branch in the code (see docs/debt.md), so it does
+  # not gate merges; secret-flow does.
+  timing:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
           cache-key: ci-full-timing
           save-cache: ${{ env.SAVE_CACHE }}
           tools: ""
-      - if: steps.inputs.outputs.crypto == 'true'
-        run: .github/scripts/fetch.sh
-      - if: steps.inputs.outputs.crypto == 'true'
-        run: .github/scripts/offline.sh cargo xtask timing
+      - run: .github/scripts/fetch.sh
+      - run: .github/scripts/offline.sh cargo xtask timing
 
   fuzz:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -419,7 +442,7 @@ jobs:
 
   ci-full:
     if: always()
-    needs: [changes, checks, scenarios, kasan, coverage, miri-packages, miri, big-endian, loom, timing, fuzz, mutants, kani]
+    needs: [changes, checks, scenarios, kasan, coverage, miri-packages, miri, big-endian, loom, secret-flow, timing, fuzz, mutants, kani]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -29,12 +29,14 @@ struct User {
     started: Vec<(u32, usize, u64)>,
     refuse: bool,
     free_kib: Option<u64>,
+    tables: u64,
     unmapped: Vec<(u64, u64)>,
     released: Vec<(u64, u64)>,
     freed_heap: Vec<(u64, u64)>,
     held: u64,
     frames: Vec<(u64, u64, Vec<u8>)>,
     stuck_clock: bool,
+    /// Page tables that a mapping which fails partway leaves behind.
     stray: u64,
     blocked: Vec<(Pci, u64)>,
     no_iommu: bool,
@@ -98,9 +100,12 @@ impl UserAccess for User {
     }
 
     fn map_heap(&mut self, pages: u64) -> Option<u64> {
-        let held = if pages == 7 { self.stray } else { pages };
-        self.held = self.held.saturating_add(held);
-        (pages != 7).then_some(0x9000_0000)
+        if pages == 7 {
+            self.tables = self.tables.saturating_add(self.stray);
+            return None;
+        }
+        self.held = self.held.saturating_add(pages);
+        Some(0x9000_0000)
     }
 
     fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
@@ -109,12 +114,11 @@ impl UserAccess for User {
             4 => Err(false),
             _ => Ok((0x7000_0000, pages << 12)),
         };
-        let held = if mapped == Err(false) {
-            self.stray
+        if mapped == Err(false) {
+            self.tables = self.tables.saturating_add(self.stray);
         } else {
-            pages
-        };
-        self.held = self.held.saturating_add(held);
+            self.held = self.held.saturating_add(pages);
+        }
         mapped
     }
 
@@ -133,6 +137,7 @@ impl UserAccess for User {
     fn stats(&mut self) -> Stats {
         Stats {
             free_kib: self.free_kib.unwrap_or(1 << 20),
+            available: self.free_kib.unwrap_or(1 << 20) / 4,
             ticks: 9,
             usage: (3, 5),
             cpus: 2,
@@ -176,6 +181,10 @@ impl UserAccess for User {
 
     fn held(&mut self) -> u64 {
         self.held
+    }
+
+    fn tables(&mut self) -> u64 {
+        self.tables
     }
 
     fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error> {
@@ -1302,15 +1311,8 @@ fn a_parent_grants_its_child_a_budget_out_of_its_own() {
         Error::NoMemory.code()
     );
     let child = FIRST_LAUNCHED;
-    let room = 60 - tables_for(60);
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            child,
-            call::ALLOCATE,
-            [room, 0, 0, 0]
-        ),
+        call(&mut system, &mut user, child, call::ALLOCATE, [60, 0, 0, 0]),
         0x9000_0000
     );
     assert_eq!(
@@ -1330,7 +1332,7 @@ fn launched_programs_spend_a_share_of_free_memory() {
     spawn(&mut system, &mut user, launcher, (0x2000, 5));
     let budget = (1 << 20) / 4 / LAUNCH_SHARE;
     let child = FIRST_LAUNCHED;
-    for _ in 1..budget / MAX_ALLOCATION_PAGES {
+    for _ in 0..budget / MAX_ALLOCATION_PAGES {
         assert_eq!(
             call(
                 &mut system,
@@ -1342,19 +1344,8 @@ fn launched_programs_spend_a_share_of_free_memory() {
             0x9000_0000
         );
     }
-    let last = MAX_ALLOCATION_PAGES - tables_for(MAX_ALLOCATION_PAGES);
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            child,
-            call::ALLOCATE,
-            [last, 0, 0, 0]
-        ),
-        0x9000_0000
-    );
-    assert_eq!(
-        call(&mut system, &mut user, child, call::ALLOCATE, [2, 0, 0, 0]),
+        call(&mut system, &mut user, child, call::ALLOCATE, [1, 0, 0, 0]),
         Error::NoMemory.code()
     );
     assert_eq!(
@@ -3570,7 +3561,7 @@ fn a_bounded_parent_is_charged_the_pages_it_lends() {
 fn a_charge_that_breaks_the_sum_is_caught() {
     let (mut system, _) = system();
     system.processes.get_mut(A).unwrap().used += 1;
-    system.admit(A, 0);
+    system.admit(A, 0, 0);
 }
 
 #[test]
@@ -3579,8 +3570,8 @@ fn frames_the_kernel_holds_for_a_process_are_charged_to_it() {
     if let Some(process) = system.processes.get_mut(A) {
         process.budget = 100;
     }
-    assert!(!system.admit(A, 101));
-    assert!(system.admit(A, 40));
+    assert!(!system.admit(A, 101, 0));
+    assert!(system.admit(A, 40, 0));
     assert_eq!(system.processes[A].used, 40);
     user.held = 40 + 3;
     let allocate = |system: &mut System, user: &mut User, pages| {
@@ -3588,7 +3579,7 @@ fn frames_the_kernel_holds_for_a_process_are_charged_to_it() {
     };
     assert_eq!(allocate(&mut system, &mut user, 10), 0x9000_0000);
     assert_eq!(system.processes[A].used, 53);
-    let room = 100 - 53 - tables_for(41);
+    let room = 100 - 53;
     assert_eq!(
         allocate(&mut system, &mut user, room + 1),
         Error::NoMemory.code()
@@ -3636,11 +3627,9 @@ fn what_is_set_aside_for_quotas_covers_the_kernel_records() {
 fn a_dma_buffer_needs_room_for_its_page_tables_and_iommu_tables() {
     let (mut system, mut user) = system();
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
-    let room = 16 + 2 * tables_for(16);
-    for (budget, mapped) in [(room - 1, false), (room, true)] {
-        if let Some(process) = system.processes.get_mut(A) {
-            process.budget = budget;
-        }
+    let room = 2 * tables_for(16);
+    for (tables, mapped) in [(room - 1, false), (room, true)] {
+        system.limit_tables(A, tables);
         let address = call(&mut system, &mut user, A, call::MAP, [dma, 16, 0x2000, 0]);
         assert_eq!(address == 0x7000_0000, mapped);
     }
@@ -3703,12 +3692,11 @@ fn writes_into_shared_memory_land_in_its_frames() {
 }
 
 #[test]
-fn a_map_that_fails_after_taking_page_tables_is_charged_only_for_them() {
+fn a_map_that_fails_after_taking_page_tables_costs_only_them() {
     for (pages, number, table_sets) in [(7, call::ALLOCATE, 1), (4, call::MAP, 2)] {
         let (mut system, mut user) = system();
         let tables = tables_for(pages);
-        let budget = pages + table_sets * tables;
-        system.processes.get_mut(A).unwrap().budget = budget;
+        system.limit_tables(A, table_sets * tables);
         let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
         let arguments = if number == call::MAP {
             [dma, pages, 0x2000, 0]
@@ -3723,10 +3711,8 @@ fn a_map_that_fails_after_taking_page_tables_is_charged_only_for_them() {
         assert_eq!(again, Error::NoMemory.code());
         assert_eq!(user.audit, ["process 7 exceeded its memory budget"]);
         let process = &system.processes[A];
-        assert_eq!(
-            (process.used, process.owned, process.overhead),
-            (tables, 0, tables)
-        );
+        assert_eq!((process.used, process.owned, process.overhead), (0, 0, 0));
+        assert_eq!(user.tables, tables);
     }
 }
 
@@ -3738,7 +3724,7 @@ fn a_restart_charges_only_the_new_run() {
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
     system.supervise(A, None, 1);
     user.held = 10;
-    assert!(system.admit(A, user.held));
+    assert!(system.admit(A, user.held, 0));
     for (pages, mapped) in [(2, 0x7000_0000), (3, Error::NoMemory.code())] {
         let map = call(
             &mut system,
@@ -4155,10 +4141,13 @@ fn a_waiter_list_keeps_four_times_its_waiters_and_no_more() {
 
 #[test]
 fn a_process_starts_with_its_image_its_stack_their_tables_and_roots() {
-    let stack = USER_STACK_PAGES + tables_for(USER_STACK_PAGES) + ROOT_PAGES;
-    assert_eq!(start_pages(0), stack);
-    assert_eq!(start_pages(7), 7 + tables_for(7) + stack);
+    let stack = tables_for(USER_STACK_PAGES) + ROOT_PAGES;
+    assert_eq!(start_pages(0), USER_STACK_PAGES);
+    assert_eq!(start_pages(7), 7 + USER_STACK_PAGES);
     assert_eq!(start_pages(u64::MAX), u64::MAX);
+    assert_eq!(start_tables(0), stack);
+    assert_eq!(start_tables(7), tables_for(7) + stack);
+    assert!(start_tables(u64::MAX) > MAX_ALLOCATION_PAGES);
 }
 
 #[test]

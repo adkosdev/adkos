@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use kept::Kept;
 
-use crate::arch::Serial;
+use crate::console::Serial;
 use crate::sync::SpinLock;
 
 /// Many times what a boot writes; output past it is not kept.
