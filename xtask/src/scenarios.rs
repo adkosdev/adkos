@@ -212,10 +212,6 @@ const SCENARIOS: &[(&str, Check)] = &[
         refuses_a_tpm_chip_without_its_certificate,
     ),
     (
-        "refuses_dma_to_virtio_that_bypasses_the_iommu",
-        refuses_dma_to_virtio_that_bypasses_the_iommu,
-    ),
-    (
         "refuses_a_tpm_on_interrupt_messages",
         refuses_a_tpm_on_interrupt_messages,
     ),
@@ -226,6 +222,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "refuses_an_intel_iommu_on_memory",
         refuses_an_intel_iommu_on_memory,
+    ),
+    (
+        "refuses_dma_to_virtio_that_bypasses_the_iommu",
+        refuses_dma_to_virtio_that_bypasses_the_iommu,
     ),
     ("refuses_dma_without_an_iommu", |esp| {
         refuses_dma(
