@@ -22,8 +22,11 @@ the nightly pass.
 - a named test does not exist, does not use its constant, or none of a
   row's tests reaches an absurd value: a type's `MAX`, or a count in
   millions written as `1_000_000`;
-- the number of rows marked `Not tested yet` is not the number written in
-  `xtask/src/limits.rs`, which may only fall.
+- with `--since <rev>`, as on every pull request and in the merge queue, a
+  row is marked `Not tested yet` that was not already so at the merge base
+  with `<rev>`: a new limit comes with its extreme tests, and a tested one
+  keeps them. A constant that is renamed or moved counts as new. The run
+  prints how many rows are still so marked.
 
 A limit under another name is added by hand. Tests are named as in
 [the guarantees](guarantees.md): `path::function`, `scenario name` or
@@ -124,7 +127,7 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Milliseconds a block transfer may take | `user/src/bin/block.rs::LIMIT` | Not tested yet |
 | Milliseconds a block cache flush may take | `user/src/bin/block.rs::FLUSH_LIMIT` | Not tested yet |
-| Milliseconds a virtio device may take to reset | `user/src/virtio.rs::RESET_LIMIT` | Not tested yet |
+| Milliseconds a virtio device may take to reset | `user/src/virtio.rs::RESET_LIMIT` | `user/src/virtio/tests.rs::a_reset_wait_ends_at_its_limit_and_counts_a_clock_jump_as_one_step` |
 | Capabilities a virtio driver walks in its device's configuration | `user/src/virtio.rs::MAX_CAPABILITIES` | `user/src/virtio/tests.rs::every_list_without_a_loop_fits_in_the_walk`, `user/src/virtio/tests.rs::a_list_that_loops_or_points_past_the_end_finds_nothing` |
 | Milliseconds an NVMe command may take | `user/src/bin/nvme.rs::LIMIT` | Not tested yet |
 | Milliseconds an NVMe cache flush may take | `user/src/bin/nvme.rs::FLUSH_LIMIT` | Not tested yet |

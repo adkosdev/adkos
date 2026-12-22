@@ -4,6 +4,8 @@
 //! written again with `UTF8String` for `PrintableString`. Every length is
 //! in its shortest form and at most two bytes long.
 //!
+//! Crypto: ours: EK certificate DER
+//!
 //! Attack: `fuzz ek_chain`
 
 use alloc::vec::Vec;

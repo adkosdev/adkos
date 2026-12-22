@@ -52,3 +52,24 @@ fn a_list_that_loops_or_points_past_the_end_finds_nothing() {
     put(&mut below_the_header, 0x40, COMMON, 0x10);
     assert!(capability(&below_the_header, DEVICE).is_none());
 }
+
+#[test]
+fn a_reset_wait_ends_at_its_limit_and_counts_a_clock_jump_as_one_step() {
+    let mut steady = crate::Patience::starting(RESET_LIMIT, 0);
+    for now in (1..RESET_LIMIT).step_by(50) {
+        assert!(!steady.ran_out_at(now), "ended at {now}");
+    }
+    assert!(steady.ran_out_at(RESET_LIMIT));
+    let mut jumped = crate::Patience::starting(RESET_LIMIT, 0);
+    let mut now = 1_000_000;
+    let mut looks = 0;
+    while !jumped.ran_out_at(now) {
+        now += 100;
+        looks += 1;
+        assert!(looks <= 10 * RESET_LIMIT, "the wait never ends");
+    }
+    assert!(
+        looks < RESET_LIMIT / 100,
+        "the jump counted as more than one step"
+    );
+}

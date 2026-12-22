@@ -13,7 +13,7 @@ use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
-use crate::arch::{self, AddressSpace, Caching, LARGE, MAX_CPUS, PAGE, Serial};
+use crate::arch::{self, AddressSpace, Arch, Caching, LARGE, MAX_CPUS, PAGE, Serial, Timer};
 use crate::scheduler::{self, UserThread};
 use crate::sync::{SpinLock, SpinLocks};
 
@@ -52,7 +52,7 @@ pub fn count_wake(cycles: u64, same_cpu: bool) {
 /// [`count_call`], so the call stays on its CPU and only it allocates there.
 fn call_start() -> (usize, u64, u64) {
     let cpu = arch::cpu();
-    (cpu, crate::heap::allocations(cpu), arch::timestamp())
+    (cpu, crate::heap::allocations(cpu), Arch::timestamp())
 }
 
 /// Adds a call that started at `start`, got the lock at `got` and let it
@@ -201,9 +201,9 @@ impl UserAccess for Access<'_> {
     fn stats(&mut self) -> Stats {
         Stats {
             free_kib: (crate::free_frames() as u64).saturating_mul(PAGE / 1024),
-            ticks: arch::ticks(),
-            usage: arch::usage(),
-            cpus: arch::ticking_cpus(),
+            ticks: Arch::ticks(),
+            usage: Arch::usage(),
+            cpus: Arch::ticking_cpus(),
         }
     }
 
@@ -614,7 +614,7 @@ pub extern "sysv64" fn dispatch(
         let (outcome, got) = {
             let mut system = SYSTEM.lock();
             let got = if start.is_some() {
-                arch::timestamp()
+                Arch::timestamp()
             } else {
                 0
             };
@@ -627,7 +627,7 @@ pub extern "sysv64" fn dispatch(
             access.events.gather(&mut system);
             (outcome, got)
         };
-        let released = arch::timestamp();
+        let released = Arch::timestamp();
         woke |= access.events.apply();
         if let Some(start) = start {
             count_call(start, got, released);

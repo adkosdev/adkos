@@ -26,6 +26,8 @@
 //! let copy = key.clone();
 //! ```
 //!
+//! Crypto: wraps zeroize
+//!
 //! Attack: none, it holds values the code made and reads no input
 
 use zeroize::Zeroize;

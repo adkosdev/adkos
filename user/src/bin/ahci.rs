@@ -416,7 +416,7 @@ fn prove_blocked_dma() -> u64 {
 /// it only takes 32-bit addresses, whose upper halves it would drop.
 fn allocate(registers: &Registers, pages: u64) -> Result<Dma, Error> {
     let memory = Dma::allocate(MEMORY, pages)?;
-    if memory.physical >> 32 != 0 && registers.read(CAPABILITIES) & WIDE_ADDRESSES == 0 {
+    if memory.physical() >> 32 != 0 && registers.read(CAPABILITIES) & WIDE_ADDRESSES == 0 {
         return Err(Error::NoMemory);
     }
     Ok(memory)

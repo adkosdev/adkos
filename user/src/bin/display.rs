@@ -28,7 +28,7 @@ const LARGE_SCALE: usize = 2;
 
 /// `rgb`, a `0xRRGGBB` color, as a pixel of `framebuffer`.
 fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
-    if framebuffer.format == display::RGB {
+    if framebuffer.format() == display::RGB {
         rgb >> 16 & 0xff | rgb & 0xff00 | (rgb & 0xff) << 16
     } else {
         rgb
@@ -40,14 +40,14 @@ fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
 /// without drawing anything but the background.
 fn clear_and_check(framebuffer: &mut Framebuffer) -> bool {
     let paper = pixel(framebuffer, BACKGROUND);
-    for y in 0..framebuffer.height {
-        for x in 0..framebuffer.width {
+    for y in 0..framebuffer.height() {
+        for x in 0..framebuffer.width() {
             framebuffer.set(x, y, paper);
         }
     }
-    (0..framebuffer.height)
+    (0..framebuffer.height())
         .step_by(7)
-        .flat_map(|y| (0..framebuffer.width).step_by(13).map(move |x| (x, y)))
+        .flat_map(|y| (0..framebuffer.width()).step_by(13).map(move |x| (x, y)))
         .all(|(x, y)| framebuffer.get(x, y) == Some(paper))
 }
 
@@ -222,8 +222,8 @@ fn write_line(grid: &mut Grid, cells: &mut Cells<'_>, line: usize) {
 /// 2 when the glyphs drawn at their size would make a grid larger than
 /// [`MAX_COLUMNS`] by [`MAX_ROWS`] cells, 1 otherwise.
 fn scale(framebuffer: &Framebuffer) -> usize {
-    let large = framebuffer.width > WIDTH * MAX_COLUMNS + 2 * MARGIN
-        || framebuffer.height > HEIGHT * MAX_ROWS + 2 * MARGIN;
+    let large = framebuffer.width() > WIDTH * MAX_COLUMNS + 2 * MARGIN
+        || framebuffer.height() > HEIGHT * MAX_ROWS + 2 * MARGIN;
     if large { LARGE_SCALE } else { 1 }
 }
 
@@ -235,15 +235,15 @@ fn scale(framebuffer: &Framebuffer) -> usize {
 fn grid(framebuffer: &Framebuffer, scale: usize) -> Grid {
     let inside = |size: usize| size.saturating_sub(2 * margin(scale));
     Grid::new(
-        inside(framebuffer.width) / (WIDTH * scale),
-        inside(framebuffer.height) / (HEIGHT * scale),
+        inside(framebuffer.width()) / (WIDTH * scale),
+        inside(framebuffer.height()) / (HEIGHT * scale),
     )
 }
 
 /// The line that reports the screen's size, format and text grid.
 fn report(framebuffer: &Framebuffer, grid: &Grid, scale: usize) -> Option<Text<96>> {
     let (columns, rows) = grid.size();
-    let format = if framebuffer.format == display::RGB {
+    let format = if framebuffer.format() == display::RGB {
         "rgb"
     } else {
         "bgr"
@@ -252,8 +252,8 @@ fn report(framebuffer: &Framebuffer, grid: &Grid, scale: usize) -> Option<Text<9
     write!(
         line,
         "display ok {}x{} {format} text={columns}x{rows} scale={scale} margin={}",
-        framebuffer.width,
-        framebuffer.height,
+        framebuffer.width(),
+        framebuffer.height(),
         margin(scale),
     )
     .ok()?;

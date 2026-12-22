@@ -133,7 +133,7 @@ impl Card {
         let transmit = Queue::open(device, MEMORY, 1, interrupts).step("queues")?;
         let slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
         let outgoing = Dma::allocate(MEMORY, 1).step("memory")?;
-        let count = u16::try_from(slots.len / SLOT)
+        let count = u16::try_from(slots.len() / SLOT)
             .map_err(|_| Error::BadAddress)
             .step("memory")?
             .min(receive.size());

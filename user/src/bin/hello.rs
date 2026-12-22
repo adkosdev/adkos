@@ -2,13 +2,12 @@
 
 #![no_std]
 #![no_main]
-#![forbid(unsafe_code)]
 
 extern crate alloc;
 
 use adkos_user::{
-    Error, FOREVER, VERSION, call, checked, clock, close, deadline, duplicate, duplicate_until,
-    entropy, pressure, pressure_level, rights, sleep, version, wait_any, write,
+    Error, FOREVER, VERSION, call, clock, close, deadline, duplicate, duplicate_until, entropy,
+    pressure, pressure_level, raw_call, rights, share, sleep, version, wait_any, write,
 };
 
 adkos_user::entry!(main);
@@ -30,12 +29,12 @@ fn main(_: u64) -> u64 {
     let checks = [
         entropy(&mut first) == Ok(32) && entropy(&mut second) == Ok(32) && first != second,
         entropy(&mut [0; 257]) == Err(Error::BadAddress),
-        checked(call::ENTROPY, [KERNEL, 8, 0, 0]) == Err(Error::BadAddress),
+        raw(call::ENTROPY, [KERNEL, 8, 0, 0]) == Err(Error::BadAddress),
         clock() >= start,
         slept(),
         wait_any(&[], 0) == Err(Error::TimedOut),
         wait_any(&[CONSOLE], FOREVER) == Err(Error::WrongObject),
-        checked(call::WAIT, [KERNEL, 1, FOREVER, 0]) == Err(Error::BadAddress),
+        raw(call::WAIT, [KERNEL, 1, FOREVER, 0]) == Err(Error::BadAddress),
         heap(),
         own_pressure(),
         version() == VERSION,
@@ -43,10 +42,10 @@ fn main(_: u64) -> u64 {
         write(one, MESSAGE) == Ok(MESSAGE.len() as u64),
         duplicate(one, rights::ALL) == Err(Error::AccessDenied),
         duplicate(two, rights::ALL) == Err(Error::AccessDenied),
-        checked(call::WRITE, [CONSOLE, KERNEL, 8, 0]) == Err(Error::BadAddress),
+        raw(call::WRITE, [CONSOLE, KERNEL, 8, 0]) == Err(Error::BadAddress),
         close(one) == Ok(0),
         write(one, MESSAGE) == Err(Error::BadHandle),
-        checked(99, [0; 4]) == Err(Error::BadCall),
+        raw(99, [0; 4]) == Err(Error::BadCall),
         expires(),
         mapping_expires(),
         heap_returns(),
@@ -55,6 +54,13 @@ fn main(_: u64) -> u64 {
         .iter()
         .position(|passed| !passed)
         .map_or(0, |failed| (failed as u64).saturating_add(1))
+}
+
+/// Makes a system call as it is, to see how the kernel answers calls the
+/// runtime's safe functions never make.
+fn raw(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
+    // SAFETY: the calls here write only to the kernel half (refused), to a stack word or a heap `Vec` that nothing borrows while the kernel writes it, or to mappings no Rust value wraps; a dropped `Vec`'s address is only read, by WAIT.
+    unsafe { raw_call(number, arguments) }
 }
 
 fn own_pressure() -> bool {
@@ -97,34 +103,34 @@ fn expires() -> bool {
 /// may be gone before it is mapped on a machine that stalls, so it gets a
 /// few tries.
 fn mapping_expires() -> bool {
-    let Ok(memory) = checked(call::SHARE, [1, 0, 0, 0]) else {
+    let Ok(memory) = share(1) else {
         return false;
     };
     let map_until = |after| {
         let lent = duplicate_until(memory, rights::MAP | rights::WRITE, deadline(after))?;
         let mut pages = 0_u64;
         let pages_at = (&raw mut pages).addr() as u64;
-        checked(call::MAP, [lent, 0, pages_at, 0])
+        raw(call::MAP, [lent, 0, pages_at, 0])
     };
     let lasting = map_until(LASTING);
     let brief = (0..BRIEF_TRIES).find_map(|_| map_until(200).ok());
     let (Ok(lasting), Some(brief)) = (lasting, brief) else {
         return false;
     };
-    let fill = |address| checked(call::ENTROPY, [address, 8, 0, 0]);
+    let fill = |address| raw(call::ENTROPY, [address, 8, 0, 0]);
     sleep(250);
     fill(brief) == Err(Error::BadAddress)
         && fill(lasting) == Ok(8)
-        && checked(call::UNMAP, [lasting, 0, 0, 0]) == Ok(0)
+        && raw(call::UNMAP, [lasting, 0, 0, 0]) == Ok(0)
         && close(memory) == Ok(0)
 }
 
 fn heap_returns() -> bool {
-    let large = alloc::vec![7_u8; 3 << 20];
-    let address = large.as_ptr().addr() as u64;
-    let filled = checked(call::ENTROPY, [address, 8, 0, 0]) == Ok(8);
+    let mut large = alloc::vec![7_u8; 3 << 20];
+    let address = large.as_mut_ptr().addr() as u64;
+    let filled = raw(call::ENTROPY, [address, 8, 0, 0]) == Ok(8);
     drop(large);
-    filled && checked(call::ENTROPY, [address, 8, 0, 0]) == Err(Error::BadAddress)
+    filled && raw(call::WAIT, [address, 1, 0, 0]) == Err(Error::BadAddress)
 }
 
 #[expect(

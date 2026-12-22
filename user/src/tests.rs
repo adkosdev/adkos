@@ -130,7 +130,8 @@ struct Host(Vec<(NonNull<u8>, Layout)>);
 // SAFETY: the pages belong to this value alone.
 unsafe impl Send for Host {}
 
-impl adkos_heap::Source for Host {
+// SAFETY: each run is a fresh, page-aligned host allocation of its own.
+unsafe impl adkos_heap::Source for Host {
     fn pages(&mut self, count: usize) -> Option<NonNull<u8>> {
         let size = count.checked_mul(4096).filter(|size| *size > 0)?;
         let layout = Layout::from_size_align(size, 4096).ok()?;
