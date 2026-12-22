@@ -335,6 +335,8 @@ fn a_growing_heap_asks_for_wider_arenas_and_wastes_little() {
         }
         check_runs(&heap);
         let held: usize = heap.source.given.iter().map(|&(_, pages)| pages).sum();
+        let first = |arenas| heap.source.given.iter().take(arenas);
+        assert!(first(4).all(|&(_, pages)| pages == ARENA_LEAST_PAGES));
         let widest = heap.source.given.iter().map(|&(_, pages)| pages).max();
         if !cfg!(miri) {
             assert!(held < used + used / 2, "{pages}: {held}");
