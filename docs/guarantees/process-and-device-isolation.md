@@ -131,9 +131,8 @@ Part of the [guarantees](../guarantees.md).
 - Page tables and IOMMU tables lie in a physical zone of their own, and no
   frame a program or a device can write lies within the guard distance of
   that zone, of the maps of free memory or of the memory the loader leaves
-  the kernel, the initrd included. One program
-  cannot use up the tables of the rest. What the guard assumes about the
-  DRAM is in [the kernel](../boot/kernel.md#physical-memory-zones):
+  the kernel, the initrd included. One program cannot use up the tables of
+  the rest. What the guard assumes about the DRAM is in [the kernel](../boot/kernel.md#physical-memory-zones):
   `kernel/src/zones.rs::no_program_frame_is_ever_within_the_guard_of_a_table`,
   `fuzz boot_handoff`,
   `kernel/src/zones.rs::freed_frames_go_back_to_the_zone_they_came_from`,
