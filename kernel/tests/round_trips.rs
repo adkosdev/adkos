@@ -217,6 +217,7 @@ impl UserAccess for Memory {
     fn stats(&mut self) -> Stats {
         Stats {
             free_kib: 1 << 30,
+            available: 1 << 28,
             ticks: 0,
             usage: (0, 0),
             cpus: 1,
@@ -245,6 +246,9 @@ impl UserAccess for Memory {
         false
     }
     fn held(&mut self) -> u64 {
+        0
+    }
+    fn tables(&mut self) -> u64 {
         0
     }
     fn start(&mut self, _: u32, _: Image, _: u64) -> bool {

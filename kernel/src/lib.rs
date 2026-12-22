@@ -23,6 +23,7 @@ mod terminal;
 pub mod topology;
 pub mod tpm;
 mod warnings;
+mod zones;
 
 use warnings::{NO_IOMMU_WARNING, TEST_MODE_WARNING, UNKNOWN_MODE_WARNING, UNPROVEN_TPM_WARNING};
 
@@ -40,6 +41,7 @@ use lock::Locks;
 pub use lock_times::{LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
 use terminal::KEYBOARD_LINE;
+pub use zones::{FreeFrames, Plan, Use, ZONE_MAPS, Zones};
 
 /// QEMU's `edu` device, which the DMA probe drives.
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
@@ -132,7 +134,7 @@ pub trait Platform: Write + pci::Config {
     fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE];
     fn allocate_frame(&mut self) -> Option<Frame>;
     fn free_frame(&mut self, frame: Frame);
-    fn free_frames(&self) -> usize;
+    fn free_frames(&self) -> FreeFrames;
     fn heap_mapped(&self) -> usize;
     fn inject(&mut self, fault: Fault) -> !;
     fn ticks(&self) -> u64;
@@ -285,7 +287,11 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         summary.reclaimable / 1024,
         summary.regions
     )?;
-    writeln!(platform, "adkos: frames free={}", platform.free_frames())?;
+    writeln!(
+        platform,
+        "adkos: frames free={}",
+        platform.free_frames().total()
+    )?;
     let frames = check_frames(platform).map(|()| format!("frames={CHECKED_FRAMES}"));
     report(platform, "memory", frames)?;
     let heap = check_heap(platform).map(|mapped| format!("mapped={} KiB", mapped / 1024));
@@ -963,7 +969,7 @@ fn start_drivers(
         let both = Rights::READ.with(Rights::WRITE);
         let ids = drivers.iter().map(|&(id, _)| id).collect::<Vec<_>>();
         for &id in &ids {
-            system.create(id, shares::service(free, &ids, id));
+            shares::create(system, free, &ids, id);
         }
         system.set_testing(testing(mode));
         terminal::grant(system, keys, reader, keyboard, serial);
@@ -1014,7 +1020,7 @@ fn start_drivers(
     ]);
     arguments.extend(hardware.iter().map(|entry| (entry.0, driver(entry.0))));
     arguments.push((SELFTEST, selftest_argument(usb.len(), tpm.ok())));
-    let free = platform.free_frames().saturating_mul(FRAME_SIZE / 1024);
+    let free = platform.free_frames().kib();
     let _ = writeln!(platform, "adkos: memory free={free} KiB before drivers");
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     if display.is_some() {
@@ -1636,12 +1642,12 @@ fn check_user(
     let _ = writeln!(platform);
     let images = images(initrd, PROCESSES)?;
     let ids: Vec<u32> = PROCESSES.iter().map(|&(id, ..)| id).collect();
-    let free = platform.free_frames() as u64;
+    let free = platform.free_frames();
     platform.system(&mut |system| {
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
         for &id in &ids {
-            system.create(id, shares::service(free, &ids, id));
+            shares::create(system, free, &ids, id);
             system.watch(id);
             if id != PONG {
                 system.grant(id, process::Object::Console, process::Rights::ALL);
@@ -1683,10 +1689,10 @@ fn check_stress(
 ) -> Result<usize, UserCheckError> {
     let images = images(initrd, STRESS)?;
     let ids: Vec<u32> = STRESS.iter().map(|&(id, ..)| id).collect();
-    let free = platform.free_frames() as u64;
+    let free = platform.free_frames();
     platform.system(&mut |system| {
         for &id in &ids {
-            system.create(id, shares::service(free, &ids, id));
+            shares::create(system, free, &ids, id);
             system.watch(id);
         }
     });
@@ -2075,8 +2081,12 @@ mod tests {
             self.frames().free(frame);
         }
 
-        fn free_frames(&self) -> usize {
-            self.frames.0.as_ref().unwrap().free_frames()
+        fn free_frames(&self) -> FreeFrames {
+            FreeFrames {
+                program: self.frames.0.as_ref().unwrap().free_frames() as u64,
+                guard: 0,
+                tables: 4096,
+            }
         }
 
         fn heap_mapped(&self) -> usize {
@@ -2589,7 +2599,7 @@ mod tests {
              adkos: secure-boot off\n\
              adkos: test mode, not secure: for diagnosis only; disks and accounts stay closed\n\
              adkos: memory usable=65536 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n\
-             adkos: frames free=16383\n\
+             adkos: frames free=20479\n\
              adkos: check memory ok frames=8\n\
              adkos: check heap ok mapped=0 KiB\n\
              adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
@@ -2615,7 +2625,7 @@ mod tests {
              adkos: process 25 code=0xe00000000 stack=0xe0000000000 exited code=0\n\
              adkos: check stress ok processes=6\n\
              adkos: time stress ms=\n\
-             adkos: memory free=65532 KiB before drivers\n\
+             adkos: memory free=81916 KiB before drivers\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: time drivers ms=\n\
              adkos: idle\n"
@@ -2832,8 +2842,8 @@ mod tests {
         boot(&mut platform, "").unwrap();
         assert!(platform.stopped);
         assert!(platform.console.contains(
-            "adkos: stopped: not enough memory: input needs 188 KiB to start, \
-             its share of the 1020 KiB free is 0 KiB\n"
+            "adkos: stopped: not enough memory: input needs 132 KiB to start, \
+             its share of the 17404 KiB free is 0 KiB\n"
         ));
         assert!(!platform.console.contains("drivers started"));
         assert!(!platform.console.contains("adkos: idle"));

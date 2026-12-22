@@ -71,6 +71,7 @@ Part of the [guarantees](../guarantees.md).
   `libs/iommu/src/tests.rs::an_enabled_unit_blocks_devices_until_they_are_attached`,
   `libs/iommu/src/tests.rs::devices_reach_only_the_pages_mapped_for_them`,
   `libs/iommu/src/amd/tests.rs::devices_are_blocked_until_attached_and_reach_only_their_pages`,
+  `libs/iommu/src/amd/tests.rs::an_exclusion_range_the_firmware_left_on_opens_no_memory`,
   `libs/iommu/src/amd/tests.rs::an_adopted_unit_that_stops_answering_keeps_blocking`,
   `libs/adkos/src/tests.rs::dma_stays_inside_its_pages`,
   `scenario isolates_device_dma_with_an_iommu`,
@@ -137,6 +138,15 @@ Part of the [guarantees](../guarantees.md).
 - Planned: with hot plug, a device plugged in while the session is locked
   stays in a blocked domain with no driver until the session is unlocked, a
   row of [Known debt](../debt.md#known-debt).
-- Planned: page tables and IOMMU tables in a physical zone of their own,
-  with guard rows against user memory, and memory encryption where the
-  firmware offers it, a row of [Known debt](../debt.md#known-debt).
+- Page tables and IOMMU tables lie in a physical zone of their own, and no
+  frame a program or a device can write lies within the guard distance of
+  that zone, of the maps of free memory or of the memory the loader leaves
+  the kernel, the initrd included. One program cannot use up the tables of
+  the rest. What the guard assumes about the DRAM is in [the kernel](../boot/kernel.md#physical-memory-zones):
+  `kernel/src/zones.rs::no_program_frame_is_ever_within_the_guard_of_a_table`,
+  `fuzz boot_handoff`,
+  `kernel/src/zones.rs::freed_frames_go_back_to_the_zone_they_came_from`,
+  `kernel/src/zones.rs::an_empty_table_zone_refuses_tables_and_takes_nothing_else`,
+  `kernel/src/process/tests/quotas.rs::a_program_at_its_table_share_is_refused_and_the_others_are_not`.
+- Planned: memory encryption where the firmware offers it, a row of
+  [Known debt](../debt.md#known-debt).

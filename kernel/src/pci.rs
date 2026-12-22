@@ -4,6 +4,8 @@
 use alloc::vec::Vec;
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
+use adkos_pci::Placement;
+pub use adkos_pci::Space;
 
 use crate::process::Pci;
 
@@ -42,18 +44,6 @@ const FUNCTION_MASK: u32 = 1 << 30;
 const MAX_CAPABILITIES: usize = 48;
 const CONFIG_SIZE: u16 = 0x100;
 const HEADER_LAYOUT: u32 = 0x7f << 16;
-const BRIDGE_LAYOUT: u32 = 1 << 16;
-const BUSES: u8 = 0x18;
-const IO_WINDOW: u8 = 0x1c;
-const MEMORY_WINDOW: u8 = 0x20;
-const PREFETCH_WINDOW: u8 = 0x24;
-const PREFETCH_BASE_HIGH: u8 = 0x28;
-const PREFETCH_LIMIT_HIGH: u8 = 0x2c;
-const WIDE_PREFETCH: u32 = 1;
-const WIDE_IO: u32 = 1;
-const IO_WINDOW_HIGH: u8 = 0x30;
-const BRIDGE_CONTROL: u8 = 0x3c;
-const ISA_ENABLE: u32 = 1 << 18;
 const DISPLAY_CLASS: u16 = 0x03;
 const IOMMU_CLASS: u16 = 0x0806;
 const HOST_BRIDGE_CLASS: u16 = 0x0600;
@@ -335,104 +325,14 @@ pub fn decode_memory(platform: &mut impl Config, pci: &Pci) {
     write_command(platform, pci, command | MEMORY_SPACE);
 }
 
-/// The address space a BAR decodes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Space {
-    Io,
-    Memory,
-}
-
 /// Whether the `size` bytes at `base` in `space` lie inside the windows of
-/// every bridge between bus 0 and the device, so that a device behind a
-/// bridge cannot claim the chipset's ports or registers. The walk starts at
-/// bus 0, so a bridge further down cannot lead it into another root port's
-/// buses. A device on bus 0 is part of the chipset; one whose bus no bridge
-/// leads to is refused.
-pub fn inside_bridges(
-    platform: &mut impl Config,
-    pci: &Pci,
-    (space, base, size): (Space, u64, u64),
-) -> bool {
-    let Some(last) = size.checked_sub(1).and_then(|span| base.checked_add(span)) else {
-        return false;
-    };
-    let mut bus = 0;
-    while bus != pci.bus {
-        let Some((bridge, secondary)) = downstream(platform, bus, pci.bus) else {
-            return false;
-        };
-        let inside = windows(platform, &bridge, space)
-            .iter()
-            .any(|&(start, limit)| start != 0 && start <= base && last <= limit);
-        let isa_only =
-            space == Space::Io && read(platform, &bridge, BRIDGE_CONTROL) & ISA_ENABLE != 0;
-        if !inside || (isa_only && !isa_forwarded(base, last)) {
-            return false;
-        }
-        bus = secondary;
-    }
-    true
-}
-
-/// The first bridge on `bus` whose buses include `target`, and its secondary
-/// bus. Every function on `bus` is visited, past gaps too. The secondary bus
-/// must lie above `bus`, so that walking down always ends.
-fn downstream(platform: &mut impl Config, bus: u8, target: u8) -> Option<(Pci, u8)> {
-    let mut found = None;
-    each_function_on(platform, bus, true, &mut |platform, bridge| {
-        let [_, secondary, subordinate, _] = read(platform, &bridge, BUSES).to_le_bytes();
-        let leads = read(platform, &bridge, HEADER) & HEADER_LAYOUT == BRIDGE_LAYOUT
-            && bus < secondary
-            && (secondary..=subordinate).contains(&target);
-        found = found.or(leads.then_some((bridge, secondary)));
-    });
-    found
-}
-
-/// Whether ports `base..=last` lie in the first 256 ports of one 1 KiB
-/// block: a bridge with ISA enable set forwards only those.
-const fn isa_forwarded(base: u64, last: u64) -> bool {
-    base / 0x400 == last / 0x400 && last % 0x400 < 0x100
-}
-
-/// The first and last address of each window a bridge forwards in `space`;
-/// a window whose first address is above its last forwards nothing, and so
-/// does one at address 0, which is also what a window the bridge does not
-/// implement reads as. A bridge whose decoding of `space` is off forwards
-/// nothing in it.
-fn windows(platform: &mut impl Config, bridge: &Pci, space: Space) -> [(u64, u64); 2] {
-    const NOTHING: (u64, u64) = (1, 0);
-    let decoding = if space == Space::Io {
-        IO_SPACE
-    } else {
-        MEMORY_SPACE
-    };
-    if read_command(platform, bridge) & decoding == 0 {
-        return [NOTHING; 2];
-    }
-    if space == Space::Io {
-        let word = read(platform, bridge, IO_WINDOW);
-        let high = if word & 0xf == WIDE_IO {
-            read(platform, bridge, IO_WINDOW_HIGH)
-        } else {
-            0
-        };
-        return [fields::io_window(word, high), NOTHING];
-    }
-    let memory = read(platform, bridge, MEMORY_WINDOW);
-    let prefetch = read(platform, bridge, PREFETCH_WINDOW);
-    let mut high = |offset| {
-        if prefetch & 0xf == WIDE_PREFETCH {
-            read(platform, bridge, offset)
-        } else {
-            0
-        }
-    };
-    let (base_high, limit_high) = (high(PREFETCH_BASE_HIGH), high(PREFETCH_LIMIT_HIGH));
-    [
-        fields::memory_window(memory),
-        fields::prefetch_window(prefetch, base_high, limit_high),
-    ]
+/// every bridge between bus 0 and the device, as [`adkos_pci::placement`]
+/// finds it, so that a device behind a bridge cannot claim the chipset's
+/// ports or registers. One whose bus no bridge leads to is refused.
+pub fn inside_bridges(platform: &mut impl Config, pci: &Pci, range: (Space, u64, u64)) -> bool {
+    let config =
+        |source, offset| platform.pci_read(ENABLE | u32::from(source) << 8 | u32::from(offset));
+    adkos_pci::placement(pci.bus, range, config) == Placement::Inside
 }
 
 /// Physical addresses from here on alias lower ones, since page table

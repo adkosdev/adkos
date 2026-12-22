@@ -9,8 +9,16 @@ pub const PAGE: usize = 4096;
 const SMALLEST: usize = 16;
 const CLASSES: usize = 8;
 const LARGEST: usize = SMALLEST << (CLASSES - 1);
-const CHUNK_PAGES: usize = 16;
+const CHUNK_PAGES: usize = 8;
 const RETURN_PAGES: usize = 16;
+/// Blocks of fewer than `RETURN_PAGES` share arenas, each of one part in this
+/// many of the pages those before it took, so that a growing heap makes few
+/// requests, each of which costs page tables of its own.
+const ARENA_SHARE: usize = 4;
+/// The narrowest and the widest arena, the widest below the 512 pages of a
+/// large page, whose pieces the kernel does not take back.
+const ARENA_LEAST_PAGES: usize = 16;
+const ARENA_MOST_PAGES: usize = 256;
 
 /// Where the heap gets its pages and gives them back.
 ///
@@ -36,6 +44,8 @@ pub struct Heap<S> {
     source: S,
     free: [*mut u8; CLASSES],
     runs: *mut u8,
+    /// Pages taken for arenas since the source last refused one.
+    arenas: usize,
 }
 
 // SAFETY: the heap owns every block it lists and is only reached through `&mut self`.
@@ -56,6 +66,7 @@ impl<S: Source> Heap<S> {
             source,
             free: [ptr::null_mut(); CLASSES],
             runs: ptr::null_mut(),
+            arenas: 0,
         }
     }
 
@@ -76,13 +87,15 @@ impl<S: Source> Heap<S> {
         let Some(block) = NonNull::new(block) else {
             return;
         };
-        if let Some(head) = class(layout).and_then(|index| self.free.get_mut(index)) {
-            // SAFETY: the caller hands back a block of this class, which is large enough for one pointer.
-            unsafe { block.cast::<*mut u8>().write_unaligned(*head) };
-            *head = block.as_ptr();
-        } else if !self.give_back(block, layout) {
-            // SAFETY: the caller hands back a page-aligned run of whole pages, which this heap now owns.
-            unsafe { self.keep(block, layout.size().div_ceil(PAGE)) };
+        // SAFETY: the caller hands back a block of its class, which is large enough for one pointer,
+        // or a page-aligned run of whole pages, which this heap now owns.
+        unsafe {
+            if let Some(head) = class(layout).and_then(|index| self.free.get_mut(index)) {
+                block.cast::<*mut u8>().write_unaligned(*head);
+                *head = block.as_ptr();
+            } else if !self.give_back(block, layout) {
+                self.keep(block, layout.size().div_ceil(PAGE));
+            }
         }
     }
 
@@ -200,9 +213,29 @@ impl<S: Source> Heap<S> {
                 (previous, current) = (current, run.next);
             }
         }
-        self.source
-            .pages(count)
-            .map_or(ptr::null_mut(), NonNull::as_ptr)
+        self.grow(count).map_or(ptr::null_mut(), NonNull::as_ptr)
+    }
+
+    /// `count` pages from the source. A small count comes from a new arena,
+    /// whose other pages stay free, if the source has room for one.
+    fn grow(&mut self, count: usize) -> Option<NonNull<u8>> {
+        if count >= RETURN_PAGES {
+            return self.source.pages(count);
+        }
+        let arena = (self.arenas / ARENA_SHARE).clamp(ARENA_LEAST_PAGES, ARENA_MOST_PAGES);
+        let Some(block) = self.source.pages(arena) else {
+            self.arenas = 0;
+            return self.source.pages(count);
+        };
+        self.arenas = self.arenas.saturating_add(arena);
+        // SAFETY: the source just gave `arena` fresh pages, more than `count`, and no one uses those past `count`.
+        unsafe {
+            self.keep(
+                block.add(count.saturating_mul(PAGE)),
+                arena.saturating_sub(count),
+            );
+        }
+        Some(block)
     }
 }
 

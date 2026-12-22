@@ -2345,15 +2345,15 @@ const USERS_UNREACHABLE: &str =
     "adkos: process 9 says error: the users service could not be reached";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
-/// OVMF: debug, release and KASAN. Each is 2 MiB above what was measured
-/// (124, 78 and 111 MiB), for firmware that keeps a little more and for
-/// the page tables of randomly placed programs.
-const LEAST_MEMORY_MIB: [u32; 3] = [126, 80, 113];
+/// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
+/// (127, 79 and 112 MiB).
+const LEAST_MEMORY_MIB: [u32; 3] = [128, 80, 113];
 /// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
-const LEAST_MEMORY_HEADROOM_MIB: u32 = 2;
-/// The sizes where a KASAN build, whose shadow takes about 11.5 MiB, starts
-/// `users` but `users` runs out of memory as it begins.
-const KASAN_USERS_ENDS_MIB: [u32; 2] = [87, 88];
+const LEAST_MEMORY_HEADROOM_MIB: u32 = 1;
+/// Sizes around the one, 89 MiB with the firmware measured, where a KASAN
+/// build, whose shadow takes about 11.5 MiB, starts `users` but `users` runs
+/// out of memory as it begins.
+const KASAN_USERS_ENDS_MIB: [u32; 2] = [87, 89];
 
 /// The least memory on which `profile` opens the disk and answers.
 const fn least_memory_mib(profile: Profile) -> u32 {
@@ -4937,9 +4937,9 @@ mod tests {
                     .all(|&mib| may_fall_short(profile, mib))
             );
         }
-        assert_eq!(below_the_least(Profile::Kasan), [110, 87, 88]);
-        assert_eq!(below_the_least(Profile::Release), [77]);
-        assert_eq!(below_the_least(Profile::Debug), [123]);
+        assert_eq!(below_the_least(Profile::Kasan), [111, 87, 89]);
+        assert_eq!(below_the_least(Profile::Release), [78]);
+        assert_eq!(below_the_least(Profile::Debug), [126]);
     }
 
     #[test]

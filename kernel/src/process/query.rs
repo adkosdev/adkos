@@ -206,6 +206,7 @@ impl<L: Locks> System<L> {
             Some("sys") => {
                 let Stats {
                     free_kib,
+                    available: _,
                     ticks,
                     usage: (busy, idle),
                     cpus,
