@@ -23,6 +23,7 @@ dependencies = [
  "adkos-gpt",
  "adkos-iommu",
  "adkos-keys",
+ "adkos-pci",
  "adkos-secure-boot",
  "adkos-sign",
 ]
@@ -127,6 +128,7 @@ dependencies = [
  "adkos-bootinfo",
  "adkos-initrd",
  "adkos-keys",
+ "adkos-pci",
  "adkos-protocols",
  "adkos-report",
  "adkos-sign",
@@ -148,6 +150,10 @@ version = "0.1.0"
 dependencies = [
  "adkos-bytes",
 ]
+
+[[package]]
+name = "adkos-pci"
+version = "0.1.0"
 
 [[package]]
 name = "adkos-protocols"

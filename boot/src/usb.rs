@@ -3,8 +3,9 @@
 //! mode (SMM) that still drives a USB keyboard would otherwise wait forever for DMA the IOMMU
 //! refuses, and the machine would stop. The `xhci` driver takes its controller again when it
 //! starts, which then finds it already the system's. A controller's registers are only read or
-//! written where the firmware's memory map lists nothing, so a device that declares its registers
-//! on memory cannot make the loader write there.
+//! written where the firmware's memory map lists nothing and every bridge above it forwards, so a
+//! device that declares its registers on memory, an IOMMU unit's or another slot's registers
+//! cannot make the loader write there.
 //!
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
@@ -15,6 +16,7 @@
 )]
 
 use adkos_bootinfo::unlisted_register;
+use adkos_pci::{Placement, Space};
 
 use crate::pci::Config;
 use crate::uefi::{MemoryMap, MemoryType, PAGE};
@@ -59,7 +61,13 @@ pub fn take_from_firmware(map: &MemoryMap, pci: &Config) {
             continue;
         };
         let limit = x86_64::physical_limit();
-        let registers = Registers { base, map, limit };
+        let registers = Registers {
+            base,
+            map,
+            limit,
+            pci,
+            source,
+        };
         if class == XHCI {
             take_xhci(&registers);
         } else {
@@ -73,11 +81,15 @@ struct Registers<'a> {
     base: u64,
     map: &'a MemoryMap,
     limit: u64,
+    pci: &'a Config,
+    source: u16,
 }
 
 impl Registers<'_> {
     /// The address of the register at `offset`, unless it lies on a region the memory map lists
-    /// as anything but device registers, such as memory, or past the CPU's physical addresses.
+    /// as anything but device registers, such as memory, past the CPU's physical addresses or
+    /// outside the windows of a bridge above the controller. On a root bus other than 0, whose
+    /// root ports cannot be told from a forged bridge, no window is checked.
     fn at(&self, offset: u64) -> Option<u64> {
         let listed = self
             .map
@@ -87,7 +99,11 @@ impl Registers<'_> {
                 let start = descriptor.start;
                 start..start.saturating_add(descriptor.pages.saturating_mul(PAGE))
             });
-        unlisted_register(self.base, offset, listed, self.limit)
+        let address = unlisted_register(self.base, offset, listed, self.limit)?;
+        let register = (Space::Memory, address, 4);
+        let config = |source, offset| self.pci.read(source, offset);
+        (adkos_pci::placement(self.source, register, config) != Placement::Outside)
+            .then_some(address)
     }
 
     fn read(&self, offset: u64) -> Option<u32> {
