@@ -59,6 +59,7 @@ mod touched;
 mod tracked;
 mod unsafe_api;
 mod unsafe_ledger;
+mod unsafe_ratchet;
 #[cfg(test)]
 mod workflows;
 
