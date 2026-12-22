@@ -94,7 +94,7 @@ Critical debt is closed before anything else is built.
    include-all unit when a scope lists a bridge the kernel cannot find; a
    device behind a bridge gets only ports and registers inside every upstream
    bridge's windows; no program runs on a CPU that would leave the kernel's
-   indirect branches, returns or CPU buffers open to it. What is left is in [Known debt](debt.md#known-debt), all minor: the DMA window at the handover, peer-to-peer DMA without ACS, the timing checks and the devices on bus 0.)
+   indirect branches, returns or CPU buffers open to it. What is left is in [Known debt](debt.md#known-debt), all minor except Rowhammer: the DMA window at the handover, peer-to-peer DMA without ACS, the timing checks and the devices on bus 0.)
 
 **Audited code**, also in this stage: the cryptography and the parsers of
 untrusted input, and every other part marked to switch there, moved to the
@@ -107,7 +107,7 @@ the tests, each guarantee without one either given a test or corrected in the
 text (started: [guarantees](guarantees.md) lists them with their tests and
 `cargo xtask guarantees` checks it in `ci-fast`).
 
-**Critical debt from later items**, done in this stage ahead of the rest of those items, except what only closes on disks the installer makes: the loader signed for UEFI Secure Boot with a key of each machine's own ([Secure Boot](secure-boot.md)), and the machine secret sealed to the measured loader, PCR 7 and no boot options; the loader taking over the IOMMU at ExitBootServices, with RMRR mappings for the firmware's own devices, and the kernel adopting its AMD-Vi tables, and a boot refused when the ACPI tables list a PCI segment other than 0; the key list version and security floor kept in a TPM NV index only the loader can write, with the seal depending on them; a seal policy that needs a secret a device on a discrete TPM's bus does not have, sealing through an encrypted session and the boot counter read through an authenticated one (all from item 11); page tables and IOMMU tables in a physical zone of their own, with guard rows against user memory (from item 7); and ECAM on segment 0 with ACS read and enabled, and no DMA for a device that shares a group with another whose ports lack it (from item 19).
+**Critical debt from later items**, done in this stage ahead of the rest of those items, except what only closes on disks the installer makes: the loader signed for UEFI Secure Boot with a key of each machine's own ([Secure Boot](secure-boot.md)), and the machine secret sealed to the measured loader, PCR 7 and no boot options; the loader taking over the IOMMU at ExitBootServices, with RMRR mappings for the firmware's own devices, and the kernel adopting its AMD-Vi tables, and a boot refused when the ACPI tables list a PCI segment other than 0; the key list version and security floor kept in a TPM NV index only the loader can write, with the seal depending on them; a seal policy that needs a secret a device on a discrete TPM's bus does not have, sealing through an encrypted session and the boot counter read through an authenticated one (all from item 11); page tables and IOMMU tables in a physical zone of their own, with guard rows against user memory (from item 7, not built yet); and ECAM on segment 0 with ACS read and enabled, and no DMA for a device that shares a group with another whose ports lack it (from item 19).
 
 **Test mode on as many machines as possible**, also in this stage: the
 `selftest` boot option reaches the keyboard, the screen and a USB stick for its

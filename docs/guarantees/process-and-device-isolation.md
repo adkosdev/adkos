@@ -130,4 +130,4 @@ Part of the [guarantees](../guarantees.md).
   row of [Known debt](../debt.md#known-debt).
 - Planned: page tables and IOMMU tables in a physical zone of their own,
   with guard rows against user memory, and memory encryption where the
-  firmware offers it, a row of [Known debt](../debt.md#known-debt).
+  firmware offers it, two rows of [Known debt](../debt.md#known-debt).
