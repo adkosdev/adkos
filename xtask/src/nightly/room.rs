@@ -1,7 +1,7 @@
 //! What the night has left of disk and memory. A runner that runs out of
 //! either is stopped without a word, so the night says what is free as each
-//! stage starts, and again every minute while either is low: the lines
-//! reach the log of the run before the runner goes.
+//! stage starts, and again every minute while either is low, in lines that
+//! are also annotations of the run, which outlive a runner that is lost.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,13 +36,29 @@ pub fn watch(directory: PathBuf) {
         loop {
             let room = look(&directory);
             if is_low(room) {
-                eprintln!("nightly: low on room: {}", describe(room));
+                say("warning", &format!("low on room: {}", describe(room)));
                 thread::sleep(QUIET_AFTER_A_LINE);
             } else {
                 thread::sleep(LOOK_EVERY);
             }
         }
     });
+}
+
+/// Prints `text` as a line of the night and, on GitHub Actions, also as an
+/// annotation of `level` (`notice` or `warning`). The runner sends an
+/// annotation to the page of the run as it is printed, while the log is only
+/// kept when the job ends: a runner that is lost leaves no log, and the
+/// annotations are what is left to say how far the night got.
+pub fn say(level: &str, text: &str) {
+    eprintln!("nightly: {text}");
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        println!("{}", annotation(level, text));
+    }
+}
+
+fn annotation(level: &str, text: &str) -> String {
+    format!("::{level} title=nightly::{text}")
 }
 
 fn look(directory: &Path) -> Room {
@@ -101,6 +117,14 @@ mod tests {
 
     const DF: &str = "Filesystem     1024-blocks     Used Available Capacity Mounted on\n\
                       /dev/root         75085112 52428800  22639928      70% /\n";
+
+    #[test]
+    fn a_line_of_the_night_is_an_annotation_with_its_level_and_title() {
+        assert_eq!(
+            annotation("notice", "fuzz starts: free disk 83.0 GiB"),
+            "::notice title=nightly::fuzz starts: free disk 83.0 GiB"
+        );
+    }
 
     #[test]
     fn reads_the_available_column_of_df() {
