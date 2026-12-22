@@ -1,9 +1,5 @@
 //! Attack: pending AUD-2, account logic moved to a library with host tests
 
-#![allow(
-    clippy::disallowed_types,
-    reason = "moving its secrets to adkos_crypto::Secret"
-)]
 #![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
@@ -35,7 +31,7 @@ use adkos_vault::keyring::Keyring;
 use adkos_vault::volume::{self as slots, Factor, Sealer};
 use adkos_vault::{AFTER_FIRST_UNLOCK, COST, KEY, Key, RECOVERY, Refused, UNLOCKED, WRAP_RANDOM};
 use adkos_wire::{self as wire, Kind, status};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 adkos_user::entry!(main);
 
@@ -232,7 +228,7 @@ impl Tpm {
     /// weaker bank or key. A boot with options is refused before asking: the
     /// TPM would refuse it too, and the refusal must not read as a changed
     /// TPM, which the recovery code seals the disk to again.
-    fn release(&mut self, blob: &[u8], auth: &[u8]) -> Result<[u8; SECRET], Failure> {
+    fn release(&mut self, blob: &[u8], auth: &[u8]) -> Result<MachineSecret, Failure> {
         let sealed = adkos_tpm::unpin(blob)
             .filter(|sealed| sealed.format != Format::Key)
             .ok_or("corrupt seal")?;
@@ -279,7 +275,7 @@ impl Tpm {
         primary: &adkos_tpm::Primary,
         sealed: &adkos_tpm::Sealed,
         auth: &[u8],
-    ) -> Result<[u8; SECRET], Failure> {
+    ) -> Result<MachineSecret, Failure> {
         let load = adkos_tpm::load(primary.handle, sealed.object).ok_or("corrupt seal")?;
         let item = self.handle(&load)?;
         let secret = self.unseal(primary, item, sealed, auth);
@@ -938,7 +934,7 @@ impl Tpm {
         object: u32,
         sealed: &adkos_tpm::Sealed,
         auth: &[u8],
-    ) -> Result<[u8; SECRET], Failure> {
+    ) -> Result<MachineSecret, Failure> {
         let hash = sealed.profile.hash;
         let fresh = &Self::nonce(hash)?;
         let release = self.release_values()?;
@@ -951,7 +947,7 @@ impl Tpm {
         let secret =
             answer.and_then(
                 |answer| match adkos_tpm::unsealed(&answer, &session, fresh) {
-                    Ok(secret) => secret.try_into().map_err(|_| "corrupt seal"),
+                    Ok(secret) => machine_secret(&Secret::new(secret)),
                     Err(adkos_tpm::MALFORMED) => Err("tampered"),
                     Err(code) if adkos_tpm::policy_failed(code) => Err("locked"),
                     Err(code) if adkos_tpm::wrong_auth(code) => Err("wrong password"),
@@ -1236,6 +1232,16 @@ enum Disk {
     Failed,
 }
 
+/// The secret the TPM seals, which accounts and the disk's PIN slot are
+/// bound to.
+type MachineSecret = Secret<[u8; SECRET]>;
+
+/// The machine secret in what the TPM unsealed.
+fn machine_secret(unsealed: &Secret<Vec<u8>>) -> Result<MachineSecret, Failure> {
+    let bytes = unsealed.expose().as_slice().try_into();
+    bytes.map(Secret::new).map_err(|_| "corrupt seal")
+}
+
 /// A volume `files` asked to open, with its header and the TPM's secret
 /// released from it, or why that failed.
 struct Locked {
@@ -1247,26 +1253,26 @@ struct Locked {
     resealable: bool,
     /// The machine secret, or why the TPM did not release it; [`PENDING`]
     /// until the disk secret is typed, which the seal's auth value needs.
-    machine: Result<[u8; SECRET], Failure>,
+    machine: Result<MachineSecret, Failure>,
 }
 
 /// A new volume: its key, the header to store, the boot counter's value,
 /// and the machine secret with its sealed blob.
 struct Built {
-    key: Key,
+    key: Secret<Key>,
     header: Vec<u8>,
     epoch: u64,
-    machine: [u8; SECRET],
+    machine: MachineSecret,
     sealed: Vec<u8>,
     /// The seal's auth value, derived from the disk secret.
-    auth: [u8; SECRET],
+    auth: Secret<[u8; SECRET]>,
 }
 
 /// A new machine secret, what sealed it, its sealed blob (empty without a
 /// TPM), and the name of the Secure Boot key that writes the release index
 /// the seal requires.
 struct Seal {
-    machine: [u8; SECRET],
+    machine: MachineSecret,
     sealer: Sealer,
     sealed: Vec<u8>,
     writer: Option<Writer>,
@@ -1302,56 +1308,20 @@ struct Writer {
 /// A volume key and the recovery code that opened it.
 struct Opened {
     key: Secret<Key>,
-    code: [u8; slots::CODE],
+    code: Secret<[u8; slots::CODE]>,
 }
 
 /// A volume sealed again to a changed TPM: the server's new secret, if any,
 /// the new machine secret with its sealed blob, the new header, and the boot
 /// counter with whether the volume adopts it.
 struct Resealed {
-    secret: Option<String>,
-    auth: [u8; SECRET],
-    machine: [u8; SECRET],
+    secret: Option<Secret<String>>,
+    auth: Secret<[u8; SECRET]>,
+    machine: MachineSecret,
     sealed: Vec<u8>,
     header: Vec<u8>,
     epoch: u64,
     adopt: bool,
-}
-
-impl Drop for Locked {
-    fn drop(&mut self) {
-        if let Ok(machine) = &mut self.machine {
-            machine.zeroize();
-        }
-    }
-}
-
-impl Drop for Built {
-    fn drop(&mut self) {
-        self.key.zeroize();
-        self.machine.zeroize();
-        self.auth.zeroize();
-    }
-}
-
-impl Drop for Seal {
-    fn drop(&mut self) {
-        self.machine.zeroize();
-    }
-}
-
-impl Drop for Opened {
-    fn drop(&mut self) {
-        self.code.zeroize();
-    }
-}
-
-impl Drop for Resealed {
-    fn drop(&mut self) {
-        self.secret.zeroize();
-        self.auth.zeroize();
-        self.machine.zeroize();
-    }
 }
 
 /// The release index's writer, and the values to raise the index to.
@@ -1366,17 +1336,17 @@ type RaisedHeader = (Vec<u8>, Option<Raise>);
 struct Service {
     files: Files,
     tpm: Option<Tpm>,
-    machine: Result<[u8; SECRET], Failure>,
+    machine: Result<MachineSecret, Failure>,
     /// The primary of the seal the TPM released or made this boot, which
     /// authenticates the boot counter.
     pinned: Option<Pinned>,
     /// The Secure Boot key's auth value, derived from the volume key once
     /// `users` holds it (see [`signing_auth`]); the volume key itself is
     /// not kept.
-    signing_auth: Option<Zeroizing<[u8; 32]>>,
+    signing_auth: Option<Secret<[u8; 32]>>,
     /// The key that authenticates what `users` stages, derived with
     /// [`Self::signing_auth`] (see [`staging_key`]).
-    staging_key: Option<Zeroizing<[u8; 64]>>,
+    staging_key: Option<Secret<[u8; 64]>>,
     /// The release index's writer and the values to raise it to once the
     /// volume is mounted, after the header sealed to them was answered.
     raise: Option<Raise>,
@@ -1395,6 +1365,21 @@ struct Service {
 impl Service {
     fn random<const N: usize>(&mut self) -> Result<[u8; N], Failure> {
         random(&mut self.tpm)
+    }
+
+    /// A random secret, filled in place.
+    fn random_secret<const N: usize>(&mut self) -> Result<Secret<[u8; N]>, Failure> {
+        let mut secret = Secret::new([0; N]);
+        fill_random(&mut self.tpm, secret.expose_mut())?;
+        Ok(secret)
+    }
+
+    /// A copy of the machine secret, or why accounts cannot use it.
+    fn machine(&self) -> Result<MachineSecret, Failure> {
+        match &self.machine {
+            Ok(machine) => Ok(Secret::new(*machine.expose())),
+            Err(failure) => Err(failure),
+        }
     }
 
     /// Starts the TPM and takes the one `volume` request of `files`: `new`
@@ -1450,7 +1435,7 @@ impl Service {
 
     /// Records the end of starting, with the state of the disk and the
     /// machine secret, and tells the console.
-    fn finish(&mut self, disk: Disk, machine: Result<[u8; SECRET], Failure>) {
+    fn finish(&mut self, disk: Disk, machine: Result<MachineSecret, Failure>) {
         self.disk = disk;
         self.machine = machine;
         self.raise_pending();
@@ -1502,7 +1487,8 @@ impl Service {
     /// the key with `modulus` as `PK`, under the keys the staging partition
     /// holds.
     fn check_own_key(&mut self, modulus: &[u8; MODULUS]) -> Result<(), Failure> {
-        let (database, exchange_key) = staged_keys(self.staging_key.as_ref().map(|key| &key[..]))?;
+        let (database, exchange_key) =
+            staged_keys(self.staging_key.as_ref().map(|key| &key.expose()[..]))?;
         let staged = measured::StagedKeys {
             database: &database,
             exchange_key: &exchange_key,
@@ -1537,13 +1523,9 @@ impl Service {
         if self.machine.is_err() {
             return;
         }
-        let raised = match (
-            self.writer_key(),
-            &mut self.tpm,
-            self.signing_auth.as_deref(),
-        ) {
+        let raised = match (self.writer_key(), &mut self.tpm, self.signing_auth.as_ref()) {
             (Ok(key), Some(tpm), Some(auth)) if key.name == writer => {
-                tpm.raise_release(&key, &auth[..], values, true)
+                tpm.raise_release(&key, auth.expose(), values, true)
             }
             (Ok(_), Some(_), Some(_)) => Err("not the release writer"),
             (Err(failure), ..) => Err(failure),
@@ -1568,13 +1550,13 @@ impl Service {
     fn prepare_signing_key(&mut self) -> Option<(WriterKey, [u8; MODULUS])> {
         let key = self.writer_key();
         let (Ok(_), Some(tpm), Some(auth)) =
-            (&self.machine, &mut self.tpm, self.signing_auth.as_deref())
+            (&self.machine, &mut self.tpm, self.signing_auth.as_ref())
         else {
             return None;
         };
         let prepared = key.and_then(|key| {
             let modulus = tpm.writer_modulus(&key)?;
-            certify(&self.files, tpm, (&key, &auth[..]), modulus)?;
+            certify(&self.files, tpm, (&key, auth.expose()), modulus)?;
             Ok((key, modulus))
         });
         let mut line = Text::<96>::new();
@@ -1593,10 +1575,10 @@ impl Service {
     /// Stages what enrols the Secure Boot key whose blob and modulus are
     /// `key`, while Secure Boot is off, and tells the console how it went.
     fn stage_enrolment(&mut self, key: &(WriterKey, [u8; MODULUS])) {
-        let staging_key = self.staging_key.clone().ok_or("no staging key");
-        let staged = self
-            .enrolment(key)
-            .and_then(|payloads| write_staging(&payloads, &staging_key?[..]));
+        let staged = self.enrolment(key).and_then(|payloads| {
+            let staging_key = self.staging_key.as_ref().ok_or("no staging key")?;
+            write_staging(&payloads, staging_key.expose())
+        });
         let mut line = Text::<96>::new();
         let _ = match staged {
             Ok(generation) => write!(line, "users secure boot staged generation={generation}"),
@@ -1617,7 +1599,7 @@ impl Service {
         (writer, modulus): &(WriterKey, [u8; MODULUS]),
     ) -> Result<Vec<(staging::Kind, Vec<u8>)>, Failure> {
         let (Ok(_), Some(tpm), Some(auth)) =
-            (&self.machine, &mut self.tpm, self.signing_auth.as_deref())
+            (&self.machine, &mut self.tpm, self.signing_auth.as_ref())
         else {
             return Err("no key");
         };
@@ -1630,7 +1612,7 @@ impl Service {
         let certified = key
             .certificate_signature(&certificate)
             .ok_or("no certificate")?;
-        let sign = |digest: &[u8; 32]| tpm.sign(writer, &auth[..], digest);
+        let sign = |digest: &[u8; 32]| tpm.sign(writer, auth.expose(), digest);
         enrol::payloads(&key, &certified, (&loader, &log), sign).map_err(|refusal| match refusal {
             enrol::Refusal::Sign(failure) => failure,
             enrol::Refusal::Unsignable => "loader unsignable",
@@ -1770,12 +1752,12 @@ impl Service {
             return Err("weak password");
         }
         let built = self.server_secret(server).and_then(|secret| {
-            let pin = secret.as_deref().unwrap_or(password);
-            let code = Zeroizing::new(self.random::<{ slots::CODE }>()?);
-            let built = self.build_volume(pin.as_bytes(), &code)?;
+            let pin = secret.as_ref().map_or(password, |secret| secret.expose());
+            let code = self.random_secret::<{ slots::CODE }>()?;
+            let built = self.build_volume(pin.as_bytes(), code.expose())?;
             Ok((secret, code, built))
         });
-        let (secret, code, mut built) = match built {
+        let (secret, code, built) = match built {
             Ok(built) => built,
             Err(failure) => {
                 refuse_files(&request);
@@ -1783,42 +1765,40 @@ impl Service {
             }
         };
         let response = volume::NewResponse::default()
-            .with_key(wire::Bytes(&built.key))
+            .with_key(wire::Bytes(built.key.expose()))
             .with_header(wire::Bytes(&built.header))
             .with_epoch(built.epoch);
         let answered = answer_files(&request, &response).and_then(|()| self.files.serving());
         if let Err(failure) = answered {
             return self.fail(failure);
         }
-        let machine = self.mounted(&built.sealed, &built.auth, Ok(built.machine));
-        self.finish(Disk::Open(core::mem::take(&mut built.header)), machine);
-        let account = match (server, machine) {
-            (false, Ok(machine)) => match self.create(name, password, &machine) {
+        let machine = self.mounted(&built.sealed, built.auth.expose(), Ok(built.machine));
+        self.finish(Disk::Open(built.header), machine);
+        let account = match (server, self.machine()) {
+            (false, Ok(machine)) => match self.create(name, password, machine.expose()) {
                 Ok((code, _)) => code,
-                _ => String::new(),
+                _ => nothing_shown(),
             },
-            _ => String::new(),
+            _ => nothing_shown(),
         };
         Ok(Answer::Setup {
-            recovery: code_string(&code),
-            secret: secret.unwrap_or_default(),
+            recovery: shown(slots::code_text(code.expose()).expose())?,
+            secret: secret.unwrap_or_else(nothing_shown),
             account,
         })
     }
 
     /// A random disk secret for a server, as shown, or `None` for a
     /// personal machine, whose password is the disk secret.
-    fn server_secret(&mut self, server: bool) -> Result<Option<String>, Failure> {
+    fn server_secret(&mut self, server: bool) -> Result<Option<Secret<String>>, Failure> {
         if !server {
             return Ok(None);
         }
         for _ in 0..4 {
-            let code = Zeroizing::new(self.random::<{ slots::CODE }>()?);
-            let text = slots::code_text(&code);
+            let code = self.random_secret::<{ slots::CODE }>()?;
+            let text = slots::code_text(code.expose());
             if slots::strong_pin(text.expose()) {
-                return String::from_utf8(text.expose().to_vec())
-                    .map(Some)
-                    .map_err(|_| "output");
+                return shown(text.expose()).map(Some);
             }
         }
         Err("entropy")
@@ -1828,23 +1808,23 @@ impl Service {
     /// `pin` (with the TPM when there is one) and one for the recovery `code`.
     fn build_volume(&mut self, pin: &[u8], code: &[u8; slots::CODE]) -> Result<Built, Failure> {
         let auth = seal_auth(pin);
-        let key = Zeroizing::new(self.random::<KEY>()?);
-        self.derive_keys(&key[..]);
-        let machine = Zeroizing::new(self.new_machine_secret()?);
-        let mut seal = self.fresh(*machine, &auth[..], None)?;
-        let header = self.volume_header(&key, pin, code, &seal)?;
+        let key = self.random_secret::<KEY>()?;
+        self.derive_keys(key.expose());
+        let machine = self.new_machine_secret()?;
+        let seal = self.fresh(machine, auth.expose(), None)?;
+        let header = self.volume_header(key.expose(), pin, code, &seal)?;
         let epoch = match (&mut self.tpm, &self.pinned) {
             (Some(tpm), Some(pinned)) => tpm.create_counter(pinned)?,
             (Some(_), None) => return Err("counter unreadable"),
             (None, _) => 0,
         };
         Ok(Built {
-            key: *key,
+            key,
             header,
             epoch,
             machine: seal.machine,
-            sealed: core::mem::take(&mut seal.sealed),
-            auth: *auth,
+            sealed: seal.sealed,
+            auth,
         })
     }
 
@@ -1867,8 +1847,8 @@ impl Service {
             Factor::Pin
         };
         let random = self.random::<WRAP_RANDOM>()?;
-        let pin_slot =
-            slots::slot(factor, pin, &seal.machine, &random, key, COST).ok_or("weak password")?;
+        let pin_slot = slots::slot(factor, pin, seal.machine.expose(), &random, key, COST)
+            .ok_or("weak password")?;
         let random = self.random::<WRAP_RANDOM>()?;
         let code_slot =
             slots::slot(Factor::Recovery, code, &[], &random, key, COST).ok_or("no memory")?;
@@ -1925,7 +1905,7 @@ impl Service {
             }
         };
         self.derive_keys(opened.key.expose());
-        let mut resealed = match self.resealed_volume(&opened, old, server, password) {
+        let resealed = match self.resealed_volume(&opened, old, server, password) {
             Ok(resealed) => resealed,
             Err(failure) => {
                 refuse_files(&locked.request);
@@ -1943,9 +1923,15 @@ impl Service {
         if let Err(failure) = answered {
             return self.fail(failure);
         }
-        let machine = self.mounted(&resealed.sealed, &resealed.auth, Ok(resealed.machine));
-        self.finish(Disk::Open(core::mem::take(&mut resealed.header)), machine);
-        Ok(Answer::Resealed(resealed.secret.take().unwrap_or_default()))
+        let machine = self.mounted(
+            &resealed.sealed,
+            resealed.auth.expose(),
+            Ok(resealed.machine),
+        );
+        self.finish(Disk::Open(resealed.header), machine);
+        Ok(Answer::Resealed(
+            resealed.secret.unwrap_or_else(nothing_shown),
+        ))
     }
 
     /// Whether this boot measured a mode other than the one the volume
@@ -1980,7 +1966,7 @@ impl Service {
         let key = slots::authentic_writer_key(header, opened.key.expose()).ok_or("tampered")?;
         let staging_key = staging_key(opened.key.expose());
         let boot = slots::authentic_boot(header, opened.key.expose());
-        if !self.may_reseal(boot, writer, Some(&staging_key[..])) {
+        if !self.may_reseal(boot, writer, Some(staging_key.expose())) {
             return Err("tampered");
         }
         let recorded = slots::authentic_mode(header, opened.key.expose()).ok_or("tampered")?;
@@ -2011,12 +1997,16 @@ impl Service {
         password: &str,
     ) -> Result<Resealed, Failure> {
         let secret = self.server_secret(server)?;
-        let pin = secret.as_deref().unwrap_or(password);
+        let pin = secret.as_ref().map_or(password, |secret| secret.expose());
         let auth = seal_auth(pin.as_bytes());
-        let machine = Zeroizing::new(self.new_machine_secret()?);
-        let mut seal = self.fresh(*machine, &auth[..], Some(old))?;
-        let header =
-            self.volume_header(opened.key.expose(), pin.as_bytes(), &opened.code, &seal)?;
+        let machine = self.new_machine_secret()?;
+        let seal = self.fresh(machine, auth.expose(), Some(old))?;
+        let header = self.volume_header(
+            opened.key.expose(),
+            pin.as_bytes(),
+            opened.code.expose(),
+            &seal,
+        )?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
         let (epoch, adopt) = match tpm.epoch(pinned) {
@@ -2025,9 +2015,9 @@ impl Service {
         };
         Ok(Resealed {
             secret,
-            auth: *auth,
+            auth,
             machine: seal.machine,
-            sealed: core::mem::take(&mut seal.sealed),
+            sealed: seal.sealed,
             header,
             epoch,
             adopt,
@@ -2043,8 +2033,9 @@ impl Service {
         }
         let opened = slots::parse_code(typed.as_bytes())
             .ok_or(Refused::Wrong)
+            .map(Secret::new)
             .and_then(|code| {
-                slots::open(header, Factor::Recovery, &code, &[], COST)
+                slots::open(header, Factor::Recovery, code.expose(), &[], COST)
                     .map(|key| Opened { key, code })
             });
         match opened {
@@ -2066,8 +2057,8 @@ impl Service {
         &mut self,
         sealed: &[u8],
         auth: &[u8],
-        machine: Result<[u8; SECRET], Failure>,
-    ) -> Result<[u8; SECRET], Failure> {
+        machine: Result<MachineSecret, Failure>,
+    ) -> Result<MachineSecret, Failure> {
         let machine = machine?;
         self.files.directory(ROOT)?;
         self.cap(sealed, auth)?;
@@ -2093,8 +2084,8 @@ impl Service {
             self.disk = Disk::Locked(locked);
             return Err("too many attempts, wait");
         }
-        let auth = seal_auth(&typed_pin(typed));
-        if let Err(failure) = self.release_typed(&mut locked, typed, &auth[..]) {
+        let auth = seal_auth(typed_pin(typed).expose());
+        if let Err(failure) = self.release_typed(&mut locked, typed, auth.expose()) {
             if failure == "wrong password" {
                 self.disk_attempts.failed(clock());
             }
@@ -2104,10 +2095,10 @@ impl Service {
         match unlock_volume(&locked, typed) {
             Ok(key) => {
                 self.disk_attempts.succeeded();
-                if locked.machine == Err(PENDING) {
+                if matches!(locked.machine, Err(PENDING)) {
                     locked.machine = Err("opened by recovery code");
                 }
-                self.open_volume(&locked, key.expose(), &auth[..])
+                self.open_volume(locked, key.expose(), auth.expose())
             }
             Err(failure) => {
                 if failure == "wrong password" {
@@ -2132,7 +2123,8 @@ impl Service {
         typed: &str,
         auth: &[u8],
     ) -> Result<(), Failure> {
-        if locked.machine != Err(PENDING) || slots::parse_code(typed.as_bytes()).is_some() {
+        if !matches!(locked.machine, Err(PENDING)) || slots::parse_code(typed.as_bytes()).is_some()
+        {
             return Ok(());
         }
         let (_, sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
@@ -2160,9 +2152,9 @@ impl Service {
     /// TPM does not release the secret, but cannot be sealed again (see
     /// [`Locked::resealable`]), is not checked against the counter, and its
     /// accounts stay unavailable.
-    fn open_volume(&mut self, locked: &Locked, key: &Key, auth: &[u8]) -> Result<Answer, Failure> {
+    fn open_volume(&mut self, locked: Locked, key: &Key, auth: &[u8]) -> Result<Answer, Failure> {
         self.derive_keys(key);
-        let raised = self.raised_header(locked, key, auth);
+        let raised = self.raised_header(&locked, key, auth);
         self.release_lags = raised.is_err();
         let raised = raised.ok().flatten();
         let header = raised.as_ref().map_or(&locked.header, |(header, _)| header);
@@ -2249,7 +2241,16 @@ impl Service {
         let sealed = tpm
             .sealable()
             .and_then(|boot| same_mode(boot, recorded))
-            .and_then(|boot| tpm.seal(machine, auth, &boot, release, raised, pinned.as_ref()));
+            .and_then(|boot| {
+                tpm.seal(
+                    machine.expose(),
+                    auth,
+                    &boot,
+                    release,
+                    raised,
+                    pinned.as_ref(),
+                )
+            });
         let header = sealed.and_then(|sealed| {
             slots::pack(Sealer::Tpm2, &sealed, slot_header).ok_or("header too large")
         });
@@ -2307,11 +2308,11 @@ impl Service {
 
     /// A new machine secret for a seal: random with a TPM, and all zeros
     /// without one, where nothing seals it.
-    fn new_machine_secret(&mut self) -> Result<[u8; SECRET], Failure> {
+    fn new_machine_secret(&mut self) -> Result<MachineSecret, Failure> {
         if self.tpm.is_none() {
-            return Ok([0; SECRET]);
+            return Ok(Secret::new([0; SECRET]));
         }
-        self.random::<SECRET>()
+        self.random_secret::<SECRET>()
     }
 
     /// The `machine` secret sealed with `auth` to the release index (see
@@ -2320,7 +2321,7 @@ impl Service {
     /// one a [new writer](Self::new_writer) writes.
     fn fresh(
         &mut self,
-        machine: [u8; SECRET],
+        machine: MachineSecret,
         auth: &[u8],
         old: Option<OldSeal<'_>>,
     ) -> Result<Seal, Failure> {
@@ -2354,7 +2355,14 @@ impl Service {
             values: writer.values,
         };
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let sealed = tpm.seal(&machine, auth, &boot, release, None, proved.as_ref())?;
+        let sealed = tpm.seal(
+            machine.expose(),
+            auth,
+            &boot,
+            release,
+            None,
+            proved.as_ref(),
+        )?;
         self.pinned = Pinned::of(&sealed);
         Ok(Seal {
             machine,
@@ -2400,15 +2408,15 @@ impl Service {
     /// its handle.
     fn new_writer(&mut self, proved: &Pinned) -> Result<Writer, Failure> {
         let values = loader_release().ok_or("release unknown")?;
-        let auth = self.signing_auth.as_deref().ok_or("no signing auth")?;
+        let auth = self.signing_auth.as_ref().ok_or("no signing auth")?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let blob = tpm.create_signing_key(&auth[..], proved)?;
+        let blob = tpm.create_signing_key(auth.expose(), proved)?;
         if blob.len() > slots::MAX_WRITER_KEY {
             return Err("too large");
         }
         let name = adkos_tpm::unpin(&blob).ok_or("corrupt signing key")?.name;
         let key = WriterKey::new(&name, Some(&blob), None).ok_or("corrupt signing key")?;
-        tpm.define_release(&key, &auth[..], values)?;
+        tpm.define_release(&key, auth.expose(), values)?;
         Ok(Writer { name, blob, values })
     }
 
@@ -2421,9 +2429,9 @@ impl Service {
         }
     }
 
-    fn release(&mut self, sealed: &[u8], auth: &[u8]) -> Result<[u8; SECRET], Failure> {
+    fn release(&mut self, sealed: &[u8], auth: &[u8]) -> Result<MachineSecret, Failure> {
         if sealed.is_empty() {
-            return Ok([0; SECRET]);
+            return Ok(Secret::new([0; SECRET]));
         }
         let secret = self
             .tpm
@@ -2504,7 +2512,7 @@ impl Service {
         name: &str,
         password: &str,
         machine: &[u8],
-    ) -> Result<(String, Secret<Key>), Failure> {
+    ) -> Result<(Secret<String>, Secret<Key>), Failure> {
         self.make_home(name)?;
         self.new_key(name, password, machine)
     }
@@ -2513,13 +2521,19 @@ impl Service {
     /// `pending` wraps a throwaway key under a one-use code, so the code
     /// proves the user at that unlock and never opens the key `claim` makes.
     /// Answers the code.
-    fn create_pending(&mut self, name: &str, machine: &[u8]) -> Result<String, Failure> {
+    fn create_pending(&mut self, name: &str, machine: &[u8]) -> Result<Secret<String>, Failure> {
         self.make_home(name)?;
         let code = self.new_code()?;
         self.files
             .write(&path(name, "machine"), &machine_tag(machine))?;
-        let throwaway = self.random::<KEY>()?;
-        self.rewrap(name, &code, machine, &throwaway, Record::Pending)?;
+        let throwaway = self.random_secret::<KEY>()?;
+        self.rewrap(
+            name,
+            code.expose(),
+            machine,
+            throwaway.expose(),
+            Record::Pending,
+        )?;
         Ok(code)
     }
 
@@ -2532,7 +2546,7 @@ impl Service {
         code: &str,
         password: &str,
         machine: &[u8],
-    ) -> Result<(String, Secret<Key>), Failure> {
+    ) -> Result<(Secret<String>, Secret<Key>), Failure> {
         if !self.is_pending(name)? {
             return Err(if self.exists(name)? {
                 "exists"
@@ -2566,19 +2580,17 @@ impl Service {
         name: &str,
         password: &str,
         machine: &[u8],
-    ) -> Result<(String, Secret<Key>), Failure> {
-        let key = Secret::new(self.random::<KEY>()?);
+    ) -> Result<(Secret<String>, Secret<Key>), Failure> {
+        let key = self.random_secret::<KEY>()?;
         let code = self.new_code()?;
-        self.bind(name, password, &code, machine, key.expose())?;
+        self.bind(name, password, code.expose(), machine, key.expose())?;
         Ok((code, key))
     }
 
-    fn new_code(&mut self) -> Result<String, Failure> {
-        let random = Zeroizing::new(self.random::<RECOVERY>()?);
-        let code = adkos_vault::recovery_code(&random);
-        core::str::from_utf8(code.expose())
-            .map(String::from)
-            .map_err(|_| "output")
+    fn new_code(&mut self) -> Result<Secret<String>, Failure> {
+        let random = self.random_secret::<RECOVERY>()?;
+        let code = adkos_vault::recovery_code(random.expose());
+        shown(code.expose())
     }
 
     /// Whether account `name` has a key or waits for its first unlock.
@@ -2654,46 +2666,47 @@ impl Service {
             Request::Reseal(reseal) => return self.reseal(reseal.code.0, reseal.password.0),
             _ => {}
         }
-        let machine = self.machine?;
+        let secret = self.machine()?;
+        let machine = secret.expose();
         let name = account_name(request);
         if !valid(name) {
             return Err("bad name");
         }
         match request {
             Request::Create(create) => {
-                let proved = self.prove_owner(create.proof.0, &machine);
+                let proved = self.prove_owner(create.proof.0, machine);
                 record("create", name, proved)?;
-                self.create_pending(name, &machine).map(Answer::Pending)
+                self.create_pending(name, machine).map(Answer::Pending)
             }
             Request::Unlock(unlock) if self.is_pending(name)? => {
-                self.check(name, unlock.password.0, &machine, Record::Pending)?;
+                self.check(name, unlock.password.0, machine, Record::Pending)?;
                 Err("first unlock")
             }
             Request::Unlock(unlock) => {
-                let key = self.check(name, unlock.password.0, &machine, Record::Key)?;
+                let key = self.check(name, unlock.password.0, machine, Record::Key)?;
                 self.open_session(name, &key).map(Answer::Session)
             }
             Request::Claim(claim) if !claim.password.0.is_empty() => {
-                let (code, key) = self.claim(name, claim.code.0, claim.password.0, &machine)?;
+                let (code, key) = self.claim(name, claim.code.0, claim.password.0, machine)?;
                 let session = self.open_session(name, &key)?;
                 Ok(Answer::Claimed(code, session))
             }
             Request::Password(change) if !change.new.0.is_empty() => {
-                let key = self.check(name, change.old.0, &machine, Record::Key)?;
-                self.rewrap(name, change.new.0, &machine, key.expose(), Record::Key)?;
+                let key = self.check(name, change.old.0, machine, Record::Key)?;
+                self.rewrap(name, change.new.0, machine, key.expose(), Record::Key)?;
                 Ok(Answer::Done)
             }
             Request::RenewRecovery(renew) => {
-                let key = self.check(name, renew.password.0, &machine, Record::Key)?;
+                let key = self.check(name, renew.password.0, machine, Record::Key)?;
                 let code = self.new_code()?;
-                let tie = recovery_tie(records::bound_to(&self.files, name, &machine)?, &machine);
-                self.rewrap(name, &code, tie, key.expose(), Record::Recovery)?;
+                let tie = recovery_tie(records::bound_to(&self.files, name, machine)?, machine);
+                self.rewrap(name, code.expose(), tie, key.expose(), Record::Recovery)?;
                 Ok(Answer::Renewed(code))
             }
             Request::Recover(recover) if !recover.new.0.is_empty() => {
-                let key = self.check(name, recover.code.0, &machine, Record::Recovery)?;
+                let key = self.check(name, recover.code.0, machine, Record::Recovery)?;
                 self.keys.room_for(name)?;
-                self.bind(name, recover.new.0, recover.code.0, &machine, key.expose())?;
+                self.bind(name, recover.new.0, recover.code.0, machine, key.expose())?;
                 self.open_session(name, &key).map(Answer::Session)
             }
             Request::Remove(remove) => {
@@ -2701,7 +2714,7 @@ impl Service {
                 if !self.exists(name)? {
                     return Err("not found");
                 }
-                let proved = self.prove_self_or_owner(name, remove.proof.0, &machine);
+                let proved = self.prove_self_or_owner(name, remove.proof.0, machine);
                 record("remove", name, proved)?;
                 self.forget(name);
                 for item in self.files.names(&alloc::format!("{home}/files"))? {
@@ -2756,7 +2769,8 @@ impl Service {
                 )
                 .map(Answer::Sealed)
             }
-            _ => items::load(&self.files, &self.keys, at).map(|(_, text)| Answer::Data(text)),
+            _ => items::load(&self.files, &self.keys, at)
+                .map(|(_, text)| Answer::Data(Secret::new(text))),
         }
     }
 
@@ -2819,46 +2833,23 @@ struct UserSession {
     wire: protocol::Session,
 }
 
-/// What a request answers when it succeeds.
+/// What a request answers when it succeeds. Recovery codes, disk secrets,
+/// account keys and item data leave memory wiped once the answer is sent.
 enum Answer {
     Done,
-    Pending(String),
-    Claimed(String, u64),
+    Pending(Secret<String>),
+    Claimed(Secret<String>, u64),
     Session(u64),
-    Data(Vec<u8>),
+    Data(Secret<Vec<u8>>),
     Sealed(usize),
     Disk(account::Disk),
     Setup {
-        recovery: String,
-        secret: String,
-        account: String,
+        recovery: Secret<String>,
+        secret: Secret<String>,
+        account: Secret<String>,
     },
-    Resealed(String),
-    Renewed(String),
-}
-
-/// Recovery codes, disk secrets, account keys and item data leave memory
-/// wiped once the answer is sent.
-impl Drop for Answer {
-    fn drop(&mut self) {
-        match self {
-            Self::Pending(text)
-            | Self::Claimed(text, _)
-            | Self::Resealed(text)
-            | Self::Renewed(text) => text.zeroize(),
-            Self::Data(data) => data.zeroize(),
-            Self::Setup {
-                recovery,
-                secret,
-                account,
-            } => {
-                recovery.zeroize();
-                secret.zeroize();
-                account.zeroize();
-            }
-            Self::Done | Self::Session(_) | Self::Sealed(_) | Self::Disk(_) => {}
-        }
-    }
+    Resealed(Secret<String>),
+    Renewed(Secret<String>),
 }
 
 /// Waits for the next request of `files`, closing any handle it carries.
@@ -2891,27 +2882,30 @@ fn refuse_files(request: &wire::Header) {
 /// PIN slot may have checked it: a checked guess is always counted.
 fn unlock_volume(locked: &Locked, typed: &str) -> Result<Secret<Key>, Failure> {
     let (_, sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
-    let code = slots::parse_code(typed.as_bytes()).map(Zeroizing::new);
+    let code = slots::parse_code(typed.as_bytes()).map(Secret::new);
     let pin = typed_pin(typed);
     let by_pin = if sealed.is_empty() {
-        slots::open(header, Factor::Pin, &pin[..], &[], COST)
+        slots::open(header, Factor::Pin, pin.expose(), &[], COST)
     } else {
         locked
             .machine
             .as_ref()
             .map_err(|_| Refused::Wrong)
-            .and_then(|machine| slots::open(header, Factor::TpmPin, &pin[..], machine, COST))
+            .and_then(|machine| {
+                slots::open(header, Factor::TpmPin, pin.expose(), machine.expose(), COST)
+            })
     };
     let key = match (by_pin, code.as_ref()) {
         (Err(Refused::Wrong), Some(code)) => {
-            slots::open(header, Factor::Recovery, &code[..], &[], COST).map_err(|_| Refused::Wrong)
+            slots::open(header, Factor::Recovery, code.expose(), &[], COST)
+                .map_err(|_| Refused::Wrong)
         }
         (by_pin, _) => by_pin,
     };
     match key {
         Ok(key) => Ok(key),
         Err(Refused::NoMemory) => Err(short_of_memory()),
-        Err(Refused::Wrong) if code.is_none() && locked.machine == Err("boot options") => {
+        Err(Refused::Wrong) if code.is_none() && matches!(locked.machine, Err("boot options")) => {
             Err("boot options")
         }
         Err(Refused::Wrong) if code.is_none() && locked.machine.is_err() => Err("tpm changed"),
@@ -2921,26 +2915,38 @@ fn unlock_volume(locked: &Locked, typed: &str) -> Result<Secret<Key>, Failure> {
 
 /// What was typed at the disk prompt as the volume's slots take it: a
 /// recovery code in its shown form, anything else as typed.
-fn typed_pin(typed: &str) -> Zeroizing<Vec<u8>> {
-    let Some(code) = slots::parse_code(typed.as_bytes()).map(Zeroizing::new) else {
-        return Zeroizing::new(Vec::from(typed.as_bytes()));
+fn typed_pin(typed: &str) -> Secret<Vec<u8>> {
+    let Some(code) = slots::parse_code(typed.as_bytes()).map(Secret::new) else {
+        return Secret::new(Vec::from(typed.as_bytes()));
     };
-    let shown = slots::code_text(&code);
-    Zeroizing::new(shown.expose().to_vec())
+    Secret::new(slots::code_text(code.expose()).expose().to_vec())
 }
 
 /// The auth value of the seal: a key derived from the disk secret, which the
 /// TPM checks by an HMAC and counts the wrong ones of.
-fn seal_auth(pin: &[u8]) -> Zeroizing<[u8; SECRET]> {
-    let derived = Zeroizing::new(adkos_crypto::derive(pin, SEAL_AUTH, b""));
-    let mut auth = Zeroizing::new([0; SECRET]);
-    auth.copy_from_slice(&(*derived)[..SECRET]);
+fn seal_auth(pin: &[u8]) -> Secret<[u8; SECRET]> {
+    derived_auth(pin, SEAL_AUTH)
+}
+
+/// An auth value: the first half of the key derived from `secret` with
+/// `label`.
+fn derived_auth(secret: &[u8], label: &[u8]) -> Secret<[u8; 32]> {
+    let derived = Secret::new(adkos_crypto::derive(secret, label, b""));
+    let mut auth = Secret::new([0; 32]);
+    auth.expose_mut().copy_from_slice(&derived.expose()[..32]);
     auth
 }
 
-fn code_string(code: &[u8; slots::CODE]) -> String {
-    let shown = slots::code_text(code);
-    String::from_utf8(shown.expose().to_vec()).unwrap_or_default()
+/// The text of an answer that shows no code or disk secret.
+const fn nothing_shown() -> Secret<String> {
+    Secret::new(String::new())
+}
+
+/// A code or a disk secret as the text a person is shown.
+fn shown(text: &[u8]) -> Result<Secret<String>, Failure> {
+    core::str::from_utf8(text)
+        .map(|text| Secret::new(String::from(text)))
+        .map_err(|_| "output")
 }
 
 /// The account every request names first.
@@ -3018,27 +3024,27 @@ fn same_mode(boot: Sealable, recorded: Option<u8>) -> Result<Sealable, Failure> 
 /// Fresh bytes from the kernel's entropy, mixed with the TPM's when there
 /// is one.
 fn random<const N: usize>(tpm: &mut Option<Tpm>) -> Result<[u8; N], Failure> {
-    let mut bytes: [u8; N] = core::array::from_fn(|_| 0);
-    entropy(&mut bytes).map_err(|_| "entropy")?;
-    if let Some(tpm) = tpm {
-        tpm.random(&mut bytes)?;
-    }
+    let mut bytes = [0; N];
+    fill_random(tpm, &mut bytes)?;
     Ok(bytes)
 }
 
+/// Fills `bytes` from the kernel and mixes in the TPM's randomness.
+fn fill_random(tpm: &mut Option<Tpm>, bytes: &mut [u8]) -> Result<(), Failure> {
+    entropy(bytes).map_err(|_| "entropy")?;
+    tpm.as_mut().map_or(Ok(()), |tpm| tpm.random(bytes))
+}
+
 /// The Secure Boot key's auth value, derived from the volume key.
-fn signing_auth(secret: &[u8]) -> Zeroizing<[u8; 32]> {
-    let derived = Zeroizing::new(adkos_crypto::derive(secret, SIGNING_AUTH, b""));
-    let mut auth = Zeroizing::new([0; 32]);
-    auth.copy_from_slice(&(*derived)[..32]);
-    auth
+fn signing_auth(secret: &[u8]) -> Secret<[u8; 32]> {
+    derived_auth(secret, SIGNING_AUTH)
 }
 
 /// The key that authenticates the staging header, derived from `secret`
 /// as [`signing_auth`] is: the partition lies outside the volume, so only
 /// whoever opened the volume can stage what a reseal trusts.
-fn staging_key(secret: &[u8]) -> Zeroizing<[u8; 64]> {
-    Zeroizing::new(adkos_crypto::derive(secret, STAGING_KEY, b""))
+fn staging_key(secret: &[u8]) -> Secret<[u8; 64]> {
+    Secret::new(adkos_crypto::derive(secret, STAGING_KEY, b""))
 }
 
 /// Makes the self-signed certificate of the Secure Boot key `writer`, used
@@ -3430,12 +3436,12 @@ fn reply(
             level,
         ),
         Ok(Answer::Pending(code)) => {
-            let response = account::CreateResponse::default().with_code(wire::Text(code));
+            let response = account::CreateResponse::default().with_code(wire::Text(code.expose()));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Claimed(code, session)) => {
             let response = account::ClaimResponse::default()
-                .with_recovery(wire::Text(code))
+                .with_recovery(wire::Text(code.expose()))
                 .with_session(wire::Handle::new(*session));
             protocol::answer(channel, request, Ok(&response), level)
         }
@@ -3445,7 +3451,7 @@ fn reply(
             protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Data(data)) => {
-            let response = account::GetResponse::default().with_data(wire::Bytes(data));
+            let response = account::GetResponse::default().with_data(wire::Bytes(data.expose()));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Sealed(sealed)) => {
@@ -3463,18 +3469,19 @@ fn reply(
             account,
         }) => {
             let response = account::SetupResponse::default()
-                .with_recovery(wire::Text(recovery))
-                .with_secret(wire::Text(secret))
-                .with_account(wire::Text(account));
+                .with_recovery(wire::Text(recovery.expose()))
+                .with_secret(wire::Text(secret.expose()))
+                .with_account(wire::Text(account.expose()));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Resealed(secret)) => {
-            let response = account::ResealResponse::default().with_secret(wire::Text(secret));
+            let response =
+                account::ResealResponse::default().with_secret(wire::Text(secret.expose()));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Renewed(code)) => {
             let response =
-                account::RenewRecoveryResponse::default().with_recovery(wire::Text(code));
+                account::RenewRecoveryResponse::default().with_recovery(wire::Text(code.expose()));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Err(failure) => return fail(channel, request, code(failure).value()),
