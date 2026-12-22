@@ -107,6 +107,19 @@ between checks.
 
 Not done yet: there is one keyboard layout.
 
+## PCI bridges
+
+The kernel reads every bridge once at boot to find which devices can reach
+each other without the IOMMU and which requester IDs their DMA may carry. Any
+device can answer its configuration reads as a bridge, so the kernel does not
+take its word: it walks down from the root buses the loader got from the
+firmware, and leaves out a bridge that claims a bus which the bridges above it
+do not forward. A device behind a port therefore cannot take the bus behind
+another root port, nor a second root bus. A function on a root bus itself is
+the chipset's own and trusted. A bus two remaining bridges claim, or one that
+none leads to and is not a root bus, is in no group, and its devices get no
+DMA.
+
 ## DMA at the handover
 
 Until ExitBootServices the firmware alone guards memory from DMA. The loader

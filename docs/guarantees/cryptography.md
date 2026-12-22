@@ -19,8 +19,18 @@ Part of the [guarantees](../guarantees.md).
   `libs/crypto/src/tests.rs::argon2id_matches_the_reference_implementation`,
   `libs/crypto/src/p256/tests.rs::agrees_with_rfc_5903`,
   `libs/crypto/src/aes/tests.rs::the_circuit_matches_the_standard_boxes_for_every_byte`.
+- No branch and no memory address in AES, the sealing AEAD, tag comparison,
+  HMAC, the hashes and Ed25519 signing depends on a secret, on any CPU:
+  `libs/crypto/tests/secret_flow.rs::the_aes_256_key_schedule_follows_no_key`,
+  `libs/crypto/tests/secret_flow.rs::sector_encryption_follows_no_key_or_data`,
+  `libs/crypto/tests/secret_flow.rs::sealing_follows_no_key_or_data`,
+  `libs/crypto/tests/secret_flow.rs::tag_comparison_follows_no_tag`,
+  `libs/crypto/tests/secret_flow.rs::hmac_follows_no_key`,
+  `libs/crypto/tests/secret_flow.rs::hashes_follow_no_input`,
+  `libs/crypto/tests/secret_flow.rs::ed25519_signing_follows_no_seed`.
 - AES, the sealing AEAD, tag comparison, HMAC, the hashes, P-256 and
-  Ed25519 signing take the same time for every secret input:
+  Ed25519 signing take the same time for every secret input, measured
+  every night on the runner's CPU:
   `libs/crypto/tests/timing.rs::the_key_schedule_takes_the_same_time_for_every_key`,
   `libs/crypto/tests/timing.rs::sector_encryption_takes_the_same_time_for_every_key`,
   `libs/crypto/tests/timing.rs::sealing_takes_the_same_time_for_every_cipher_key`,

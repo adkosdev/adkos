@@ -195,7 +195,12 @@ commands:
              options go to cargo-mutants, and each process gets at most 4 GiB of heap
   loom       explore every interleaving of the shared-memory ring, the kernel spin lock and
              the scheduler's halted-CPU marks under Loom
-  timing     check in a release build that every primitive that handles a secret takes the same time for every input
+  timing     check in a release build that every primitive that handles a secret
+             takes the same time for every input, on this CPU
+  secret-flow
+             check under MemorySanitizer that no branch or memory address
+             depends on a secret, on any CPU (needs the nightly rust-src
+             component)
   sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
              the nightly rust-src component)
   semver     fail if the public API of the app library or the protocols breaks
@@ -210,8 +215,8 @@ commands:
              lint, deny, unused, vet, build-time and host unit tests: minutes,
              for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
-             coverage, miri, loom, timing, a short fuzz, then verify: for
-             every merge
+             coverage, miri, loom, secret-flow, a short fuzz, then verify: for
+             every merge (the workflow adds timing at night)
   ci         same as ci-full
   nightly    ten minutes of fuzzing per target, long property tests, the long
              limit tests and their mutants, sanitizers, the boot scenarios under
@@ -382,6 +387,7 @@ fn execute(args: &[String]) -> Result {
         Some("mutants") => mutants(options),
         Some("loom") => loom(),
         Some("timing") => timing(),
+        Some("secret-flow") => secret_flow(),
         Some("sanitize") => sanitize(),
         Some("semver") => semver(options),
         Some("age") => age::check(since(options, "age")?),
@@ -403,7 +409,7 @@ fn ci_full() -> Result {
     miri::miri(&miri::Options::default())?;
     miri::big_endian(&[])?;
     loom()?;
-    timing()?;
+    secret_flow()?;
     fuzz(SHORT_FUZZ_SECONDS)?;
     verify(&[])
 }
@@ -658,7 +664,26 @@ fn lint() -> Result {
             "fuzz/Cargo.toml",
         ])
         .env("CARGO_TARGET_DIR", build::workspace().join("target")))?;
-    run(&mut build::kasan_lint())
+    run(&mut build::kasan_lint())?;
+    run(&mut secret_flow_lint())
+}
+
+/// Clippy over the secret-flow check as `secret-flow` builds it, so the code behind
+/// `cfg(adkos_msan)` meets the same lints.
+fn secret_flow_lint() -> Command {
+    let mut command = build::cargo();
+    command
+        .env("RUSTFLAGS", "--cfg adkos_msan")
+        .env("CARGO_TARGET_DIR", "target/secret-flow-lint")
+        .args([
+            "clippy",
+            "--package",
+            "adkos-crypto",
+            "--test",
+            "secret_flow",
+        ])
+        .args(["--", "-D", "warnings"]);
+    command
 }
 
 /// `cargo doc` that fails on a broken link or malformed doc comment, private
@@ -786,6 +811,47 @@ fn timing() -> Result {
         "--test-threads=1",
         "--nocapture",
     ]))
+}
+
+/// What a test stopped by `MemorySanitizer` prints.
+const SECRET_FLOW_REPORT: &str = "MemorySanitizer: use-of-uninitialized-value";
+
+/// What a leaky reference prints just before its leak: only a report after it counts, as the
+/// runner may have no symbolizer to name where the test stopped.
+const LEAK_FOLLOWS: &str = "secret-flow: the leak follows";
+
+/// The tests of `secret_flow.rs` that must be stopped, one run each.
+const LEAKY_REFERENCES: &[&str] = &["leaky_reference_branch", "leaky_reference_lookup"];
+
+/// Runs `libs/crypto/tests/secret_flow.rs` under `MemorySanitizer`, then each leaky reference alone,
+/// which must be stopped. A release build, as the primitives ship, with eager checks off so that
+/// passing a secret to a function is not taken for a use of it.
+fn secret_flow() -> Result {
+    let toolchain = nightly_toolchain();
+    let cargo = || {
+        let mut test = nightly_cargo(&toolchain);
+        let flags = "-Zsanitizer=memory -Cllvm-args=-msan-eager-checks=0 --cfg adkos_msan";
+        test.env("RUSTFLAGS", flags)
+            .env("CARGO_TARGET_DIR", "target/secret-flow")
+            .env("CARGO_PROFILE_RELEASE_PANIC", "unwind")
+            .args(["test", "--release", "-Zbuild-std", "--target", HOST_TARGET])
+            .args(["--package", "adkos-crypto", "--test", "secret_flow", "--"]);
+        test
+    };
+    run(&mut cargo())?;
+    for reference in LEAKY_REFERENCES {
+        let output = cargo()
+            .args(["--ignored", "--nocapture", "--exact", reference])
+            .output()?;
+        let printed = String::from_utf8_lossy(&output.stderr);
+        let stopped_there = printed
+            .split_once(LEAK_FOLLOWS)
+            .is_some_and(|(_, after)| after.contains(SECRET_FLOW_REPORT));
+        if output.status.success() || !stopped_there {
+            return Err(format!("secret-flow missed the leak in {reference}:\n{printed}").into());
+        }
+    }
+    Ok(())
 }
 
 /// The sanitizers the host tests run under.
@@ -1194,15 +1260,9 @@ fn extreme_passed(report: &str) -> usize {
         .count()
 }
 
-/// The heap a process of a mutants run may hold on Linux, in KiB. The
-/// workspace's builds and tests all pass within it; a mutant that turns a
-/// bound into a loop that allocates stops at this cap and fails alone, instead of filling the runner's memory
-/// until the runner is stopped and the log that names the mutant is lost.
-const MUTANT_HEAP_KIB: u64 = 4 * 1024 * 1024;
-
 /// Runs cargo-mutants with `options`, printing every mutant as it finishes so
-/// a run cut short still shows the last one, each process held to
-/// [`MUTANT_HEAP_KIB`] of heap. cargo-nextest runs the tests under its
+/// a run cut short still shows the last one, each process with its heap
+/// capped. cargo-nextest runs the tests under its
 /// `mutants` profile, which stops at the first test that fails. Which files are mutated is set in
 /// `.cargo/mutants.toml`. The lists of an earlier run are removed first, so
 /// that what is read afterwards is this run's. A failure names the mutants no
@@ -1212,19 +1272,9 @@ fn mutants(options: &[String]) -> Result {
     if output.exists() {
         std::fs::remove_dir_all(&output)?;
     }
-    let cargo = build::cargo();
-    let mut command = Command::new("sh");
+    let mut command = build::cargo_with_capped_heap();
     command
-        .current_dir(build::workspace())
-        .envs(
-            cargo
-                .get_envs()
-                .filter_map(|(key, value)| Some((key, value?))),
-        )
         .env("NEXTEST_PROFILE", "mutants")
-        .arg("-c")
-        .arg(format!("ulimit -d {MUTANT_HEAP_KIB} && exec \"$0\" \"$@\""))
-        .arg(cargo.get_program())
         .args(["mutants", "--caught", "--unviable"])
         .args(options);
     run(&mut command).map_err(|error| {
@@ -1289,6 +1339,11 @@ mod tests {
         assert!(run_reading_edges(&mut Command::new("false")).is_err());
     }
 
+    #[test]
+    fn every_stage_of_the_night_fits_in_the_notices_github_shows() {
+        assert!(NIGHTLY_STAGES.len() <= 10);
+    }
+
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
     }
@@ -1303,6 +1358,10 @@ mod tests {
         (
             "chacha20_backend",
             "the target passes read it set, as `.cargo/config.toml` sets it for bare-metal targets; the host passes read it unset",
+        ),
+        (
+            "adkos_msan",
+            "clippy of the secret-flow check under `--cfg adkos_msan` (`secret_flow_lint`)",
         ),
         (
             "kani",
