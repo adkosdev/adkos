@@ -59,17 +59,7 @@ pub fn check(workspace: &Path) -> Result {
 /// already so at the merge base of HEAD and `since`.
 pub fn check_since(workspace: &Path, since: &str) -> Result {
     check(workspace)?;
-    let base = age::merge_base(since)?;
-    let before = age::git(&["show", &format!("{base}:{TABLE}")])?;
-    let renames = age::git(&[
-        "diff",
-        "--name-status",
-        "-M",
-        "--diff-filter=R",
-        &base,
-        "HEAD",
-    ])?;
-    let before = moved(parse(&before).0, &renames);
+    let before = rows_at(&age::merge_base(since)?)?;
     let now = fs::read_to_string(workspace.join(TABLE))?;
     let added = newly_untested(&before, &parse(&now).0);
     if added.is_empty() {
@@ -80,6 +70,21 @@ pub fn check_since(workspace: &Path, since: &str) -> Result {
         added.join("\n  ")
     )
     .into())
+}
+
+/// The rows of the table at commit `base`, each constant of a file renamed
+/// since under the file's new path.
+pub(crate) fn rows_at(base: &str) -> Result<Vec<Row>> {
+    let before = age::git(&["show", &format!("{base}:{TABLE}")])?;
+    let renames = age::git(&[
+        "diff",
+        "--name-status",
+        "-M",
+        "--diff-filter=R",
+        base,
+        "HEAD",
+    ])?;
+    Ok(moved(parse(&before).0, &renames))
 }
 
 /// `rows` with each constant of a renamed file under the file's new path;
