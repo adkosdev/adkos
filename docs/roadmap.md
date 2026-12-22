@@ -107,7 +107,7 @@ the tests, each guarantee without one either given a test or corrected in the
 text (started: [guarantees](guarantees.md) lists them with their tests and
 `cargo xtask guarantees` checks it in `ci-fast`).
 
-**Critical debt from later items**, done in this stage ahead of the rest of those items, except what only closes on disks the installer makes: the loader signed for UEFI Secure Boot with a key of each machine's own ([Secure Boot](secure-boot.md)), and the machine secret sealed to the measured loader, PCR 7 and no boot options; the loader taking over the IOMMU at ExitBootServices, with RMRR mappings for the firmware's own devices, and the kernel adopting its AMD-Vi tables, and a boot refused when the ACPI tables list a PCI segment other than 0; the key list version and security floor kept in a TPM NV index only the loader can write, with the seal depending on them; a seal policy that needs a secret a device on a discrete TPM's bus does not have, sealing through an encrypted session and the boot counter read through an authenticated one (all from item 11); page tables and IOMMU tables in a physical zone of their own, with guard rows against user memory (from item 7, not built yet); and ECAM on segment 0 with ACS read and enabled, and no DMA for a device that shares a group with another whose ports lack it (from item 19).
+**Critical debt from later items**, done in this stage ahead of the rest of those items, except what only closes on disks the installer makes: the loader signed for UEFI Secure Boot with a key of each machine's own ([Secure Boot](secure-boot.md)), and the machine secret sealed to the measured loader, PCR 7 and no boot options; the loader taking over the IOMMU at ExitBootServices, with RMRR mappings for the firmware's own devices, and the kernel adopting its AMD-Vi tables, and a boot refused when the ACPI tables list a PCI segment other than 0; the key list version and security floor kept in a TPM NV index only the loader can write, with the seal depending on them; a seal policy that needs a secret a device on a discrete TPM's bus does not have, sealing through an encrypted session and the boot counter read through an authenticated one (all from item 11); page tables and IOMMU tables in a physical zone of their own, with guard rows against user memory (from item 7); and ECAM on segment 0 with ACS read and enabled, and no DMA for a device that shares a group with another whose ports lack it (from item 19).
 
 **Test mode on as many machines as possible**, also in this stage: the
 `selftest` boot option reaches the keyboard, the screen and a USB stick for its
@@ -119,7 +119,10 @@ in test mode, as the [security model](FOUNDATIONS.md#security-model) says.
 **Exit**: items 1 to 4, the critical debt from later items, test mode and the audited code done; the findings of the outside reviews of `main` fixed; every entry in Known debt carries its class,
 reason and stage; no critical entry is open, except the parts of the TPM bus row (with its release index gaps)
 that only the installer can close, which become the
-first work of stage 2 and part of its exit; `ci-fast` and `ci-full` pass, and seven nightly runs in a
+first work of stage 2 and part of its exit, and what the Rowhammer row says
+is left once the page tables and IOMMU tables have a guarded zone of their
+own, an accepted risk with no fix planned, which no later stage's exit counts
+as open; `ci-fast` and `ci-full` pass, and seven nightly runs in a
 row finish green (a cancelled run does not count), the last two on the
 `main` the stage closes on.
 

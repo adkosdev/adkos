@@ -31,7 +31,7 @@ use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use adkos_kernel::Fault;
+use adkos_kernel::{Fault, Use};
 pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, kick, message_address,
     start_timer, x2apic,
@@ -178,13 +178,23 @@ pub fn read_only(start: u64, end: u64) -> bool {
         })
 }
 
-/// Gives the kernel root a table for every upper-half entry, so every root
-/// that copies them shares the kernel half, and builds the page table
-/// isolation template when the CPU needs it.
+/// The first top-level entry whose range the kernel may still map something
+/// new in: the loader mapped the physical window below the heap whole, and
+/// only KASAN adds its shadow there.
+const FIRST_GROWING_ENTRY: usize = if cfg!(kasan) {
+    LOWER_HALF_ENTRIES
+} else {
+    (layout::HEAP_START >> 39 & 511) as usize
+};
+
+/// Gives the kernel root a table for every top-level entry the kernel may
+/// still map something under, so every root that copies them shares the
+/// kernel half, and builds the page table isolation template when the CPU
+/// needs it.
 pub fn share_kernel_half(mut allocate: impl FnMut() -> Option<u64>) -> bool {
     let root = table(KERNEL_ROOT.load(Ordering::Relaxed));
     // SAFETY: the kernel root is mapped through the physical window and is only changed here, before any process exists.
-    let entries = unsafe { &mut (&mut *root)[LOWER_HALF_ENTRIES..] };
+    let entries = unsafe { &mut (&mut *root)[FIRST_GROWING_ENTRY..] };
     let shared = entries
         .iter_mut()
         .filter(|entry| **entry & PRESENT == 0)
@@ -342,6 +352,7 @@ fn entry(
         let entry = unsafe { &mut (*table(physical))[slot(level)] };
         if *entry & PRESENT == 0 {
             let child = allocate()?;
+            debug_assert!(crate::lies_in(child, Use::Table));
             // SAFETY: `child` is a fresh frame owned by the caller and mapped through the physical window.
             unsafe { *table(child) = [0; 512] };
             *entry = child | PRESENT | WRITABLE | if user { USER } else { 0 };
@@ -354,8 +365,14 @@ fn entry(
     Some(unsafe { &raw mut (*table(physical))[slot(depth)] })
 }
 
-pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>) -> bool {
-    let Some(entry) = leaf(root_table(), virtual_address, false, &mut allocate) else {
+/// Maps a frame of `allocate` at `virtual_address`, unless something is
+/// mapped there, with the page tables missing above it from `tables`.
+pub fn map_page(
+    virtual_address: u64,
+    tables: impl FnMut() -> Option<u64>,
+    allocate: impl FnOnce() -> Option<u64>,
+) -> bool {
+    let Some(entry) = leaf(root_table(), virtual_address, false, tables) else {
         return false;
     };
     // SAFETY: `leaf` returns a valid entry of a mapped page table.

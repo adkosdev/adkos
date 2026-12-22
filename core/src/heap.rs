@@ -119,7 +119,7 @@ impl Heap {
         };
         let pages = span / PAGE;
         let tables = pages.div_ceil(512).saturating_add(3);
-        if crate::free_frames() < pages.saturating_add(tables) {
+        if !crate::room_for(pages as u64, tables as u64) {
             return false;
         }
         #[cfg(kasan)]
@@ -128,7 +128,7 @@ impl Heap {
         }
         if !(start..end)
             .step_by(PAGE)
-            .all(|page| arch::map_page(page, crate::allocate_frame))
+            .all(|page| arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
         {
             return false;
         }
