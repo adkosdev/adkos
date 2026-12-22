@@ -13,7 +13,7 @@ const _: () = assert!(FRAME_SIZE as u64 == PAGE_SIZE);
 const LOW_MEMORY: u64 = 1 << 20;
 const FOUR_GIB: u64 = 1 << 32;
 const BITS: u64 = u64::BITS as u64;
-const WORD_BYTES: u64 = size_of::<u64>() as u64;
+pub(crate) const WORD_BYTES: u64 = size_of::<u64>() as u64;
 const LARGE_WORDS: usize = LARGE_FRAMES / u64::BITS as usize;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -67,12 +67,10 @@ pub struct FrameAllocator<'a> {
 }
 
 impl<'a> FrameAllocator<'a> {
-    #[must_use]
-    /// Usable memory for `maps` free maps of [`Self::words`] words each.
-    pub fn storage(regions: &[MemoryRegion], maps: usize) -> Option<Range<u64>> {
-        let bytes = words_for(regions)
-            .checked_mul(WORD_BYTES)?
-            .checked_mul(maps as u64)?;
+    /// Usable memory for a free map of [`Self::words`] words.
+    #[cfg(test)]
+    pub(crate) fn storage(regions: &[MemoryRegion]) -> Option<Range<u64>> {
+        let bytes = words_for(regions).checked_mul(WORD_BYTES)?;
         let size = bytes.div_ceil(PAGE_SIZE).checked_mul(PAGE_SIZE)?;
         usable(regions).find_map(|range| {
             let end = range.start.checked_add(size)?;
@@ -190,11 +188,8 @@ impl<'a> FrameAllocator<'a> {
 
     /// Moves the free frames of `range` to `other`.
     pub(crate) fn give(&mut self, other: &mut Self, range: &Range<u64>) {
-        let words = word_of(range.start / PAGE_SIZE)..self.free_map.len();
-        for frame in (range.start..range.end)
-            .step_by(FRAME_SIZE)
-            .take(words.len().saturating_mul(u64::BITS as usize))
-        {
+        let frames = self.free_map.len().saturating_mul(u64::BITS as usize);
+        for frame in (range.start..range.end).step_by(FRAME_SIZE).take(frames) {
             if self.take(frame) {
                 other.release(frame);
             }
@@ -276,7 +271,7 @@ fn word_of(frame: u64) -> usize {
     usize::try_from(frame / BITS).unwrap_or(usize::MAX)
 }
 
-fn words_for(regions: &[MemoryRegion]) -> u64 {
+pub(crate) fn words_for(regions: &[MemoryRegion]) -> u64 {
     let end = usable(regions).map(|range| range.end).max().unwrap_or(0);
     (end / PAGE_SIZE).div_ceil(BITS)
 }
@@ -363,7 +358,7 @@ mod tests {
         regions: &[MemoryRegion],
         check: impl FnOnce(&mut FrameAllocator<'_>, &Range<u64>),
     ) {
-        let storage = FrameAllocator::storage(regions, 1).unwrap();
+        let storage = FrameAllocator::storage(regions).unwrap();
         let mut words = vec![u64::MAX; FrameAllocator::words(regions)];
         let mut allocator = FrameAllocator::new(regions, &mut words, &storage);
         check(&mut allocator, &storage);
@@ -372,7 +367,7 @@ mod tests {
     #[test]
     fn storage_lives_in_usable_memory_above_one_mebibyte() {
         assert_eq!(
-            FrameAllocator::storage(&machine(), 1),
+            FrameAllocator::storage(&machine()),
             Some(MIB..MIB + PAGE_SIZE)
         );
         assert_eq!(FrameAllocator::words(&machine()), 32);

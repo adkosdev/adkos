@@ -2000,7 +2000,7 @@ mod tests {
 
     impl FakePlatform {
         fn with_memory(memory: &'static [MemoryRegion]) -> Self {
-            let storage = FrameAllocator::storage(memory, 1).unwrap();
+            let storage = FrameAllocator::storage(memory).unwrap();
             let words = vec![0; FrameAllocator::words(memory)].leak();
             Self {
                 frames: KeptFrames(Some(FrameAllocator::new(memory, words, &storage))),

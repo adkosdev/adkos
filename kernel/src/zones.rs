@@ -4,29 +4,31 @@
 //!
 //! Every page table and IOMMU table comes from one run of frames, the table
 //! zone. The frames within a guard distance of the zone, or of the memory the
-//! loader keeps for the kernel, only ever hold the kernel's own data (its
+//! loader leaves the kernel, only ever hold the kernel's own data (its
 //! heap and thread stacks). A program gets the frames past the guards.
 //!
 //! Attack: `kernel/src/zones.rs::no_program_frame_is_ever_within_the_guard_of_a_table`
 
-use core::fmt;
 use core::ops::Range;
+use core::{fmt, iter};
 
 use adkos_bootinfo::{MemoryKind, MemoryRegion, PAGE_SIZE};
 
-use crate::memory::{Frame, FrameAllocator, usable};
+use crate::memory::{Frame, FrameAllocator, WORD_BYTES, usable, words_for};
 use crate::process::RESERVE_PAGES;
 
 const MIB: u64 = 1 << 20;
 /// The zone starts and ends on this boundary, a word of the free map, so that
 /// the long runs an IOMMU takes from it fit whole.
 const ALIGN: u64 = MIB / 4;
-/// The narrowest and the widest guard. Two addresses in neighbouring rows of
-/// one DRAM bank are at most two row strides apart (a row's bytes times the
-/// banks, ranks and channels interleaved over it): 256 KiB to 2 MiB on the
-/// desktop and laptop memory whose mapping has been published.
-const GUARD: Range<u64> = 4 * MIB..32 * MIB;
-/// The guard is one part in this many of the usable memory, within [`GUARD`].
+/// The narrowest and the widest guard. A row stride, a DRAM row's bytes times
+/// the banks, ranks and channels interleaved over it, is at most 2 MiB on the
+/// desktop and laptop memory whose mapping has been published, so these are
+/// 2 and 16 rows or more.
+const GUARD_LEAST: u64 = 4 * MIB;
+const GUARD_MAX: u64 = 32 * MIB;
+/// The guard is one part in this many of the usable memory, from
+/// [`GUARD_LEAST`] to [`GUARD_MAX`].
 const GUARD_SHARE: u64 = 64;
 /// The zone is one part in this many of the usable memory, from
 /// [`TABLES_LEAST`] to [`TABLES_MAX`], and never less than one in
@@ -77,13 +79,8 @@ impl FreeFrames {
     /// The frames a program's charge can count on, the kernel's reserve
     /// included: the guards stand for the reserve as far as they reach.
     #[must_use]
-    pub const fn available(self) -> u64 {
-        let guard = if self.guard < RESERVE_PAGES {
-            self.guard
-        } else {
-            RESERVE_PAGES
-        };
-        self.program.saturating_add(guard)
+    pub fn available(self) -> u64 {
+        self.program.saturating_add(self.guard.min(RESERVE_PAGES))
     }
 
     /// The frames programs can take while the kernel keeps `kept` for its
@@ -97,45 +94,59 @@ impl FreeFrames {
 /// Where the table zone lies and how wide its guards are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
+    /// The free maps, right below the tables: a flipped bit there would hand
+    /// a frame out twice.
+    pub maps: Range<u64>,
     pub tables: Range<u64>,
     pub guard: u64,
 }
 
 impl Plan {
     /// Places the zone at the end of the highest usable region that holds it
-    /// with both its guards, past `storage`; a smaller zone if none does.
+    /// with the free maps and both guards. While none does, it tries half the
+    /// zone and half the guard, down to the narrowest.
     #[must_use]
-    pub fn of(regions: &[MemoryRegion], storage: &Range<u64>) -> Option<Self> {
+    pub fn of(regions: &[MemoryRegion]) -> Option<Self> {
         let total = usable(regions).fold(0_u64, |total, range| {
             total.saturating_add(range.end.saturating_sub(range.start))
         });
-        let guard = aligned(total / GUARD_SHARE).clamp(GUARD.start, GUARD.end);
-        let wanted = aligned(total / TABLES_SHARE)
+        let maps = words_for(regions)
+            .checked_mul(WORD_BYTES)?
+            .checked_mul(ZONE_MAPS as u64)?
+            .checked_next_multiple_of(PAGE_SIZE)?;
+        let guard = aligned(total / GUARD_SHARE).clamp(GUARD_LEAST, GUARD_MAX);
+        let tables = aligned(total / TABLES_SHARE)
             .clamp(TABLES_LEAST, TABLES_MAX)
             .max(aligned(total / TABLES_LEAST_SHARE));
-        core::iter::successors(Some(wanted), |size| Some(aligned(size / 2)))
-            .take_while(|&size| size > 0)
-            .find_map(|size| {
-                let tables = usable(regions)
-                    .filter_map(|range| {
-                        let end = aligned(range.end.checked_sub(guard)?);
-                        let start = end.checked_sub(size)?;
-                        let first = range.start.max(storage.end);
-                        (start.checked_sub(guard)? >= first).then_some(start..end)
+        (0..u64::BITS).find_map(|halvings| {
+            let size = aligned(tables >> halvings);
+            let guard = aligned(guard >> halvings).max(GUARD_LEAST);
+            if size == 0 {
+                return None;
+            }
+            usable(regions)
+                .filter_map(|range| {
+                    let end = aligned(range.end.checked_sub(guard)?);
+                    let start = end.checked_sub(size)?;
+                    let maps = start.checked_sub(maps)?..start;
+                    (maps.start.checked_sub(guard)? >= range.start).then_some(Self {
+                        maps,
+                        tables: start..end,
+                        guard,
                     })
-                    .max_by_key(|tables| tables.start)?;
-                Some(Self { tables, guard })
-            })
+                })
+                .max_by_key(|plan| plan.tables.start)
+        })
     }
 
-    /// The memory no program frame may lie in: the zone and what the loader
-    /// keeps for the kernel, each with its guards.
+    /// The memory no program frame may lie in: the zone, the free maps and
+    /// what the loader leaves the kernel, each with its guards.
     fn guarded<'a>(&'a self, regions: &'a [MemoryRegion]) -> impl Iterator<Item = Range<u64>> + 'a {
         regions
             .iter()
-            .filter(|region| region.kind == MemoryKind::Kernel)
+            .filter(|region| matches!(region.kind, MemoryKind::Kernel | MemoryKind::Bootloader))
             .map(|region| region.start..region.end())
-            .chain([self.tables.clone()])
+            .chain(iter::once(self.maps.start..self.tables.end))
             .map(|kept| kept.start.saturating_sub(self.guard)..kept.end.saturating_add(self.guard))
     }
 }
@@ -168,17 +179,12 @@ pub struct Zones<'a> {
 }
 
 impl<'a> Zones<'a> {
-    /// Splits the usable memory of `regions` outside `storage` by `plan`.
-    /// Each of `maps` has [`FrameAllocator::words`] words.
+    /// Splits the usable memory of `regions` by `plan`. Each of `maps`, which
+    /// the kernel keeps at `plan.maps`, has [`FrameAllocator::words`] words.
     #[must_use]
-    pub fn new(
-        regions: &[MemoryRegion],
-        maps: [&'a mut [u64]; ZONE_MAPS],
-        storage: &Range<u64>,
-        plan: &Plan,
-    ) -> Self {
+    pub fn new(regions: &[MemoryRegion], maps: [&'a mut [u64]; ZONE_MAPS], plan: &Plan) -> Self {
         let [program, guard, tables, guarded] = maps;
-        let mut program = FrameAllocator::new(regions, program, storage);
+        let mut program = FrameAllocator::new(regions, program, &plan.maps);
         let mut guard = FrameAllocator::empty(guard);
         let mut tables = FrameAllocator::empty(tables);
         program.give(&mut tables, &plan.tables);
@@ -281,18 +287,13 @@ mod tests {
         ]
     }
 
-    fn storage(regions: &[MemoryRegion]) -> Range<u64> {
-        FrameAllocator::storage(regions, ZONE_MAPS).unwrap()
-    }
-
     fn with_zones(regions: &[MemoryRegion], check: impl FnOnce(&mut Zones<'_>, &Plan)) {
-        let storage = storage(regions);
-        let plan = Plan::of(regions, &storage).unwrap();
+        let plan = Plan::of(regions).unwrap();
         let words = FrameAllocator::words(regions);
         let mut maps = vec![u64::MAX; words.saturating_mul(ZONE_MAPS)];
         let mut maps = maps.chunks_mut(words);
         let maps = core::array::from_fn(|_| maps.next().unwrap());
-        check(&mut Zones::new(regions, maps, &storage, &plan), &plan);
+        check(&mut Zones::new(regions, maps, &plan), &plan);
     }
 
     fn drain(zones: &mut Zones<'_>, purpose: Use) -> Vec<u64> {
@@ -307,6 +308,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "hands out every frame, which takes Miri minutes")]
     fn no_program_frame_is_ever_within_the_guard_of_a_table() {
         with_zones(&machine(), |zones, plan| {
             let free = zones.free_frames();
@@ -319,17 +321,20 @@ mod tests {
             let tables = drain(zones, Use::Table);
             assert_eq!(tables.len() as u64, free.tables);
             assert!(tables.iter().all(|table| plan.tables.contains(table)));
-            let kernel = 40 * MIB..42 * MIB;
+            let kernel = 40 * MIB..44 * MIB;
             for &frame in &programs {
                 for table in [
-                    plan.tables.start,
+                    plan.maps.start,
                     plan.tables.end - PAGE_SIZE,
                     kernel.start,
                     kernel.end - PAGE_SIZE,
                 ] {
                     assert!(apart(frame, table) >= plan.guard, "{frame:#x} {table:#x}");
                 }
-                assert!(!plan.tables.contains(&frame) && !kernel.contains(&frame));
+                assert!(
+                    !(plan.maps.start..plan.tables.end).contains(&frame)
+                        && !kernel.contains(&frame)
+                );
             }
             assert_eq!(zones.allocate_contiguous(1, Use::Program), None);
             assert_eq!(zones.allocate_large(), None);
@@ -339,6 +344,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "hands out every frame, which takes Miri minutes")]
     fn the_guards_hold_the_kernels_data_first_and_nothing_else() {
         with_zones(&machine(), |zones, _| {
             let free = zones.free_frames();
@@ -355,6 +361,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "hands out every frame, which takes Miri minutes")]
     fn freed_frames_go_back_to_the_zone_they_came_from() {
         with_zones(&machine(), |zones, _| {
             let free = zones.free_frames();
@@ -370,6 +377,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "hands out every frame, which takes Miri minutes")]
     fn an_empty_table_zone_refuses_tables_and_takes_nothing_else() {
         with_zones(&machine(), |zones, _| {
             let tables = drain(zones, Use::Table);
@@ -402,23 +410,27 @@ mod tests {
     #[test]
     fn the_zone_and_its_guards_grow_with_the_memory() {
         let sizes = |bytes| {
-            let plan = Plan::of(&[usable_region(MIB..MIB + bytes)], &(0..0)).unwrap();
+            let plan = Plan::of(&[usable_region(MIB..MIB + bytes)]).unwrap();
             (plan.tables.end - plan.tables.start, plan.guard)
         };
-        assert_eq!(sizes(64 * MIB), (5 * MIB / 2, 4 * MIB));
+        assert_eq!(
+            (TABLES_LEAST, GUARD_LEAST, GUARD_MAX),
+            (5 * MIB / 2, 4 * MIB, 32 * MIB)
+        );
+        assert_eq!(sizes(64 * MIB), (TABLES_LEAST, GUARD_LEAST));
         assert_eq!(sizes(512 * MIB), (16 * MIB, 8 * MIB));
-        assert_eq!(sizes(4 * GIB), (128 * MIB, 32 * MIB));
-        assert_eq!(sizes(1024 * GIB), (8 * GIB, 32 * MIB));
+        assert_eq!(sizes(4 * GIB), (128 * MIB, GUARD_MAX));
+        assert_eq!(sizes(1024 * GIB), (8 * GIB, GUARD_MAX));
         for bytes in [8 * GIB, 16 * GIB, 32 * GIB] {
-            assert_eq!(sizes(bytes), (TABLES_MAX, 32 * MIB));
+            assert_eq!(sizes(bytes), (TABLES_MAX, GUARD_MAX));
         }
         let absurd = (u64::MAX - MIB) & !(PAGE_SIZE - 1);
-        assert_eq!(sizes(absurd), (aligned(absurd / 128), 32 * MIB));
+        assert_eq!(sizes(absurd), (aligned(absurd / 128), GUARD_MAX));
     }
 
     #[test]
     fn the_zone_lies_in_the_highest_region_that_holds_it_with_its_guards() {
-        let plan = |regions: &[MemoryRegion]| Plan::of(regions, &storage(regions));
+        let plan = |regions: &[MemoryRegion]| Plan::of(regions);
         let low = usable_region(MIB..60 * MIB);
         let small = usable_region(70 * MIB..80 * MIB);
         assert!(plan(&[low, small]).unwrap().tables.end <= 56 * MIB);
@@ -428,15 +440,44 @@ mod tests {
         assert_eq!(plan(&[usable_region(MIB..9 * MIB + PAGE_SIZE)]), None);
         let least = plan(&[usable_region(MIB..10 * MIB)]).unwrap();
         assert!(least.tables.end - least.tables.start < TABLES_LEAST);
-        assert!(least.tables.start - least.guard >= MIB + PAGE_SIZE);
+        assert!(least.maps.start - least.guard >= MIB);
     }
 
     #[test]
-    fn the_zone_never_takes_the_free_maps() {
-        let regions = [usable_region(MIB..64 * MIB)];
-        let storage = MIB..50 * MIB;
-        let plan = Plan::of(&regions, &storage).unwrap();
-        assert!(plan.tables.start - plan.guard >= storage.end);
+    fn the_free_maps_lie_right_below_the_tables() {
+        let plan = Plan::of(&machine()).unwrap();
+        assert_eq!(plan.maps.end, plan.tables.start);
+        let bytes = words_for(&machine()) * WORD_BYTES * ZONE_MAPS as u64;
+        assert!(plan.maps.end - plan.maps.start >= bytes);
+        assert!(plan.maps.start.is_multiple_of(PAGE_SIZE));
+    }
+
+    #[test]
+    fn a_memory_in_small_pieces_still_gets_a_zone() {
+        let pieces = |mib: u64| {
+            let regions: Vec<_> = (0..32)
+                .map(|piece| (1 + piece * 256) * MIB)
+                .map(|start| usable_region(start..start + mib * MIB))
+                .collect();
+            Plan::of(&regions).map(|plan| (plan.tables.end - plan.tables.start, plan.guard))
+        };
+        assert_eq!(pieces(255), Some((255 * MIB / 2, 16 * MIB)));
+        assert_eq!(pieces(64), Some((16 * MIB, 8 * MIB)));
+        assert!(pieces(10).is_some_and(|(_, guard)| guard == GUARD_LEAST));
+        assert_eq!(pieces(8), None);
+    }
+
+    #[test]
+    fn sizes_round_down_to_the_alignment() {
+        for (bytes, whole) in [
+            (0, 0),
+            (ALIGN - 1, 0),
+            (ALIGN, ALIGN),
+            (2 * ALIGN - 1, ALIGN),
+            (3 * ALIGN, 3 * ALIGN),
+        ] {
+            assert_eq!(aligned(bytes), whole);
+        }
     }
 
     #[test]
@@ -457,6 +498,7 @@ mod tests {
     #[test]
     fn the_boot_line_gives_the_sizes_in_kibibytes() {
         let plan = Plan {
+            maps: 0..MIB,
             tables: MIB..3 * MIB,
             guard: 4 * MIB,
         };

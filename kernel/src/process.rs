@@ -452,10 +452,13 @@ struct Process<L: Locks> {
     /// programs it started.
     lent: u64,
     budget: u64,
-    /// The page tables it may hold, less those lent to the programs it
-    /// started. They come from the table zone all processes share, apart
-    /// from the pages of `budget`, so each has its own share of both.
+    /// The page tables it may hold or lend. They come from the table zone all
+    /// processes share, apart from the pages of `budget`.
     table_budget: u64,
+    /// Its page tables and IOMMU tables, as last counted by `admit`.
+    tables: u64,
+    /// Page tables lent to the programs it started.
+    lent_tables: u64,
     /// Pages of the address space it asked for: heap and DMA buffers.
     owned: u64,
     /// Pages held for it that it did not ask for, its image and its stack,
@@ -485,6 +488,13 @@ impl<L: Locks> Process<L> {
         self.messages = self.messages.saturating_sub(count);
         let kept = usize::try_from(self.messages).unwrap_or(usize::MAX);
         let _freed = self.spare.split_off(kept.min(self.spare.len()));
+    }
+
+    /// The page tables it may still take or lend.
+    const fn spare_tables(&self) -> u64 {
+        self.table_budget
+            .saturating_sub(self.lent_tables)
+            .saturating_sub(self.tables)
     }
 
     fn check_charges(&self) {
@@ -638,6 +648,8 @@ impl<L: Locks> System<L> {
                 lent: 0,
                 budget: quota.pages,
                 table_budget: quota.pages,
+                tables: 0,
+                lent_tables: 0,
                 owned: 0,
                 overhead: 0,
                 messages: quota.messages,

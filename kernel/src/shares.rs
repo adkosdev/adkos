@@ -20,7 +20,7 @@ const RECORD_PAGE_SHARE: u64 = process::RECORDS_PER_PAGE + 1;
 
 /// Page tables every service gets before the rest are split by weight: small
 /// services map as many separate ranges as large ones.
-const SERVICE_TABLES: u64 = 40;
+const SERVICE_TABLES: u64 = 64;
 
 /// Pages one page table maps.
 const PAGES_PER_TABLE: u64 = 512;

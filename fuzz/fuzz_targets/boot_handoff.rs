@@ -4,12 +4,12 @@
 //! and any pages the loader keeps for the kernel, which the firmware lists
 //! as loader memory like every page the loader allocates. The loader turns
 //! it into the kernel's map (`kernel_map`), and the kernel builds its frame
-//! allocator from that and hands frames out and takes them back. Nothing may
+//! zones from that and hands frames out and takes them back. Nothing may
 //! panic; the kernel's map must be sorted, merged and without overlaps, and
 //! leave no kept page free or reclaimable; the free map must lie in free
 //! memory; and no frame may be handed out twice, below 1 MiB, inside the
-//! allocator's own free map or inside memory that any descriptor says is not
-//! free.
+//! allocator's own free maps or inside memory that any descriptor says is not
+//! free, no table outside the table zone, and no program frame within a guard.
 //!
 //! The input is a header byte (the number of descriptors), then 6 bytes per
 //! descriptor (start page as 3 bytes, page count as 2 bytes, then a byte
@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use adkos_bootinfo::{MemoryKind, MemoryRegion, PAGE_SIZE, kernel_map};
-use adkos_kernel::FrameAllocator;
+use adkos_kernel::{FrameAllocator, Plan, Use, ZONE_MAPS, Zones};
 use libfuzzer_sys::fuzz_target;
 
 const KINDS: [MemoryKind; 8] = [
@@ -128,6 +128,26 @@ fn allowed(address: u64, firmware: &[MemoryRegion], forbidden: &[Range<u64>]) ->
         && !forbidden.iter().any(overlaps)
 }
 
+/// A table lies in the zone, and a program's frame a guard away from the
+/// zone, the free maps and the memory the loader leaves the kernel.
+fn check_guard(map: &[MemoryRegion], plan: &Plan, address: u64, purpose: Use) {
+    assert_eq!(plan.tables.contains(&address), purpose == Use::Table);
+    let away = |kept: Range<u64>| {
+        address + PAGE_SIZE + plan.guard <= kept.start || address >= kept.end + plan.guard
+    };
+    assert!(
+        purpose != Use::Program
+            || away(plan.maps.start..plan.tables.end)
+                && map
+                    .iter()
+                    .filter(|region| {
+                        matches!(region.kind, MemoryKind::Kernel | MemoryKind::Bootloader)
+                    })
+                    .all(|region| away(region.start..region.end())),
+        "program frame {address:#x} within the guard of {plan:?} in {map:?}"
+    );
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut data = data;
     let Some((firmware, kept)) = read_maps(&mut data) else {
@@ -147,41 +167,46 @@ fuzz_target!(|data: &[u8]| {
     check_sorted_apart_and_merged(map);
     check_kept(map, &kept);
 
-    let Some(storage) = FrameAllocator::storage(map, 1) else {
+    let Some(plan) = Plan::of(map) else {
         return;
     };
-    let mut free_map = vec![0; FrameAllocator::words(map)];
-    let mut allocator = FrameAllocator::new(map, &mut free_map, &storage);
+    let words = FrameAllocator::words(map).max(1);
+    let mut free_maps = vec![0; words * ZONE_MAPS];
+    let mut free_maps = free_maps.chunks_mut(words);
+    let free_maps = std::array::from_fn(|_| free_maps.next().unwrap());
+    let mut zones = Zones::new(map, free_maps, &plan);
     let mut forbidden: Vec<Range<u64>> = firmware
         .iter()
         .filter(|region| region.kind != MemoryKind::Usable)
         .map(|region| region.start..region.end())
         .collect();
-    for page in storage.clone().step_by(PAGE_SIZE as usize) {
+    for page in plan.maps.clone().step_by(PAGE_SIZE as usize) {
         assert!(
             allowed(page, &firmware, &forbidden),
             "free map at {page:#x} from {firmware:?}"
         );
     }
-    forbidden.push(storage);
+    forbidden.push(plan.maps.clone());
 
     let mut taken = BTreeSet::new();
     for &step in data.iter().take(MOST_STEPS) {
         if step < 0xc0 || taken.is_empty() {
-            let Some(frame) = allocator.allocate() else {
-                break;
+            let purpose = [Use::Program, Use::Kernel, Use::Table][usize::from(step) % 3];
+            let Some(frame) = zones.allocate(purpose) else {
+                continue;
             };
             let address = frame.address();
             assert!(
                 allowed(address, &firmware, &forbidden),
                 "frame {address:#x} handed out from {firmware:?} keeping {kept:?}"
             );
+            check_guard(map, &plan, address, purpose);
             assert!(taken.insert(address), "frame {address:#x} handed out twice");
         } else {
             let index = usize::from(step) % taken.len();
             let address = *taken.iter().nth(index).unwrap();
             taken.remove(&address);
-            allocator.free_address(address);
+            zones.free(address);
         }
     }
 });

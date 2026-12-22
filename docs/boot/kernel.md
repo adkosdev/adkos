@@ -96,27 +96,33 @@ them (Rowhammer), and a flip in a page table can hand it the machine. So
 
 - **The table zone**: one run of frames, near the top of the highest region
   of RAM that holds it. Every page table, for the kernel or a program, and
-  every IOMMU table comes from it, and nothing else does. It is one part in 32 of the
-  usable memory, from 2.5 MiB to 256 MiB, and never less than one in 128,
-  four times what maps all of it once in 4 KiB pages.
-- **The guards**: the frames within the guard distance of the zone, or of
-  the memory the loader keeps for the kernel (its image, its first page
-  tables and the IOMMU tables of the handover). Only the kernel's own data
+  every IOMMU table comes from it, and nothing else does. It is one part in
+  32 of the usable memory, from 2.5 MiB to 256 MiB, and never less than one
+  in 128, four times what maps all of it once in 4 KiB pages. The allocator's
+  own free maps lie right below it.
+- **The guards**: the frames within the guard distance of the zone and its
+  free maps, or of the memory the loader leaves the kernel (its image, its
+  first page tables, the IOMMU tables of the handover, the boot information
+  and the initrd, whose programs run from there). Only the kernel's own data
   goes there, its heap and thread stacks first of all, so the guards double
   as the 8 MiB the kernel keeps for itself. They are one part in 64 of the
   usable memory, from 4 MiB to 32 MiB, on each side.
 - **Everything else**, for programs, shared memory and DMA buffers.
 
-The boot log gives both sizes: `adkos: table zone=<KiB> KiB guard=<KiB> KiB`.
-When the zone is full, a mapping that needs a table fails; it never takes a
-frame from elsewhere. Debug builds stop if a page table ever lies outside
-the zone.
+A machine whose free memory lies in small pieces gets half the zone and half
+the guard, as often as it takes, but never less guard than 4 MiB; with no
+piece for that it stops with `adkos: no run of free memory holds the page
+tables and their guards`. The boot log gives both sizes:
+`adkos: table zone=<KiB> KiB guard=<KiB> KiB`. When the zone is full, a
+mapping that needs a table fails; it never takes a frame from elsewhere.
+Debug builds stop if a page table ever lies outside the zone.
 
-What the guard assumes: two addresses in neighbouring rows of a DRAM bank lie
-at most one row stride apart (the bytes of a row times the banks, ranks and
-channels interleaved over it), and a flip reaches at most two rows away. The strides published for desktop and laptop
-memory controllers go from 128 KiB to 2 MiB, so 32 MiB, on a machine with 2 GiB
-or more, is 16 rows or wider; 4 MiB, the least, is two. Where that does not hold, the guard is thinner or none:
+What the guard assumes: the rows of a DRAM bank that follow each other are at
+most one row stride apart (the bytes of a row times the banks, ranks and
+channels interleaved over it), and a flip reaches at most two rows away. The
+strides published for desktop and laptop memory controllers go up to 2 MiB,
+so 32 MiB, on a machine with 2 GiB or more, is 16 rows or more; 4 MiB, the
+least, is two. Where that does not hold, the guard is thinner or none:
 
 - a server that interleaves many channels, whose stride is larger;
 - a module that renumbers its rows inside: DDR4 mirrors some row address
@@ -124,9 +130,8 @@ or more, is 16 rows or wider; 4 MiB, the least, is two. Where that does not hold
 - a virtual machine whose host does not back its memory with one run of
   the host's.
 
-The guards keep programs away only from tables and from what the loader
-keeps. The kernel's heap and stacks may lie beside a program's rows once the
-guards are full, two programs' rows may touch, and a program can make the CPU
+The kernel's heap and stacks may lie beside a program's rows once the guards
+are full, two programs' rows may touch, and a program can make the CPU
 itself read its page tables over and over, which hammers table rows from
 inside the zone (PThammer). These stay in
 [Known debt](../debt.md#known-debt).
@@ -300,10 +305,11 @@ a code the program does not know reads as `Unknown`, never as a value.
   that maps memory needs room in that share for the tables it can add, one
   per 2 MiB, 1 GiB and 512 GiB it spans plus three, and twice that for a DMA
   buffer, whose IOMMU tables need as many. The kernel keeps 64 tables for
-  itself and those its own heap can need, gives every service 40 and splits
+  itself and those its own heap can need, gives every service 64 and splits
   the rest as it does memory; a program is lent the same part of its
-  parent's tables as of its budget, and at least 20 and one for every 8
-  pages of its budget, up to 52, while its parent has them. The
+  parent's tables as of its budget, or, if that is more, one for every 4
+  pages of its budget, up to 256 and to half of what its parent has left,
+  and never less than 20. The
   kernel splits the memory free at boot, less its 8 MiB reserve and the
   kernel heap the services' quotas can take, between them by weight, so
   their budgets never add up to more than was free: 8 for the shell, which lends from it to the programs it
@@ -333,7 +339,7 @@ a code the program does not know reads as `Unknown`, never as a value.
 - **Memory pressure.** `pressure` returns a handle (read, duplicate,
   transfer) that tells how tight memory is for the caller, or for a child
   through its process handle: `none`, `low` when the process has used three
-  quarters of its budget or less than 32 MiB is free, `critical` at fifteen
+  quarters of its budget or of its page tables or less than 32 MiB is free, `critical` at fifteen
   sixteenths or under 16 MiB free (`libs/abi::pressure`). `receive` on it
   gives the level as 8 bytes and acknowledges it; `wait` on it wakes when the
   level rises above the last one read, so a parent or supervisor learns before

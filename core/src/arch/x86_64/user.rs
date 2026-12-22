@@ -173,11 +173,10 @@ pub struct AddressSpace {
     root: u64,
     /// The root user code runs on, or zero without page table isolation.
     user_root: u64,
-    /// Frames held: its roots, every table under `root` and every frame it
-    /// owns (heap, large pages, owned physical mappings); borrowed device
-    /// frames are not counted.
-    allocated: u64,
-    /// How many of `allocated` are its roots and tables.
+    /// Every frame it owns (heap, large pages, owned physical mappings), its
+    /// tables apart; borrowed device frames are not counted.
+    pages: u64,
+    /// Its roots and every table under `root`.
     tables: u64,
     large: u64,
 }
@@ -211,7 +210,7 @@ impl AddressSpace {
         Some(Self {
             root,
             user_root,
-            allocated: if user_root == 0 { 1 } else { 2 },
+            pages: 0,
             tables: if user_root == 0 { 1 } else { 2 },
             large: 0,
         })
@@ -276,7 +275,6 @@ impl AddressSpace {
             allocated = allocated.saturating_add(1);
             Some(table)
         });
-        self.allocated = self.allocated.saturating_add(allocated);
         self.tables = self.tables.saturating_add(allocated);
         self.mirror(address);
         debug_assert!(allocated == 0 || self.top_entries().is_some());
@@ -285,7 +283,7 @@ impl AddressSpace {
 
     /// Pages this space owns, its page tables apart.
     pub const fn held(&self) -> u64 {
-        self.allocated.saturating_sub(self.tables)
+        self.pages
     }
 
     /// Its page tables, the roots included.
@@ -315,7 +313,7 @@ impl AddressSpace {
         }
         let frame = allocate()?;
         debug_assert!(crate::lies_in(frame, Use::Program));
-        self.allocated = self.allocated.saturating_add(1);
+        self.pages = self.pages.saturating_add(1);
         let writable = if writable { WRITABLE } else { 0 };
         let flags = writable | if executable { 0 } else { NO_EXECUTE };
         // SAFETY: the frame is fresh and owned by this space, mapped through the physical window.
@@ -355,7 +353,7 @@ impl AddressSpace {
             }
             *entry = physical | PRESENT | USER | WRITABLE | HUGE | NO_EXECUTE;
         }
-        self.allocated = self.allocated.saturating_add(LARGE / PAGE);
+        self.pages = self.pages.saturating_add(LARGE / PAGE);
         self.large = self.large.saturating_add(1);
         true
     }
@@ -559,7 +557,7 @@ impl AddressSpace {
                     (0..frames)
                         .for_each(|frame| free(first.saturating_add(frame.saturating_mul(PAGE))));
                 }
-                self.allocated = self.allocated.saturating_sub(frames);
+                self.pages = self.pages.saturating_sub(frames);
             }
             cursor = cursor.saturating_add(frames.saturating_mul(PAGE));
         }
@@ -613,7 +611,6 @@ impl AddressSpace {
             self.mirror(address);
             debug_assert!(self.top_entries().is_some());
             free(child);
-            self.allocated = self.allocated.saturating_sub(1);
             self.tables = self.tables.saturating_sub(1);
         }
     }
@@ -648,7 +645,7 @@ impl AddressSpace {
                 unsafe {
                     if owned {
                         (*table(frame).cast::<[u8; PAGE as usize]>()).fill(0);
-                        self.allocated = self.allocated.saturating_add(1);
+                        self.pages = self.pages.saturating_add(1);
                     }
                     *entry = frame | PRESENT | USER | access | kind | NO_EXECUTE;
                 }
@@ -663,7 +660,7 @@ impl AddressSpace {
             free(self.user_root);
             released = released.saturating_add(1);
         }
-        (self.allocated, released)
+        (self.pages.saturating_add(self.tables), released)
     }
 }
 

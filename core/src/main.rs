@@ -545,19 +545,16 @@ fn start_tpm(found: adkos_acpi::Tpm, memory: &[MemoryRegion]) -> Result<Tpm, &'s
 /// Splits the free memory of the machine into its zones, and says where the
 /// table zone lies. False if there is too little.
 fn start_frames(machine: &mut Machine, memory: &[MemoryRegion]) -> bool {
-    let Some(storage) = FrameAllocator::storage(memory, ZONE_MAPS) else {
-        return false;
-    };
-    let Some(plan) = Plan::of(memory, &storage) else {
+    let Some(plan) = Plan::of(memory) else {
         return false;
     };
     let words = FrameAllocator::words(memory);
-    let pointer = machine.direct_map::<u64>(storage.start);
-    // SAFETY: the storage range was reserved for the free maps and is mapped through the physical window.
+    let pointer = machine.direct_map::<u64>(plan.maps.start);
+    // SAFETY: the plan sets this range aside for the free maps, and it is mapped through the physical window.
     let maps = unsafe { core::slice::from_raw_parts_mut(pointer, words.saturating_mul(ZONE_MAPS)) };
     let mut maps = maps.chunks_mut(words.max(1));
     let maps = core::array::from_fn(|_| maps.next().unwrap_or_default());
-    let zones = Zones::new(memory, maps, &storage, &plan);
+    let zones = Zones::new(memory, maps, &plan);
     let _ = writeln!(machine, "{plan}");
     *FRAMES.lock() = Some(zones);
     true
@@ -692,7 +689,10 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         ""
     });
     if !start_frames(&mut machine, memory) {
-        let _ = writeln!(machine, "adkos: no memory for the frame allocator");
+        let _ = writeln!(
+            machine,
+            "adkos: no run of free memory holds the page tables and their guards"
+        );
         Arch::halt()
     }
     if !arch::share_kernel_half(allocate_table) {

@@ -394,8 +394,8 @@ PM timer, needs a loader of version 13 or later to time itself: an older one
 does not measure the TSC, and such a slot stops with `no timer`.
 
 Memory kinds: `Usable`, `Kernel` (its image, its first page tables and the
-IOMMU tables of the handover, which [the guards](kernel.md#physical-memory-zones)
-keep programs away from), `Bootloader` (reclaimable once the kernel no
+IOMMU tables of the handover; [the guards](kernel.md#physical-memory-zones)
+keep programs away from these and from the next kind), `Bootloader` (reclaimable once the kernel no
 longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
 `FirmwareRuntime`, `Reserved`, `Defective`.
 

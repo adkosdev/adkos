@@ -297,13 +297,13 @@ impl<L: Locks> System<L> {
         tables: u64,
     ) -> Result<(), Error> {
         let held = call.user.held();
-        let held_tables = call.user.tables();
-        self.admit(call.id, held, held_tables);
+        let counted = call.user.tables();
+        self.admit(call.id, held, counted);
         let free = call.user.stats().available;
         let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
         let used = process.used.saturating_add(pages);
         if used > process.budget
-            || (tables > 0 && held_tables.saturating_add(tables) > process.table_budget)
+            || tables > process.spare_tables()
             || free.saturating_sub(pages) < RESERVE_PAGES
         {
             let kind = "exceeded its memory budget";
@@ -343,7 +343,14 @@ impl<L: Locks> System<L> {
             .processes
             .get(id)
             .filter(|process| process.serial == serial)?;
-        Some(pressure_level(process.used, process.budget, free))
+        let tables = process.table_budget.saturating_sub(process.spare_tables());
+        Some(
+            pressure_level(process.used, process.budget, free).max(pressure_level(
+                tables,
+                process.table_budget,
+                free,
+            )),
+        )
     }
 
     pub(super) fn raised(&self, waiter: u32, target: (u32, u64), free: u64) -> bool {
@@ -395,8 +402,10 @@ impl<L: Locks> System<L> {
             .saturating_add(overhead)
             .saturating_sub(process.overhead);
         process.overhead = overhead;
+        process.tables = tables;
         process.check_charges();
-        process.used <= process.budget && tables <= process.table_budget
+        process.used <= process.budget
+            && tables.saturating_add(process.lent_tables) <= process.table_budget
     }
 
     fn refund(&mut self, id: u32, pages: u64) {

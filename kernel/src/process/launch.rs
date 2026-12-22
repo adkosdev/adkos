@@ -15,8 +15,8 @@ use super::{
     store,
 };
 
-/// The most tables past [`LEAST_TABLES`] a program is lent for being small.
-const MOST_SMALL_TABLES: u64 = 32;
+/// The most page tables a program is lent past its part of the caller's.
+pub(super) const MOST_SMALL_TABLES: u64 = 256;
 
 fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
     let first = call.user.read(address, 8).ok_or(Error::BadAddress)?;
@@ -156,18 +156,19 @@ impl<L: Locks> System<L> {
     }
 
     /// The page tables the caller lends a program it lends `pages` to: the
-    /// same part of its own share, but enough for a small program to use all
-    /// its pages, if the caller has them, and at least [`LEAST_TABLES`].
+    /// same part of its own share, or more for a small program, which maps
+    /// many small ranges, but then at most half of what the caller has left;
+    /// never less than [`LEAST_TABLES`].
     fn lendable_tables(
-        &self,
+        &mut self,
         call: &mut Call<'_, impl UserAccess>,
         pages: u64,
     ) -> Result<u64, Error> {
+        let tables = call.user.tables();
+        let held = call.user.held();
+        self.admit(call.id, held, tables);
         let caller = self.processes.get(call.id).ok_or(Error::BadHandle)?;
-        if caller.table_budget == UNBOUNDED {
-            return Ok(pages);
-        }
-        let remaining = caller.table_budget.saturating_sub(call.user.tables());
+        let remaining = caller.spare_tables();
         let part = u128::from(caller.table_budget)
             .saturating_mul(pages.into())
             .checked_div(caller.budget.into())
@@ -178,8 +179,8 @@ impl<L: Locks> System<L> {
             self.audit(call, kind, format_args!("{kind}"));
             return Err(Error::NoMemory);
         }
-        let enough = LEAST_TABLES.saturating_add((pages / 8).min(MOST_SMALL_TABLES));
-        Ok(part.max(enough).min(remaining))
+        let small = (pages / 4).min(MOST_SMALL_TABLES).min(remaining / 2);
+        Ok(part.max(small).clamp(LEAST_TABLES, remaining))
     }
 
     fn launch(
@@ -240,9 +241,7 @@ impl<L: Locks> System<L> {
         caller
             .handles
             .with(|handles| handles.lend(usize::try_from(quota.handles).unwrap_or(usize::MAX)));
-        if caller.table_budget != UNBOUNDED {
-            caller.table_budget = caller.table_budget.saturating_sub(tables);
-        }
+        caller.lent_tables = caller.lent_tables.saturating_add(tables);
         caller.lend_messages(lent.messages);
         caller.programs = caller.programs.saturating_sub(lent.programs);
         let owner = (call.id, caller.serial);
@@ -379,7 +378,7 @@ impl<L: Locks> System<L> {
             .get_mut(id)
             .filter(|process| process.serial == serial)
         {
-            process.table_budget = process.table_budget.saturating_add(tables);
+            process.lent_tables = process.lent_tables.saturating_sub(tables);
         }
     }
 
