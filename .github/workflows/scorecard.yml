@@ -1,5 +1,5 @@
 # OpenSSF Scorecard: rates the repository's supply-chain practices (pinned
-# actions, token permissions, branch protection, fuzzing, code review...)
+# actions, the token's rights, branch protection, fuzzing, code review...)
 # each week and after each push to main, shows the findings in code scanning
 # and publishes the score for the public badge. See docs/runner.md.
 name: scorecard
@@ -9,7 +9,7 @@ on:
     branches: [main]
   schedule:
     # Off the hour: GitHub delays or drops scheduled runs at busy times.
-    - cron: "41 4 * * 1"
+    - cron: "11 5 * * 1"
   branch_protection_rule:
 
 permissions:
