@@ -142,8 +142,9 @@ impl<L: Locks> System<L> {
         }
     }
 
-    /// Copies up to `len` bytes of a boot record from `offset` to `address`
-    /// and returns how many; 0 past its end. Through a DMA handle, copies
+    /// Copies up to `len` bytes of a boot record, or of the configuration
+    /// space of the caller's own device, from `offset` to `address` and
+    /// returns how many; 0 past its end. Through a DMA handle, copies
     /// instead, ignoring `offset`, the address of the next DMA of the
     /// caller's device that its IOMMU blocked, as 8 little-endian bytes, or
     /// nothing when there is none (see `UserAccess::blocked_dma`); `len`
@@ -161,7 +162,7 @@ impl<L: Locks> System<L> {
             .ok()
             .filter(|&len| len <= MAX_MESSAGE)
             .ok_or(Error::BadAddress)?;
-        let owned;
+        let (owned, config);
         let bytes = match object {
             Object::Record(Record::BootLog) => {
                 owned = call.user.log(offset, len);
@@ -169,6 +170,11 @@ impl<L: Locks> System<L> {
             }
             Object::Record(Record::EventLog) => part(self.event_log, offset, len),
             Object::Record(Record::Loader) => part(self.loader, offset, len),
+            Object::Record(Record::Config) => {
+                let device = self.device(call.id).ok_or(Error::WrongObject)?;
+                config = call.user.device_config(device);
+                part(&config, offset, len)
+            }
             Object::Dma => {
                 let device = self.device(call.id).ok_or(Error::WrongObject)?;
                 if len < size_of::<u64>() {

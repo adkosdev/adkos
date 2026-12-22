@@ -398,9 +398,10 @@ pub fn pressure_level(handle: u64) -> Result<u64, Error> {
     Ok(u64::from_le_bytes(level))
 }
 
-/// Copies bytes of a boot record (the boot log, the TPM event log or the
-/// loader) from `offset` into `buffer`, up to 4 KiB, through the record's
-/// handle, and returns how many; 0 at its end.
+/// Copies bytes of a record (the boot log, the TPM event log, the loader or
+/// the configuration space of the caller's device) from `offset` into
+/// `buffer`, up to 4 KiB, through the record's handle, and returns how many;
+/// 0 at its end.
 pub fn read_record(handle: u64, offset: u64, buffer: &mut [u8]) -> Result<usize, Error> {
     let len = checked(
         call::READ,
@@ -880,41 +881,56 @@ impl Registers {
         self.len
     }
 
-    fn register(&self, offset: usize) -> Option<*mut u32> {
-        (offset.is_multiple_of(4) && offset.checked_add(4)? <= self.len)
-            .then(|| self.base.wrapping_add(offset / 4))
+    /// The register of type `T` at `offset`, if it is aligned and lies
+    /// inside the mapping.
+    fn at<T>(&self, offset: usize) -> Option<*mut T> {
+        let size = size_of::<T>();
+        (offset.is_multiple_of(size) && offset.checked_add(size)? <= self.len)
+            .then(|| self.base.cast::<u8>().wrapping_add(offset).cast::<T>())
     }
 
-    fn byte(&self, offset: usize) -> Option<*mut u8> {
-        (offset < self.len).then(|| self.base.cast::<u8>().wrapping_add(offset))
+    /// Reads a register of one of the widths below, or none outside the
+    /// mapping.
+    fn load<T: Copy>(&self, offset: usize) -> Option<T> {
+        let register = self.at::<T>(offset)?;
+        // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the register is aligned and in bounds.
+        Some(unsafe { register.read_volatile() })
+    }
+
+    fn store<T>(&mut self, offset: usize, value: T) {
+        if let Some(register) = self.at::<T>(offset) {
+            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the register is aligned and in bounds.
+            unsafe { register.write_volatile(value) };
+        }
     }
 
     #[must_use]
     pub fn read_byte(&self, offset: usize) -> u8 {
-        // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is in bounds.
-        self.byte(offset)
-            .map_or(u8::MAX, |register| unsafe { register.read_volatile() })
+        self.load::<u8>(offset).unwrap_or(u8::MAX)
     }
 
     pub fn write_byte(&mut self, offset: usize, value: u8) {
-        if let Some(register) = self.byte(offset) {
-            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is in bounds.
-            unsafe { register.write_volatile(value) };
-        }
+        self.store(offset, value);
     }
 
+    /// The little-endian 16-bit register at `offset`.
+    #[must_use]
+    pub fn read_u16(&self, offset: usize) -> u16 {
+        self.load::<u16>(offset).map_or(u16::MAX, u16::from_le)
+    }
+
+    pub fn write_u16(&mut self, offset: usize, value: u16) {
+        self.store(offset, value.to_le());
+    }
+
+    /// The little-endian 32-bit register at `offset`.
     #[must_use]
     pub fn read(&self, offset: usize) -> u32 {
-        // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
-        self.register(offset)
-            .map_or(u32::MAX, |register| unsafe { register.read_volatile() })
+        self.load::<u32>(offset).map_or(u32::MAX, u32::from_le)
     }
 
     pub fn write(&mut self, offset: usize, value: u32) {
-        if let Some(register) = self.register(offset) {
-            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
-            unsafe { register.write_volatile(value) };
-        }
+        self.store(offset, value.to_le());
     }
 }
 
@@ -972,7 +988,8 @@ impl Patience {
     }
 
     /// A wait of `limit` milliseconds from the clock reading `now`.
-    const fn starting(limit: u64, now: u64) -> Self {
+    #[must_use]
+    pub const fn starting(limit: u64, now: u64) -> Self {
         Self {
             left: limit,
             last: now,
@@ -986,7 +1003,7 @@ impl Patience {
     }
 
     /// As [`Self::ran_out`], with the clock reading `now`.
-    fn ran_out_at(&mut self, now: u64) -> bool {
+    pub fn ran_out_at(&mut self, now: u64) -> bool {
         let spent = now.saturating_sub(self.last).min(LONGEST_STEP);
         self.last = now;
         self.left = self.left.saturating_sub(spent);

@@ -8,8 +8,8 @@
 use adkos_user::{
     Dma, Error, Patience,
     block::{self, Bus, Identity, SERIAL},
-    pause, port_read,
-    virtio::{self, DEVICE_WRITES, NEXT, Queue},
+    pause,
+    virtio::{DEVICE_WRITES, Device, NEXT, Queue},
 };
 
 adkos_user::entry!(main);
@@ -18,6 +18,7 @@ const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const CLIENT: u64 = 3;
+const CONFIG: u64 = 4;
 const READ: u32 = 0;
 const WRITE: u32 = 1;
 const FLUSH: u32 = 4;
@@ -28,13 +29,16 @@ const FEATURE_FLUSH: u32 = 1 << 9;
 const HEADER: usize = 0;
 const RESULT: usize = 16;
 const DATA: usize = 4096;
-const INTERRUPT: u64 = 4;
+const INTERRUPT: u64 = 5;
+/// The disk's capacity in 512-byte sectors, in its configuration.
+const CAPACITY: usize = 0;
 const LIMIT: u64 = 2000;
 /// Emptying a write cache can take far longer than one transfer.
 const FLUSH_LIMIT: u64 = 60_000;
 const PAUSE: u64 = 10;
 
 struct Disk {
+    device: Device,
     queue: Queue,
     buffer: Dma,
     line: Option<u64>,
@@ -47,12 +51,17 @@ struct Disk {
 
 impl Disk {
     fn open(interrupts: bool) -> Result<Self, Error> {
-        let features = virtio::begin(DEVICE, FEATURE_FLUSH)?;
-        let queue = Queue::open(DEVICE, MEMORY, 0, interrupts)?;
-        let buffer = Dma::allocate(MEMORY, 2)?;
-        virtio::ready(DEVICE)?;
+        let (device, (features, queue, buffer)) =
+            Device::open(DEVICE, CONFIG)?.set_up(|device| {
+                let features = device.begin(FEATURE_FLUSH)?;
+                let queue = Queue::open(device, MEMORY, 0, interrupts)?;
+                let buffer = Dma::allocate(MEMORY, 2)?;
+                device.ready();
+                Ok::<_, Error>((features, queue, buffer))
+            })?;
         let line = interrupts.then_some(INTERRUPT);
         Ok(Self {
+            device,
             queue,
             buffer,
             line,
@@ -74,12 +83,7 @@ impl Disk {
         } else {
             0
         };
-        let at = |offset: usize| {
-            self.buffer
-                .physical()
-                .checked_add(offset as u64)
-                .ok_or(Error::BadAddress)
-        };
+        let at = |offset: usize| self.buffer.bus(offset);
         let (header_at, data_at, result_at) = (at(HEADER)?, at(DATA)?, at(RESULT)?);
         let ready = self.buffer.write(HEADER, &header)
             && self.buffer.write(RESULT, &[0xff])
@@ -95,7 +99,7 @@ impl Disk {
         if !ready {
             return Err(Error::BadAddress);
         }
-        self.queue.offer(0)?;
+        self.queue.offer(&mut self.device, 0)?;
         let mut patience = Patience::new(if kind == FLUSH { FLUSH_LIMIT } else { LIMIT });
         loop {
             if self.queue.take().is_some() {
@@ -129,40 +133,37 @@ impl Disk {
 }
 
 fn main(argument: u64) -> u64 {
-    let code = serve(argument == 1);
-    if virtio::reset(DEVICE).is_err() {
+    let Ok(mut disk) = Disk::open(argument == 1) else {
+        return 1;
+    };
+    let code = serve(&mut disk);
+    if disk.device.reset().is_err() {
         return 6;
     }
     code
 }
 
-fn serve(interrupts: bool) -> u64 {
-    let Ok(mut disk) = Disk::open(interrupts) else {
-        return 1;
-    };
-    let capacity = virtio::config(interrupts);
-    let capacity = [capacity, capacity.saturating_add(4)]
-        .map(|offset| port_read(DEVICE, offset, 4).map(u64::from));
-    let [Ok(low), Ok(high)] = capacity else {
+fn serve(disk: &mut Disk) -> u64 {
+    let Ok(sectors) = disk.device.config_wide(CAPACITY) else {
         return 2;
     };
     let identity = disk.read_identity();
     let mut disk = Sized {
         disk,
-        sectors: high << 32 | low,
+        sectors,
         identity,
     };
     block::serve(&mut disk, "block", CONSOLE, CLIENT)
 }
 
 /// The device with what it reported once at start.
-struct Sized {
-    disk: Disk,
+struct Sized<'a> {
+    disk: &'a mut Disk,
     sectors: u64,
     identity: Identity,
 }
 
-impl block::Disk for Sized {
+impl block::Disk for Sized<'_> {
     fn sectors(&self) -> u64 {
         self.sectors
     }

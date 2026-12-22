@@ -114,6 +114,9 @@ impl UserAccess for Machine {
     fn blocked_dma(&mut self, _: Pci) -> Result<Option<u64>, Error> {
         Ok(Some(0x8_0000))
     }
+    fn device_config(&mut self, device: Pci) -> [u8; CONFIG_BYTES] {
+        [device.device; CONFIG_BYTES]
+    }
     fn write_frame(&mut self, _: u64, _: u64, _: &[u8]) {}
     fn map_heap(&mut self, _: u64) -> Option<u64> {
         Some(0x9000_0000)
@@ -282,6 +285,17 @@ fn a_loop_that_never_ends_in_the_first_rounds_is_cut() {
     paced(stuck_in_its_first_step, Duration::from_millis(200));
 }
 
+/// The objects the first fuzzed process holds besides its console and channel.
+const GRANTED: [Object; 7] = [
+    Object::Launcher,
+    Object::Namespace,
+    Object::Dma,
+    Object::Record(Record::BootLog),
+    Object::Record(Record::EventLog),
+    Object::Record(Record::Loader),
+    Object::Record(Record::Config),
+];
+
 #[test]
 fn random_system_calls_never_panic_or_leak() {
     finishes_rounds(|rounds| {
@@ -304,14 +318,7 @@ fn random_system_calls_never_panic_or_leak() {
         let [one, other] = system.channel();
         system.grant(a, one, Rights::ALL);
         system.grant(b, other, Rights::ALL);
-        for object in [
-            Object::Launcher,
-            Object::Namespace,
-            Object::Dma,
-            Object::Record(Record::BootLog),
-            Object::Record(Record::EventLog),
-            Object::Record(Record::Loader),
-        ] {
+        for object in GRANTED {
             system.grant(a, object, Rights::ALL);
         }
         let device = Pci {
