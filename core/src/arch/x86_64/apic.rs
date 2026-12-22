@@ -61,7 +61,7 @@ static TICKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(NO_ID) }; MAX_CPUS];
 
 #[derive(Debug, Clone, Copy)]
-pub struct Timer {
+pub struct TimerSetup {
     pub apic: &'static str,
     pub clock: &'static str,
     pub input_hz: u32,
@@ -119,7 +119,7 @@ pub fn start_timer(
     hz: u32,
     pm_timer: Option<PmTimer>,
     counter_hz: Option<u64>,
-) -> Result<Timer, &'static str> {
+) -> Result<TimerSetup, &'static str> {
     mask_legacy_pic();
     let apic = enable(physical_offset)?;
     prepare();
@@ -135,7 +135,7 @@ pub fn start_timer(
     );
     super::usage::start(hz);
     start_periodic();
-    Ok(Timer {
+    Ok(TimerSetup {
         apic,
         clock,
         input_hz: per_calibration.saturating_mul(CALIBRATION_HZ),

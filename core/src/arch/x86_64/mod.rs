@@ -20,6 +20,7 @@ mod serial;
 mod smp;
 mod speculation;
 mod steal;
+mod timer;
 mod trampoline;
 mod tsc;
 mod usage;
@@ -32,9 +33,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use adkos_kernel::Fault;
 pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, kick, message_address,
-    start_timer, ticking_cpus, ticks, wait_for_interrupt, x2apic,
+    start_timer, wait_for_interrupt, x2apic,
 };
-pub use clock::{milliseconds, start as start_clock};
+pub use clock::start as start_clock;
 pub use context::{enable_interrupts, initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use ioapic::{chipset_registers, keep_routing, route_legacy};
@@ -48,7 +49,6 @@ pub use speculation::{
 pub use steal::start as start_stolen_time;
 pub use trampoline::set_thread_top as set_kernel_stack;
 pub use tsc::rate as counter_rate;
-pub use usage::usage;
 pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
 
 /// `x86_64`, the architecture the kernel is built for: the type that
@@ -218,7 +218,7 @@ pub fn cpu_brand() -> Option<[u8; 48]> {
     Some(brand)
 }
 
-pub fn timestamp() -> u64 {
+fn timestamp() -> u64 {
     // SAFETY: RDTSC exists on every x86_64 CPU and has no side effects.
     unsafe { core::arch::x86_64::_rdtsc() }
 }
@@ -481,17 +481,20 @@ fn unmap_page(virtual_address: u64) -> bool {
     true
 }
 
+/// Disables interrupts and says whether they were on. Like
+/// `restore_interrupts`, it is a compiler barrier: memory accesses inside
+/// the section it opens stay inside it.
 pub fn disable_interrupts() -> bool {
     let flags: u64;
     // SAFETY: reading the flags and disabling interrupts has no other effect.
-    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem)) };
+    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
     flags & INTERRUPT_FLAG != 0
 }
 
 pub fn restore_interrupts(enabled: bool) {
     if enabled {
         // SAFETY: interrupts were enabled before the matching `disable_interrupts`.
-        unsafe { asm!("sti", options(nomem, nostack)) };
+        unsafe { asm!("sti", options(nostack)) };
     }
 }
 

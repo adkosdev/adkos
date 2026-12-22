@@ -106,7 +106,7 @@ impl Card {
         let transmit = Queue::open(DEVICE, MEMORY, 1, interrupts).step("queues")?;
         let slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
         let outgoing = Dma::allocate(MEMORY, 1).step("memory")?;
-        let count = u16::try_from(slots.len / SLOT)
+        let count = u16::try_from(slots.len() / SLOT)
             .map_err(|_| Error::BadAddress)
             .step("memory")?
             .min(receive.size());
@@ -137,7 +137,7 @@ impl Card {
             .checked_add(frame.len())
             .and_then(|len| u32::try_from(len).ok())
             .ok_or(Error::BadAddress)?;
-        let physical = self.outgoing.physical;
+        let physical = self.outgoing.physical();
         if !(self.outgoing.write(0, &[0; HEADER])
             && self.outgoing.write(HEADER, frame)
             && self.transmit.describe(0, physical, len, 0))

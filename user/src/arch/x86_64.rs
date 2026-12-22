@@ -18,7 +18,7 @@ pub fn barrier() {
 }
 
 /// Enters the kernel with system call `number` and its four arguments.
-pub fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
+pub(crate) fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
     let result;
     // SAFETY: the kernel checks every argument and only touches memory of this process that it validated first.
     unsafe {

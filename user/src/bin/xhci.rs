@@ -243,7 +243,7 @@ fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
 
 /// The physical address of offset `at` in `memory`.
 const fn bus_address(memory: &Dma, at: usize) -> u64 {
-    memory.physical.saturating_add(at as u64)
+    memory.physical().saturating_add(at as u64)
 }
 
 /// The `pages` scratchpad pages the controller asks for, in allocations of
@@ -395,7 +395,7 @@ impl Controller {
         self.halt_and_reset()?;
         if !scratch.is_empty() {
             let pages = scratch.iter().flat_map(|buffer| {
-                (0..buffer.len)
+                (0..buffer.len())
                     .step_by(PAGE)
                     .map(|page| bus_address(buffer, page))
             });
@@ -602,7 +602,7 @@ impl Controller {
         put(
             &mut self.memory,
             SLOTS_AT.saturating_add((slot as usize).saturating_mul(8)),
-            &memory.physical.to_le_bytes(),
+            &memory.physical().to_le_bytes(),
         )?;
         let packet = match place.speed {
             HIGH_SPEED => 64,

@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 24;
+pub const VERSION: u64 = 25;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
@@ -30,6 +30,8 @@ pub mod call {
     pub const SEND: u64 = 5;
     pub const RECEIVE: u64 = 6;
     pub const YIELD: u64 = 7;
+    /// Maps the object behind a handle; the fourth argument names the kind
+    /// expected there (`map`), and another kind is `WrongObject`.
     pub const MAP: u64 = 8;
     pub const DESCRIBE: u64 = 9;
     pub const PORT_IN: u64 = 10;
@@ -71,7 +73,7 @@ pub mod call {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT => 0,
             EXIT | CLOSE | ALLOCATE | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
             DESCRIBE | ENTROPY | FREE => 2,
-            WRITE | DUPLICATE | MAP | PORT_IN | WAIT => 3,
+            WRITE | DUPLICATE | PORT_IN | WAIT => 3,
             _ => 4,
         }
     }
@@ -332,6 +334,18 @@ pub mod process {
             }
         }
     }
+}
+
+/// The kind of object `MAP`'s fourth argument expects behind its handle;
+/// the call fails with `WrongObject` when the handle holds another kind, so
+/// a caller that trusts what `MAP` reports about the object cannot be handed
+/// a different one. `ANY` maps whatever the handle holds.
+pub mod map {
+    pub const ANY: u64 = 0;
+    pub const DISPLAY: u64 = 1;
+    pub const REGISTERS: u64 = 2;
+    pub const DMA: u64 = 3;
+    pub const MEMORY: u64 = 4;
 }
 
 pub mod display {
