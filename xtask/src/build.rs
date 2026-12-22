@@ -226,8 +226,7 @@ pub fn cargo() -> Command {
     command
 }
 
-/// The heap a process of a mutant's build or tests may hold on Linux, in
-/// KiB. The workspace's builds and tests all pass within it; a mutant that
+/// The heap a process that runs a mutant may hold on Linux, in KiB. The workspace's builds and tests all pass within it; a mutant that
 /// turns a bound into a loop that allocates, or doubles a limit a test
 /// fills, stops at this cap and fails alone, instead of filling the runner's
 /// memory until the runner is lost and its log with it.

@@ -7,8 +7,10 @@
 //! proves nothing, and so does one whose tests already fail on the code as
 //! it is. Only limits of the base's code (`limits::SOURCES`) are mutated,
 //! and never in the modules kept for tests, which must see the limit
-//! itself. Tests stopped by a signal, such as a lack of memory, prove
-//! nothing either.
+//! itself. The tests run with their heap capped, so that a test that fills
+//! a doubled limit cannot take the machine's memory; one that stops at the
+//! cap fails like any other, so a mutant whose only effect is to ask for
+//! more memory than the cap counts as killed (see Known debt).
 //!
 //! Uses are found by name. Where another package declares a constant of the
 //! same name, its package, the files that import it and the paths through
@@ -313,7 +315,7 @@ fn refused_build(errors: &str) -> Outcome {
 }
 
 /// The tests of a row, with their heap capped: a test that fills a limit
-/// asks for twice the memory once the limit is doubled.
+/// asks for twice the memory once the limit is doubled, and fails at the cap.
 fn test_command(package: &str, functions: &[String]) -> Command {
     let mut command = build::cargo_with_capped_heap();
     command
