@@ -23,7 +23,7 @@ unsafe impl Source for Pages {
     fn pages(&mut self, count: usize) -> Option<NonNull<u8>> {
         let used: usize = self.given.iter().map(|&(_, pages)| pages).sum();
         if used.checked_add(count)? > self.limit {
-            self.refused += 1;
+            self.refused = self.refused.saturating_add(1);
             return None;
         }
         let layout = Layout::from_size_align(count.checked_mul(PAGE)?, PAGE).ok()?;
