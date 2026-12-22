@@ -66,7 +66,8 @@ behind it. The scenarios under KASAN, coverage, the full Miri, Loom, timing and 
 run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
 and a full `ci-full` takes about 20 of them, so running it on every push of
-every pull request left jobs waiting longer than they ran. The nightly
+every pull request left jobs waiting longer than they ran. Outside pull requests every job asks for its runner as the run starts,
+and cancelling a run frees its runners: only the summary job outlives it. The nightly
 schedule runs `ci-full` on `main` and saves the caches that every other run
 reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
 same command and runs only on the schedule and by hand. In the queue the timing check runs only when the change touches what the timed primitives are built from (see [Known debt](debt.md#known-debt)).
