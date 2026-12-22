@@ -11,7 +11,7 @@ use crate::{AFTER_FIRST_UNLOCK, KEY, Secret, UNLOCKED, seal_file};
 const RANDOM: [u8; FILE_RANDOM] = [5; FILE_RANDOM];
 const ANA: (&str, &str) = ("ana", "note");
 
-fn no_random() -> Result<[u8; FILE_RANDOM], Failure> {
+fn no_random() -> Result<Secret<[u8; FILE_RANDOM]>, Failure> {
     Err("no random")
 }
 
@@ -52,7 +52,10 @@ fn unlocked(names: &[&str]) -> Keyring {
 #[test]
 fn an_item_opens_to_what_was_stored() {
     let (files, keys) = (Memory::default(), unlocked(&["ana"]));
-    let size = store(&files, &keys, ANA, (b"hello", UNLOCKED), || Ok(RANDOM)).unwrap();
+    let size = store(&files, &keys, ANA, (b"hello", UNLOCKED), || {
+        Ok(Secret::new(RANDOM))
+    })
+    .unwrap();
     assert_eq!(files.raw(ANA).len(), size);
     assert_eq!(load(&files, &keys, ANA), Ok((UNLOCKED, b"hello".to_vec())));
 }
@@ -60,19 +63,24 @@ fn an_item_opens_to_what_was_stored() {
 #[test]
 fn a_locked_account_opens_only_kept_items() {
     let (files, mut keys) = (Memory::default(), unlocked(&["ana"]));
-    store(&files, &keys, ANA, (b"open", UNLOCKED), || Ok(RANDOM)).unwrap();
+    store(&files, &keys, ANA, (b"open", UNLOCKED), || {
+        Ok(Secret::new(RANDOM))
+    })
+    .unwrap();
     store(
         &files,
         &keys,
         ("ana", "kept"),
         (b"kept", AFTER_FIRST_UNLOCK),
-        || Ok(RANDOM),
+        || Ok(Secret::new(RANDOM)),
     )
     .unwrap();
     keys.lock("ana");
     assert_eq!(load(&files, &keys, ANA), Err(LOCKED));
     assert_eq!(
-        store(&files, &keys, ANA, (b"new", UNLOCKED), || Ok(RANDOM)),
+        store(&files, &keys, ANA, (b"new", UNLOCKED), || Ok(Secret::new(
+            RANDOM
+        ))),
         Err(LOCKED)
     );
     assert_eq!(
@@ -88,11 +96,16 @@ fn a_text_past_the_limit_is_not_stored() {
     let (files, keys) = (Memory::default(), unlocked(&["ana"]));
     let long = vec![1; MAX_ITEM + 1];
     assert_eq!(
-        store(&files, &keys, ANA, (&long, UNLOCKED), || Ok(RANDOM)),
+        store(&files, &keys, ANA, (&long, UNLOCKED), || Ok(Secret::new(
+            RANDOM
+        ))),
         Err(TOO_LARGE)
     );
     assert_eq!(files.read(&path("ana", "note").unwrap()), Err(NOT_FOUND));
-    store(&files, &keys, ANA, (&long[1..], UNLOCKED), || Ok(RANDOM)).unwrap();
+    store(&files, &keys, ANA, (&long[1..], UNLOCKED), || {
+        Ok(Secret::new(RANDOM))
+    })
+    .unwrap();
 }
 
 #[test]
@@ -105,7 +118,9 @@ fn a_name_that_could_leave_the_directory_is_refused() {
         ("ana", "a/b"),
     ] {
         assert_eq!(
-            store(&files, &keys, pair, (b"x", UNLOCKED), || Ok(RANDOM)),
+            store(&files, &keys, pair, (b"x", UNLOCKED), || Ok(Secret::new(
+                RANDOM
+            ))),
             Err(BAD_NAME)
         );
         assert_eq!(load(&files, &keys, pair), Err(BAD_NAME));
@@ -116,7 +131,10 @@ fn a_name_that_could_leave_the_directory_is_refused() {
 #[test]
 fn a_changed_class_byte_opens_nothing() {
     let (files, keys) = (Memory::default(), unlocked(&["ana"]));
-    store(&files, &keys, ANA, (b"secret", UNLOCKED), || Ok(RANDOM)).unwrap();
+    store(&files, &keys, ANA, (b"secret", UNLOCKED), || {
+        Ok(Secret::new(RANDOM))
+    })
+    .unwrap();
     let mut raw = files.raw(ANA);
     raw[0] = AFTER_FIRST_UNLOCK;
     files.put(ANA, &raw);
@@ -132,7 +150,7 @@ fn a_changed_class_byte_opens_nothing() {
 fn an_item_moved_to_another_name_or_account_opens_nothing() {
     let (files, keys) = (Memory::default(), unlocked(&["ana", "bo"]));
     store(&files, &keys, ANA, (b"secret", AFTER_FIRST_UNLOCK), || {
-        Ok(RANDOM)
+        Ok(Secret::new(RANDOM))
     })
     .unwrap();
     let raw = files.raw(ANA);
@@ -146,37 +164,47 @@ fn an_item_moved_to_another_name_or_account_opens_nothing() {
 fn a_write_grows_the_item_and_keeps_its_class() {
     let (files, keys) = (Memory::default(), unlocked(&["ana"]));
     store(&files, &keys, ANA, (b"abc", AFTER_FIRST_UNLOCK), || {
-        Ok(RANDOM)
+        Ok(Secret::new(RANDOM))
     })
     .unwrap();
-    write_at(&files, &keys, ANA, (1, b"XYZ"), || Ok(RANDOM)).unwrap();
+    write_at(&files, &keys, ANA, (1, b"XYZ"), || Ok(Secret::new(RANDOM))).unwrap();
     assert_eq!(
         load(&files, &keys, ANA),
         Ok((AFTER_FIRST_UNLOCK, b"aXYZ".to_vec()))
     );
-    write_at(&files, &keys, ANA, (4, b"!"), || Ok(RANDOM)).unwrap();
+    write_at(&files, &keys, ANA, (4, b"!"), || Ok(Secret::new(RANDOM))).unwrap();
     assert_eq!(load(&files, &keys, ANA).unwrap().1, b"aXYZ!");
 }
 
 #[test]
 fn a_write_past_the_end_or_the_limit_changes_nothing() {
     let (files, keys) = (Memory::default(), unlocked(&["ana"]));
-    store(&files, &keys, ANA, (b"abc", UNLOCKED), || Ok(RANDOM)).unwrap();
+    store(&files, &keys, ANA, (b"abc", UNLOCKED), || {
+        Ok(Secret::new(RANDOM))
+    })
+    .unwrap();
     let before = files.raw(ANA);
     assert_eq!(
-        write_at(&files, &keys, ANA, (4, b"x"), || Ok(RANDOM)),
+        write_at(&files, &keys, ANA, (4, b"x"), || Ok(Secret::new(RANDOM))),
         Err(PAST_THE_END)
     );
     assert_eq!(
-        write_at(&files, &keys, ANA, (3, &[0; MAX_ITEM]), || Ok(RANDOM)),
+        write_at(&files, &keys, ANA, (3, &[0; MAX_ITEM]), || Ok(Secret::new(
+            RANDOM
+        ))),
         Err(TOO_LARGE)
     );
     assert_eq!(
-        write_at(&files, &keys, ANA, (usize::MAX, b"x"), || Ok(RANDOM)),
+        write_at(&files, &keys, ANA, (usize::MAX, b"x"), || Ok(Secret::new(
+            RANDOM
+        ))),
         Err(PAST_THE_END)
     );
     assert_eq!(files.raw(ANA), before);
-    write_at(&files, &keys, ANA, (3, &[0; MAX_ITEM - 3]), || Ok(RANDOM)).unwrap();
+    write_at(&files, &keys, ANA, (3, &[0; MAX_ITEM - 3]), || {
+        Ok(Secret::new(RANDOM))
+    })
+    .unwrap();
 }
 
 #[test]
@@ -209,7 +237,10 @@ fn randomness_is_drawn_only_after_every_check() {
         store(&files, &keys, ANA, (&long, UNLOCKED), no_random),
         Err(TOO_LARGE)
     );
-    store(&files, &keys, ANA, (b"abc", UNLOCKED), || Ok(RANDOM)).unwrap();
+    store(&files, &keys, ANA, (b"abc", UNLOCKED), || {
+        Ok(Secret::new(RANDOM))
+    })
+    .unwrap();
     assert_eq!(
         write_at(&files, &keys, ANA, (4, b"x"), no_random),
         Err(PAST_THE_END)

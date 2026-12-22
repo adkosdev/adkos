@@ -1382,11 +1382,8 @@ impl Service {
         random(&mut self.tpm)
     }
 
-    /// A random secret, filled in place.
     fn random_secret<const N: usize>(&mut self) -> Result<Secret<[u8; N]>, Failure> {
-        let mut secret = Secret::new([0; N]);
-        fill_random(&mut self.tpm, secret.expose_mut())?;
-        Ok(secret)
+        random_secret(&mut self.tpm)
     }
 
     /// A copy of the machine secret, or why accounts cannot use it.
@@ -2780,7 +2777,7 @@ impl Service {
                     &self.keys,
                     at,
                     (offset, write.text.0.as_bytes()),
-                    || random(&mut self.tpm),
+                    || random_secret(&mut self.tpm),
                 )
                 .map(Answer::Sealed)
             }
@@ -2790,7 +2787,9 @@ impl Service {
     }
 
     fn store(&mut self, at: (&str, &str), text: (&[u8], u8)) -> Result<usize, Failure> {
-        items::store(&self.files, &self.keys, at, text, || random(&mut self.tpm))
+        items::store(&self.files, &self.keys, at, text, || {
+            random_secret(&mut self.tpm)
+        })
     }
 
     /// Unlocks account `name` with `key` and answers the far end of a new
@@ -3042,6 +3041,13 @@ fn random<const N: usize>(tpm: &mut Option<Tpm>) -> Result<[u8; N], Failure> {
     let mut bytes = [0; N];
     fill_random(tpm, &mut bytes)?;
     Ok(bytes)
+}
+
+/// A random secret, filled in place.
+fn random_secret<const N: usize>(tpm: &mut Option<Tpm>) -> Result<Secret<[u8; N]>, Failure> {
+    let mut secret = Secret::new([0; N]);
+    fill_random(tpm, secret.expose_mut())?;
+    Ok(secret)
 }
 
 /// Fills `bytes` from the kernel and mixes in the TPM's randomness.

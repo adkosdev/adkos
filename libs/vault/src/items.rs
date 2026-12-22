@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use crate::account::{BAD_NAME, Failure, ROOT, Store, TAMPERED, valid};
 use crate::keyring::Keyring;
-use crate::{FILE_RANDOM, open_file, seal_file};
+use crate::{FILE_RANDOM, Secret, open_file, seal_file};
 
 /// The longest text an item holds, small enough that one reply carries it.
 pub const MAX_ITEM: usize = 256;
@@ -38,7 +38,7 @@ pub fn store(
     keys: &Keyring,
     (name, item): (&str, &str),
     (text, class): (&[u8], u8),
-    random: impl FnOnce() -> Result<[u8; FILE_RANDOM], Failure>,
+    random: impl FnOnce() -> Result<Secret<[u8; FILE_RANDOM]>, Failure>,
 ) -> Result<usize, Failure> {
     let path = path(name, item)?;
     if text.len() > MAX_ITEM {
@@ -47,7 +47,7 @@ pub fn store(
     let key = keys.class_key(name, class)?;
     let sealed = [
         &[class][..],
-        &seal_file(key.expose(), item, &random()?, text),
+        &seal_file(key.expose(), item, random()?.expose(), text),
     ]
     .concat();
     files.write(&path, &sealed)?;
@@ -79,7 +79,7 @@ pub fn write_at(
     keys: &Keyring,
     (name, item): (&str, &str),
     (offset, bytes): (usize, &[u8]),
-    random: impl FnOnce() -> Result<[u8; FILE_RANDOM], Failure>,
+    random: impl FnOnce() -> Result<Secret<[u8; FILE_RANDOM]>, Failure>,
 ) -> Result<usize, Failure> {
     let (class, mut text) = load(files, keys, (name, item))?;
     if offset > text.len() {

@@ -2,10 +2,6 @@
 //! mutants
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
-#![allow(
-    clippy::disallowed_types,
-    reason = "moving its secrets to adkos_crypto::Secret"
-)]
 #![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
@@ -19,6 +15,7 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_console::{Editor, MAX_LINE, printable};
+use adkos_crypto::Secret;
 use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
@@ -39,7 +36,7 @@ use adkos_user::{
     clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen, send,
     sleep, socket, spawn, wait, wait_any, write,
 };
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 adkos_user::entry!(main);
 
@@ -65,14 +62,14 @@ const _: () = assert!(files::MAX_PATH == file::MAX_PATH);
 const SECTOR: u64 = adkos_protocols::block::SECTOR as u64;
 
 /// A buffer for a line typed at a secret prompt, wiped when dropped.
-fn secret_line() -> Zeroizing<[u8; LINE]> {
-    Zeroizing::new([0; LINE])
+fn secret_line() -> Secret<[u8; LINE]> {
+    Secret::new([0; LINE])
 }
 
 /// A buffer for a reply that may carry a secret (a recovery key, a code or
 /// an item's text), wiped when dropped.
-fn wiped_reply() -> Zeroizing<[u8; MAX_MESSAGE]> {
-    Zeroizing::new([0; MAX_MESSAGE])
+fn wiped_reply() -> Secret<[u8; MAX_MESSAGE]> {
+    Secret::new([0; MAX_MESSAGE])
 }
 
 struct Console {
@@ -1788,10 +1785,10 @@ fn open_disk(console: &mut Console) -> fmt::Result {
 fn ask_secret<'l>(
     console: &mut Console,
     prompt: fmt::Arguments<'_>,
-    line: &'l mut [u8; LINE],
+    line: &'l mut Secret<[u8; LINE]>,
 ) -> Result<&'l str, fmt::Error> {
     writeln!(console, "{prompt}")?;
-    ask_line(line, false)
+    ask_line(line.expose_mut(), false)
 }
 
 /// Asks for a new password twice, so that a typing mistake cannot lock the
@@ -1799,8 +1796,8 @@ fn ask_secret<'l>(
 fn ask_new<'l>(
     console: &mut Console,
     prompt: fmt::Arguments<'_>,
-    new: &'l mut [u8; LINE],
-    again: &mut [u8; LINE],
+    new: &'l mut Secret<[u8; LINE]>,
+    again: &mut Secret<[u8; LINE]>,
 ) -> Result<Option<&'l str>, fmt::Error> {
     let new = ask_secret(console, prompt, new)?;
     let again = ask_secret(console, format_args!("type it again:"), again)?;
@@ -1832,8 +1829,9 @@ fn set_up_disk(console: &mut Console) -> fmt::Result {
             .with_name(Text(name))
             .with_password(Text(password)),
     );
-    let (mut reply, mut slot) = (wiped_reply(), 0);
-    match accounts::call::<accounts::SetupResponse<'_>>(USERS, &request, &mut reply, &mut slot) {
+    let mut buffer = wiped_reply();
+    let (reply, mut slot) = (buffer.expose_mut(), 0);
+    match accounts::call::<accounts::SetupResponse<'_>>(USERS, &request, reply, &mut slot) {
         Ok(set) => {
             if set.account.0.is_empty() {
                 writeln!(console, "error: {name} not created")?;
@@ -1851,11 +1849,12 @@ fn set_up_disk(console: &mut Console) -> fmt::Result {
 fn start_disk(console: &mut Console) -> fmt::Result {
     writeln!(console, "disk locked: type its password or recovery code")?;
     let mut line = secret_line();
-    let secret = ask_line(&mut line, false)?;
+    let secret = ask_line(line.expose_mut(), false)?;
     let request =
         accounts::Request::Start(accounts::StartRequest::default().with_secret(Text(secret)));
-    let (mut reply, mut slot) = (wiped_reply(), 0);
-    match accounts::call::<accounts::StartResponse>(USERS, &request, &mut reply, &mut slot) {
+    let mut buffer = wiped_reply();
+    let (reply, mut slot) = (buffer.expose_mut(), 0);
+    match accounts::call::<accounts::StartResponse>(USERS, &request, reply, &mut slot) {
         Ok(_) => writeln!(console, "disk open"),
         Err(accounts::Fault::Failed(accounts::Failure::Reseal)) => reseal_disk(console),
         Err(fault) => refused(fault, console),
@@ -1886,8 +1885,9 @@ fn reseal_disk(console: &mut Console) -> fmt::Result {
             .with_code(Text(code))
             .with_password(Text(password)),
     );
-    let (mut reply, mut slot) = (wiped_reply(), 0);
-    match accounts::call::<accounts::ResealResponse<'_>>(USERS, &request, &mut reply, &mut slot) {
+    let mut buffer = wiped_reply();
+    let (reply, mut slot) = (buffer.expose_mut(), 0);
+    match accounts::call::<accounts::ResealResponse<'_>>(USERS, &request, reply, &mut slot) {
         Ok(_) => writeln!(console, "disk open and sealed again"),
         Err(fault) => refused(fault, console),
     }
@@ -2143,17 +2143,17 @@ fn log(line: fmt::Arguments<'_>) -> fmt::Result {
 /// A hidden line only moves the screen to the next row when it ends, and
 /// its echo is never kept.
 fn edit(editor: &mut Editor, shown: bool) -> Option<()> {
-    let mut echo = Zeroizing::new(Vec::with_capacity(4 * LINE));
+    let mut echo = Secret::new(Vec::with_capacity(4 * LINE));
     loop {
         let key = input::receive(INPUT).ok()?;
-        echo.clear();
+        echo.expose_mut().clear();
         let done = editor.key(key, &mut |bytes| {
             if shown {
-                echo.extend_from_slice(bytes);
+                echo.expose_mut().extend_from_slice(bytes);
             }
         });
         if shown {
-            let _ = screen::text(SCREEN, &echo);
+            let _ = screen::text(SCREEN, echo.expose());
         } else if done {
             let _ = screen::text(SCREEN, b"\n");
         }
