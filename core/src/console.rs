@@ -7,13 +7,12 @@
 
 use core::fmt::{self, Write};
 
-use adkos_acpi::registers::may_hold_registers;
 use adkos_acpi::spcr::{Uart, UartRegisters};
-use adkos_bootinfo::{BootInfo, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion};
+use adkos_bootinfo::{BootInfo, MemoryRegion};
 use adkos_kernel::SerialPort;
 
 use crate::arch::{Arch, EarlyConsole};
-use crate::{Firmware, Machine, slice, sync};
+use crate::{Firmware, Machine, registers, slice, sync};
 
 /// The I/O ports of a 16550, which no driver may be granted while it is the console.
 const PORTS: u16 = 8;
@@ -40,19 +39,14 @@ pub fn start(info: &BootInfo) -> (Option<Uart>, Option<Uart>) {
     (named, used)
 }
 
-/// Whether memory-mapped registers lie where firmware registers may, as ECAM regions must: in
-/// the physical window, above the first MiB and outside every range of `memory` that is not
-/// reserved, such as RAM or the kernel's image.
-fn may_hold(memory: &[MemoryRegion], registers: UartRegisters) -> bool {
-    let UartRegisters::Memory { address, stride } = registers else {
+/// Whether the UART's registers, if they are memory-mapped, lie where [`registers::allowed`]
+/// lets them.
+fn may_hold(memory: &[MemoryRegion], uart: UartRegisters) -> bool {
+    let UartRegisters::Memory { address, stride } = uart else {
         return true;
     };
-    let end = address.saturating_add(u64::from(stride).saturating_mul(REGISTERS));
-    let memory = memory
-        .iter()
-        .filter(|range| range.kind != MemoryKind::Reserved)
-        .map(|range| (range.start, range.end()));
-    may_hold_registers(address, end, MINIMUM_PHYSICAL_WINDOW, memory)
+    let size = u64::from(stride).saturating_mul(REGISTERS);
+    registers::allowed(memory, address, size)
 }
 
 /// Logs the console UART: where it is and where it came from, or why there is none.

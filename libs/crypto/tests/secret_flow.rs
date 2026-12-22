@@ -22,7 +22,7 @@
 
 use std::hint::black_box;
 
-use adkos_crypto::{Aes128, Aes256, TAG, Xts};
+use adkos_crypto::{Aes256, TAG, Xts};
 
 #[cfg(adkos_msan)]
 unsafe extern "C" {
@@ -67,8 +67,13 @@ fn the_aes_256_key_schedule_follows_no_key() {
 }
 
 #[test]
-fn the_aes_128_key_schedule_follows_no_key() {
-    public(Aes128::new(&secret::<16>()).encrypt(&[1; 16]));
+fn cfb_follows_no_key_or_data() {
+    let mut data = [1; 40];
+    adkos_crypto::aes128_cfb_encrypt(&secret::<16>(), &mut data);
+    public(data);
+    let mut data: [u8; 40] = secret();
+    adkos_crypto::aes128_cfb_encrypt(&[0x42; 16], &mut data);
+    public(data);
 }
 
 #[test]

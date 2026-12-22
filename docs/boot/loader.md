@@ -47,12 +47,12 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    `adkos: tpm interface=none` with why: `table=no` when the firmware lists no
    TPM, as when its firmware TPM is turned off, `start-method=<n>
    control=<address>` for a TPM the kernel cannot drive,
-   `refused=control|command|response` for a CRB whose control area or
+   `refused=control|command|response` for a TPM whose registers or
    buffers it does not hand out (see [the TPM](encrypted-users.md#encrypted-users-and-the-tpm)),
    or `table=unreadable`; the PCI root buses the firmware lists
    (`adkos: pci roots=<bus>,...`, or `unknown`); and how many groups ACS splits
    the PCI devices into (`adkos: pci groups=<n>`). When it starts the drivers it drops a TPM whose
-   buffers reach its own registers or the framebuffer (`refused=registers`).
+   registers or buffers reach its own registers or the framebuffer (`refused=registers`).
    The shell shows the same TPM line as `get sys tpm` (`name=tpm interface=...`),
    so it can be read on a machine whose boot lines go by too fast.
 4. It enables no-execute pages, which W^X needs, and stops with an error
