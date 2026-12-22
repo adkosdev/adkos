@@ -4728,26 +4728,34 @@ fn physical_window(tlb: &str) -> Result<u64> {
 }
 
 /// The kernel maps the framebuffer, the first BAR of the display `info pci`
-/// lists, for its boot screen but not in the physical window at `window`.
+/// lists, for its boot screen but none of those pages in the physical window
+/// at `window`.
 fn leaves_out_the_framebuffer(tlb: &str, window: u64, pci: &str) -> Result {
-    let framebuffer = pci
+    let hex = |text: &str| u64::from_str_radix(text.trim_start_matches("[0x"), 16).ok();
+    let bar = pci
         .split_once("VGA controller")
         .and_then(|(_, display)| display.split_once("BAR0: 32 bit prefetchable memory at 0x"))
-        .and_then(|(_, bar)| u64::from_str_radix(bar.split_whitespace().next()?, 16).ok())
+        .and_then(|(_, bar)| {
+            let (start, rest) = bar.split_once(' ')?;
+            Some(hex(start)?..=hex(rest.split_once(']')?.0)?)
+        })
         .ok_or("info pci lists no framebuffer")?;
-    let mut mapped = kernel_mappings(tlb).filter(|&(_, physical)| physical == framebuffer);
-    if mapped.clone().next().is_none() {
-        return Err("the boot screen maps no framebuffer".into());
+    let (windowed, shown): (Vec<_>, Vec<_>) = kernel_mappings(tlb)
+        .filter(|(_, physical)| bar.contains(physical))
+        .partition(|(address, physical)| *address == window + physical);
+    let last = shown.iter().map(|&(_, physical)| physical).max();
+    let last = last.ok_or("the boot screen maps no framebuffer")?;
+    match windowed.iter().find(|&&(_, physical)| physical <= last) {
+        Some((address, _)) => {
+            Err(format!("the window maps the framebuffer at {address:#x}").into())
+        }
+        None => Ok(()),
     }
-    if mapped.any(|(address, _)| address == window + framebuffer) {
-        return Err("the physical window maps the framebuffer".into());
-    }
-    Ok(())
 }
 
 /// The kernel addresses `info tlb` lists, each with the physical address it
 /// maps.
-fn kernel_mappings(tlb: &str) -> impl Iterator<Item = (u64, u64)> + Clone {
+fn kernel_mappings(tlb: &str) -> impl Iterator<Item = (u64, u64)> {
     tlb.lines().filter_map(|line| {
         let (address, rest) = line.split_once(": ")?;
         let address = u64::from_str_radix(address.trim(), 16).ok()?;

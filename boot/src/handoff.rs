@@ -266,9 +266,9 @@ fn map_physical_memory(
     Ok(huge)
 }
 
-/// Takes the framebuffer out of the physical window: the boot screen and
-/// `display` map it write-combining, and no frame may have two cache types.
-/// One the firmware also lists as RAM stays, since the kernel may use it.
+/// Takes the framebuffer out of the physical window, since the boot screen
+/// and `display` map it write-combining and a frame should have one cache
+/// type. One the firmware also lists as RAM stays: the kernel may use it.
 fn leave_out_framebuffer(
     address_space: &mut AddressSpace,
     (offset, top): (u64, u64),

@@ -788,6 +788,7 @@ impl Firmware {
             stride: info.pixels_per_scan_line,
             format: format as u32,
         }
+        .trimmed()
     }
 
     fn runtime(&self) -> Option<&RuntimeServices> {
