@@ -3334,6 +3334,65 @@ mod tests {
         assert_eq!(usb_ids().count(), 75);
     }
 
+    /// The block ids `hardware` gives `count` disks of `NVME_CLASS`, each
+    /// with its own registers, listed over and over in `listed` functions.
+    fn driven_disks(count: u32, listed: usize) -> (Vec<u32>, usize) {
+        let mut platform = FakePlatform::new();
+        let disks: Vec<process::Pci> = (0..count)
+            .map(|index| {
+                let (bus, device) = (index / 32, index % 32);
+                let address = bus << 16 | device << 11;
+                platform.config.insert(0x8000_0004 | address, 0x0006);
+                platform
+                    .config
+                    .insert(0x8000_0010 | address, 0xc000_0000 | index << 16);
+                platform.masks.insert(0x8000_0010 | address, 0xffff_c000);
+                process::Pci {
+                    bus: u8::try_from(bus).unwrap(),
+                    device: u8::try_from(device).unwrap(),
+                    function: 0,
+                    vendor: 0x1b36,
+                    id: 0x0010,
+                    class: NVME_CLASS,
+                }
+            })
+            .collect();
+        let functions: Vec<process::Pci> = disks.iter().copied().cycle().take(listed).collect();
+        let memory = [MemoryRegion {
+            start: 0,
+            pages: 0x200,
+            kind: adkos_bootinfo::MemoryKind::Usable,
+        }];
+        let claims = &mut pci::Claims::new(&memory, Vec::new());
+        let (driven, blocks, _) = hardware(&mut platform, &functions, claims);
+        (driven.iter().map(|entry| entry.0).collect(), blocks)
+    }
+
+    #[test]
+    fn disks_up_to_max_blocks_are_all_driven() {
+        let count = u32::try_from(MAX_BLOCKS).unwrap();
+        let (ids, blocks) = driven_disks(count, MAX_BLOCKS);
+        assert_eq!(blocks, MAX_BLOCKS);
+        assert_eq!(ids, (BLOCK..).take(MAX_BLOCKS).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn disks_past_max_blocks_are_left_undriven() {
+        for count in [MAX_BLOCKS + 1, 10 * MAX_BLOCKS] {
+            let (ids, blocks) = driven_disks(u32::try_from(count).unwrap(), count);
+            assert_eq!(blocks, MAX_BLOCKS);
+            assert_eq!(ids, (BLOCK..).take(MAX_BLOCKS).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn millions_of_listed_disks_drive_only_max_blocks() {
+        let listed = if cfg!(miri) { 1_000 } else { 1_000_000 };
+        let (ids, blocks) = driven_disks(u32::try_from(10 * MAX_BLOCKS).unwrap(), listed);
+        assert_eq!(blocks, MAX_BLOCKS);
+        assert_eq!(ids, (BLOCK..).take(MAX_BLOCKS).collect::<Vec<_>>());
+    }
+
     #[test]
     fn controllers_past_the_last_usb_id_are_left_undriven() {
         let mut platform = FakePlatform::new();

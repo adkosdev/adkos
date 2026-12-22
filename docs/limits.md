@@ -66,8 +66,8 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of a user program's image in its address space | `core/src/user.rs::MAX_IMAGE` | Not tested yet |
 | Bytes of entropy in one request | `kernel/src/random.rs::MAX_REQUEST` | `kernel/src/process/tests/entropy.rs::entropy_requests_far_over_the_largest_are_refused_and_the_largest_still_works` |
 | Pages of the TPM's command buffer | `kernel/src/tpm.rs::MAX_BUFFER_PAGES` | `kernel/src/tpm.rs::buffers_far_over_the_largest_are_refused` |
-| Processors the kernel brings up | `core/src/arch/x86_64/gdt.rs::MAX_CPUS` | Not tested yet |
-| Block devices the kernel hands to drivers | `kernel/src/lib.rs::MAX_BLOCKS` | Not tested yet |
+| Processors the kernel brings up, the boot processor included; the rest the firmware lists stay off | `kernel/src/cores.rs::MAX_CPUS` | `kernel/src/cores.rs::processors_up_to_max_cpus_all_start`, `kernel/src/cores.rs::processors_past_max_cpus_stay_off`, `kernel/src/cores.rs::millions_of_processors_start_only_max_cpus`, `kernel/src/cores.rs::processors_the_kernel_cannot_wake_leave_room_for_others` |
+| Block devices the kernel hands to drivers; the rest are left undriven | `kernel/src/lib.rs::MAX_BLOCKS` | `kernel/src/lib.rs::disks_up_to_max_blocks_are_all_driven`, `kernel/src/lib.rs::disks_past_max_blocks_are_left_undriven`, `kernel/src/lib.rs::millions_of_listed_disks_drive_only_max_blocks` |
 | PCI capabilities walked in one device's list | `kernel/src/pci.rs::MAX_CAPABILITIES` | `kernel/src/pci.rs::a_capability_list_that_loops_is_walked_at_most_its_limit` |
 | PCI capabilities walked to read a switch's topology | `kernel/src/topology.rs::MAX_CAPABILITIES` | `kernel/src/topology/tests.rs::a_capability_list_that_loops_is_walked_at_most_its_limit` |
 | Resource descriptors read from one PCI root bridge | `libs/acpi/src/resources.rs::MAX_DESCRIPTORS` | `libs/acpi/src/resources.rs::a_list_of_max_descriptors_is_read_and_a_longer_one_is_not` |

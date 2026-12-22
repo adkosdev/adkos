@@ -19,7 +19,7 @@ pub const DOUBLE_FAULT_STACK: u8 = 1;
 /// The slot of the double fault stack, which the CPU numbers from 1.
 const DOUBLE_FAULT_SLOT: usize = DOUBLE_FAULT_STACK as usize - 1;
 const FAULT_STACK_SIZE: usize = 16 * 1024 * crate::STACK_SCALE;
-pub const MAX_CPUS: usize = 64;
+pub use adkos_kernel::cores::MAX_CPUS;
 
 #[repr(C, packed(4))]
 struct TaskState {
