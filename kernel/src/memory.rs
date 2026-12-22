@@ -13,7 +13,7 @@ const _: () = assert!(FRAME_SIZE as u64 == PAGE_SIZE);
 const LOW_MEMORY: u64 = 1 << 20;
 const FOUR_GIB: u64 = 1 << 32;
 const BITS: u64 = u64::BITS as u64;
-const WORD_BYTES: u64 = size_of::<u64>() as u64;
+pub(crate) const WORD_BYTES: u64 = size_of::<u64>() as u64;
 const LARGE_WORDS: usize = LARGE_FRAMES / u64::BITS as usize;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -67,8 +67,9 @@ pub struct FrameAllocator<'a> {
 }
 
 impl<'a> FrameAllocator<'a> {
-    #[must_use]
-    pub fn storage(regions: &[MemoryRegion]) -> Option<Range<u64>> {
+    /// Usable memory for a free map of [`Self::words`] words.
+    #[cfg(test)]
+    pub(crate) fn storage(regions: &[MemoryRegion]) -> Option<Range<u64>> {
         let bytes = words_for(regions).checked_mul(WORD_BYTES)?;
         let size = bytes.div_ceil(PAGE_SIZE).checked_mul(PAGE_SIZE)?;
         usable(regions).find_map(|range| {
@@ -88,13 +89,18 @@ impl<'a> FrameAllocator<'a> {
         self.free_map
     }
 
-    pub fn new(regions: &[MemoryRegion], free_map: &'a mut [u64], storage: &Range<u64>) -> Self {
+    /// An allocator with no free frame, for frames [`Self::give`] hands it.
+    pub(crate) fn empty(free_map: &'a mut [u64]) -> Self {
         free_map.fill(0);
-        let mut allocator = Self {
+        Self {
             free_map,
             free: 0,
             next_word: 0,
-        };
+        }
+    }
+
+    pub fn new(regions: &[MemoryRegion], free_map: &'a mut [u64], storage: &Range<u64>) -> Self {
+        let mut allocator = Self::empty(free_map);
         for range in usable(regions) {
             let before = range.start..range.end.min(storage.start).max(range.start);
             let after = range.start.max(storage.end).min(range.end)..range.end;
@@ -110,6 +116,9 @@ impl<'a> FrameAllocator<'a> {
     }
 
     pub fn allocate(&mut self) -> Option<Frame> {
+        if self.free == 0 {
+            return None;
+        }
         let start = self.next_word.min(self.free_map.len());
         let (before, after) = self.free_map.split_at_mut(start);
         let (word, bits) = (start..)
@@ -177,6 +186,44 @@ impl<'a> FrameAllocator<'a> {
         self.release(address);
     }
 
+    /// Moves the free frames of `range` to `other`.
+    pub(crate) fn give(&mut self, other: &mut Self, range: &Range<u64>) {
+        let frames = self.free_map.len().saturating_mul(u64::BITS as usize);
+        for frame in (range.start..range.end).step_by(FRAME_SIZE).take(frames) {
+            if self.take(frame) {
+                other.release(frame);
+            }
+        }
+    }
+
+    /// Takes the frame at `address` if it is free.
+    fn take(&mut self, address: u64) -> bool {
+        let (word, mask) = position(address);
+        let Some(bits) = self
+            .free_map
+            .get_mut(word)
+            .filter(|bits| **bits & mask != 0)
+        else {
+            return false;
+        };
+        *bits &= !mask;
+        self.free = self.free.saturating_sub(1);
+        true
+    }
+
+    /// Copies the free map, a bit for each free frame, to `map`.
+    pub(crate) fn copy_map(&self, map: &mut [u64]) {
+        map.iter_mut()
+            .zip(&*self.free_map)
+            .for_each(|(copy, &bits)| *copy = bits);
+    }
+
+    /// Whether `map` has the bit of the frame at `address`.
+    pub(crate) fn is_set(map: &[u64], address: u64) -> bool {
+        let (word, mask) = position(address);
+        map.get(word).is_some_and(|bits| bits & mask != 0)
+    }
+
     fn release_range(&mut self, range: &Range<u64>) {
         let (mut frame, last) = (range.start / PAGE_SIZE, range.end / PAGE_SIZE);
         while frame < last {
@@ -224,14 +271,14 @@ fn word_of(frame: u64) -> usize {
     usize::try_from(frame / BITS).unwrap_or(usize::MAX)
 }
 
-fn words_for(regions: &[MemoryRegion]) -> u64 {
+pub(crate) fn words_for(regions: &[MemoryRegion]) -> u64 {
     let end = usable(regions).map(|range| range.end).max().unwrap_or(0);
     (end / PAGE_SIZE).div_ceil(BITS)
 }
 
 /// The whole pages of each usable region, from 1 MiB: the loader already
 /// rounds them, and a part page never holds the free map or a frame.
-fn usable(regions: &[MemoryRegion]) -> impl Iterator<Item = Range<u64>> + '_ {
+pub(crate) fn usable(regions: &[MemoryRegion]) -> impl Iterator<Item = Range<u64>> + '_ {
     regions
         .iter()
         .filter(|region| region.kind == MemoryKind::Usable)
