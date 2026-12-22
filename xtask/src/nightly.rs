@@ -53,7 +53,10 @@ pub fn run(stages: &[Stage]) -> Result {
     let mut outcomes = Vec::new();
     room::watch(directory.clone());
     for stage in stages {
-        eprintln!("nightly: {} starts: {}", stage.name, room::line(&directory));
+        room::say(
+            "notice",
+            &format!("{} starts: {}", stage.name, room::line(&directory)),
+        );
         outcomes.push(timed(stage));
         fs::write(
             directory.join("report.md"),
