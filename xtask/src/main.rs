@@ -212,8 +212,9 @@ commands:
              than 25 %
   ci-fast    conflict markers, hidden characters, doc lines, port use,
              idl --check, size, guarantees, limits, power cuts, attack map,
-             lint, deny, unused, vet, build-time and host unit tests: minutes,
-             for every pull request
+             lint, build-time, host unit tests and, last, deny, unused and
+             vet, which fail if their tool is missing: minutes, for every
+             pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, secret-flow, a short fuzz, then verify: for
              every merge (the workflow adds timing at night)
@@ -438,11 +439,25 @@ fn ci_fast() -> Result {
     power_cuts::check(&build::workspace())?;
     attack_map::check(&build::workspace())?;
     lint()?;
-    deny()?;
-    unused_dependencies()?;
-    vet(false)?;
     build_time::check()?;
-    host_tests()
+    host_tests()?;
+    dependency_checks()
+}
+
+/// The checks that need a tool of their own (cargo-deny, cargo-machete and
+/// cargo-vet), last and all three, so that a machine without one still runs
+/// everything else and then fails, naming each tool it lacks.
+fn dependency_checks() -> Result {
+    let checks: [fn() -> Result; 3] = [deny, unused_dependencies, || vet(false)];
+    let failed: Vec<String> = checks
+        .iter()
+        .filter_map(|check| check().err())
+        .map(|error| error.to_string())
+        .collect();
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(failed.join("\n").into())
 }
 
 /// Runs the host unit tests, and the kernel's again as built for the boot
@@ -708,11 +723,11 @@ fn deny() -> Result {
         }
         command
     };
-    run(deny().args(["--workspace", "check"]))?;
+    let missing = "if a tool is missing, deny needs cargo-deny: cargo install --locked cargo-deny";
+    run(deny().args(["--workspace", "check"])).map_err(|error| format!("{error}\n{missing}"))?;
     for manifest in ["fuzz/Cargo.toml", "loom/Cargo.toml"] {
-        run(deny().args(["--manifest-path", manifest, "check"])).map_err(
-            |error| format!("{error}\nif a tool is missing, deny needs cargo-deny: cargo install --locked cargo-deny"),
-        )?;
+        run(deny().args(["--manifest-path", manifest, "check"]))
+            .map_err(|error| format!("{error}\n{missing}"))?;
     }
     Ok(())
 }
