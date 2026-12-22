@@ -274,7 +274,8 @@ fn relaunch_in_a_loop(system: &mut System, user: &mut User, launcher: u64, round
 #[test]
 fn children_relaunched_ten_times_the_program_quota_leave_the_launcher_whole() {
     let (mut system, mut user, launcher) = launcher();
-    let rounds = usize::try_from(QUOTA.programs.saturating_mul(10)).unwrap();
+    let times = if cfg!(miri) { 2 } else { 10 };
+    let rounds = usize::try_from(QUOTA.programs.saturating_mul(times)).unwrap();
     let lent = relaunch_in_a_loop(&mut system, &mut user, launcher, rounds);
     assert_eq!(lent, QUOTA.messages / LAUNCH_SHARE);
 }
