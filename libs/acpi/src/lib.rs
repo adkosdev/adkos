@@ -410,10 +410,8 @@ pub fn amd_remapping<'a>(
         return Ok(false);
     };
     let blocks = Structures::new(ivrs, IVRS_BLOCKS);
-    if blocks
-        .clone()
-        .any(|block| block.is_none_or(is_short_amd_unit))
-    {
+    let readable = |block: Option<&[u8]>| block.is_some_and(|block| !is_short_amd_unit(block));
+    if !blocks.clone().all(readable) {
         return Err(Error::Truncated(address));
     }
     let units = blocks.flatten().filter_map(amd_unit);
