@@ -189,7 +189,7 @@ fn isa_enable_forwards_the_first_256_ports_of_each_kib() {
         ((Io, 0xd500, 0x100), Outside),
         ((Io, 0xd0f0, 0x20), Outside),
         ((Io, 0xd000, 0x101), Outside),
-        ((Io, 0xd000, 0x800), Outside),
+        ((Io, 0xd000, 0x500), Outside),
     ] {
         assert_eq!(behind_port(range, &isa), with_isa, "{range:x?}");
         assert_eq!(behind_port(range, &[ports]), Inside, "{range:x?}");
