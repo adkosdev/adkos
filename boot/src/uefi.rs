@@ -1407,12 +1407,28 @@ impl Firmware {
         len: usize,
         value: T,
     ) -> Result<&'static mut [T], Status> {
+        Self::fill_array(len, value, |pages| self.allocate_pages(pages))
+    }
+
+    /// [`Self::allocate_array`] in pages the kernel keeps, see [`Kept`].
+    pub fn allocate_kept_array<T: Copy>(
+        &self,
+        len: usize,
+        value: T,
+    ) -> Result<&'static mut [T], Status> {
+        Self::fill_array(len, value, |pages| self.allocate_kept(pages))
+    }
+
+    fn fill_array<T: Copy>(
+        len: usize,
+        value: T,
+        allocate: impl FnOnce(usize) -> Result<&'static mut [u8], Status>,
+    ) -> Result<&'static mut [T], Status> {
         const { assert!(align_of::<T>() <= PAGE_SIZE) };
         let bytes = len
             .checked_mul(size_of::<T>())
             .ok_or(Status::INVALID_PARAMETER)?;
-        let pages = bytes.div_ceil(PAGE_SIZE).max(1);
-        let memory = self.allocate_pages(pages)?;
+        let memory = allocate(bytes.div_ceil(PAGE_SIZE).max(1))?;
         let base = memory.as_mut_ptr().cast::<T>();
         for index in 0..len {
             // SAFETY: the allocation holds at least `len` values of `T`, aligned to a page.

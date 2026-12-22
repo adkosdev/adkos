@@ -21,7 +21,13 @@ use crate::{Result, guarantees, power_cuts, size};
 
 const NAMING: &str = "docs/naming.md";
 const MUTANTS: &str = ".cargo/mutants.toml";
-const ROOTS: &[&str] = &["boot/src", "core/src", "kernel/src", "user/src"];
+const ROOTS: &[&str] = &[
+    "boot/src",
+    "core/src",
+    "kernel/src",
+    "libs/adkos/src",
+    "user/src",
+];
 const LIBS: &str = "libs";
 /// Crates whose tests may attack code of another crate.
 const SHARED_TEST_CRATES: &[&str] = &["fuzz", "loom"];
@@ -198,6 +204,14 @@ const STARTING_PENDING: &[&str] = &[
     "kernel/src/lib.rs",
     "kernel/src/topology.rs",
     "kernel/src/tpm.rs",
+    "libs/adkos/src/app.rs",
+    "libs/adkos/src/file.rs",
+    "libs/adkos/src/input.rs",
+    "libs/adkos/src/lane.rs",
+    "libs/adkos/src/lib.rs",
+    "libs/adkos/src/protocol.rs",
+    "libs/adkos/src/screen.rs",
+    "libs/adkos/src/socket.rs",
     "libs/console/src/editor.rs",
     "libs/console/src/lib.rs",
     "libs/crypto/src/aes.rs",
@@ -238,7 +252,6 @@ const STARTING_PENDING: &[&str] = &[
     "libs/tpm/src/endorsement.rs",
     "libs/tpm/src/probe.rs",
     "user/src/account.rs",
-    "user/src/app.rs",
     "user/src/bin/ahci.rs",
     "user/src/bin/block.rs",
     "user/src/bin/display.rs",
@@ -260,15 +273,8 @@ const STARTING_PENDING: &[&str] = &[
     "user/src/bin/users.rs",
     "user/src/bin/xhci.rs",
     "user/src/block.rs",
-    "user/src/file.rs",
-    "user/src/input.rs",
     "user/src/install.rs",
-    "user/src/lane.rs",
-    "user/src/lib.rs",
-    "user/src/protocol.rs",
     "user/src/report.rs",
-    "user/src/screen.rs",
-    "user/src/socket.rs",
     "user/src/tpm.rs",
     "user/src/virtio.rs",
 ];

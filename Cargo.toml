@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/bytes", "libs/console", "libs/crypto", "libs/disk", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "user", "xtask"]
-default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/bytes", "libs/console", "libs/crypto", "libs/disk", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "xtask"]
+members = ["boot", "core", "kernel", "libs/abi", "libs/adkos", "libs/acpi", "libs/bootinfo", "libs/bytes", "libs/console", "libs/crypto", "libs/disk", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/pci", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "user", "xtask"]
+default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/bytes", "libs/console", "libs/crypto", "libs/disk", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/pci", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+adkos = { path = "libs/adkos" }
 adkos-abi = { path = "libs/abi" }
 adkos-acpi = { path = "libs/acpi" }
 adkos-bootinfo = { path = "libs/bootinfo" }
@@ -24,6 +25,7 @@ adkos-fs = { path = "libs/fs" }
 adkos-gpt = { path = "libs/gpt" }
 adkos-heap = { path = "libs/heap" }
 adkos-net = { path = "libs/net" }
+adkos-pci = { path = "libs/pci" }
 adkos-ring = { path = "libs/ring" }
 adkos-initrd = { path = "libs/initrd" }
 adkos-iommu = { path = "libs/iommu" }
@@ -63,7 +65,7 @@ der = { version = "=0.7.10", default-features = false }
 missing_debug_implementations = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 non_ascii_idents = "forbid"
-unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(kasan)", 'cfg(chacha20_backend, values("soft"))'] }
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(kasan)", "cfg(adkos_msan)", 'cfg(chacha20_backend, values("soft"))'] }
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
@@ -102,6 +104,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.adkos-crypto]
+opt-level = 3
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
 opt-level = 3
 
 [profile.dev.package.adkos-gpt]

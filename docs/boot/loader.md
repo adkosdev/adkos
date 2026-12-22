@@ -397,7 +397,9 @@ does not measure the TSC, and such a slot stops with `no timer`. A slot from
 version 14 on boots with an older loader, but without the root buses it cannot
 tell a [forged PCI bridge](drivers.md#pci-bridges) from a true one.
 
-Memory kinds: `Usable`, `Kernel`, `Bootloader` (reclaimable once the kernel no
+Memory kinds: `Usable`, `Kernel` (its image, its first page tables and the
+IOMMU tables of the handover; [the guards](kernel.md#physical-memory-zones)
+keep programs away from these and from the next kind), `Bootloader` (reclaimable once the kernel no
 longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
 `FirmwareRuntime`, `Reserved`, `Defective`.
 

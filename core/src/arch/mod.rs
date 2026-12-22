@@ -4,7 +4,7 @@ mod traits;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 
-pub use traits::{Cpu, Entropy, Timer};
+pub use traits::{Cpu, EarlyConsole, Entropy, Timer};
 #[cfg(target_arch = "x86_64")]
 pub use x86_64::Arch;
 
@@ -13,7 +13,7 @@ pub use x86_64::layout;
 
 #[cfg(target_arch = "x86_64")]
 pub use x86_64::{
-    AddressSpace, Caching, IommuEngine, LARGE, MAX_CPUS, PAGE, Roots, Serial, barrier_costs,
+    AddressSpace, Caching, IommuEngine, LARGE, MAX_CPUS, PAGE, Roots, barrier_costs,
     chipset_registers, claim_message, clear_frame, counter_rate, cpu_brand, enter_user,
     flush_frame, initial_frame, inject, keep_routing, kick, leave_user, map_framebuffer, map_page,
     map_registers, physical_window, port_in, port_out, processor, protections, read_only,

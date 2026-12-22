@@ -194,11 +194,12 @@ the new boot's checks, however late a busy host delivers it. A wait for the
 machine's output that runs out says whether QEMU runs it, where its first CPU
 is and how often it was reset. The firmware's time does not count in a boot's:
 the boot's time starts again when the firmware starts the loader. Before that,
-a wait goes on while the firmware keeps writing its variable store, for up to
-five minutes from the first wait it holds up, and the firmware gets its time
-once more when it stops: after a reset in the middle of a variable write OVMF
-rewrites the whole store, which takes minutes on QEMU's emulated flash when the
-host is busy.
+a wait that runs out starts again if the firmware changed its variable store
+since the last one, unless the machine was reset or QEMU has written four times
+what rewriting the whole store costs (Linux only, which counts what a process
+writes): after a reset in the middle of a variable write OVMF rewrites it,
+which takes minutes on QEMU's emulated flash when the host is busy. A wait that
+runs out before the loader's first line also says how much QEMU wrote.
 
 Add `--release` to `build`, `run`, `test`, `chaos` or `bench` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
@@ -208,7 +209,7 @@ scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI
 the run instead. Without KVM half as many scenarios run at once, so that the
 emulated guests do not wait for the host. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
-(Kani), `deny`, `unused`, `vet`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants`,
+(Kani), `deny`, `unused`, `vet`, `miri`, `loom`, `secret-flow`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants`,
 `semver` and `report` (compares two test mode reports); `build --kasan` and `run --kasan` build or boot the kernel under KASAN.
 
 ## Continuous integration
@@ -219,7 +220,7 @@ CI runs in three tiers on GitHub-hosted runners, described in
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
 | `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, two clocks compared only through paired readings, no code compiled from a file other than a tracked `.rs` one (`#[path]`, `include!`, assembly outside the architecture layers, crate targets), modules named like test code (`tests`, `fuzz`, `proofs`, `arbitrary`) compiled only for what their name says, generated protocol code, size budget, guarantees tied to tests, limits tied to extreme tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
-| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios, short fuzzing, mutants of the changed lines and Miri over the packages they reach | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
+| `ci-full` | the merge queue and every night (timing only at night); pull requests run only its boot scenarios, short fuzzing, mutants of the changed lines, Miri over the packages they reach and the secret-flow check when they touch the primitives | boot scenarios, the same under KASAN, coverage, Miri, Loom, the secret-flow check, timing, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing, limits pushed far over and doubled in the code |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
@@ -244,8 +245,8 @@ misses the minimum in [CONTRIBUTING.md](CONTRIBUTING.md).
 boot/     UEFI loader
 core/     unsafe core: architecture, memory, interrupts, IOMMU; builds the kernel image
 kernel/   safe kernel: objects, handles, scheduler, IPC
-user/     user runtime and every user program: drivers, services, shell
-libs/     shared no_std crates (abi, acpi, iommu, fs, net, crypto, wire, protocols, serve, ...)
+user/     the base's user programs: drivers, services, shell
+libs/     shared no_std crates (adkos, abi, acpi, iommu, fs, net, crypto, wire, protocols, serve, ...)
 idl/      every system protocol in the IDL, and their identifiers
 xtask/    build, run in QEMU, tests, boot scenarios and the IDL generator
 docs/     design and guides
@@ -265,8 +266,9 @@ licence and the [NOTICE](NOTICE) file, which names the author and the sponsors
 who make the project possible, and mark the files they change. The licence
 grants no rights to the name "adkos" (section 6).
 
-The crates for developers, `adkos-abi`, `adkos-bytes`, `adkos-wire` and
-`adkos-protocols`, are under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) or [LICENSE](LICENSE)), as
+The crates for developers, `adkos`, `adkos-abi`, `adkos-bytes`, `adkos-wire`
+and `adkos-protocols`, and the `adkos-heap` and `adkos-ring` they build on, are
+under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) or [LICENSE](LICENSE)), as
 is usual for Rust crates, so programs built on them can take either licence.
 
 The terminal font in `libs/console` is a bitmap rendering of IBM Plex Mono,

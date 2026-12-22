@@ -521,3 +521,46 @@ fn jobs_without_their_base_are_found() {
     let text = "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@x\n        with:\n          fetch-depth: 2\n      - run: x --since HEAD^1\n  b:\n    steps:\n      - uses: actions/checkout@x\n      - run: x --since HEAD^1\n  c:\n    steps:\n      - run: true\n";
     assert_eq!(jobs_without_their_base(text), ["b"]);
 }
+
+/// The jobs of a workflow whose own `if` holds `always()` or `!failure()`:
+/// GitHub keeps them running after their run is cancelled.
+fn jobs_that_outlive_a_cancel(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut job = "";
+    let mut in_condition = false;
+    for line in text.lines() {
+        let line = line.split(" #").next().unwrap_or_default().trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if indent == 2 && line.ends_with(':') {
+            job = line.trim().trim_end_matches(':');
+        }
+        if indent <= 4 {
+            in_condition = line.starts_with("    if:");
+        }
+        let condition = line.to_lowercase().replace(' ', "");
+        if in_condition && (condition.contains("always()") || condition.contains("!failure()")) {
+            found.push(job.to_owned());
+        }
+    }
+    found
+}
+
+#[test]
+fn only_the_summary_outlives_a_cancelled_run() {
+    for (name, text) in workflows() {
+        let jobs = jobs_that_outlive_a_cancel(&text);
+        assert!(
+            jobs.iter().all(|job| job == "ci-full"),
+            "{name}: {jobs:?} keep their runners after a cancel; use !cancelled()"
+        );
+    }
+}
+
+#[test]
+fn jobs_that_outlive_a_cancel_are_found() {
+    let text = "jobs:\n  a:\n    if: always()\n  b:\n    if: >-\n      true\n\n      && Always ()\n  c: # note\n    if: ${{ !failure() }}\n  d:\n    if: ${{ !cancelled() }}\n    steps:\n      - if: always()\n        run: true\n";
+    assert_eq!(jobs_that_outlive_a_cancel(text), ["a", "b", "c"]);
+}
