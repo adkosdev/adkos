@@ -483,14 +483,13 @@ const LINKS: [Link; 5] = [
     Link::Conventional,
 ];
 
-/// How many secondary buses [`forgeries`] tries: all of them, except under Miri, which is slow.
-const FORGED_SECONDARIES: usize = if cfg!(miri) { 1 } else { 256 };
+/// How many bridges [`forgeries`] gives at most: Miri, which is slow, takes only the first ones.
+const MAX_FORGERIES: usize = if cfg!(miri) { 6 } else { usize::MAX };
 
 /// Every bridge the function `source` can claim to be.
 fn forgeries(source: u16) -> impl Iterator<Item = Bridge> {
     let first = ((source >> 8) as u8).saturating_add(1);
     (first..=u8::MAX)
-        .take(FORGED_SECONDARIES)
         .flat_map(move |secondary| {
             [secondary, secondary.saturating_add(1), u8::MAX]
                 .into_iter()
@@ -498,6 +497,7 @@ fn forgeries(source: u16) -> impl Iterator<Item = Bridge> {
                     LINKS.map(|link| bridge(source, secondary, subordinate, link))
                 })
         })
+        .take(MAX_FORGERIES)
 }
 
 #[test]
