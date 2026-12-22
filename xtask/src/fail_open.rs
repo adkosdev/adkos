@@ -32,7 +32,7 @@ const FORMS: &[&str] = &[
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "kernel/src/topology.rs",
-        ".is_none_or(|roots| u8::try_from(bus).is_ok_and(|bus| roots.contains(bus)))",
+        "roots.is_none_or(|roots| roots.contains(bus))",
         "without the firmware's list of root buses, a bus no bridge claims is taken as one, as a machine with several root buses needs; bridges are then never left out, so no group is split",
     ),
     (

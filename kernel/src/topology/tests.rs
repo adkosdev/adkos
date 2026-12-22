@@ -620,3 +620,40 @@ fn a_bridge_that_reaches_past_its_parent_is_kept_up_to_the_parents_last_bus() {
     assert_eq!(topology.aliases(0x0308), Some(vec![0x0200, 0x0100]));
     assert_eq!(topology.aliases(0x0400), Some(vec![]));
 }
+
+/// The most a hostile switch can show: a chain of buses, each full of ports with ACS. Working out
+/// their groups must not walk every bus and function again for each one: the failure this test
+/// catches is that it takes hours.
+#[test]
+fn a_switch_that_fills_every_bus_is_grouped_without_walking_it_for_each_function() {
+    let last = if cfg!(miri) { 2 } else { u8::MAX };
+    let mut bridges = vec![bridge(0x0008, 1, last, Link::Express)];
+    bridges.extend((1..last).map(|bus| {
+        let link = if bus % 2 == 1 {
+            Link::Upstream
+        } else {
+            Link::Express
+        };
+        bridge(u16::from(bus) << 8, bus.saturating_add(1), last, link)
+    }));
+    let functions: Vec<_> = (0x0100..=u16::from(last) << 8 | 0xff)
+        .chain([0x0008, 0x0010])
+        .map(|source| Function { source, acs: true })
+        .collect();
+    let all = functions.len();
+    let topology = Topology::new(Some(root_buses(&[0])), bridges, functions);
+    assert_eq!(topology.groups(), all);
+    assert!(topology.alone(0x0010, &[0x0100]));
+}
+
+#[test]
+fn a_function_never_found_does_not_isolate_and_a_bridge_to_pci_does_not_count_as_isolating() {
+    let bridges = [
+        bridge(0x0008, 1, 1, Link::Express),
+        bridge(0x0010, 2, 2, Link::ToPci),
+    ];
+    let topology = devices(&bridges, &[0x0100], &[0x0008, 0x0010, 0x0100]);
+    assert_eq!(topology.isolating(), 2);
+    assert_eq!(topology.group(0x0100), Some(0x0100));
+    assert_eq!(topology.group(0x0101), Some(0x0100), "never found");
+}

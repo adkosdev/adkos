@@ -131,6 +131,9 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/topology/tests.rs::a_forged_bridge_to_a_second_root_bus_drops_no_alias`,
   `kernel/src/topology/tests.rs::no_forged_bridge_splits_a_group_or_drops_an_alias`,
   `kernel/src/topology/tests.rs::two_forged_bridges_cannot_make_a_true_one_look_out_of_place`.
+- A switch that shows as many functions as PCI can address does not stall the
+  boot while its groups are worked out:
+  `kernel/src/topology/tests.rs::a_switch_that_fills_every_bus_is_grouped_without_walking_it_for_each_function`.
 
 - Planned: with hot plug, a device plugged in while the session is locked
   stays in a blocked domain with no driver until the session is unlocked, a
