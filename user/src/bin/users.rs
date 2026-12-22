@@ -2780,8 +2780,7 @@ impl Service {
                 )
                 .map(Answer::Sealed)
             }
-            _ => items::load(&self.files, &self.keys, at)
-                .map(|(_, text)| Answer::Data(Secret::new(text))),
+            _ => items::load(&self.files, &self.keys, at).map(|(_, text)| Answer::Data(text)),
         }
     }
 

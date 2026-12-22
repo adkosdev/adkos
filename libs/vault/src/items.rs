@@ -61,12 +61,12 @@ pub fn load(
     files: &impl Store,
     keys: &Keyring,
     (name, item): (&str, &str),
-) -> Result<(u8, Vec<u8>), Failure> {
+) -> Result<(u8, Secret<Vec<u8>>), Failure> {
     let sealed = files.read(&path(name, item)?)?;
     let (&class, sealed) = sealed.split_first().ok_or(TAMPERED)?;
     let key = keys.class_key(name, class)?;
-    let text = open_file(key.expose(), item, sealed).ok_or(TAMPERED)?;
-    if text.len() > MAX_ITEM {
+    let text = Secret::new(open_file(key.expose(), item, sealed).ok_or(TAMPERED)?);
+    if text.expose().len() > MAX_ITEM {
         return Err(TOO_LARGE);
     }
     Ok((class, text))
@@ -82,7 +82,6 @@ pub fn write_at(
     random: impl FnOnce() -> Result<Secret<[u8; FILE_RANDOM]>, Failure>,
 ) -> Result<usize, Failure> {
     let (class, old) = load(files, keys, (name, item))?;
-    let old = Secret::new(old);
     if offset > old.expose().len() {
         return Err(PAST_THE_END);
     }

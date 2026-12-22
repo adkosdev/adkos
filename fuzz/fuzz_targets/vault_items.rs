@@ -135,7 +135,8 @@ fuzz_target!(|data: &[u8]| {
                 })
                 .is_ok()
                 {
-                    let (class, mut text) = before.expect("a write opened what a read could not");
+                    let (class, before) = before.expect("a write opened what a read could not");
+                    let mut text = before.expose().clone();
                     let end = offset + 3;
                     text.resize(text.len().max(end), 0);
                     text[offset..end].fill(arg);
@@ -174,7 +175,7 @@ fn check(files: &Memory, keys: &Keyring, model: &Model, at: (&'static str, &'sta
         stored(files, at) == expected.sealed,
         "an item changed on disk opened"
     );
-    assert_eq!((class, &text), (expected.class, &expected.text));
+    assert_eq!((class, text.expose()), (expected.class, &expected.text));
     assert!(
         model.may_open(at.0, class),
         "an item opened outside its class"

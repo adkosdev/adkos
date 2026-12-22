@@ -1030,6 +1030,7 @@ fn run(
         }
         if let Some((header, body)) = request {
             let copy = Secret::new(Vec::from(body));
+            reply.zeroize();
             let body = copy.expose().as_slice();
             let (session, levels) = match header.protocol {
                 file::PROTOCOL => (
@@ -1050,12 +1051,11 @@ fn run(
                 continue;
             };
             if header.protocol == file::PROTOCOL {
-                let message = (body, level, carried);
                 granted(
                     child.channel,
                     (launched.grant, user_session),
                     &header,
-                    message,
+                    (body, level, carried),
                 );
             } else {
                 lend(child.channel, launched.grant, &header, (body, level));
