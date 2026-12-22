@@ -17,7 +17,7 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use adkos_acpi::registers::may_hold_registers;
+use adkos_acpi::registers::{may_hold_registers, stands_apart};
 use adkos_acpi::{PhysicalMemory, ReservedRegion, ScopeKind, Scopes};
 use adkos_bootinfo::covers;
 use adkos_iommu::amd::{AmdIommu, REGISTER_BYTES};
@@ -35,10 +35,10 @@ const BRIDGE_HEADER: u32 = 1;
 const BUSES: u8 = 0x18;
 const CACHE_LINE: usize = 64;
 
-/// The IOMMU units the loader has tables ready for, by the address of their registers.
+/// The IOMMU units the loader has tables ready for, by the address and size of their registers.
 #[derive(Debug, Default)]
 pub struct Takeover {
-    units: Vec<(u64, Engine)>,
+    units: Vec<((u64, u64), Engine)>,
 }
 
 #[derive(Debug)]
@@ -49,7 +49,7 @@ enum Engine {
 
 impl Takeover {
     /// Builds the tables of every IOMMU unit on segment 0, in pages the kernel never reuses. A unit
-    /// a table places on memory is left alone, for the kernel to refuse.
+    /// a table places on memory or on an earlier unit is left alone, for the kernel to refuse.
     pub fn prepare(firmware: &Firmware, rsdp: u64, pci: &Config, framebuffer: bool) -> Self {
         let Some(map) = firmware.memory_map_buffer().ok().and_then(|mut map| {
             firmware.read_memory_map(&mut map).ok()?;
@@ -77,17 +77,26 @@ impl Takeover {
             base.is_multiple_of(PAGE)
                 && may_hold_registers(base, end, arch::physical_limit(), memory_ranges(&map))
         };
-        let mut units = Vec::new();
+        let mut units: Vec<((u64, u64), Engine)> = Vec::new();
+        let apart = |units: &[((u64, u64), Engine)], base: u64, size: u64| {
+            stands_apart((base, size), units.iter().map(|&(place, _)| place))
+        };
         let read = adkos_acpi::remapping(&tables, rsdp, |unit| {
             let graphics =
                 framebuffer && !unit.all && serves_only_display(pci, unit.scopes.clone());
             if unit.segment == 0 && !graphics {
-                units.extend(build(firmware, unit.base, &regions, allowed));
+                let built = build(firmware, unit.base, &regions, |base, size| {
+                    allowed(base, size) && apart(&units, base, size)
+                });
+                units.extend(built);
             }
         });
         say_unreadable(firmware, "dmar", read);
         let read = adkos_acpi::amd_remapping(&tables, rsdp, |unit| {
-            if unit.segment == 0 && allowed(unit.base, REGISTER_BYTES) {
+            if unit.segment == 0
+                && allowed(unit.base, REGISTER_BYTES)
+                && apart(&units, unit.base, REGISTER_BYTES)
+            {
                 units.extend(build_amd(firmware, unit.base));
             }
         });
@@ -103,7 +112,7 @@ impl Takeover {
     /// Turns every prepared unit on. It runs after `ExitBootServices`, so it allocates nothing and
     /// a unit that does not answer is left for the kernel.
     pub fn block(self) {
-        for (base, engine) in self.units {
+        for ((base, _), engine) in self.units {
             let unit = &mut Unit {
                 base,
                 firmware: None,
@@ -128,7 +137,7 @@ fn build(
     base: u64,
     regions: &[(u16, u64, u64)],
     allowed: impl Fn(u64, u64) -> bool,
-) -> Option<(u64, Engine)> {
+) -> Option<((u64, u64), Engine)> {
     if !allowed(base, PAGE) {
         return None;
     }
@@ -148,17 +157,18 @@ fn build(
             .attach(&mut unit, source)
             .and_then(|()| iommu.map(&mut unit, source, start, start, pages));
     }
-    Some((base, Engine::Intel(iommu)))
+    Some(((base, iommu.span()), Engine::Intel(iommu)))
 }
 
 /// An AMD-Vi unit's device table, with every device blocked. Its unity ranges (IVMD) are not
 /// mapped.
-fn build_amd(firmware: &Firmware, base: u64) -> Option<(u64, Engine)> {
+fn build_amd(firmware: &Firmware, base: u64) -> Option<((u64, u64), Engine)> {
     let mut unit = Unit {
         base,
         firmware: Some(firmware),
     };
-    Some((base, Engine::Amd(AmdIommu::new(&mut unit).ok()?)))
+    let iommu = AmdIommu::new(&mut unit).ok()?;
+    Some(((base, REGISTER_BYTES), Engine::Amd(iommu)))
 }
 
 /// The device, first address and page count of each device a reserved region lists, when the

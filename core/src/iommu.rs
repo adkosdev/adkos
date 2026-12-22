@@ -10,6 +10,7 @@ use core::ptr::with_exposed_provenance_mut;
 
 use alloc::vec::Vec;
 
+use adkos_acpi::registers::stands_apart;
 use adkos_bootinfo::{Buses, MemoryRegion};
 use adkos_iommu::faults::Faults;
 use adkos_iommu::{DmaRules, Hardware};
@@ -61,6 +62,8 @@ pub struct Serves {
 pub struct Remapper {
     pub engine: Engine,
     pub unit: Unit,
+    /// The bytes of registers at the unit's base.
+    size: u64,
     serves: Serves,
     /// Whether the unit already translated when the kernel took it.
     found_translating: bool,
@@ -213,7 +216,8 @@ impl Hardware for Unit {
 }
 
 /// Whether a unit at `base` can be driven: on segment 0, on a whole page, where
-/// [`registers::allowed`] lets registers lie and not already started.
+/// [`registers::allowed`] lets registers lie, and apart from the started units, the interrupt
+/// controllers and the PCI configuration space, so that no register is driven as two things.
 fn usable(
     units: &[Remapper],
     memory: &[MemoryRegion],
@@ -222,7 +226,14 @@ fn usable(
     segment == 0
         && base.is_multiple_of(PAGE)
         && registers::allowed(memory, base, size)
-        && units.iter().all(|remapper| remapper.unit.base != base)
+        && stands_apart(
+            (base, size),
+            units
+                .iter()
+                .map(|remapper| (remapper.unit.base, remapper.size))
+                .chain(arch::driven_interrupt_controllers())
+                .chain(crate::pci::regions()),
+        )
 }
 
 /// The bytes of registers `measure` reads from the unit at `base`, or one
@@ -262,6 +273,7 @@ pub fn add_unit(
     state.units.push(Remapper {
         engine,
         unit,
+        size,
         serves,
         found_translating,
     });

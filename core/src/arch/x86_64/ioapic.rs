@@ -46,11 +46,17 @@ pub fn keep_routing(mut topology: Topology, memory: &[MemoryRegion]) {
     *ROUTING.lock() = Some(topology);
 }
 
-/// Every range where an access could raise an interrupt: [`INTERRUPTS`], and the local APIC and the
-/// I/O APICs wherever else they lie.
+/// Every range where an access could raise an interrupt: [`INTERRUPTS`] and the
+/// [`driven_interrupt_controllers`], wherever else they lie.
 pub fn interrupt_controllers() -> Vec<(u64, u64)> {
-    let mut ranges = Vec::from(INTERRUPTS);
-    ranges.push((super::local_apic(), PAGE));
+    let mut ranges = driven_interrupt_controllers();
+    ranges.extend(INTERRUPTS);
+    ranges
+}
+
+/// The registers of the local APIC and of the I/O APICs the kernel keeps.
+pub fn driven_interrupt_controllers() -> Vec<(u64, u64)> {
+    let mut ranges = Vec::from([(super::local_apic(), PAGE)]);
     if let Some(topology) = *ROUTING.lock() {
         let io_apics = topology.controllers.iter().flatten();
         ranges.extend(io_apics.map(|apic| (apic.address, PAGE)));

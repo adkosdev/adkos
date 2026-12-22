@@ -188,7 +188,10 @@ Neither the loader nor the kernel drives a unit whose registers the DMAR or
 IVRS table places off a page boundary, in the first MiB or on any range of the memory map but the
 firmware's reserved space (and, for the loader, device registers, which the
 kernel's map counts as reserved): a table that lies cannot aim the unit's
-register writes at the kernel's memory. The devices behind a refused unit
+register writes at the kernel's memory. A unit whose registers overlap those of
+a unit already taken is refused too, and so, by the kernel, is one on the local
+APIC, an I/O APIC it keeps or the PCI configuration space, since driving one
+would write to the other. The devices behind a refused unit
 get no DMA from the kernel, and since not every unit started, interrupts count
 as not remapped, which leaves every driver without DMA.
 

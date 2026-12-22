@@ -1190,3 +1190,19 @@ fn register_blocks_fit_only_between_memory_and_below_the_limit() {
     assert!(overlap((0, 2), (1, 3)) && overlap((1, 3), (0, 2)));
     assert!(!overlap((0, 1), (1, 2)) && !overlap((1, 2), (0, 1)));
 }
+
+#[test]
+fn a_register_block_stands_apart_only_from_blocks_it_does_not_touch() {
+    use crate::registers::stands_apart;
+    let unit = (0xfed9_0000, 0x1000);
+    let apart = |start, size| stands_apart((start, size), [(0xfec0_0000, 0x1000), unit]);
+    assert!(apart(0xfed8_c000, 0x4000));
+    assert!(apart(0xfed9_1000, 0x1000));
+    assert!(!apart(0xfed8_d000, 0x4000));
+    assert!(!apart(0xfed8_f000, 0x4000));
+    assert!(!apart(0xfed9_0fff, 1));
+    assert!(!apart(0xfed9_0000, 0x1000));
+    assert!(!apart(0xfec0_0400, 0x400));
+    assert!(!apart(0, u64::MAX));
+    assert!(stands_apart(unit, []));
+}

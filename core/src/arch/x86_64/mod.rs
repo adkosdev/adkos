@@ -39,7 +39,9 @@ pub use apic::{
 pub use clock::start as start_clock;
 pub use context::{initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
-pub use ioapic::{CHIPSET, interrupt_controllers, keep_routing, route_legacy};
+pub use ioapic::{
+    CHIPSET, driven_interrupt_controllers, interrupt_controllers, keep_routing, route_legacy,
+};
 pub use iommu::{Engine as IommuEngine, claim_message, start_interrupt_remapping, start_iommus};
 pub use processor::processor;
 pub use smp::{MAX_CPUS, start_processors};

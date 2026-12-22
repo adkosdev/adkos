@@ -827,11 +827,12 @@ pub fn boots_with_echo(esp: &Path) -> Result<Session> {
 /// Free RAM, where firmware tables that lie place an IOMMU unit's registers.
 const UNIT_ON_MEMORY: u64 = 0x0400_0000;
 
-/// Adds an AMD-Vi unit beside a working VT-d unit, first on free RAM and then off a page boundary:
+/// Adds an AMD-Vi unit beside a working VT-d unit, on free RAM, off a page boundary
+/// and on the page before the VT-d unit, which its registers then cover:
 /// the loader prepares nothing for it, the kernel does not start it, and without it interrupts may
 /// not count as remapped.
 fn refuses_an_amd_iommu_out_of_place(esp: &Path) -> Result {
-    for base in [UNIT_ON_MEMORY, 0xfed8_0004] {
+    for base in [UNIT_ON_MEMORY, 0xfed8_0004, 0xfed8_f000] {
         let mut ivrs = vec![0; 12];
         ivrs.extend_from_slice(&[0x10, 0, 24, 0, 0, 0, 0, 0]);
         ivrs.extend_from_slice(&base.to_le_bytes());
@@ -864,14 +865,16 @@ fn refuses_an_intel_iommu_on_memory(esp: &Path) -> Result {
 }
 
 /// Adds a TPM2 table that places a CRB started through ACPI where a write is an interrupt message:
-/// `users` may not get that page.
+/// `users` may not get that page. Under KVM the page may read as all ones, which is refused as a
+/// CRB before its place is checked.
 fn refuses_a_tpm_on_interrupt_messages(esp: &Path) -> Result {
     let mut tpm = vec![0; 4];
     tpm.extend_from_slice(&0xfee0_1344_u64.to_le_bytes());
     tpm.extend_from_slice(&2_u32.to_le_bytes());
     let machine = Machine::new(esp.to_path_buf());
     let mut session = with_table(machine, esp, "TPM2", &tpm)?.boot()?;
-    session.expect("adkos: tpm interface=none refused=")?;
+    let refused = if qemu::has_kvm() { "" } else { "registers" };
+    session.expect(&format!("adkos: tpm interface=none refused={refused}"))?;
     session.sees("disk locked: type its password")?;
     session.reject("panic")
 }
