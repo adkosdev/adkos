@@ -16,7 +16,10 @@ the nightly pass.
 `cargo xtask limits-mutants`, also nightly, checks that a row's tests see
 the limit being broken: it makes the code (not the tests) use twice each
 tested limit in turn, and fails unless the row's host tests then fail or a
-compile-time check refuses the build.
+compile-time check refuses the build. A pull request runs it too
+(`limits-mutants --since`), for the rows it adds or changes and the rows
+whose constant or tests are in a file it touches, so a limit whose tests do
+not see it is found before the change merges.
 
 `cargo xtask limits`, part of `ci-fast`, fails when:
 
