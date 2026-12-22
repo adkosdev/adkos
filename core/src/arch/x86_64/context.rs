@@ -51,5 +51,5 @@ pub fn initial_frame(top: u64, argument: u64) -> ([u64; SAVED + 1], u64) {
 
 pub fn enable_interrupts() {
     // SAFETY: interrupt handlers are installed before any thread enables interrupts.
-    unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+    unsafe { core::arch::asm!("sti", options(nostack)) };
 }

@@ -76,7 +76,7 @@ impl Disk {
         };
         let at = |offset: usize| {
             self.buffer
-                .physical
+                .physical()
                 .checked_add(offset as u64)
                 .ok_or(Error::BadAddress)
         };

@@ -13,6 +13,7 @@ mod launch_limits;
 /// The system as host tests build it, on standard mutexes.
 type System = super::System<crate::lock::host::Host>;
 mod entropy;
+mod extreme;
 mod message_slots;
 mod quotas;
 
@@ -4158,4 +4159,68 @@ fn a_process_starts_with_its_image_its_stack_their_tables_and_roots() {
     assert_eq!(start_pages(0), stack);
     assert_eq!(start_pages(7), 7 + tables_for(7) + stack);
     assert_eq!(start_pages(u64::MAX), u64::MAX);
+}
+
+#[test]
+fn a_map_that_names_a_kind_refuses_every_other_kind() {
+    use adkos_abi::map;
+    let (mut system, mut user) = system();
+    let display = Display {
+        base: 0x8000_0000,
+        size: 0x30_0000,
+        width: 1024,
+        height: 768,
+        stride: 1024,
+        format: 2,
+    };
+    let registers = Object::Registers {
+        base: 0xfebf_0000,
+        size: 0x4000,
+    };
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let handles = [
+        (
+            system
+                .grant(A, Object::Display(display), Rights::MAP)
+                .unwrap(),
+            map::DISPLAY,
+        ),
+        (
+            system.grant(A, registers, Rights::MAP).unwrap(),
+            map::REGISTERS,
+        ),
+        (system.grant(A, Object::Dma, Rights::MAP).unwrap(), map::DMA),
+        (memory, map::MEMORY),
+    ];
+    let kinds = [
+        map::DISPLAY,
+        map::REGISTERS,
+        map::DMA,
+        map::MEMORY,
+        5,
+        u64::MAX,
+    ];
+    for (handle, own) in handles {
+        for kind in kinds.into_iter().filter(|&kind| kind != own) {
+            assert_eq!(
+                call(
+                    &mut system,
+                    &mut user,
+                    A,
+                    call::MAP,
+                    [handle, 1, 0x3000, kind]
+                ),
+                Error::WrongObject.code(),
+                "handle of kind {own} mapped as {kind}"
+            );
+        }
+        let mapped = call(
+            &mut system,
+            &mut user,
+            A,
+            call::MAP,
+            [handle, 1, 0x3000, own],
+        );
+        assert!(Error::decode(mapped).is_ok(), "handle of kind {own}");
+    }
 }

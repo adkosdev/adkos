@@ -1,6 +1,8 @@
 //! SLH-DSA-SHAKE-192s (FIPS 205), the stateless hash-based signature that
 //! guards the root of trust: its security rests on SHAKE256 alone.
 //!
+//! Crypto: ours: SLH-DSA; wraps libcrux-sha3
+//!
 //! Attack: pending COB-6, mutants over the crate, every survivor killed
 
 use libcrux_sha3::portable::incremental::{Shake256Xof, Xof};
