@@ -13,7 +13,7 @@ code names, only numbers.
 - **Patch releases** are `N.p`. They fix bugs and security holes and never add
   API, so a level is the same in every `N.p`. Android had to add minor levels
   such as 36.1 when it started adding API mid-year; adkos avoids that.
-- The signed release record ([boot](boot.md#signed-images)) keeps the base
+- The signed release record ([boot](boot/loader.md#signed-images)) keeps the base
   version, a counter that only goes up, and the security floor; `N.p` is how a
   person reads that version.
 - Level 0 is the unstable level until the first public release, which is
@@ -29,7 +29,7 @@ released level never changes. A level is retired only as
 
 ## System calls
 
-`libs/abi::VERSION` (today 21) is an internal counter that goes up with every
+`libs/abi::VERSION` (today 25) is an internal counter that goes up with every
 change while everything is at level 0. From adkos 1 on, system calls belong to
 the level: calls, numbers, rights and errors are only added, never renumbered
 or changed, and a level's calls keep working while the level is supported.
@@ -66,6 +66,11 @@ disk, `adkos-crypt`, whose key came from the TPM alone, and the encrypted
 disks made before the installer writes real ones (`adkos-crypt2` and
 `adkos-crypt3`): all of them are refused, and such a disk is installed
 again.
+
+So are the account records made before they carried a version byte
+(`key`, `recovery` and `pending`, now version 1, bound to their kind):
+`users` answers `older account format` for them, logged as tampered, and
+such an account is made again, since no volume made then holds real data.
 
 Each format names, in `xtask/src/power_cuts.rs`, the host tests that
 cut power while it is rewritten in place, under a disk whose unflushed writes

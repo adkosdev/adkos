@@ -1,0 +1,1 @@
+ls proc | first 1 > ../procs.txt

@@ -1,8 +1,13 @@
+//! Attack: `libs/gpt/src/proofs.rs::the_chosen_slot_is_bootable_and_highest`,
+//! `libs/gpt/src/power_cuts.rs::a_cut_while_files_confirms_a_slot_keeps_a_table`
+
 #![no_std]
 #![forbid(unsafe_code)]
 
 pub mod device_path;
 pub mod installed;
+
+use adkos_bytes::Fields;
 
 pub const BLOCK: usize = 512;
 pub const SLOT: [u8; 16] = *b"adkos-base-slot\0";
@@ -18,7 +23,7 @@ pub const STAGING: [u8; 16] = *b"adkos-staging\0\0\0";
 /// `docs/installer.md`.
 pub const DATA: [u8; 16] = *b"adkos-data\0\0\0\0\0\0";
 /// The partition type of the zone a USB stick keeps boot reports in; see
-/// `docs/boot.md`.
+/// `docs/boot/self-test.md`.
 pub const REPORTS: [u8; 16] = *b"adkos-reports\0\0\0";
 pub const MAX_ENTRIES: usize = 128 * 128;
 
@@ -62,27 +67,58 @@ impl Header {
             size,
             entries_crc: word(block, 88)?,
         };
-        let size = usize::try_from(size).ok()?;
-        let entry_size = usize::try_from(header.entry_size).ok()?;
-        let count = usize::try_from(header.count).ok()?;
-        let len = count.checked_mul(entry_size)?;
         let valid = block[..8] == *SIGNATURE
             && word(block, 8)? == REVISION
-            && (HEADER..=BLOCK).contains(&size)
-            && header.current == at
-            && header.alternate != at
-            && header.first_usable <= header.last_usable
-            && (header.entries >= 2 && header.entries < header.first_usable
-                || header.entries > header.last_usable && header.entries < at)
-            && header
+            && header.laid_out_at(at)
+            && word(block, 16)? == header_crc(block, size as usize);
+        valid.then_some(header)
+    }
+
+    /// Whether the header's sizes and blocks are a table that `at` can hold:
+    /// its entries sit outside the usable blocks, both copies fit around
+    /// them, and the sizes are within what this reader takes.
+    fn laid_out_at(&self, at: u64) -> bool {
+        let Some(len) = (self.count as usize).checked_mul(self.entry_size as usize) else {
+            return false;
+        };
+        let entry_size = self.entry_size as usize;
+        (HEADER..=BLOCK).contains(&(self.size as usize))
+            && self.current == at
+            && self.alternate != at
+            && self.first_usable <= self.last_usable
+            && (self.entries >= 2 && self.entries < self.first_usable
+                || self.entries > self.last_usable && self.entries < at)
+            && self
                 .room(at)
                 .is_some_and(|room| len.div_ceil(BLOCK) as u64 <= room)
-            && header.spares_both_copies(at, len)
+            && self.spares_both_copies(at, len)
             && entry_size >= ENTRY
             && entry_size.is_power_of_two()
             && len <= MAX_ENTRIES
-            && word(block, 16)? == header_crc(block, size);
-        valid.then_some(header)
+    }
+
+    /// Where the entries of the missing copy are written when this copy
+    /// rebuilds it at `at`, pointing back to `alternate`.
+    fn repaired_entries(&self, at: u64, alternate: u64) -> Option<u64> {
+        if at < alternate {
+            Some(2)
+        } else {
+            self.last_usable.checked_add(1)
+        }
+    }
+
+    /// Whether this header, read at `at`, is the copy a disk ending at
+    /// `last_block` keeps there: the primary, before `alternate`, with its
+    /// entries before the usable blocks, or the backup after it with them
+    /// after.
+    fn is_copy_at(&self, at: u64, alternate: u64, last_block: u64) -> bool {
+        self.alternate == alternate
+            && self.last_usable < last_block
+            && if at < alternate {
+                self.entries < self.first_usable
+            } else {
+                self.entries > self.last_usable
+            }
     }
 
     /// Whether the usable blocks leave room, at the start of the disk, for the
@@ -133,13 +169,13 @@ impl Header {
     #[must_use]
     pub fn partition(&self, entries: &[u8], index: usize) -> Option<Partition> {
         let size = self.entry_size as usize;
-        let entry: &[u8; ENTRY] = entries.get(index.checked_mul(size)?..)?.first_chunk()?;
+        let entry = Fields::new(Fields::new(entries).bytes(index.checked_mul(size)?, ENTRY)?);
         let partition = Partition {
-            kind: entry[..16].try_into().ok()?,
-            unique: entry[16..32].try_into().ok()?,
-            first: long(entry, 32)?,
-            last: long(entry, 40)?,
-            attributes: long(entry, 48)?,
+            kind: entry.array(0)?,
+            unique: entry.array(16)?,
+            first: entry.u64_le(32)?,
+            last: entry.u64_le(40)?,
+            attributes: entry.u64_le(48)?,
         };
         let inside = self.first_usable <= partition.first
             && partition.first <= partition.last
@@ -210,8 +246,8 @@ impl Partition {
     /// Folds the unique partition GUID into a nonzero token of `TOKEN_BITS`.
     #[must_use]
     pub fn token(&self) -> u64 {
-        let [low, high] = [&self.unique[..8], &self.unique[8..]]
-            .map(|half| half.try_into().map_or(0, u64::from_le_bytes));
+        let unique = Fields::new(&self.unique);
+        let [low, high] = [0, 8].map(|at| unique.u64_le(at).unwrap_or(0));
         let token = (low ^ high) & ((1 << TOKEN_BITS) - 1);
         token.max(1)
     }
@@ -395,6 +431,25 @@ impl<'a> Table<'a> {
         self.of_kind(SLOT)
     }
 
+    /// The slot a boot with `token` started on trial, and its attributes
+    /// once confirmed: the one slot whose token is `token`, when it is on
+    /// trial. `None` for token 0 (the ESP files booted; no slot has it), for a slot already
+    /// confirmed, and when no slot or more than one has the token, since a
+    /// shared token does not say which one booted.
+    #[must_use]
+    pub fn confirmation(&self, token: u64) -> Option<(usize, u64)> {
+        let mut named = self
+            .slots()
+            .filter(|(_, partition)| partition.token() == token);
+        let (index, partition) = named.next()?;
+        if named.next().is_some() {
+            return None;
+        }
+        let slot = Slot::from_attributes(partition.attributes);
+        slot.trying
+            .then(|| (index, slot.confirmed().attributes(partition.attributes)))
+    }
+
     /// The only partition of type `kind`, when there is exactly one and it
     /// overlaps no other partition.
     #[must_use]
@@ -465,11 +520,7 @@ impl<'a> Table<'a> {
             [None, Some(backup)] => (backup, 1, backup.header.current),
             [Some(primary), None] => (primary, primary.header.alternate, 1),
         };
-        let Some(entries_at) = (if at < alternate {
-            Some(2)
-        } else {
-            good.header.last_usable.checked_add(1)
-        }) else {
+        let Some(entries_at) = good.header.repaired_entries(at, alternate) else {
             return false;
         };
         let block = good.header.moved(&good.block, at, alternate, entries_at);
@@ -523,15 +574,8 @@ fn read_copy<'a>(
     if !disk.read(at, &mut block) {
         return None;
     }
-    let header = Header::parse(&block, at).filter(|header| {
-        header.alternate == alternate
-            && header.last_usable < disk.last_block()
-            && if at < alternate {
-                header.entries < header.first_usable
-            } else {
-                header.entries > header.last_usable
-            }
-    })?;
+    let header = Header::parse(&block, at)
+        .filter(|header| header.is_copy_at(at, alternate, disk.last_block()))?;
     let entries = buffer.get_mut(..header.entries_len())?;
     let mut whole = [0; BLOCK];
     for (index, chunk) in entries.chunks_mut(BLOCK).enumerate() {
@@ -566,17 +610,10 @@ pub fn start(slots: &mut [Slot]) -> Option<usize> {
     Some(chosen)
 }
 
+/// The CRC-32 (IEEE 802.3) that the UEFI specification uses in GPT.
 #[must_use]
 pub fn crc32(bytes: &[u8]) -> u32 {
-    crc32_of(bytes)
-}
-
-fn crc32_of<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> u32 {
-    !bytes.into_iter().fold(u32::MAX, |crc, byte| {
-        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
-            (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1))
-        })
-    })
+    crc32fast::hash(bytes)
 }
 
 /// The CRC of the first `size` bytes of a header block, taken with its own
@@ -584,7 +621,7 @@ fn crc32_of<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> u32 {
 fn header_crc(block: &[u8; BLOCK], size: usize) -> u32 {
     let mut copy = *block;
     copy[16..20].fill(0);
-    crc32_of(copy.iter().take(size))
+    crc32(copy.get(..size).unwrap_or(&copy))
 }
 
 /// Copies the start of `from` over the start of `to`, as far as the shorter
@@ -596,13 +633,11 @@ fn copy_into(to: &mut [u8], from: &[u8]) {
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<u32> {
-    let bytes = bytes.get(at..)?.first_chunk()?;
-    Some(u32::from_le_bytes(*bytes))
+    Fields::new(bytes).u32_le(at)
 }
 
 fn long(bytes: &[u8], at: usize) -> Option<u64> {
-    let bytes = bytes.get(at..)?.first_chunk()?;
-    Some(u64::from_le_bytes(*bytes))
+    Fields::new(bytes).u64_le(at)
 }
 
 #[cfg(test)]

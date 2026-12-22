@@ -2,12 +2,15 @@
 //! architecture layer logs its raw registers after `adkos: processor` and
 //! the architecture's name; this decodes them into the same keys for every
 //! architecture, each `unknown` when no decoder or register tells it.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The keys of the processor section.
-pub const CPU_KEYS: [&str; 8] = [
+pub const CPU_KEYS: &[&str] = &[
     "vendor",
     "family",
     "model",
@@ -103,7 +106,7 @@ mod x86_64 {
 
     use super::{Registers, names};
 
-    const VENDORS: [(&[u8; 12], &str); 3] = [
+    const VENDORS: &[(&[u8; 12], &str)] = &[
         (b"GenuineIntel", "intel"),
         (b"AuthenticAMD", "amd"),
         (b"HygonGenuine", "hygon"),

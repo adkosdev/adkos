@@ -1,4 +1,6 @@
 //! The block protocol, served by the disk drivers.
+//!
+//! Attack: `fuzz serve_block`
 
 use adkos_abi::Error;
 use adkos_protocols::block::{
@@ -246,7 +248,7 @@ pub fn answer<'d>(
 ) -> Answer<'d> {
     let answer = match request {
         request if carried && !on_lane(request.method()) => Err(Failure::Refused),
-        Request::Buffer(BufferRequest { memory, .. }) => return Answer::Lend(memory.0),
+        Request::Buffer(BufferRequest { memory, .. }) => return Answer::Lend(memory.raw()),
         Request::Size(_) => return Answer::Size(disk.sectors()),
         Request::Read(ReadRequest { sector, count, .. }) => {
             transfer(disk, page, (false, sector, count), &[], data).map(Answer::Read)

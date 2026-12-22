@@ -2,6 +2,8 @@
 //! a protective MBR, a GPT and five partitions in a fixed order, the same on
 //! x86-64 and on 64-bit Arm. `cargo xtask` and the installer both write it with
 //! [`table`] and [`seal`].
+//!
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
 
 use crate::{BLOCK, DATA, Disk, ENTRY, ESP, Layout, SLOT, STAGING, Slot, Table};
 
@@ -17,9 +19,11 @@ pub const TABLE: usize = ENTRIES * ENTRY;
 pub const ALIGN: u64 = 2048;
 /// The staging partition's size: 4 MiB.
 pub const STAGING_BLOCKS: u64 = 8192;
-/// The least size of a base slot on a disk the installer writes: 256 MiB,
-/// room for releases larger than the first.
-pub const SLOT_BLOCKS: u64 = 524_288;
+/// The least size of a base slot on a disk the installer writes: 1 GiB.
+/// A slot's size is fixed at install, so it leaves room for every release a
+/// machine will run; `cargo xtask release` and the boot scenarios refuse a
+/// base over half of it.
+pub const SLOT_BLOCKS: u64 = 2_097_152;
 const TABLE_BLOCKS: u64 = (TABLE / BLOCK) as u64;
 /// The protective MBR and the primary header, before the primary table.
 const HEAD_BLOCKS: u64 = 2;
@@ -101,13 +105,17 @@ pub enum Mode {
     /// Without an IOMMU, for machines that have none: not secure against a
     /// device or its driver.
     NoIommu,
+    /// Every device behind an IOMMU, as in `strict`, with a TPM that may be
+    /// a chip of its own and cannot prove it is genuine: a device on its
+    /// bus could have read the machine secret when the disk was set up.
+    UnprovenTpm,
 }
 
 const MODE_SHIFT: u32 = 48;
 
 impl Mode {
     /// Every mode, `strict` first.
-    pub const ALL: [Self; 2] = [Self::Strict, Self::NoIommu];
+    pub const ALL: [Self; 3] = [Self::Strict, Self::NoIommu, Self::UnprovenTpm];
 
     /// The mode `attributes` of a data partition name, `None` for a value
     /// no mode has.
@@ -116,6 +124,7 @@ impl Mode {
         match attributes >> MODE_SHIFT {
             0 => Some(Self::Strict),
             1 => Some(Self::NoIommu),
+            2 => Some(Self::UnprovenTpm),
             _ => None,
         }
     }
@@ -133,6 +142,7 @@ impl Mode {
         match self {
             Self::Strict => 0,
             Self::NoIommu => 1,
+            Self::UnprovenTpm => 2,
         }
     }
 
@@ -143,6 +153,7 @@ impl Mode {
         match value {
             0 => Some(Self::Strict),
             1 => Some(Self::NoIommu),
+            2 => Some(Self::UnprovenTpm),
             _ => None,
         }
     }
@@ -154,6 +165,7 @@ impl Mode {
         match self {
             Self::Strict => None,
             Self::NoIommu => Some(b"adkos-mode-no-iommu"),
+            Self::UnprovenTpm => Some(b"adkos-mode-unproven-tpm"),
         }
     }
 }
@@ -224,7 +236,9 @@ pub fn seal(disk: &mut impl Disk, entries: &[u8; TABLE], guid: [u8; 16]) -> Opti
 /// Whether every partition in `entries` ends at or before `last_usable`.
 fn fits(entries: &[u8; TABLE], last_usable: u64) -> bool {
     entries
-        .chunks_exact(ENTRY)
+        .as_chunks::<ENTRY>()
+        .0
+        .iter()
         .all(|entry| crate::long(entry, 40).is_some_and(|last| last <= last_usable))
 }
 

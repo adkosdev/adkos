@@ -2,6 +2,8 @@
 //! it was started from (UEFI specification, "Device Path Protocol"). The
 //! loader reads each node's header from firmware memory; the decisions are
 //! here, where host tests reach them.
+//!
+//! Attack: `fuzz device_path`
 
 /// The longest device path the loader follows, far beyond any real one.
 pub const MAX_LEN: usize = 4096;
@@ -26,8 +28,25 @@ pub fn node(header: [u8; HEADER]) -> Option<Node> {
     if [kind, subtype] == END_ENTIRE_PATH {
         return Some(Node::End);
     }
-    let len = usize::from(u16::from_le_bytes([low, high]));
+    let len = usize::from(adkos_bytes::le::u16([low, high]));
     (len >= HEADER).then_some(Node::Next(len))
+}
+
+/// The length of a device path without its end node, given the four-byte
+/// header at each offset `header_at` is asked for; `None` when a header
+/// cannot be read, a node is too short to move the walk on, or the nodes
+/// run past [`MAX_LEN`] bytes. It asks only for node starts, in order: 0,
+/// then each start plus that node's length, and never for one past
+/// [`MAX_LEN`], so the bytes read end by `MAX_LEN + 4`.
+pub fn len(mut header_at: impl FnMut(usize) -> Option<[u8; HEADER]>) -> Option<usize> {
+    let mut len = 0usize;
+    while len <= MAX_LEN {
+        match node(header_at(len)?)? {
+            Node::End => return Some(len),
+            Node::Next(node) => len = len.saturating_add(node),
+        }
+    }
+    None
 }
 
 /// Of `disks`, each a whole disk with its device path without the end

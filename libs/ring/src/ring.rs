@@ -1,5 +1,9 @@
 //! The ring itself. `lib.rs` picks the atomics; the Loom crate (loom/)
 //! includes this same file with Loom's atomics to explore interleavings.
+//!
+//! Attack: `fuzz ring_ops`,
+//! `libs/ring/src/proofs.rs::hostile_shared_words_never_break_the_ring`,
+//! `loom/src/tests.rs::racing_producers_lose_nothing_and_never_tear_a_message`
 
 use super::{AtomicU32, Ordering};
 

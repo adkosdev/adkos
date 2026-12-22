@@ -1,6 +1,8 @@
 //! The wait between wrong password attempts. The count of failures lives on
 //! disk with each account; the time of the last one is kept here, for the
 //! last [`KEPT`] names that failed.
+//!
+//! Attack: `mutants libs/vault/src/*.rs`
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -70,5 +72,7 @@ impl Attempts {
     }
 }
 
+#[cfg(test)]
+mod limits;
 #[cfg(test)]
 mod tests;

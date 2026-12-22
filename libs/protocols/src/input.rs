@@ -2,8 +2,17 @@
 //! Keys as they are typed. `input` (PS/2 and serial) and `xhci` (USB) send
 //! them on the same one-way channel, so the shell reads keys without knowing
 //! where they come from.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
+
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
 use adkos_wire as wire;
+
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 2;
@@ -174,5 +183,16 @@ mod tests {
             KeyEvent::default().with_key(<u8>::default()),
             KeyEvent::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn key_event() {
+        wire::decodes_back!(KeyEvent, 32);
     }
 }

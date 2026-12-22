@@ -1,11 +1,14 @@
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
 
 use adkos_user::{
-    Dma, Error,
+    Dma, Error, Patience,
     block::{self, Bus, Identity, SERIAL},
-    clock, deadline, pause, port_read,
+    pause, port_read,
     virtio::{self, DEVICE_WRITES, NEXT, Queue},
 };
 
@@ -73,7 +76,7 @@ impl Disk {
         };
         let at = |offset: usize| {
             self.buffer
-                .physical
+                .physical()
                 .checked_add(offset as u64)
                 .ok_or(Error::BadAddress)
         };
@@ -93,8 +96,8 @@ impl Disk {
             return Err(Error::BadAddress);
         }
         self.queue.offer(0)?;
-        let limit = deadline(if kind == FLUSH { FLUSH_LIMIT } else { LIMIT });
-        while clock() < limit {
+        let mut patience = Patience::new(if kind == FLUSH { FLUSH_LIMIT } else { LIMIT });
+        loop {
             if self.queue.take().is_some() {
                 if self.buffer.read::<1>(RESULT) != Some([0]) {
                     return Err(Error::BadAddress);
@@ -104,6 +107,9 @@ impl Disk {
                 } else {
                     Err(Error::BadAddress)
                 };
+            }
+            if patience.ran_out() {
+                break;
             }
             pause(self.line, PAUSE);
         }

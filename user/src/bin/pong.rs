@@ -1,11 +1,17 @@
+//! Attack: pending LF-9, test programs leave the release image
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+use alloc::format;
+
 use adkos_protocols::echo::{self, LendRequest, PingResponse, Request};
-use adkos_user::{Ring, Shared, protocol, write};
-use adkos_wire::control::{HELLO, Hello};
-use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, decode, message, status};
+use adkos_user::{Ring, Shared, kernel_entries, measure, protocol, write};
+use adkos_wire::control::{Accepted, HELLO, Session, Speaks};
+use adkos_wire::{Header, Kind, MAX_MESSAGE, Text, message};
 
 adkos_user::entry!(main);
 
@@ -33,6 +39,16 @@ fn drain(memory: u64, console: u64) -> u64 {
     0
 }
 
+/// Says how many times `pong` entered the kernel, on average, for each of
+/// the `answers` timed pings it answered; true if it said nothing.
+fn say_entries(console: u64, entries: u64, answers: u64) -> bool {
+    if answers == 0 {
+        return true;
+    }
+    let line = format!("pong entries={}", measure::average(entries, answers));
+    write(console, line.as_bytes()).is_ok()
+}
+
 /// Answers the first message, which must be `hello`, with the level to use.
 fn hello(buffer: &mut [u8; MAX_MESSAGE]) -> Option<u32> {
     let (header, body, None) = protocol::wait_message(CHANNEL, buffer).ok()? else {
@@ -41,11 +57,9 @@ fn hello(buffer: &mut [u8; MAX_MESSAGE]) -> Option<u32> {
     if header.kind != Kind::Request || header.protocol != echo::PROTOCOL || header.method != HELLO {
         return None;
     }
-    let agreed = match decode::<Hello>(body, &[], 0) {
-        Ok(hello) => hello
-            .agree(echo::SINCE, echo::SINCE)
-            .ok_or(status::UNSUPPORTED),
-        Err(_) => Err(status::BAD_MESSAGE),
+    let levels = Speaks::levels(echo::SINCE, echo::SINCE);
+    let Accepted::Hello(agreed) = Session::default().accept(HELLO, body, levels) else {
+        return None;
     };
     let kind = if agreed.is_ok() {
         Kind::Response
@@ -79,7 +93,7 @@ fn next<'a>(
     Some((header, request))
 }
 
-fn main(_: u64) -> u64 {
+fn main(timed: u64) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let Some(level) = hello(&mut buffer) else {
         return 9;
@@ -88,17 +102,20 @@ fn main(_: u64) -> u64 {
         _,
         Request::Lend(LendRequest {
             label: Text("console"),
-            handle: Handle(console),
+            handle: console,
             ..
         }),
     )) = next(&mut buffer, &mut [0], level)
     else {
         return 1;
     };
+    let console = console.raw();
     if write(console, b"pong got a console handle").is_err() {
         return 2;
     }
     let mut rounds = 0;
+    let mut timed_from = 0_u64;
+    let mut answered_at = 0_u64;
     loop {
         let (header, round) = match next(&mut buffer, &mut [0], level) {
             Some((header, Request::Ping(ping))) => (header, ping.round),
@@ -106,10 +123,16 @@ fn main(_: u64) -> u64 {
                 _,
                 Request::Lend(LendRequest {
                     label: Text("ring"),
-                    handle: Handle(memory),
+                    handle: memory,
                     ..
                 }),
-            )) if rounds >= ROUNDS => return drain(memory, console),
+            )) if rounds >= ROUNDS => {
+                let entries = answered_at.saturating_sub(timed_from);
+                if timed > 0 && !say_entries(console, entries, rounds.saturating_sub(ROUNDS)) {
+                    return 10;
+                }
+                return drain(memory.raw(), console);
+            }
             _ => return 3,
         };
         rounds = rounds.saturating_add(1);
@@ -128,6 +151,10 @@ fn main(_: u64) -> u64 {
         });
         if sent.is_err() {
             return 4;
+        }
+        answered_at = kernel_entries();
+        if rounds == ROUNDS {
+            timed_from = answered_at;
         }
     }
 }

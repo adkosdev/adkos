@@ -1,6 +1,10 @@
 //! Ed25519 (RFC 8032) through `ed25519-dalek`, built here on its portable
 //! `serial` backend. Verification is strict: it also refuses small-order
 //! keys, a non-canonical commitment and a non-canonical key.
+//!
+//! Crypto: wraps ed25519-dalek
+//!
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 

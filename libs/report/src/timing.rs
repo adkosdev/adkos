@@ -2,6 +2,9 @@
 //! kernel's own lines in a boot log. Of the lines programs wrote, which
 //! start with `adkos: process <id> says`, only `ping`'s round trip times are
 //! read, by the fixed process id the kernel's user-mode check gives `ping`.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::format;
 use alloc::string::String;
@@ -10,9 +13,14 @@ use alloc::vec::Vec;
 /// The keys of the timing section: the kernel's clock and stages, then
 /// what the kernel, `ping` and `selftest` measure with the CPU's cycle
 /// counter.
-pub const TIMING_KEYS: [&str; 18] = [
+pub const TIMING_KEYS: &[&str] = &[
     "clock",
     "timer-hz",
+    "tsc-hz",
+    "tsc-source",
+    "tsc-reported",
+    "tsc-measured",
+    "tsc-difference-ppm",
     "threads-ms",
     "user-mode-ms",
     "stress-ms",
@@ -28,17 +36,30 @@ pub const TIMING_KEYS: [&str; 18] = [
     "stress-lock-hold",
     "cycles-per-us",
     "syscall-ns",
+    "unlock-ns",
     "ipc-rtt-ns",
+    "ipc-busy-rtt-ns",
+    "ipc-ping-entries",
+    "ipc-pong-entries",
+    "user-mode-allocations",
+    "stress-allocations",
+    "user-mode-wake-here",
+    "user-mode-wake-elsewhere",
+    "stress-wake-here",
+    "stress-wake-elsewhere",
 ];
 
 /// How a `selftest` boot's log starts the line on which `ping`, process 5,
-/// gives the spread of its timed round trips to `pong`; 5 is the
-/// kernel's `PING`, and the kernel's prefix keeps any other program from
-/// starting a line with it.
+/// gives the spread of its timed round trips to `pong` and its kernel
+/// entries for each; 5 is the kernel's `PING`, and the kernel's prefix
+/// keeps any other program from starting a line with it.
 const ROUND_TRIPS: &str = "adkos: process 5 says ping rtt-ns=";
+/// How the log starts the line on which `pong`, process 6, the kernel's
+/// `PONG`, gives its kernel entries for each ping it answered.
+const PONG_ENTRIES: &str = "adkos: process 6 says pong entries=";
 
 /// The keys of the memory section.
-pub const MEMORY_KEYS: [&str; 5] = [
+pub const MEMORY_KEYS: &[&str] = &[
     "usable-kib",
     "above-4g-kib",
     "reclaimable-kib",
@@ -47,24 +68,38 @@ pub const MEMORY_KEYS: [&str; 5] = [
 ];
 
 /// Each stage the kernel times, as `adkos: time <stage> ms=<n>`, and its key.
-const STAGES: [(&str, &str); 4] = [
+const STAGES: &[(&str, &str)] = &[
     ("threads", "threads-ms"),
     ("user-mode", "user-mode-ms"),
     ("stress", "stress-ms"),
     ("drivers", "drivers-ms"),
 ];
 
-/// The clock the kernel counts time with and its timer's rate, how many
+/// The clock the kernel counts time with and its timer's rate, the TSC's
+/// rate with who reported and who measured it and how far apart they are, how many
 /// milliseconds each stage after the timer started took, then, in a
 /// `selftest` boot, how many cycles each barrier against speculation takes
-/// and how many system calls the user-mode check made and the cycles each
-/// waited for and held the process table's lock on average, in that check
-/// and in the stress check, from the first of the kernel's lines that give
-/// them.
+/// and how many system calls the user-mode check made and how the cycles
+/// each waited for and held the process table's lock, the kernel heap
+/// allocations each made and the cycles a woken thread waited to run, on
+/// the CPU that woke it or on another, spread, in that check and in the
+/// stress check,
+/// from the first of the kernel's lines that give them.
 #[must_use]
 pub fn timing(log: &str) -> Vec<(&'static str, String)> {
     let hardware = line_after(log, "adkos: cpus=").unwrap_or_default();
     let mut fields = words(hardware, &[("clock=", "clock"), ("timer=", "timer-hz")]);
+    let counter = line_after(log, "adkos: tsc ").unwrap_or_default();
+    fields.extend(words(
+        counter,
+        &[
+            ("hz=", "tsc-hz"),
+            ("source=", "tsc-source"),
+            ("reported=", "tsc-reported"),
+            ("measured=", "tsc-measured"),
+            ("difference-ppm=", "tsc-difference-ppm"),
+        ],
+    ));
     for (stage, key) in STAGES {
         if let Some(ms) = line_after(log, &format!("adkos: time {stage} ms=")) {
             fields.push((key, String::from(ms)));
@@ -87,21 +122,46 @@ pub fn timing(log: &str) -> Vec<(&'static str, String)> {
             ("calls=", "user-mode-calls"),
             ("wait=", "user-mode-lock-wait"),
             ("hold=", "user-mode-lock-hold"),
+            ("allocations=", "user-mode-allocations"),
+            ("wake-here=", "user-mode-wake-here"),
+            ("wake-elsewhere=", "user-mode-wake-elsewhere"),
         ],
     ));
     let stress = line_after(log, "adkos: lock cycles stress ").unwrap_or_default();
     fields.extend(words(
         stress,
-        &[("wait=", "stress-lock-wait"), ("hold=", "stress-lock-hold")],
+        &[
+            ("wait=", "stress-lock-wait"),
+            ("hold=", "stress-lock-hold"),
+            ("allocations=", "stress-allocations"),
+            ("wake-here=", "stress-wake-here"),
+            ("wake-elsewhere=", "stress-wake-elsewhere"),
+        ],
     ));
     fields
 }
 
 /// The spread of `ping`'s timed round trips to `pong` through a
-/// channel, in nanoseconds, as `ping` gives them.
+/// channel, in nanoseconds, and how many times each side entered the
+/// kernel for a round trip on average, as `ping` and `pong` give them.
 #[must_use]
-pub fn round_trips(log: &str) -> Option<(&'static str, String)> {
-    line_after(log, ROUND_TRIPS).map(|times| ("ipc-rtt-ns", String::from(times)))
+pub fn round_trips(log: &str) -> Vec<(&'static str, String)> {
+    let mut fields = Vec::new();
+    if let Some(line) = line_after(log, ROUND_TRIPS) {
+        let times = line.split(' ').next().unwrap_or_default();
+        fields.push(("ipc-rtt-ns", String::from(times)));
+        fields.extend(words(
+            line,
+            &[
+                ("busy-rtt-ns=", "ipc-busy-rtt-ns"),
+                ("entries=", "ipc-ping-entries"),
+            ],
+        ));
+    }
+    let pong =
+        line_after(log, PONG_ENTRIES).map(|entries| ("ipc-pong-entries", String::from(entries)));
+    fields.extend(pong);
+    fields
 }
 
 /// In KiB: the usable memory, the part of it at or above 4 GiB, the memory

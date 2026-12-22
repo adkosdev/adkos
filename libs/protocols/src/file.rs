@@ -2,8 +2,17 @@
 //! Files and directories, served by `files` and lent to programs by the
 //! shell. A program the shell launched sends an empty path: it means the one
 //! file it was lent.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
+
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
 use adkos_wire as wire;
+
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 5;
@@ -855,7 +864,7 @@ pub const MAP: u32 = 10;
 #[non_exhaustive]
 pub struct MapRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
-    pub into: wire::Handle,
+    pub into: wire::Handle<wire::kind::Memory>,
 }
 
 impl<'a> MapRequest<'a> {
@@ -868,7 +877,7 @@ impl<'a> MapRequest<'a> {
 
     /// Sets `into`.
     #[must_use]
-    pub const fn with_into(mut self, into: wire::Handle) -> Self {
+    pub const fn with_into(mut self, into: wire::Handle<wire::kind::Memory>) -> Self {
         self.into = into;
         self
     }
@@ -1035,6 +1044,51 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             8 => Self::Map(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
+    }
+}
+
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        LIST => {
+            wire::arbitrary::reply_again::<ListResponse>(header, body, handles, level, bytes, sent)
+        }
+        GET => {
+            wire::arbitrary::reply_again::<GetResponse>(header, body, handles, level, bytes, sent)
+        }
+        NEW => {
+            wire::arbitrary::reply_again::<NewResponse>(header, body, handles, level, bytes, sent)
+        }
+        NEW_DIRECTORY => wire::arbitrary::reply_again::<NewDirectoryResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        SET => {
+            wire::arbitrary::reply_again::<SetResponse>(header, body, handles, level, bytes, sent)
+        }
+        REMOVE => wire::arbitrary::reply_again::<RemoveResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        RENAME => wire::arbitrary::reply_again::<RenameResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        WRITE => {
+            wire::arbitrary::reply_again::<WriteResponse>(header, body, handles, level, bytes, sent)
+        }
+        MAP => {
+            wire::arbitrary::reply_again::<MapResponse>(header, body, handles, level, bytes, sent)
+        }
+        _ => None,
     }
 }
 
@@ -1218,12 +1272,65 @@ mod tests {
         assert_eq!(
             MapRequest::default()
                 .with_path(<wire::Text<'_, MAX_PATH>>::default())
-                .with_into(<wire::Handle>::default()),
+                .with_into(<wire::Handle<wire::kind::Memory>>::default()),
             MapRequest::default()
         );
         assert_eq!(
             MapResponse::default().with_size(<u64>::default()),
             MapResponse::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn get_response() {
+        wire::decodes_back!(GetResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn new_response() {
+        wire::decodes_back!(NewResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn new_directory_response() {
+        wire::decodes_back!(NewDirectoryResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn set_response() {
+        wire::decodes_back!(SetResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn remove_response() {
+        wire::decodes_back!(RemoveResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn rename_response() {
+        wire::decodes_back!(RenameResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_response() {
+        wire::decodes_back!(WriteResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn map_response() {
+        wire::decodes_back!(MapResponse, 32);
     }
 }

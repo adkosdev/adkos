@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! What a machine needs to sign its own loader for UEFI Secure Boot and
 //! enroll its own key, with the private key kept in the TPM: the
 //! Authenticode hash of a PE32+ image ([`authenticode_sha256`]), the key's
@@ -16,9 +17,18 @@
 //! headers without the checksum and the certificate table entry, each
 //! section's raw data in file order, then any data after the sections, up
 //! to the certificate table.
+//!
+//! Crypto: wraps adkos-crypto
+//!
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[expect(
+    unused_imports,
+    reason = "`vec!` is for cargo-mutants, which replaces a body that returns a `Vec` with one"
+)]
+#[macro_use]
 extern crate alloc;
 
 use alloc::vec::Vec;

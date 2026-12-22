@@ -6,12 +6,14 @@ use std::process::Command;
 
 use crate::{Result, run};
 
-pub const HOST_PACKAGES: [&str; 27] = [
+pub const HOST_PACKAGES: &[&str] = &[
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
+    "adkos-bytes",
     "adkos-console",
     "adkos-crypto",
+    "adkos-disk",
     "adkos-elf",
     "adkos-fs",
     "adkos-gpt",
@@ -35,21 +37,44 @@ pub const HOST_PACKAGES: [&str; 27] = [
     "adkos-wire",
     "xtask",
 ];
-pub const TARGET_PACKAGES: [(&str, &str); 3] = [
+pub const TARGET_PACKAGES: &[(&str, &str)] = &[
     (LOADER.package, LOADER.target),
     (KERNEL.package, KERNEL.target),
     (USER_PACKAGE, KERNEL.target),
 ];
 
 const USER_PACKAGE: &str = "adkos-user";
-const USER_PROGRAMS: [&str; 20] = [
+const USER_PROGRAMS: &[&str] = &[
     "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
-    "files", "net", "echo", "xhci", "users", "shout", "fetch", "stress", "selftest", "install",
+    "files", "net", "echo", "xhci", "users", "shout", "fetch", "crowd", "stress", "selftest",
+    "install",
 ];
+/// The programs of the boot archive: all of them for the boot scenarios,
+/// otherwise those an image that ships holds.
+fn archived_programs(scenarios: bool) -> impl Iterator<Item = &'static str> {
+    USER_PROGRAMS
+        .iter()
+        .copied()
+        .filter(move |name| scenarios || !SCENARIO_PROGRAMS.contains(name))
+}
+
+#[test]
+fn an_image_that_ships_holds_no_program_only_the_scenarios_run() {
+    let shipped: Vec<&str> = archived_programs(false).collect();
+    assert!(
+        SCENARIO_PROGRAMS
+            .iter()
+            .all(|name| USER_PROGRAMS.contains(name))
+    );
+    assert!(SCENARIO_PROGRAMS.iter().all(|name| !shipped.contains(name)));
+    assert!(!shipped.contains(&"echo"));
+    assert_eq!(archived_programs(true).count(), USER_PROGRAMS.len());
+}
+
 /// Programs only the boot scenarios run, left out of an image that ships.
-const SCENARIO_PROGRAMS: [&str; 2] = ["shout", "fetch"];
+const SCENARIO_PROGRAMS: &[&str] = &["shout", "fetch", "crowd", "echo"];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
-    --cfg chacha20_backend=\"soft\"";
+    --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\"";
 
 struct Artifact {
     package: &'static str,
@@ -89,7 +114,7 @@ const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 /// 204 makes vanishingly rare.
 const SIGNING_FAILED: &str = "ML-DSA signing gave up on this message";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     Debug,
     Release,
@@ -122,7 +147,7 @@ impl Profile {
 /// Outline checks, so the runtime can skip addresses without shadow; stack
 /// redzones are poisoned through calls for the same reason. The mapping
 /// offset puts the shadow of the kernel half at `0xffff_9000_0000_0000`.
-const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel --cfg kasan \
+const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel -C jump-tables=no --cfg kasan \
     --cfg chacha20_backend=\"soft\" --cfg no_io_statics \
     -Zsanitizer=kernel-address -Cllvm-args=-asan-instrumentation-with-call-threshold=0 \
     -Cllvm-args=-asan-mapping-offset=0xdfffa00000000000 \
@@ -287,8 +312,7 @@ pub fn sign_release(
     seed: &[u8; adkos_sign::SEED],
     (version, floor): (u64, u64),
 ) -> Result {
-    let mut release = version.to_le_bytes().to_vec();
-    release.extend_from_slice(&floor.to_le_bytes());
+    let release = release_record((version, floor));
     fs::write(esp.join(RELEASE_PATH), &release)?;
     let mut message = Vec::from(BOOT_DOMAIN);
     message.extend_from_slice(&release);
@@ -301,6 +325,13 @@ pub fn sign_release(
     let signature = adkos_sign::sign(seed, &message).ok_or(SIGNING_FAILED)?;
     fs::write(esp.join(SIGNATURE_PATH), signature)?;
     Ok(())
+}
+
+/// The release record: the version and the security floor, little-endian.
+fn release_record((version, floor): (u64, u64)) -> Vec<u8> {
+    let mut release = version.to_le_bytes().to_vec();
+    release.extend_from_slice(&floor.to_le_bytes());
+    release
 }
 
 pub fn sign_program(program: &[u8]) -> Result<[u8; adkos_sign::SIGNATURE]> {
@@ -324,38 +355,32 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
     }
     for artifact in [LOADER, KERNEL] {
         if matches!(profile, Profile::Kasan) && artifact.package == KERNEL.package {
-            install(&kasan_kernel(features)?, &esp.join(artifact.destination))?;
+            let kernel = kasan_kernel(features)?;
+            crate::jump_tables::check(&kernel)?;
+            install(&kernel, &esp.join(artifact.destination))?;
             continue;
         }
         let mut command = cargo();
-        command.args([
-            "build",
-            "--package",
-            artifact.package,
-            "--target",
-            artifact.target,
-        ]);
-        if !matches!(profile, Profile::Debug) {
-            command.arg("--release");
-        }
-        if artifact.package == KERNEL.package {
-            command.args(features);
-        }
         let mut target = target_directory();
         if matches!(profile, Profile::Kasan) {
             target = target.join("kasan-loader");
-            command
-                .env("ADKOS_KASAN", "1")
-                .arg("--target-dir")
-                .arg(&target);
+            command.env("ADKOS_KASAN", "1");
         }
-        run(&mut command)?;
-        let output = target.join(artifact.target).join(profile.cargo_directory());
-        portable_only(&output)?;
-        let built = output.join(artifact.file);
+        let features = if artifact.package == KERNEL.package {
+            features
+        } else {
+            &[]
+        };
+        let built = compile(&mut command, &artifact, profile, &target, features)?;
         install(&built, &esp.join(artifact.destination))?;
     }
-    fs::write(esp.join(INITRD_PATH), initrd(profile, scenarios)?)?;
+    let mut command = cargo();
+    command.env("RUSTFLAGS", USER_FLAGS);
+    let programs = target_directory().join("user");
+    fs::write(
+        esp.join(INITRD_PATH),
+        initrd(&mut command, profile, scenarios, &programs)?,
+    )?;
     write_keys(
         &esp,
         1,
@@ -364,6 +389,201 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
     )?;
     sign_images(&esp)?;
     Ok(esp)
+}
+
+/// Builds the payload of a release into `payload`: the loader, the kernel,
+/// the initrd and the release record, unsigned. The loader trusts the root
+/// public key in the file `root_public`. The build is the same on any
+/// machine: Cargo runs with a clean environment and its own target
+/// directory, the paths of the checkout and of Cargo's home are rewritten to
+/// `/adkos` and `/cargo`, and the loader is linked with no time stamp and no
+/// debug file. It refuses to build from a checkout with changes, outside
+/// git, or under a Cargo configuration from outside the checkout. Returns the
+/// paths of the payload's files, relative to it.
+pub fn payload(root_public: &Path, payload: &Path) -> Result<Vec<&'static str>> {
+    if !matches!(commit(), Some((_, "clean"))) {
+        return Err("a release builds from a git checkout with no changes to tracked files".into());
+    }
+    let cargo_home = cargo_home()?;
+    outside_configs_absent(&cargo_home)?;
+    let target = target_directory().join("payload-build");
+    let remap = remapped_paths(&cargo_home)?;
+    if payload.exists() {
+        fs::remove_dir_all(payload)?;
+    }
+    for artifact in [LOADER, KERNEL] {
+        let mut flags = remap.clone();
+        if artifact.target == LOADER.target {
+            flags.extend(["-Clink-arg=/Brepro".into(), "-Clink-arg=/DEBUG:NONE".into()]);
+        }
+        let mut command = clean_cargo(root_public);
+        command.arg("--config").arg(format!(
+            "target.{}.rustflags={}",
+            artifact.target,
+            toml_list(&flags)
+        ));
+        let built = compile(&mut command, &artifact, Profile::Release, &target, &[])?;
+        install(&built, &payload.join(artifact.destination))?;
+    }
+    let mut command = clean_cargo(root_public);
+    let flags: Vec<String> = USER_FLAGS
+        .split_whitespace()
+        .map(str::to_owned)
+        .chain(remap)
+        .collect();
+    command.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"));
+    fs::write(
+        payload.join(INITRD_PATH),
+        initrd(&mut command, Profile::Release, false, &target.join("user"))?,
+    )?;
+    fs::write(payload.join(RELEASE_PATH), release_record(BASE_RELEASE))?;
+    Ok(vec![LOADER_PATH, KERNEL_PATH, INITRD_PATH, RELEASE_PATH])
+}
+
+/// The environment variables a payload build keeps: what finds the pinned
+/// toolchain and Cargo's caches, and nothing that changes what is built.
+const KEPT_VARIABLES: &[&str] = &[
+    "PATH",
+    "HOME",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+];
+
+/// Cargo with only `KEPT_VARIABLES` from the environment, and the root public
+/// key that the loader trusts.
+fn clean_cargo(root_public: &Path) -> Command {
+    let mut command = cargo();
+    command.env_clear();
+    for name in KEPT_VARIABLES {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command.env("ADKOS_PUBLIC_KEY", root_public);
+    command
+}
+
+fn cargo_home() -> Result<PathBuf> {
+    match std::env::var_os("CARGO_HOME") {
+        Some(home) => Ok(PathBuf::from(home)),
+        None => Ok(PathBuf::from(
+            std::env::var_os("HOME").ok_or("neither CARGO_HOME nor HOME is set")?,
+        )
+        .join(".cargo")),
+    }
+}
+
+/// Fails if a Cargo configuration file that is not the checkout's own, in
+/// `cargo_home` or in a `.cargo/` above the checkout, could change the build.
+fn outside_configs_absent(cargo_home: &Path) -> Result {
+    let workspace = workspace();
+    let above = workspace
+        .ancestors()
+        .skip(1)
+        .map(|directory| directory.join(".cargo"));
+    for directory in std::iter::once(cargo_home.to_path_buf()).chain(above) {
+        for name in ["config", "config.toml"] {
+            let file = directory.join(name);
+            if file.exists() {
+                return Err(format!(
+                    "{} could change a release build; move it away to build one",
+                    file.display()
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `--remap-path-prefix` for the paths that differ from one machine to the
+/// next: the checkout, Cargo's home and the toolchain's `rust-src`, which
+/// becomes the `/rustc/<commit>` the standard library is built with. rustc
+/// applies the last prefix that matches, so the longest comes last.
+fn remapped_paths(cargo_home: &Path) -> Result<Vec<String>> {
+    let (sysroot, commit) = toolchain()?;
+    let mut prefixes = [
+        (workspace(), "/adkos".to_owned()),
+        (cargo_home.to_path_buf(), "/cargo".to_owned()),
+        (
+            sysroot.join("lib/rustlib/src/rust"),
+            format!("/rustc/{commit}"),
+        ),
+    ];
+    prefixes.sort_by_key(|(path, _)| path.as_os_str().len());
+    prefixes
+        .iter()
+        .map(|(path, to)| {
+            let path = path
+                .to_str()
+                .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
+            Ok(format!("--remap-path-prefix={path}={to}"))
+        })
+        .collect()
+}
+
+/// The pinned toolchain's sysroot and the commit its `rustc` was built from.
+fn toolchain() -> Result<(PathBuf, String)> {
+    let rustc = |argument: &str| -> Result<String> {
+        let output = Command::new("rustc")
+            .current_dir(workspace())
+            .args(argument.split(' '))
+            .output()?;
+        if !output.status.success() {
+            return Err(format!("rustc {argument} failed with {}", output.status).into());
+        }
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    let sysroot = PathBuf::from(rustc("--print sysroot")?.trim());
+    let commit = rustc("-vV")?
+        .lines()
+        .find_map(|line| line.strip_prefix("commit-hash: "))
+        .ok_or("rustc -vV names no commit")?
+        .to_owned();
+    Ok((sysroot, commit))
+}
+
+/// `values` as a TOML array of strings, for Cargo's `--config`.
+fn toml_list(values: &[String]) -> String {
+    let quoted: Vec<String> = values
+        .iter()
+        .map(|value| serde_json::Value::from(value.as_str()).to_string())
+        .collect();
+    format!("[{}]", quoted.join(","))
+}
+
+/// Builds `artifact` with `command`, a Cargo command set up by the caller
+/// but given no subcommand yet, and with `features`, into `target`; returns
+/// the path of the file built.
+fn compile(
+    command: &mut Command,
+    artifact: &Artifact,
+    profile: Profile,
+    target: &Path,
+    features: &[&str],
+) -> Result<PathBuf> {
+    command
+        .args([
+            "build",
+            "--package",
+            artifact.package,
+            "--target",
+            artifact.target,
+        ])
+        .args(features);
+    if !matches!(profile, Profile::Debug) {
+        command.arg("--release");
+    }
+    command.arg("--target-dir").arg(target);
+    run(command)?;
+    let output = target.join(artifact.target).join(profile.cargo_directory());
+    portable_only(&output)?;
+    let built = output.join(artifact.file);
+    if artifact.package == KERNEL.package {
+        crate::jump_tables::check(&built)?;
+    }
+    Ok(built)
 }
 
 /// Fails unless the cryptographic crates that pick a vector backend in their
@@ -386,11 +606,15 @@ fn portable_only(output: &Path) -> Result {
     Ok(())
 }
 
-fn initrd(profile: Profile, scenarios: bool) -> Result<Vec<u8>> {
-    let target = target_directory().join("user");
-    let mut command = cargo();
+/// Builds the user programs with `command`, a Cargo command set up by the
+/// caller but given no subcommand yet, into `target`, and archives them.
+fn initrd(
+    command: &mut Command,
+    profile: Profile,
+    scenarios: bool,
+    target: &Path,
+) -> Result<Vec<u8>> {
     command
-        .env("RUSTFLAGS", USER_FLAGS)
         .env("CARGO_PROFILE_RELEASE_LTO", "false")
         .args([
             "build",
@@ -400,25 +624,28 @@ fn initrd(profile: Profile, scenarios: bool) -> Result<Vec<u8>> {
             KERNEL.target,
         ])
         .arg("--target-dir")
-        .arg(&target);
+        .arg(target);
     if !matches!(profile, Profile::Debug) {
         command.arg("--release");
     }
     if let Some((commit, tree)) = commit() {
         command.env("ADKOS_COMMIT", commit).env("ADKOS_TREE", tree);
     }
-    run(&mut command)?;
+    if scenarios {
+        crate::ek::check_test_ca()?;
+        command.args(["--features", "scenarios"]);
+    }
+    run(command)?;
     let built = target.join(KERNEL.target).join(profile.cargo_directory());
-    let programs = USER_PROGRAMS
-        .iter()
-        .filter(|name| scenarios || !SCENARIO_PROGRAMS.contains(name))
-        .map(|name| Ok((*name, fs::read(built.join(name))?)))
+    let programs = archived_programs(scenarios)
+        .map(|name| Ok((name, fs::read(built.join(name))?)))
         .collect::<Result<Vec<_>>>()?;
     let files: Vec<(&str, &[u8])> = programs
         .iter()
         .map(|(name, data)| (*name, data.as_slice()))
         .collect();
-    Ok(adkos_initrd::archive(&files))
+    adkos_initrd::archive(&files)
+        .map_err(|error| format!("the initrd cannot hold the programs: {error:?}").into())
 }
 
 /// The commit the workspace is at, in 12 hex digits, and `clean` or

@@ -57,7 +57,7 @@ fn a_space_is_typed_as_an_underscore() {
 #[test]
 fn the_data_partition_takes_the_rest_of_the_disk() {
     let (esp, slot) = (4096, 8192);
-    let sectors = 1 << 21;
+    let sectors = 1 << 23;
     let mut entries = [0; installed::TABLE];
     let planned = layout(
         &parts(sectors, esp, slot, [[0; 16]; 5], Mode::Strict).unwrap(),
@@ -76,7 +76,7 @@ fn the_data_partition_takes_the_rest_of_the_disk() {
 #[test]
 fn slot_a_is_confirmed_and_a_larger_slot_is_kept() {
     let uniques = [[0; 16], [1; 16], [2; 16], [3; 16], [4; 16]];
-    let laid = parts(1 << 22, 4096, SLOT_BLOCKS + 1, uniques, Mode::NoIommu).unwrap();
+    let laid = parts(1 << 24, 4096, SLOT_BLOCKS + 1, uniques, Mode::NoIommu).unwrap();
     assert_eq!(laid[2].blocks, SLOT_BLOCKS + 1);
     assert_eq!(laid[3].unique, [3; 16]);
     let slot = Slot::from_attributes(laid[1].attributes);
@@ -115,4 +115,39 @@ fn two_disks_holding_the_booted_slot_give_no_image() {
     assert_eq!(sole([None, Some(1), None]), Some(1));
     assert_eq!(sole([Some(1), None, Some(2)]), None);
     assert_eq!(sole::<u8>([None, None]), None);
+}
+
+#[test]
+fn every_mode_asked_is_installed_as_itself() {
+    use adkos_protocols::install::Mode as Asked;
+    for (asked, mode) in [
+        (Asked::Strict, Mode::Strict),
+        (Asked::NoIommu, Mode::NoIommu),
+        (Asked::UnprovenTpm, Mode::UnprovenTpm),
+    ] {
+        assert_eq!(super::mode(asked), Some(mode));
+        assert_eq!(asked.value(), mode.value());
+    }
+}
+
+#[test]
+fn every_install_failure_says_what_happened() {
+    use adkos_protocols::install::Failure;
+    let all = [
+        Failure::NotFound,
+        Failure::Own,
+        Failure::Unconfirmed,
+        Failure::Alike,
+        Failure::TooSmall,
+        Failure::Failed,
+    ];
+    let texts: std::vec::Vec<&str> = all.iter().map(|&failure| super::explain(failure)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert_eq!(
+        super::explain(Failure::Own),
+        "that is the install image's own disk; pick another from ls disk"
+    );
 }

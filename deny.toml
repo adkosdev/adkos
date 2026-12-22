@@ -25,19 +25,23 @@ unused-allowed-license = "allow"
 # builds the fuzz targets and never ships.
 # The libcrux crates of docs/dependencies.md ship in the images under
 # Apache-2.0, the licence of adkos itself, in LICENSE.
-# The dalek crates and subtle ship under BSD-3-Clause, compatible with it,
-# with their notices in LICENSES/. unicode-ident runs only at build time,
+# The dalek crates and subtle ship under BSD-3-Clause, and rustls-webpki and
+# untrusted under ISC, compatible with it, with their notices in LICENSES/. unicode-ident runs only at build time,
 # inside a macro.
 exceptions = [
     { crate = "curve25519-dalek", allow = ["BSD-3-Clause"] },
     { crate = "ed25519-dalek", allow = ["BSD-3-Clause"] },
     { crate = "subtle", allow = ["BSD-3-Clause"] },
+    { crate = "rustls-webpki", allow = ["ISC"] },
+    { crate = "untrusted", allow = ["ISC"] },
     { crate = "libfuzzer-sys", allow = ["NCSA", "Apache-2.0"] },
     { crate = "libcrux-blake2", allow = ["Apache-2.0"] },
     { crate = "libcrux-hacl-rs", allow = ["Apache-2.0"] },
+    { crate = "libcrux-hmac", allow = ["Apache-2.0"] },
     { crate = "libcrux-intrinsics", allow = ["Apache-2.0"] },
     { crate = "libcrux-macros", allow = ["Apache-2.0"] },
     { crate = "libcrux-ml-dsa", allow = ["Apache-2.0"] },
+    { crate = "libcrux-p256", allow = ["Apache-2.0"] },
     { crate = "libcrux-platform", allow = ["Apache-2.0"] },
     { crate = "libcrux-secrets", allow = ["Apache-2.0"] },
     { crate = "libcrux-sha2", allow = ["Apache-2.0"] },
@@ -57,6 +61,12 @@ allow-wildcard-paths = true
 skip = [
     { crate = "syn@2.0.119", reason = "curve25519-dalek-derive needs syn 2, libcrux-macros syn 3" },
     { crate = "cpufeatures@0.2.17", reason = "curve25519-dalek needs 0.2, chacha20 0.3; neither compiles its detection on the portable backends" },
+    { crate = "digest@0.10.7", reason = "ed25519-dalek 2 needs digest 0.10, p384 and p521 0.14 need 0.11" },
+    { crate = "block-buffer@0.10.4", reason = "pulled by digest 0.10 for ed25519-dalek 2" },
+    { crate = "crypto-common@0.1.7", reason = "pulled by digest 0.10 for ed25519-dalek 2" },
+    { crate = "sha2@0.10.9", reason = "ed25519-dalek 2 needs sha2 0.10, p384 and p521 0.14 need 0.11" },
+    { crate = "signature@2.2.0", reason = "ed25519 2 needs signature 2, ecdsa 0.17 needs 3" },
+    { crate = "der@0.7.10", reason = "adkos-secure-boot reads with der 0.7, which has an audit; ecdsa 0.17 for P-384 and P-521 needs 0.8" },
 ]
 
 [sources]

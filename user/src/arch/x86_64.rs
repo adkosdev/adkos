@@ -1,13 +1,26 @@
 //! The `x86_64` system call instruction, and the faults the `fault` test
 //! program raises on purpose.
+//!
+//! Attack: none, the system call instruction, with the kernel's numbers
 
 use core::arch::asm;
+
+use super::Fault;
 
 /// The architecture's name, as a report gives it.
 pub const NAME: &str = "x86_64";
 
+/// Orders a driver's memory accesses against its device's DMA: every write
+/// before it reaches memory before the device can see a later doorbell or
+/// descriptor, and every read after it sees what the device wrote before
+/// the status the driver just read. On `x86_64` DMA is cache coherent, so a
+/// full fence is enough; another architecture puts its own DMA barrier here.
+pub fn barrier() {
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 /// Enters the kernel with system call `number` and its four arguments.
-pub fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
+pub(crate) fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
     let result;
     // SAFETY: the kernel checks every argument and only touches memory of this process that it validated first.
     unsafe {
@@ -16,32 +29,26 @@ pub fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
     result
 }
 
-/// Reads the first byte of the kernel half, which kills this process.
-#[must_use]
-pub fn read_kernel() -> u64 {
-    let value;
-    // SAFETY: the read targets kernel memory on purpose; the kernel kills this process instead.
+/// Raises `kind` on purpose, which kills this process.
+pub fn fault(kind: Fault) {
+    // SAFETY: each case faults in user mode on purpose: a read of the kernel half, the privileged `cli`, `rdpmc` while CR4.PCE is clear (as the kernel keeps it), or a write to this process's own read-only code. The kernel kills this process instead of running it.
     unsafe {
-        asm!(
-            "mov {value}, 0xffff800000000000",
-            "mov {value}, qword ptr [{value}]",
-            value = out(reg) value,
-            options(nostack, readonly),
-        );
+        match kind {
+            Fault::ReadKernel => asm!(
+                "mov {0}, 0xffff800000000000",
+                "mov {0}, qword ptr [{0}]",
+                out(reg) _,
+                options(nostack, readonly),
+            ),
+            Fault::Privileged => asm!("cli", options(nomem, nostack)),
+            Fault::ReadCounter => {
+                asm!("rdpmc", in("ecx") 0, out("eax") _, out("edx") _, options(nomem, nostack));
+            }
+            Fault::WriteCode => {
+                asm!("lea {0}, [rip]", "mov byte ptr [{0}], 0", out(reg) _, options(nostack));
+            }
+        }
     }
-    value
-}
-
-/// Runs a privileged instruction, which kills this process.
-pub fn privileged() {
-    // SAFETY: `cli` is privileged; the kernel kills this process instead of running it.
-    unsafe { asm!("cli", options(nomem, nostack)) };
-}
-
-/// Writes to this process's own code, which kills it.
-pub fn write_code() {
-    // SAFETY: the write targets this process's own read-only code on purpose; the kernel kills it instead.
-    unsafe { asm!("lea {0}, [rip]", "mov byte ptr [{0}], 0", out(reg) _, options(nostack)) };
 }
 
 /// The CPU's time stamp counter, which counts at a constant rate on the

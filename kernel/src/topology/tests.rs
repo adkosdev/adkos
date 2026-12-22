@@ -337,3 +337,103 @@ fn an_acs_register_that_reads_all_ones_does_not_isolate() {
     };
     assert!(!enable_acs(at_the_end, |_, _| {}));
 }
+
+/// A bridge's configuration space whose capabilities after the pointer all
+/// read `capability`, counting those reads in `walked`, except that read
+/// number `express_at` finds a PCI Express root port.
+fn endless_capabilities(
+    capability: u32,
+    express_at: usize,
+    walked: &std::cell::Cell<usize>,
+) -> impl FnMut(u8) -> u32 {
+    move |offset| match offset {
+        0x00 => 0x1234_8086,
+        0x04 => CAPABILITIES,
+        0x0c => 1 << 16,
+        0x18 => 0x0001_0100,
+        0x34 => 0x40,
+        _ => {
+            walked.set(walked.get().saturating_add(1));
+            if walked.get() == express_at {
+                EXPRESS | 4 << 20
+            } else {
+                capability
+            }
+        }
+    }
+}
+
+#[test]
+fn a_capability_list_that_loops_is_walked_at_most_its_limit() {
+    for capability in [0x40 << 8 | 0x01, 0xfc << 8 | 0x01, u32::MAX] {
+        let walked = std::cell::Cell::new(0_usize);
+        let config = endless_capabilities(capability, usize::MAX, &walked);
+        let bridge = Bridge::read(0, config).unwrap();
+        assert_eq!(bridge.link, Link::Conventional);
+        assert_eq!(walked.get(), MAX_CAPABILITIES, "{capability:#x}");
+    }
+    let link = |express_at| {
+        let walked = std::cell::Cell::new(0_usize);
+        let config = endless_capabilities(0x40 << 8 | 0x01, express_at, &walked);
+        Bridge::read(0, config).unwrap().link
+    };
+    assert_eq!(link(MAX_CAPABILITIES), Link::Express);
+    assert_eq!(link(MAX_CAPABILITIES + 1), Link::Conventional);
+}
+
+#[test]
+fn an_extended_capability_list_that_loops_is_walked_at_most_its_limit() {
+    for next in [0x100, 0xffc] {
+        let walked = std::cell::Cell::new(0_usize);
+        let read = |_| {
+            walked.set(walked.get().saturating_add(1));
+            next << 20 | 1
+        };
+        assert!(!enable_acs(read, |_, _| panic!("nothing to turn on")));
+        assert_eq!(walked.get(), MAX_EXTENDED, "{next:#x}");
+    }
+    let walked = std::cell::Cell::new(0_usize);
+    let absent = |_| {
+        walked.set(walked.get().saturating_add(1));
+        u32::MAX
+    };
+    assert!(!enable_acs(absent, |_, _| panic!("nothing to turn on")));
+    assert_eq!(walked.get(), 1);
+    let acs_at = |found| {
+        let walked = std::cell::Cell::new(0_usize);
+        let read = |offset| {
+            if offset != 0x100 {
+                return 0x001f_001f;
+            }
+            walked.set(walked.get().saturating_add(1));
+            if walked.get() == found {
+                ACS
+            } else {
+                0x100 << 20 | 1
+            }
+        };
+        enable_acs(read, |_, _| {})
+    };
+    assert!(acs_at(MAX_EXTENDED));
+    assert!(!acs_at(MAX_EXTENDED + 1));
+}
+
+/// An ACS capability at the last dword, 0xffc, would put its control
+/// register at 0x1000, past the 4 KiB extended configuration space: it is
+/// not used, and nothing outside the space is read or written.
+#[test]
+fn an_acs_capability_at_the_last_dword_stays_inside_the_extended_space() {
+    let furthest = std::cell::Cell::new(0_u16);
+    let read = |offset: u16| {
+        furthest.set(furthest.get().max(offset));
+        match offset {
+            0x100 => 0xffc << 20 | 1,
+            0xffc => ACS,
+            _ => 0x001f_001f,
+        }
+    };
+    let write = |offset: u16, _| furthest.set(furthest.get().max(offset));
+    let isolates = enable_acs(read, write);
+    assert!(furthest.get() < 0x1000, "{:#x}", furthest.get());
+    assert!(!isolates);
+}

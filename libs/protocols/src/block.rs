@@ -6,8 +6,17 @@
 //! call. The calls that move sectors also travel on a lane. A client has
 //! one call in flight. `identity` names the disk, so that the installer can
 //! show which disk it is and have the person confirm it.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
+
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
 use adkos_wire as wire;
+
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 4;
@@ -151,13 +160,13 @@ pub const BUFFER: u32 = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct BufferRequest {
-    pub memory: wire::Handle,
+    pub memory: wire::Handle<wire::kind::Memory>,
 }
 
 impl BufferRequest {
     /// Sets `memory`.
     #[must_use]
-    pub const fn with_memory(mut self, memory: wire::Handle) -> Self {
+    pub const fn with_memory(mut self, memory: wire::Handle<wire::kind::Memory>) -> Self {
         self.memory = memory;
         self
     }
@@ -687,6 +696,42 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        BUFFER => wire::arbitrary::reply_again::<BufferResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        SIZE => {
+            wire::arbitrary::reply_again::<SizeResponse>(header, body, handles, level, bytes, sent)
+        }
+        READ => {
+            wire::arbitrary::reply_again::<ReadResponse>(header, body, handles, level, bytes, sent)
+        }
+        WRITE => {
+            wire::arbitrary::reply_again::<WriteResponse>(header, body, handles, level, bytes, sent)
+        }
+        FLUSH => {
+            wire::arbitrary::reply_again::<FlushResponse>(header, body, handles, level, bytes, sent)
+        }
+        IDENTITY => wire::arbitrary::reply_again::<IdentityResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,7 +829,7 @@ mod tests {
     #[test]
     fn setters_build_values_0() {
         assert_eq!(
-            BufferRequest::default().with_memory(<wire::Handle>::default()),
+            BufferRequest::default().with_memory(<wire::Handle<wire::kind::Memory>>::default()),
             BufferRequest::default()
         );
         assert_eq!(
@@ -815,5 +860,82 @@ mod tests {
                 .with_bus(<Bus>::default()),
             IdentityResponse::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn buffer_request() {
+        wire::decodes_back!(BufferRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn buffer_response() {
+        wire::decodes_back!(BufferResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn size_request() {
+        wire::decodes_back!(SizeRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn size_response() {
+        wire::decodes_back!(SizeResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_request() {
+        wire::decodes_back!(ReadRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_response() {
+        wire::decodes_back!(ReadResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_request() {
+        wire::decodes_back!(WriteRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_response() {
+        wire::decodes_back!(WriteResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn flush_request() {
+        wire::decodes_back!(FlushRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn flush_response() {
+        wire::decodes_back!(FlushResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn identity_request() {
+        wire::decodes_back!(IdentityRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn identity_response() {
+        wire::decodes_back!(IdentityResponse, 32);
     }
 }

@@ -1,0 +1,94 @@
+//! Any text as a shell line: parsing never panics, and a line that parses
+//! reads back the same from its canonical form. The unit parsers get the
+//! same text. A line on `proc`, `sys` or `dev` asks the kernel only for a
+//! path inside its kind's branch, at most one name deep, and a line of the
+//! first spelling is rewritten without panicking. A line on a file names
+//! whole paths from the root, without `.`, `..` or empty parts, from any
+//! current directory, and a pattern acts only on entries of its own
+//! directory, whatever names the files service lists. A line on a user
+//! shows at most its first two words, a plain name and one known word.
+#![no_main]
+
+use adkos_shell::files::{self, MAX_PATH, Place};
+use adkos_shell::{grammar::Line, help, system, units, users};
+use libfuzzer_sys::fuzz_target;
+
+fuzz_target!(|data: &[u8]| {
+    let Ok(text) = core::str::from_utf8(data) else {
+        return;
+    };
+    let _ = (units::size(text), units::duration(text), units::date(text));
+    if let Some(instead) = files::old_form(text) {
+        let _ = Line::parse(&instead.to_string());
+    }
+    if users::is_on_a_user(text) {
+        let mut shown = String::new();
+        let _ = users::write_shown(text, &mut shown);
+        let shown: Vec<&str> = shown.split(' ').collect();
+        assert!(shown.len() <= 4, "{text:?} showed {shown:?}");
+        assert!(shown.get(2).is_none_or(|name| users::is_plain(name)), "{text:?} showed {shown:?}");
+        assert!(
+            shown.get(3).is_none_or(|word| ["recovery", "password"].contains(word)),
+            "{text:?} showed {shown:?}"
+        );
+        if let Some(Err(refused)) = users::ask(text) {
+            let _ = refused.to_string();
+        }
+    }
+    let _ = users::old_form(text).map(|instead| instead.to_string());
+    let here = Place::root().join(text).unwrap_or_default();
+    assert_whole(here.as_str(), text);
+    if let Some(instead) = system::old_form(text) {
+        let instead = instead.to_string();
+        if !instead.contains('"') {
+            let _ = Line::parse(&instead);
+        }
+    }
+    let Ok(line) = Line::parse(text) else {
+        return;
+    };
+    if let Some(Ok(asked)) = help::ask(&line) {
+        let _ = asked.to_string();
+    }
+    if let Some(Ok(query)) = system::ask(text) {
+        let path = query.path().to_string();
+        let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        assert!(
+            matches!(segments.as_slice(), ["proc" | "sys" | "dev"] | ["proc" | "sys" | "dev", _]),
+            "{text:?} asks for {path:?}"
+        );
+        let mut out = String::new();
+        let _ = query.answer(text, &mut out);
+    }
+    if let Some(Ok(request)) = files::request(&line, &here) {
+        assert_whole(request.at.as_str(), text);
+        assert_whole(request.to.as_str(), text);
+        if let Some(pattern) = request.pattern {
+            assert!(!pattern.contains('/'), "{text:?} gave the pattern {pattern:?}");
+            if let Some(one) = request.on(text) {
+                assert_whole(one.at.as_str(), text);
+                assert_eq!(one.at.parent(), request.at, "{text:?} left its directory");
+            }
+        }
+    }
+    if let Some(save) = line.save
+        && let Ok(at) = files::resolve(&here, save.path)
+    {
+        assert_whole(at.as_str(), text);
+    }
+    let written = line.to_string();
+    assert_eq!(Line::parse(&written), Ok(line), "{text:?} was written back as {written:?}");
+});
+
+/// Asserts that `path` is whole: from the root, within the service's limit,
+/// with no `.`, `..` or empty part.
+fn assert_whole(path: &str, text: &str) {
+    assert!(path.starts_with('/') && path.len() <= MAX_PATH, "{text:?} gave {path:?}");
+    if path != "/" {
+        let parts = path[1..].split('/');
+        assert!(
+            parts.into_iter().all(|part| !matches!(part, "" | "." | "..")),
+            "{text:?} gave {path:?}"
+        );
+    }
+}

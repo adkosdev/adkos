@@ -1,6 +1,9 @@
 //! Lanes (`idl/lane.adl`): two rings in shared memory, one each way, that
 //! carry whole messages of the channel's protocol, with `kick` on the
 //! channel as the doorbell.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 pub use adkos_protocols::lane::{KICK, OPEN, PROTOCOL};
 use adkos_protocols::lane::{KickRequest, OpenRequest, Request, SINCE};
@@ -32,10 +35,7 @@ impl Bell {
         let (header, body) = Header::decode(bytes).ok()?;
         let handles = handle.as_slice();
         match Request::decode(&header, body, handles, SINCE).ok()? {
-            Request::Open(OpenRequest {
-                memory: Handle(memory),
-                ..
-            }) => Some(Self::Open(memory)),
+            Request::Open(OpenRequest { memory, .. }) => Some(Self::Open(memory.raw())),
             Request::Kick(_) => Some(Self::Kick),
             _ => None,
         }
@@ -56,11 +56,19 @@ impl Lane {
             server: false,
         };
         lane.rings().ok_or(Error::NoMemory)?;
-        let open = Request::Open(OpenRequest::default().with_memory(Handle(memory)));
+        Self::offer(channel, memory)?;
+        Ok(lane)
+    }
+
+    /// Sends the shared memory behind `memory` to the peer on `channel` as
+    /// a lane's, handing the handle over. [`Lane::open`] makes and maps that
+    /// memory itself; a peer refuses memory too small for the two rings.
+    pub fn offer(channel: u64, memory: u64) -> Result<(), Error> {
+        let open = Request::Open(OpenRequest::default().with_memory(Handle::new(memory)));
         protocol::send_with(channel, |bytes, handles| {
             open.encode(0, SINCE, bytes, handles)
-        })?;
-        Ok(lane)
+        })
+        .map(drop)
     }
 
     /// Maps the lane memory a peer sent and closes its handle.

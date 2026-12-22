@@ -1,5 +1,9 @@
 //! SHA-512 and SHA-384 from `libcrux-sha2`: the streaming code generated from
 //! HACL\*, proved correct, memory safe and free of secret-dependent timing.
+//!
+//! Crypto: wraps libcrux-sha2
+//!
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
 
 use core::fmt;
 

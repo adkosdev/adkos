@@ -1,12 +1,31 @@
 //! What the user runtime needs from the CPU: the system call instruction,
-//! a cycle counter for test mode's measurements, and the faults test
+//! the barrier drivers put between their memory and their device's DMA, a
+//! cycle counter for test mode's measurements, and the faults test
 //! programs raise on purpose.
+//!
+//! Attack: none, declares modules, re-exports and the `Fault` enum, with no logic
 
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 
 #[cfg(target_arch = "x86_64")]
-pub use x86_64::{NAME, cycles, enter, privileged, read_kernel, write_code};
+pub(crate) use x86_64::enter;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::{NAME, barrier, cycles, fault};
+
+/// A fault a test program raises on purpose, to show the kernel kills it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// Reads the first byte of the kernel half.
+    ReadKernel,
+    /// Runs a privileged instruction.
+    Privileged,
+    /// Reads a performance counter, which the kernel keeps out of reach of
+    /// programs along with energy readings.
+    ReadCounter,
+    /// Writes to this process's own code.
+    WriteCode,
+}
 
 /// No cycle counter is read on this architecture yet, so test mode leaves
 /// its measurements out.

@@ -1,9 +1,13 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
 use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::sync::atomic::Ordering;
 
 use super::gdt::{USER_CODE, USER_DATA};
 use super::isolation;
+use super::layout::USER_END;
 use super::trampoline::{set_entry_roots, thread_top_slot};
 use super::{
     ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT, UNCACHED,
@@ -13,11 +17,14 @@ use super::{
 pub const PAGE: u64 = 4096;
 /// One large page: 2 MiB, mapped by a page directory entry.
 pub const LARGE: u64 = 1 << 21;
-const USER_END: u64 = 1 << 47;
 /// Set by the CPU in whichever root it walks, so the two roots may differ in it.
 const ACCESSED: u64 = 1 << 5;
 const USER_FLAGS: u64 = 0x202;
 const DEVICE: u64 = 1 << 9;
+/// The caching bits only a mapping of device registers or a framebuffer has.
+/// The kernel never copies through those pages: the physical window may not
+/// reach them, and it maps them write-back.
+const DEVICE_CACHING: u64 = UNCACHED | WRITE_COMBINING;
 
 /// How the CPU caches a physical mapping.
 #[derive(Debug, Clone, Copy)]
@@ -348,6 +355,18 @@ impl AddressSpace {
         Some(bytes)
     }
 
+    /// Fills `buffer` from user memory at `address`, without allocating;
+    /// false if any of it is not a user page.
+    pub fn read_into(&self, address: u64, buffer: &mut [u8]) -> bool {
+        let mut rest = buffer;
+        self.pages(address, rest.len() as u64, PRESENT | USER, |part| {
+            let (now, later) = core::mem::take(&mut rest).split_at_mut(part.len());
+            now.copy_from_slice(part);
+            rest = later;
+        })
+        .is_some()
+    }
+
     pub fn write(&self, address: u64, bytes: &[u8]) -> bool {
         let mut rest = bytes;
         self.pages(
@@ -376,7 +395,7 @@ impl AddressSpace {
             let mut cursor = address;
             while cursor < end {
                 let entry = translate(self.root, cursor)?;
-                if entry & needed != needed {
+                if entry & needed != needed || entry & DEVICE_CACHING != 0 {
                     return None;
                 }
                 let offset = cursor % PAGE;
@@ -648,7 +667,7 @@ fn translate(root: u64, address: u64) -> Option<u64> {
     let directory = unsafe { *directory };
     if directory & (PRESENT | HUGE) == PRESENT | HUGE {
         let frame = (directory & ADDRESS & !(LARGE - 1)) | ((address % LARGE) & !(PAGE - 1));
-        return Some(frame | directory & (PRESENT | USER | WRITABLE));
+        return Some(frame | directory & (PRESENT | USER | WRITABLE | DEVICE_CACHING));
     }
     let entry = leaf(root, address, false, || None)?;
     // SAFETY: `leaf` returns a valid entry of this space's page tables.

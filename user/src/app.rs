@@ -1,3 +1,6 @@
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
+
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
@@ -138,7 +141,7 @@ impl Network {
                     error => error,
                 }
             })?;
-        let handle = Handle(answer.channel.0);
+        let handle = Handle(answer.channel.raw());
         let lane = Lane::open(handle.raw())?;
         Ok(Self(handle, lane))
     }

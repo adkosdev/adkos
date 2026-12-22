@@ -3,8 +3,17 @@
 //! way (`libs/ring`), that carry whole messages of the protocol the channel
 //! serves, without handles. The channel then carries `kick`, a doorbell that
 //! says the sender pushed into its ring, beside that protocol's own messages.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
+
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
 use adkos_wire as wire;
+
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 10;
@@ -18,13 +27,13 @@ pub const OPEN: u32 = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct OpenRequest {
-    pub memory: wire::Handle,
+    pub memory: wire::Handle<wire::kind::Memory>,
 }
 
 impl OpenRequest {
     /// Sets `memory`.
     #[must_use]
-    pub const fn with_memory(mut self, memory: wire::Handle) -> Self {
+    pub const fn with_memory(mut self, memory: wire::Handle<wire::kind::Memory>) -> Self {
         self.memory = memory;
         self
     }
@@ -206,8 +215,25 @@ mod tests {
     #[test]
     fn setters_build_values_0() {
         assert_eq!(
-            OpenRequest::default().with_memory(<wire::Handle>::default()),
+            OpenRequest::default().with_memory(<wire::Handle<wire::kind::Memory>>::default()),
             OpenRequest::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_request() {
+        wire::decodes_back!(OpenRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn kick_request() {
+        wire::decodes_back!(KickRequest, 32);
     }
 }

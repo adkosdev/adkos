@@ -6,7 +6,7 @@ release or key list, and reading the machine secret from a discrete TPM's
 bus. Both are built for disks sealed from now on, as the order of work
 below marks; what stays open is in the rows of
 [Known debt](debt.md#known-debt), and
-[boot](boot.md#encrypted-users-and-the-tpm) describes the code.
+[boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) describes the code.
 
 ## Rollback
 
@@ -194,21 +194,65 @@ closes in item 11 in two steps:
    value. Only a TPM that holds both the EK's private key and an object of
    that name can. When the credential comes back different or the TPM
    refuses, nothing is sealed: `users unavailable reason=tpm not genuine`.
-   A TPM that will not create the EK cannot be checked, so the seal goes
-   on with `users tpm unverified reason=no endorsement key`; a device that
-   refuses the EK on purpose gains only what it has today.
+   A TPM that will not create the EK cannot be checked: a firmware TPM is
+   sealed with `users tpm unverified chip=no reason=no endorsement key`,
+   and one that may be a chip is judged as in step 2.
    The Secure Boot key and the seal are then made only under a primary of
    the proved name. This is done for every TPM, CRB ones too.
-2. **The EK is a real TPM's.** *Open:* the proof above means nothing until
-   the EK's certificate is checked against its manufacturer's CA, since a
-   device answering for the whole TPM can make an EK of its own and answer
-   the credential with it. The check goes where `users` parses the EK
-   (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
-   NV index; it comes with remote attestation, which also needs it, and
-   firmware TPMs, which have no bus, can then be told apart. A device can
-   also refuse to make the EK, which today only gives a warning (step 1);
-   once the certificate is checked, a discrete TPM that makes no EK is
-   refused instead, so that refusing it cannot skip the check.
+2. **The EK is a real TPM's.** *Done in `users`; the store is not yet
+   confirmed on real TPMs* ([debt](debt.md)). The proof above means nothing
+   unless the EK's certificate is checked against its manufacturer's CA,
+   since a device answering for the whole TPM can make an EK of its own and
+   answer the credential with it. Before the credential, `users`
+   (`Tpm::check_endorsement`) reads the certificate from the TPM's NV index
+   in pieces (`adkos_tpm::certificate`) and checks its chain
+   (`adkos_tpm::genuine`) against the store of the manufacturers' CAs
+   (`adkos_tpm::manufacturers`, built from one file per CA under
+   `libs/tpm/manufacturers/`, whose README says where each comes from).
+   In `strict`, a TPM that may be a chip of its own and makes no EK, holds
+   no certificate or fails the check is refused before anything is sealed:
+   `users tpm refused chip=maybe reason=<why>`, then
+   `users unavailable reason=tpm unproven`; in `no-iommu` and
+   `unproven-tpm` it is sealed with `users tpm unverified chip=maybe reason=<why>`
+   (`adkos_user::tpm::verdict`). Only the certificate of the ECC P-256
+   EK is read, at index `0x01c0000a`, and anything after its DER in the
+   index is dropped ([debt](debt.md)). The boot scenarios' TPMs carry a
+   certificate from a test CA whose key `cargo xtask` publishes, kept in
+   `libs/tpm/manufacturers/scenarios/`; only their build of
+   `users` trusts it (the `scenarios` feature), and one scenario gives a
+   TPM no certificate and another one from a CA nobody trusts. The store trusts only the roots,
+   and holds the CAs between them and the EKs too, since a TPM keeps only
+   its EK certificate and nothing is fetched at boot; the signatures of
+   P-384 roots on their P-256 CAs are checked by the tests, so `strict`
+   takes them as they are and checks the rest of such a chain with proved
+   code. The roots also sign their makers'
+   other products, so an EK certificate must name a TPM maker in its
+   `subjectAltName`, as the TCG profile requires. The chain is checked as it stood when the EK
+   certificate was issued, since there is no trusted clock at boot (one
+   dated before 1970 as of 1 January 1970), and no revocation is checked
+   ([debt](debt.md)); ECDSA
+   on P-256 and RSA with PKCS #1 v1.5 over SHA-256 or SHA-384 are checked
+   with proved code. A CA on P-384 or P-521, as most manufacturers' ECC
+   roots are, has no proved or audited check yet: `strict` refuses it, and
+   `no-iommu` and `unproven-tpm` check it with RustCrypto's `p384` and `p521`, over SHA-384, or for P-521 also SHA-512, as manufacturers pair them, and says so
+   (`Proof::Unproven`), until proved code covers these curves
+   ([dependencies](dependencies.md), [debt](debt.md)). Remote attestation
+   will need the same check. Only a TPM that may be a chip of its
+   own needs the certificate (`adkos_user::tpm::may_be_a_chip`). The
+   firmware's ACPI table names the interface, and a device on the TPM's bus
+   cannot change it while the firmware itself is intact: a FIFO is always a
+   chip, a CRB with a start register may be one (Intel's firmware TPM uses
+   it, and so may a chip on SPI), and a CRB the firmware starts through
+   ACPI is taken as inside the processor, as AMD's firmware TPMs are,
+   though no specification ties that start to them. Intel's firmware TPMs
+   from the 11th generation on carry their certificate, under Intel's
+   on-die CA. Older ones, with no certificate in the TPM, are left out of
+   the `strict` mode until the chipset can show that the TPM is Intel's
+   own ([debt](debt.md)); the `unproven-tpm` mode, for machines with an
+   IOMMU, and the `no-iommu` mode, for those without, give what security
+   they can: they seal with them and say the TPM is unproven
+   ([modes](installer.md#modes)). A TPM that may be a chip and refuses to
+   make the EK is refused too, so that refusing it cannot skip the check.
 
 ## Order of work
 
@@ -244,9 +288,56 @@ closes in item 11 in two steps:
    ([The TPM bus](#the-tpm-bus), step 1). (done)
 6. The endorsement key's certificate checked against its manufacturer's CA
    ([The TPM bus](#the-tpm-bus), step 2), without which step 5 proves
-   nothing against a device that answers for the whole TPM.
+   nothing against a device that answers for the whole TPM. (done in
+   `users`; the store of CAs is not yet confirmed on real TPMs, see
+   [debt](debt.md))
 7. The lockout hierarchy's auth value kept in the final volume's header,
    so `users` resets the count after a right disk secret and the owner can
    clear the TPM from the shell
    ([the final volume](volume.md#the-tpms-lockout-auth)); built with the
    final volume.
+
+## The TPM in the test report
+
+The `[tpm]` section of the test mode report ([self-test](boot/self-test.md#self-test)) gives the
+`interface` from the kernel's `adkos: tpm interface=` line and, when the
+kernel kept a TPM, `unreachable` with the step at which `selftest` failed
+to open it or got no answer to any question (such as `locality`, `buffer`,
+`not ready` or `no answer`), or else what `selftest` asks it: whether the firmware started it
+(`started=yes|no`), its `vendor` and `firmware` version (as `3.87 build 0.5`,
+which the address filter does not take for an IPv4 address), its dictionary
+attack `lockout` count and maximum with `lockout-interval-s` and
+`lockout-recovery-s`, the PCR `banks` it allocates, and for each NV
+index where a manufacturer may store the endorsement key certificate
+(`ek-cert-rsa`, `ek-cert-p256`, `ek-cert-p384`) `no` or the size it holds,
+rounded down to 64 bytes so that it tells the model and not the chip, from
+its public area alone (`adkos_tpm::probe`), then whether the ECC P-256
+certificate chains to the manufacturers' CAs, checked as `users` checks
+it but against the key the certificate names, since test mode makes no
+EK, so it shows the chain, not that this TPM holds the key
+(`ek-chain=proven` when `strict` takes it, `unproven` when only
+`no-iommu` and `unproven-tpm` do, or why neither does, such as `no certificate`,
+`certificate unreadable` or `certificate untrusted`, and `unread` when
+the TPM did not answer; `adkos_user::tpm::chain_report`), with the name
+of the CA that issued it (`ek-issuer`) when it is not proven, so a CA the
+store lacks can be added: as nothing vouches for that name, only its
+printable ASCII is kept, at most 64 characters, with every digit shown as
+`#`; the certificate itself is never reported, then whether the loader handed over a TPM event log
+(`event-log=yes|no|unreadable`), how many of its entries extend a
+register (`events`), and whether replaying their SHA-256 digests gives
+the values the TPM holds in PCRs 0 to 7 (`replay=matches`, `differs:`
+and the PCRs that do not, or `unchecked` when the TPM did not answer;
+`adkos_secure_boot::replay`). PCR 5 also matches with the two
+`ExitBootServices` actions the firmware measures after the loader copied
+the log. With a stick, `pcr4` and `pcr7` say whether PCR 4 (the loader
+the firmware ran) and PCR 7 (the Secure Boot state) are the `same` as on
+this machine's previous report on that stick, `changed`, or `first`,
+compared by keyed tags the record's header keeps and never by their
+values (`adkos_user::report::Marks`, below). In test mode the kernel
+hands the TPM and the event log to `selftest` instead of `users`, and
+`selftest` sends it only `GetCapability`, `PCR_Read` and `NV_ReadPublic`
+of those three indices, without sessions, the commands that change
+nothing in it: any other command is refused before it reaches the TPM
+(`adkos_user::tpm::ReadOnly`), so a test boot never seals, unseals,
+extends nor clears anything, and the report never carries a PCR value or
+a key.

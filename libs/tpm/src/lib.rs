@@ -1,16 +1,22 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! TPM 2.0 commands and responses for sealing the machine secret to the
 //! measured boot. The secret is released through a policy session salted with
 //! an ECDH share against the storage primary key, so it crosses the bus
 //! encrypted, and the primary is checked against the name pinned when sealing.
 //! A sealed blob records its [`Profile`], the hash and AES key size chosen
 //! when sealing, and is always released with it.
+//!
+//! Crypto: wraps adkos-crypto; ours: TPM key derivations
+//!
+//! Attack: `fuzz tpm_responses`,
+//! `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[macro_use]
 extern crate alloc;
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 const NO_SESSIONS: u16 = 0x8001;
@@ -169,13 +175,6 @@ impl Hash {
         match self {
             Self::Sha256 => 32,
             Self::Sha384 => 48,
-        }
-    }
-
-    const fn block(self) -> usize {
-        match self {
-            Self::Sha256 => 64,
-            Self::Sha384 => 128,
         }
     }
 
@@ -1411,22 +1410,10 @@ fn authenticated<'r>(
     let hash = session.hash;
     let rp_hash = hash.digest(&[&0u32.to_be_bytes()[..], &code.to_be_bytes(), parameters].concat());
     let expected = hmac(hash, &session.key, &[&rp_hash, fresh, nonce, &[attributes]]);
-    if !same_bytes(&expected, proof) {
+    if !adkos_crypto::same_bytes(&expected, proof) {
         return Err(MALFORMED);
     }
     Ok((parameters, fresh, attributes))
-}
-
-/// Whether `one` and `other` hold the same bytes, compared in constant time
-/// for a given length.
-fn same_bytes(one: &[u8], other: &[u8]) -> bool {
-    let differences = one
-        .iter()
-        .zip(other)
-        .fold(u8::from(one.len() != other.len()), |any, (a, b)| {
-            any | (a ^ b)
-        });
-    differences == 0
 }
 
 /// The values of [`SEALED_PCRS`] in the `hash` bank, in that order.
@@ -1490,7 +1477,7 @@ fn created_primary(response: &[u8], template: &[u8], hash: Hash) -> Result<Prima
     let area = reader.sized().ok_or(MALFORMED)?;
     let mut unique = Reader(area.strip_prefix(template).ok_or(MALFORMED)?);
     let mut point = [0; 64];
-    for half in point.chunks_exact_mut(32) {
+    for half in point.as_chunks_mut::<32>().0 {
         let coordinate = unique.sized().filter(|x| x.len() <= 32).ok_or(MALFORMED)?;
         for (to, from) in half.iter_mut().rev().zip(coordinate.iter().rev()) {
             *to = *from;
@@ -1648,15 +1635,10 @@ fn name(hash: Hash, public: &[u8]) -> Vec<u8> {
 }
 
 fn hmac(hash: Hash, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
-    let mut padded = if key.len() > hash.block() {
-        hash.digest(key)
-    } else {
-        Vec::from(key)
-    };
-    padded.resize(hash.block(), 0);
-    let masked = |mask: u8| padded.iter().map(|byte| byte ^ mask).collect::<Vec<_>>();
-    let inner = hash.digest(&[&masked(0x36)[..], &parts.concat()].concat());
-    hash.digest(&[masked(0x5c), inner].concat())
+    match hash {
+        Hash::Sha256 => adkos_crypto::hmac_sha256(key, parts).to_vec(),
+        Hash::Sha384 => adkos_crypto::hmac_sha384(key, parts).to_vec(),
+    }
 }
 
 /// `KDFa` with the HMAC of `hash` (TPM 2.0 part 1, 11.4.10.2), `len` bytes
@@ -1778,6 +1760,13 @@ pub fn read_release_plainly() -> Vec<u8> {
 /// The key list version and the floor in an answer to
 /// [`read_release_plainly`].
 pub fn plain_release(response: &[u8]) -> Result<(u64, u64), u32> {
+    let values = plain_nv(response)?.try_into().map_err(|_| MALFORMED)?;
+    split_release(values)
+}
+
+/// The data of an answer to a `TPM2_NV_Read` authorized by a password,
+/// whose parameters hold nothing else.
+fn plain_nv(response: &[u8]) -> Result<&[u8], u32> {
     let mut reader = body(response)?;
     let size = reader.u32().ok_or(MALFORMED)?;
     let parameters = usize::try_from(size)
@@ -1785,12 +1774,10 @@ pub fn plain_release(response: &[u8]) -> Result<(u64, u64), u32> {
         .and_then(|size| reader.take(size))
         .ok_or(MALFORMED)?;
     let mut fields = Reader(parameters);
-    let values = fields
+    fields
         .sized()
-        .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
         .filter(|_| fields.0.is_empty())
-        .ok_or(MALFORMED)?;
-    split_release(values)
+        .ok_or(MALFORMED)
 }
 
 fn split_release(values: [u8; 16]) -> Result<(u64, u64), u32> {
@@ -1800,7 +1787,10 @@ fn split_release(values: [u8; 16]) -> Result<(u64, u64), u32> {
     Ok((u64::from_be_bytes(*version), u64::from_be_bytes(*floor)))
 }
 
+pub mod certificate;
 pub mod endorsement;
+pub mod genuine;
+pub mod manufacturers;
 pub mod probe;
 #[cfg(kani)]
 mod proofs;

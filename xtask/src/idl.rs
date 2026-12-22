@@ -22,6 +22,11 @@ const CONTROL: u32 = 0xFFFF_0000;
 const MAX_BODY: u64 = 4096 - 16;
 /// The most handles a message carries (`adkos_wire::MAX_HANDLES`).
 const MAX_HANDLES: u64 = 16;
+/// The identifier of every third-party protocol, which its name tells
+/// apart (`adkos_wire::NAMED`). Registered identifiers stay below it.
+const NAMED: u32 = 0xE000_0000;
+/// The longest name of a third-party protocol (`adkos_wire::MAX_PROTOCOL_NAME`).
+const MAX_PROTOCOL_NAME: usize = 96;
 /// Protocol identifiers from here up are only for tests, never registered.
 const TEST_IDS: u32 = 0xF000_0000;
 
@@ -46,10 +51,16 @@ impl fmt::Display for Error {
     }
 }
 
-/// A protocol checked and turned into an unformatted Rust module.
-pub fn compile(source: &str, file: &str, testing: bool) -> Result<(String, String, u64), Error> {
+/// A protocol checked and turned into an unformatted Rust module;
+/// `protocols` are the other protocols its handles may name.
+pub fn compile(
+    source: &str,
+    file: &str,
+    testing: bool,
+    protocols: &[&str],
+) -> Result<(String, String, u64), Error> {
     let protocol = parse::parse(source)?;
-    let context = check::check(&protocol, testing)?;
+    let context = check::check(&protocol, testing, protocols)?;
     Ok((
         protocol.name.clone(),
         rust::generate(&protocol, &context, file),
@@ -81,10 +92,10 @@ fn registry(text: &str) -> Result<Vec<(u64, String)>, String> {
         };
         if entries.last().is_some_and(|(last, _)| *last >= entry.0)
             || entries.iter().any(|(_, name)| *name == entry.1)
-            || entry.0 >= u64::from(TEST_IDS)
+            || entry.0 >= u64::from(NAMED)
         {
             return Err(format!(
-                "idl/registry:{}: identifiers go up, below {TEST_IDS:#x}, and names are unique",
+                "idl/registry:{}: identifiers go up, below {NAMED:#x}, and names are unique",
                 index + 1
             ));
         }
@@ -131,12 +142,24 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
         (root.join("idl"), false),
         (root.join("libs/protocols"), true),
     ];
+    let mut protocols = Vec::new();
     for (dir, testing) in inputs {
-        for path in sources(&dir)? {
+        let paths = sources(&dir)?;
+        protocols.extend(
+            paths
+                .iter()
+                .filter_map(|path| path.file_stem()?.to_str().map(str::to_owned)),
+        );
+        let named: Vec<&str> = protocols.iter().map(String::as_str).collect();
+        for path in paths {
             let file = path.strip_prefix(root)?.display().to_string();
-            let (name, code, id) =
-                compile(&fs::read_to_string(&path)?, &format!("`{file}`"), testing)
-                    .map_err(|error| format!("{file}:{error}"))?;
+            let (name, code, id) = compile(
+                &fs::read_to_string(&path)?,
+                &format!("`{file}`"),
+                testing,
+                &named,
+            )
+            .map_err(|error| format!("{file}:{error}"))?;
             if !testing && !registered.contains(&(id, name.clone())) {
                 return Err(format!("{file}: `{id} {name}` is not in idl/registry").into());
             }
@@ -149,7 +172,7 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
         }
     }
     let lib = format!(
-        "{MARK} from `idl/`. Do not edit.\n//! The system protocols, generated from their IDL. See `docs/wire.md`.\n#![no_std]\n#![forbid(unsafe_code)]\n\n{modules}\n#[cfg(test)]\nmod tests;\n"
+        "{MARK} from `idl/`. Do not edit.\n//! The system protocols, generated from their IDL. See `docs/wire.md`.\n//!\n//! Attack: none, declares modules and re-exports, with no logic\n#![no_std]\n#![forbid(unsafe_code)]\n\n{modules}\n#[cfg(test)]\nmod tests;\n"
     );
     files.push((out.join("lib.rs"), rustfmt(root, &lib)?));
     Ok(files)

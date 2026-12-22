@@ -1,9 +1,12 @@
 //! The checks a boot reports in its log, one per line, as `adkos: check
 //! <name> ok <details>` or `adkos: check <name> failed: <error>`.
+//!
+//! Attack: none, assertions a program makes on its own state
 
 /// The checks a boot with the `selftest` option reports, in order.
-pub const EXPECTED: [&str; 6] = [
+pub const EXPECTED: &[&str] = &[
     "page-tables",
+    "locks",
     "memory",
     "heap",
     "threads",

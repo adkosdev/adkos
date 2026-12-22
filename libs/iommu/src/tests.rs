@@ -28,6 +28,8 @@ struct Fake {
     frames: usize,
     head: u64,
     descriptors: Vec<u64>,
+    /// Status bits the unit keeps on whatever a command write asks.
+    pinned: u32,
 }
 
 impl Fake {
@@ -44,6 +46,7 @@ impl Fake {
             frames: 16,
             head: 0,
             descriptors: Vec::new(),
+            pinned: 0,
         }
     }
 
@@ -87,8 +90,8 @@ impl Hardware for Fake {
         self.writes.push((offset, value));
         match offset {
             COMMAND => {
-                self.registers
-                    .insert(STATUS, value & !u64::from(FLUSH_WRITES));
+                let status = value & !u64::from(FLUSH_WRITES) | u64::from(self.pinned);
+                self.registers.insert(STATUS, status);
             }
             CONTEXT_COMMAND | IOTLB if !self.stuck && !self.queued() => {
                 let done = if offset == IOTLB { 1 << 57 } else { 1 << 59 };
@@ -595,4 +598,88 @@ fn registers_span_the_iotlb_and_every_fault_record() {
     let records_past_the_first_page = 0x0f0 << 24 | 0x1f << 40;
     let mut fake = Fake::new(records_past_the_first_page, 0);
     assert_eq!(Iommu::register_bytes(&mut fake), 2 * 4096);
+}
+
+#[test]
+fn the_span_comes_from_the_values_the_driver_keeps() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let measured = Iommu::register_bytes(&mut fake);
+    let records_on_the_fifth_page = 0x3ff << 24 | 0xff << 40;
+    fake.registers
+        .insert(CAPABILITY, CAPABILITIES | records_on_the_fifth_page);
+    let iommu = Iommu::new(&mut fake).unwrap();
+    assert_eq!(measured, 4096);
+    assert_eq!(iommu.span(), 5 * 4096);
+}
+
+/// The values of the command writes, in order.
+fn commands(fake: &Fake) -> Vec<u32> {
+    fake.writes
+        .iter()
+        .filter(|(offset, _)| *offset == COMMAND)
+        .map(|&(_, value)| value as u32)
+        .collect()
+}
+
+#[test]
+fn turning_remapping_on_turns_off_the_firmware_s_compatibility_format_interrupts() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    fake.registers
+        .insert(STATUS, u64::from(COMPATIBILITY_FORMAT));
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, false).unwrap();
+    assert!(iommu.remapping());
+    assert_eq!(fake.registers[&REMAP_TABLE] & X2APIC_MODE, 0);
+    let status = fake.registers[&STATUS] as u32;
+    assert_eq!(status & (REMAP_ON | COMPATIBILITY_FORMAT), REMAP_ON);
+    let commands = commands(&fake);
+    let [.., enable, last] = commands[..] else {
+        panic!("{commands:x?}");
+    };
+    assert_eq!(enable ^ last, COMPATIBILITY_FORMAT, "a write of its own");
+}
+
+#[test]
+fn compatibility_format_interrupts_already_off_cost_no_command_write() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, false).unwrap();
+    let commands = commands(&fake);
+    assert_eq!(commands.last().copied(), Some(QUEUE_ON | REMAP_ON));
+    assert!(
+        commands.windows(2).all(|pair| pair[0] != pair[1]),
+        "{commands:x?}"
+    );
+}
+
+#[test]
+fn a_unit_that_keeps_compatibility_format_interrupts_on_does_not_count_as_remapping() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    fake.pinned = COMPATIBILITY_FORMAT;
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    assert_eq!(iommu.start_remapping(&mut fake, false), Err(Error::Timeout));
+    assert!(!iommu.remapping());
+    assert_eq!(fake.registers[&STATUS] as u32 & REMAP_ON, 0);
+    let table = fake.registers[&REMAP_TABLE] & ADDRESS;
+    assert!(fake.freed.contains(&table), "the table is freed");
+}
+
+#[test]
+fn a_table_the_unit_may_still_read_is_never_freed() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    fake.pinned = COMPATIBILITY_FORMAT | REMAP_ON;
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    assert_eq!(iommu.start_remapping(&mut fake, false), Err(Error::Timeout));
+    assert!(!iommu.remapping());
+    let table = fake.registers[&REMAP_TABLE] & ADDRESS;
+    assert!(!fake.freed.contains(&table));
+}
+
+#[test]
+fn compatibility_format_interrupts_are_left_alone_in_x2apic_mode() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING | HAS_X2APIC);
+    fake.pinned = COMPATIBILITY_FORMAT;
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, true).unwrap();
+    assert!(iommu.remapping());
 }

@@ -2,8 +2,17 @@
 //! GPUs and accelerators: memory buffers, command queues and fences.
 //! Programs submit work without knowing the vendor; the commands themselves
 //! are in a buffer the device defines.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
+
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
 use adkos_wire as wire;
+
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 17;
@@ -415,13 +424,13 @@ impl wire::arbitrary::Arbitrary<'_> for AllocateRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct AllocateResponse {
-    pub buffer: wire::Handle,
+    pub buffer: wire::Handle<wire::kind::Memory>,
 }
 
 impl AllocateResponse {
     /// Sets `buffer`.
     #[must_use]
-    pub const fn with_buffer(mut self, buffer: wire::Handle) -> Self {
+    pub const fn with_buffer(mut self, buffer: wire::Handle<wire::kind::Memory>) -> Self {
         self.buffer = buffer;
         self
     }
@@ -496,13 +505,13 @@ impl wire::arbitrary::Arbitrary<'_> for OpenQueueRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct OpenQueueResponse {
-    pub queue: wire::Handle,
+    pub queue: wire::Handle<wire::kind::Channel>,
 }
 
 impl OpenQueueResponse {
     /// Sets `queue`.
     #[must_use]
-    pub const fn with_queue(mut self, queue: wire::Handle) -> Self {
+    pub const fn with_queue(mut self, queue: wire::Handle<wire::kind::Channel>) -> Self {
         self.queue = queue;
         self
     }
@@ -541,7 +550,7 @@ pub const SUBMIT: u32 = 4;
 #[non_exhaustive]
 pub struct SubmitRequest {
     pub queue: u32,
-    pub commands: wire::Handle,
+    pub commands: wire::Handle<wire::kind::Memory>,
     pub fence: u64,
 }
 
@@ -555,7 +564,7 @@ impl SubmitRequest {
 
     /// Sets `commands`.
     #[must_use]
-    pub const fn with_commands(mut self, commands: wire::Handle) -> Self {
+    pub const fn with_commands(mut self, commands: wire::Handle<wire::kind::Memory>) -> Self {
         self.commands = commands;
         self
     }
@@ -742,6 +751,36 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
             3 => Self::Submit(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Capabilities(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
+    }
+}
+
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        CAPABILITIES => wire::arbitrary::reply_again::<CapabilitiesResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        ALLOCATE => wire::arbitrary::reply_again::<AllocateResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        OPEN_QUEUE => wire::arbitrary::reply_again::<OpenQueueResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        SUBMIT => wire::arbitrary::reply_again::<SubmitResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        _ => None,
     }
 }
 
@@ -956,7 +995,7 @@ mod tests {
             AllocateRequest::default()
         );
         assert_eq!(
-            AllocateResponse::default().with_buffer(<wire::Handle>::default()),
+            AllocateResponse::default().with_buffer(<wire::Handle<wire::kind::Memory>>::default()),
             AllocateResponse::default()
         );
         assert_eq!(
@@ -964,13 +1003,13 @@ mod tests {
             OpenQueueRequest::default()
         );
         assert_eq!(
-            OpenQueueResponse::default().with_queue(<wire::Handle>::default()),
+            OpenQueueResponse::default().with_queue(<wire::Handle<wire::kind::Channel>>::default()),
             OpenQueueResponse::default()
         );
         assert_eq!(
             SubmitRequest::default()
                 .with_queue(<u32>::default())
-                .with_commands(<wire::Handle>::default())
+                .with_commands(<wire::Handle<wire::kind::Memory>>::default())
                 .with_fence(<u64>::default()),
             SubmitRequest::default()
         );
@@ -984,5 +1023,58 @@ mod tests {
                 .with_fence(<u64>::default()),
             SignaledEvent::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn capabilities_request() {
+        wire::decodes_back!(CapabilitiesRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn allocate_request() {
+        wire::decodes_back!(AllocateRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn allocate_response() {
+        wire::decodes_back!(AllocateResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_queue_request() {
+        wire::decodes_back!(OpenQueueRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_queue_response() {
+        wire::decodes_back!(OpenQueueResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn submit_request() {
+        wire::decodes_back!(SubmitRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn submit_response() {
+        wire::decodes_back!(SubmitResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn signaled_event() {
+        wire::decodes_back!(SignaledEvent, 32);
     }
 }

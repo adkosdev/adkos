@@ -1,20 +1,22 @@
+//! Attack: pending LF-9, test programs leave the release image
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
 
+use adkos_user::Fault;
+
 adkos_user::entry!(main);
 
 fn main(start: u64) -> u64 {
-    match adkos_user::number(start).unwrap_or(start) {
-        1 => adkos_user::read_kernel(),
-        2 => {
-            adkos_user::privileged();
-            2
-        }
-        3 => {
-            adkos_user::write_code();
-            3
-        }
-        _ => 1,
-    }
+    let number = adkos_user::number(start).unwrap_or(start);
+    let kind = match number {
+        1 => Fault::ReadKernel,
+        2 => Fault::Privileged,
+        3 => Fault::WriteCode,
+        4 => Fault::ReadCounter,
+        _ => return 1,
+    };
+    adkos_user::fault(kind);
+    number
 }

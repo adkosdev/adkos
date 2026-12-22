@@ -99,7 +99,7 @@ fn blocks_move_inline_or_through_the_page_and_only_inside_the_disk() {
         crate::block::answer(&mut disk, none, true, flush, &mut data),
         Answer::Flushed
     );
-    let lend = block::Request::Buffer(block::BufferRequest::default().with_memory(Handle(9)));
+    let lend = block::Request::Buffer(block::BufferRequest::default().with_memory(Handle::new(9)));
     assert_eq!(
         crate::block::answer(&mut disk, none, false, lend, &mut data),
         Answer::Lend(9)
@@ -310,7 +310,7 @@ fn map_copies_a_file_into_lent_memory_as_far_as_it_fits() {
         file::Request::Map(
             file::MapRequest::default()
                 .with_path(path(at))
-                .with_into(Handle(into)),
+                .with_into(Handle::new(into)),
         )
     };
     assert_eq!(ask(map("/docs/big", 1)), "Map(3000)");

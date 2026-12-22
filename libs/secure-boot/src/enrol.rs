@@ -1,5 +1,7 @@
 //! What a machine stages to enrol its own key: its loader signed, and the
 //! authenticated writes of `db`, `KEK` and `PK`.
+//!
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 
 use alloc::vec::Vec;
 

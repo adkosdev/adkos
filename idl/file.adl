@@ -1,6 +1,9 @@
 /// Files and directories, served by `files` and lent to programs by the
 /// shell. A program the shell launched sends an empty path: it means the one
 /// file it was lent.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol file = 5 @since(0) {
     const MAX_PATH = 512;
     const MAX_NAME = 255;
@@ -47,5 +50,5 @@ protocol file = 5 @since(0) {
     /// pays for, and lends with the write right, as far as it fits, and
     /// returns the file's size. Writes made after the call do not change the
     /// copy.
-    @10 map(path: string<MAX_PATH>, into: handle) -> (size: u64) ! Failure;
+    @10 map(path: string<MAX_PATH>, into: handle<memory>) -> (size: u64) ! Failure;
 }

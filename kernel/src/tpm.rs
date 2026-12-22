@@ -1,5 +1,8 @@
 //! The TPM the kernel hands to `users`: its register page and the pages of
 //! its CRB command and response buffers, checked against the memory map.
+//!
+//! Attack: pending LF-4, register fields in library functions tested over their
+//! whole range
 
 use core::fmt;
 
@@ -99,7 +102,7 @@ impl Tpm {
         })
     }
 
-    /// What `users` starts with: 1 for a FIFO, 2 for a CRB and 3 for a CRB
+    /// What `users` starts with (`adkos_user::tpm` reads it): 1 for a FIFO, 2 for a CRB and 3 for a CRB
     /// started through ACPI, with the control area's offset in its page from
     /// bit 16.
     #[must_use]
@@ -191,6 +194,17 @@ impl fmt::Display for Status<'_> {
     }
 }
 
+/// The TPM's line in the boot log, a record that `adkos_report::records`
+/// reads back as [`adkos_report::records::Tpm`].
+#[derive(Debug)]
+pub struct Line<'a>(pub &'a Result<Tpm, Missing>);
+
+impl fmt::Display for Line<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        write!(out, "adkos: tpm {}", Status(self.0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +257,23 @@ mod tests {
     }
 
     #[test]
+    fn buffers_far_over_the_largest_are_refused() {
+        let reserved = [MemoryRegion {
+            start: RESERVED,
+            pages: MAX_BUFFER_PAGES * 100,
+            kind: MemoryKind::Reserved,
+        }];
+        let largest = MAX_BUFFER_PAGES * PAGE;
+        assert_eq!(
+            pages(&reserved, RESERVED, largest),
+            Some((RESERVED, largest))
+        );
+        for size in [largest + 1, largest * 10, u64::from(u32::MAX), u64::MAX] {
+            assert_eq!(pages(&reserved, RESERVED, size), None, "{size:#x}");
+        }
+    }
+
+    #[test]
     fn refuses_buffers_in_memory_the_kernel_hands_out_or_too_large() {
         let refused = |command, size| {
             let read = control(command, RESERVED, size);
@@ -281,5 +312,38 @@ mod tests {
         assert_eq!((fifo.buffers, fifo.argument()), (None, 1));
         let shown = alloc::format!("{}", Status(&Ok(fifo)));
         assert_eq!(shown, "interface=fifo control=0xfed40000");
+    }
+
+    #[test]
+    fn the_report_reads_back_the_interface_of_every_tpm_line() {
+        use adkos_report::records::{self, Record, TpmInterface};
+        let unread = |_| unreachable!();
+        let tpm = |interface| Tpm::new(0xfed4_0040, interface, &MEMORY, unread);
+        let read = control(RESERVED, RESERVED + 0x4000, 0xf80);
+        let amd = Tpm::new(0xfd21_0510, Interface::AcpiStart, &MEMORY, read);
+        let missing = [
+            Missing::NoTable,
+            Missing::Unreadable,
+            Missing::Refused("registers"),
+            Missing::Unsupported {
+                start_method: 2,
+                control: 1,
+            },
+        ];
+        let lines = [
+            (Ok(tpm(Interface::Fifo).unwrap()), TpmInterface::Fifo),
+            (Ok(tpm(Interface::Crb).unwrap()), TpmInterface::Crb),
+            (Ok(amd.unwrap()), TpmInterface::CrbAcpi),
+        ]
+        .into_iter()
+        .chain(missing.map(|missing| (Err(missing), TpmInterface::None)));
+        for (status, interface) in lines {
+            let line = alloc::format!("{}", Line(&status));
+            assert_eq!(
+                records::Tpm::read(&line),
+                Some(records::Tpm { interface }),
+                "{line}"
+            );
+        }
     }
 }

@@ -2,8 +2,17 @@
 //! Text for the screen: the shell sends what it prints, and `display` draws
 //! it in a grid of colored cells, as a terminal. The channel runs one way, so `text` gets no
 //! answer and nobody sends `hello`.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
+
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
 use adkos_wire as wire;
+
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 3;
@@ -176,5 +185,16 @@ mod tests {
             TextRequest::default().with_data(<wire::Bytes<'_, MAX_TEXT>>::default()),
             TextRequest::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn text_request() {
+        wire::decodes_back!(TextRequest, 32);
     }
 }

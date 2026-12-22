@@ -1,17 +1,22 @@
 //! Collecting objects no process can reach any more.
+//!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
 use alloc::vec::Vec;
 
+use crate::lock::Locks;
+
 use super::{Message, Object, Quota, System, peer};
 
-impl System {
+impl<L: Locks> System<L> {
     pub(super) fn retain(&mut self, object: Object) {
         match object {
             Object::Channel { id, end } => {
-                if let Some(channel) = self.channel_at_mut(id) {
+                self.with_channel(id, |channel| {
                     let references = channel.references(end);
                     *references = references.saturating_add(1);
-                }
+                });
             }
             Object::Memory { id } => {
                 if let Some(Some(memory)) = self.memories.get_mut(id) {
@@ -35,16 +40,21 @@ impl System {
 
     pub(super) fn collect(&mut self) {
         let mut reachable: Vec<[bool; 2]> = self.channels.iter().map(|_| [false; 2]).collect();
-        let mut pending: Vec<(usize, usize)> = self
-            .processes
-            .values()
-            .flat_map(|process| process.handles.objects())
-            .chain(self.launched.values().map(|launched| launched.channel))
-            .filter_map(|object| match object {
-                Object::Channel { id, end } => Some((id, end)),
-                _ => None,
-            })
-            .collect();
+        let channel_end = |object| match object {
+            Object::Channel { id, end } => Some((id, end)),
+            _ => None,
+        };
+        let mut pending: Vec<(usize, usize)> = Vec::new();
+        for process in self.processes.values() {
+            process
+                .handles
+                .with(|handles| pending.extend(handles.objects().filter_map(channel_end)));
+        }
+        pending.extend(
+            self.launched
+                .values()
+                .filter_map(|launched| channel_end(launched.channel)),
+        );
         while let Some((id, end)) = pending.pop() {
             #[expect(
                 clippy::indexing_slicing,
@@ -54,12 +64,11 @@ impl System {
             if core::mem::replace(reached, true) {
                 continue;
             }
-            if let Some(channel) = self.channel_at(id) {
-                pending.extend(channel.inbox(end).iter().filter_map(|message| {
-                    match message.handle?.0 {
-                        Object::Channel { id, end } => Some((id, end)),
-                        _ => None,
-                    }
+            if let Some(channel) = self.channels.get_mut(id).and_then(Option::as_mut) {
+                let inbox = channel.get_mut().inbox(end).iter();
+                pending.extend(inbox.filter_map(|message| match message.handle?.0 {
+                    Object::Channel { id, end } => Some((id, end)),
+                    _ => None,
                 }));
             }
         }
@@ -69,7 +78,7 @@ impl System {
                 continue;
             };
             for (end, _) in ends.iter().enumerate().filter(|(_, reached)| !**reached) {
-                orphans.extend(core::mem::take(channel.inbox_mut(end)));
+                orphans.extend(core::mem::take(channel.get_mut().inbox_mut(end)));
             }
             if *ends == [false, false] {
                 *slot = None;
@@ -90,12 +99,14 @@ impl System {
             let Object::Channel { id, end } = object else {
                 continue;
             };
-            let Some(channel) = self.channel_at_mut(id) else {
+            let Some(left) = self.with_channel(id, |channel| {
+                let references = channel.references(end);
+                *references = references.saturating_sub(1);
+                *references
+            }) else {
                 continue;
             };
-            let references = channel.references(end);
-            *references = references.saturating_sub(1);
-            if *references == 0 {
+            if left == 0 {
                 orphaned = true;
                 self.notify(Object::Channel { id, end: peer(end) });
             }
@@ -103,11 +114,11 @@ impl System {
                 continue;
             };
             if slot
-                .as_ref()
-                .is_some_and(|channel| channel.references == [0, 0])
+                .as_mut()
+                .is_some_and(|channel| channel.get_mut().references == [0, 0])
                 && let Some(channel) = slot.take()
             {
-                let messages = channel.inbox.into_iter().flatten().collect();
+                let messages = channel.into_inner().inbox.into_iter().flatten().collect();
                 pending.extend(self.discard(messages));
             }
         }

@@ -6,6 +6,8 @@
 //! As with an image, the TPM signs: [`Update::digest`] is the SHA-256 digest
 //! it signs, and [`SecureBootKey::authenticated_update`] builds the bytes to
 //! pass to `SetVariable`.
+//!
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 
 use alloc::vec::Vec;
 

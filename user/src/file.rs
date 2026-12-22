@@ -1,4 +1,7 @@
 //! Calls to a file service over the `file` protocol, at its first level.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 pub use adkos_protocols::file::*;
 use adkos_wire::{Bytes, Handle, MAX_MESSAGE, Text, Wire};
@@ -130,7 +133,33 @@ pub fn map(channel: u64, at: &str, into: u64) -> Result<u64, Fault> {
     let request = Request::Map(
         MapRequest::default()
             .with_path(text(at))
-            .with_into(Handle(into)),
+            .with_into(Handle::new(into)),
     );
     call::<MapResponse>(channel, &request, &mut buffer, &mut 0).map(|mapped| mapped.size)
+}
+
+/// What `failure` means to the person who typed the line, and what to type
+/// instead.
+#[must_use]
+pub const fn explain(failure: Failure) -> &'static str {
+    match failure {
+        Failure::Device => "the disk could not read or write it; try again",
+        Failure::Corrupt => "the volume is damaged where it lies; copy out what you still need",
+        Failure::NotFound => "no such file or directory; ls shows what is there",
+        Failure::Exists => "a file or directory of that name exists; pick another name",
+        Failure::NotEmpty => "the directory is not empty; rm what it holds first",
+        Failure::Full => {
+            "no room is left on the volume or in that directory; rm what you no longer need"
+        }
+        Failure::BadName => {
+            "a name has 1 to 255 bytes, without white space, / or control characters, and is not . or ..; a directory cannot move into itself"
+        }
+        Failure::NotDirectory => "a part of the path is a file; ls its parent to see which",
+        Failure::IsDirectory => "it is a directory; ls it, or rm it once it is empty",
+        Failure::TooLarge => {
+            "it is larger than one step of the files service takes; write less at a time"
+        }
+        Failure::Denied => "that place is kept by the users service; the shell cannot reach it",
+        _ => "the files service refused it for a reason newer than this shell",
+    }
 }

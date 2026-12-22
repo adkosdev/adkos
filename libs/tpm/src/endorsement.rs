@@ -7,13 +7,17 @@
 //! TPM's, by its certificate from the manufacturer: a device answering for
 //! the TPM can make an EK of its own. That check is not made yet; it belongs
 //! where [`endorsement_primary`] answers the EK.
+//!
+//! Crypto: ours: AES-256 and AES-128-CFB; wraps adkos-crypto
+//!
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
 
 use alloc::vec::Vec;
 
 use super::{
     Command, ECC, Hash, MALFORMED, NOBODY, NULL, PASSWORD, POLICY, POLICY_SECRET, Primary, Profile,
     Reader, SESSIONS, SHA256, START_AUTH_SESSION, body, create_primary, created_primary, hmac,
-    kdfa, kdfe, parameters, same_bytes,
+    kdfa, kdfe, parameters,
 };
 
 /// The endorsement hierarchy, whose primary is the EK.
@@ -183,7 +187,7 @@ pub fn activated(response: &[u8], credential: &[u8]) -> Result<bool, u32> {
     if !parameters.0.is_empty() {
         return Err(MALFORMED);
     }
-    Ok(same_bytes(given, credential))
+    Ok(adkos_crypto::same_bytes(given, credential))
 }
 
 #[cfg(test)]

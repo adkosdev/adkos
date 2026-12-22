@@ -1,14 +1,22 @@
+//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
+//! mutants
+
 #![no_std]
 #![forbid(unsafe_code)]
+
+pub mod danger;
+pub mod files;
+pub mod grammar;
+pub mod help;
+pub mod records;
+pub mod system;
+pub mod units;
+pub mod users;
 
 use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
-pub const HELP: &str = "verbs: help ls get new set rm mv run do
-branches: /file /user /proc /sys /dev /net
-filters: where sort pick count first
-";
 const FILES: &str = "/file";
 const USERS: &str = "/user/";
 const KEEP: &str = "--keep ";
@@ -157,13 +165,45 @@ pub fn names(line: &str) -> Option<Result<Names<'_>, Error>> {
 
 /// `install disk <name>`, which installs adkos on that disk once the person
 /// confirms it, or with `--dry` shows what it would write. `--force` is
-/// accepted and skips nothing: the step is irreversible. `--no-iommu`
-/// installs in the mode for machines without an IOMMU, which is not secure.
+/// accepted and skips nothing: the step is irreversible. `--no-iommu` and
+/// `--unproven-tpm` choose the install modes that are not fully secure
+/// ([`InstallMode`]); naming both, or one twice, is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Install<'a> {
     pub disk: &'a str,
     pub dry: bool,
-    pub no_iommu: bool,
+    pub mode: InstallMode,
+}
+
+/// The install mode `install disk` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallMode {
+    /// Every device behind an IOMMU and a TPM proved genuine: the default.
+    Strict,
+    /// For machines without an IOMMU: not secure against a device or its
+    /// driver.
+    NoIommu,
+    /// With an IOMMU and a TPM that may be a chip of its own and cannot
+    /// prove it is genuine.
+    UnprovenTpm,
+}
+
+impl InstallMode {
+    /// What the person reads before confirming an install in this mode,
+    /// which is not fully secure, or `None` for `strict`.
+    #[must_use]
+    pub const fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Strict => None,
+            Self::NoIommu => {
+                Some("no-iommu mode, not secure: any device or its driver can reach all memory")
+            }
+            Self::UnprovenTpm => Some(
+                "unproven-tpm mode, not fully secure: if the TPM is a chip and not your \
+processor's own, a device on its bus could read the disk's secret now",
+            ),
+        }
+    }
 }
 
 #[must_use]
@@ -175,23 +215,27 @@ pub fn install(line: &str) -> Option<Result<Install<'_>, Error>> {
     let (Some("disk"), Some(disk)) = (words.next(), words.next()) else {
         return Some(Err(Error::BadArguments));
     };
-    let (mut dry, mut no_iommu) = (false, false);
+    let (mut dry, mut mode) = (false, InstallMode::Strict);
     for flag in words {
-        match flag {
-            "--dry" => dry = true,
-            "--no-iommu" => no_iommu = true,
-            "--force" => {}
+        let asked = match flag {
+            "--dry" => {
+                dry = true;
+                continue;
+            }
+            "--force" => continue,
+            "--no-iommu" => InstallMode::NoIommu,
+            "--unproven-tpm" => InstallMode::UnprovenTpm,
             _ => return Some(Err(Error::BadArguments)),
+        };
+        if mode != InstallMode::Strict {
+            return Some(Err(Error::BadArguments));
         }
+        mode = asked;
     }
     if disk.starts_with('-') {
         return Some(Err(Error::BadArguments));
     }
-    Some(Ok(Install {
-        disk,
-        dry,
-        no_iommu,
-    }))
+    Some(Ok(Install { disk, dry, mode }))
 }
 
 /// Whether `line` is `check sys`, which says whether adkos can be installed
@@ -202,10 +246,11 @@ pub fn checks_the_machine(line: &str) -> bool {
 }
 
 /// What stops an install on the machine that `records`, the answer to
-/// `sys/machine`, describes, and how to fix it: in `strict` mode, or in
-/// `no-iommu` mode if `no_iommu`. `None` when nothing does.
+/// `sys/machine`, describes, in `mode`, and how to fix it. `None` when
+/// nothing does. `no-iommu` is only for a machine without an IOMMU; the
+/// other modes need one that remaps interrupts.
 #[must_use]
-pub fn machine_problem(records: &str, no_iommu: bool) -> Option<&'static str> {
+pub fn machine_problem(records: &str, mode: InstallMode) -> Option<&'static str> {
     let Some(machine) = records
         .lines()
         .find(|line| line.split(' ').next() == Some("name=machine"))
@@ -213,6 +258,7 @@ pub fn machine_problem(records: &str, no_iommu: bool) -> Option<&'static str> {
         return Some("the kernel does not say what the machine has");
     };
     let has = |field: &str| machine.split(' ').any(|pair| pair == field);
+    let no_iommu = mode == InstallMode::NoIommu;
     if !has("tpm=yes") {
         Some("no TPM 2.0: turn it on in the firmware setup, often called TPM, PTT or fTPM")
     } else if no_iommu && has("iommu=yes") {
@@ -239,6 +285,8 @@ pub enum Account {
     Set,
     Keep,
     Recover,
+    /// Replaces the recovery key, proved by the account's password.
+    RenewRecovery,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,13 +298,14 @@ pub struct Request<'a> {
 }
 
 /// The actions `do /user/<name> <action>` takes, by the word that names them.
-const ACTIONS: [(&str, Account); 6] = [
+const ACTIONS: &[(&str, Account)] = &[
     ("create", Account::Create),
     ("unlock", Account::Unlock),
     ("lock", Account::Lock),
     ("remove", Account::Remove),
     ("password", Account::Password),
     ("recover", Account::Recover),
+    ("new-recovery", Account::RenewRecovery),
 ];
 
 fn action(word: &str) -> Option<Account> {
@@ -266,7 +315,8 @@ fn action(word: &str) -> Option<Account> {
         .map(|&(_, action)| action)
 }
 
-/// What the shell echoes of a typed line. A `do` on a user takes no
+/// What the shell echoes of a typed line. A line on a user, as `unlock
+/// user ana`, shows only what [`users::write_shown`] does. A `do` on a user takes no
 /// arguments, since its secrets are asked for afterwards, so only its verb,
 /// its path and a known action are shown: any other word may be a password
 /// typed by mistake. A `set` on a user shows its path but not the text it
@@ -277,6 +327,9 @@ pub struct Echo<'a>(pub &'a str);
 
 impl fmt::Display for Echo<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if users::is_on_a_user(self.0) {
+            return users::write_shown(self.0, out);
+        }
         let mut words = self.0.split_whitespace();
         let verb = words.next();
         if !self.0.contains(USERS) {
@@ -348,6 +401,22 @@ pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
         item,
         text,
     }))
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnknownVerb => "no command starts with that word; type help",
+            Self::BadArguments => "the line does not follow its command's form",
+            Self::BadFilter => {
+                "a filter does not follow its form: where <field> <op> <value>, sort <field> [desc], pick <field>..., count, first <n> or last <n>"
+            }
+            Self::TooManyRecords => "more records than the shell holds; narrow them with where",
+            Self::NoField => "no record shown has that field; help names the fields",
+            Self::ReadOnly => "that place can only be read; help says what can change",
+            Self::Output => "the console could not be written",
+        })
+    }
 }
 
 impl From<fmt::Error> for Error {
@@ -557,6 +626,70 @@ impl<'a> Command<'a> {
     }
 }
 
+/// The records of `records`, one per line, empty lines left out, in
+/// `lines`.
+///
+/// # Errors
+///
+/// Fails with more than [`MAX_RECORDS`] records.
+pub(crate) fn gathered<'l, 'r>(
+    records: &'r str,
+    lines: &'l mut [&'r str; MAX_RECORDS],
+) -> Result<&'l mut [&'r str], Error> {
+    let mut len = 0;
+    for line in records.lines().filter(|line| !line.is_empty()) {
+        *lines.get_mut(len).ok_or(Error::TooManyRecords)? = line;
+        len = len.saturating_add(1);
+    }
+    Ok(lines.get_mut(..len).unwrap_or_default())
+}
+
+/// Writes `records` through `filters` in `form`: one per line, each
+/// control character escaped, or as JSON.
+///
+/// # Errors
+///
+/// Fails with more than [`MAX_RECORDS`] records, a filter after `count`, or
+/// when `out` does.
+pub fn show<'a>(
+    records: &str,
+    filters: impl IntoIterator<Item = grammar::Filter<'a>>,
+    form: records::Form,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    let mut lines = [""; MAX_RECORDS];
+    let lines = gathered(records, &mut lines)?;
+    let view = records::apply(lines, filters).map_err(|_| Error::BadFilter)?;
+    Ok(records::write_as(form, lines, view, out)?)
+}
+
+/// Writes `text` line by line, each line ended, with every other control
+/// character escaped, so a file's text can neither move the cursor nor
+/// drive the terminal. An empty text writes nothing.
+///
+/// # Errors
+///
+/// Fails when `out` does.
+pub fn write_text(text: &str, out: &mut impl Write) -> fmt::Result {
+    for line in text.lines() {
+        records::write_escaped(line, out)?;
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
+/// Text shown with every control character escaped, newlines too, so a
+/// name from a listing or a typed path can neither break its line nor
+/// drive the terminal.
+#[derive(Debug, Clone, Copy)]
+pub struct Escaped<'a>(pub &'a str);
+
+impl fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        records::write_escaped(self.0, f)
+    }
+}
+
 #[expect(
     clippy::indexing_slicing,
     reason = "`render` counts `len` while filling `lines`, so it never passes `MAX_RECORDS`"
@@ -586,11 +719,9 @@ fn retain(
 }
 
 fn help(record: Option<&str>, out: &mut impl Write) -> Result<(), Error> {
-    let Some(record) = record else {
-        return Ok(out.write_str(HELP)?);
-    };
     out.write_str("fields:")?;
     for name in record
+        .unwrap_or_default()
         .split(' ')
         .filter_map(|pair| Some(pair.split_once('=')?.0))
     {

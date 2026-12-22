@@ -1,8 +1,11 @@
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{FOREVER, clock, deadline, input, port_in, port_out, sleep, wait_any};
+use adkos_user::{FOREVER, Patience, deadline, input, port_in, port_out, sleep, wait_any};
 
 adkos_user::entry!(main);
 
@@ -45,7 +48,7 @@ const BUSY: u8 = 1 << 1;
 const SETTLE: u64 = 100;
 
 fn settle(full: bool) -> Option<()> {
-    let limit = deadline(SETTLE);
+    let mut patience = Patience::new(SETTLE);
     loop {
         let status = port_in(KEYBOARD, STATUS).ok()?;
         let ready = if full {
@@ -56,7 +59,7 @@ fn settle(full: bool) -> Option<()> {
         if ready {
             return Some(());
         }
-        if clock() >= limit {
+        if patience.ran_out() {
             return None;
         }
         sleep(1);
@@ -145,10 +148,16 @@ fn serial() -> Option<u8> {
 fn main(argument: u64) -> u64 {
     let wanted = usize::try_from(argument).unwrap_or(0);
     let lines = LINES.get(..wanted).unwrap_or(&LINES);
-    let count = lines.len();
-    if count > 0 && enable_keyboard_interrupt().is_none() {
+    let has_keyboard = port_in(KEYBOARD, STATUS).is_ok();
+    let has_serial = port_in(SERIAL, LINE_STATUS).is_ok();
+    if has_keyboard && !lines.is_empty() && enable_keyboard_interrupt().is_none() {
         return 2;
     }
+    let every_source_interrupts = lines.len()
+        == [has_keyboard, has_serial]
+            .into_iter()
+            .filter(|&has| has)
+            .count();
     let mut state = Keyboard::default();
     loop {
         let typed = keyboard(&mut state).unwrap_or_default();
@@ -162,11 +171,16 @@ fn main(argument: u64) -> u64 {
             }
         }
         if idle && waiting() {
-            let _ = match count {
-                0 => wait_any(&[], deadline(PAUSE)),
-                2 => wait_any(lines, FOREVER),
-                _ => wait_any(lines, deadline(PAUSE)),
+            let until = if every_source_interrupts {
+                FOREVER
+            } else {
+                deadline(PAUSE)
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a wait that ends early or fails only makes the loop poll the lines again sooner"
+            )]
+            let _ = wait_any(lines, until);
         }
     }
 }

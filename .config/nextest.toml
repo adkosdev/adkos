@@ -1,0 +1,26 @@
+# A test slower than this fails with its name instead of running until the
+# job's limit cancels the whole shard. Tests that `xtask/miri-times.txt` lists
+# get a limit from their own time in the file `cargo xtask miri` writes.
+[profile.default-miri]
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# Under Miri some tests of these packages take minutes, the others seconds.
+# Starting the slow ones first keeps a runner from finishing on one of them
+# alone while its other cores sit idle.
+[[profile.default-miri.overrides]]
+filter = """
+package(adkos-console) | package(adkos-crypto) | package(adkos-fs) | package(adkos-kernel)
+| package(adkos-keys) | package(adkos-secure-boot) | package(adkos-sign)
+| package(adkos-tpm) | package(adkos-vault)
+"""
+priority = 50
+
+# Each test's time, for `cargo xtask miri-times`.
+[profile.default-miri.junit]
+path = "junit.xml"
+
+# `cargo xtask mutants`: a mutant is caught by the first test that fails, so
+# the run stops there and ends the tests still running, instead of waiting
+# for the slowest test of the package once for every mutant.
+[profile.mutants]
+fail-fast = { max-fail = 1, terminate = "immediate" }

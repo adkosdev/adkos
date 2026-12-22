@@ -1,6 +1,9 @@
 //! What `install` decides about the disks it lists: which text confirms a
 //! disk, and where the partitions of an installed disk go
 //! ([installer](../../docs/installer.md)).
+//!
+//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
+//! mutants
 
 use adkos_gpt::installed::{self, Mode, PARTITIONS, Part, SLOT_BLOCKS, STAGING_BLOCKS};
 use adkos_protocols::install::MAX_NAME;
@@ -109,6 +112,7 @@ pub const fn mode(asked: adkos_protocols::install::Mode) -> Option<Mode> {
     match asked {
         adkos_protocols::install::Mode::Strict => Some(Mode::Strict),
         adkos_protocols::install::Mode::NoIommu => Some(Mode::NoIommu),
+        adkos_protocols::install::Mode::UnprovenTpm => Some(Mode::UnprovenTpm),
         _ => None,
     }
 }
@@ -135,6 +139,24 @@ pub fn sole<T>(items: impl IntoIterator<Item = Option<T>>) -> Option<T> {
     let mut found = items.into_iter().flatten();
     let first = found.next()?;
     found.next().is_none().then_some(first)
+}
+
+/// What an `install` failure means to the person who typed the line, and
+/// what to type next.
+#[must_use]
+pub const fn explain(failure: adkos_protocols::install::Failure) -> &'static str {
+    use adkos_protocols::install::Failure;
+    match failure {
+        Failure::NotFound => "no disk attached has that name; ls disk lists them",
+        Failure::Own => "that is the install image's own disk; pick another from ls disk",
+        Failure::Unconfirmed => "what was typed does not name that disk, so nothing was written",
+        Failure::Alike => {
+            "another disk has the same model and size and no serial tells them apart; detach one"
+        }
+        Failure::TooSmall => "the disk is too small for adkos's partitions",
+        Failure::Failed => "a read or write on the disk failed; nothing more is known",
+        _ => "the install service refused it for a reason newer than this shell",
+    }
 }
 
 #[cfg(test)]
