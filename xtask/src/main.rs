@@ -1363,6 +1363,8 @@ mod tests {
         (
             "aes_force_soft",
             "the target passes read it set, as `.cargo/config.toml` sets it for bare-metal and UEFI targets; the host passes read it unset",
+        ),
+        (
             "adkos_msan",
             "clippy of the secret-flow check under `--cfg adkos_msan` (`secret_flow_lint`)",
         ),
