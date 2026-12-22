@@ -28,7 +28,7 @@ zeroed, neighbours untouched.
 
 [[trusted.autocfg]]
 criteria = "safe-to-run"
-user-id = 539 # Josh Stone (cuviper)
+user-id = 539
 start = "2019-05-22"
 end = "2027-12-09"
 

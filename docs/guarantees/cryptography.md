@@ -18,11 +18,13 @@ Part of the [guarantees](../guarantees.md).
   `libs/crypto/src/tests.rs::aes_256_matches_openssl_and_decrypts`,
   `libs/crypto/src/tests.rs::argon2id_matches_the_reference_implementation`,
   `libs/crypto/src/p256/tests.rs::agrees_with_rfc_5903`,
-  `libs/crypto/src/aes/tests.rs::the_circuit_matches_the_standard_boxes_for_every_byte`.
+  `libs/crypto/src/tests.rs::aes_128_matches_fips_197`,
+  `libs/crypto/src/aes/tests.rs::cfb_follows_its_definition_for_every_length`.
 - No branch and no memory address in AES, the sealing AEAD, tag comparison,
   HMAC, the hashes and Ed25519 signing depends on a secret, on any CPU:
   `libs/crypto/tests/secret_flow.rs::the_aes_256_key_schedule_follows_no_key`,
   `libs/crypto/tests/secret_flow.rs::sector_encryption_follows_no_key_or_data`,
+  `libs/crypto/tests/secret_flow.rs::cfb_follows_no_key_or_data`,
   `libs/crypto/tests/secret_flow.rs::sealing_follows_no_key_or_data`,
   `libs/crypto/tests/secret_flow.rs::tag_comparison_follows_no_tag`,
   `libs/crypto/tests/secret_flow.rs::hmac_follows_no_key`,
