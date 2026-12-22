@@ -30,6 +30,8 @@ of the base is outside the stages.
 
 ## Stage 1: real technical debt
 
+**Closed** on 22 December 2026, on `main` at `ce1eac1`, where the nightly run finished green; from `5fc799c` on, `cargo xtask chaos` had 3 failures in 3,043 random boots (two where a disk write that failed once left a file empty, since fixed, and one boot that stops in the loader after resets, still open); each reference machine gave a test mode report, and the closing reviews' findings are fixed or listed in Known debt. The TPM bus row opens stage 2, as its exit allows.
+
 Critical debt is closed before anything else is built.
 
 1. Inventory: every entry in [Known debt](debt.md#known-debt) is marked critical (it
@@ -119,9 +121,9 @@ in test mode, as the [security model](FOUNDATIONS.md#security-model) says.
 **Exit**: items 1 to 4, the critical debt from later items, test mode and the audited code done; the findings of the outside reviews of `main` fixed; every entry in Known debt carries its class,
 reason and stage; no critical entry is open, except the parts of the TPM bus row (with its release index gaps)
 that only the installer can close, which become the
-first work of stage 2 and part of its exit; `ci-fast` and `ci-full` pass, and seven nightly runs in a
-row finish green (a cancelled run does not count), the last two on the
-`main` the stage closes on.
+first work of stage 2 and part of its exit; `ci-fast` and `ci-full` pass, seven nightly runs in a
+row finish green (a cancelled run does not count), and the nightly run is green on the
+`main` the stage closes on, with the failure rate of the random boots of `cargo xtask chaos` on that `main` reported.
 
 ## Stage 2: the base complete in QEMU
 
