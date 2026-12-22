@@ -1,5 +1,5 @@
 //! Three rules that close known ways for a program that forbids `unsafe`
-//! to reach the user runtime's `unsafe` blocks with values they trust:
+//! to reach the `adkos` library's `unsafe` blocks with values they trust:
 //!
 //! - a public struct that holds a raw pointer (or `NonNull`) has no public
 //!   field, so safe code cannot change the length or address they trust;
@@ -13,14 +13,14 @@ use std::path::Path;
 use crate::Result;
 use crate::size::{is_test_file, production_lines, rust_files};
 
-const RUNTIME: &str = "user/src";
+const LIBRARY: &str = "libs/adkos/src";
 const PROGRAMS: &str = "user/src/bin";
 
-/// The problems of the runtime's files and programs; `ledger` holds the
+/// The problems of the library's files and programs; `ledger` holds the
 /// files allowed `unsafe`.
 pub fn problems(workspace: &Path, ledger: &[&str]) -> Result<Vec<String>> {
     let mut problems = Vec::new();
-    for file in rust_files(&workspace.join(RUNTIME))? {
+    for file in rust_files(&workspace.join(LIBRARY))? {
         let path = file.strip_prefix(workspace)?;
         if is_test_file(path) {
             continue;
