@@ -71,6 +71,7 @@ Part of the [guarantees](../guarantees.md).
   `libs/iommu/src/tests.rs::an_enabled_unit_blocks_devices_until_they_are_attached`,
   `libs/iommu/src/tests.rs::devices_reach_only_the_pages_mapped_for_them`,
   `libs/iommu/src/amd/tests.rs::devices_are_blocked_until_attached_and_reach_only_their_pages`,
+  `libs/iommu/src/amd/tests.rs::an_exclusion_range_the_firmware_left_on_opens_no_memory`,
   `libs/iommu/src/amd/tests.rs::an_adopted_unit_that_stops_answering_keeps_blocking`,
   `libs/adkos/src/tests.rs::dma_stays_inside_its_pages`,
   `scenario isolates_device_dma_with_an_iommu`,
