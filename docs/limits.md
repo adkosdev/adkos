@@ -52,15 +52,15 @@ counts in [Known debt](debt.md#known-debt).
 | Page tables each boot service gets before the rest are split by weight | `kernel/src/shares.rs::SERVICE_TABLES` | `kernel/src/shares.rs::boot_services_split_the_table_zone_past_the_reserve` |
 | The least page tables lent to a program, or its launch is refused | `kernel/src/process.rs::LEAST_TABLES` | `kernel/src/process/tests/quotas.rs::a_launch_needs_the_least_tables_whatever_the_share`, `kernel/src/process/tests/quotas.rs::a_program_at_its_table_share_is_refused_and_the_others_are_not` |
 | The most page tables a program is lent past its part of its parent's | `kernel/src/process/launch.rs::MOST_SMALL_TABLES` | `kernel/src/process/tests/quotas.rs::a_small_program_is_lent_more_than_its_part_of_the_tables` |
-| A launched program's share of the free memory, one in this many pages | `kernel/src/process.rs::LAUNCH_SHARE` | Not tested yet |
+| A launched program's share of the free memory, one in this many pages | `kernel/src/process.rs::LAUNCH_SHARE` | `kernel/src/process/tests/launch_limits.rs::a_launcher_in_a_loop_takes_no_more_than_its_share`, `kernel/src/process/tests/launch_limits.rs::quotas_one_over_ten_times_over_or_of_u64_max_are_refused`, `kernel/src/process/tests/launch_limits.rs::children_relaunched_ten_times_the_program_quota_leave_the_launcher_whole`, `kernel/src/process/tests/launch_limits.rs::extreme_a_million_launches_take_no_more_than_the_share`, `kernel/src/process/tests/launch_limits.rs::extreme_a_million_children_relaunched_leave_the_launcher_whole` |
 | Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | Not tested yet |
 | Bytes of `Launch` options a caller passes, its size word included | `libs/abi/src/lib.rs::MAX_LAUNCH` | `libs/abi/src/tests.rs::launch_option_sizes_past_the_limit_or_not_whole_words_are_refused`, `kernel/src/process/tests.rs::launch_options_carry_their_size_and_zero_anything_newer` |
 | Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
 | Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | `kernel/src/process/tests/quotas.rs::shared_memory_over_the_largest_is_refused_whatever_the_free_memory` |
 | Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | `kernel/src/process/tests/quotas.rs::ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room`, `kernel/src/process/tests/quotas.rs::extreme_a_million_mappings_never_pass_the_limit` |
 | Pages of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA_PAGES` | `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused` |
-| Bytes of a program image a launch accepts | `libs/abi/src/lib.rs::MAX_IMAGE` | Not tested yet |
-| Bytes of a signed program: the image and its signature | `kernel/src/process/launch.rs::MAX_SIGNED_IMAGE` | Not tested yet |
+| Bytes of a program image a launch accepts | `libs/abi/src/lib.rs::MAX_IMAGE` | `kernel/src/process/tests/launch_limits.rs::a_signed_image_of_max_image_bytes_launches`, `kernel/src/process/tests/launch_limits.rs::a_signed_image_one_byte_over_max_image_is_refused_unread`, `kernel/src/process/tests/launch_limits.rs::images_ten_times_max_image_and_of_u64_max_bytes_are_refused_unread` |
+| Bytes of a signed program: the image and its signature | `kernel/src/process/launch.rs::MAX_SIGNED_IMAGE` | `kernel/src/process/tests/launch_limits.rs::a_signed_image_of_max_image_bytes_launches`, `kernel/src/process/tests/launch_limits.rs::signed_images_past_max_signed_image_are_refused_unread`, `kernel/src/process/tests/launch_limits.rs::images_ten_times_max_image_and_of_u64_max_bytes_are_refused_unread` |
 | Program headers of one ELF image | `libs/elf/src/lib.rs::MAX_PROGRAM_HEADERS` | Not tested yet |
 | Bytes of one file the initrd writer accepts, what a ustar size field holds | `libs/initrd/src/lib.rs::MAX_SIZE` | `libs/initrd/src/tests.rs::sizes_up_to_eleven_octal_digits_fit` |
 | Bytes of a user program's image in its address space | `core/src/user.rs::MAX_IMAGE` | Not tested yet |
@@ -72,7 +72,7 @@ counts in [Known debt](debt.md#known-debt).
 | PCI capabilities walked to read a switch's topology | `kernel/src/topology.rs::MAX_CAPABILITIES` | `kernel/src/topology/tests.rs::a_capability_list_that_loops_is_walked_at_most_its_limit` |
 | Resource descriptors read from one PCI root bridge | `libs/acpi/src/resources.rs::MAX_DESCRIPTORS` | `libs/acpi/src/resources.rs::a_list_of_max_descriptors_is_read_and_a_longer_one_is_not` |
 | PCI Express extended capabilities walked | `kernel/src/topology.rs::MAX_EXTENDED` | `kernel/src/topology/tests.rs::an_extended_capability_list_that_loops_is_walked_at_most_its_limit` |
-| Highest device address an AMD IOMMU domain maps | `libs/iommu/src/amd.rs::LIMIT` | Not tested yet |
+| Highest device address an AMD IOMMU domain maps | `libs/iommu/src/amd.rs::LIMIT` | `libs/iommu/src/amd/tests/limits.rs::a_mapping_may_end_at_the_limit_but_not_pass_it`, `libs/iommu/src/amd/tests/limits.rs::mappings_ten_times_past_the_limit_or_wrapping_are_refused` |
 
 ## Kernel: channels and messages
 
@@ -80,9 +80,8 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Messages one sender keeps queued in one direction of a channel | `kernel/src/process.rs::CHANNEL_DEPTH` | `kernel/src/process/tests/extreme.rs::a_channel_flooded_ten_times_over_its_depth_fails_cleanly_and_recovers`, `kernel/src/process/tests/extreme.rs::a_sender_with_an_unbounded_quota_still_queues_only_the_channel_depth`, `kernel/src/process/tests/extreme.rs::extreme_millions_of_floods_never_grow_a_channel` |
 | Bytes of one message, header included | `libs/abi/src/lib.rs::MAX_MESSAGE` | `kernel/src/process/tests/extreme.rs::messages_far_over_the_largest_are_refused_without_charge` |
-| Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | Not tested yet |
-| Bytes of one message's body | `libs/wire/src/lib.rs::MAX_BODY` | Not tested yet |
-| Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | Not tested yet |
+| Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | `libs/wire/tests/limits.rs::a_message_fills_max_message_and_one_byte_more_is_refused`, `libs/wire/tests/limits.rs::a_message_ten_times_max_message_is_refused_and_decodes_as_nothing` |
+| Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | `libs/wire/tests/limits.rs::a_message_carries_max_handles_and_ten_times_over_is_refused`, `libs/wire/tests/limits.rs::a_handle_past_max_handles_writes_nothing`, `libs/wire/tests/limits.rs::decoders_refuse_ten_times_max_handles_and_indices_of_u32_max` |
 | Bytes of the name of a third-party protocol in its `hello` | `libs/wire/src/lib.rs::MAX_PROTOCOL_NAME` | `libs/wire/src/tests.rs::a_hello_takes_a_name_up_to_the_limit_and_refuses_longer_ones` |
 
 ## Boot and trust
@@ -231,3 +230,4 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
 - `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.
+- `libs/wire/src/lib.rs::MAX_BODY`: `MAX_MESSAGE` less the header; the code holds a message to `MAX_MESSAGE`, whose row covers it.

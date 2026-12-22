@@ -181,6 +181,10 @@ pub trait Platform: Write + pci::Config {
     fn distrust_iommu(&mut self);
     /// The physical ranges of the registers the kernel itself drives.
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
+
+    /// The space the chipset keeps for its own registers, some of them not
+    /// known one by one; a TPM may lie there.
+    fn chipset_space(&mut self) -> Vec<(u64, u64)>;
     /// The chipset's own I/O ports above `0x1000` that no device may claim.
     fn chipset_ports(&mut self) -> Vec<(u16, u16)>;
     /// Whether the firmware says the machine has a PS/2 keyboard controller;
@@ -1136,7 +1140,7 @@ fn grant_selftest<L: Locks>(
             zone
         })
         .collect();
-    for pages in tpm.iter().flat_map(tpm_pages) {
+    for pages in tpm.iter().flat_map(tpm::Tpm::registers) {
         system.grant(SELFTEST, pages, Rights::MAP);
     }
     system.grant(SELFTEST, Object::Record(Record::EventLog), Rights::READ);
@@ -1187,7 +1191,7 @@ fn users<L: Locks>(
     system.grant(USERS, accounts, both);
     system.grant(USERS, vault, both);
     if let Some(tpm) = tpm.filter(|_| mode == Mode::Normal) {
-        let mut pages = tpm_pages(&tpm).into_iter();
+        let mut pages = tpm.registers().into_iter();
         if let Some(registers) = pages.next() {
             system.grant(USERS, registers, Rights::MAP);
         }
@@ -1202,19 +1206,9 @@ fn users<L: Locks>(
     (mode == Mode::Normal).then_some([storage, staging])
 }
 
-/// The TPM's register page, then the pages of a CRB's command and response
-/// buffers.
-fn tpm_pages(tpm: &tpm::Tpm) -> Vec<process::Object> {
-    let registers = |(base, size)| process::Object::Registers { base, size };
-    let buffers = tpm.buffers.into_iter().flatten().map(registers);
-    core::iter::once(registers((tpm.page(), TPM_SIZE)))
-        .chain(buffers)
-        .collect()
-}
-
 /// What device registers must stay clear of: the memory map, the kernel's
 /// registers, the TPM and the boot framebuffer; and the TPM, unless its
-/// buffers reach the kernel's registers or the framebuffer.
+/// registers or buffers reach the kernel's registers or the framebuffer.
 fn claims(
     platform: &mut impl Platform,
     memory: &[MemoryRegion],
@@ -1223,15 +1217,17 @@ fn claims(
 ) -> (pci::Claims, Result<tpm::Tpm, tpm::Missing>) {
     let mut reserved = platform.kernel_registers();
     reserved.extend(display.map(|shown| (shown.base, shown.size)));
+    let chipset = platform.chipset_space();
     let tpm = hardware.map_or(Err(tpm::Missing::NoTable), |hardware| hardware.tpm);
     let clear = tpm.and_then(|tpm| {
-        tpm.clear_of(&reserved)
+        tpm.clear_of(&reserved, &chipset)
             .then_some(tpm)
             .ok_or(tpm::Missing::Refused("registers"))
     });
     if clear != tpm {
         let _ = writeln!(platform, "{}", tpm::Line(&clear));
     }
+    reserved.extend(chipset);
     if let Ok(tpm) = clear {
         reserved.push((tpm.page(), TPM_SIZE));
         reserved.extend(tpm.buffers.into_iter().flatten());
@@ -2198,6 +2194,10 @@ mod tests {
             self.kernel_registers.clone()
         }
 
+        fn chipset_space(&mut self) -> Vec<(u64, u64)> {
+            Vec::from([(0xfec0_0000, 0x140_0000)])
+        }
+
         fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
             self.chipset_ports.clone()
         }
@@ -2738,6 +2738,26 @@ mod tests {
             assert!(!system.held(USERS).contains(&registers));
             let event_log = process::Object::Record(process::Record::EventLog);
             assert!(system.held(SELFTEST).contains(&event_log));
+        });
+    }
+
+    #[test]
+    fn users_gets_the_tpm_outside_test_mode() {
+        let tpm = tpm::Tpm {
+            control: 0xfed4_0040,
+            interface: tpm::Interface::Crb,
+            buffers: Some([(0xfed4_0000, 0x1000), (0xdd85_8000, 0x1000)]),
+        };
+        let hardware = Hardware {
+            tpm: Ok(tpm),
+            ..HARDWARE
+        };
+        let mut platform = FakePlatform::new();
+        platform.user_flaw = Some(UserFlaw::Running);
+        boot_with(&mut platform, "", Some(hardware)).unwrap();
+        platform.system(&mut |system| {
+            let held = system.held(USERS);
+            assert!(tpm.registers().iter().all(|page| held.contains(page)));
         });
     }
 

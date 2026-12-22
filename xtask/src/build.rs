@@ -77,7 +77,7 @@ fn an_image_that_ships_holds_no_program_only_the_scenarios_run() {
 /// Programs only the boot scenarios run, left out of an image that ships.
 const SCENARIO_PROGRAMS: &[&str] = &["shout", "fetch", "crowd", "echo"];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
-    --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\"";
+    --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg aes_force_soft";
 
 struct Artifact {
     package: &'static str,
@@ -151,7 +151,7 @@ impl Profile {
 /// redzones are poisoned through calls for the same reason. The mapping
 /// offset puts the shadow of the kernel half at `0xffff_9000_0000_0000`.
 const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel -C jump-tables=no --cfg kasan \
-    --cfg chacha20_backend=\"soft\" --cfg no_io_statics \
+    --cfg chacha20_backend=\"soft\" --cfg aes_force_soft --cfg no_io_statics \
     -Zsanitizer=kernel-address -Cllvm-args=-asan-instrumentation-with-call-threshold=0 \
     -Cllvm-args=-asan-mapping-offset=0xdfffa00000000000 \
     -Cllvm-args=-asan-max-inline-poisoning-size=0 -Cllvm-args=-asan-use-after-return=never \
@@ -166,7 +166,7 @@ pub fn kasan_lint() -> Command {
         .env("RUSTC_BOOTSTRAP", "1")
         .env(
             "RUSTFLAGS",
-            "--cfg kasan --cfg chacha20_backend=\"soft\" --cfg no_io_statics",
+            "--cfg kasan --cfg chacha20_backend=\"soft\" --cfg aes_force_soft --cfg no_io_statics",
         )
         .args([
             "clippy",

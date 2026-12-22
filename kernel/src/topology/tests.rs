@@ -83,10 +83,10 @@ fn requests_through_bridges_take_the_ids_linux_would_alias() {
         bridge(0x0010, 2, 2, Link::Express),
     ];
     assert_eq!(devices(&clash, &[], &[]).aliases(0x0200), None);
-    assert_eq!(
-        devices(&[bridge(0x0300, 2, 2, Link::Express)], &[], &[]).aliases(0x0200),
-        None
-    );
+    for source in [0x0200, 0x0300] {
+        let own_or_higher_bus = [bridge(source, 2, 2, Link::Express)];
+        assert_eq!(devices(&own_or_higher_bus, &[], &[]).aliases(0x0200), None);
+    }
 }
 
 /// A topology whose functions are the bridges and `others`, with ACS on those listed in `acs`,
@@ -496,14 +496,13 @@ const LINKS: [Link; 5] = [
     Link::Conventional,
 ];
 
-/// How many secondary buses [`forgeries`] tries: all of them, except under Miri, which is slow.
-const FORGED_SECONDARIES: usize = if cfg!(miri) { 1 } else { 256 };
+/// How many bridges [`forgeries`] gives at most: Miri, which is slow, takes only the first ones.
+const MAX_FORGERIES: usize = if cfg!(miri) { 6 } else { usize::MAX };
 
 /// Every bridge the function `source` can claim to be.
 fn forgeries(source: u16) -> impl Iterator<Item = Bridge> {
     let first = ((source >> 8) as u8).saturating_add(1);
     (first..=u8::MAX)
-        .take(FORGED_SECONDARIES)
         .flat_map(move |secondary| {
             [secondary, secondary.saturating_add(1), u8::MAX]
                 .into_iter()
@@ -511,6 +510,7 @@ fn forgeries(source: u16) -> impl Iterator<Item = Bridge> {
                     LINKS.map(|link| bridge(source, secondary, subordinate, link))
                 })
         })
+        .take(MAX_FORGERIES)
 }
 
 #[test]
@@ -640,11 +640,70 @@ fn a_bridge_that_reaches_past_its_parent_is_kept_up_to_the_parents_last_bus() {
     assert_eq!(topology.aliases(0x0400), Some(vec![]));
 }
 
+/// The most a hostile switch can show: a chain of buses, each full of ports with ACS. Working out
+/// their groups must not walk every bus and function again for each one: the failure this test
+/// catches is that it takes hours.
+#[test]
+fn a_switch_that_fills_every_bus_is_grouped_without_walking_it_for_each_function() {
+    let last = if cfg!(miri) { 2 } else { u8::MAX };
+    let mut bridges = vec![bridge(0x0008, 1, last, Link::Express)];
+    bridges.extend((1..last).map(|bus| {
+        let link = if bus % 2 == 1 {
+            Link::Upstream
+        } else {
+            Link::Express
+        };
+        bridge(u16::from(bus) << 8, bus.saturating_add(1), last, link)
+    }));
+    let functions: Vec<_> = (0x0100..=u16::from(last) << 8 | 0xff)
+        .chain([0x0008, 0x0010])
+        .map(|source| Function { source, acs: true })
+        .collect();
+    let all = functions.len();
+    let topology = Topology::new(Some(root_buses(&[0])), bridges, functions);
+    assert_eq!(topology.groups(), all);
+    assert!(topology.alone(0x0010, &[0x0100]));
+}
+
 #[test]
 fn only_functions_with_acs_count_as_isolating_and_one_never_found_does_not_isolate() {
     let bridges = [bridge(0x0008, 1, 1, Link::Express)];
     let topology = devices(&bridges, &[0x0100, 0x0010], &[0x0008, 0x0100]);
     assert_eq!(topology.isolating(), 2);
     assert_eq!(devices(&bridges, &[], &[]).isolating(), 0);
+    let to_pci = [bridge(0x0008, 1, 1, Link::ToPci)];
+    assert_eq!(devices(&to_pci, &[], &[0x0008]).isolating(), 0);
     assert_eq!(topology.group(0x0101), Some(0x0100), "never found");
+}
+
+/// The last function of a device or bus counts as much as the first.
+#[test]
+fn every_function_of_a_device_and_every_port_of_a_switch_must_isolate() {
+    let device = devices(&[], &[0x00f9, 0x00ff], &[0x00f9]);
+    assert_eq!(device.group(0x00f9), Some(0x00f8));
+    let every_port = [0x0008, 0x0100, 0x0200, 0x0208];
+    let beside_ports = devices(&switch(), &[0x02f8, 0x0400], &every_port);
+    assert_eq!(beside_ports.group(0x0400), Some(0x0100));
+}
+
+#[test]
+fn outside_a_switch_only_the_port_s_own_device_must_isolate() {
+    let bridges = [
+        bridge(0x0008, 1, 2, Link::Express),
+        bridge(0x0100, 2, 2, Link::Express),
+    ];
+    let topology = devices(&bridges, &[0x0108, 0x0200], &[0x0008, 0x0100]);
+    assert_eq!(topology.group(0x0200), Some(0x0200));
+}
+
+/// An upstream port has no neighbour to send to unless its device has other functions.
+#[test]
+fn an_upstream_port_without_acs_isolates_only_when_alone_in_its_device() {
+    let mut bridges = switch();
+    bridges[1].source = 0x0101;
+    let ports = [0x0008, 0x0200, 0x0208];
+    let alone = devices(&bridges, &[0x0300, 0x0108], &ports);
+    assert_eq!(alone.group(0x0300), Some(0x0300));
+    let beside = devices(&bridges, &[0x0300, 0x0107], &ports);
+    assert_eq!(beside.group(0x0300), Some(0x0100));
 }

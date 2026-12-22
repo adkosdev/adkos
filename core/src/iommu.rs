@@ -10,7 +10,8 @@ use core::ptr::with_exposed_provenance_mut;
 
 use alloc::vec::Vec;
 
-use adkos_bootinfo::Buses;
+use adkos_acpi::registers::stands_apart;
+use adkos_bootinfo::{Buses, MemoryRegion};
 use adkos_iommu::faults::Faults;
 use adkos_iommu::{DmaRules, Hardware};
 use adkos_kernel::Use;
@@ -18,6 +19,7 @@ use adkos_kernel::process::{Error, Pci};
 use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 
 use crate::arch::{self, Arch, Cpu, IommuEngine as Engine, Timer};
+use crate::registers;
 use crate::sync::SpinLock;
 
 const PROBE_SOURCE: u64 = 0x80;
@@ -60,6 +62,8 @@ pub struct Serves {
 pub struct Remapper {
     pub engine: Engine,
     pub unit: Unit,
+    /// The bytes of registers at the unit's base.
+    size: u64,
     serves: Serves,
     /// Whether the unit already translated when the kernel took it.
     found_translating: bool,
@@ -211,19 +215,36 @@ impl Hardware for Unit {
     }
 }
 
-/// Whether a unit at `base` can be driven: on segment 0, inside the
-/// physical window and not already started.
-fn usable(units: &[Remapper], segment: u16, base: u64, size: u64) -> bool {
+/// Whether a unit at `base` can be driven: on segment 0, on a whole page, where
+/// [`registers::allowed`] lets registers lie, and apart from the started units, the interrupt
+/// controllers and the PCI configuration space, so that no register is driven as two things.
+fn usable(
+    units: &[Remapper],
+    memory: &[MemoryRegion],
+    (segment, base, size): (u16, u64, u64),
+) -> bool {
     segment == 0
-        && base.saturating_add(size) <= adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
-        && units.iter().all(|remapper| remapper.unit.base != base)
+        && base.is_multiple_of(PAGE)
+        && registers::allowed(memory, base, size)
+        && stands_apart(
+            (base, size),
+            units
+                .iter()
+                .map(|remapper| (remapper.unit.base, remapper.size))
+                .chain(arch::driven_interrupt_controllers())
+                .chain(crate::pci::regions()),
+        )
 }
 
 /// The bytes of registers `measure` reads from the unit at `base`, or one
 /// page when the unit cannot be driven and its registers are not read.
-pub fn register_bytes(segment: u16, base: u64, measure: impl FnOnce(&mut Unit) -> u64) -> u64 {
+pub fn register_bytes(
+    memory: &[MemoryRegion],
+    (segment, base): (u16, u64),
+    measure: impl FnOnce(&mut Unit) -> u64,
+) -> u64 {
     let units = &IOMMU.lock().units;
-    if !usable(units, segment, base, PAGE) {
+    if !usable(units, memory, (segment, base, PAGE)) {
         return PAGE;
     }
     measure(&mut Unit { base, taken: 0 })
@@ -234,6 +255,7 @@ pub fn register_bytes(segment: u16, base: u64, measure: impl FnOnce(&mut Unit) -
 /// returns the unit's engine and whether the unit already translated. A unit
 /// that does not start gives back what it serves.
 pub fn add_unit(
+    memory: &[MemoryRegion],
     (segment, base, size): (u16, u64, u64),
     serves: Serves,
     start: impl FnOnce(&mut Unit) -> Option<(Engine, bool)>,
@@ -241,7 +263,7 @@ pub fn add_unit(
     let state = &mut *IOMMU.lock();
     state.present = true;
     state.registers.push((base, size));
-    if !usable(&state.units, segment, base, size) {
+    if !usable(&state.units, memory, (segment, base, size)) {
         return Err(serves);
     }
     let mut unit = Unit { base, taken: 0 };
@@ -251,6 +273,7 @@ pub fn add_unit(
     state.units.push(Remapper {
         engine,
         unit,
+        size,
         serves,
         found_translating,
     });
