@@ -1140,7 +1140,7 @@ fn grant_selftest<L: Locks>(
             zone
         })
         .collect();
-    for pages in tpm.iter().flat_map(tpm_pages) {
+    for pages in tpm.iter().flat_map(tpm::Tpm::registers) {
         system.grant(SELFTEST, pages, Rights::MAP);
     }
     system.grant(SELFTEST, Object::Record(Record::EventLog), Rights::READ);
@@ -1191,7 +1191,7 @@ fn users<L: Locks>(
     system.grant(USERS, accounts, both);
     system.grant(USERS, vault, both);
     if let Some(tpm) = tpm.filter(|_| mode == Mode::Normal) {
-        let mut pages = tpm_pages(&tpm).into_iter();
+        let mut pages = tpm.registers().into_iter();
         if let Some(registers) = pages.next() {
             system.grant(USERS, registers, Rights::MAP);
         }
@@ -1204,16 +1204,6 @@ fn users<L: Locks>(
         }
     }
     (mode == Mode::Normal).then_some([storage, staging])
-}
-
-/// The TPM's register page, then the pages of a CRB's command and response
-/// buffers.
-fn tpm_pages(tpm: &tpm::Tpm) -> Vec<process::Object> {
-    let registers = |(base, size)| process::Object::Registers { base, size };
-    let buffers = tpm.buffers.into_iter().flatten().map(registers);
-    core::iter::once(registers((tpm.page(), TPM_SIZE)))
-        .chain(buffers)
-        .collect()
 }
 
 /// What device registers must stay clear of: the memory map, the kernel's

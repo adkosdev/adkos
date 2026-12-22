@@ -4,11 +4,13 @@
 //! Attack: pending LF-4, register fields in library functions tested over their
 //! whole range
 
+use alloc::vec::Vec;
 use core::fmt;
 
 use adkos_bootinfo::{MemoryKind, MemoryRegion};
 
 use crate::pci::PHYSICAL_END;
+use crate::process::Object;
 
 const PAGE: u64 = 0x1000;
 /// The CRB control area, from its request register to the response
@@ -107,6 +109,17 @@ impl Tpm {
             .chain(buffers)
             .all(|pages| apart(pages, blocks))
             && outside.all(|pages| apart(pages, chipset))
+    }
+
+    /// Its register page, then the pages of a CRB's command and response
+    /// buffers, as `users` gets them.
+    #[must_use]
+    pub fn registers(&self) -> Vec<Object> {
+        let buffers = self.buffers.into_iter().flatten();
+        core::iter::once((self.page(), PAGE))
+            .chain(buffers)
+            .map(|(base, size)| Object::Registers { base, size })
+            .collect()
     }
 
     /// What `users` starts with (`adkos_user::tpm` reads it): 1 for a FIFO, 2 for a CRB and 3 for a CRB
