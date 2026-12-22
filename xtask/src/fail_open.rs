@@ -176,12 +176,12 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "an unsealed volume has no seal to check; mount_sealed is the path that needs one",
     ),
     (
-        "user/src/lib.rs",
+        "libs/adkos/src/lib.rs",
         "is_none_or(|end| end > self.len)",
         "an end that overflows is out of range: refused",
     ),
     (
-        "user/src/lib.rs",
+        "libs/adkos/src/lib.rs",
         "is_none_or(|end| end > self.len)",
         "an end that overflows is out of range: refused",
     ),

@@ -74,7 +74,7 @@ same command and runs only on the schedule and by hand. In the queue the timing 
 Each pull request, and the queue again, runs cargo mutants on the lines the change touches in
 the files of `.cargo/mutants.toml` and in every other file of the kernel and
 the libraries, whose host tests cover them; not the boot loader, `core`, the
-user runtime and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --file ...`;
+`adkos` library and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --file ...`;
 the nightly runs `cargo xtask mutants`, with as many mutants at a time as
 the runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.

@@ -330,7 +330,7 @@ jobs:
   # The nightly run mutates every file of `.cargo/mutants.toml`. A pull
   # request and the merge queue mutate only the lines the change touches, in
   # those files and in every other one of the kernel and the libraries (not
-  # the boot loader, `core`, the user runtime and programs, or `xtask`), so a
+  # the boot loader, `core`, the `adkos` library, the programs or `xtask`), so a
   # change whose tests miss a mutant, or let one hang, shows it on its own
   # run and stops before it merges. A pull request diffs against the `main`
   # its merge commit is built on (HEAD^1). A change without Rust sources

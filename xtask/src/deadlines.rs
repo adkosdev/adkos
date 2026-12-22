@@ -1,4 +1,4 @@
-//! A wait for a device counts its time with `adkos_user::Patience`, never
+//! A wait for a device counts its time with `adkos::Patience`, never
 //! by comparing the clock with a deadline. When the machine stands still
 //! for a while, as when its host runs other work, the clock jumps: a wait
 //! that compares it with a deadline gives up at once, often before the
@@ -106,7 +106,7 @@ fn every_wait_for_a_device_counts_its_own_steps() {
         .collect();
     assert!(
         unlisted.is_empty(),
-        "these lines compare the clock: wait for a device with adkos_user::Patience, \
+        "these lines compare the clock: wait for a device with adkos::Patience, \
          or list the line in xtask/src/deadlines.rs with why it is no such wait: {unlisted:?}"
     );
     let gone: Vec<&str> = ALLOWED

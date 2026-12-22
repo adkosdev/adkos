@@ -278,7 +278,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   ends. `free` returns any whole pages of an allocation, which leave the
   budget and the address space at once, with the page tables they emptied; a
   large page goes back only whole, and the page holding the registered
-  system call queue is never freed. The user runtime gives back freed blocks
+  system call queue is never freed. The `adkos` library gives back freed blocks
   of 64 KiB or more; the smaller ones share allocations of a quarter of what
   such blocks took before, from 64 KiB to 1 MiB, or of just what they need
   when the budget has no room for that. The rest is freed with the process.
@@ -293,7 +293,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   stops nobody by itself. The handle names the process by its serial, so it
   never follows a reused id; when the process ends, waiters wake and
   `receive` answers "peer closed".
-- **User heap.** The user runtime turns heap pages into a global
+- **User heap.** The `adkos` library turns heap pages into a global
   allocator (`libs/heap`, tested on the host): blocks of 16 to 2048 bytes
   come from per-size free lists carved out of 64 KiB chunks, and larger
   blocks take whole page runs, first fit and split, which are reused once
