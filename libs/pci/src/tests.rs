@@ -36,7 +36,7 @@ fn bridge(source: u16, buses: u32, memory: u32) -> [(u16, u8, u32); 5] {
 }
 
 fn registers(source: u16, base: u64, space: &[(u16, u8, u32)]) -> Placement {
-    placement(source, (Memory, base, 4), config(space))
+    placement((source >> 8) as u8, (Memory, base, 4), config(space))
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn behind_port(range: (Space, u64, u64), changes: &[(u8, u32)]) -> Placement {
     for (entry, &(offset, value)) in space[5..].iter_mut().zip(changes) {
         *entry = (PORT, offset, value);
     }
-    placement(CARD, range, config(&space))
+    placement((CARD >> 8) as u8, range, config(&space))
 }
 
 #[test]

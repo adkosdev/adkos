@@ -104,7 +104,7 @@ impl Registers<'_> {
         let address = unlisted_register(self.base, offset, listed, self.limit)?;
         let register = (Space::Memory, address, 4);
         let config = |source, offset| self.pci.read(source, offset);
-        (adkos_pci::placement(self.source, register, config) != Placement::Outside)
+        (adkos_pci::placement((self.source >> 8) as u8, register, config) != Placement::Outside)
             .then_some(address)
     }
 

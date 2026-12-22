@@ -357,10 +357,9 @@ pub fn decode_memory(platform: &mut impl Config, pci: &Pci) {
 /// finds it, so that a device behind a bridge cannot claim the chipset's
 /// ports or registers. One whose bus no bridge leads to is refused.
 pub fn inside_bridges(platform: &mut impl Config, pci: &Pci, range: (Space, u64, u64)) -> bool {
-    let source = u16::from(pci.bus) << 8 | u16::from(pci.device) << 3 | u16::from(pci.function);
     let config =
         |source, offset| platform.pci_read(ENABLE | u32::from(source) << 8 | u32::from(offset));
-    adkos_pci::placement(source, range, config) == Placement::Inside
+    adkos_pci::placement(pci.bus, range, config) == Placement::Inside
 }
 
 /// Physical addresses from here on alias lower ones, since page table

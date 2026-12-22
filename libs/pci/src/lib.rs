@@ -53,20 +53,19 @@ pub enum Placement {
     OtherRoot,
 }
 
-/// Where the `size` bytes at `base` in `space` lie for the function
-/// `source` (its bus in bits 15:8), reading the dword at an offset of a
-/// function's configuration space through `config`. The walk starts at bus
+/// Where the `size` bytes at `base` in `space` lie for a function on bus
+/// `target`, reading the dword at an offset of a function's configuration
+/// space through `config`, which takes its bus in bits 15:8. The walk starts at bus
 /// 0, so a bridge further down cannot lead it into another root port's
 /// buses.
 pub fn placement(
-    source: u16,
+    target: u8,
     (space, base, size): (Space, u64, u64),
     mut config: impl FnMut(u16, u8) -> u32,
 ) -> Placement {
     let Some(last) = size.checked_sub(1).and_then(|span| base.checked_add(span)) else {
         return Placement::Outside;
     };
-    let target = (source >> 8) as u8;
     let mut bus = 0;
     while bus != target {
         let Some((bridge, secondary)) = downstream(&mut config, bus, target) else {
