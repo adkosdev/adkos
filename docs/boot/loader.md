@@ -51,7 +51,7 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    buffers it does not hand out (see [the TPM](encrypted-users.md#encrypted-users-and-the-tpm)),
    or `table=unreadable`; and how many groups ACS splits the PCI devices into
    (`adkos: pci groups=<n>`). When it starts the drivers it drops a TPM whose
-   buffers reach its own registers or the framebuffer (`refused=registers`).
+   registers or buffers reach its own registers or the framebuffer (`refused=registers`).
    The shell shows the same TPM line as `get sys tpm` (`name=tpm interface=...`),
    so it can be read on a machine whose boot lines go by too fast.
 4. It enables no-execute pages, which W^X needs, and stops with an error

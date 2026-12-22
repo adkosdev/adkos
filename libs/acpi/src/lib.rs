@@ -246,7 +246,7 @@ const fn scope_kind(kind: u8, id: u8) -> Option<ScopeKind> {
 }
 
 /// Calls `unit` with each VT-d unit the DMAR table lists, and returns whether the table exists. A
-/// unit entry shorter than its header is an error, so that no unit goes unnoticed.
+/// unit entry shorter than its header is an error, returned once every other unit was given.
 pub fn remapping<'a>(
     memory: &'a impl PhysicalMemory,
     rsdp: u64,
@@ -255,11 +255,18 @@ pub fn remapping<'a>(
     let Some((dmar, address)) = find(memory, rsdp, *b"DMAR")? else {
         return Ok(false);
     };
+    let mut damaged = false;
     for entry in Structures::new(dmar, DMAR_STRUCTURES) {
         let entry = entry.ok_or(Error::Truncated(address))?;
         if dmar_kind(entry) == HARDWARE_UNIT {
-            unit(hardware_unit(entry).ok_or(Error::Truncated(address))?);
+            match hardware_unit(entry) {
+                Some(found) => unit(found),
+                None => damaged = true,
+            }
         }
+    }
+    if damaged {
+        return Err(Error::Truncated(address));
     }
     Ok(true)
 }
@@ -410,11 +417,10 @@ pub fn amd_remapping<'a>(
         return Ok(false);
     };
     let blocks = Structures::new(ivrs, IVRS_BLOCKS);
-    let readable = |block: Option<&[u8]>| block.is_some_and(|block| !is_short_amd_unit(block));
-    if !blocks.clone().all(readable) {
+    if blocks.clone().any(|block| block.is_none()) {
         return Err(Error::Truncated(address));
     }
-    let units = blocks.flatten().filter_map(amd_unit);
+    let units = blocks.clone().flatten().filter_map(amd_unit);
     for (at, first) in units.clone().enumerate() {
         let same_base = |other: &AmdUnit<'_>| other.base == first.base;
         if !units.clone().take(at).any(|earlier| same_base(&earlier)) {
@@ -425,6 +431,9 @@ pub fn amd_remapping<'a>(
                     .unwrap_or(first),
             );
         }
+    }
+    if blocks.flatten().any(is_short_amd_unit) {
+        return Err(Error::Truncated(address));
     }
     Ok(true)
 }

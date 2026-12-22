@@ -294,11 +294,15 @@ impl Platform for Machine {
     }
 
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
-        let mut ranges = arch::chipset_registers();
+        let mut ranges = arch::interrupt_controllers();
         ranges.extend(iommu::registers());
         ranges.extend(pci::regions());
         ranges.extend(console::registers());
         ranges
+    }
+
+    fn chipset_space(&mut self) -> Vec<(u64, u64)> {
+        Vec::from([arch::CHIPSET])
     }
 
     fn chipset_ports(&mut self) -> Vec<(u16, u16)> {

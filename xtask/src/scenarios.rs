@@ -823,8 +823,8 @@ pub fn boots_with_echo(esp: &Path) -> Result<Session> {
 const UNIT_ON_MEMORY: u64 = 0x0400_0000;
 
 /// Adds an AMD-Vi unit beside a working VT-d unit, first on free RAM and then off a page boundary:
-/// neither the loader nor the kernel may drive it, and without it interrupts may not count as
-/// remapped.
+/// the loader prepares nothing for it, the kernel does not start it, and without it interrupts may
+/// not count as remapped.
 fn refuses_an_amd_iommu_out_of_place(esp: &Path) -> Result {
     for base in [UNIT_ON_MEMORY, 0xfed8_0004] {
         let mut ivrs = vec![0; 12];

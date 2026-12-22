@@ -181,6 +181,10 @@ pub trait Platform: Write + pci::Config {
     fn distrust_iommu(&mut self);
     /// The physical ranges of the registers the kernel itself drives.
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
+
+    /// The space the chipset keeps for its own registers, some of them not
+    /// known one by one; a TPM may lie there.
+    fn chipset_space(&mut self) -> Vec<(u64, u64)>;
     /// The chipset's own I/O ports above `0x1000` that no device may claim.
     fn chipset_ports(&mut self) -> Vec<(u16, u16)>;
     /// Whether the firmware says the machine has a PS/2 keyboard controller;
@@ -1214,7 +1218,7 @@ fn tpm_pages(tpm: &tpm::Tpm) -> Vec<process::Object> {
 
 /// What device registers must stay clear of: the memory map, the kernel's
 /// registers, the TPM and the boot framebuffer; and the TPM, unless its
-/// buffers reach the kernel's registers or the framebuffer.
+/// registers or buffers reach the kernel's registers or the framebuffer.
 fn claims(
     platform: &mut impl Platform,
     memory: &[MemoryRegion],
@@ -1223,15 +1227,17 @@ fn claims(
 ) -> (pci::Claims, Result<tpm::Tpm, tpm::Missing>) {
     let mut reserved = platform.kernel_registers();
     reserved.extend(display.map(|shown| (shown.base, shown.size)));
+    let chipset = platform.chipset_space();
     let tpm = hardware.map_or(Err(tpm::Missing::NoTable), |hardware| hardware.tpm);
     let clear = tpm.and_then(|tpm| {
-        tpm.clear_of(&reserved)
+        tpm.clear_of(&reserved, &chipset)
             .then_some(tpm)
             .ok_or(tpm::Missing::Refused("registers"))
     });
     if clear != tpm {
         let _ = writeln!(platform, "{}", tpm::Line(&clear));
     }
+    reserved.extend(chipset);
     if let Ok(tpm) = clear {
         reserved.push((tpm.page(), TPM_SIZE));
         reserved.extend(tpm.buffers.into_iter().flatten());
@@ -2196,6 +2202,10 @@ mod tests {
 
         fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
             self.kernel_registers.clone()
+        }
+
+        fn chipset_space(&mut self) -> Vec<(u64, u64)> {
+            Vec::from([(0xfec0_0000, 0x140_0000)])
         }
 
         fn chipset_ports(&mut self) -> Vec<(u16, u16)> {

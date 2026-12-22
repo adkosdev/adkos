@@ -20,7 +20,7 @@ use crate::sync::SpinLock;
 /// The top of the 32-bit space, which x86 chipsets keep for their own
 /// registers: I/O APICs, HPET, TPM, local APICs and interrupt messages, and
 /// the firmware's flash.
-const CHIPSET: (u64, u64) = (0xfec0_0000, 0x140_0000);
+pub const CHIPSET: (u64, u64) = (0xfec0_0000, 0x140_0000);
 /// Chipsets place I/O APICs at steps of 1 KiB, so the registers of one never cross a page.
 const ALIGNMENT: u64 = 0x400;
 const SELECT: usize = 0;
@@ -43,9 +43,9 @@ pub fn keep_routing(mut topology: Topology, memory: &[MemoryRegion]) {
     *ROUTING.lock() = Some(topology);
 }
 
-/// The ranges of the local APIC, the I/O APICs and the rest of the chipset.
-pub fn chipset_registers() -> Vec<(u64, u64)> {
-    let mut ranges = Vec::from([(super::local_apic(), PAGE), CHIPSET]);
+/// The registers of the local APIC and the I/O APICs.
+pub fn interrupt_controllers() -> Vec<(u64, u64)> {
+    let mut ranges = Vec::from([(super::local_apic(), PAGE)]);
     if let Some(topology) = *ROUTING.lock() {
         let io_apics = topology.controllers.iter().flatten();
         ranges.extend(io_apics.map(|apic| (apic.address, PAGE)));

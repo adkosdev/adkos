@@ -23,8 +23,6 @@ const MAX_BUFFER_PAGES: u64 = 4;
 const HEADER: u64 = 10;
 /// The first MiB, the legacy area of a PC, where no TPM keeps registers or buffers.
 const LOW_MEMORY: u64 = 1 << 20;
-/// Where the TCG places the registers of a PC's TPM, and their size.
-const STANDARD_PAGE: (u64, u64) = (0xfed4_0000, PAGE);
 const SHIFT_CONTROL: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,22 +95,18 @@ impl Tpm {
     }
 
     /// Whether its register page and its buffers, which ACPI names, keep clear
-    /// of `taken`: the kernel's registers and the framebuffer. The page the
-    /// TCG gives TPM registers may lie in `taken`, as the chipset's range
-    /// holds it.
+    /// of `blocks`, the kernel's registers and the framebuffer, and its buffers
+    /// outside that page also of `chipset`, the space where the page itself
+    /// belongs.
     #[must_use]
-    pub fn clear_of(&self, taken: &[(u64, u64)]) -> bool {
+    pub fn clear_of(&self, blocks: &[(u64, u64)], chipset: &[(u64, u64)]) -> bool {
+        let own = (self.page(), PAGE);
         let buffers = self.buffers.into_iter().flatten();
-        let pages = core::iter::once((self.page(), PAGE)).chain(buffers);
-        pages
-            .filter(|&pages| pages != STANDARD_PAGE)
-            .all(|(start, bytes)| {
-                let apart = |&(base, size): &(u64, u64)| {
-                    base.saturating_add(size.max(PAGE)) <= start
-                        || start.saturating_add(bytes) <= base
-                };
-                taken.iter().all(apart)
-            })
+        let mut outside = buffers.clone().filter(|&pages| pages != own);
+        core::iter::once(own)
+            .chain(buffers)
+            .all(|pages| apart(pages, blocks))
+            && outside.all(|pages| apart(pages, chipset))
     }
 
     /// What `users` starts with (`adkos_user::tpm` reads it): 1 for a FIFO, 2 for a CRB and 3 for a CRB
@@ -127,6 +121,13 @@ impl Tpm {
         };
         kind | (self.control % PAGE) << SHIFT_CONTROL
     }
+}
+
+/// Whether the whole pages at `start` share none with any range of `taken`.
+fn apart((start, bytes): (u64, u64), taken: &[(u64, u64)]) -> bool {
+    taken.iter().all(|&(base, size)| {
+        base.saturating_add(size.max(PAGE)) <= start || start.saturating_add(bytes) <= base
+    })
 }
 
 /// The whole pages holding `size` bytes at `address`, if they may be handed
@@ -226,6 +227,7 @@ impl fmt::Display for Line<'_> {
 mod tests {
     use super::*;
 
+    const CHIPSET: [(u64, u64); 1] = [(0xfec0_0000, 0x140_0000)];
     const RESERVED: u64 = 0xdd85_8000;
     const MEMORY: [MemoryRegion; 2] = [
         MemoryRegion {
@@ -264,9 +266,11 @@ mod tests {
         let buffers = [(RESERVED, PAGE), (RESERVED + 0x4000, PAGE)];
         assert_eq!(tpm.buffers, Some(buffers));
         assert_eq!(tpm.page(), 0xfd21_0000);
-        assert!(tpm.clear_of(&[(0xfec0_0000, 0x140_0000)]));
-        assert!(!tpm.clear_of(&[(RESERVED + 0x4ff0, 0x10)]));
-        assert!(!tpm.clear_of(&[(0xfd21_0000, 0x10)]));
+        assert!(tpm.clear_of(&[], &CHIPSET));
+        assert!(!tpm.clear_of(&[(RESERVED + 0x4ff0, 0x10)], &[]));
+        assert!(!tpm.clear_of(&[], &[(RESERVED + 0x4ff0, 0x10)]));
+        assert!(!tpm.clear_of(&[(0xfd21_0000, 0x10)], &[]));
+        assert!(tpm.clear_of(&[], &[(0xfd21_0000, 0x10)]));
         assert_eq!(tpm.argument(), 0x510_0003);
         assert_eq!(
             alloc::format!("{tpm}"),
@@ -318,7 +322,11 @@ mod tests {
         assert_eq!(misaligned, Err("control"));
         let read = control(0xfed4_0080, 0xfed4_0080, 0xf80);
         let standard = Tpm::new(0xfed4_0040, Interface::AcpiStart, &MEMORY, read).unwrap();
-        assert!(standard.clear_of(&[(0xfec0_0000, 0x140_0000)]));
+        assert!(standard.clear_of(&[], &CHIPSET));
+        assert!(!standard.clear_of(&[(0xfed0_0000, 0x10_0000)], &CHIPSET));
+        let read = control(0xfec0_0000, RESERVED, 0xf80);
+        let elsewhere = Tpm::new(0xfed7_0040, Interface::AcpiStart, &MEMORY, read).unwrap();
+        assert!(!elsewhere.clear_of(&[], &CHIPSET));
     }
 
     #[test]
@@ -327,7 +335,7 @@ mod tests {
         let tpm = Tpm::new(0xfed4_0040, Interface::Crb, &MEMORY, unread).unwrap();
         assert_eq!(tpm.buffers, Some([(0xfed4_0000, PAGE); 2]));
         assert_eq!(tpm.argument(), 0x40_0002);
-        assert!(tpm.clear_of(&[(0xfec0_0000, 0x140_0000)]));
+        assert!(tpm.clear_of(&[], &CHIPSET));
         let missing = Err(Missing::Unsupported {
             start_method: 2,
             control: 0xfd21_0510,

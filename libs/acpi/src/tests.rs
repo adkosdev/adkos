@@ -574,7 +574,7 @@ fn a_unit_shorter_than_its_header_is_an_error() {
     assert_eq!(units(&full), (Ok(true), std::vec![0xfed9_3000]));
     let [reserved, full] = full;
     assert_eq!(
-        units(&[reserved, full, short.to_vec()]),
+        units(&[reserved, short.to_vec(), full]),
         (Err(Error::Truncated(FADT)), std::vec![0xfed9_3000])
     );
     for kind in [0x10, 0x11, 0x40] {
@@ -586,10 +586,10 @@ fn a_unit_shorter_than_its_header_is_an_error() {
         body.extend(block);
         let mut memory = machine(2, standard_madt());
         memory.0.insert(FADT, sdt(*b"IVRS", &body));
-        assert_eq!(
-            amd_remapping(&memory, RSDP, |_| unreachable!()),
-            Err(Error::Truncated(FADT))
-        );
+        let mut bases = Vec::new();
+        let read = amd_remapping(&memory, RSDP, |unit| bases.push(unit.base));
+        assert_eq!(read, Err(Error::Truncated(FADT)));
+        assert_eq!(bases, [0xfeb9_0000]);
     }
 }
 
