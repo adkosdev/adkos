@@ -311,10 +311,20 @@ impl Buses {
             .get(usize::from(bus / 64))
             .is_some_and(|word| word >> (bus % 64) & 1 != 0)
     }
+}
 
-    #[must_use]
-    pub fn count(&self) -> u32 {
-        self.0.iter().map(|word| word.count_ones()).sum()
+impl fmt::Display for Buses {
+    /// As `00,40`, or `unknown` when empty.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if *self == Self::EMPTY {
+            return formatter.write_str("unknown");
+        }
+        let mut separator = "";
+        for bus in (0..=u8::MAX).filter(|&bus| self.contains(bus)) {
+            write!(formatter, "{separator}{bus:02x}")?;
+            separator = ",";
+        }
+        Ok(())
     }
 }
 
@@ -1369,7 +1379,8 @@ mod tests {
         for bus in 0..=u8::MAX {
             assert_eq!(buses.contains(bus), chosen.contains(&bus), "{bus}");
         }
-        assert_eq!(buses.count(), 8);
+        assert_eq!(std::format!("{buses}"), "00,01,3f,40,7f,80,c8,ff");
+        assert_eq!(std::format!("{}", Buses::EMPTY), "unknown");
     }
 
     #[test]

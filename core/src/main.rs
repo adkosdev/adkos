@@ -35,7 +35,7 @@ use core::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
-use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
+use adkos_bootinfo::{BootInfo, Buses, MemoryRegion, Span};
 use adkos_kernel::Message;
 use adkos_kernel::clock::tsc::LogLine;
 use adkos_kernel::pci::Config;
@@ -458,7 +458,7 @@ fn discover(
     let _ = writeln!(
         machine,
         "adkos: pci roots={}",
-        roots.map_or(0, |roots| roots.count())
+        roots.unwrap_or(Buses::EMPTY)
     );
     let _ = writeln!(machine, "adkos: pci acs={acs}");
     let _ = writeln!(machine, "adkos: pci groups={groups}");

@@ -530,6 +530,37 @@ fn a_forged_bridge_to_a_second_root_bus_drops_no_alias() {
     assert_eq!(unknown.aliases(BEHIND_PCI), Some(vec![0x4008]));
 }
 
+/// The bridges above a bus bound what lies below it by the one that reaches furthest: a second
+/// forged claim to the same bus must not cut off the true bridge there.
+#[test]
+fn two_forged_bridges_cannot_make_a_true_one_look_out_of_place() {
+    let bridges = [
+        bridge(0x0008, 1, 2, Link::Express),
+        bridge(0x0100, 2, 2, Link::Conventional),
+        bridge(0x0018, 1, 1, Link::Express),
+        bridge(0x0019, 2, 2, Link::Express),
+    ];
+    let topology = devices_below(Some(root_buses(&[0])), &bridges, &[0x0208], &[]);
+    assert_eq!(topology.aliases(0x0208), None);
+    assert_eq!(topology.group(0x0208), None);
+}
+
+#[test]
+fn a_forged_bridge_on_one_root_bus_claims_nothing_below_another() {
+    let forged = bridge(0x0018, 0x41, 0x41, Link::Express);
+    let topology = two_roots_with(Some(root_buses(&[0, 0x40])), Some(forged));
+    assert_eq!(topology.aliases(BEHIND_PCI), Some(vec![0x4008]));
+}
+
+#[test]
+fn bridges_are_followed_down_whatever_order_they_are_found_in() {
+    let mut bridges = two_roots();
+    bridges.reverse();
+    let topology = devices_below(Some(root_buses(&[0, 0x40])), &bridges, &[], &[]);
+    assert_eq!(topology.aliases(0x0300), Some(vec![]));
+    assert_eq!(topology.aliases(BEHIND_PCI), Some(vec![0x4008]));
+}
+
 #[test]
 fn no_forged_bridge_splits_a_group_or_drops_an_alias() {
     let no_acs = |roots, forged: Option<Bridge>| {

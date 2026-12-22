@@ -1095,7 +1095,7 @@ impl Firmware {
     }
 
     /// The root buses of PCI segment 0, from each root bridge's own bus
-    /// range, or `None` unless every root bridge gives a bus of its own.
+    /// range, or `None` unless each gives a bus of its own and one gives bus 0.
     pub fn root_buses(&self) -> Option<Buses> {
         let mut buses = Buses::EMPTY;
         for &handle in self.handles(&PCI_ROOT_BRIDGE_IO) {
@@ -1116,7 +1116,7 @@ impl Firmware {
             }
             buses.insert(bus);
         }
-        (buses != Buses::EMPTY).then_some(buses)
+        buses.contains(0).then_some(buses)
     }
 
     /// The whole disk the loader was started from: the one whose device path
@@ -1423,8 +1423,6 @@ impl Firmware {
     }
 }
 
-/// `pointer`, or an error when the firmware reported success but handed
-/// back a null pointer, so the loader never dereferences one.
 /// The root bus in the resource descriptors at `list`, which the firmware
 /// keeps at its own address and closes with an end tag.
 fn root_bus(list: *const u8) -> Option<u8> {
@@ -1465,6 +1463,8 @@ fn read_variable(
     (status, attributes, size)
 }
 
+/// `pointer`, or an error when the firmware reported success but handed
+/// back a null pointer, so the loader never dereferences one.
 fn present<T>(pointer: *mut T) -> Result<*mut T, Status> {
     if pointer.is_null() {
         Err(Status::LOAD_ERROR)

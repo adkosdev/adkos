@@ -1543,9 +1543,9 @@ fn boots_from(
     let meltdown = machine.uses(MELTDOWN_CPU);
     let root_port = machine.uses(qemu::ROOT_PORT);
     let roots = if machine.uses(qemu::SECOND_ROOT) {
-        2
+        "00,40"
     } else {
-        1
+        "00"
     };
     fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress\n")?;
     let mut session = machine.boot()?;

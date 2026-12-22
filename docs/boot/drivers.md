@@ -113,8 +113,9 @@ each other without the IOMMU and which requester IDs their DMA may carry. Any
 device can answer its configuration reads as a bridge, so the kernel does not
 take its word: it walks down from the root buses the loader got from the
 firmware, and leaves out a bridge that claims a bus which the bridges above it
-do not forward. Such a claim therefore cannot take the bus behind another root
-port, nor a second root bus. A bus two remaining bridges claim, or one that
+do not forward. A device behind a port therefore cannot take the bus behind
+another root port, nor a second root bus. A function on a root bus itself is
+the chipset's own and trusted. A bus two remaining bridges claim, or one that
 none leads to and is not a root bus, is in no group, and its devices get no
 DMA.
 
