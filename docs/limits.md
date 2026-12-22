@@ -44,6 +44,14 @@ counts in [Known debt](debt.md#known-debt).
 | Limit | Constant | Tests |
 | --- | --- | --- |
 | Pages no charge may take, kept for the kernel itself | `kernel/src/process.rs::RESERVE_PAGES` | `kernel/src/process/tests/quotas.rs::the_free_memory_reserve_holds_against_every_charge_ten_times_over`, `kernel/src/process/tests/quotas.rs::extreme_a_million_requests_at_the_reserve_take_nothing` |
+| Bytes of the table zone, which holds every page table and IOMMU table, unless one part in 128 of the memory is more | `kernel/src/zones.rs::TABLES_MAX` | `kernel/src/zones.rs::the_zone_and_its_guards_grow_with_the_memory` |
+| The least bytes of the table zone, unless the memory lies in small pieces | `kernel/src/zones.rs::TABLES_LEAST` | `kernel/src/zones.rs::the_zone_and_its_guards_grow_with_the_memory` |
+| The most bytes of guard on each side of the table zone and of the memory the loader leaves the kernel | `kernel/src/zones.rs::GUARD_MAX` | `kernel/src/zones.rs::the_zone_and_its_guards_grow_with_the_memory` |
+| The least bytes of that guard | `kernel/src/zones.rs::GUARD_LEAST` | `kernel/src/zones.rs::the_zone_and_its_guards_grow_with_the_memory` |
+| Page tables lent to no process, kept for the kernel's own | `kernel/src/process.rs::RESERVE_TABLES` | `kernel/src/shares.rs::boot_services_split_the_table_zone_past_the_reserve` |
+| Page tables each boot service gets before the rest are split by weight | `kernel/src/shares.rs::SERVICE_TABLES` | `kernel/src/shares.rs::boot_services_split_the_table_zone_past_the_reserve` |
+| The least page tables lent to a program, or its launch is refused | `kernel/src/process.rs::LEAST_TABLES` | `kernel/src/process/tests/quotas.rs::a_launch_needs_the_least_tables_whatever_the_share`, `kernel/src/process/tests/quotas.rs::a_program_at_its_table_share_is_refused_and_the_others_are_not` |
+| The most page tables a program is lent past its part of its parent's | `kernel/src/process/launch.rs::MOST_SMALL_TABLES` | `kernel/src/process/tests/quotas.rs::a_small_program_is_lent_more_than_its_part_of_the_tables` |
 | A launched program's share of the free memory, one in this many pages | `kernel/src/process.rs::LAUNCH_SHARE` | Not tested yet |
 | Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | Not tested yet |
 | Bytes of `Launch` options a caller passes, its size word included | `libs/abi/src/lib.rs::MAX_LAUNCH` | `libs/abi/src/tests.rs::launch_option_sizes_past_the_limit_or_not_whole_words_are_refused`, `kernel/src/process/tests.rs::launch_options_carry_their_size_and_zero_anything_newer` |
@@ -155,7 +163,7 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 2 MiB above what was measured; the scenarios `opens_the_disk_with_the_least_memory` and `lacks_memory_cleanly_below_the_least` boot at it and below it, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
 | Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
-| Pending keys dropped in one call before a question | `user/src/input.rs::MAX_DROPPED` | Not tested yet |
+| Pending keys dropped in one call before a question | `libs/adkos/src/input.rs::MAX_DROPPED` | Not tested yet |
 | Entries of one directory the shell reads | `user/src/bin/shell.rs::MAX_LISTED` | Not tested yet |
 | Bytes of a shell path from the root | `libs/shell/src/files.rs::MAX_PATH` | Not tested yet |
 | Words of a system object, a program's arguments or a filter | `libs/shell/src/grammar.rs::MAX_WORDS` | Not tested yet |
@@ -214,7 +222,8 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `core/src/arch/x86_64/gdt.rs::TASK_STATE_LIMIT`: the task state's size less one, as the processor reads it.
 - `core/src/arch/x86_64/interrupts.rs::TABLE_LIMIT`: the interrupt table's size less one, as the processor reads it.
 - `core/src/arch/x86_64/smp.rs::GDT_LIMIT`: the startup table's size less one, as the processor reads it.
-- `kernel/src/pci.rs::PREFETCH_LIMIT_HIGH`: the offset of a bridge register.
+- `libs/pci/src/lib.rs::PREFETCH_LIMIT_HIGH`: the offset of a bridge register.
+- `libs/iommu/src/amd.rs::EXCLUSION_LIMIT`: the offset of an IOMMU register.
 - `kernel/src/clock/tsc.rs::MAX_DIFFERENCE_PPM`: how far the TSC rate the hardware reports may be from the loader's measure and still be kept.
 - `libs/abi/src/lib.rs::MAX_ERROR_CODE`: the largest error code, which splits error results from handles and values.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.

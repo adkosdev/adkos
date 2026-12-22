@@ -6,6 +6,7 @@
 mod apic;
 mod clock;
 mod context;
+mod cpu;
 mod entropy;
 mod entry;
 mod gdt;
@@ -30,18 +31,17 @@ use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use adkos_kernel::Fault;
+use adkos_kernel::{Fault, Use};
 pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, kick, message_address,
-    start_timer, wait_for_interrupt, x2apic,
+    start_timer, x2apic,
 };
 pub use clock::start as start_clock;
-pub use context::{enable_interrupts, initial_frame, switch};
+pub use context::{initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use ioapic::{chipset_registers, keep_routing, route_legacy};
 pub use iommu::{Engine as IommuEngine, claim_message, start_interrupt_remapping, start_iommus};
 pub use processor::processor;
-pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
 pub use speculation::{
     barrier_costs, left_open as speculation_left_open, report_line as speculation,
@@ -104,7 +104,7 @@ static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
 static HAS_RDRAND: AtomicBool = AtomicBool::new(false);
 static HAS_RDSEED: AtomicBool = AtomicBool::new(false);
 
-pub fn init(physical_offset: u64) {
+fn init(physical_offset: u64) {
     PHYSICAL_OFFSET.store(physical_offset, Ordering::Relaxed);
     gdt::load(0);
     write_msr(CPU_INDEX, 0);
@@ -178,13 +178,23 @@ pub fn read_only(start: u64, end: u64) -> bool {
         })
 }
 
-/// Gives the kernel root a table for every upper-half entry, so every root
-/// that copies them shares the kernel half, and builds the page table
-/// isolation template when the CPU needs it.
+/// The first top-level entry whose range the kernel may still map something
+/// new in: the loader mapped the physical window below the heap whole, and
+/// only KASAN adds its shadow there.
+const FIRST_GROWING_ENTRY: usize = if cfg!(kasan) {
+    LOWER_HALF_ENTRIES
+} else {
+    (layout::HEAP_START >> 39 & 511) as usize
+};
+
+/// Gives the kernel root a table for every top-level entry the kernel may
+/// still map something under, so every root that copies them shares the
+/// kernel half, and builds the page table isolation template when the CPU
+/// needs it.
 pub fn share_kernel_half(mut allocate: impl FnMut() -> Option<u64>) -> bool {
     let root = table(KERNEL_ROOT.load(Ordering::Relaxed));
     // SAFETY: the kernel root is mapped through the physical window and is only changed here, before any process exists.
-    let entries = unsafe { &mut (&mut *root)[LOWER_HALF_ENTRIES..] };
+    let entries = unsafe { &mut (&mut *root)[FIRST_GROWING_ENTRY..] };
     let shared = entries
         .iter_mut()
         .filter(|entry| **entry & PRESENT == 0)
@@ -278,7 +288,7 @@ fn unmap_lower_half(physical_offset: u64) {
     }
 }
 
-pub fn cpu() -> usize {
+fn cpu() -> usize {
     read_msr(CPU_INDEX) as usize
 }
 
@@ -342,6 +352,7 @@ fn entry(
         let entry = unsafe { &mut (*table(physical))[slot(level)] };
         if *entry & PRESENT == 0 {
             let child = allocate()?;
+            debug_assert!(crate::lies_in(child, Use::Table));
             // SAFETY: `child` is a fresh frame owned by the caller and mapped through the physical window.
             unsafe { *table(child) = [0; 512] };
             *entry = child | PRESENT | WRITABLE | if user { USER } else { 0 };
@@ -354,8 +365,14 @@ fn entry(
     Some(unsafe { &raw mut (*table(physical))[slot(depth)] })
 }
 
-pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>) -> bool {
-    let Some(entry) = leaf(root_table(), virtual_address, false, &mut allocate) else {
+/// Maps a frame of `allocate` at `virtual_address`, unless something is
+/// mapped there, with the page tables missing above it from `tables`.
+pub fn map_page(
+    virtual_address: u64,
+    tables: impl FnMut() -> Option<u64>,
+    allocate: impl FnOnce() -> Option<u64>,
+) -> bool {
+    let Some(entry) = leaf(root_table(), virtual_address, false, tables) else {
         return false;
     };
     // SAFETY: `leaf` returns a valid entry of a mapped page table.
@@ -492,14 +509,14 @@ fn unmap_page(virtual_address: u64) -> bool {
 /// Disables interrupts and says whether they were on. Like
 /// `restore_interrupts`, it is a compiler barrier: memory accesses inside
 /// the section it opens stay inside it.
-pub fn disable_interrupts() -> bool {
+fn disable_interrupts() -> bool {
     let flags: u64;
     // SAFETY: reading the flags and disabling interrupts has no other effect.
     unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
     flags & INTERRUPT_FLAG != 0
 }
 
-pub fn restore_interrupts(enabled: bool) {
+fn restore_interrupts(enabled: bool) {
     if enabled {
         // SAFETY: the interrupt handlers are installed before anything turns interrupts on.
         unsafe { asm!("sti", options(nostack)) };
@@ -530,7 +547,7 @@ pub fn inject(fault: Fault) -> ! {
     halt()
 }
 
-pub fn halt() -> ! {
+fn halt() -> ! {
     loop {
         // SAFETY: halting with interrupts disabled stops this CPU for good.
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };

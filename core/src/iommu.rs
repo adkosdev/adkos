@@ -12,10 +12,11 @@ use alloc::vec::Vec;
 
 use adkos_iommu::faults::Faults;
 use adkos_iommu::{DmaRules, Hardware};
+use adkos_kernel::Use;
 use adkos_kernel::process::{Error, Pci};
 use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 
-use crate::arch::{self, Arch, IommuEngine as Engine, Timer};
+use crate::arch::{self, Arch, Cpu, IommuEngine as Engine, Timer};
 use crate::sync::SpinLock;
 
 const PROBE_SOURCE: u64 = 0x80;
@@ -176,14 +177,14 @@ impl Hardware for Unit {
     }
 
     fn allocate(&mut self) -> Option<u64> {
-        let frame = crate::allocate_frame()?;
+        let frame = crate::allocate_table()?;
         arch::clear_frame(frame);
         self.taken = self.taken.saturating_add(1);
         Some(frame)
     }
 
     fn allocate_run(&mut self, pages: u32) -> Option<u64> {
-        let first = crate::allocate_contiguous(pages)?;
+        let first = crate::allocate_contiguous(pages, Use::Table)?;
         (0..u64::from(pages))
             .for_each(|page| arch::clear_frame(first.saturating_add(page.saturating_mul(PAGE))));
         Some(first)
@@ -550,7 +551,7 @@ pub fn probe(
             if finished() || Arch::ticks() >= deadline {
                 break;
             }
-            arch::wait_for_interrupt();
+            Arch::wait_for_interrupt();
         }
         finished()
     };

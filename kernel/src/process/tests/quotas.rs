@@ -4,6 +4,7 @@
 //! allocating, and the caller works again within its limits.
 
 use super::*;
+use crate::process::launch::MOST_SMALL_TABLES;
 
 #[test]
 fn allocations_over_the_largest_are_refused_whatever_the_free_memory() {
@@ -221,6 +222,128 @@ fn an_absurd_quota_saturates_its_kernel_cost() {
     let (mut system, _) = system();
     assert!(system.create(B, absurd));
     assert_eq!(system.processes[B].messages, u64::MAX);
+}
+
+#[test]
+fn a_program_at_its_table_share_is_refused_and_the_others_are_not() {
+    let (mut system, mut user) = connected();
+    assert_eq!(LEAST_TABLES, 20);
+    let share = LEAST_TABLES + 10;
+    system.limit_tables(A, share);
+    let allocate = |system: &mut System, user: &mut User, id| {
+        call(system, user, id, call::ALLOCATE, [1, 0, 0, 0])
+    };
+    user.tables = share - tables_for(1);
+    assert_eq!(allocate(&mut system, &mut user, A), 0x9000_0000);
+    let charged = system.processes[A].used;
+    for tables in [user.tables + 1, share, share * 10, 1_000_000, u64::MAX] {
+        user.tables = tables;
+        let refused = allocate(&mut system, &mut user, A);
+        assert_eq!(refused, Error::NoMemory.code(), "{tables}");
+        user.tables = 0;
+        assert_eq!(allocate(&mut system, &mut user, B), 0x9000_0000);
+        assert_eq!(system.admit(A, user.held, tables), tables <= share);
+    }
+    assert_eq!(system.processes[A].used, charged + 5);
+    user.tables = 0;
+    assert_eq!(allocate(&mut system, &mut user, A), 0x9000_0000);
+}
+
+/// A parent with `share` page tables, none in use, and a budget of `pages`.
+fn parent_with(share: u64, pages: u64) -> (System, User, u64) {
+    let (mut system, user, launcher) = launcher();
+    system.processes.get_mut(A).unwrap().budget = pages;
+    system.limit_tables(A, share);
+    (system, user, launcher)
+}
+
+/// Launches a program with `pages`; whether it started, and `NoMemory` if not.
+fn launched(system: &mut System, user: &mut User, launcher: u64, pages: u64) -> bool {
+    let result = Error::decode(launch(system, user, launcher, (0x2000, 5), pages));
+    assert!(matches!(result, Ok(_) | Err(Error::NoMemory)));
+    result.is_ok()
+}
+
+#[test]
+fn equal_launches_get_equal_parts_of_the_table_share_which_come_back() {
+    let (mut system, mut user, launcher) = parent_with(1000, 1000);
+    for child in 0..4 {
+        assert!(launched(&mut system, &mut user, launcher, 200));
+        let lent = &system.processes[FIRST_LAUNCHED + child];
+        assert_eq!(lent.table_budget, 200);
+        let parent = system.processes[A].spare_tables();
+        assert_eq!(parent, 1000 - 200 * u64::from(child + 1));
+    }
+    for child in 0..4 {
+        system.finish(FIRST_LAUNCHED + child, crate::UserRun::default());
+    }
+    assert_eq!(system.processes[A].spare_tables(), 1000);
+}
+
+#[test]
+fn a_small_program_is_lent_more_than_its_part_of_the_tables() {
+    for (pages, tables) in [
+        (1, LEAST_TABLES),
+        (400, 100),
+        (1024, MOST_SMALL_TABLES),
+        (1_000_000, MOST_SMALL_TABLES),
+        (u64::MAX - 1, 512),
+    ] {
+        let (mut system, mut user, launcher) = parent_with(512, u64::MAX - 1);
+        assert!(launched(&mut system, &mut user, launcher, pages));
+        let lent = system.processes[FIRST_LAUNCHED].table_budget;
+        assert_eq!(lent, tables, "{pages}");
+    }
+    let (mut system, mut user, launcher) = parent_with(100, u64::MAX - 1);
+    assert!(launched(&mut system, &mut user, launcher, 1024));
+    assert_eq!(system.processes[FIRST_LAUNCHED].table_budget, 50);
+}
+
+#[test]
+fn memory_pressure_rises_before_the_tables_run_out() {
+    let (mut system, _) = connected();
+    system.limit_tables(A, 160);
+    let serial = system.processes[A].serial;
+    for (tables, level) in [
+        (119, pressure::NONE),
+        (120, pressure::LOW),
+        (150, pressure::CRITICAL),
+        (u64::MAX, pressure::CRITICAL),
+        (0, pressure::NONE),
+    ] {
+        system.admit(A, 0, tables);
+        assert_eq!(system.level((A, serial), u64::MAX), Some(level), "{tables}");
+    }
+    system.supervise(A, None, 1);
+    system.admit(A, 0, 160);
+    system.restart(A, true).unwrap();
+    assert_eq!(system.level((A, serial), u64::MAX), Some(pressure::NONE));
+}
+
+#[test]
+fn a_launch_needs_the_least_tables_whatever_the_share() {
+    for share in [0, 1, LEAST_TABLES - 1] {
+        let (mut system, mut user, launcher) = parent_with(share, 1000);
+        for _ in 0..10 {
+            assert!(!launched(&mut system, &mut user, launcher, 100), "{share}");
+        }
+        assert_eq!(system.processes[A].spare_tables(), share);
+        assert_eq!(system.processes[A].lent, 0);
+        system.limit_tables(A, LEAST_TABLES);
+        assert!(launched(&mut system, &mut user, launcher, 100));
+        assert_eq!(system.processes[A].spare_tables(), 0);
+    }
+    for (tables, pages) in [
+        (1_000_000, 1000),
+        (u64::MAX - 1, 1000),
+        (u64::MAX - 1, u64::MAX - 1),
+    ] {
+        let (mut system, mut user, launcher) = parent_with(tables, pages);
+        assert!(launched(&mut system, &mut user, launcher, 100));
+        let lent = system.processes[FIRST_LAUNCHED].table_budget;
+        assert!((LEAST_TABLES..=tables).contains(&lent));
+        assert_eq!(system.processes[A].spare_tables(), tables - lent);
+    }
 }
 
 fn is_handle(result: u64) -> bool {

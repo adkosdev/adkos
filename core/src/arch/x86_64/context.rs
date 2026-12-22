@@ -50,6 +50,6 @@ pub fn initial_frame(top: u64, argument: u64) -> ([u64; SAVED + 1], u64) {
 }
 
 /// Enables interrupts; their handlers are installed before any thread runs.
-pub fn enable_interrupts() {
+pub(super) fn enable_interrupts() {
     super::restore_interrupts(true);
 }

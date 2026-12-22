@@ -108,6 +108,9 @@ impl UserAccess for Machine {
     fn held(&mut self) -> u64 {
         0
     }
+    fn tables(&mut self) -> u64 {
+        0
+    }
     fn blocked_dma(&mut self, _: Pci) -> Result<Option<u64>, Error> {
         Ok(Some(0x8_0000))
     }
@@ -119,6 +122,7 @@ impl UserAccess for Machine {
     fn stats(&mut self) -> Stats {
         Stats {
             free_kib: 1 << 20,
+            available: 1 << 18,
             ticks: 1,
             usage: (1, 1),
             cpus: 1,

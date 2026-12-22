@@ -3,6 +3,18 @@
 version = 4
 
 [[package]]
+name = "adkos"
+version = "0.24.0"
+dependencies = [
+ "adkos-abi",
+ "adkos-heap",
+ "adkos-protocols",
+ "adkos-ring",
+ "adkos-wire",
+ "zeroize",
+]
+
+[[package]]
 name = "adkos-abi"
 version = "0.1.0"
 dependencies = [
@@ -23,6 +35,7 @@ dependencies = [
  "adkos-gpt",
  "adkos-iommu",
  "adkos-keys",
+ "adkos-pci",
  "adkos-secure-boot",
  "adkos-sign",
 ]
@@ -127,6 +140,7 @@ dependencies = [
  "adkos-bootinfo",
  "adkos-initrd",
  "adkos-keys",
+ "adkos-pci",
  "adkos-protocols",
  "adkos-report",
  "adkos-sign",
@@ -148,6 +162,10 @@ version = "0.1.0"
 dependencies = [
  "adkos-bytes",
 ]
+
+[[package]]
+name = "adkos-pci"
+version = "0.1.0"
 
 [[package]]
 name = "adkos-protocols"
@@ -214,6 +232,7 @@ dependencies = [
 name = "adkos-user"
 version = "0.24.0"
 dependencies = [
+ "adkos",
  "adkos-abi",
  "adkos-bootinfo",
  "adkos-console",
@@ -221,12 +240,10 @@ dependencies = [
  "adkos-disk",
  "adkos-fs",
  "adkos-gpt",
- "adkos-heap",
  "adkos-hid",
  "adkos-net",
  "adkos-protocols",
  "adkos-report",
- "adkos-ring",
  "adkos-secure-boot",
  "adkos-serve",
  "adkos-shell",
