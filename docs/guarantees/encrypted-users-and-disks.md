@@ -28,6 +28,9 @@ Part of the [guarantees](../guarantees.md).
   with the machine secret, which would open the account without the
   password, before wiping them:
   `libs/vault/tests/freed_memory.rs::unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped`.
+  Argon2id's stack, which holds the stretched password, is wiped when it
+  returns:
+  `libs/crypto/tests/argon2_stack.rs::the_stack_argon2id_used_is_wiped_when_it_returns`.
   A line with a user's text is kept out of the log and the history:
   `libs/shell/src/tests.rs::an_items_text_is_neither_echoed_nor_remembered`,
   `libs/shell/src/tests.rs::echo_never_shows_what_follows_a_user_action`.
