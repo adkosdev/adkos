@@ -1,12 +1,25 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+/// `writeln!` to the firmware console, which never fails.
+macro_rules! say {
+    ($firmware:expr, $($line:tt)*) => {
+        $crate::console_line($firmware, format_args!($($line)*))
+    };
+}
+
 mod arena;
+mod clock;
 mod enrol;
 mod handoff;
 mod iommu;
+mod pci;
 mod release;
 mod slots;
 mod uefi;
@@ -22,8 +35,10 @@ use core::fmt::{self, Write};
 
 use adkos_bootinfo::Release;
 use adkos_elf::{Executable, Machine};
-use adkos_keys::List;
+use adkos_keys::{List, Verdict};
 use uefi::{Firmware, Handle, PAGE, PAGE_SIZE, Status, SystemTable};
+
+const _: () = assert!(Machine::X86_64.page_size().get() == PAGE);
 
 /// How long a boot error stays on the screen before the loader returns to
 /// the firmware, which often clears the screen at once with its own message.
@@ -35,6 +50,13 @@ const INITRD_PATH: &str = "\\adkos\\initrd";
 const SIGNATURE_PATH: &str = "\\adkos\\signature";
 const KEYS_PATH: &str = "\\adkos\\keys";
 const RELEASE_PATH: &str = "\\adkos\\release";
+/// The checks a boot depends on, each hardened against a glitch
+/// ([`adkos_keys::Verdict`]) and tallied once it passed, so the end of the
+/// checks can tell that none was skipped: the key list's signature and
+/// version, and the signature and release of the image it admits. An image
+/// refused after its checks passed adds nothing.
+static CHECKS: adkos_keys::Tally = adkos_keys::Tally::new();
+const BOOT_CHECKS: u64 = 4;
 const BOOT_DOMAIN: &[u8] = b"adkos-boot-3\0";
 const RELEASE: usize = 16;
 /// The parts of a release whose SHA-512 the signature covers: the kernel,
@@ -183,6 +205,15 @@ impl Write for Console<'_> {
     }
 }
 
+/// Writes `line` and a newline to the firmware console; `say!` calls it.
+fn console_line(firmware: &Firmware, line: fmt::Arguments<'_>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "`Console` never returns an error"
+    )]
+    let _ = writeln!(Console(firmware), "{line}");
+}
+
 #[derive(Debug)]
 struct Kernel {
     executable: Executable<'static>,
@@ -199,7 +230,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     };
     firmware.use_native_mode();
     enrol::apply(&firmware);
-    let _ = writeln!(Console(&firmware), "adkos-boot: loading {KERNEL_PATH}");
+    say!(&firmware, "adkos-boot: loading {KERNEL_PATH}");
     let prepared = verified(&firmware).and_then(|verified| {
         let kernel = load_kernel(&firmware, verified.kernel)?;
         let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
@@ -209,19 +240,19 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
             measure_mark(&firmware, b"adkos install image", "install image")?;
         }
         if let Some(mark) = verified.mode.mark() {
-            measure_mark(&firmware, mark, "mode no-iommu")?;
+            measure_mark(&firmware, mark, mark_label(verified.mode))?;
         }
         handoff::prepare(&firmware, &kernel, command_line, &verified)
     });
     match prepared {
         Ok(handoff) => handoff.start(firmware),
         Err(error) => {
-            let _ = writeln!(Console(&firmware), "adkos-boot: error: {error}");
-            let _ = writeln!(
-                Console(&firmware),
+            say!(&firmware, "adkos-boot: error: {error}");
+            say!(
+                &firmware,
                 "adkos-boot: stopped; returning to the firmware in {ERROR_SECONDS} seconds"
             );
-            firmware.stall(ERROR_MICROSECONDS);
+            let _ = firmware.stall(ERROR_MICROSECONDS);
             error.status()
         }
     }
@@ -244,8 +275,8 @@ struct Verified {
 fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
     let index = release::read(firmware);
     if release::measure(firmware, index).map_err(BootError::ReleaseUnmeasured)? {
-        let _ = writeln!(
-            Console(firmware),
+        say!(
+            firmware,
             "adkos-boot: release index measured into pcr {}",
             release::PCR
         );
@@ -254,18 +285,21 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
     let keys = firmware
         .read_file(KEYS_PATH)
         .map_err(BootError::KeysUnreadable)?;
-    let list = List::verify(PUBLIC_KEY, keys).ok_or(BootError::KeysInvalid)?;
+    let (list, verdict) = List::verified(PUBLIC_KEY, keys).ok_or(BootError::KeysInvalid)?;
+    CHECKS.add(verdict);
     let recorded = firmware.key_version(PUBLIC_KEY).unwrap_or(0);
     let lowest = u64::from(recorded).max(index.keys);
-    if u64::from(list.version) < lowest {
+    let fresh = Verdict::of(u64::from(list.version) >= lowest);
+    if !fresh.accepted() {
         return Err(BootError::KeysRolledBack(list.version, lowest));
     }
+    CHECKS.add(fresh);
     adkos_keys::raise(recorded.into(), list.version.into(), || {
         firmware.set_key_version(PUBLIC_KEY, list.version)
     })
     .map_err(|_| BootError::KeysUnrecorded)?;
-    let _ = writeln!(
-        Console(firmware),
+    say!(
+        firmware,
         "adkos-boot: key list version={} boot keys={} program keys={}",
         list.version,
         list.keys(adkos_keys::BOOT).count(),
@@ -278,13 +312,16 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
         let floor = check(firmware, &list, &image, index.floor)?;
         (image, floor)
     };
-    let _ = writeln!(
-        Console(firmware),
+    if !CHECKS.all_accepted(BOOT_CHECKS) {
+        return Err(BootError::SignatureInvalid);
+    }
+    say!(
+        firmware,
         "adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)"
     );
     if firmware.measure(MEASURED_PCR, PUBLIC_KEY, b"adkos signing key") == Ok(true) {
-        let _ = writeln!(
-            Console(firmware),
+        say!(
+            firmware,
             "adkos-boot: signing key measured into pcr {MEASURED_PCR}"
         );
     }
@@ -322,26 +359,36 @@ fn measure_options(firmware: &Firmware, command_line: &[u8]) -> Result<(), BootE
         )
         .map_err(BootError::OptionsUnmeasured)?;
     if measured {
-        let _ = writeln!(
-            Console(firmware),
+        say!(
+            firmware,
             "adkos-boot: boot options measured into pcr {OPTIONS_PCR}"
         );
     }
     Ok(())
 }
 
+/// How the boot messages name the mark of `mode`; `strict` has none.
+const fn mark_label(mode: adkos_gpt::installed::Mode) -> &'static str {
+    use adkos_gpt::installed::Mode;
+    match mode {
+        Mode::Strict => "mode strict",
+        Mode::NoIommu => "mode no-iommu",
+        Mode::UnprovenTpm => "mode unproven-tpm",
+    }
+}
+
 /// Extends PCR 13 with `event`, which marks a boot the TPM keeps the
 /// machine secret of a `strict` installed disk from, as from a boot with
 /// options: an install image, also an installed disk whose data partition
-/// was removed, or the `no-iommu` mode. A refused measurement stops the
+/// was removed, or any mode but `strict`. A refused measurement stops the
 /// boot.
 fn measure_mark(firmware: &Firmware, event: &[u8], what: &'static str) -> Result<(), BootError> {
     let measured = firmware
         .measure(OPTIONS_PCR, event, event)
         .map_err(|status| BootError::MarkUnmeasured(what, status))?;
     if measured {
-        let _ = writeln!(
-            Console(firmware),
+        say!(
+            firmware,
             "adkos-boot: {what} measured into pcr {OPTIONS_PCR}"
         );
     }
@@ -413,12 +460,15 @@ fn check(
     record.copy_from_slice(image.release);
     for (hash, part) in
         hashes
-            .chunks_exact_mut(HASH)
+            .as_chunks_mut::<HASH>()
+            .0
+            .iter_mut()
             .zip([image.kernel, image.initrd, image.loader])
     {
         hash.copy_from_slice(&adkos_sign::sha512(part));
     }
-    if !list.accepts(adkos_keys::BOOT, &message, image.signature) {
+    let verdict = list.confirms(adkos_keys::BOOT, &message, image.signature);
+    if !verdict.accepted() {
         return Err(BootError::SignatureInvalid);
     }
     let (version, floor) = image.release.split_at(8);
@@ -429,8 +479,12 @@ fn check(
     }
     let recorded = firmware.base_floor(PUBLIC_KEY).unwrap_or(0);
     let lowest = recorded.max(kept);
+    let current = Verdict::of(floor <= version && version >= lowest);
     if version < lowest {
         return Err(BootError::BelowFloor(version, lowest));
+    }
+    if !current.accepted() {
+        return Err(BootError::ReleaseInvalid);
     }
     layout(image.kernel)?;
     let wanted = if image.confirmed { floor } else { recorded };
@@ -439,10 +493,12 @@ fn check(
     })
     .map_err(|_| BootError::FloorUnrecorded)?
     .max(kept);
-    let _ = writeln!(
-        Console(firmware),
+    say!(
+        firmware,
         "adkos-boot: base version={version} floor={in_force}"
     );
+    CHECKS.add(verdict);
+    CHECKS.add(current);
     Ok(in_force)
 }
 
@@ -517,8 +573,8 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
         place(image, base, target, 8)?.copy_from_slice(&addend.wrapping_add(slide).to_le_bytes());
     }
     let physical = image.as_ptr().addr() as u64;
-    let _ = writeln!(
-        Console(firmware),
+    say!(
+        firmware,
         "adkos-boot: kernel at {physical:#x}, kaslr={}",
         if random.is_some() { "yes" } else { "no" }
     );

@@ -1,5 +1,8 @@
 //! Disks over the `block` protocol: a client for a disk driver's channel, and
 //! `serve` for a driver to answer its clients.
+//!
+//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
+//! mutants
 
 use core::fmt::Write;
 
@@ -61,7 +64,7 @@ impl Client {
 
     fn lend(channel: u64) -> Option<Shared> {
         let (memory, buffer) = Shared::create(1).ok()?;
-        let request = Request::Buffer(BufferRequest::default().with_memory(Handle(memory)));
+        let request = Request::Buffer(BufferRequest::default().with_memory(Handle::new(memory)));
         let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
         protocol::ask::<BufferResponse, _>(
             channel,
@@ -469,10 +472,16 @@ impl Server {
         };
         let channel = self.peer.channel;
         let level = if carried {
-            Some(self.session.speak(SINCE))
+            self.session.speak(protocol::Speaks::levels(SINCE, SINCE))
         } else {
-            protocol::accept(channel, &mut self.session, &header, body, (SINCE, SINCE))
-                .unwrap_or(None)
+            protocol::accept(
+                channel,
+                &mut self.session,
+                &header,
+                body,
+                protocol::Speaks::levels(SINCE, SINCE),
+            )
+            .unwrap_or(None)
         };
         let Some(level) = level else {
             return drop_moved();

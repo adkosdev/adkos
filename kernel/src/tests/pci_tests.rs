@@ -205,12 +205,28 @@ fn message_interrupts_need_a_memory_table() {
         (0x14, 1),
     ]);
     assert_eq!(wide, (Some((0x40, 0x1_febd_3000)), 0x0010_0000));
+    let last = walk(&[(0x40, 0x0011), (0x44, 0x2005), (0x24, 0xfebd_1000)]);
+    let past_io = walk(&[
+        (0x40, 0x0011),
+        (0x44, 0x2001),
+        (0x10, 0xc005),
+        (0x14, 0xfebd_1000),
+    ]);
+    assert_eq!(past_io, (Some((0x40, 0xfebd_3000)), 0x0010_0000));
+    assert_eq!(last, (Some((0x40, 0xfebd_3000)), 0x0010_0000));
     for registers in [
         &[(0x40, 0x0011), (0x44, 0x0006)][..],
         &[(0x40, 0x0011), (0x44, 0x0000), (0x10, 0xc001)],
         &[(0x40, 0x0011), (0x44, 0x0000), (0x10, 0)],
         &[(0x40, 0x0009)],
         &[(0x40, 0x4009)],
+        &[
+            (0x40, 0x0011),
+            (0x44, 0x0001),
+            (0x10, 0xfebd_1004),
+            (0x14, 0xfec0_0000),
+        ],
+        &[(0x40, 0x0011), (0x44, 0x0005), (0x24, 0xfebd_1004)],
     ] {
         assert_eq!(walk(registers), (None, 0x0010_0000), "{registers:x?}");
     }
@@ -403,7 +419,8 @@ fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
     functions[1].vendor = 0x1af4;
     functions[1].id = 0x1001;
     let mut claims = pci::Claims::new(&[], Vec::new());
-    let ports = crate::reserve(&mut platform, &mut claims);
+    let present = pci::enumerate(&mut platform, true);
+    let ports = crate::reserve(&mut platform, &present, &mut claims);
     assert_eq!(ports, [(0x1800, 0x80), (0xc000, 0x20), (0xefa0, 0x20)]);
     assert!(
         !claims.take(0xfebd_0000, 0x1000),
@@ -596,19 +613,4 @@ fn a_bridge_forwards_only_the_ports_it_decodes() {
         !inside(&[isa], (Io, 0xd0f0, 0x20)),
         "ISA enable drops a range that runs past the first 256"
     );
-}
-
-#[test]
-fn ecam_addresses_cover_only_the_region_buses_and_aligned_dwords() {
-    let base = 0xb000_0000;
-    assert_eq!(pci::ecam_address(base, 0..=0xff, 0x0000, 0), Some(base));
-    assert_eq!(
-        pci::ecam_address(base, 0..=0xff, 0x0219, 0x104),
-        Some(base + (2 << 20) + (3 << 15) + (1 << 12) + 0x104)
-    );
-    assert_eq!(pci::ecam_address(base, 0..=0x3f, 0x4000, 0), None);
-    assert_eq!(pci::ecam_address(base, 1..=0x3f, 0x00f8, 0), None);
-    assert_eq!(pci::ecam_address(base, 0..=0xff, 0x0100, 0x1000), None);
-    assert_eq!(pci::ecam_address(base, 0..=0xff, 0x0100, 0x102), None);
-    assert_eq!(pci::ecam_address(u64::MAX, 0..=0xff, 0x0100, 0), None);
 }

@@ -1,9 +1,13 @@
+//! Attack: `fuzz pci_config`,
+//! `kernel/src/pci.rs::the_msix_walk_ends_and_stays_inside_the_config_space`
+
 use alloc::vec::Vec;
-use core::ops::RangeInclusive;
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 
 use crate::process::Pci;
+
+mod fields;
 
 const ENABLE: u32 = 1 << 31;
 const ID: u8 = 0x00;
@@ -44,7 +48,7 @@ const PREFETCH_WINDOW: u8 = 0x24;
 const PREFETCH_BASE_HIGH: u8 = 0x28;
 const PREFETCH_LIMIT_HIGH: u8 = 0x2c;
 const WIDE_PREFETCH: u32 = 1;
-const WIDE_IO: u64 = 1;
+const WIDE_IO: u32 = 1;
 const IO_WINDOW_HIGH: u8 = 0x30;
 const BRIDGE_CONTROL: u8 = 0x3c;
 const ISA_ENABLE: u32 = 1 << 18;
@@ -434,40 +438,27 @@ fn windows(platform: &mut impl Config, bridge: &Pci, space: Space) -> [(u64, u64
         return [NOTHING; 2];
     }
     if space == Space::Io {
-        let word = u64::from(read(platform, bridge, IO_WINDOW));
+        let word = read(platform, bridge, IO_WINDOW);
         let high = if word & 0xf == WIDE_IO {
-            u64::from(read(platform, bridge, IO_WINDOW_HIGH))
+            read(platform, bridge, IO_WINDOW_HIGH)
         } else {
             0
         };
-        return [
-            (
-                (high & 0xffff) << 16 | (word & 0xf0) << 8,
-                (high >> 16) << 16 | (word >> 8 & 0xf0) << 8 | 0xfff,
-            ),
-            NOTHING,
-        ];
+        return [fields::io_window(word, high), NOTHING];
     }
-    let memory = u64::from(read(platform, bridge, MEMORY_WINDOW));
+    let memory = read(platform, bridge, MEMORY_WINDOW);
     let prefetch = read(platform, bridge, PREFETCH_WINDOW);
     let mut high = |offset| {
         if prefetch & 0xf == WIDE_PREFETCH {
-            u64::from(read(platform, bridge, offset)) << 32
+            read(platform, bridge, offset)
         } else {
             0
         }
     };
     let (base_high, limit_high) = (high(PREFETCH_BASE_HIGH), high(PREFETCH_LIMIT_HIGH));
-    let prefetch = u64::from(prefetch);
     [
-        (
-            (memory & 0xfff0) << 16,
-            (memory >> 16 & 0xfff0) << 16 | 0xf_ffff,
-        ),
-        (
-            base_high | (prefetch & 0xfff0) << 16,
-            limit_high | (prefetch >> 16 & 0xfff0) << 16 | 0xf_ffff,
-        ),
+        fields::memory_window(memory),
+        fields::prefetch_window(prefetch, base_high, limit_high),
     ]
 }
 
@@ -522,16 +513,16 @@ fn capability(platform: &mut impl Config, pci: &Pci, id: u32, size: u16) -> Opti
     if read(platform, pci, COMMAND) & CAPABILITIES == 0 {
         return None;
     }
-    let mut at = (read(platform, pci, CAPABILITY_POINTER) & 0xfc) as u8;
+    let mut at = fields::first_capability(read(platform, pci, CAPABILITY_POINTER));
     for _ in 0..MAX_CAPABILITIES {
         if at < 0x40 {
             return None;
         }
         let header = read(platform, pci, at);
-        if header & 0xff == id {
+        if fields::capability_id(header) == id {
             return (u16::from(at).saturating_add(size) <= CONFIG_SIZE).then_some((at, header));
         }
-        at = ((header >> 8) & 0xfc) as u8;
+        at = fields::next_capability(header);
     }
     None
 }
@@ -541,22 +532,38 @@ fn capability(platform: &mut impl Config, pci: &Pci, id: u32, size: u16) -> Opti
 pub fn message_table(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64)> {
     let (at, _) = capability(platform, pci, MSIX, 12)?;
     let location = read(platform, pci, at.saturating_add(4));
-    let bar = BAR0.saturating_add(((location & 7) as u8).saturating_mul(4));
-    if bar > BAR0 + 20 {
+    let bar = BAR0.saturating_add(fields::table_bir(location).saturating_mul(4));
+    if bar > LAST_BAR || !starts_a_bar(platform, pci, bar) {
         return None;
     }
     let low = Bar(read(platform, pci, bar));
-    if low.is_io() {
+    if low.is_io() || low.is_wide() && bar == LAST_BAR {
         return None;
     }
-    let high = if low.is_wide() && bar < BAR0 + 20 {
+    let high = if low.is_wide() {
         read(platform, pci, bar.saturating_add(4))
     } else {
         0
     };
     let base = low.memory(high);
-    let table = base.checked_add(u64::from(location & !7))?;
+    let table = base.checked_add(fields::table_offset(location))?;
     (base != 0).then_some((at, table))
+}
+
+/// Whether the register at `bar` starts a BAR, rather than holding the high
+/// dword of a 64-bit memory BAR before it.
+fn starts_a_bar(platform: &mut impl Config, pci: &Pci, bar: u8) -> bool {
+    let mut at = BAR0;
+    while at < bar {
+        let current = Bar(read(platform, pci, at));
+        let size = if !current.is_io() && current.is_wide() {
+            8
+        } else {
+            4
+        };
+        at = at.saturating_add(size);
+    }
+    at == bar
 }
 
 /// Turns on the memory decoding of `pci` and its MSI-X capability at `at`,
@@ -603,18 +610,6 @@ pub fn finish_message_interrupts(platform: &mut impl Config, pci: &Pci, at: u8, 
 fn split(word: u32) -> [u16; 2] {
     let [a, b, c, d] = word.to_le_bytes();
     [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]
-}
-
-/// The physical address of the configuration dword at `offset` of function `source` in an ECAM
-/// region that covers `buses` and whose bus 0 starts at `base` (PCI Express Base Specification,
-/// "Enhanced Configuration Access Mechanism"), or `None` when the region does not cover the
-/// function's bus or `offset` is not an aligned dword of its 4 KiB space.
-#[must_use]
-pub fn ecam_address(base: u64, buses: RangeInclusive<u8>, source: u16, offset: u16) -> Option<u64> {
-    let [_, bus] = source.to_le_bytes();
-    (buses.contains(&bus) && offset < 0x1000 && offset.is_multiple_of(4))
-        .then(|| base.checked_add(u64::from(source) << 12 | u64::from(offset)))
-        .flatten()
 }
 
 #[cfg(kani)]
@@ -681,5 +676,71 @@ mod proofs {
         if let Some((at, _)) = message_table(&mut device, &pci) {
             assert!(at >= 0x40 && at % 4 == 0 && u16::from(at) + 12 <= CONFIG_SIZE);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A device whose capability list, past its pointer, reads `capability`
+    /// at every offset, counting those reads, except that read number
+    /// `msix_at` finds MSI-X.
+    struct EndlessCapabilities {
+        capability: u32,
+        msix_at: usize,
+        walked: usize,
+    }
+
+    impl Config for EndlessCapabilities {
+        fn pci_read(&mut self, address: u32) -> u32 {
+            match (address & 0xfc) as u8 {
+                COMMAND => CAPABILITIES,
+                CAPABILITY_POINTER => 0x40,
+                _ => {
+                    self.walked = self.walked.saturating_add(1);
+                    if self.walked == self.msix_at {
+                        MSIX
+                    } else {
+                        self.capability
+                    }
+                }
+            }
+        }
+
+        fn pci_write(&mut self, _: u32, _: u32) {
+            panic!("a lookup writes nothing");
+        }
+    }
+
+    #[test]
+    fn a_capability_list_that_loops_is_walked_at_most_its_limit() {
+        let pci = Pci {
+            bus: 0,
+            device: 0,
+            function: 0,
+            vendor: 0x8086,
+            id: 0x1234,
+            class: 0,
+        };
+        for capability in [0x40 << 8 | 0x01, 0xfc << 8 | 0x01, u32::MAX] {
+            let mut device = EndlessCapabilities {
+                capability,
+                msix_at: usize::MAX,
+                walked: 0,
+            };
+            assert_eq!(message_table(&mut device, &pci), None);
+            assert_eq!(device.walked, MAX_CAPABILITIES, "{capability:#x}");
+        }
+        let msix_at = |msix_at| {
+            let mut device = EndlessCapabilities {
+                capability: 0x40 << 8 | 0x01,
+                msix_at,
+                walked: 0,
+            };
+            capability(&mut device, &pci, MSIX, 12)
+        };
+        assert_eq!(msix_at(MAX_CAPABILITIES), Some((0x40, MSIX)));
+        assert_eq!(msix_at(MAX_CAPABILITIES + 1), None);
     }
 }

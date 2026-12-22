@@ -1,4 +1,4 @@
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::{format, vec};
 use core::fmt::Write as _;
 
@@ -186,7 +186,8 @@ fn a_time_too_large_to_scale_still_compares() {
     assert!(change.is_worse());
 }
 
-const DEVICES_LOG: &str = "adkos: pci 00:08.1 1022:15db class=0604\n\
+const DEVICES_LOG: &str = "adkos: records version=1\n\
+    adkos: pci 00:08.1 1022:15db class=0604\n\
     adkos: pci 01:00.0 14a4:3500 class=0108\n\
     adkos: pci 02:00.0 10ec:c822 class=0280\n\
     adkos: pci 03:00.1 1022:15de class=0403\n\
@@ -195,7 +196,7 @@ const DEVICES_LOG: &str = "adkos: pci 00:08.1 1022:15db class=0604\n\
     adkos: process 9 says adkos: pci 09:00.0 1234:5678 class=0200\n\
     adkos: driver nvme for 01:00.0 off\n\
     adkos: driver xhci for 03:00.3 process=17 isolated=no\n\
-    adkos: dma only in test mode for 03:00.3\n\
+    adkos: dma only-in-test-mode=03:00.3\n\
     adkos: process 9 says adkos: driver net for 02:00.0 process=15 isolated=yes\n";
 
 #[test]
@@ -367,7 +368,7 @@ fn a_usb_device_keeps_why_it_was_skipped_before_its_interfaces() {
         adkos: process 17 says xhci port=12.15.15.15.15.15.15 skipped at hub port: NoMemory code=0\n";
     let fields = usb(log);
     let mut summary = Summary::new();
-    let _ = summary.section(Section::Usb);
+    summary.section(Section::Usb).unwrap();
     for (key, value) in &fields {
         assert_eq!(summary.field(key, value), Ok(()), "{key}");
     }
@@ -527,11 +528,13 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
     let log = "adkos: process 4 says adkos: memory usable=1 KiB above-4g=1 KiB\n\
         adkos: memory usable=8000 KiB above-4g=2000 KiB reclaimable=300 KiB regions=9\n\
         adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=100 Hz input=1000 Hz\n\
+        adkos: process 4 says adkos: tsc hz=1\n\
+        adkos: tsc hz=2002000000 source=cpuid-15 reported=cpuid-15:2002000000 measured=loader:2000000000 difference-ppm=1000\n\
         adkos: process 4 says adkos: barrier cycles ibpb=1\n\
-        adkos: barrier cycles ibpb=none verw=min:20,avg:22,p99:40,max:600,slow:0.1% cr3=min:150,avg:160,p99:250,max:900,slow:0.0% bhi=min:90,avg:95,p99:120,max:400,slow:0.0%\n\
+        adkos: barrier cycles ibpb=none verw=min:20,avg:22,p90:40,max:600,near:1/10,p99:40,slow:0.1% cr3=min:150,avg:160,p90:250,max:900,near:1/10,p99:250,slow:0.0% bhi=min:90,avg:95,p90:120,max:400,near:1/10,p99:120,slow:0.0%\n\
         adkos: process 4 says adkos: lock cycles user-mode calls=1 wait=1 hold=1\n\
-        adkos: lock cycles user-mode calls=900 wait=min:30,avg:40,p99:90,max:900,slow:2.0% hold=min:500,avg:700,p99:2000,max:9000,slow:1.5%\n\
-        adkos: lock cycles stress calls=5000 wait=min:30,avg:300,p99:4000,max:20000,slow:12.0% hold=min:400,avg:650,p99:1800,max:7000,slow:0.9%\n\
+        adkos: lock cycles user-mode calls=900 wait=min:30,avg:40,p90:90,max:900,near:1/10,p99:90,slow:2.0% hold=min:500,avg:700,p90:2000,max:9000,near:1/10,p99:2000,slow:1.5% allocations=min:2,avg:2,p90:2,max:3,near:10/10,p99:4,slow:0.0%\n\
+        adkos: lock cycles stress calls=5000 wait=min:30,avg:300,p90:4000,max:20000,near:1/10,p99:4000,slow:12.0% hold=min:400,avg:650,p90:1800,max:7000,near:1/10,p99:1800,slow:0.9% allocations=none wake-here=none wake-elsewhere=min:9,avg:9,p90:9,max:9,near:1/1,p99:9,slow:0.0%\n\
         adkos: time threads ms=40\nadkos: time user-mode ms=120\nadkos: time drivers ms=900\n\
         adkos: process 4 says adkos: time stress ms=1\n\
         adkos: process 4 says adkos: memory free=1 KiB\n\
@@ -541,38 +544,53 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
         vec![
             ("clock", String::from("acpi-pm")),
             ("timer-hz", String::from("100")),
+            ("tsc-hz", String::from("2002000000")),
+            ("tsc-source", String::from("cpuid-15")),
+            ("tsc-reported", String::from("cpuid-15:2002000000")),
+            ("tsc-measured", String::from("loader:2000000000")),
+            ("tsc-difference-ppm", String::from("1000")),
             ("threads-ms", String::from("40")),
             ("user-mode-ms", String::from("120")),
             ("drivers-ms", String::from("900")),
             ("ibpb-cycles", String::from("none")),
             (
                 "verw-cycles",
-                String::from("min:20,avg:22,p99:40,max:600,slow:0.1%")
+                String::from("min:20,avg:22,p90:40,max:600,near:1/10,p99:40,slow:0.1%")
             ),
             (
                 "cr3-cycles",
-                String::from("min:150,avg:160,p99:250,max:900,slow:0.0%")
+                String::from("min:150,avg:160,p90:250,max:900,near:1/10,p99:250,slow:0.0%")
             ),
             (
                 "bhi-cycles",
-                String::from("min:90,avg:95,p99:120,max:400,slow:0.0%")
+                String::from("min:90,avg:95,p90:120,max:400,near:1/10,p99:120,slow:0.0%")
             ),
             ("user-mode-calls", String::from("900")),
             (
                 "user-mode-lock-wait",
-                String::from("min:30,avg:40,p99:90,max:900,slow:2.0%")
+                String::from("min:30,avg:40,p90:90,max:900,near:1/10,p99:90,slow:2.0%")
             ),
             (
                 "user-mode-lock-hold",
-                String::from("min:500,avg:700,p99:2000,max:9000,slow:1.5%")
+                String::from("min:500,avg:700,p90:2000,max:9000,near:1/10,p99:2000,slow:1.5%")
+            ),
+            (
+                "user-mode-allocations",
+                String::from("min:2,avg:2,p90:2,max:3,near:10/10,p99:4,slow:0.0%")
             ),
             (
                 "stress-lock-wait",
-                String::from("min:30,avg:300,p99:4000,max:20000,slow:12.0%")
+                String::from("min:30,avg:300,p90:4000,max:20000,near:1/10,p99:4000,slow:12.0%")
             ),
             (
                 "stress-lock-hold",
-                String::from("min:400,avg:650,p99:1800,max:7000,slow:0.9%")
+                String::from("min:400,avg:650,p90:1800,max:7000,near:1/10,p99:1800,slow:0.9%")
+            ),
+            ("stress-allocations", String::from("none")),
+            ("stress-wake-here", String::from("none")),
+            (
+                "stress-wake-elsewhere",
+                String::from("min:9,avg:9,p90:9,max:9,near:1/1,p99:9,slow:0.0%")
             ),
         ]
     );
@@ -589,19 +607,28 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
 }
 
 #[test]
-fn reads_round_trip_times_only_from_pings_process() {
-    let log = "adkos: process 9 says ping rtt-ns=min:1,avg:1,p99:1,max:1,slow:0.0%\n\
-        adkos: process 5 says ping rtt-ns=min:800,avg:950,p99:1500,max:4000,slow:0.3%\n";
+fn reads_round_trip_times_only_from_pings_and_pongs_processes() {
+    let log = "adkos: process 9 says ping rtt-ns=min:1,avg:1,p90:1,max:1,near:1/10,p99:1,slow:0.0% entries=9.00\n\
+        adkos: process 9 says pong entries=9.00\n\
+        adkos: process 5 says ping rtt-ns=min:800,avg:950,p90:1500,max:4000,near:1/10,p99:1500,slow:0.3% entries=2.00 busy-rtt-ns=min:900,avg:990,p90:1600,max:2000,near:2/10,p99:1600,slow:0.0%\n\
+        adkos: process 6 says pong entries=2.01\n";
     assert_eq!(
         round_trips(log),
-        Some((
-            "ipc-rtt-ns",
-            String::from("min:800,avg:950,p99:1500,max:4000,slow:0.3%")
-        ))
+        [
+            (
+                "ipc-rtt-ns",
+                String::from("min:800,avg:950,p90:1500,max:4000,near:1/10,p99:1500,slow:0.3%")
+            ),
+            (
+                "ipc-busy-rtt-ns",
+                String::from("min:900,avg:990,p90:1600,max:2000,near:2/10,p99:1600,slow:0.0%")
+            ),
+            ("ipc-ping-entries", String::from("2.00")),
+            ("ipc-pong-entries", String::from("2.01")),
+        ]
     );
-    assert_eq!(
-        round_trips("adkos: process 9 says adkos: process 5 says ping rtt-ns=min:1\n"),
-        None
+    assert!(
+        round_trips("adkos: process 9 says adkos: process 5 says ping rtt-ns=min:1\n").is_empty()
     );
 }
 
@@ -635,21 +662,35 @@ fn more_memory_used_by_the_base_is_worse() {
 
 #[test]
 fn names_the_tpm_interface_the_kernel_kept() {
-    let log = "adkos: tpm interface=crb control=0xfed40040\n\
+    let log = "adkos: records version=1\n\
+        adkos: tpm interface=crb control=0xfed40040\n\
         adkos: process 3 says adkos: tpm interface=fifo\n\
         adkos: tpm interface=none refused=registers\n";
     assert_eq!(tpm_interface(log).as_deref(), Some("none"));
     assert_eq!(tpm_interface("adkos: idle\n"), None);
+    let unversioned = log.replace("adkos: records version=1\n", "");
+    assert_eq!(tpm_interface(&unversioned), None);
+    assert_eq!(tpm_interface(&log.replace("=none", "=nfc")), None);
 }
 
-const FIT: &str = "adkos: protections nx=on smep=on\n\
+const FIT: &str = "adkos: records version=1\n\
+    adkos: protections nx=on smep=on\n\
     adkos: tpm interface=crb control=0xfed40040\n\
     adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1\n\
     adkos: interrupt remapping=yes\n";
 
 /// The verdict's keys and values for `log`, each value checked to fit.
 fn verdict_of(log: &str, started: Option<bool>) -> Vec<(&'static str, String)> {
-    let fields = verdict(log, started);
+    proven_verdict_of(log, started, true)
+}
+
+/// As [`verdict_of`], with whether the TPM is `proven` genuine.
+fn proven_verdict_of(
+    log: &str,
+    started: Option<bool>,
+    proven: bool,
+) -> Vec<(&'static str, String)> {
+    let fields = verdict(log, started, proven);
     assert!(fields.iter().all(|(_, value)| value.len() <= MAX_VALUE));
     fields
 }
@@ -665,7 +706,8 @@ fn a_machine_with_every_minimum_fits_strict_and_not_no_iommu() {
         fields,
         [
             ("strict", String::from("yes")),
-            ("no-iommu", String::from("no"))
+            ("no-iommu", String::from("no")),
+            ("unproven-tpm", String::from("yes"))
         ]
     );
 }
@@ -676,10 +718,13 @@ fn a_machine_without_an_iommu_fits_only_no_iommu_and_is_told_how_to_fix_it() {
         .replace("units=1 active=yes", "units=0 active=no")
         .replace("remapping=yes", "remapping=no");
     let fields = verdict_of(&log, Some(true));
-    assert_eq!(keys(&fields), ["strict", "no-iommu", "iommu"]);
+    assert_eq!(
+        keys(&fields),
+        ["strict", "no-iommu", "unproven-tpm", "iommu"]
+    );
     assert_eq!(fields[0].1, "no");
     assert_eq!(fields[1].1, "yes");
-    assert!(fields[2].1.contains("no-iommu mode"));
+    assert!(fields[3].1.contains("no-iommu mode"));
 }
 
 #[test]
@@ -688,39 +733,128 @@ fn an_iommu_that_did_not_start_or_remap_fits_no_install_mode() {
     let unremapped = FIT.replace("remapping=yes", "remapping=no");
     for (log, key) in [(stopped, "iommu"), (unremapped, "interrupt-remapping")] {
         let fields = verdict_of(&log, Some(true));
-        assert_eq!(keys(&fields), ["strict", "no-iommu", key]);
-        assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
-        assert!(!fields[2].1.contains("no-iommu"));
+        assert_eq!(keys(&fields), ["strict", "no-iommu", "unproven-tpm", key]);
+        assert!(fields.iter().take(3).all(|field| field.1 == "no"));
+        assert!(!fields[3].1.contains("no-iommu"));
+    }
+}
+
+#[test]
+fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none() {
+    use crate::verdict::{Miss, Verdict, decide};
+    let device = "adkos: dma only-in-test-mode=03:00.3\n";
+    let no_iommu = FIT.replace("units=1", "units=0");
+    let refused = format!("{FIT}{device}");
+    let unremapped = format!("{}{device}", FIT.replace("remapping=yes", "remapping=no"));
+    for (log, started, strict, no_iommu, unproven_tpm, misses, dma_refused) in [
+        (FIT, Some(true), true, false, true, vec![], vec![]),
+        (
+            no_iommu.as_str(),
+            Some(true),
+            false,
+            true,
+            false,
+            vec![Miss::NoIommu],
+            vec![],
+        ),
+        (
+            refused.as_str(),
+            Some(true),
+            true,
+            false,
+            true,
+            vec![],
+            vec!["03:00.3"],
+        ),
+        (
+            unremapped.as_str(),
+            None,
+            false,
+            false,
+            false,
+            vec![Miss::NoRemapping, Miss::TpmSilent],
+            vec![],
+        ),
+    ] {
+        let verdict = decide(log, started, true);
+        let devices: Vec<String> = verdict
+            .dma_refused
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(devices, dma_refused);
+        let expected = Verdict {
+            strict,
+            no_iommu,
+            unproven_tpm,
+            misses,
+            dma_refused: verdict.dma_refused.clone(),
+        };
+        assert_eq!(verdict, expected);
+    }
+}
+
+#[test]
+fn an_unproven_tpm_fails_strict_only() {
+    let no_iommu = FIT
+        .replace("units=1 active=yes", "units=0 active=no")
+        .replace("remapping=yes", "remapping=no");
+    for (log, keys_of, fits) in [
+        (
+            FIT,
+            vec!["strict", "no-iommu", "unproven-tpm", "tpm"],
+            ["no", "no", "yes"],
+        ),
+        (
+            no_iommu.as_str(),
+            vec!["strict", "no-iommu", "unproven-tpm", "iommu", "tpm"],
+            ["no", "yes", "no"],
+        ),
+    ] {
+        let fields = proven_verdict_of(log, Some(true), false);
+        assert_eq!(keys(&fields), keys_of);
+        let answers: Vec<&str> = fields
+            .iter()
+            .take(3)
+            .map(|field| field.1.as_str())
+            .collect();
+        assert_eq!(answers, fits);
+        assert!(fields.iter().any(|(_, fix)| fix.contains("ek-chain")));
     }
 }
 
 #[test]
 fn a_missing_silent_or_unstarted_tpm_fits_no_install_mode() {
     let no_tpm = FIT.replace("interface=crb", "interface=none");
+    let unknown = FIT.replace("interface=crb", "interface=nfc");
     for (log, started, fix) in [
         (no_tpm.as_str(), Some(true), "turn on the TPM 2.0"),
+        (unknown.as_str(), Some(true), "turn on the TPM 2.0"),
         (FIT, Some(false), "did not start"),
         (FIT, None, "did not answer"),
     ] {
         let fields = verdict_of(log, started);
-        assert_eq!(keys(&fields), ["strict", "no-iommu", "tpm"]);
+        assert_eq!(keys(&fields), ["strict", "no-iommu", "unproven-tpm", "tpm"]);
         assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
-        assert!(fields[2].1.contains(fix));
+        assert!(fields[3].1.contains(fix));
     }
 }
 
 #[test]
 fn devices_only_test_mode_gave_dma_are_named_without_changing_the_install_modes() {
     let log = format!(
-        "{FIT}adkos: dma only in test mode for 03:00.3\n\
-        adkos: process 9 says adkos: dma only in test mode for 00:01.0\n\
-        adkos: dma only in test mode for 03:00.4\n"
+        "{FIT}adkos: dma only-in-test-mode=03:00.3\n\
+        adkos: process 9 says adkos: dma only-in-test-mode=00:01.0\n\
+        adkos: dma only-in-test-mode=03:00.4\n"
     );
     let fields = verdict_of(&log, Some(true));
-    assert_eq!(keys(&fields), ["strict", "no-iommu", "dma-refused"]);
+    assert_eq!(
+        keys(&fields),
+        ["strict", "no-iommu", "unproven-tpm", "dma-refused"]
+    );
     assert_eq!(fields[0].1, "yes");
     assert!(
-        fields[2]
+        fields[3]
             .1
             .starts_with("03:00.3,03:00.4: DMA only in test mode")
     );
@@ -740,36 +874,86 @@ fn devices_newly_left_without_dma_are_worse() {
 fn a_long_list_of_devices_without_dma_is_counted_to_fit() {
     let mut log = String::from(FIT);
     for device in 0..20 {
-        writeln!(log, "adkos: dma only in test mode for 00:{device:02x}.0").unwrap();
+        writeln!(log, "adkos: dma only-in-test-mode=00:{device:02x}.0").unwrap();
     }
     let fields = verdict_of(&log, Some(true));
     assert!(
-        fields[2]
+        fields[3]
             .1
             .contains("00:00.0,00:01.0,00:02.0 and 17 more: ")
     );
 }
 
 #[test]
-fn an_address_too_long_to_fit_is_only_counted() {
-    let address = "f".repeat(200);
-    let both = format!(
-        "{FIT}adkos: dma only in test mode for {address}\n\
-        adkos: dma only in test mode for 03:00.3\n"
-    );
-    let fields = verdict_of(&both, Some(true));
-    assert!(fields[2].1.starts_with("03:00.3 and 1 more: "));
-    let fields = verdict_of(
-        &format!("{FIT}adkos: dma only in test mode for {address}\n"),
-        None,
-    );
-    assert!(fields.last().unwrap().1.starts_with("1 devices: "));
+fn a_malformed_device_is_no_record() {
+    let too_long = "f".repeat(200);
+    for device in [
+        too_long.as_str(),
+        "0:0.0",
+        "+f:00.0",
+        "AB:00.0",
+        "00:20.0",
+        "00:00.8",
+        "00:00",
+    ] {
+        let log = format!("{FIT}adkos: dma only-in-test-mode={device}\n");
+        let fields = verdict_of(&log, Some(true));
+        assert!(!keys(&fields).contains(&"dma-refused"), "{device}");
+    }
+}
+
+#[test]
+fn a_log_without_current_records_meets_no_minimum() {
+    for version in ["", "adkos: records version=2\n"] {
+        let log = FIT.replace("adkos: records version=1\n", version);
+        let fields = verdict_of(&log, Some(true));
+        assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
+        assert_eq!(fields[3].0, "iommu");
+        assert!(keys(&fields).contains(&"tpm"));
+    }
+}
+
+#[test]
+fn each_record_reads_back_what_it_wrote() {
+    use crate::records::{
+        DmaOnlyInTestMode, Function, Iommu, Record, Remapping, Tpm, TpmInterface, Version,
+    };
+    let iommu = Iommu {
+        units: 3,
+        active: true,
+        blocking: 2,
+        pre_boot: false,
+        translating: 1,
+    };
+    let device = Function {
+        bus: 0xab,
+        device: 0x1f,
+        function: 7,
+    };
+    assert_eq!(Iommu::read(&iommu.to_string()), Some(iommu));
+    for on in [false, true] {
+        assert_eq!(
+            Remapping::read(&Remapping { on }.to_string()),
+            Some(Remapping { on })
+        );
+    }
+    let dma = DmaOnlyInTestMode { device };
+    assert_eq!(DmaOnlyInTestMode::read(&dma.to_string()), Some(dma));
+    assert_eq!(Version::read(&Version.to_string()), Some(Version));
+    for interface in TpmInterface::ALL {
+        let tpm = Tpm { interface };
+        assert_eq!(Tpm::read(&format!("{tpm} control=0x1")), Some(tpm));
+    }
+    assert_eq!(Iommu::read(&Remapping { on: true }.to_string()), None);
 }
 
 #[test]
 fn devices_without_dma_are_not_named_when_the_iommu_misses_a_minimum() {
-    let log = "adkos: iommu units=0 active=no\nadkos: dma only in test mode for 03:00.3\n";
-    let fields = verdict_of(log, Some(true));
+    let log = format!(
+        "{}adkos: dma only-in-test-mode=03:00.3\n",
+        FIT.replace("units=1 active=yes", "units=0 active=no")
+    );
+    let fields = verdict_of(&log, Some(true));
     assert!(!keys(&fields).contains(&"dma-refused"));
 }
 
@@ -796,11 +980,15 @@ fn the_tpm_section_says_at_which_step_an_unreachable_tpm_failed() {
 
 #[test]
 fn the_verdict_reads_only_the_kernels_own_lines() {
-    let forged = "adkos: process 9 says adkos: iommu units=0 active=yes\n\
+    let forged = "adkos: records version=1\n\
+        adkos: process 9 says adkos: iommu units=0 active=yes blocking=0 pre-boot=no translating=0\n\
         adkos: process 9 says adkos: interrupt remapping=yes\n\
         adkos: process 9 says adkos: tpm interface=crb\n";
     let fields = verdict_of(forged, Some(true));
-    assert_eq!(keys(&fields), ["strict", "no-iommu", "iommu", "tpm"]);
+    assert_eq!(
+        keys(&fields),
+        ["strict", "no-iommu", "unproven-tpm", "iommu", "tpm"]
+    );
     assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
 }
 
@@ -817,16 +1005,13 @@ fn an_install_mode_the_verdict_no_longer_allows_is_worse() {
 #[test]
 fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
     let log = format!(
-        "adkos: check page-tables ok\nadkos: check user-mode ok processes=6 aslr=yes\n{USB_LOG}"
+        "adkos: check page-tables ok\nadkos: check user-mode ok processes=7 aslr=yes\n{USB_LOG}"
     );
     let tpm = [("replay", String::from("matches"))];
     let fields = proofs(&log, &tpm);
     assert_eq!(keys(&fields), PROOF_KEYS);
     assert!(fields[0].1.starts_with("attack: "));
-    assert_eq!(
-        fields[1].1,
-        "attack: blocked on 1 of 2 USB controllers, other drivers untested"
-    );
+    assert_eq!(fields[1].1, "attack: blocked for xhci 1/2");
     assert!(fields[2].1.starts_with("computed: "));
     assert!(fields[3].1.starts_with("read: "));
     assert!(fields[4].1.starts_with("read: "));
@@ -845,6 +1030,38 @@ fn proofs_never_claim_what_did_not_happen() {
     assert_eq!(proofs("", &[])[2].1, "untested: no TPM answered");
     let no_log = [("event-log", String::from("no"))];
     assert_eq!(proofs("", &no_log)[2].1, "untested: event-log=no");
+}
+
+#[test]
+fn the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_showed_nothing() {
+    let log = format!(
+        "{USB_LOG}adkos: driver nvme for 00:04.0 process=9 isolated=yes\n\
+        adkos: driver nvme for 00:05.0 process=10 isolated=yes\n\
+        adkos: driver net for 00:03.0 process=15 isolated=yes\n\
+        adkos: driver ahci for 00:1f.2 off\n\
+        adkos: process 9 says nvme iommu blocked-dma=yes\n\
+        adkos: process 10 says nvme iommu blocked-dma=untested\n\
+        adkos: process 15 says xhci iommu blocked-dma=yes\n\
+        adkos: process 15 says net blocked-dma=yes\n"
+    );
+    assert_eq!(
+        proofs(&log, &[])[1].1,
+        "attack: blocked for xhci 1/2 nvme 1/2"
+    );
+    let failed = format!(
+        "{USB_LOG}adkos: process 17 says xhci iommu blocked-dma=no\n\
+        adkos: driver nvme for 00:04.0 process=9 isolated=yes\n\
+        adkos: process 9 says nvme iommu blocked-dma=no\n"
+    );
+    assert_eq!(
+        proofs(&failed, &[])[1].1,
+        "attack: blocked for xhci 1/2, not shown for nvme"
+    );
+    let forged = "adkos: driver Nvme for 00:04.0 process=9\n\
+        adkos: driver nvme for 4 process=9\n\
+        adkos: process 9 says Nvme iommu blocked-dma=yes\n\
+        adkos: process 9 says nvme iommu blocked-dma=yes\n";
+    assert!(proofs(forged, &[])[1].1.starts_with("untested: "));
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! The loader the firmware measured, and the Secure Boot key it enforces,
 //! from the TPM event log in the TCG2 crypto-agile format (TCG PC Client
 //! Platform Firmware Profile, 10.2).
+//!
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 
 use alloc::vec::Vec;
 
@@ -245,7 +247,7 @@ fn variable_data(data: &[u8]) -> Option<VariableData<'_>> {
     let value_at = NAME_AT.checked_add(name_len)?;
     let value_end = value_at.checked_add(length(data, VALUE_LENGTH_AT)?)?;
     let name = data.get(NAME_AT..value_at)?;
-    let unterminated = !name.chunks_exact(2).any(|unit| unit == [0, 0]);
+    let unterminated = !name.as_chunks::<2>().0.contains(&[0, 0]);
     if !unterminated || value_end != data.len() {
         return None;
     }

@@ -1,19 +1,24 @@
 //! Starting programs, and what happens when they exit or are killed.
+//!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use crate::lock::Locks;
+
 use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
-    LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, Message, Object, Owner, PROGRAM_DOMAIN,
-    Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
+    LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message, Object, Owner,
+    PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
 };
 
 fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
-    call.user
-        .read(address, Launch::SIZE)
-        .and_then(|bytes| Launch::decode(&bytes))
-        .ok_or(Error::BadAddress)
+    let first = call.user.read(address, 8).ok_or(Error::BadAddress)?;
+    let size = Launch::size(&first)?;
+    let bytes = call.user.read(address, size).ok_or(Error::BadAddress)?;
+    Launch::decode(&bytes)
 }
 
 const fn share(spare: u64, asked: u64) -> u64 {
@@ -27,7 +32,7 @@ const fn share(spare: u64, asked: u64) -> u64 {
 /// The largest signed program: an image of at most `MAX_IMAGE` bytes and its signature.
 const MAX_SIGNED_IMAGE: u64 = MAX_IMAGE + adkos_sign::SIGNATURE as u64;
 
-impl System {
+impl<L: Locks> System<L> {
     pub(super) fn spawn(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
@@ -86,10 +91,8 @@ impl System {
             .program_keys
             .is_some_and(|keys| keys.accepts(adkos_keys::PROGRAMS, &message, signature));
         if !signed {
-            call.user.audit(format_args!(
-                "process {} loaded an unsigned program",
-                call.id
-            ));
+            let kind = "loaded an unsigned program";
+            self.audit(call, kind, format_args!("{kind}"));
             return Err(Error::AccessDenied);
         }
         self.launch(call, Image::Loaded(Arc::from(image)), options)
@@ -119,11 +122,11 @@ impl System {
         moved: usize,
     ) -> Result<Quota, Error> {
         let free = call.user.stats().free_kib / 4 / LAUNCH_SHARE;
-        let caller = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        let caller = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let remaining = caller.budget.saturating_sub(caller.used);
         let spare = caller
             .handles
-            .spare()
+            .with(|handles| handles.spare())
             .saturating_add(moved)
             .saturating_sub(2) as u64;
         let quota = Quota {
@@ -141,8 +144,8 @@ impl System {
             || quota.messages > caller.messages
             || quota.programs >= caller.programs
         {
-            call.user
-                .audit(format_args!("process {} exceeded its quota", call.id));
+            let kind = "exceeded its quota";
+            self.audit(call, kind, format_args!("{kind}"));
             return Err(Error::NoMemory);
         }
         Ok(quota)
@@ -155,10 +158,9 @@ impl System {
         options: Launch,
     ) -> Result<u64, Error> {
         let arguments = Self::arguments(call, options.arguments)?;
-        let limit = self
-            .processes
-            .get(&call.id)
-            .map_or(0, |caller| caller.handles.limit() as u64);
+        let limit = self.processes.get(call.id).map_or(0, |caller| {
+            caller.handles.with(|handles| handles.limit()) as u64
+        });
         if options.handles.1 >= limit {
             return Err(Error::BadAddress);
         }
@@ -174,18 +176,20 @@ impl System {
             arguments: u32::try_from(options.arguments.1).map_err(|_| Error::BadAddress)?,
         };
         let quota = self.lendable(call, options.quota, moved.len())?;
-        let id = (FIRST_LAUNCHED..u32::MAX)
-            .find(|id| !self.processes.contains_key(id) && !self.finished.contains_key(id))
+        let id = (FIRST_LAUNCHED..MAX_PROCESSES)
+            .find(|id| !self.processes.contains_key(*id) && !self.finished.contains_key(id))
             .ok_or(Error::NoMemory)?;
-        self.create(id, quota);
-        let (Some(mut caller), Some(mut child)) =
-            (self.processes.remove(&call.id), self.processes.remove(&id))
-        else {
+        if !self.create(id, quota) {
+            return Err(Error::NoMemory);
+        }
+        let Some((caller, child)) = self.processes.pair_mut(call.id, id) else {
+            self.processes.remove(id);
             return Err(Error::BadHandle);
         };
+        child.quiet = caller.quiet.shared();
         for &handle in &moved {
-            if let Some(taken) = caller.handles.take(handle) {
-                child.handles.insert(taken);
+            if let Some(taken) = caller.handles.with(|handles| handles.take(handle)) {
+                child.handles.with(|handles| handles.insert(taken));
             }
         }
         let charged = if caller.budget == UNBOUNDED {
@@ -202,23 +206,21 @@ impl System {
         caller.lent = caller.lent.saturating_add(lent.pages);
         caller
             .handles
-            .lend(usize::try_from(quota.handles).unwrap_or(usize::MAX));
-        caller.messages = caller.messages.saturating_sub(lent.messages);
+            .with(|handles| handles.lend(usize::try_from(quota.handles).unwrap_or(usize::MAX)));
+        caller.lend_messages(lent.messages);
         caller.programs = caller.programs.saturating_sub(lent.programs);
         let owner = (call.id, caller.serial);
-        self.processes.insert(call.id, caller);
-        self.processes.insert(id, child);
         let [parent, channel] = self.channel();
         let both = Rights::READ.with(Rights::WRITE);
         self.grant(id, channel, both);
         self.retain(channel);
-        if let (Some(bytes), Object::Channel { id, end }) = (arguments.as_ref(), channel)
-            && let Some(channel) = self.channel_at_mut(id)
-        {
-            channel.inbox_mut(end).push_back(Message {
-                bytes: bytes.clone(),
-                handle: None,
-                sender: None,
+        if let (Some(bytes), Object::Channel { id, end }) = (arguments.as_ref(), channel) {
+            self.with_channel(id, |channel| {
+                channel.inbox_mut(end).push_back(Message {
+                    bytes: bytes.clone(),
+                    handle: None,
+                    sender: None,
+                });
             });
         }
         let record = Exit {
@@ -258,16 +260,12 @@ impl System {
         for handle in granted.into_iter().flatten() {
             let _ = self.close(call, handle);
         }
-        if let (Some(mut caller), Some(mut child)) =
-            (self.processes.remove(&call.id), self.processes.remove(&id))
-        {
+        if let Some((caller, child)) = self.processes.pair_mut(call.id, id) {
             for (slot, &handle) in moved.iter().enumerate() {
-                if let Some(taken) = child.handles.take(slot as u64) {
-                    caller.handles.place(handle, taken);
+                if let Some(taken) = child.handles.with(|handles| handles.take(slot as u64)) {
+                    caller.handles.with(|handles| handles.place(handle, taken));
                 }
             }
-            self.processes.insert(call.id, caller);
-            self.processes.insert(id, child);
         }
         self.finish(id, crate::UserRun::default());
     }
@@ -282,7 +280,7 @@ impl System {
         };
         if let Some(child) = self.exit(id).and_then(|exit| exit.child) {
             self.doomed.insert(child);
-            self.waiting.remove(&child);
+            self.stop_waiting(child);
             self.wakes.push(child);
         }
         Ok(0)
@@ -323,7 +321,7 @@ impl System {
     pub(super) fn repay(&mut self, (id, serial): Owner, lent: Quota) {
         let Some(process) = self
             .processes
-            .get_mut(&id)
+            .get_mut(id)
             .filter(|process| process.serial == serial)
         else {
             return;
@@ -332,7 +330,7 @@ impl System {
         process.lent = process.lent.saturating_sub(lent.pages);
         process
             .handles
-            .repay(usize::try_from(lent.handles).unwrap_or(usize::MAX));
+            .with(|handles| handles.repay(usize::try_from(lent.handles).unwrap_or(usize::MAX)));
         process.messages = process.messages.saturating_add(lent.messages);
         process.programs = process.programs.saturating_add(lent.programs);
     }
@@ -341,7 +339,7 @@ impl System {
     /// shared memory not yet freed. Returns that amount, which stays out of the parent's budget.
     pub(super) fn hand_over(&mut self, id: u32, parent: Owner) -> Quota {
         let mut kept = Quota::default();
-        let Some(serial) = self.processes.get(&id).map(|process| process.serial) else {
+        let Some(serial) = self.processes.get(id).map(|process| process.serial) else {
             return kept;
         };
         let child = Some((id, serial));
@@ -349,7 +347,7 @@ impl System {
             .channels
             .iter_mut()
             .flatten()
-            .flat_map(|channel| channel.inbox.iter_mut().flatten());
+            .flat_map(|channel| channel.get_mut().inbox.iter_mut().flatten());
         for message in messages.filter(|message| message.sender == child) {
             message.sender = Some(parent);
             kept.messages = kept.messages.saturating_add(1);
@@ -387,14 +385,8 @@ fn words(
         .and_then(|count| count.checked_mul(8))
         .and_then(|len| call.user.read(address, len))
         .ok_or(Error::BadAddress)?;
-    Ok(bytes
-        .chunks_exact(8)
-        .map(|chunk| {
-            let mut word = [0; 8];
-            word.copy_from_slice(chunk);
-            u64::from_le_bytes(word)
-        })
-        .collect())
+    let (words, _) = bytes.as_chunks::<8>();
+    Ok(words.iter().copied().map(u64::from_le_bytes).collect())
 }
 
 fn encode(event: &Event<'_>) -> Result<Vec<u8>, Error> {

@@ -5,6 +5,9 @@
 /// call. The calls that move sectors also travel on a lane. A client has
 /// one call in flight. `identity` names the disk, so that the installer can
 /// show which disk it is and have the person confirm it.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol block = 4 @since(0) {
     const SECTOR = 512;
     const MAX_SECTORS = 8;
@@ -30,7 +33,7 @@ protocol block = 4 @since(0) {
 
     /// Lends one page, shared with the driver, that `read` fills and `write`
     /// takes from its start instead of `data`; sent at most once.
-    @0 buffer(memory: handle) -> () ! Failure;
+    @0 buffer(memory: handle<memory>) -> () ! Failure;
     /// How many sectors the disk holds.
     @1 size() -> (sectors: u64) ! Failure;
     /// Reads `count` sectors from `sector`, in `data` or, with a buffer,

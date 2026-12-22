@@ -2,6 +2,9 @@
 //! devices each serves, a domain per device, DMA mappings, the PCI topology
 //! that decides which devices can be told apart, and the boot-time DMA probe.
 //! The engine behind each unit comes from the architecture layer.
+//!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
 
 use core::ptr::with_exposed_provenance_mut;
 
@@ -12,10 +15,9 @@ use adkos_iommu::{DmaRules, Hardware};
 use adkos_kernel::process::{Error, Pci};
 use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 
-use crate::arch::{self, IommuEngine as Engine};
+use crate::arch::{self, Arch, Cpu, IommuEngine as Engine, Timer};
 use crate::sync::SpinLock;
 
-const PROBE_BAR: u8 = 0x10;
 const PROBE_SOURCE: u64 = 0x80;
 const PROBE_TARGET: u64 = 0x88;
 const PROBE_COUNT: u64 = 0x90;
@@ -72,7 +74,10 @@ struct State {
     remapping: bool,
     isolated: Vec<u16>,
     rules: DmaRules,
-    /// Devices isolated only because test mode relaxed the group rule.
+    /// Devices isolated only because test mode relaxed the group rule, and
+    /// those that bypass the IOMMU, which test mode gives a domain for their
+    /// DMA handles but leaves out of `isolated`, so that they never take a
+    /// group from a device beside them.
     shared: Vec<u16>,
     /// Table frames each domain's DMA mappings have added, by source.
     tables: Vec<(u16, u64)>,
@@ -319,8 +324,9 @@ pub fn isolate(pci: &Pci) -> bool {
     let Some(Remapper { engine, unit, .. }) = owner(units, lost, source) else {
         return false;
     };
+    let bypasses = adkos_kernel::bypasses_iommu(pci);
     let topology = topology.get_or_insert_with(self::topology);
-    if !topology.alone(source, isolated) {
+    if bypasses || !topology.alone(source, isolated) {
         if *rules != DmaRules::Relaxed {
             return false;
         }
@@ -340,7 +346,7 @@ pub fn isolate(pci: &Pci) -> bool {
                 .all(|alias| engine.alias(unit, source, alias).is_ok())
             && engine.enable(unit).is_ok()
     });
-    if done && !isolated.contains(&source) {
+    if done && !bypasses && !isolated.contains(&source) {
         isolated.push(source);
     }
     done
@@ -402,7 +408,9 @@ pub fn allows_dma(pci: &Pci) -> bool {
     if state.distrusted {
         return state.rules == DmaRules::Relaxed;
     }
-    let isolated = state.isolated.contains(&source(pci));
+    let source = source(pci);
+    let bypassing = adkos_kernel::bypasses_iommu(pci) && state.shared.contains(&source);
+    let isolated = state.isolated.contains(&source) || bypassing;
     state.rules.allow(state.present, state.remapping, isolated)
 }
 
@@ -437,15 +445,19 @@ pub fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> 
 
 /// The address of the next DMA of `pci` its unit blocked, if any. Faults
 /// of other devices read from the unit's shared log on the way are kept for
-/// them. [`Error::NotFound`] when no unit serves `pci`.
+/// them. [`Error::NotFound`] when no unit serves `pci`, or when a probe saw
+/// the units let a stray DMA through ([`distrust`]), so that no test-mode
+/// proof then sends a device to stray memory a unit would not block.
 pub fn blocked_dma(pci: &Pci) -> Result<Option<u64>, Error> {
     let State {
         units,
         lost,
         faults,
+        distrusted,
         ..
     } = &mut *IOMMU.lock();
-    let Remapper { engine, unit, .. } = owner(units, lost, source(pci)).ok_or(Error::NotFound)?;
+    let served = owner(units, lost, source(pci)).filter(|_| !*distrusted);
+    let Remapper { engine, unit, .. } = served.ok_or(Error::NotFound)?;
     Ok(faults.take(source(pci), || engine.fault(unit)))
 }
 
@@ -487,13 +499,23 @@ pub fn clear(pci: &Pci) -> bool {
 
 pub type ProbeFailure = (&'static str, u64);
 
+/// Leaves the probe in its own domain, emptied, with its command register
+/// as it was before the probe, but no longer counted as isolated, so a
+/// device of its group can still get a domain of its own.
+fn give_back(pci: &Pci) {
+    IOMMU.lock().isolated.retain(|&owner| owner != source(pci));
+}
+
+/// Drives QEMU's `edu` device through its registers at `bar`, which the
+/// kernel claimed as a driver's, to check that the IOMMU lets a mapped DMA
+/// through and blocks a stray one, then gives its place in the group back.
 pub fn probe(
     pci: &Pci,
+    bar: u64,
     config: &mut impl FnMut(u8, Option<u32>) -> u32,
 ) -> Option<(Result<(), ProbeFailure>, Result<(), ProbeFailure>)> {
-    let bar = u64::from(config(PROBE_BAR, None) & !0xf);
     if bar == 0
-        || bar + 0x1000 > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
+        || bar.saturating_add(0x1000) > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
         || !(isolate(pci) && allows_dma(pci))
     {
         return None;
@@ -523,12 +545,12 @@ pub fn probe(
         }
         // SAFETY: as above.
         let finished = || unsafe { register(PROBE_COMMAND).read_volatile() & RUN == 0 };
-        let deadline = arch::ticks().saturating_add(PROBE_TICKS);
+        let deadline = Arch::ticks().saturating_add(PROBE_TICKS);
         for _ in 0..PROBE_WAITS {
-            if finished() || arch::ticks() >= deadline {
+            if finished() || Arch::ticks() >= deadline {
                 break;
             }
-            arch::wait_for_interrupt();
+            Arch::wait_for_interrupt();
         }
         finished()
     };
@@ -572,6 +594,7 @@ pub fn probe(
     };
     let cleared = clear(pci);
     config(0x04, Some(command));
+    give_back(pci);
     if cleared {
         crate::free_frame(from);
         crate::free_frame(to);

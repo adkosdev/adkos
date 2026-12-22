@@ -16,6 +16,9 @@
 //! without carrying their values; without the stick they mean nothing, and
 //! tags from two sticks never match. Zeros stand for no marks, as in the
 //! headers written before them.
+//!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -63,11 +66,12 @@ impl Marks {
 
     fn to_bytes(self) -> [u8; 4 * MARK] {
         let mut bytes = [0; 4 * MARK];
-        for (chunk, part) in
-            bytes
-                .chunks_exact_mut(MARK)
-                .zip([self.salt, self.machine, self.pcr4, self.pcr7])
-        {
+        for (chunk, part) in bytes.as_chunks_mut::<MARK>().0.iter_mut().zip([
+            self.salt,
+            self.machine,
+            self.pcr4,
+            self.pcr7,
+        ]) {
             chunk.copy_from_slice(&part);
         }
         bytes

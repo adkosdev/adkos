@@ -1,17 +1,30 @@
+//! Ports (2): only the ranges a process was granted through a ports handle.
+//!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
 mod apic;
+mod clock;
 mod context;
+mod cpu;
+mod entropy;
 mod entry;
 mod gdt;
 mod interrupts;
 mod ioapic;
 mod iommu;
 mod isolation;
+pub mod layout;
 mod port;
 mod processor;
 mod serial;
 mod smp;
 mod speculation;
+mod steal;
+mod timer;
 mod trampoline;
+mod tsc;
+mod usage;
 mod user;
 
 use core::arch::asm;
@@ -20,10 +33,11 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_kernel::Fault;
 pub use apic::{
-    base as local_apic, id as apic_id, initial_id as initial_apic_id, message_address, start_timer,
-    ticks, usage, wait_for_interrupt, x2apic,
+    base as local_apic, id as apic_id, initial_id as initial_apic_id, kick, message_address,
+    start_timer, x2apic,
 };
-pub use context::{enable_interrupts, initial_frame, switch};
+pub use clock::start as start_clock;
+pub use context::{initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use ioapic::{chipset_registers, keep_routing, route_legacy};
 pub use iommu::{Engine as IommuEngine, claim_message, start_interrupt_remapping, start_iommus};
@@ -33,8 +47,14 @@ pub use smp::{MAX_CPUS, start_processors};
 pub use speculation::{
     barrier_costs, left_open as speculation_left_open, report_line as speculation,
 };
+pub use steal::start as start_stolen_time;
 pub use trampoline::set_thread_top as set_kernel_stack;
+pub use tsc::rate as counter_rate;
 pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
+
+/// `x86_64`, the architecture the kernel is built for: the type that
+/// implements the traits of [`crate::arch`] it has so far.
+pub enum Arch {}
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_ENTRIES: usize = 256;
@@ -73,6 +93,7 @@ const INTERRUPT_FLAG: u64 = 1 << 9;
 
 const CPU_INDEX: u32 = 0xc000_0102;
 
+const CR4_PCE: u64 = 1 << 8;
 const CR4_UMIP: u64 = 1 << 11;
 const CR4_SMEP: u64 = 1 << 20;
 const CR4_SMAP: u64 = 1 << 21;
@@ -84,7 +105,7 @@ static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
 static HAS_RDRAND: AtomicBool = AtomicBool::new(false);
 static HAS_RDSEED: AtomicBool = AtomicBool::new(false);
 
-pub fn init(physical_offset: u64) {
+fn init(physical_offset: u64) {
     PHYSICAL_OFFSET.store(physical_offset, Ordering::Relaxed);
     gdt::load(0);
     write_msr(CPU_INDEX, 0);
@@ -115,17 +136,21 @@ fn protect() -> bool {
         .filter(|(register, bit, _)| register & bit != 0)
         .fold(0, |flags, (_, _, flag)| flags | flag)
     });
-    // SAFETY: only protections that the CPU reports are enabled, and the kernel never touches user pages through user addresses.
-    unsafe {
-        asm!("mov {scratch}, cr4", "or {scratch}, {wanted}", "mov cr4, {scratch}", wanted = in(reg) wanted, scratch = out(reg) _, options(nomem, nostack, preserves_flags));
-    }
+    let cr4 = (control_register_4() & !CR4_PCE) | wanted;
+    // SAFETY: only protections that the CPU reports are enabled, the kernel never touches user pages through user addresses, and a clear PCE only makes `rdpmc` fault in user mode.
+    unsafe { asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags)) };
     speculation::apply()
 }
 
-pub fn protections() -> [(&'static str, bool); 4] {
+fn control_register_4() -> u64 {
     let cr4: u64;
     // SAFETY: reading CR4 has no side effects.
     unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    cr4
+}
+
+pub fn protections() -> [(&'static str, bool); 4] {
+    let cr4 = control_register_4();
     [
         ("nx", read_msr(EFER) & NO_EXECUTE_ENABLE != 0),
         ("smep", cr4 & CR4_SMEP != 0),
@@ -194,64 +219,7 @@ pub fn cpu_brand() -> Option<[u8; 48]> {
     Some(brand)
 }
 
-pub fn hardware_random() -> Option<u64> {
-    if !HAS_RDRAND.load(Ordering::Relaxed) {
-        return None;
-    }
-    (0..16).find_map(|_| {
-        let (value, ok): (u64, u8);
-        // SAFETY: RDRAND is reported by CPUID and only writes its output registers.
-        unsafe {
-            asm!("rdrand {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
-        }
-        (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
-    })
-}
-
-/// A word from `RDSEED`, the CPU's entropy source, which may run dry.
-pub fn hardware_seed() -> Option<u64> {
-    if !HAS_RDSEED.load(Ordering::Relaxed) {
-        return None;
-    }
-    (0..16).find_map(|_| {
-        let (value, ok): (u64, u8);
-        // SAFETY: RDSEED is reported by CPUID and only writes its output registers.
-        unsafe {
-            asm!("rdseed {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
-        }
-        (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
-    })
-}
-
-/// A random word for layout choices, not for keys: from `RDRAND`, or a mixed
-/// time stamp counter without it.
-pub fn random() -> u64 {
-    if let Some(value) = hardware_random() {
-        return value;
-    }
-    let mut value = timestamp();
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
-}
-
-/// Time stamp counter ticks taken by a short walk over a stack buffer, whose
-/// timing varies with caches, pipelines and interrupts.
-pub fn jitter() -> u64 {
-    let mut memory = [0u64; 64];
-    let start = timestamp();
-    let mut index = start;
-    for step in 0..64 {
-        index = index.wrapping_mul(5).wrapping_add(step) % 64;
-        #[expect(clippy::indexing_slicing, reason = "`index` is reduced modulo 64")]
-        let slot = &mut memory[index as usize];
-        *slot = core::hint::black_box(slot.wrapping_add(start));
-    }
-    core::hint::black_box(&memory);
-    timestamp().wrapping_sub(start)
-}
-
-pub fn timestamp() -> u64 {
+fn timestamp() -> u64 {
     // SAFETY: RDTSC exists on every x86_64 CPU and has no side effects.
     unsafe { core::arch::x86_64::_rdtsc() }
 }
@@ -287,6 +255,14 @@ pub fn write_frame(physical: u64, offset: u64, bytes: &[u8]) {
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len()) };
 }
 
+/// The address of element `index` of the static array at `array`. Taking
+/// it needs no `unsafe`; only reading or writing through it does.
+#[track_caller]
+fn element<T, const N: usize>(array: *mut [T; N], index: usize) -> *mut T {
+    assert!(index < N, "index {index} past a static array of {N}");
+    array.cast::<T>().wrapping_add(index)
+}
+
 fn table(physical: u64) -> *mut [u64; 512] {
     core::ptr::with_exposed_provenance_mut(physical_window(physical))
 }
@@ -303,13 +279,13 @@ fn unmap_lower_half(physical_offset: u64) {
     }
 }
 
-pub fn cpu() -> usize {
+fn cpu() -> usize {
     read_msr(CPU_INDEX) as usize
 }
 
 fn read_msr(msr: u32) -> u64 {
     let (low, high): (u32, u32);
-    // SAFETY: callers only read MSRs that exist on every x86_64 CPU or that CPUID reports.
+    // SAFETY: callers only read MSRs that exist on every x86_64 CPU, that CPUID reports, or that the CPU's family defines on bare metal.
     unsafe {
         asm!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
     }
@@ -514,17 +490,20 @@ fn unmap_page(virtual_address: u64) -> bool {
     true
 }
 
-pub fn disable_interrupts() -> bool {
+/// Disables interrupts and says whether they were on. Like
+/// `restore_interrupts`, it is a compiler barrier: memory accesses inside
+/// the section it opens stay inside it.
+fn disable_interrupts() -> bool {
     let flags: u64;
     // SAFETY: reading the flags and disabling interrupts has no other effect.
-    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem)) };
+    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
     flags & INTERRUPT_FLAG != 0
 }
 
-pub fn restore_interrupts(enabled: bool) {
+fn restore_interrupts(enabled: bool) {
     if enabled {
-        // SAFETY: interrupts were enabled before the matching `disable_interrupts`.
-        unsafe { asm!("sti", options(nomem, nostack)) };
+        // SAFETY: the interrupt handlers are installed before anything turns interrupts on.
+        unsafe { asm!("sti", options(nostack)) };
     }
 }
 
@@ -552,7 +531,7 @@ pub fn inject(fault: Fault) -> ! {
     halt()
 }
 
-pub fn halt() -> ! {
+fn halt() -> ! {
     loop {
         // SAFETY: halting with interrupts disabled stops this CPU for good.
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
@@ -560,11 +539,11 @@ pub fn halt() -> ! {
 }
 
 pub fn port_in(port: u16, width: u8) -> u32 {
-    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle, or the PCI configuration ports.
+    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle.
     unsafe { port::Port::new(port) }.read_sized(width)
 }
 
 pub fn port_out(port: u16, value: u32, width: u8) {
-    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle, or the PCI configuration ports.
+    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle.
     unsafe { port::Port::new(port) }.write_sized(width, value);
 }

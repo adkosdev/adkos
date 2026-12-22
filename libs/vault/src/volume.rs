@@ -4,12 +4,14 @@
 //! their algorithms in code and the caller gives the Argon2id cost, so the
 //! header names no parameter an attacker could weaken, and a MAC under the
 //! volume key covers the whole header.
+//!
+//! Attack: `fuzz vault_header`, `mutants libs/vault/src/*.rs`
 
 use alloc::vec::Vec;
 
-use adkos_crypto::{Cost, TAG, derive, hmac, tags_match};
+use adkos_crypto::{Cost, Secret, TAG, derive, hmac, tags_match};
 
-use crate::{Key, RECORD, WRAP_RANDOM, unlock, wrap};
+use crate::{Key, RECORD, Refused, WRAP_RANDOM, unlock, wrap};
 
 pub const MAGIC: &[u8] = b"adkos-slots-1\0";
 pub const MAX_SLOTS: usize = 8;
@@ -312,8 +314,8 @@ fn mac(key: &Key, body: &[u8]) -> [u8; TAG] {
 }
 
 /// The header that lists `slots`, authenticated under the volume `key`, or
-/// `None` when there are none, more than `MAX_SLOTS` or one is not a whole
-/// encoded slot.
+/// `None` when there are none, more than `MAX_SLOTS`, one is not a whole
+/// encoded slot or holds a record past its limit.
 #[must_use]
 pub fn encode(key: &Key, slots: &[Vec<u8>]) -> Option<Vec<u8>> {
     let mut header = Vec::from(MAGIC);
@@ -352,6 +354,9 @@ fn parse(header: &[u8]) -> Option<(Vec<Stored<'_>>, usize)> {
         let (&[kind, version, low, high], after) = rest.split_first_chunk::<SLOT_HEADER>()?;
         let len = usize::from(u16::from_le_bytes([low, high]));
         let (payload, after) = after.split_at_checked(len)?;
+        if version == VERSION && len > record_limit(kind) {
+            return None;
+        }
         slots.push(Stored {
             kind,
             version,
@@ -364,6 +369,17 @@ fn parse(header: &[u8]) -> Option<(Vec<Stored<'_>>, usize)> {
         .checked_sub(TAG)
         .filter(|_| rest.len() == TAG)?;
     Some((slots, body))
+}
+
+/// The longest payload of a slot of `kind`: a record's limit, or what a
+/// slot's length can say.
+const fn record_limit(kind: u8) -> usize {
+    match kind {
+        BOOT => MAX_BOOT,
+        WRITER => MAX_WRITER,
+        WRITER_KEY => MAX_WRITER_KEY,
+        _ => u16::MAX as usize,
+    }
 }
 
 fn usable<'a>(slot: &Stored<'a>) -> Option<(Factor, &'a [u8])> {
@@ -387,23 +403,51 @@ pub fn factors(header: &[u8]) -> Vec<Factor> {
 
 /// The volume key from the first slot of `factor` that `secret` and
 /// `machine` open, once the header's MAC checks under it.
-#[must_use]
+///
+/// # Errors
+///
+/// [`Refused::Wrong`] when a slot was tried and none opens, or the MAC does
+/// not check, and [`Refused::NoMemory`] only when no slot of `factor` could
+/// be tried for want of memory: once one slot has checked `secret`, it is
+/// wrong, so a guess checked once is always counted.
 pub fn open(
     header: &[u8],
     factor: Factor,
     secret: &[u8],
     machine: &[u8],
     cost: Cost,
-) -> Option<Key> {
-    let (slots, body) = parse(header)?;
+) -> Result<Secret<Key>, Refused> {
+    let (slots, body) = parse(header).ok_or(Refused::Wrong)?;
     let machine = if factor.uses_tpm() { machine } else { &[] };
-    let key = slots
+    let (mut checked, mut unchecked) = (false, false);
+    let mut key = None;
+    for (_, record) in slots
         .iter()
         .filter_map(usable)
         .filter(|(kind, _)| *kind == factor)
-        .find_map(|(_, record)| unlock(factor.label(), secret, machine, record, cost))?;
+    {
+        match unlock(factor.label(), secret, machine, record, cost) {
+            Ok(opened) => {
+                key = Some(opened);
+                break;
+            }
+            Err(Refused::Wrong) => checked = true,
+            Err(Refused::NoMemory) => unchecked = true,
+        }
+    }
+    let refused = if unchecked && !checked {
+        Refused::NoMemory
+    } else {
+        Refused::Wrong
+    };
+    let key = key.ok_or(refused)?;
     let (signed, stored) = header.split_at(body);
-    tags_match(&mac(&key, signed), stored.try_into().ok()?).then_some(key)
+    let stored = stored.try_into().map_err(|_| Refused::Wrong)?;
+    if tags_match(&mac(key.expose(), signed), stored) {
+        Ok(key)
+    } else {
+        Err(Refused::Wrong)
+    }
 }
 
 /// Whether `typed` opens a slot only the machine's owner holds: the PIN slot
@@ -411,14 +455,22 @@ pub fn open(
 /// slot when `typed` has the shape of a code. A server's disk secret, typed at
 /// every boot, has that shape too, so it is only tried against the recovery
 /// slot and proves nothing.
-#[must_use]
-pub fn proves_owner(header: &[u8], typed: &[u8], machine: Option<&[u8]>, cost: Cost) -> bool {
+///
+/// # Errors
+///
+/// As [`open`]: [`Refused::NoMemory`] means `typed` was never checked.
+pub fn proves_owner(
+    header: &[u8],
+    typed: &[u8],
+    machine: Option<&[u8]>,
+    cost: Cost,
+) -> Result<(), Refused> {
     let key = match (parse_code(typed), machine) {
         (Some(code), _) => open(header, Factor::Recovery, &code, &[], cost),
         (None, None) => open(header, Factor::Pin, typed, &[], cost),
         (None, Some(machine)) => open(header, Factor::TpmPin, typed, machine, cost),
     };
-    key.is_some()
+    key.map(drop)
 }
 
 /// The check digit of a group's digits (Luhn mod 16), which catches any one
@@ -441,15 +493,17 @@ fn check_digit(digits: &[u8]) -> u8 {
 
 /// `code` as shown to the person: [`CODE_TEXT`] characters.
 #[must_use]
-pub fn code_text(code: &[u8; CODE]) -> [u8; CODE_TEXT] {
-    let mut text = [b'-'; CODE_TEXT];
-    let groups = text.chunks_mut(GROUP_DIGITS + 2);
-    for (places, bytes) in groups.zip(code.chunks_exact(CODE / GROUPS)) {
-        let digits: Vec<u8> = bytes
-            .iter()
-            .flat_map(|byte| [byte >> 4, byte & 0xf])
-            .collect();
-        let shown = digits.iter().copied().chain([check_digit(&digits)]);
+pub fn code_text(code: &[u8; CODE]) -> Secret<[u8; CODE_TEXT]> {
+    let mut text = Secret::new([b'-'; CODE_TEXT]);
+    let groups = text.expose_mut().chunks_mut(GROUP_DIGITS + 2);
+    for (places, bytes) in groups.zip(code.as_chunks::<{ CODE / GROUPS }>().0) {
+        let mut held = Secret::new([0; GROUP_DIGITS]);
+        let nibbles = bytes.iter().flat_map(|byte| [byte >> 4, byte & 0xf]);
+        for (digit, nibble) in held.expose_mut().iter_mut().zip(nibbles) {
+            *digit = nibble;
+        }
+        let digits = held.expose();
+        let shown = digits.iter().copied().chain([check_digit(digits)]);
         for (place, digit) in places.iter_mut().zip(shown) {
             *place = super::hex(digit);
         }
@@ -466,7 +520,7 @@ pub fn parse_code(text: &[u8]) -> Option<[u8; CODE]> {
     }
     let mut code = [0; CODE];
     let mut groups = text.split(|&byte| byte == b'-');
-    for bytes in code.chunks_exact_mut(CODE / GROUPS) {
+    for bytes in code.as_chunks_mut::<{ CODE / GROUPS }>().0 {
         let group = groups
             .next()
             .filter(|group| group.len() == GROUP_DIGITS + 1)?;
@@ -522,10 +576,11 @@ pub fn unpack(header: &[u8]) -> Option<(Sealer, &[u8], &[u8])> {
 /// The key that authenticates the blocks of a volume opened with `key`,
 /// kept apart from the key that encrypts them.
 #[must_use]
-pub fn block_seal_key(key: &Key) -> [u8; BLOCK_SEAL_KEY] {
-    let derived = derive(key, BLOCK_SEAL_LABEL, b"");
-    let mut seal = [0; BLOCK_SEAL_KEY];
-    seal.copy_from_slice(&derived[..BLOCK_SEAL_KEY]);
+pub fn block_seal_key(key: &Key) -> Secret<[u8; BLOCK_SEAL_KEY]> {
+    let derived = Secret::new(derive(key, BLOCK_SEAL_LABEL, b""));
+    let mut seal = Secret::new([0; BLOCK_SEAL_KEY]);
+    seal.expose_mut()
+        .copy_from_slice(&derived.expose()[..BLOCK_SEAL_KEY]);
     seal
 }
 

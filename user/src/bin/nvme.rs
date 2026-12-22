@@ -1,13 +1,20 @@
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
 
+use adkos_disk::nvme::{
+    COMPLETION, Capabilities, Completion, NAMESPACE_FIELDS, Position, namespace_sectors,
+    ready_timeout,
+};
 use adkos_user::{
-    Dma, Error, Registers, barrier,
+    Dma, Error, Patience, Registers, barrier,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
-    clock, deadline,
+    blocked_dma,
     driver::{self, Failure, Step},
-    nvme, pause,
+    pause,
 };
 
 adkos_user::entry!(main);
@@ -27,11 +34,14 @@ const DOORBELLS: usize = 0x1000;
 const ENABLE: u32 = 1;
 const READY: u32 = 1;
 const FATAL: u32 = 1 << 1;
+/// `CC.SHN`: a normal shutdown notification.
+const SHUTDOWN_NORMAL: u32 = 1 << 14;
+/// `CSTS.SHST`, and its value once shutdown processing is complete.
+const SHUTDOWN_STATUS: u32 = 3 << 2;
+const SHUTDOWN_DONE: u32 = 2 << 2;
 const ENTRY_SIZES: u32 = 6 << 16 | 4 << 20;
-const NVM_COMMANDS: u64 = 1 << 37;
 const DEPTH: u16 = 16;
 const COMMAND: usize = 64;
-const COMPLETION: usize = 16;
 const PAGE: usize = 4096;
 const ADMIN_SUBMISSION_AT: usize = 0;
 const ADMIN_COMPLETION_AT: usize = PAGE;
@@ -40,6 +50,10 @@ const COMPLETION_AT: usize = 3 * PAGE;
 const DATA: usize = 4 * PAGE;
 const PAGES: u64 = 5;
 const IDENTIFY: u8 = 0x06;
+const GET_FEATURES: u8 = 0x0a;
+/// The feature `GET_FEATURES` reads in test mode: arbitration, which every
+/// controller has.
+const ARBITRATION: u32 = 0x01;
 /// The `IDENTIFY` data structure that describes the controller.
 const IDENTIFY_CONTROLLER: u32 = 1;
 /// Where the controller's serial number and model number start in it.
@@ -52,8 +66,6 @@ const READ: u8 = 0x02;
 const NAMESPACE: u32 = 1;
 const CONTIGUOUS: u32 = 1;
 const INTERRUPTS_ON: u32 = 1 << 1;
-const SECTOR_SHIFT: u32 = 9;
-const MIN_TIMEOUT: u64 = 500;
 const LIMIT: u64 = 2000;
 /// Emptying a write cache can take far longer than one transfer.
 const FLUSH_LIMIT: u64 = 60_000;
@@ -65,8 +77,7 @@ struct Queue {
     submissions: usize,
     completions: usize,
     tail: u16,
-    head: u16,
-    phase: bool,
+    head: Position,
 }
 
 impl Queue {
@@ -76,8 +87,7 @@ impl Queue {
             submissions,
             completions,
             tail: 0,
-            head: 0,
-            phase: true,
+            head: Position::new(),
         }
     }
 }
@@ -103,15 +113,13 @@ impl Controller {
         let mut registers = Registers::map(REGISTERS).step("registers")?;
         let capabilities = u64::from(registers.read(CAPABILITIES))
             | u64::from(registers.read(CAPABILITIES + 4)) << 32;
-        if capabilities & NVM_COMMANDS == 0 || (capabilities >> 48) & 0xf != 0 {
-            return Err(Error::WrongObject).step("capabilities");
-        }
-        let depth = nvme::queue_depth(capabilities, DEPTH)
+        let Capabilities {
+            depth,
+            timeout,
+            stride,
+        } = Capabilities::read(capabilities, DEPTH)
             .ok_or(Error::WrongObject)
             .step("capabilities")?;
-        let timeout = (capabilities >> 24 & 0xff).saturating_mul(500);
-        let timeout = timeout.max(MIN_TIMEOUT);
-        let stride = 4 << (capabilities >> 32 & 0xf);
         let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
         let (submissions, completions) = (
             memory.bus(ADMIN_SUBMISSION_AT).step("memory")?,
@@ -148,30 +156,17 @@ impl Controller {
         Ok(controller)
     }
 
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "the format is four bits, and the depth is at least 2"
-    )]
     fn start(&mut self) -> Result<(), Error> {
         if let Ok(identity) = self.identify_controller() {
             self.identity = identity;
         }
         let data = self.address(DATA)?;
         self.admin(IDENTIFY, NAMESPACE, data, [0, 0])?;
-        let sectors = self.memory.read::<8>(DATA).map(u64::from_le_bytes);
-        let format = self
+        let identify = self
             .memory
-            .read::<1>(DATA + 26)
-            .map(|[format]| format & 0xf);
-        let layout = format
-            .and_then(|format| self.memory.read::<4>(DATA + 128 + 4 * usize::from(format)))
-            .map(u32::from_le_bytes);
-        match (sectors, layout) {
-            (Some(sectors), Some(layout)) if sectors > 0 && layout >> 16 & 0xff == SECTOR_SHIFT => {
-                self.sectors = sectors;
-            }
-            _ => return Err(Error::WrongObject),
-        }
+            .read::<NAMESPACE_FIELDS>(DATA)
+            .ok_or(Error::BadAddress)?;
+        self.sectors = namespace_sectors(&identify).ok_or(Error::WrongObject)?;
         let depths = u32::from(self.depth.saturating_sub(1)) << 16 | 1;
         let interrupts = if self.line.is_some() {
             INTERRUPTS_ON
@@ -228,7 +223,7 @@ impl Controller {
         command[2..4].copy_from_slice(&self.next.to_le_bytes());
         command[4..8].copy_from_slice(&namespace.to_le_bytes());
         command[24..32].copy_from_slice(&data.to_le_bytes());
-        for (field, word) in command[40..52].chunks_exact_mut(4).zip(words) {
+        for (field, word) in command[40..52].as_chunks_mut::<4>().0.iter_mut().zip(words) {
             field.copy_from_slice(&word.to_le_bytes());
         }
         command
@@ -254,23 +249,23 @@ impl Controller {
         barrier();
         let doorbell = DOORBELLS + 2 * usize::from(queue.id) * stride;
         self.registers.write(doorbell, u32::from(queue.tail));
-        let limit = deadline(wait);
-        while clock() < limit {
-            let entry = queue.completions + usize::from(queue.head) * COMPLETION;
-            let status = self.memory.word(entry + 12).ok_or(Error::BadAddress)?;
-            if (status >> 16 & 1 == 1) != queue.phase {
+        let mut patience = Patience::new(wait);
+        loop {
+            let entry = queue.completions + usize::from(queue.head.index) * COMPLETION;
+            let word = self.memory.word(entry + 12).ok_or(Error::BadAddress)?;
+            let completion = Completion::read(word, queue.head.phase, self.next);
+            if completion == Completion::Pending {
+                if patience.ran_out() {
+                    break;
+                }
                 pause(self.line, PAUSE);
                 continue;
             }
             barrier();
-            queue.head = (queue.head + 1) % depth;
-            if queue.head == 0 {
-                queue.phase = !queue.phase;
-            }
+            queue.head.advance(depth);
             self.registers
-                .write(doorbell + stride, u32::from(queue.head));
-            let same = status & 0xffff == u32::from(self.next);
-            return if same && status >> 17 == 0 {
+                .write(doorbell + stride, u32::from(queue.head.index));
+            return if completion == Completion::Done {
                 Ok(())
             } else {
                 Err(Error::BadAddress)
@@ -327,7 +322,7 @@ fn halves(value: u64) -> [u32; 2] {
 }
 
 fn settle(registers: &Registers, ready: u32, timeout: u64) -> Result<(), Error> {
-    let limit = deadline(timeout);
+    let mut patience = Patience::new(timeout);
     loop {
         let status = registers.read(STATUS);
         if status & FATAL != 0 && ready == READY {
@@ -336,14 +331,117 @@ fn settle(registers: &Registers, ready: u32, timeout: u64) -> Result<(), Error> 
         if status & READY == ready {
             return Ok(());
         }
-        if clock() >= limit {
+        if patience.ran_out() {
             return Err(Error::WouldBlock);
         }
         pause(None, PAUSE);
     }
 }
 
+/// Test mode's controller: its admin completion queue at
+/// [`driver::STRAY`], and its submission queue on a page of its own that
+/// holds one command, `GET FEATURES` for the arbitration feature, which
+/// moves no data. The stray DMA is the completion the controller writes, so
+/// even an IOMMU that let it through would get 16 bytes written in the
+/// first MiB, and the controller never runs a command it did not get from
+/// the driver.
+struct Stray {
+    registers: Registers,
+    memory: Dma,
+    submissions: u64,
+    timeout: u64,
+}
+
+impl Stray {
+    fn open() -> Result<Self, Failure> {
+        let registers = Registers::map(REGISTERS).step("registers")?;
+        let timeout = ready_timeout(u64::from(registers.read(CAPABILITIES)));
+        let memory = Dma::allocate(MEMORY, 1).step("memory")?;
+        let submissions = memory.bus(0).step("memory")?;
+        Ok(Self {
+            registers,
+            memory,
+            submissions,
+            timeout,
+        })
+    }
+}
+
+impl driver::StrayDma for Stray {
+    fn reset(&mut self) -> Result<(), Error> {
+        self.registers.write(CONFIGURATION, 0);
+        settle(&self.registers, 0, self.timeout)?;
+        let mut command = [0; COMMAND];
+        command[0] = GET_FEATURES;
+        command[40..44].copy_from_slice(&ARBITRATION.to_le_bytes());
+        if !self.memory.write(0, &command) {
+            return Err(Error::BadAddress);
+        }
+        self.registers.write(ADMIN_DEPTHS, 1 << 16 | 1);
+        for (offset, address) in [
+            (ADMIN_SUBMISSIONS, self.submissions),
+            (ADMIN_COMPLETIONS, driver::STRAY),
+        ] {
+            let [low, high] = halves(address);
+            self.registers.write(offset, low);
+            self.registers.write(offset.saturating_add(4), high);
+        }
+        self.registers.write(CONFIGURATION, ENTRY_SIZES | ENABLE);
+        settle(&self.registers, READY, self.timeout)
+    }
+
+    fn stray(&mut self) {
+        barrier();
+        self.registers.write(DOORBELLS, 1);
+    }
+
+    /// Tells a ready controller it is shutting down, as before power-off,
+    /// and waits for it to finish, then disables it.
+    fn stop(&mut self) {
+        if self.registers.read(STATUS) & READY == READY {
+            let shut_down = ENTRY_SIZES | ENABLE | SHUTDOWN_NORMAL;
+            self.registers.write(CONFIGURATION, shut_down);
+            let mut patience = Patience::new(self.timeout);
+            while self.registers.read(STATUS) & SHUTDOWN_STATUS != SHUTDOWN_DONE {
+                if patience.ran_out() {
+                    break;
+                }
+                pause(None, PAUSE);
+            }
+        }
+        self.registers.write(CONFIGURATION, 0);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the controller is given up whether or not it settles in time"
+        )]
+        let _ = settle(&self.registers, 0, self.timeout);
+    }
+
+    fn blocked(&mut self) -> Result<Option<u64>, Error> {
+        blocked_dma(MEMORY)
+    }
+}
+
+/// Test mode: says whether the IOMMU blocked the controller's stray DMA,
+/// and leaves the controller shut down and off; it sends no command that
+/// moves data.
+fn prove_blocked_dma() -> u64 {
+    let mut stray = match Stray::open() {
+        Ok(opened) => opened,
+        Err(failure) => {
+            driver::report(CONSOLE, "nvme", failure);
+            return 1;
+        }
+    };
+    let blocked = driver::prove_blocked_dma(&mut stray);
+    driver::say_blocked(CONSOLE, "nvme", blocked);
+    0
+}
+
 fn main(argument: u64) -> u64 {
+    if argument & driver::TEST_MODE != 0 {
+        return prove_blocked_dma();
+    }
     let mut controller = match Controller::open(argument == 1) {
         Ok(controller) => controller,
         Err(failure) => {

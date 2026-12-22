@@ -1,5 +1,9 @@
 //! `BLAKE2b` (RFC 7693) from `libcrux-blake2`: generated from HACL\*, proved
 //! correct, memory safe and free of secret-dependent timing.
+//!
+//! Crypto: wraps libcrux-blake2
+//!
+//! Attack: pending AUD-1, replaced by audited libraries
 
 use libcrux_blake2::{Blake2bBuilder, Error};
 

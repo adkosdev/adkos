@@ -241,6 +241,30 @@ fn reports_no_pm_timer_when_absent_or_hardware_reduced() {
     assert_eq!(pm_timer(&machine(2, standard_madt()), RSDP), Ok(None));
 }
 
+#[test]
+fn the_fadt_says_whether_there_is_a_keyboard_controller() {
+    let with = |revision: u8, boot_flags: u16, flags: u32| {
+        let mut bytes = fadt(0, None, flags);
+        bytes[FADT_REVISION] = revision;
+        bytes[BOOT_FLAGS..][..2].copy_from_slice(&boot_flags.to_le_bytes());
+        checksum(&mut bytes, 9);
+        keyboard_controller(&with_fadt(bytes), RSDP)
+    };
+    assert_eq!(with(3, KEYBOARD_CONTROLLER, 0), Ok(true));
+    assert_eq!(with(6, 0, 0), Ok(false));
+    assert_eq!(with(3, 0, 0), Ok(false));
+    assert_eq!(with(2, 0, 0), Ok(true));
+    assert_eq!(with(6, KEYBOARD_CONTROLLER, HARDWARE_REDUCED), Ok(false));
+    assert_eq!(
+        keyboard_controller(&machine(2, standard_madt()), RSDP),
+        Ok(true)
+    );
+    let mut short = sdt(*b"FACP", &[0; BOOT_FLAGS - HEADER]);
+    short[FADT_REVISION] = 6;
+    checksum(&mut short, 9);
+    assert_eq!(keyboard_controller(&with_fadt(short), RSDP), Ok(true));
+}
+
 fn unit(flags: u8, base: u64, scopes: &[&[u8]]) -> Vec<u8> {
     let len = scopes.iter().fold(16, |len: usize, scope| {
         len.checked_add(scope.len()).unwrap()
@@ -379,6 +403,8 @@ fn finds_fifo_crb_and_acpi_started_tpms_and_ignores_other_interfaces() {
         found(0xfed4_0040, TpmInterface::AcpiStart)
     );
     assert_eq!(with(tpm2(15, 0x7fff_0040)), Ok(None));
+    assert_eq!(with(tpm2(0, 0xfed4_0040)), Ok(None));
+    assert_eq!(with(tpm2(11, 0xfed4_0040)), Ok(None));
     assert_eq!(tpm(&machine(2, standard_madt()), RSDP), Ok(None));
 }
 
@@ -805,4 +831,343 @@ fn reserved_regions_list_their_range_and_devices() {
         reserved_regions(&machine(2, standard_madt()), RSDP, |_| {}),
         Ok(false)
     );
+}
+
+#[test]
+fn ecam_addresses_cover_only_the_region_buses_and_aligned_dwords() {
+    let region = |base, first_bus, last_bus| Ecam {
+        base,
+        segment: 0,
+        first_bus,
+        last_bus,
+    };
+    let base = 0xb000_0000;
+    let full = region(base, 0, 0xff);
+    assert_eq!(full.config_address(0x0000, 0), Some(base));
+    assert_eq!(
+        full.config_address(0x0219, 0x104),
+        Some(base + (2 << 20) + (3 << 15) + (1 << 12) + 0x104)
+    );
+    assert_eq!(region(base, 0, 0x3f).config_address(0x4000, 0), None);
+    assert_eq!(region(base, 1, 0x3f).config_address(0x00f8, 0), None);
+    assert_eq!(full.config_address(0x0100, 0x1000), None);
+    assert_eq!(full.config_address(0x0100, 0x102), None);
+    assert_eq!(region(u64::MAX, 0, 0xff).config_address(0x0100, 0), None);
+}
+
+#[test]
+fn segment_zero_reaches_every_bus_of_a_split_mcfg() {
+    let limit = 1 << 32;
+    let region = |segment, first_bus, last_bus| Ecam {
+        base: 0xb000_0000,
+        segment,
+        first_bus,
+        last_bus,
+    };
+    let mut regions = SegmentZero::default();
+    assert!(regions.is_empty());
+    assert!(regions.add(region(0, 0x80, 0xff), limit, []));
+    assert!(!regions.is_empty());
+    assert!(regions.add(region(0, 0, 0x7f), limit, []));
+    assert_eq!(regions.config_address(0x00a0, 0), Some(0xb00a_0000));
+    assert_eq!(regions.config_address(0x8000, 4), Some(0xb800_0004));
+    assert!(
+        !regions.add(region(0, 0x70, 0x90), limit, []),
+        "overlapping buses"
+    );
+    assert!(!regions.add(region(1, 0, 0), limit, []), "another segment");
+    assert_eq!(
+        regions.ranges().collect::<Vec<_>>(),
+        [(0xb800_0000, 0x0800_0000), (0xb000_0000, 0x0800_0000)]
+    );
+}
+
+#[test]
+fn segment_zero_refuses_misplaced_and_extra_regions() {
+    let region = |base, first_bus, last_bus| Ecam {
+        base,
+        segment: 0,
+        first_bus,
+        last_bus,
+    };
+    let mut regions = SegmentZero::default();
+    assert!(
+        !regions.add(region(0xb000_0004, 0, 0), u64::MAX, []),
+        "unaligned base"
+    );
+    assert!(
+        !regions.add(region(0xb000_0000, 1, 0), u64::MAX, []),
+        "buses out of order"
+    );
+    assert!(
+        !regions.add(region(0xfff0_0000, 0, 1), 1 << 32, []),
+        "past the limit"
+    );
+    assert!(
+        !regions.add(region(u64::MAX - 0xf_ffff, 0, 0xff), u64::MAX, []),
+        "overflow"
+    );
+    for bus in (0..=u8::MAX).take(MAX_SEGMENT_ZERO_REGIONS) {
+        assert!(regions.add(region(0xb000_0000, bus, bus), u64::MAX, []));
+    }
+    assert!(
+        !regions.add(region(0xb000_0000, 0xf0, 0xff), u64::MAX, []),
+        "no room"
+    );
+    assert!(regions.config_address(0x0700, 0).is_some());
+    assert_eq!(regions.config_address(0x0800, 0), None);
+}
+
+fn spcr(interface: u8, space: u8, width: u8, access: u8, address: u64, baud: u8) -> Vec<u8> {
+    let mut body = std::vec![0u8; 80 - HEADER];
+    body[0] = interface;
+    body[4..8].copy_from_slice(&[space, width, 0, access]);
+    body[8..16].copy_from_slice(&address.to_le_bytes());
+    body[52 - HEADER] = 1;
+    body[53 - HEADER] = 4;
+    body[58 - HEADER] = baud;
+    sdt(*b"SPCR", &body)
+}
+
+fn with_spcr(table: Vec<u8>) -> Memory {
+    let mut memory = machine(2, standard_madt());
+    memory.0.insert(MADT, table);
+    memory
+}
+
+#[test]
+fn the_console_uart_comes_from_the_spcr_table() {
+    use spcr::{Uart, UartRegisters, console_uart};
+    let ports = with_spcr(spcr(0, 1, 8, 1, 0x3f8, 7));
+    assert_eq!(
+        console_uart(&ports, RSDP),
+        Ok(Some(Uart {
+            registers: UartRegisters::Ports(0x3f8),
+            divisor: Some(1),
+            line: Some(4),
+        }))
+    );
+    let byte_access = with_spcr(spcr(0x12, 0, 32, 1, 0xfe03_2000, 0));
+    assert!(matches!(
+        console_uart(&byte_access, RSDP),
+        Ok(Some(Uart {
+            registers: UartRegisters::Memory { stride: 4, .. },
+            ..
+        }))
+    ));
+    let memory = with_spcr(spcr(0x12, 0, 32, 3, 0xfe03_2000, 0));
+    assert_eq!(
+        console_uart(&memory, RSDP),
+        Ok(Some(Uart {
+            registers: UartRegisters::Memory {
+                address: 0xfe03_2000,
+                stride: 4,
+            },
+            divisor: None,
+            line: Some(4),
+        }))
+    );
+    assert_eq!(console_uart(&machine(2, standard_madt()), RSDP), Ok(None));
+    let mut apic_only = spcr(0, 1, 8, 1, 0x3f8, 7);
+    apic_only[52] = 2;
+    checksum(&mut apic_only, 9);
+    let uart = console_uart(&with_spcr(apic_only), RSDP).unwrap().unwrap();
+    assert_eq!(uart.line, None);
+}
+
+#[test]
+fn the_spcr_table_names_no_uart_it_cannot_reach() {
+    use spcr::console_uart;
+    let refused = [
+        spcr(0x03, 0, 32, 3, 0x0900_0000, 7),
+        spcr(0, 1, 8, 1, 0, 7),
+        spcr(0, 1, 8, 1, 0xfffa, 7),
+        spcr(0, 1, 8, 1, 0x1_0000, 7),
+        spcr(0x12, 1, 32, 3, 0x3f8, 7),
+        spcr(0x12, 0, 16, 2, 0xfe03_2000, 7),
+        spcr(0x12, 0, 0, 2, 0xfe03_2000, 7),
+        spcr(0x12, 0, 32, 3, u64::MAX - 8, 7),
+        spcr(0, 2, 8, 1, 0x3f8, 7),
+        spcr(0x12, 0, 32, 3, 0, 7),
+    ];
+    for table in refused {
+        assert_eq!(
+            console_uart(&with_spcr(table.clone()), RSDP),
+            Ok(None),
+            "{table:?}"
+        );
+    }
+    let mut short = spcr(0, 1, 8, 1, 0x3f8, 7);
+    short.truncate(48);
+    let len = u32::try_from(short.len()).unwrap();
+    short[4..8].copy_from_slice(&len.to_le_bytes());
+    checksum(&mut short, 9);
+    assert_eq!(console_uart(&with_spcr(short), RSDP), Ok(None));
+}
+
+#[test]
+fn an_spcr_table_ending_at_its_base_address_still_names_the_uart() {
+    use spcr::{UartRegisters, console_uart};
+    let mut table = spcr(0, 1, 8, 1, 0x3f8, 7);
+    table.truncate(52);
+    table[4..8].copy_from_slice(&52u32.to_le_bytes());
+    checksum(&mut table, 9);
+    let uart = console_uart(&with_spcr(table), RSDP).unwrap().unwrap();
+    assert_eq!(uart.registers, UartRegisters::Ports(0x3f8));
+    assert_eq!((uart.divisor, uart.line), (None, None));
+}
+
+#[test]
+fn an_spcr_line_past_the_pc_at_lines_is_left_out() {
+    use spcr::console_uart;
+    let line = |irq: u8| {
+        let mut table = spcr(0, 1, 8, 1, 0x3f8, 7);
+        table[53] = irq;
+        checksum(&mut table, 9);
+        console_uart(&with_spcr(table), RSDP).unwrap().unwrap().line
+    };
+    assert_eq!(line(15), Some(15));
+    assert_eq!(line(16), None);
+}
+
+#[test]
+fn the_spcr_baud_rate_gives_the_divisor_of_its_clock() {
+    use spcr::console_uart;
+    let divisor = |revision: u8, baud: u8, clock: u32, precise: u32| {
+        let mut table = spcr(0, 1, 8, 1, 0x3f8, baud);
+        table[8] = revision;
+        table[76..80].copy_from_slice(&clock.to_le_bytes());
+        table.resize(88, 0);
+        table[80..84].copy_from_slice(&precise.to_le_bytes());
+        table[4..8].copy_from_slice(&88u32.to_le_bytes());
+        checksum(&mut table, 9);
+        console_uart(&with_spcr(table), RSDP)
+            .unwrap()
+            .unwrap()
+            .divisor
+    };
+    assert_eq!(divisor(2, 3, 0, 0), Some(12));
+    assert_eq!(divisor(2, 4, 0, 0), Some(6));
+    assert_eq!(
+        divisor(2, 6, 48_000_000, 0),
+        Some(2),
+        "no clock before revision 3"
+    );
+    assert_eq!(divisor(3, 7, 48_000_000, 0), Some(26));
+    assert_eq!(divisor(3, 7, 1, 0), None);
+    assert_eq!(divisor(3, 3, u32::MAX, 0), Some(27_962));
+    assert_eq!(divisor(3, 5, 0, 0), None);
+    assert_eq!(
+        divisor(3, 7, 0, 1_500_000),
+        Some(1),
+        "no precise rate before revision 4"
+    );
+    assert_eq!(divisor(4, 7, 48_000_000, 1_500_000), Some(2));
+    assert_eq!(divisor(4, 0, 0, 0), None);
+}
+
+#[test]
+fn two_regions_cannot_share_configuration_space() {
+    let ecam = |base, bus| Ecam {
+        base,
+        segment: 0,
+        first_bus: bus,
+        last_bus: bus,
+    };
+    let mut zero = SegmentZero::EMPTY;
+    assert!(zero.add(ecam(0xb000_0000, 1), 1 << 32, []));
+    assert!(
+        !zero.add(ecam(0xaff0_0000, 2), 1 << 32, []),
+        "bus 2 would reach bus 1's registers at 0xb010_0000"
+    );
+    assert!(zero.add(ecam(0xb000_0000, 2), 1 << 32, []));
+    assert_ne!(
+        zero.config_address(0x0100, 0),
+        zero.config_address(0x0200, 0)
+    );
+}
+
+#[test]
+fn a_region_in_low_memory_or_in_ram_is_refused() {
+    let ecam = |base, first_bus, last_bus| Ecam {
+        base,
+        segment: 0,
+        first_bus,
+        last_bus,
+    };
+    let ram = [(0, 0x8000_0000), (0x1_0000_0000, 0x2_0000_0000)];
+    let mut zero = SegmentZero::EMPTY;
+    assert!(!zero.add(ecam(0, 0, 0), 1 << 32, []), "page zero");
+    assert!(!zero.add(ecam(0, 0, 0xff), u64::MAX, []), "the first MiB");
+    assert!(
+        zero.add(ecam(0, 1, 1), u64::MAX, []),
+        "bus 1 starts at 1 MiB"
+    );
+    let mut zero = SegmentZero::EMPTY;
+    assert!(
+        !zero.add(ecam(0x7ff0_0000, 0, 0), 1 << 32, ram),
+        "last MiB of RAM"
+    );
+    assert!(
+        !zero.add(ecam(0x7000_0000, 0, 0xff), 1 << 32, ram),
+        "inside RAM"
+    );
+    assert!(
+        !zero.add(ecam(0x7ff0_0000, 0, 1), 1 << 32, ram),
+        "crosses RAM's end"
+    );
+    assert!(
+        zero.add(ecam(0x8000_0000, 0, 0xff), 1 << 32, ram),
+        "right after RAM"
+    );
+    let mut zero = SegmentZero::EMPTY;
+    assert!(
+        zero.add(ecam(0xf000_0000, 0, 0xff), u64::MAX, ram),
+        "ends where RAM starts"
+    );
+    let mut zero = SegmentZero::EMPTY;
+    assert!(
+        !zero.add(ecam(0xf800_0000, 0, 0xff), u64::MAX, ram),
+        "runs into high RAM"
+    );
+    let mut zero = SegmentZero::EMPTY;
+    assert!(
+        zero.add(ecam(0x7000_0000, 0x80, 0xff), 1 << 32, [(0, 0x7800_0000)]),
+        "only the buses' own registers count, not the gap from bus 0"
+    );
+    assert_eq!(
+        zero.ranges().collect::<Vec<_>>(),
+        [(0x7800_0000, 0x0800_0000)]
+    );
+}
+
+#[test]
+fn register_blocks_fit_only_between_memory_and_below_the_limit() {
+    use crate::registers::{LOW_MEMORY, may_hold_registers, overlap};
+    let ram = [(0x10_0000, 0x20_0000)];
+    assert!(may_hold_registers(0x20_0000, 0x20_1000, 1 << 32, ram));
+    assert!(!may_hold_registers(0x1f_f000, 0x20_1000, 1 << 32, ram));
+    assert!(
+        !may_hold_registers(0x30_0000, 0x30_0000, 1 << 32, []),
+        "empty"
+    );
+    assert!(
+        !may_hold_registers(0x30_1000, 0x30_0000, 1 << 32, []),
+        "backwards"
+    );
+    assert!(!may_hold_registers(LOW_MEMORY - 1, LOW_MEMORY, 1 << 32, []));
+    assert!(may_hold_registers(
+        LOW_MEMORY,
+        LOW_MEMORY + 1,
+        LOW_MEMORY + 1,
+        []
+    ));
+    assert!(!may_hold_registers(
+        LOW_MEMORY,
+        LOW_MEMORY + 2,
+        LOW_MEMORY + 1,
+        []
+    ));
+    assert!(overlap((0, 2), (1, 3)) && overlap((1, 3), (0, 2)));
+    assert!(!overlap((0, 1), (1, 2)) && !overlap((1, 2), (0, 1)));
 }

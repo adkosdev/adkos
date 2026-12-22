@@ -1,18 +1,23 @@
+//! Attack: pending LF-9, test programs leave the release image
+
 #![no_std]
 #![no_main]
-#![forbid(unsafe_code)]
 
 extern crate alloc;
 
 use adkos_user::{
-    Error, FOREVER, VERSION, call, checked, clock, close, deadline, duplicate, duplicate_until,
-    entropy, pressure, pressure_level, rights, sleep, version, wait_any, write,
+    Error, FOREVER, VERSION, call, clock, close, deadline, duplicate, duplicate_until, entropy,
+    pressure, pressure_level, raw_call, rights, share, sleep, version, wait_any, write,
 };
 
 adkos_user::entry!(main);
 
 const CONSOLE: u64 = 0;
 const MESSAGE: &[u8] = b"hello from user mode";
+/// An hour, in the clock's milliseconds: longer than any run of this program.
+const LASTING: u64 = 3_600_000;
+/// How many times a mapping is tried through a handle that expires soon.
+const BRIEF_TRIES: u32 = 3;
 const KERNEL: u64 = 0xffff_ffff_8000_0000;
 
 fn main(_: u64) -> u64 {
@@ -24,12 +29,12 @@ fn main(_: u64) -> u64 {
     let checks = [
         entropy(&mut first) == Ok(32) && entropy(&mut second) == Ok(32) && first != second,
         entropy(&mut [0; 257]) == Err(Error::BadAddress),
-        checked(call::ENTROPY, [KERNEL, 8, 0, 0]) == Err(Error::BadAddress),
+        raw(call::ENTROPY, [KERNEL, 8, 0, 0]) == Err(Error::BadAddress),
         clock() >= start,
         slept(),
         wait_any(&[], 0) == Err(Error::TimedOut),
         wait_any(&[CONSOLE], FOREVER) == Err(Error::WrongObject),
-        checked(call::WAIT, [KERNEL, 1, FOREVER, 0]) == Err(Error::BadAddress),
+        raw(call::WAIT, [KERNEL, 1, FOREVER, 0]) == Err(Error::BadAddress),
         heap(),
         own_pressure(),
         version() == VERSION,
@@ -37,10 +42,10 @@ fn main(_: u64) -> u64 {
         write(one, MESSAGE) == Ok(MESSAGE.len() as u64),
         duplicate(one, rights::ALL) == Err(Error::AccessDenied),
         duplicate(two, rights::ALL) == Err(Error::AccessDenied),
-        checked(call::WRITE, [CONSOLE, KERNEL, 8, 0]) == Err(Error::BadAddress),
+        raw(call::WRITE, [CONSOLE, KERNEL, 8, 0]) == Err(Error::BadAddress),
         close(one) == Ok(0),
         write(one, MESSAGE) == Err(Error::BadHandle),
-        checked(99, [0; 4]) == Err(Error::BadCall),
+        raw(99, [0; 4]) == Err(Error::BadCall),
         expires(),
         mapping_expires(),
         heap_returns(),
@@ -49,6 +54,13 @@ fn main(_: u64) -> u64 {
         .iter()
         .position(|passed| !passed)
         .map_or(0, |failed| (failed as u64).saturating_add(1))
+}
+
+/// Makes a system call as it is, to see how the kernel answers calls the
+/// runtime's safe functions never make.
+fn raw(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
+    // SAFETY: the calls here write only to the kernel half (refused), to a stack word or a heap `Vec` that nothing borrows while the kernel writes it, or to mappings no Rust value wraps; a dropped `Vec`'s address is only read, by WAIT.
+    unsafe { raw_call(number, arguments) }
 }
 
 fn own_pressure() -> bool {
@@ -65,37 +77,60 @@ fn slept() -> bool {
     clock() >= start.saturating_add(50)
 }
 
+/// A handle lent until a moment is there before the moment and gone once it
+/// passes, and one lent for much longer is still there. A machine that
+/// stalls between two calls cannot change the answer: the first look counts
+/// only if the clock says it came in time, and the lasting handle is lent
+/// first so that it cannot take the place of the brief one.
 fn expires() -> bool {
-    let Ok(lent) = duplicate_until(CONSOLE, rights::READ, deadline(20)) else {
+    let until = deadline(20);
+    let lend = |until| duplicate_until(CONSOLE, rights::READ, until);
+    let (Ok(lasting), Ok(brief)) = (lend(deadline(LASTING)), lend(until)) else {
         return false;
     };
-    let live = wait_any(&[lent], 0) == Err(Error::WrongObject);
+    let first_look = wait_any(&[brief], 0);
+    let in_time = clock() < until;
     sleep(30);
-    live && wait_any(&[lent], 0) == Err(Error::BadHandle)
+    (!in_time || first_look == Err(Error::WrongObject))
+        && wait_any(&[brief], 0) == Err(Error::BadHandle)
+        && wait_any(&[lasting], 0) == Err(Error::WrongObject)
+        && close(lasting) == Ok(0)
 }
 
+/// Memory mapped through a handle lent until a moment is unmapped once the
+/// moment passes, and memory mapped through one lent for much longer stays.
+/// Both are written after the sleep only, as in `expires`. The brief handle
+/// may be gone before it is mapped on a machine that stalls, so it gets a
+/// few tries.
 fn mapping_expires() -> bool {
-    let Ok(memory) = checked(call::SHARE, [1, 0, 0, 0]) else {
+    let Ok(memory) = share(1) else {
         return false;
     };
-    let lent = duplicate_until(memory, rights::MAP | rights::WRITE, deadline(200));
-    let mut pages = 0_u64;
-    let pages_at = (&raw mut pages).addr() as u64;
-    let Ok(address) = lent.and_then(|lent| checked(call::MAP, [lent, 0, pages_at, 0])) else {
+    let map_until = |after| {
+        let lent = duplicate_until(memory, rights::MAP | rights::WRITE, deadline(after))?;
+        let mut pages = 0_u64;
+        let pages_at = (&raw mut pages).addr() as u64;
+        raw(call::MAP, [lent, 0, pages_at, 0])
+    };
+    let lasting = map_until(LASTING);
+    let brief = (0..BRIEF_TRIES).find_map(|_| map_until(200).ok());
+    let (Ok(lasting), Some(brief)) = (lasting, brief) else {
         return false;
     };
-    let fill = || checked(call::ENTROPY, [address, 8, 0, 0]);
-    let mapped = fill() == Ok(8);
+    let fill = |address| raw(call::ENTROPY, [address, 8, 0, 0]);
     sleep(250);
-    mapped && fill() == Err(Error::BadAddress) && close(memory) == Ok(0)
+    fill(brief) == Err(Error::BadAddress)
+        && fill(lasting) == Ok(8)
+        && raw(call::UNMAP, [lasting, 0, 0, 0]) == Ok(0)
+        && close(memory) == Ok(0)
 }
 
 fn heap_returns() -> bool {
-    let large = alloc::vec![7_u8; 3 << 20];
-    let address = large.as_ptr().addr() as u64;
-    let filled = checked(call::ENTROPY, [address, 8, 0, 0]) == Ok(8);
+    let mut large = alloc::vec![7_u8; 3 << 20];
+    let address = large.as_mut_ptr().addr() as u64;
+    let filled = raw(call::ENTROPY, [address, 8, 0, 0]) == Ok(8);
     drop(large);
-    filled && checked(call::ENTROPY, [address, 8, 0, 0]) == Err(Error::BadAddress)
+    filled && raw(call::WAIT, [address, 1, 0, 0]) == Err(Error::BadAddress)
 }
 
 #[expect(

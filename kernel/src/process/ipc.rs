@@ -1,14 +1,23 @@
 //! Channels and waiting: channel pairs, sending, and receiving and waiting
 //! on channels, interrupts, process exits and memory pressure.
+//!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
 use alloc::vec::Vec;
 
+use crate::lock::Locks;
+
+use super::handles::Table;
 use super::{
-    CHANNEL_DEPTH, Call, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights,
-    System, UserAccess, peer, read_message,
+    CHANNEL_DEPTH, Call, Channel, Error, FOREVER, Handle, Inbox, MAX_MESSAGE, Message, NO_HANDLE,
+    Object, Owner, Rights, System, UserAccess, peer, take_first,
 };
 
-impl System {
+/// How many handles waiting reads from user memory at a time.
+const WAIT_CHUNK: usize = 32;
+
+impl<L: Locks> System<L> {
     pub(super) fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
         let [first, second] = self.channel();
         let rights = Rights::READ.with(Rights::WRITE).with(Rights::TRANSFER);
@@ -30,8 +39,8 @@ impl System {
         handle: u64,
     ) -> Result<u64, Error> {
         self.check(call, handle, Rights::NONE, "close")?;
-        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
-        let object = process.handles.close(handle)?;
+        let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
+        let object = process.handles.with(|handles| handles.close(handle))?;
         self.release(object);
         Ok(0)
     }
@@ -45,8 +54,8 @@ impl System {
     ) -> Result<Handle, Error> {
         self.check(call, handle, needed, operation)?;
         self.processes
-            .get_mut(&call.id)
-            .and_then(|process| process.handles.take(handle))
+            .get_mut(call.id)
+            .and_then(|process| process.handles.with(|handles| handles.take(handle)))
             .ok_or(Error::BadHandle)
     }
 
@@ -62,38 +71,56 @@ impl System {
         else {
             return Err(Error::WrongObject);
         };
-        let channel = self.channel_at(id).ok_or(Error::BadHandle)?;
-        if channel.peer_closed(end) {
+        let sender = self.processes.get(call.id).ok_or(Error::BadHandle)?;
+        let owner = (call.id, sender.serial);
+        let (closed, queued) = self
+            .with_channel(id, |channel| {
+                let inbox = channel.inbox(peer(end)).iter();
+                let queued = inbox.filter(|queued| queued.sender == Some(owner));
+                (channel.peer_closed(end), queued.count())
+            })
+            .ok_or(Error::BadHandle)?;
+        if closed {
             return Err(Error::PeerClosed);
         }
-        let sender = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
-        let owner = (call.id, sender.serial);
         if transfer == handle {
             return Err(Error::AccessDenied);
         }
         if transfer != NO_HANDLE {
             self.check(call, transfer, Rights::TRANSFER, "transfer")?;
         }
-        let inbox = channel.inbox(peer(end)).iter();
-        let queued = inbox.filter(|queued| queued.sender == Some(owner)).count();
         if sender.messages == 0 || queued >= CHANNEL_DEPTH {
             return Err(Error::WouldBlock);
         }
-        let mut bytes = Vec::with_capacity(MAX_MESSAGE);
-        bytes.extend_from_slice(&read_message(call, address, len)?);
-        let handle = if transfer == NO_HANDLE {
-            None
-        } else {
-            Some(self.take(call, transfer, Rights::TRANSFER, "transfer")?)
+        let size = usize::try_from(len)
+            .ok()
+            .filter(|&size| size <= MAX_MESSAGE)
+            .ok_or(Error::BadAddress)?;
+        let mut slot = self.slot(call.id);
+        let read = slot.front_mut().is_some_and(|message| {
+            message.bytes.resize(size, 0);
+            call.user.read_into(address, &mut message.bytes)
+        });
+        let handle = match (read, transfer) {
+            (false, _) => Err(Error::BadAddress),
+            (true, NO_HANDLE) => Ok(None),
+            (true, _) => self
+                .take(call, transfer, Rights::TRANSFER, "transfer")
+                .map(Some),
         };
-        if let Some(channel) = self.channel_at_mut(id) {
-            channel.inbox_mut(peer(end)).push_back(Message {
-                bytes,
-                handle,
-                sender: Some(owner),
-            });
+        let handle = match handle {
+            Ok(handle) => handle,
+            Err(error) => {
+                self.keep(owner, slot);
+                return Err(error);
+            }
+        };
+        if let Some(message) = slot.front_mut() {
+            message.handle = handle;
+            message.sender = Some(owner);
         }
-        if let Some(sender) = self.processes.get_mut(&call.id) {
+        self.with_channel(id, |channel| channel.inbox_mut(peer(end)).append(&mut slot));
+        if let Some(sender) = self.processes.get_mut(call.id) {
             sender.messages = sender.messages.saturating_sub(1);
         }
         self.notify(Object::Channel { id, end: peer(end) });
@@ -109,49 +136,35 @@ impl System {
     ) -> Result<Option<u64>, Error> {
         let limit = self
             .processes
-            .get(&call.id)
-            .map_or(0, |process| process.handles.limit());
+            .get(call.id)
+            .map_or(0, |process| process.handles.with(|handles| handles.limit()));
         let count = usize::try_from(count)
             .ok()
             .filter(|&count| count <= limit)
             .ok_or(Error::BadAddress)?;
-        let bytes = if count == 0 {
-            Vec::new()
-        } else {
-            call.user
-                .read(address, count.saturating_mul(8))
-                .ok_or(Error::BadAddress)?
-        };
-        let mut objects = Vec::with_capacity(count);
-        for chunk in bytes.chunks_exact(8) {
-            let mut handle = [0; 8];
-            handle.copy_from_slice(chunk);
-            let (object, _) = self.check(call, u64::from_le_bytes(handle), Rights::READ, "wait")?;
-            if !matches!(
-                object,
-                Object::Channel { .. }
-                    | Object::Interrupt { .. }
-                    | Object::Process { .. }
-                    | Object::Pressure { .. }
-            ) {
-                return Err(Error::WrongObject);
-            }
-            objects.push(object);
+        for start in (0..count).step_by(WAIT_CHUNK) {
+            read_handles(call, address, start, count)?;
         }
+        let mut objects = Vec::with_capacity(count);
+        for start in (0..count).step_by(WAIT_CHUNK) {
+            let (handles, read) = read_handles(call, address, start, count)?;
+            for handle in handles.iter().take(read) {
+                objects.push(self.waitable(call, *handle)?);
+            }
+        }
+        self.stop_waiting(call.id);
         for (index, &object) in objects.iter().enumerate() {
             if self.ready(call, object) {
-                self.waiting.remove(&call.id);
                 return Ok(Some(index as u64));
             }
         }
         if deadline != FOREVER && call.user.clock() >= deadline {
-            self.waiting.remove(&call.id);
             return Err(Error::TimedOut);
         }
-        self.waiting.insert(call.id, objects);
+        self.start_waiting(call.id, objects);
         if self
             .processes
-            .get(&call.id)
+            .get(call.id)
             .is_some_and(|process| !process.revoked.is_empty())
             && !self.wakes.contains(&call.id)
         {
@@ -160,11 +173,30 @@ impl System {
         Ok(None)
     }
 
+    /// The object of `handle`, which waiting needs to read and must be one
+    /// a process can wait on.
+    fn waitable(&self, call: &mut Call<'_, impl UserAccess>, handle: u64) -> Result<Object, Error> {
+        let (object, _) = self.check(call, handle, Rights::READ, "wait")?;
+        if matches!(
+            object,
+            Object::Channel { .. }
+                | Object::Interrupt { .. }
+                | Object::Process { .. }
+                | Object::Pressure { .. }
+        ) {
+            Ok(object)
+        } else {
+            Err(Error::WrongObject)
+        }
+    }
+
     fn ready(&self, call: &mut Call<'_, impl UserAccess>, object: Object) -> bool {
         match object {
             Object::Channel { id, end } => self
-                .channel_at(id)
-                .is_none_or(|channel| !channel.inbox(end).is_empty() || channel.peer_closed(end)),
+                .with_channel(id, |channel| {
+                    !channel.inbox(end).is_empty() || channel.peer_closed(end)
+                })
+                .unwrap_or(true),
             Object::Interrupt { number } => call.user.interrupted(number),
             Object::Process { id } => self.exit(id).is_none_or(|exit| exit.report.is_some()),
             Object::Pressure { id, serial } => {
@@ -175,7 +207,22 @@ impl System {
         }
     }
 
+    /// Wakes the processes waiting on `object`. A channel end lists its
+    /// own waiters; the rarer objects are looked for among all of them.
     pub(super) fn notify(&mut self, object: Object) {
+        if let Object::Channel { id, end } = object {
+            let Some(waiters) =
+                self.with_channel(id, |channel| core::mem::take(channel.waiters_mut(end)))
+            else {
+                return;
+            };
+            for waiter in waiters {
+                if self.stop_waiting(waiter) {
+                    self.wakes.push(waiter);
+                }
+            }
+            return;
+        }
         let woken = self
             .waiting
             .iter()
@@ -183,9 +230,42 @@ impl System {
             .map(|(&id, _)| id)
             .collect::<Vec<_>>();
         for id in woken {
-            self.waiting.remove(&id);
+            self.stop_waiting(id);
             self.wakes.push(id);
         }
+    }
+
+    /// Records that `id` waits on `objects`, and lists it once on each
+    /// channel end among them. `id` was listed nowhere, so on an end it was
+    /// already listed on in this call it is the last.
+    fn start_waiting(&mut self, id: u32, objects: Vec<Object>) {
+        for &object in &objects {
+            if let Object::Channel { id: channel, end } = object {
+                self.with_channel(channel, |channel| {
+                    let waiters = channel.waiters_mut(end);
+                    if waiters.last() != Some(&id) {
+                        waiters.push(id);
+                    }
+                });
+            }
+        }
+        self.waiting.insert(id, objects);
+    }
+
+    /// Ends the wait of `id`, if it waits, and takes it off every channel
+    /// end it is listed on; whether it was waiting.
+    pub(super) fn stop_waiting(&mut self, id: u32) -> bool {
+        let Some(objects) = self.waiting.remove(&id) else {
+            return false;
+        };
+        for object in objects {
+            if let Object::Channel { id: channel, end } = object {
+                self.with_channel(channel, |channel| {
+                    leave(channel.waiters_mut(end), id);
+                });
+            }
+        }
+        true
     }
 
     pub(super) fn receive(
@@ -207,7 +287,7 @@ impl System {
                 {
                     return Err(Error::BadAddress);
                 }
-                if let Some(process) = self.processes.get_mut(&call.id) {
+                if let Some(process) = self.processes.get_mut(call.id) {
                     process.seen.insert(serial, level);
                 }
                 return Ok(8);
@@ -228,9 +308,95 @@ impl System {
             }
             _ => return Err(Error::WrongObject),
         };
-        let channel = self.channel_at(id).ok_or(Error::BadHandle)?;
-        let Some(message) = channel.inbox(end).front() else {
-            return Err(if channel.peer_closed(end) {
+        let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
+        let channel = self.channel_lock(id).ok_or(Error::BadHandle)?;
+        let slot = process.handles.with(|handles| {
+            channel.with(|channel| {
+                channel.take_message(end, call, handles, (address, capacity, received))
+            })
+        })?;
+        let Some(message) = slot.front() else {
+            return Err(Error::WouldBlock);
+        };
+        let len = message.bytes.len() as u64;
+        self.repay_message(message);
+        if let Some(sender) = message.sender {
+            self.keep(sender, slot);
+        }
+        Ok(len)
+    }
+
+    /// A slot for a message `id` sends, as a list of exactly one message: a
+    /// spare one of its own, or a new one.
+    fn slot(&mut self, id: u32) -> Inbox {
+        let spare = self
+            .processes
+            .get_mut(id)
+            .map(|process| take_first(&mut process.spare));
+        let mut slot = spare.unwrap_or_default();
+        if slot.is_empty() {
+            slot.push_back(Message::slot());
+        }
+        slot
+    }
+
+    /// Wipes the messages in `slots` and keeps them for their sender
+    /// `owner`, one for each message it may still send, if it still runs;
+    /// frees the rest.
+    pub(super) fn keep(&mut self, (id, serial): Owner, mut slots: Inbox) {
+        slots.iter_mut().for_each(Message::wipe);
+        let Some(process) = self
+            .processes
+            .get_mut(id)
+            .filter(|process| process.serial == serial)
+        else {
+            return;
+        };
+        let room = usize::try_from(process.messages)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(process.spare.len());
+        let _freed = slots.split_off(room.min(slots.len()));
+        process.spare.append(&mut slots);
+    }
+}
+
+/// Reads the handles of a wait list of `count` at `address` from index
+/// `start`, at most [`WAIT_CHUNK`] of them, and says how many it read.
+fn read_handles(
+    call: &mut Call<'_, impl UserAccess>,
+    address: u64,
+    start: usize,
+    count: usize,
+) -> Result<([u64; WAIT_CHUNK], usize), Error> {
+    let read = count.saturating_sub(start).min(WAIT_CHUNK);
+    let mut bytes = [0; WAIT_CHUNK * 8];
+    let at = address.saturating_add((start as u64).saturating_mul(8));
+    let chunk = bytes.get_mut(..read.saturating_mul(8)).unwrap_or_default();
+    if !call.user.read_into(at, chunk) {
+        return Err(Error::BadAddress);
+    }
+    let mut handles = [0; WAIT_CHUNK];
+    for (handle, word) in handles.iter_mut().zip(bytes.as_chunks::<8>().0) {
+        *handle = u64::from_le_bytes(*word);
+    }
+    Ok((handles, read))
+}
+
+impl Channel {
+    /// Takes the first message at `end`, as a list of its own, into the
+    /// receiver's buffer at `address` of `capacity` bytes, and its handle,
+    /// if any, into `handles`, writing the new handle's number or
+    /// [`NO_HANDLE`] at `received`. A message too long for the buffer stays
+    /// queued and its length is written at `received` instead.
+    fn take_message(
+        &mut self,
+        end: usize,
+        call: &mut Call<'_, impl UserAccess>,
+        handles: &mut Table<Object>,
+        (address, capacity, received): (u64, u64, u64),
+    ) -> Result<Inbox, Error> {
+        let Some(message) = self.inbox(end).front() else {
+            return Err(if self.peer_closed(end) {
                 Error::PeerClosed
             } else {
                 Error::WouldBlock
@@ -247,25 +413,31 @@ impl System {
         if !call.user.write(address, &message.bytes) {
             return Err(Error::BadAddress);
         }
-        let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
-        let slot = match message.handle {
-            Some(_) => Some(process.handles.vacant().ok_or(Error::NoMemory)?),
+        let number = match message.handle {
+            Some(_) => Some(handles.vacant().ok_or(Error::NoMemory)?),
             None => None,
         };
         if !call
             .user
-            .write(received, &slot.unwrap_or(NO_HANDLE).to_le_bytes())
+            .write(received, &number.unwrap_or(NO_HANDLE).to_le_bytes())
         {
             return Err(Error::BadAddress);
         }
-        let message = self
-            .channel_at_mut(id)
-            .and_then(|channel| channel.inbox_mut(end).pop_front())
-            .ok_or(Error::WouldBlock)?;
-        if let (Some(handle), Some(process)) = (message.handle, self.processes.get_mut(&call.id)) {
-            process.handles.insert(handle);
+        let mut slot = take_first(self.inbox_mut(end));
+        if let Some(handle) = slot.front_mut().and_then(|message| message.handle.take()) {
+            handles.insert(handle);
         }
-        self.repay_message(&message);
-        Ok(message.bytes.len() as u64)
+        Ok(slot)
+    }
+}
+
+/// Takes `id` off a list of waiters. The list keeps room for at most four
+/// times the waiters it holds, so room left by waiters that went is not kept
+/// without a handle paying for it, and halves its room only past that, so
+/// waiters coming and going do not reallocate it each time.
+pub(super) fn leave(waiters: &mut Vec<u32>, id: u32) {
+    waiters.retain(|&waiter| waiter != id);
+    if waiters.len().saturating_mul(4) < waiters.capacity() {
+        waiters.shrink_to(waiters.len().saturating_mul(2));
     }
 }

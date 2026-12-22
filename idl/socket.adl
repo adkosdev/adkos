@@ -3,6 +3,9 @@
 /// ports. Addresses are `u32` with the first octet in the low byte. Calls
 /// that take `patience` wait up to that many milliseconds (at most 30 s) for
 /// something to happen, and answer at once with 0.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol socket = 6 @since(0) {
     const MAX_DATA = 4000;
     const MAX_DATAGRAM = 1472;
@@ -36,9 +39,9 @@ protocol socket = 6 @since(0) {
 
     /// Lends `channel` to a new client with up to this many connections and
     /// ports of the sender's share.
-    @0 open(connections: u8, ports: u8, channel: handle) -> () ! Failure;
+    @0 open(connections: u8, ports: u8, channel: handle<socket>) -> () ! Failure;
     /// Asks the parent for a channel of its own to the network service.
-    @1 network() -> (channel: handle) ! Failure;
+    @1 network() -> (channel: handle<socket>) ! Failure;
     @2 listen(port: u16) -> () ! Failure;
     @3 bind(port: u16) -> () ! Failure;
     /// Starts or checks a connection; waits until it opens.

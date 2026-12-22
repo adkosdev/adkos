@@ -6,6 +6,9 @@
 //! that slot, and answers the shell's `install` protocol: `disks` lists
 //! every disk attached, and `install` checks the confirmation, writes the
 //! installed disk and answers where its partitions went.
+//!
+//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
+//! mutants
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -107,7 +110,7 @@ fn find(count: u64, token: u64) -> Attached {
 fn serve(attached: &Attached) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let mut session = protocol::Session::default();
-    let levels = (install::SINCE, install::SINCE);
+    let levels = protocol::Speaks::levels(install::SINCE, install::SINCE);
     loop {
         let Ok((header, body, _)) = protocol::wait_message(SHELL, &mut buffer) else {
             return 0;

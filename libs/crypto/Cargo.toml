@@ -5,10 +5,32 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# The dev-dependency on itself only turns on `unproven` for its tests.
+[package.metadata.cargo-machete]
+ignored = ["adkos-crypto"]
+
 [dependencies]
+argon2.workspace = true
+zeroize.workspace = true
 adkos-sign.workspace = true
 libcrux-sha2.workspace = true
+p384 = { workspace = true, optional = true }
+p521 = { workspace = true, optional = true }
 libcrux-blake2.workspace = true
+libcrux-hmac.workspace = true
+libcrux-p256.workspace = true
+libcrux-hacl-rs.workspace = true
+libcrux-secrets.workspace = true
+subtle.workspace = true
+
+# Its own tests, and the mutants of `unproven`, need the feature.
+[dev-dependencies]
+adkos-crypto = { path = ".", features = ["unproven"] }
+
+[features]
+# The checks of `unproven`, which only the TPM library needs; the loader,
+# whose target their hashes do not build for, and the rest go without.
+unproven = ["dep:p384", "dep:p521"]
 
 [lints]
 workspace = true

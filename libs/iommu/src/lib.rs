@@ -1,3 +1,5 @@
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
+
 #![no_std]
 #![forbid(unsafe_code)]
 #![expect(
@@ -10,6 +12,11 @@
 //! reach the hardware only through [`Hardware`], which the kernel supplies today and the loader
 //! will supply too, each with its own register access and memory.
 
+#[expect(
+    unused_imports,
+    reason = "`vec!` is for cargo-mutants, which replaces a body that returns a `Vec` with one"
+)]
+#[macro_use]
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -19,6 +26,7 @@ use entry::{ContextEntry, Destination, PageEntry, RemapEntry, RootEntry};
 pub mod amd;
 mod entry;
 pub mod faults;
+mod registers;
 
 /// When the kernel gives a device DMA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +75,7 @@ const PROTECTED_MEMORY: u32 = 0x64;
 const SET_ROOT: u32 = 1 << 30;
 const TRANSLATE: u32 = 1 << 31;
 const ONE_SHOT: u32 = 0x96ff_ffff;
+const COMPATIBILITY_FORMAT: u32 = 1 << 23;
 const INVALIDATE: u64 = 1 << 63;
 const CONTEXT_GLOBAL: u64 = 1 << 61;
 const IOTLB_GLOBAL: u64 = 1 << 60;
@@ -166,16 +175,19 @@ impl Iommu {
     /// and enough to hold the IOTLB registers and every fault record, which
     /// the capability registers may place past the first page.
     pub fn register_bytes(hardware: &mut impl Hardware) -> u64 {
-        let iotlb = (hardware.read(EXTENDED, true) >> 8 & 0x3ff).saturating_add(1);
-        let capability = hardware.read(CAPABILITY, true);
-        let faults = (capability >> 24 & 0x3ff)
-            .saturating_add(capability >> 40 & 0xff)
-            .saturating_add(1);
-        iotlb
-            .max(faults)
-            .saturating_mul(16)
-            .max(PAGE)
-            .next_multiple_of(PAGE)
+        let (capability, extended) = (
+            hardware.read(CAPABILITY, true),
+            hardware.read(EXTENDED, true),
+        );
+        registers::register_bytes(capability, extended)
+    }
+
+    /// The bytes the registers this driver reaches span, from the capability
+    /// values it keeps. A unit that reports more than it did when it was
+    /// measured must not be driven.
+    #[must_use]
+    pub fn span(&self) -> u64 {
+        registers::register_bytes(self.capability, self.extended)
     }
 
     pub fn new(hardware: &mut impl Hardware) -> Result<Self, Error> {
@@ -229,7 +241,7 @@ impl Iommu {
             return Err(Error::Shared);
         }
         let id = (self.domains.len() as u64).saturating_add(1);
-        if id >> self.domain_bits() != 0 {
+        if id >> registers::domain_bits(self.capability) != 0 {
             return Err(Error::NoDomains);
         }
         let context = self.context(hardware, source)?;
@@ -279,14 +291,6 @@ impl Iommu {
             .iter_mut()
             .find(|domain| domain.source == source)
             .ok_or(Error::Unsupported)
-    }
-
-    /// Domain ID bits the unit supports: 4, 6, 8, ..., 16 (capability bits 2:0).
-    fn domain_bits(&self) -> u64 {
-        (self.capability & 7)
-            .min(6)
-            .saturating_mul(2)
-            .saturating_add(4)
     }
 
     /// The first device address past what the page tables translate.
@@ -415,10 +419,7 @@ impl Iommu {
         if status & PRIMARY_FAULT == 0 {
             return None;
         }
-        let index = u64::from(status >> 8 & 0xff).min(self.capability >> 40 & 0xff);
-        let record = (self.capability >> 24 & 0x3ff)
-            .saturating_add(index)
-            .saturating_mul(16) as u32;
+        let record = registers::fault_record(self.capability, registers::first_fault(status));
         let details_register = record.saturating_add(8);
         let (address, details) = (
             hardware.read(record, true),
@@ -471,6 +472,11 @@ impl Iommu {
         Self::command(hardware, SET_REMAP_TABLE)?;
         self.submit(hardware, &[ENTRY_CACHE_DESCRIPTOR])?;
         Self::command(hardware, REMAP_ON)?;
+        if !x2apic && Self::stop_compatibility_format(hardware).is_err() {
+            Self::turn_off(hardware, REMAP_ON)?;
+            hardware.free(table);
+            return Err(Error::Timeout);
+        }
         self.remapping = Some(Remapping { table, x2apic });
         Ok(())
     }
@@ -533,6 +539,23 @@ impl Iommu {
         wait(|| hardware.read(STATUS, false) as u32 & QUEUE_ON == 0)
     }
 
+    /// Turns off compatibility-format interrupts the firmware may have left on, as the status
+    /// shows them once remapping is on: with them on, a unit in xAPIC mode lets interrupts that
+    /// skip the remapping table through. In x2APIC mode the unit ignores them.
+    fn stop_compatibility_format(hardware: &mut impl Hardware) -> Result<(), Error> {
+        if hardware.read(STATUS, false) as u32 & COMPATIBILITY_FORMAT == 0 {
+            return Ok(());
+        }
+        Self::turn_off(hardware, COMPATIBILITY_FORMAT)
+    }
+
+    /// Turns one persistent control off, in a write of its own.
+    fn turn_off(hardware: &mut impl Hardware, bit: u32) -> Result<(), Error> {
+        let status = hardware.read(STATUS, false) as u32 & ONE_SHOT;
+        hardware.write(COMMAND, u64::from(status & !bit), false);
+        wait(|| hardware.read(STATUS, false) as u32 & bit == 0)
+    }
+
     fn command(hardware: &mut impl Hardware, bit: u32) -> Result<(), Error> {
         let status = hardware.read(STATUS, false) as u32 & ONE_SHOT;
         hardware.write(COMMAND, u64::from(status | bit), false);
@@ -592,9 +615,7 @@ impl Iommu {
         if hardware.read(CONTEXT_COMMAND, true) & CONTEXT_DONE == 0 {
             return Err(Error::Unsupported);
         }
-        let iotlb = (self.extended >> 8 & 0x3ff)
-            .saturating_mul(16)
-            .saturating_add(8) as u32;
+        let iotlb = registers::iotlb_register(self.extended);
         let request = INVALIDATE | IOTLB_GLOBAL | self.drain(1 << 49, 1 << 48);
         hardware.write(iotlb, request, true);
         wait(|| hardware.read(iotlb, true) & INVALIDATE == 0)?;

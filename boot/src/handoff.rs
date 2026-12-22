@@ -1,17 +1,18 @@
-use core::fmt::Write;
+//! Attack: pending COB-4, fuzz the boot handoff and the release index
 
 use adkos_bootinfo::{
     BootInfo, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
-    PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, claim, covers, normalize, slide,
+    PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, covers, kernel_map, slide,
 };
 use adkos_gpt::installed::Mode;
 
-use crate::iommu::Takeover;
+use crate::iommu::{Tables, Takeover};
+use crate::pci::Config;
 use crate::uefi::{
     Firmware, Kept, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status,
 };
 use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
-use crate::{BootError, Console, Kernel, Verified};
+use crate::{BootError, Kernel, Verified};
 
 const GIB: u64 = 1 << 30;
 const GIB_STEP: usize = 1 << 30;
@@ -47,8 +48,33 @@ pub struct Handoff {
     loader: Span,
     install_image: bool,
     mode: Mode,
+    counter_hz: u64,
     takeover: Takeover,
+    pci: Config,
     kept: &'static [Kept],
+}
+
+/// The loader's way to PCI configuration space and the IOMMU tables that block DMA at the
+/// handover, both logged.
+fn prepare_dma_block(firmware: &Firmware, framebuffer: bool) -> (Config, Takeover) {
+    let rsdp = firmware.acpi_rsdp();
+    let memory = firmware.memory_map_buffer().ok().and_then(|mut map| {
+        firmware.read_memory_map(&mut map).ok()?;
+        Some(map)
+    });
+    let pci = Config::find(&Tables, rsdp, memory.as_ref());
+    say!(
+        firmware,
+        "adkos-boot: pci config={}",
+        if pci.found() { "ecam" } else { "none" }
+    );
+    let takeover = Takeover::prepare(firmware, rsdp, &pci, framebuffer);
+    say!(
+        firmware,
+        "adkos-boot: iommu units={} ready to block",
+        takeover.units()
+    );
+    (pci, takeover)
 }
 
 pub fn prepare(
@@ -74,12 +100,7 @@ pub fn prepare(
         ),
     )?[0];
     let display = firmware.display();
-    let takeover = Takeover::prepare(firmware, firmware.acpi_rsdp(), display.is_usable());
-    let _ = writeln!(
-        Console(firmware),
-        "adkos-boot: iommu units={} ready to block",
-        takeover.units()
-    );
+    let (pci, takeover) = prepare_dma_block(firmware, display.is_usable());
     let mut map = firmware.memory_map_buffer()?;
     let empty = MemoryRegion {
         start: 0,
@@ -87,7 +108,10 @@ pub fn prepare(
         kind: MemoryKind::Reserved,
     };
     let kept = firmware.take_kept();
-    let room = map.capacity().saturating_add(kept.len().saturating_mul(2));
+    let room = map
+        .capacity()
+        .saturating_mul(2)
+        .saturating_add(kept.len().saturating_mul(2));
     let regions = firmware.allocate_array(room, empty)?;
     firmware.read_memory_map(&mut map)?;
     let top = map
@@ -111,7 +135,12 @@ pub fn prepare(
     let huge = {
         let ram = map
             .descriptors()
-            .filter(|descriptor| descriptor.kind != MemoryType::Other)
+            .filter(|descriptor| {
+                !matches!(
+                    descriptor.kind,
+                    MemoryType::Reserved | MemoryType::Other | MemoryType::DeviceRegisters
+                )
+            })
             .map(|descriptor| descriptor.start..end_of(&descriptor));
         map_physical_memory(
             &mut address_space,
@@ -119,8 +148,8 @@ pub fn prepare(
             &ram,
         )?
     };
-    let _ = writeln!(
-        Console(firmware),
+    say!(
+        firmware,
         "adkos-boot: physical window {} GiB, {huge} in 1 GiB pages",
         top / GIB
     );
@@ -148,7 +177,9 @@ pub fn prepare(
         loader: span(offset, verified.loader),
         install_image: verified.install_image,
         mode: verified.mode,
+        counter_hz: crate::clock::counter_hz(firmware),
         takeover,
+        pci,
         kept,
     })
 }
@@ -243,7 +274,7 @@ fn map_kernel(address_space: &mut AddressSpace, kernel: &Kernel) -> Result<(), S
 
 impl Handoff {
     pub fn start(self, firmware: Firmware) -> Status {
-        let _ = writeln!(Console(&firmware), "adkos-boot: starting kernel");
+        say!(&firmware, "adkos-boot: starting kernel");
         let Self {
             map,
             regions,
@@ -265,14 +296,16 @@ impl Handoff {
             loader,
             install_image,
             mode,
+            counter_hz,
             takeover,
+            pci,
             kept,
         } = self;
         let map = match firmware.exit_boot_services(map) {
             Ok(map) => map,
             Err(status) => return status,
         };
-        crate::usb::take_from_firmware();
+        crate::usb::take_from_firmware(&map, &pci);
         takeover.block();
         let len = translate(&map, kept, regions);
         let memory_map = Span {
@@ -299,6 +332,7 @@ impl Handoff {
         info.loader = loader;
         info.install_image = u32::from(install_image);
         info.mode = u32::from(mode.value());
+        info.counter_hz = counter_hz;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }
@@ -317,8 +351,9 @@ fn virtual_of<T>(offset: u64, pointer: *const T) -> u64 {
 }
 
 /// The memory map for the kernel, with the `kept` pages marked as its own.
-/// `regions` holds two slots per kept range beyond the map's descriptors,
-/// for the loader's pieces a range splits off.
+/// `regions` holds, beyond the map's descriptors, one slot per descriptor
+/// for the pieces overlaps split off and two per kept range, for the
+/// loader's pieces a range splits off.
 fn translate(map: &MemoryMap, kept: &[Kept], regions: &mut [MemoryRegion]) -> usize {
     let mut len = 0usize;
     for (slot, descriptor) in regions.iter_mut().zip(map.descriptors()) {
@@ -329,20 +364,11 @@ fn translate(map: &MemoryMap, kept: &[Kept], regions: &mut [MemoryRegion]) -> us
         };
         len = len.saturating_add(1);
     }
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "the zip above stops len at the regions' length"
-    )]
-    let filled = &mut regions[..len];
-    let len = normalize(filled);
-    let len = kept.iter().fold(len, |len, range| {
-        claim(regions, len, range.start, range.pages)
-    });
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "claim never returns more than the regions' length"
-    )]
-    normalize(&mut regions[..len])
+    kernel_map(
+        regions,
+        len,
+        kept.iter().map(|range| (range.start, range.pages)),
+    )
 }
 
 const fn kind(memory: MemoryType) -> MemoryKind {
@@ -357,6 +383,8 @@ const fn kind(memory: MemoryType) -> MemoryKind {
             MemoryKind::FirmwareRuntime
         }
         MemoryType::Unusable => MemoryKind::Defective,
-        MemoryType::Other => MemoryKind::Reserved,
+        MemoryType::Reserved | MemoryType::Other | MemoryType::DeviceRegisters => {
+            MemoryKind::Reserved
+        }
     }
 }

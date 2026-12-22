@@ -2,8 +2,17 @@
 //! What the kernel tells a process about another: a child's arguments, sent
 //! on the channel to its parent before it runs, and how a child ended, sent
 //! to the parent on the child's process handle. Nobody answers either.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
+
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
 use adkos_wire as wire;
+
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 7;
@@ -298,5 +307,16 @@ mod tests {
             ArgumentsEvent::default().with_text(<wire::Text<'_, MAX_ARGUMENTS>>::default()),
             ArgumentsEvent::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn exited_event() {
+        wire::decodes_back!(ExitedEvent, 32);
     }
 }

@@ -1,3 +1,8 @@
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -14,7 +19,7 @@ use adkos_net::{
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    Dma, Error, MAX_MESSAGE, Text, clock, close, deadline,
+    Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Patience, Text, clock, close, deadline,
     driver::{self, Step},
     entropy,
     lane::{self, Bell, Lane},
@@ -30,6 +35,11 @@ const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const FIXED: [u64; 2] = [3, 4];
+/// Programs served at once besides the fixed clients; past it, a new one is
+/// refused. Each maps its lane, so it stays below the mappings a process may
+/// hold.
+const LENT_CLIENTS: usize = 16;
+const _: () = assert!(LENT_CLIENTS < MAX_MAPPINGS);
 const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
@@ -49,8 +59,6 @@ const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
 const RECEIVE_PAGES: u64 = 8;
 const RETRY: u64 = 2000;
-/// Set in the argument, above the interrupt count, in test mode.
-const TEST_MODE: u64 = 1 << 8;
 const INTERRUPT: u64 = 5;
 const LIMIT: u64 = 2000;
 const PAUSE: u64 = 10;
@@ -98,7 +106,7 @@ impl Card {
         let transmit = Queue::open(DEVICE, MEMORY, 1, interrupts).step("queues")?;
         let slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
         let outgoing = Dma::allocate(MEMORY, 1).step("memory")?;
-        let count = u16::try_from(slots.len / SLOT)
+        let count = u16::try_from(slots.len() / SLOT)
             .map_err(|_| Error::BadAddress)
             .step("memory")?
             .min(receive.size());
@@ -129,7 +137,7 @@ impl Card {
             .checked_add(frame.len())
             .and_then(|len| u32::try_from(len).ok())
             .ok_or(Error::BadAddress)?;
-        let physical = self.outgoing.physical;
+        let physical = self.outgoing.physical();
         if !(self.outgoing.write(0, &[0; HEADER])
             && self.outgoing.write(HEADER, frame)
             && self.transmit.describe(0, physical, len, 0))
@@ -137,10 +145,13 @@ impl Card {
             return Err(Error::BadAddress);
         }
         self.transmit.offer(0)?;
-        let limit = deadline(LIMIT);
-        while clock() < limit {
+        let mut patience = Patience::new(LIMIT);
+        loop {
             if self.transmit.take().is_some() {
                 return Ok(());
+            }
+            if patience.ran_out() {
+                break;
             }
             pause(self.line, PAUSE);
         }
@@ -282,14 +293,10 @@ fn run(interrupts: bool, mut wanted: bool) -> Result<(), Error> {
             issued: &mut issued,
             wanted: &mut wanted,
         };
-        let mut index = 0;
-        while index < clients.len() {
+        for index in (0..clients.len()).rev() {
             match serve(&mut clients, index, &mut net) {
-                Served::Idle => index = index.saturating_add(1),
-                Served::Busy => {
-                    served = true;
-                    index = index.saturating_add(1);
-                }
+                Served::Idle => {}
+                Served::Busy => served = true,
                 Served::Ended => {
                     served = true;
                     end(&mut clients, index, &mut net);
@@ -376,7 +383,11 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
         let Some(wait) = client.pending else {
             continue;
         };
-        let level = client.session.speak(socket::SINCE);
+        let levels = protocol::Speaks::levels(socket::SINCE, socket::SINCE);
+        let Some(level) = client.session.speak(levels) else {
+            client.pending = None;
+            continue;
+        };
         let Ok(request) = Request::decode(&wait.header, wait.body(), &[], level) else {
             client.pending = None;
             continue;
@@ -424,8 +435,25 @@ fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
     net.stack.release(gone.owner);
 }
 
-/// Adds a client on `channel` that `owner` lends `limit` to.
-fn open(clients: &mut Vec<Client>, net: &mut Net<'_>, owner: Owner, channel: u64, limit: Limit) {
+/// Adds a client on `channel` that `owner` lends `limit` to, or closes the
+/// channel and refuses when [`LENT_CLIENTS`] are served already. The main
+/// loop serves the newest clients first, so lent clients whose channel closed
+/// are gone before an `open` from the shell, served after them, counts them.
+fn open(
+    clients: &mut Vec<Client>,
+    net: &mut Net<'_>,
+    owner: Owner,
+    asked: &socket::OpenRequest,
+) -> Result<Outcome<'static>, Failure> {
+    let channel = asked.channel.raw();
+    let limit = Limit::new(asked.connections, asked.ports);
+    let lent = clients
+        .iter()
+        .filter(|client| usize::from(client.owner) >= FIXED.len());
+    if lent.count() >= LENT_CLIENTS {
+        let _ = close(channel);
+        return Err(Failure::Refused);
+    }
     let child = fresh(clients, net.issued);
     net.stack.lend(owner, child, limit);
     clients.push(Client {
@@ -435,6 +463,7 @@ fn open(clients: &mut Vec<Client>, net: &mut Net<'_>, owner: Owner, channel: u64
         lane: None,
         session: protocol::Session::default(),
     });
+    Ok(Outcome::Done)
 }
 
 fn fresh(clients: &[Client], issued: &mut Owner) -> Owner {
@@ -471,8 +500,14 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     };
     let (bytes, carried) = match Bell::read(message, moved) {
         Some(Bell::Open(memory)) if clients[index].lane.is_none() => {
-            clients[index].lane = Lane::accept(memory).ok();
-            return Served::Busy;
+            return match Lane::accept(memory) {
+                Ok(lane) => {
+                    clients[index].lane = Some(lane);
+                    Served::Busy
+                }
+                Err(_) if usize::from(clients[index].owner) >= FIXED.len() => Served::Ended,
+                Err(_) => Served::Busy,
+            };
         }
         Some(Bell::Kick) => match clients[index].lane.as_ref() {
             Some(lane) => (lane.take(&mut taken), true),
@@ -491,10 +526,10 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         return Served::Busy;
     };
     let session = &mut clients[index].session;
+    let levels = protocol::Speaks::levels(socket::SINCE, socket::SINCE);
     let level = if carried {
-        Some(session.speak(socket::SINCE))
+        session.speak(levels)
     } else {
-        let levels = (socket::SINCE, socket::SINCE);
         protocol::accept(channel, session, &header, body, levels).unwrap_or(None)
     };
     let Some(level) = level else {
@@ -522,15 +557,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     *net.wanted = *net.wanted || !matches!(request, Request::Open(_) | Request::Network(_));
     let mut data = [0; socket::MAX_DATA];
     let answer = match request {
-        Request::Open(socket::OpenRequest {
-            connections,
-            ports,
-            channel: adkos_wire::Handle(moved),
-            ..
-        }) => {
-            open(clients, net, owner, moved, Limit::new(connections, ports));
-            Ok(Outcome::Done)
-        }
+        Request::Open(asked) => open(clients, net, owner, &asked),
         Request::Network(_) => Err(Failure::Refused),
         request if patience(&request) > 0 => {
             match Deferred::new(header, body, carried, patience(&request)) {
@@ -810,7 +837,11 @@ fn filled(buffer: &[u8], len: usize) -> &[u8] {
 }
 
 fn main(argument: u64) -> u64 {
-    let failed = run(argument & !TEST_MODE == 1, argument & TEST_MODE != 0).is_err();
+    let failed = run(
+        argument & !driver::TEST_MODE == 1,
+        argument & driver::TEST_MODE != 0,
+    )
+    .is_err();
     if virtio::reset(DEVICE).is_err() || failed {
         return 1;
     }

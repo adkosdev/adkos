@@ -14,6 +14,9 @@
 //! first controller that has one, and says whether it did. It writes the
 //! summary to the console between `adkos_report::BEGIN` and `END`, then
 //! tells the shell, which waits for it in test mode.
+//!
+//! Attack: pending LF-9, test programs leave the release image
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -103,7 +106,11 @@ fn main(argument: u64) -> u64 {
         ),
     );
     let (mut tpm, pcrs) = read_tpm(tpm_argument, reports.end, event_log);
-    let verdict = adkos_report::verdict(&String::from_utf8_lossy(&log), tpm_started(&tpm));
+    let verdict = adkos_report::verdict(
+        &String::from_utf8_lossy(&log),
+        tpm_started(&tpm),
+        tpm_proven(tpm_argument, &tpm),
+    );
     show_verdict(screen, &verdict);
     show(screen, "saving the report");
     let quiet = quiet_log();
@@ -213,10 +220,20 @@ fn tpm_started(fields: &[(&'static str, String)]) -> Option<bool> {
     Some(started.1 == "yes")
 }
 
+/// Whether the TPM proved it is genuine, with an EK certificate that
+/// chains to its maker's CA through proved code, or needs not, being
+/// inside the processor ([`tpm::may_be_a_chip`]).
+fn tpm_proven(argument: u64, fields: &[(&'static str, String)]) -> bool {
+    let proven = fields
+        .iter()
+        .any(|(key, value)| *key == "ek-chain" && value == "proven");
+    proven || !tpm::may_be_a_chip(argument)
+}
+
 /// Shows whether the machine meets the minimums of each install mode, and
 /// how to fix each one it misses.
 fn show_verdict(screen: u64, verdict: &[(&'static str, String)]) {
-    let is_mode = |key: &str| key == "strict" || key == "no-iommu";
+    let is_mode = |key: &str| ["strict", "no-iommu", "unproven-tpm"].contains(&key);
     let modes: Vec<String> = verdict
         .iter()
         .filter(|(key, _)| is_mode(key))
@@ -257,10 +274,25 @@ fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPc
     let mut fields = probe::describe(&answers.map(Result::ok));
     let certificates = probe::certificate_questions().map(|question| tpm.read(&question).ok());
     fields.extend(probe::describe_certificates(&certificates));
+    fields.extend(endorsement_chain(&mut tpm));
     let answer = tpm.read(&probe::read_boot_pcrs()).ok();
     let pcrs = answer.as_deref().and_then(probe::boot_pcr_values);
     fields.extend(replay_fields(&log, pcrs.as_ref()));
     (fields, pcrs)
+}
+
+/// Whether the ECC P-256 EK certificate chains to the manufacturers' CAs
+/// (`ek-chain`, see [`tpm::chain_report`]), `unread` when the TPM did not
+/// answer, and the CA that issued one that does not (`ek-issuer`).
+fn endorsement_chain(tpm: &mut tpm::ReadOnly) -> Fields {
+    let (chain, issuer) = match tpm::read_certificate(|command| tpm.read(command)) {
+        Ok(Ok(der)) => tpm::chain_report(&der),
+        Ok(Err(reason)) => (reason, None),
+        Err(_) => ("unread", None),
+    };
+    let mut fields = Vec::from([("ek-chain", String::from(chain))]);
+    fields.extend(issuer.map(|issuer| ("ek-issuer", issuer)));
+    fields
 }
 
 /// The fields of a TPM that failed at `step`, with what the event `log`
@@ -304,8 +336,12 @@ fn replay_fields(
 /// How many times each measurement runs its operation.
 const TRIES: usize = 10_000;
 
-/// The cycle counter's rate and how long an empty system call takes, in
-/// nanoseconds; nothing on an architecture without a counter.
+/// How many account unlocks [`unlock`] times: one is milliseconds of work.
+const UNLOCKS: usize = 10;
+
+/// The cycle counter's rate and how long an empty system call and an
+/// account unlock take, in nanoseconds; nothing on an architecture without
+/// a counter.
 fn measure() -> Fields {
     let Some(rate) = measure::cycles_per_microsecond() else {
         return Vec::new();
@@ -316,7 +352,33 @@ fn measure() -> Fields {
     }) {
         fields.push(("syscall-ns", format!("{}", syscall.nanoseconds(rate))));
     }
+    if let Some(unlock) = unlock() {
+        fields.push(("unlock-ns", format!("{}", unlock.nanoseconds(rate))));
+    }
     fields
+}
+
+/// Times [`UNLOCKS`] key unwraps as an account unlock does them, at the
+/// cost a real account uses (Argon2id over the password, then the unwrap),
+/// of a throwaway record wrapped here under random values: no account is
+/// read. Nothing when the memory Argon2id needs is not there or an unwrap
+/// fails.
+fn unlock() -> Option<measure::Spread> {
+    use adkos_vault::{COST, KEY, WRAP_RANDOM};
+    let (mut password, mut machine) = ([0; 32], [0; 32]);
+    let (mut random, mut key) = ([0; WRAP_RANDOM], [0; KEY]);
+    for buffer in [&mut password[..], &mut machine, &mut random, &mut key] {
+        adkos_user::entropy(buffer).ok()?;
+    }
+    let name = "selftest";
+    let record = adkos_vault::wrap(name, &password, &machine, &random, &key, COST)?;
+    let mut unlocked = true;
+    let spread = measure::cycles_of(UNLOCKS, || {
+        let (password, record) = core::hint::black_box((&password, &record));
+        let key = adkos_vault::unlock(name, password, &machine, record, COST);
+        unlocked &= core::hint::black_box(key).is_ok();
+    })?;
+    unlocked.then_some(spread)
 }
 
 /// Adds each PCI function the kernel lists in `log` with its driver, the
@@ -419,15 +481,14 @@ fn stick(channel: u64) -> Option<Stick> {
 fn quiet_log() -> Result<Vec<u8>, Error> {
     let until = clock().saturating_add(MOST);
     let mut log = read_all(LOG)?;
-    while clock() < until {
+    loop {
         sleep(QUIET);
         let now = read_all(LOG)?;
-        if now.len() == log.len() && display_said(&now) {
+        if now.len() == log.len() && display_said(&now) || clock() >= until {
             return Ok(now);
         }
         log = now;
     }
-    Ok(log)
 }
 
 /// Whether `log` has the display driver's own line, or no display driver.

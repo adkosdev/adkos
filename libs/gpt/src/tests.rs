@@ -146,6 +146,7 @@ fn a_new_slot_gets_its_tries_and_then_falls_back() {
     slots[1] = new;
     assert_eq!(start(&mut slots), Some(1));
     slots[1] = slots[1].confirmed();
+    assert!(slots[1].successful && !slots[1].trying);
     for _ in 0..3 {
         assert_eq!(start(&mut slots), Some(1));
         assert_eq!(slots[1], Slot { tries: 1, ..new }.confirmed());
@@ -383,6 +384,65 @@ fn a_token_names_one_partition_and_is_never_zero() {
     assert_eq!(with([7; 16]).token(), 1);
 }
 
+/// A disk whose table lists up to two slots with these unique GUIDs and
+/// attributes.
+fn slot_disk(slots: &[([u8; 16], u64)]) -> Memory {
+    let mut disk = memory();
+    let mut entries = vec![0; 128 * 128];
+    let ranges = [(64, 127), (128, 191)];
+    for (index, ((unique, attributes), range)) in slots.iter().zip(ranges).enumerate() {
+        entry(&mut entries, index, SLOT, *unique, range, *attributes).unwrap();
+    }
+    for (chunk, block) in entries.chunks(BLOCK).zip(&mut disk.0[2..]) {
+        block.copy_from_slice(chunk);
+    }
+    reseal_primary(&mut disk, DISK - 1, DISK - 34);
+    disk.0[usize::try_from(DISK - 1).unwrap()][0] ^= 1;
+    disk
+}
+
+#[test]
+fn only_the_one_slot_on_trial_with_the_token_is_confirmed() {
+    let slot = Slot {
+        priority: 2,
+        tries: 2,
+        successful: false,
+        trying: true,
+    };
+    let required = 1;
+    let on_trial = slot.attributes(required);
+    let confirmed = slot.confirmed().attributes(required);
+    let other = [1; 16];
+    // Halves that differ, so the token is not the one `other` gets.
+    let mut unique = [5; 16];
+    unique[0] = 6;
+    let cases = [
+        (vec![(other, 0), (unique, on_trial)], Some(1)),
+        (vec![(unique, confirmed)], None),
+        (vec![(other, on_trial)], None),
+        (vec![(unique, confirmed), (unique, on_trial)], None),
+    ];
+    let token = super::Partition {
+        kind: SLOT,
+        unique,
+        first: 0,
+        last: 0,
+        attributes: 0,
+    }
+    .token();
+    for (slots, expected) in cases {
+        let mut disk = slot_disk(&slots);
+        let mut buffer = vec![0; super::TABLE_BUFFER];
+        let table = super::Table::load(&mut disk, &mut buffer).unwrap();
+        let found = table.confirmation(token);
+        assert_eq!(found.map(|(index, _)| index), expected, "{slots:?}");
+        if let Some((_, attributes)) = found {
+            assert_eq!(attributes, confirmed);
+        }
+        assert_eq!(table.confirmation(0), None);
+    }
+}
+
 #[test]
 fn finds_partitions_by_kind() {
     let mut disk = memory();
@@ -460,6 +520,48 @@ fn device_path_nodes_end_or_move_on() {
     }
 }
 
+/// The header at `at` of a path in `bytes`, if it fits.
+fn header_in(bytes: &[u8], at: usize) -> Option<[u8; 4]> {
+    bytes.get(at..at.checked_add(4)?)?.try_into().ok()
+}
+
+#[test]
+fn a_device_path_is_measured_up_to_its_end_node() {
+    use super::device_path::len;
+    let path = [1, 1, 6, 0, 0, 0, 2, 1, 4, 0, 0x7f, 0xff, 4, 0];
+    assert_eq!(len(|at| header_in(&path, at)), Some(10));
+    assert_eq!(len(|at| header_in(&path[..12], at)), None);
+    assert_eq!(
+        len(|at| header_in(&[1, 1, 3, 0, 0x7f, 0xff, 4, 0], at)),
+        None
+    );
+}
+
+#[test]
+fn a_device_path_may_reach_but_not_pass_the_bound() {
+    use super::device_path::{MAX_LEN, len};
+    let path_of = |nodes: usize| {
+        let mut path: Vec<u8> = (0..nodes).flat_map(|_| [1, 1, 4, 0]).collect();
+        path.extend([0x7f, 0xff, 4, 0]);
+        path
+    };
+    let at_bound = path_of(MAX_LEN / 4);
+    assert_eq!(len(|at| header_in(&at_bound, at)), Some(MAX_LEN));
+    let past = path_of(MAX_LEN / 4 + 1);
+    assert_eq!(len(|at| header_in(&past, at)), None);
+    let mut asked = Vec::new();
+    let long_node = [1, 1, 0xff, 0xff];
+    let jumped = len(|at| {
+        asked.push(at);
+        Some(if at == 0 {
+            long_node
+        } else {
+            [0x7f, 0xff, 4, 0]
+        })
+    });
+    assert_eq!((jumped, asked), (None, vec![0]));
+}
+
 #[test]
 fn the_whole_disk_is_the_longest_strict_prefix() {
     use super::device_path::whole_disk;
@@ -474,4 +576,51 @@ fn the_whole_disk_is_the_longest_strict_prefix() {
     assert_eq!(whole_disk(partition, disks), Some(2));
     assert_eq!(whole_disk(partition, [(4, partition)]), None);
     assert_eq!(whole_disk::<u8>(partition, []), None);
+}
+
+fn backup(entries: u64, count: u32) -> Header {
+    Header {
+        current: DISK - 1,
+        alternate: 1,
+        first_usable: 34,
+        last_usable: DISK - 34,
+        entries,
+        count,
+        entry_size: 128,
+        size: 92,
+        entries_crc: 0,
+    }
+}
+
+#[test]
+fn a_backup_s_entries_may_touch_neither_the_usable_blocks_nor_its_header() {
+    let at = DISK - 1;
+    assert!(backup(DISK - 33, 128).laid_out_at(at));
+    assert!(!backup(DISK - 34, 128).laid_out_at(at));
+    assert!(!backup(34, 128).laid_out_at(at));
+    assert!(backup(DISK - 2, 0).laid_out_at(at));
+    assert!(!backup(at, 0).laid_out_at(at));
+}
+
+#[test]
+fn a_copy_is_told_apart_by_exact_bounds() {
+    let last = DISK - 1;
+    let after = backup(DISK - 33, 128);
+    let mut before = backup(2, 128);
+    before.alternate = last;
+    assert!(after.is_copy_at(last, 1, last));
+    assert!(!backup(DISK - 34, 128).is_copy_at(last, 1, last));
+    assert!(before.is_copy_at(1, last, last));
+    let mut touching = before;
+    touching.entries = touching.first_usable;
+    assert!(!touching.is_copy_at(1, last, last));
+    let mut overrunning = after;
+    overrunning.last_usable = last;
+    overrunning.entries = last + 1;
+    assert!(!overrunning.is_copy_at(last, 1, last));
+    let mut same = after;
+    same.alternate = last;
+    assert!(same.is_copy_at(last, last, last));
+    assert_eq!(after.repaired_entries(last, last), Some(DISK - 33));
+    assert_eq!(after.repaired_entries(1, last), Some(2));
 }

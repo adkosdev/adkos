@@ -119,3 +119,9 @@ fn a_header_is_replaced_in_the_older_copy() {
     };
     assert_eq!(replace(&last, b"next"), None);
 }
+
+#[test]
+fn the_two_copies_fill_the_area() {
+    assert_eq!(2 * COPY, SECTORS * SECTOR);
+    assert_eq!(COPY % SECTOR, 0);
+}

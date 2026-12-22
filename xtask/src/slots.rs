@@ -9,11 +9,13 @@ use crate::build::{INITRD_PATH, KERNEL_PATH, LOADER_PATH, RELEASE_PATH, SIGNATUR
 
 const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
 const KERNEL_AT: usize = 4096;
-/// The unique GUIDs of an installed test disk's partitions, in order.
+/// The unique GUIDs of an installed test disk's partitions, in order. The
+/// two slots' GUIDs differ where their boot tokens look, so a boot from one
+/// is confirmed on that one.
 const INSTALLED_UNIQUE: [[u8; 16]; 5] = [
     *b"adkos-part-esp\0\0",
-    *b"adkos-part-slota",
-    *b"adkos-part-slotb",
+    *b"adkos-slota-part",
+    *b"adkos-slotb-part",
     *b"adkos-part-stage",
     *b"adkos-part-data\0",
 ];
@@ -37,7 +39,29 @@ pub fn image(esp: &Path) -> Result<Vec<u8>> {
         image.extend_from_slice(part);
         image.resize(image.len().next_multiple_of(BLOCK), 0);
     }
+    fits_half_a_slot(image.len())?;
     Ok(image)
+}
+
+/// The size of the slot the installer makes, in bytes.
+const SLOT_BYTES: u64 = installed::SLOT_BLOCKS * BLOCK as u64;
+/// Half of it.
+const HALF_A_SLOT: u64 = SLOT_BYTES / 2;
+
+/// Refuses a slot image larger than half of the slot the installer makes,
+/// so a base that grows is noticed long before it no longer fits the slots
+/// of machines already installed.
+pub fn fits_half_a_slot(bytes: usize) -> Result {
+    if u64::try_from(bytes)? > HALF_A_SLOT {
+        return Err(format!(
+            "the base slot image takes {} MiB, over half of a {} MiB slot; \
+             see the base slots in docs/installer.md",
+            bytes.div_ceil(1 << 20),
+            SLOT_BYTES >> 20
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Where the loader starts in a slot `image`.
@@ -92,7 +116,7 @@ impl Disk for File {
 /// system partition with the FAT32 image of `esp`, base slot A holding the
 /// base built in `esp` and confirmed, an empty slot B, an empty staging
 /// partition, and the data partition holding `volume`. Slots are as large as
-/// the base, not the 256 MiB the installer gives them, to keep test disks
+/// the base, not the 1 GiB the installer gives them, to keep test disks
 /// small; the file is sparse.
 pub fn write_installed_disk(path: &Path, esp: &Path, volume: &[u8]) -> Result {
     write_disk(path, esp, Some(volume))
@@ -323,12 +347,7 @@ impl Disk for Sparse {
 
 pub fn states(path: &Path) -> Result<Vec<Slot>> {
     let bytes = fs::read(path)?;
-    let mut disk = File(
-        bytes
-            .chunks_exact(BLOCK)
-            .map(|chunk| chunk.try_into().unwrap_or([0; BLOCK]))
-            .collect(),
-    );
+    let mut disk = File(bytes.as_chunks::<BLOCK>().0.to_vec());
     let mut buffer = vec![0; TABLE_BUFFER];
     let table = Table::load(&mut disk, &mut buffer).ok_or("invalid slot table")?;
     Ok(table
@@ -339,12 +358,7 @@ pub fn states(path: &Path) -> Result<Vec<Slot>> {
 
 pub fn set(path: &Path, index: usize, slot: Slot) -> Result {
     let bytes = fs::read(path)?;
-    let mut disk = File(
-        bytes
-            .chunks_exact(BLOCK)
-            .map(|chunk| chunk.try_into().unwrap_or([0; BLOCK]))
-            .collect(),
-    );
+    let mut disk = File(bytes.as_chunks::<BLOCK>().0.to_vec());
     let mut buffer = vec![0; TABLE_BUFFER];
     let mut table = Table::load(&mut disk, &mut buffer).ok_or("invalid slot table")?;
     let partition = table.partition(index).ok_or("no such slot")?;
@@ -394,12 +408,7 @@ mod tests {
 
         fn table(&self) -> Result<(Vec<u8>, Vec<Partition>)> {
             let bytes = fs::read(self.disk())?;
-            let mut disk = File(
-                bytes
-                    .chunks_exact(BLOCK)
-                    .map(|chunk| chunk.try_into().unwrap_or([0; BLOCK]))
-                    .collect(),
-            );
+            let mut disk = File(bytes.as_chunks::<BLOCK>().0.to_vec());
             let mut buffer = vec![0; TABLE_BUFFER];
             let table = Table::load(&mut disk, &mut buffer).ok_or("invalid table")?;
             let partitions = (0..5).filter_map(|index| table.partition(index)).collect();
@@ -463,6 +472,21 @@ mod tests {
         assert_eq!(&bytes[start(slot_a)..start(slot_a) + 16], MAGIC);
         assert_eq!(bytes[start(data)..start(data) + volume.len()], volume);
         Ok(())
+    }
+
+    #[test]
+    fn each_slot_of_an_installed_disk_has_its_own_boot_token() {
+        let token = |unique| {
+            Partition {
+                kind: SLOT,
+                unique,
+                first: 0,
+                last: 0,
+                attributes: 0,
+            }
+            .token()
+        };
+        assert_ne!(token(INSTALLED_UNIQUE[1]), token(INSTALLED_UNIQUE[2]));
     }
 
     #[test]
@@ -533,5 +557,13 @@ mod tests {
         assert!(!left.windows(8).any(|window| window == b"FAT32   "));
         assert_eq!(left[start(&partitions[4])], 7);
         Ok(())
+    }
+
+    #[test]
+    fn a_slot_image_may_take_half_a_slot_and_no_more() {
+        let half = usize::try_from(HALF_A_SLOT).unwrap();
+        assert!(fits_half_a_slot(half).is_ok());
+        let error = fits_half_a_slot(half + 1).unwrap_err().to_string();
+        assert!(error.contains("over half of a 1024 MiB slot"), "{error}");
     }
 }

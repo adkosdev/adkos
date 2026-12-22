@@ -1,6 +1,8 @@
 //! The values PCRs 0 to 7 end with when every SHA-256 digest of the TPM
 //! event log is extended into them in turn, so a report can say whether the
 //! log the firmware handed over accounts for what the TPM holds.
+//!
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 
 use alloc::vec::Vec;
 

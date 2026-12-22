@@ -1,0 +1,40 @@
+# GitHub-hosted runner (free and unlimited in a public repository).
+# See docs/runner.md.
+#
+# It only reads, through the API, the runs of ci-full and what their jobs
+# left behind; it checks out the scripts and runs no other code.
+name: weekly-count
+
+# Once a week: how many timing measurements were repeated and how many runs
+# failed in the merge queue, in the log and in the summary of the run.
+on:
+  schedule:
+    # Off the hour: GitHub delays or drops scheduled runs at busy times.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+
+concurrency:
+  group: weekly-count
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      # `shell: bash` makes a failed count fail the step despite the pipe.
+      - shell: bash
+        run: >-
+          node --input-type=module -e
+          'import { main } from "./.github/scripts/weekly-count.mjs"; await main();'
+          | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

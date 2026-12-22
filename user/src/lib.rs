@@ -1,3 +1,8 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 
 extern crate alloc;
@@ -13,7 +18,6 @@ pub mod input;
 pub mod install;
 pub mod lane;
 pub mod measure;
-pub mod nvme;
 pub mod protocol;
 pub mod report;
 pub mod screen;
@@ -24,16 +28,16 @@ pub mod virtio;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use adkos_abi::map;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    Error, FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call, display,
-    pressure, process, queue, rights,
+    Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call,
+    display, pressure, process, queue, rights,
 };
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
-use arch::enter;
-pub use arch::{NAME as ARCH, privileged, read_kernel, write_code};
+pub use arch::{Fault, NAME as ARCH, barrier, fault};
 
 #[macro_export]
 macro_rules! entry {
@@ -50,6 +54,24 @@ struct Queue([AtomicU64; queue::WORDS]);
 
 static QUEUE: Queue = Queue([const { AtomicU64::new(0) }; queue::WORDS]);
 static PLACED: AtomicBool = AtomicBool::new(false);
+static ENTRIES: AtomicU64 = AtomicU64::new(0);
+
+/// How many times this process entered the kernel through a system call,
+/// which test mode's measurements read. A process has one thread, so the
+/// count is kept without a locked instruction.
+#[must_use]
+pub fn kernel_entries() -> u64 {
+    ENTRIES.load(Ordering::Relaxed)
+}
+
+/// Enters the kernel with system call `number`, counting the entry.
+fn enter(number: u64, arguments: [u64; 4]) -> u64 {
+    ENTRIES.store(
+        ENTRIES.load(Ordering::Relaxed).wrapping_add(1),
+        Ordering::Relaxed,
+    );
+    arch::enter(number, arguments)
+}
 
 fn syscall(number: u64, arguments: [u64; 4]) -> u64 {
     if number == call::EXIT {
@@ -109,8 +131,28 @@ fn word(index: u64) -> &'static AtomicU64 {
     &QUEUE.0[usize::try_from(index).unwrap_or(0)]
 }
 
-pub fn checked(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
+fn checked(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
     Error::decode(syscall(number, arguments))
+}
+
+/// Makes system call `number` with `arguments` as they are, for test
+/// programs that check how the kernel answers calls the safe functions here
+/// never make.
+///
+/// # Safety
+///
+/// Memory the call writes, frees or unmaps must be the caller's alone: no
+/// reference to it may be live, and no runtime value (the heap, a `Dma`,
+/// `Shared`, `Registers` or `Framebuffer`) may still use it. The kernel
+/// checks that an address is mapped, not that changing what is there leaves
+/// this process sound.
+pub unsafe fn raw_call(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
+    checked(number, arguments)
+}
+
+/// Creates `pages` of shared memory and returns its handle, unmapped.
+pub fn share(pages: u64) -> Result<u64, Error> {
+    checked(call::SHARE, [pages, 0, 0, 0])
 }
 
 pub fn exit(code: u64) -> ! {
@@ -259,14 +301,14 @@ fn launch(number: u64, launcher: u64, bytes: &[u8], options: &Options<'_>) -> Re
         handles: (address_of(options.handles), options.handles.len() as u64),
         quota: options.quota,
     };
-    let words = launch.words();
+    let options = launch.encode();
     let pair = checked(
         number,
         [
             launcher,
             address(bytes),
             bytes.len() as u64,
-            address_of(&words),
+            address(&options),
         ],
     )?;
     Ok(Child {
@@ -281,6 +323,24 @@ pub fn load(launcher: u64, image: &[u8], options: &Options<'_>) -> Result<Child,
 
 pub fn spawn(launcher: u64, name: &str, options: &Options<'_>) -> Result<Child, Error> {
     launch(call::SPAWN, launcher, name.as_bytes(), options)
+}
+
+/// Why a program did not start, and what to type instead.
+#[must_use]
+pub const fn unstarted(error: Error) -> &'static str {
+    match error {
+        Error::NotFound => {
+            "no program of that name may be run from the boot archive; give the path of a signed one"
+        }
+        Error::AccessDenied => "the program's signature does not verify, so it does not run",
+        Error::NoMemory => {
+            "the shell has too little memory or too few handles left to lend; end a program or ask for less memory"
+        }
+        Error::BadAddress | Error::BadCall | Error::WrongObject => {
+            "the program is not a valid adkos program"
+        }
+        _ => "the launcher could not start it",
+    }
 }
 
 pub fn arguments(start: u64, buffer: &mut [u8]) -> Result<&str, Error> {
@@ -410,11 +470,29 @@ pub fn port_write(handle: u64, offset: u64, value: u32, width: u64) -> Result<u6
 #[derive(Debug)]
 pub struct Dma {
     base: *mut u8,
-    pub len: usize,
-    pub physical: u64,
+    len: usize,
+    physical: u64,
 }
 
 impl Dma {
+    /// How many bytes are mapped.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether no byte is mapped, which `allocate` never gives.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The address a device uses for the first byte.
+    #[must_use]
+    pub const fn physical(&self) -> u64 {
+        self.physical
+    }
+
     /// The address a device uses for byte `offset` of this memory, or
     /// `BadAddress` when `offset` lies past its end.
     pub fn bus(&self, offset: usize) -> Result<u64, Error> {
@@ -428,7 +506,7 @@ impl Dma {
         let mut physical = 0_u64;
         let address = checked(
             call::MAP,
-            [handle, pages, (&raw mut physical).addr() as u64, 0],
+            [handle, pages, (&raw mut physical).addr() as u64, map::DMA],
         )?;
         Ok(Self {
             base: core::ptr::with_exposed_provenance_mut(
@@ -514,7 +592,10 @@ impl Shared {
 
     pub fn map(handle: u64) -> Result<Self, Error> {
         let mut pages = 0_u64;
-        let address = checked(call::MAP, [handle, 0, (&raw mut pages).addr() as u64, 0])?;
+        let address = checked(
+            call::MAP,
+            [handle, 0, (&raw mut pages).addr() as u64, map::MEMORY],
+        )?;
         Ok(Self {
             base: core::ptr::with_exposed_provenance(
                 usize::try_from(address).map_err(|_| Error::BadAddress)?,
@@ -633,7 +714,8 @@ impl<const N: usize> core::fmt::Write for Text<N> {
 struct Kernel;
 
 #[cfg(not(test))]
-impl adkos_heap::Source for Kernel {
+// SAFETY: ALLOCATE maps `count` fresh, page-aligned, writable pages into this process alone, which stay until FREE.
+unsafe impl adkos_heap::Source for Kernel {
     fn pages(&mut self, count: usize) -> Option<core::ptr::NonNull<u8>> {
         let address = checked(call::ALLOCATE, [u64::try_from(count).ok()?, 0, 0, 0]).ok()?;
         core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(
@@ -689,17 +771,13 @@ unsafe impl<S: adkos_heap::Source> core::alloc::GlobalAlloc for Global<S> {
 #[global_allocator]
 static HEAP: Global<Kernel> = Global::new(Kernel);
 
-pub fn barrier() {
-    core::sync::atomic::fence(Ordering::SeqCst);
-}
-
 #[derive(Debug)]
 pub struct Framebuffer {
     base: *mut u32,
-    pub width: usize,
-    pub height: usize,
-    pub stride: usize,
-    pub format: u64,
+    width: usize,
+    height: usize,
+    stride: usize,
+    format: u64,
 }
 
 static MAPPED: AtomicBool = AtomicBool::new(false);
@@ -717,8 +795,9 @@ impl Framebuffer {
         if MAPPED.swap(true, Ordering::AcqRel) {
             return Err(Error::AccessDenied);
         }
-        let address = usize::try_from(checked(call::MAP, [handle, 0, 0, 0])?)
-            .map_err(|_| Error::BadAddress)?;
+        let mapped = checked(call::MAP, [handle, 0, 0, map::DISPLAY])
+            .and_then(|address| usize::try_from(address).map_err(|_| Error::BadAddress));
+        let address = mapped.inspect_err(|_| MAPPED.store(false, Ordering::Release))?;
         Ok(Self {
             base: core::ptr::with_exposed_provenance_mut(address),
             width,
@@ -726,6 +805,22 @@ impl Framebuffer {
             stride,
             format,
         })
+    }
+
+    #[must_use]
+    pub const fn width(&self) -> usize {
+        self.width
+    }
+
+    #[must_use]
+    pub const fn height(&self) -> usize {
+        self.height
+    }
+
+    /// The pixel format, one of `display`'s.
+    #[must_use]
+    pub const fn format(&self) -> u64 {
+        self.format
     }
 
     fn pixel(&self, x: usize, y: usize) -> Option<*mut u32> {
@@ -740,24 +835,14 @@ impl Framebuffer {
         }
     }
 
-    /// Moves the pixel rows in `area` up by `rows` and paints the rows left
-    /// free at the bottom of `area` in `fill`. Rows outside `area` are kept.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "rows and offsets stay within the height, and height * stride pixels are mapped"
-    )]
-    pub fn scroll(&mut self, area: core::ops::Range<usize>, rows: usize, fill: u32) {
-        let end = area.end.min(self.height);
-        let start = area.start.min(end);
-        let rows = rows.min(end - start);
-        let kept = (end - start - rows) * self.stride;
-        let to = self.base.wrapping_add(start * self.stride);
-        let from = self.base.wrapping_add((start + rows) * self.stride);
-        // SAFETY: the kernel mapped stride * height pixels at `base`; both ranges lie inside it and `copy` allows overlap.
-        unsafe { core::ptr::copy(from, to, kept) };
-        for y in end - rows..end {
-            for x in 0..self.width {
-                self.set(x, y, fill);
+    /// Writes `pixels` from `x`, `y` rightwards, dropping those past the
+    /// right edge, with one bounds check for the whole row.
+    pub fn set_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+        let count = pixels.len().min(self.width.saturating_sub(x));
+        if let (Some(start), Some(pixels)) = (self.pixel(x, y), pixels.get(..count)) {
+            for (offset, &color) in pixels.iter().enumerate() {
+                // SAFETY: the kernel mapped stride * height writable pixels at `base` and checked that stride >= width, so the row from `x` holds `count` of them.
+                unsafe { start.wrapping_add(offset).write_volatile(color) };
             }
         }
     }
@@ -779,7 +864,10 @@ pub struct Registers {
 impl Registers {
     pub fn map(handle: u64) -> Result<Self, Error> {
         let mut size = 0_u64;
-        let address = checked(call::MAP, [handle, 0, (&raw mut size).addr() as u64, 0])?;
+        let address = checked(
+            call::MAP,
+            [handle, 0, (&raw mut size).addr() as u64, map::REGISTERS],
+        )?;
         let convert = |value: u64| usize::try_from(value).map_err(|_| Error::BadAddress);
         Ok(Self {
             base: core::ptr::with_exposed_provenance_mut(convert(address)?),
@@ -861,6 +949,50 @@ pub fn clock() -> u64 {
 #[must_use]
 pub fn deadline(after: u64) -> u64 {
     clock().saturating_add(after)
+}
+
+/// The most a wait for a device counts between two looks, in milliseconds.
+const LONGEST_STEP: u64 = 100;
+
+/// The time limit of a wait for a device, counted in the waiter's own
+/// steps: between two looks it counts at most 100 ms. A clock
+/// that jumped, because the machine stood still or its host ran other work,
+/// costs the wait one step instead of its whole limit, so the device still
+/// gets time to answer once the machine runs again.
+#[derive(Clone, Copy, Debug)]
+pub struct Patience {
+    left: u64,
+    last: u64,
+}
+
+impl Patience {
+    /// A wait of `limit` milliseconds, from now.
+    #[must_use]
+    pub fn new(limit: u64) -> Self {
+        Self::starting(limit, clock())
+    }
+
+    /// A wait of `limit` milliseconds from the clock reading `now`.
+    const fn starting(limit: u64, now: u64) -> Self {
+        Self {
+            left: limit,
+            last: now,
+        }
+    }
+
+    /// Counts the time since the last look, at most one step, and says
+    /// whether the wait has used up its limit.
+    pub fn ran_out(&mut self) -> bool {
+        self.ran_out_at(clock())
+    }
+
+    /// As [`Self::ran_out`], with the clock reading `now`.
+    fn ran_out_at(&mut self, now: u64) -> bool {
+        let spent = now.saturating_sub(self.last).min(LONGEST_STEP);
+        self.last = now;
+        self.left = self.left.saturating_sub(spent);
+        self.left == 0
+    }
 }
 
 pub fn entropy(buffer: &mut [u8]) -> Result<u64, Error> {

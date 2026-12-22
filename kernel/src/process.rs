@@ -1,6 +1,9 @@
 //! Processes and the system that runs them: the objects a handle can name,
 //! the quotas charged to each process, the system call entry and handle
 //! checks. Each group of system calls lives in a module of its own.
+//!
+//! Attack: `mutants kernel/src/process.rs`,
+//! `kernel/src/process/proofs.rs::check_grants_only_held_rights`
 
 use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;
@@ -13,28 +16,37 @@ pub use adkos_abi::{
     MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
+use zeroize::{Zeroize, Zeroizing};
 
+mod audit;
 mod calls;
 mod collect;
 mod handles;
 mod ipc;
 mod launch;
 mod memory;
+mod processes;
 mod query;
 
+use audit::Quiet;
 use handles::Table;
+
+use crate::lock::{Locks, Rank, Ranked};
+pub use processes::MAX_PROCESSES;
+use processes::Processes;
 
 use crate::speculation;
 
 /// The first id of a process the shell launches; lower ids are the base's.
 pub(crate) const FIRST_LAUNCHED: u32 = 100;
-/// Kernel heap bytes that one handle of a quota can take at most: its slot
-/// and its place in a wait list, both arrays that grow by doubling and leave
-/// their old blocks in the kernel heap, and its share of a channel or exit.
+/// Kernel heap bytes that one handle of a quota can take at most: its slot,
+/// its place in a wait list and on the waited channel end's list of waiters,
+/// arrays that grow by doubling and leave their old blocks in the kernel
+/// heap, and its share of a channel or exit.
 const HANDLE_BYTES: u64 = 768;
-/// Kernel heap bytes that one queued message takes: a body that always
+/// Kernel heap bytes that one message slot takes: a body that always
 /// holds `MAX_MESSAGE` bytes, so every body reuses blocks of one size, and
-/// its place in an inbox.
+/// its place in an inbox or among its sender's spare slots.
 const MESSAGE_BYTES: u64 = MAX_MESSAGE as u64 + 256;
 /// Kernel bytes that one process takes at most: its records and its 96 KiB
 /// kernel stack (384 KiB under KASAN, whose test builds may run short).
@@ -55,6 +67,26 @@ pub const fn kernel_pages(quota: Quota) -> u64 {
         .saturating_mul(PROCESS_BYTES);
     let bytes = handles.saturating_add(messages).saturating_add(processes);
     bytes.div_ceil(PAGE_BYTES)
+}
+
+/// Pages of the stack each process starts with.
+pub const USER_STACK_PAGES: u64 = 32;
+
+/// Page table roots of one address space: its own and, under page table
+/// isolation, the user root.
+const ROOT_PAGES: u64 = 2;
+
+/// Budget pages that always start a process whose loaded image spans
+/// `image_pages`: the image, its stack, the most page tables both can add
+/// wherever they are placed, and the roots. A smaller budget may still
+/// start it, on a placement that needs fewer tables.
+#[must_use]
+pub const fn start_pages(image_pages: u64) -> u64 {
+    image_pages
+        .saturating_add(USER_STACK_PAGES)
+        .saturating_add(tables_for(image_pages))
+        .saturating_add(tables_for(USER_STACK_PAGES))
+        .saturating_add(ROOT_PAGES)
 }
 
 /// Pages no charge may take, kept for the kernel itself.
@@ -102,7 +134,7 @@ pub fn pressure_level(used: u64, budget: u64, free: u64) -> u64 {
         pressure::NONE
     }
 }
-const RUNNABLE: [&str; 4] = ["hello", "fault", "shout", "fetch"];
+const RUNNABLE: &[&str] = &["hello", "fault", "shout", "fetch", "crowd"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Object {
@@ -164,6 +196,8 @@ pub struct Stats {
     pub free_kib: u64,
     pub ticks: u64,
     pub usage: (u64, u64),
+    /// The CPUs whose time `usage` counts, busy and idle, in milliseconds.
+    pub cpus: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,6 +241,19 @@ type Handle = handles::Entry<Object>;
 
 pub trait UserAccess {
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>>;
+    /// Fills `buffer` from user memory at `address`; false, with `buffer`
+    /// in any state, if any of it is not readable user memory. Override it
+    /// to read without allocating.
+    fn read_into(&mut self, address: u64, buffer: &mut [u8]) -> bool {
+        let Some(bytes) = self.read(address, buffer.len()) else {
+            return false;
+        };
+        let read = bytes.len() == buffer.len();
+        if read {
+            buffer.copy_from_slice(&bytes);
+        }
+        read
+    }
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool;
     /// Copies `bytes` into the frame at `physical` from `offset`; they fit.
     fn write_frame(&mut self, physical: u64, offset: u64, bytes: &[u8]);
@@ -254,15 +301,50 @@ pub enum Outcome {
 
 type Owner = (u32, u64);
 
-/// The messages waiting at one end of a channel, a list so that a drained
-/// inbox keeps no buffer.
+/// The messages waiting at one end of a channel, or a process's spare
+/// message slots: a list, so that a drained inbox keeps no buffer and a
+/// slot moves between lists without the kernel heap.
 type Inbox = LinkedList<Message>;
 
+/// A queued message. Its bytes are wiped when it is dropped, received or
+/// not, so a secret it carried is not left in the kernel's freed heap.
 #[derive(Debug)]
 struct Message {
     bytes: Vec<u8>,
     handle: Option<Handle>,
     sender: Option<Owner>,
+}
+
+impl Message {
+    /// An empty slot with room for the longest message.
+    fn slot() -> Self {
+        Self {
+            bytes: Vec::with_capacity(MAX_MESSAGE),
+            handle: None,
+            sender: None,
+        }
+    }
+
+    /// Wipes the body and forgets the handle and sender, keeping the room.
+    fn wipe(&mut self) {
+        self.bytes.as_mut_slice().zeroize();
+        self.bytes.clear();
+        self.handle = None;
+        self.sender = None;
+    }
+}
+
+/// Takes the first message of `list` as a list of its own, so that it can
+/// move to another list without freeing or allocating.
+fn take_first(list: &mut Inbox) -> Inbox {
+    let rest = list.split_off(list.len().min(1));
+    core::mem::replace(list, rest)
+}
+
+impl Drop for Message {
+    fn drop(&mut self) {
+        self.bytes.as_mut_slice().zeroize();
+    }
 }
 
 /// Each queued message is a heap block of its own, so an inbox that drains
@@ -271,6 +353,9 @@ struct Message {
 struct Channel {
     inbox: [Inbox; 2],
     references: [usize; 2],
+    /// The processes waiting on each end, each once, so a message wakes
+    /// them without looking at any other waiter.
+    waiters: [Vec<u32>; 2],
 }
 
 /// Puts `value` in the first empty slot of `slots`, or in a new one, and
@@ -295,6 +380,15 @@ const fn peer(end: usize) -> usize {
 
 #[expect(clippy::indexing_slicing, reason = "a channel end is 0 or 1")]
 impl Channel {
+    /// The soonest expiry of a handle travelling in either inbox.
+    fn next_expiry(&self) -> Option<u64> {
+        self.inbox
+            .iter()
+            .flatten()
+            .filter_map(|message| message.handle.map(|(_, _, until)| until))
+            .min()
+    }
+
     /// The messages waiting to be received at `end`.
     fn inbox(&self, end: usize) -> &Inbox {
         &self.inbox[end]
@@ -307,6 +401,10 @@ impl Channel {
     /// The handles that still name `end`.
     fn references(&mut self, end: usize) -> &mut usize {
         &mut self.references[end]
+    }
+
+    fn waiters_mut(&mut self, end: usize) -> &mut Vec<u32> {
+        &mut self.waiters[end]
     }
 
     /// Whether no handle names the end that sends to `end`.
@@ -330,8 +428,8 @@ struct Launched {
 /// `used <= budget` except after [`System::admit`] reports that it does not
 /// hold. `admit` checks the sum in debug builds.
 #[derive(Debug)]
-struct Process {
-    handles: Table<Object>,
+struct Process<L: Locks> {
+    handles: Ranked<L, Table<Object>>,
     /// Every page charged: `lent`, `owned` and `overhead`.
     used: u64,
     /// Pages charged that lie outside the address space: shared memory it
@@ -345,7 +443,11 @@ struct Process {
     /// image, its stack and its device's IOMMU tables, as last counted by
     /// `admit`.
     overhead: u64,
+    /// Messages it may still send.
     messages: u64,
+    /// Slots of messages it sent that were received, kept for its next
+    /// sends so that sending does not allocate; never more than `messages`.
+    spare: Inbox,
     programs: u64,
     serial: u64,
     mapped: Vec<Mapping>,
@@ -355,9 +457,18 @@ struct Process {
     heap: BTreeMap<u64, u64>,
     queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
+    quiet: Quiet,
 }
 
-impl Process {
+impl<L: Locks> Process<L> {
+    /// Takes `count` from the messages it may send, and frees the spare
+    /// slots left without a message to carry.
+    fn lend_messages(&mut self, count: u64) {
+        self.messages = self.messages.saturating_sub(count);
+        let kept = usize::try_from(self.messages).unwrap_or(usize::MAX);
+        let _freed = self.spare.split_off(kept.min(self.spare.len()));
+    }
+
     fn check_charges(&self) {
         debug_assert_eq!(
             Some(self.used),
@@ -392,9 +503,9 @@ struct Exit {
 }
 
 #[derive(Debug, Default)]
-pub struct System {
-    processes: BTreeMap<u32, Process>,
-    channels: Vec<Option<Channel>>,
+pub struct System<L: Locks> {
+    processes: Processes<Process<L>>,
+    channels: Vec<Option<Ranked<L, Channel>>>,
     devices: Vec<(&'static str, Object)>,
     finished: BTreeMap<u32, Option<crate::UserRun>>,
     random: crate::random::Pool,
@@ -430,17 +541,22 @@ pub struct Machine {
     pub iommu: bool,
     /// Whether every IOMMU unit remaps interrupts, which DMA needs.
     pub remapping: bool,
+    /// The install mode the loader named (`adkos_bootinfo::BootInfo::mode`),
+    /// which `users` checks against the mode the TPM says the loader
+    /// measured, since a device answering for the TPM could say another.
+    pub mode: Option<u32>,
 }
 
 impl Machine {
-    /// A machine with a TPM if `tpm`, and an IOMMU and interrupt remapping
-    /// as [`crate::Platform::iommu`] reports them.
+    /// A machine with a TPM if `tpm`, an IOMMU and interrupt remapping
+    /// as [`crate::Platform::iommu`] reports them, installed in `mode`.
     #[must_use]
-    pub const fn new(tpm: bool, (iommu, remapping): (bool, bool)) -> Self {
+    pub const fn new(tpm: bool, (iommu, remapping): (bool, bool), mode: Option<u32>) -> Self {
         Self {
             tpm,
             iommu,
             remapping,
+            mode,
         }
     }
 }
@@ -457,11 +573,11 @@ struct Call<'a, U> {
     user: &'a mut U,
 }
 
-impl System {
+impl<L: Locks> System<L> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            processes: BTreeMap::new(),
+            processes: Processes::new(),
             channels: Vec::new(),
             devices: Vec::new(),
             finished: BTreeMap::new(),
@@ -489,20 +605,24 @@ impl System {
     }
 
     pub fn create(&mut self, id: u32, quota: Quota) -> bool {
-        if self.processes.contains_key(&id) {
+        if self.processes.contains_key(id) {
             return false;
         }
         self.serial = self.serial.saturating_add(1);
-        self.processes.insert(
+        let created = self.processes.insert(
             id,
             Process {
-                handles: Table::new(usize::try_from(quota.handles).unwrap_or(usize::MAX)),
+                handles: Ranked::new(
+                    Rank::Process,
+                    Table::new(usize::try_from(quota.handles).unwrap_or(usize::MAX)),
+                ),
                 used: 0,
                 lent: 0,
                 budget: quota.pages,
                 owned: 0,
                 overhead: 0,
                 messages: quota.messages,
+                spare: Inbox::new(),
                 programs: quota.programs,
                 serial: self.serial,
                 mapped: Vec::new(),
@@ -511,17 +631,18 @@ impl System {
                 heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
+                quiet: Quiet::new(),
             },
         );
-        true
+        created.is_ok()
     }
 
     pub fn grant(&mut self, id: u32, object: Object, rights: Rights) -> Option<u64> {
         let slot = self
             .processes
-            .get_mut(&id)?
+            .get_mut(id)?
             .handles
-            .insert((object, rights, FOREVER))?;
+            .with(|handles| handles.insert((object, rights, FOREVER)))?;
         self.retain(object);
         Some(slot)
     }
@@ -536,17 +657,21 @@ impl System {
         !self.doomed.is_empty()
     }
 
-    /// The channel `id`, unless it was freed.
-    fn channel_at(&self, id: usize) -> Option<&Channel> {
+    /// The lock of channel `id`, unless the channel was freed.
+    fn channel_lock(&self, id: usize) -> Option<&Ranked<L, Channel>> {
         self.channels.get(id).and_then(Option::as_ref)
     }
 
-    fn channel_at_mut(&mut self, id: usize) -> Option<&mut Channel> {
-        self.channels.get_mut(id).and_then(Option::as_mut)
+    /// Runs `work` on channel `id` under its lock, unless it was freed.
+    fn with_channel<R>(&self, id: usize, work: impl FnOnce(&mut Channel) -> R) -> Option<R> {
+        self.channel_lock(id).map(|channel| channel.with(work))
     }
 
     pub fn channel(&mut self) -> [Object; 2] {
-        let id = store(&mut self.channels, Channel::default());
+        let id = store(
+            &mut self.channels,
+            Ranked::new(Rank::Channel, Channel::default()),
+        );
         [
             Object::Channel { id, end: 0 },
             Object::Channel { id, end: 1 },
@@ -554,9 +679,9 @@ impl System {
     }
 
     pub fn remove(&mut self, id: u32) {
-        self.waiting.remove(&id);
-        if let Some(mut process) = self.processes.remove(&id) {
-            let objects: Vec<Object> = process.handles.drain().collect();
+        self.stop_waiting(id);
+        if let Some(process) = self.processes.remove(id) {
+            let objects: Vec<Object> = process.handles.with(|handles| handles.drain().collect());
             for object in objects {
                 self.release(object);
             }
@@ -593,7 +718,7 @@ impl System {
             .supervised
             .get_mut(&id)
             .filter(|supervision| killed && supervision.left > 0)?;
-        let process = self.processes.get_mut(&id)?;
+        let process = self.processes.get_mut(id)?;
         process.used = process.lent;
         (process.owned, process.overhead) = (0, 0);
         process.heap.clear();
@@ -610,12 +735,22 @@ impl System {
         Some((attempt, attempts))
     }
 
+    #[cfg(test)]
     pub fn freed(&mut self) -> Vec<u64> {
         core::mem::take(&mut self.freed)
     }
 
+    #[cfg(test)]
     pub fn wakes(&mut self) -> Vec<u32> {
         core::mem::take(&mut self.wakes)
+    }
+
+    /// Moves the processes to wake and the frames to free onto the ends of
+    /// `wakes` and `freed`. Each list keeps its room, so once warm a call
+    /// moves them without allocating.
+    pub fn move_events(&mut self, wakes: &mut Vec<u32>, freed: &mut Vec<u64>) {
+        wakes.append(&mut self.wakes);
+        freed.append(&mut self.freed);
     }
 
     pub fn watch(&mut self, id: u32) {
@@ -629,6 +764,18 @@ impl System {
     /// messages alone.
     pub const fn set_testing(&mut self, testing: bool) {
         self.testing = testing;
+    }
+
+    /// Whether the system is testing (see [`Self::set_testing`]).
+    #[must_use]
+    pub const fn testing(&self) -> bool {
+        self.testing
+    }
+
+    /// Audits an event of the caller (see [`audit::audit`]).
+    fn audit(&self, call: &mut Call<'_, impl UserAccess>, kind: &str, detail: fmt::Arguments<'_>) {
+        let quiet = self.processes.get(call.id).map(|process| &process.quiet);
+        audit::audit(call.user, (call.id, quiet), self.testing, kind, detail);
     }
 
     pub fn programs(&mut self, initrd: &'static [u8], keys: Option<adkos_keys::List<'static>>) {
@@ -667,8 +814,14 @@ impl System {
         self.loader = loader;
     }
 
+    /// Ends process `id` with `run`. Answers whether its end is told
+    /// elsewhere, so the caller prints no line for it: to the kernel's check
+    /// that watches it, or, outside test mode, to the parent that launched it
+    /// alone, so a parent cannot write one serial line per child it ends.
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {
-        if let Some(launched) = self.launched.remove(&id) {
+        let launched = self.launched.remove(&id);
+        let told_to_parent = launched.is_some() && !self.testing;
+        if let Some(launched) = launched {
             self.report(launched.exit, run.outcome);
             self.release(launched.channel);
             self.release(Object::Process { id: launched.exit });
@@ -680,7 +833,7 @@ impl System {
             self.repay(launched.parent, lent);
             if let Some(parent) = self
                 .processes
-                .get_mut(&launched.parent.0)
+                .get_mut(launched.parent.0)
                 .filter(|parent| parent.serial == launched.parent.1)
             {
                 parent.used = parent.used.saturating_add(kept.pages);
@@ -688,7 +841,7 @@ impl System {
             }
         }
         self.doomed.remove(&id);
-        let serial = self.processes.get(&id).map(|process| process.serial);
+        let serial = self.processes.get(id).map(|process| process.serial);
         self.remove(id);
         if let Some(serial) = serial {
             for process in self.processes.values_mut() {
@@ -697,10 +850,8 @@ impl System {
             self.notify(Object::Pressure { id, serial });
         }
         self.supervised.remove(&id);
-        self.finished
-            .get_mut(&id)
-            .map(|slot| *slot = Some(run))
-            .is_some()
+        let watched = self.finished.get_mut(&id).map(|slot| *slot = Some(run));
+        watched.is_some() || told_to_parent
     }
 
     pub fn finished(&mut self, id: u32) -> Option<crate::UserRun> {
@@ -716,9 +867,8 @@ impl System {
     #[must_use]
     pub fn held(&self, id: u32) -> Vec<Object> {
         self.processes
-            .get(&id)
-            .map(|process| process.handles.objects().collect())
-            .unwrap_or_default()
+            .get(id)
+            .map_or_default(|process| process.handles.with(|handles| handles.objects().collect()))
     }
 
     #[must_use]
@@ -739,19 +889,26 @@ impl System {
         needed: Rights,
         operation: &str,
     ) -> Result<(Object, Rights), Error> {
-        let id = call.id;
         let checked = self
             .processes
-            .get(&id)
+            .get(call.id)
             .ok_or(Error::BadHandle)
-            .and_then(|process| process.handles.check(handle, needed));
+            .and_then(|process| {
+                process
+                    .handles
+                    .with(|handles| handles.check(handle, needed))
+            });
         match checked {
-            Err(Error::AccessDenied) => call.user.audit(format_args!(
-                "process {id} denied {operation} on handle {handle}"
-            )),
-            Err(_) => call.user.audit(format_args!(
-                "process {id} used bad handle {handle} to {operation}"
-            )),
+            Err(Error::AccessDenied) => self.audit(
+                call,
+                "denied a handle",
+                format_args!("denied {operation} on handle {handle}"),
+            ),
+            Err(_) => self.audit(
+                call,
+                "used a bad handle",
+                format_args!("used bad handle {handle} to {operation}"),
+            ),
             Ok(_) => {}
         }
         checked
@@ -794,13 +951,14 @@ impl System {
     ) -> Result<u64, Error> {
         let (object, held) = self.check(call, handle, Rights::DUPLICATE, "duplicate")?;
         if !held.contains(rights) {
-            let id = call.id;
-            call.user
-                .audit(format_args!("process {id} denied widening handle {handle}"));
+            let detail = format_args!("denied widening handle {handle}");
+            self.audit(call, "denied a handle", detail);
             return Err(Error::AccessDenied);
         }
-        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
-        let slot = process.handles.duplicate(handle, rights, expires)?;
+        let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
+        let slot = process
+            .handles
+            .with(|handles| handles.duplicate(handle, rights, expires))?;
         self.expiry = self.expiry.min(expires);
         self.retain(object);
         Ok(slot)
@@ -808,29 +966,33 @@ impl System {
 
     fn expire(&mut self, call: &mut Call<'_, impl UserAccess>, now: u64) {
         let mut expired = Vec::new();
-        for (&id, process) in &mut self.processes {
+        let mut affected = Vec::new();
+        for (id, process) in self.processes.iter_mut() {
             let revoked = process
                 .mapped
                 .extract_if(.., |mapping| mapping.until <= now);
             process.revoked.extend(revoked);
-            let objects = process.handles.expire(now);
+            let objects = process.handles.with(|handles| handles.expire(now));
             if !objects.is_empty() {
-                let count = objects.len();
-                call.user
-                    .audit(format_args!("process {id} handles expired: {count}"));
+                let quiet = (id, Some(&process.quiet));
+                let detail = format_args!("handles expired: {}", objects.len());
+                audit::audit(call.user, quiet, self.testing, "had handles expire", detail);
             }
-            if (!objects.is_empty() || !process.revoked.is_empty())
-                && self.waiting.remove(&id).is_some()
-            {
-                self.wakes.push(id);
+            if !objects.is_empty() || !process.revoked.is_empty() {
+                affected.push(id);
             }
             expired.extend(objects);
+        }
+        for id in affected {
+            if self.stop_waiting(id) {
+                self.wakes.push(id);
+            }
         }
         let inboxes = self
             .channels
             .iter_mut()
             .flatten()
-            .flat_map(|channel| &mut channel.inbox);
+            .flat_map(|channel| &mut channel.get_mut().inbox);
         for message in inboxes.flatten() {
             if let Some((object, ..)) = message
                 .handle
@@ -848,27 +1010,28 @@ impl System {
     fn next_expiry(&self) -> u64 {
         let held = self.processes.values().flat_map(|process| {
             let mapped = process.mapped.iter().map(|mapping| mapping.until);
-            mapped.chain([process.handles.next_expiry()])
+            mapped.chain([process.handles.with(|handles| handles.next_expiry())])
         });
         let queued = self
             .channels
             .iter()
             .flatten()
-            .flat_map(|channel| channel.inbox.iter().flatten())
-            .filter_map(|message| message.handle.map(|(_, _, until)| until));
+            .filter_map(|channel| channel.with(|channel| channel.next_expiry()));
         held.chain(queued).fold(FOREVER, u64::min)
     }
 }
 
+#[expect(clippy::disallowed_types, reason = "a message may hold a secret")]
 fn read_message(
     call: &mut Call<'_, impl UserAccess>,
     address: u64,
     len: u64,
-) -> Result<Vec<u8>, Error> {
+) -> Result<Zeroizing<Vec<u8>>, Error> {
     usize::try_from(len)
         .ok()
         .filter(|&len| len <= MAX_MESSAGE)
         .and_then(|len| call.user.read(address, len))
+        .map(Zeroizing::new)
         .ok_or(Error::BadAddress)
 }
 

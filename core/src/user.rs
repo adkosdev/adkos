@@ -1,3 +1,6 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -5,20 +8,25 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
-use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAccess};
-use adkos_kernel::random::{Pool, Sources};
+use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, UserAccess};
+use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
-use crate::arch::{self, AddressSpace, Caching, LARGE, PAGE, Serial};
+use crate::arch::layout::KERNEL_HALF;
+use crate::arch::{self, AddressSpace, Arch, Caching, Cpu, LARGE, MAX_CPUS, PAGE, Serial, Timer};
 use crate::scheduler::{self, UserThread};
-use crate::sync::SpinLock;
+use crate::sync::{SpinLock, SpinLocks};
 
 const CODE_START: u64 = 1 << 32;
 const STACK_START: u64 = 1 << 46;
 const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
-const STACK_PAGES: u64 = 32;
+const STACK_PAGES: u64 = adkos_kernel::process::USER_STACK_PAGES;
 const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
+const _: () = assert!(Machine::X86_64.page_size().get() == PAGE);
+
+/// The kernel's records, each process behind a spin lock of its own.
+pub type System = adkos_kernel::process::System<SpinLocks>;
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
@@ -33,32 +41,35 @@ pub fn take_lock_cycles() -> Option<adkos_kernel::LockCycles> {
     TIME_LOCK.load(Ordering::Relaxed).then(|| LOCK_TIMES.take())
 }
 
-/// Adds a call that asked for the lock at `asked`, got it at `got` and let
-/// it go at `released`, in cycles.
-fn count_lock(asked: u64, got: u64, released: u64) {
-    LOCK_TIMES.count(got.wrapping_sub(asked), released.wrapping_sub(got));
+/// Adds a thread that a CPU ran `cycles` after it was woken, on the CPU
+/// that woke it when `same_cpu`.
+pub fn count_wake(cycles: u64, same_cpu: bool) {
+    LOCK_TIMES.count_wake(cycles, same_cpu);
+}
+
+/// Where a timed call stands as it asks for [`SYSTEM`]: its CPU, the heap
+/// allocations made there and the cycle counter. Interrupts stay off until
+/// [`count_call`], so the call stays on its CPU and only it allocates there.
+fn call_start() -> (usize, u64, u64) {
+    let cpu = Arch::cpu();
+    (cpu, crate::heap::allocations(cpu), Arch::timestamp())
+}
+
+/// Adds a call that started at `start`, got the lock at `got` and let it
+/// go at `released`, in cycles, with the allocations made since `start`.
+fn count_call((cpu, allocations, asked): (usize, u64, u64), got: u64, released: u64) {
+    let allocations = crate::heap::allocations(cpu).wrapping_sub(allocations);
+    LOCK_TIMES.count(
+        got.wrapping_sub(asked),
+        released.wrapping_sub(got),
+        allocations,
+    );
 }
 
 struct Access<'a> {
     space: &'a mut AddressSpace,
     device: Option<Pci>,
-    output: String,
-}
-
-struct Cpu;
-
-impl Sources for Cpu {
-    fn seed(&mut self) -> Option<u64> {
-        arch::hardware_seed()
-    }
-
-    fn random(&mut self) -> Option<u64> {
-        arch::hardware_random()
-    }
-
-    fn jitter(&mut self) -> u64 {
-        arch::jitter()
-    }
+    events: Events,
 }
 
 impl Access<'_> {
@@ -82,6 +93,10 @@ impl Access<'_> {
 impl UserAccess for Access<'_> {
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         self.space.read(address, len)
+    }
+
+    fn read_into(&mut self, address: u64, buffer: &mut [u8]) -> bool {
+        self.space.read_into(address, buffer)
     }
 
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
@@ -122,7 +137,8 @@ impl UserAccess for Access<'_> {
         let size = pages.checked_mul(PAGE)?;
         let align = if size >= LARGE { LARGE } else { PAGE };
         let (start, end) = (0..8)
-            .map(|_| random_page(CODE_START).next_multiple_of(align))
+            .filter_map(|_| random_page(CODE_START))
+            .map(|start| start.next_multiple_of(align))
             .find_map(|start| {
                 let end = start.checked_add(size)?;
                 self.space.free(start, end).then_some((start, end))
@@ -156,15 +172,20 @@ impl UserAccess for Access<'_> {
     }
 
     fn console(&mut self, process: u32, bytes: &[u8]) {
-        let _ = write!(self.output, "adkos: process {process} says ");
-        self.output.extend(bytes.iter().map(|&byte| {
+        let output = &mut self.events.output;
+        make_room(
+            output,
+            CONSOLE_PREFIX.saturating_add(bytes.len()).saturating_add(1),
+        );
+        let _ = write!(output, "adkos: process {process} says ");
+        output.extend(bytes.iter().map(|&byte| {
             if byte.is_ascii_graphic() || byte == b' ' {
                 char::from(byte)
             } else {
                 '?'
             }
         }));
-        self.output.push('\n');
+        output.push('\n');
     }
 
     fn log(&mut self, offset: u64, len: usize) -> Vec<u8> {
@@ -172,14 +193,17 @@ impl UserAccess for Access<'_> {
     }
 
     fn audit(&mut self, event: fmt::Arguments<'_>) {
-        let _ = writeln!(self.output, "adkos: audit {event}");
+        let line = alloc::format!("adkos: audit {event}\n");
+        make_room(&mut self.events.output, line.len());
+        self.events.output.push_str(&line);
     }
 
     fn stats(&mut self) -> Stats {
         Stats {
             free_kib: (crate::free_frames() as u64).saturating_mul(PAGE / 1024),
-            ticks: arch::ticks(),
-            usage: arch::usage(),
+            ticks: Arch::ticks(),
+            usage: Arch::usage(),
+            cpus: Arch::ticking_cpus(),
         }
     }
 
@@ -209,10 +233,12 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
-        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
-            self.space
-                .map_shared(address, frames, writable, crate::allocate_frame)
-        })
+        (0..8)
+            .filter_map(|_| random_page(CODE_START))
+            .find(|&address| {
+                self.space
+                    .map_shared(address, frames, writable, crate::allocate_frame)
+            })
     }
 
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool {
@@ -237,7 +263,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn entropy(&mut self, pool: &mut Pool) {
-        pool.harvest(&mut Cpu);
+        pool.harvest(&mut crate::entropy::Cpu);
     }
 
     fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error> {
@@ -247,10 +273,12 @@ impl UserAccess for Access<'_> {
 
 impl Access<'_> {
     fn map_physical(&mut self, physical: u64, size: u64, kind: (bool, Caching)) -> Option<u64> {
-        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
-            self.space
-                .map_physical(address, physical, size, kind, crate::allocate_frame)
-        })
+        (0..8)
+            .filter_map(|_| random_page(CODE_START))
+            .find(|&address| {
+                self.space
+                    .map_physical(address, physical, size, kind, crate::allocate_frame)
+            })
     }
 }
 
@@ -261,9 +289,10 @@ struct Session<'a> {
     outcome: Option<UserOutcome>,
 }
 
-fn random_page(start: u64) -> u64 {
-    let page = arch::random() % REGION_PAGES;
-    start.saturating_add(page.saturating_mul(PAGE))
+/// A random page of the region from `start`, or `None` without randomness.
+fn random_page(start: u64) -> Option<u64> {
+    let page = crate::entropy::layout_word()? % REGION_PAGES;
+    Some(start.saturating_add(page.saturating_mul(PAGE)))
 }
 
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
@@ -271,13 +300,16 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
         loop {
             let (run, cleared) = run(id, image.bytes(), argument);
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
-            let (restart, events) = {
+            let mut events = Events::borrow();
+            let (restart, testing) = {
                 let mut system = SYSTEM.lock();
-                (system.restart(id, killed), Events::take(&mut system))
+                let restart = system.restart(id, killed);
+                events.gather(&mut system);
+                (restart, system.testing())
             };
             events.apply();
             if let Some((attempt, attempts)) = restart {
-                report(id, &run);
+                report(id, &run, testing);
                 if let Some(pci) = SYSTEM.lock().device(id)
                     && cleared
                     && crate::iommu::allows_dma(&pci)
@@ -286,39 +318,30 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
                 }
                 let _guard = OUTPUT.lock();
                 let _ = writeln!(
-                    Serial::attach(),
+                    Serial::console(),
                     "adkos: process {id} restarted {attempt} of {attempts}"
                 );
                 continue;
             }
-            let (finished, wakes) = {
+            events = Events::borrow();
+            let finished = {
                 let mut system = SYSTEM.lock();
-                (system.finish(id, run), Events::take(&mut system))
+                let finished = system.finish(id, run);
+                events.gather(&mut system);
+                finished
             };
-            wakes.apply();
+            events.apply();
             if !finished {
-                report(id, &run);
+                report(id, &run, testing);
             }
             return;
         }
     }))
 }
 
-fn report(id: u32, run: &UserRun) {
+fn report(id: u32, run: &UserRun, testing: bool) {
     let _guard = OUTPUT.lock();
-    let mut serial = Serial::attach();
-    let _ = match run.outcome {
-        Some(UserOutcome::Exited(code)) => {
-            writeln!(serial, "adkos: process {id} exited code={code}")
-        }
-        Some(UserOutcome::Killed { fault, address, .. }) => writeln!(
-            serial,
-            "adkos: process {id} killed {fault} address={:#x} stack={:#x}",
-            address.unwrap_or(0),
-            run.stack
-        ),
-        None => writeln!(serial, "adkos: process {id} not started"),
-    };
+    let _ = run.report(id, testing, &mut Serial::console());
 }
 
 fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
@@ -334,7 +357,16 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let executable = Executable::parse(image, Machine::X86_64)
         .ok()
         .filter(Executable::relocatable);
-    let (code, stack) = (random_page(CODE_START), random_page(STACK_START));
+    crate::entropy::refresh();
+    let layout = random_page(CODE_START).zip(random_page(STACK_START));
+    let Some((code, stack)) = layout else {
+        let _guard = OUTPUT.lock();
+        let _ = writeln!(
+            Serial::console(),
+            "adkos: process {id} no randomness for its layout"
+        );
+        return (UserRun::default(), true);
+    };
     let size = executable.map_or(0, |executable| executable.span().1);
     let mut run = UserRun {
         code,
@@ -382,10 +414,10 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         bus_master(&pci, false);
         crate::iommu::clear(&pci)
     });
-    if space.large_pages() > 0 {
+    if space.large_pages() > 0 && SYSTEM.lock().testing() {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} large-pages={}",
             space.large_pages()
         );
@@ -393,7 +425,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     if space.top_entries().is_none() {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} user root differs from its root"
         );
     }
@@ -403,7 +435,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         (run.frames, _) = space.release(|_| {});
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} keeps its frames: iommu could not clear its domain"
         );
     }
@@ -411,8 +443,9 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
 }
 
 /// Maps a page at each end of one top-level entry, 512 GiB of address space,
-/// and unmaps them in turn, then maps a borrowed page there, reserves it and
-/// releases it. The entry must stay until the last page is gone, the user
+/// and unmaps them in turn, then maps a borrowed page there, copies into it,
+/// maps it uncached as a device page that a copy must refuse, then reserves
+/// and releases it. The entry must stay until the last page is gone, the user
 /// root must match the root below the kernel half throughout, and every frame
 /// must come back.
 pub fn check_page_tables() -> bool {
@@ -428,7 +461,7 @@ pub fn check_page_tables() -> bool {
             .is_some()
     });
     let top = space.top_entries();
-    let interrupts = arch::disable_interrupts();
+    let interrupts = Arch::disable_interrupts();
     arch::set_root(Some(space.roots()));
     let tops = pages.map(|page| {
         let unmapped = space.unmap_heap(page, 1, crate::free_frame);
@@ -437,13 +470,25 @@ pub fn check_page_tables() -> bool {
     let borrowed = crate::allocate_frame();
     let shared = borrowed.is_some_and(|frame| {
         space.map_shared(TOP, &[frame], true, crate::allocate_frame)
+            && space.write(TOP, &[0])
+            && space.release_shared(TOP, 1, crate::free_frame)
+            && space.map_physical(
+                TOP,
+                frame,
+                PAGE,
+                (false, Caching::Uncached),
+                crate::allocate_frame,
+            )
+            && !space.write(TOP, &[0])
+            && space.release_shared(TOP, 1, crate::free_frame)
+            && space.map_shared(TOP, &[frame], true, crate::allocate_frame)
             && space.reserve_shared(TOP, 1)
             && space.top_entries() == Some(1)
             && space.release_shared(TOP, 1, crate::free_frame)
             && space.top_entries() == Some(0)
     });
     arch::set_root(None);
-    arch::restore_interrupts(interrupts);
+    Arch::restore_interrupts(interrupts);
     if let Some(frame) = borrowed {
         crate::free_frame(frame);
     }
@@ -454,6 +499,18 @@ pub fn check_page_tables() -> bool {
         && tops == [Some(1), Some(0)]
         && held == released
         && crate::free_frames() == before
+}
+
+/// Pages that `image` spans once [`load`] maps it, its zeroed data included;
+/// 0 if it is not a program this kernel runs.
+pub fn image_pages(image: &[u8]) -> u64 {
+    Executable::parse(image, Machine::X86_64)
+        .ok()
+        .filter(Executable::relocatable)
+        .map_or(0, |executable| {
+            let (start, end) = executable.span();
+            end.div_ceil(PAGE).saturating_sub(start / PAGE)
+        })
 }
 
 fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> bool {
@@ -498,7 +555,7 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
 /// here past the system call's frames, so under KASAN their redzones are
 /// forgotten.
 fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, argument: u64) {
-    let interrupts = arch::disable_interrupts();
+    let interrupts = Arch::disable_interrupts();
     scheduler::set_user(Some(UserThread {
         roots,
         kernel_stack: 0,
@@ -513,7 +570,7 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
     }
     scheduler::set_user(None);
     arch::set_root(None);
-    arch::restore_interrupts(interrupts);
+    Arch::restore_interrupts(interrupts);
 }
 
 fn leave(user: *mut UserThread, outcome: UserOutcome) -> ! {
@@ -532,39 +589,45 @@ pub extern "sysv64" fn dispatch(
     fourth: u64,
 ) -> u64 {
     let Some(user) = scheduler::user() else {
-        arch::halt()
+        Arch::halt()
     };
     // SAFETY: the session lives on the kernel stack of this thread until it leaves user mode.
     let session = unsafe { &mut *(*user).session.cast::<Session<'_>>() };
     let mut access = Access {
         space: session.space,
         device: session.device,
-        output: String::new(),
+        events: Events::EMPTY,
     };
+    let mut woke = false;
     loop {
-        let timed = TIME_LOCK.load(Ordering::Relaxed);
-        let asked = if timed { arch::timestamp() } else { 0 };
-        let (outcome, wakes, got) = {
+        access.events = Events::borrow();
+        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
+        let (outcome, got) = {
             let mut system = SYSTEM.lock();
-            let got = if timed { arch::timestamp() } else { 0 };
+            let got = if start.is_some() {
+                Arch::timestamp()
+            } else {
+                0
+            };
             let outcome = system.syscall(
                 session.id,
                 &mut access,
                 number,
                 [first, second, third, fourth],
             );
-            (outcome, Events::take(&mut system), got)
+            access.events.gather(&mut system);
+            (outcome, got)
         };
-        if timed {
-            count_lock(asked, got, arch::timestamp());
-        }
-        wakes.apply();
-        if !access.output.is_empty() {
-            let _guard = OUTPUT.lock();
-            let _ = Serial::attach().write_str(&core::mem::take(&mut access.output));
+        let released = Arch::timestamp();
+        woke |= access.events.apply();
+        if let Some(start) = start {
+            count_call(start, got, released);
         }
         return match outcome {
-            Outcome::Return(value) => value,
+            Outcome::Return(value) => {
+                scheduler::returning(woke);
+                value
+            }
             Outcome::Yield => {
                 scheduler::yield_now();
                 0
@@ -579,33 +642,88 @@ pub extern "sysv64" fn dispatch(
     }
 }
 
+/// What a call leaves to do once [`SYSTEM`] is let go: processes to wake,
+/// frames to free and console output. Each CPU keeps its own in
+/// [`EVENTS`], so once warm a call reuses their room instead of allocating.
 struct Events {
     wakes: Vec<u32>,
     freed: Vec<u64>,
+    output: String,
 }
 
+/// How many entries, or output bytes, each of a CPU's lists keeps room for
+/// between calls, so that one large exit does not hold memory until reboot.
+const KEPT_EVENTS: usize = 256;
+/// The longest prefix of a program's console line, `adkos: process <u32> says `.
+const CONSOLE_PREFIX: usize = 31;
+
+/// Makes room in `output` for `needed` more bytes. A string that grows by
+/// itself frees its old block unwiped, which would leave a copy of the
+/// lines it holds, a shown secret among them, in the kernel's heap.
+fn make_room(output: &mut String, needed: usize) {
+    if output.capacity().saturating_sub(output.len()) >= needed {
+        return;
+    }
+    let room = output.len().saturating_add(needed).max(KEPT_EVENTS);
+    let mut grown = String::with_capacity(room);
+    grown.push_str(output);
+    zeroize::Zeroize::zeroize(output);
+    *output = grown;
+}
+
+static EVENTS: [SpinLock<Events>; MAX_CPUS] = [const { SpinLock::new(Events::EMPTY) }; MAX_CPUS];
+
 impl Events {
-    fn take(system: &mut System) -> Self {
+    const EMPTY: Self = Self {
+        wakes: Vec::new(),
+        freed: Vec::new(),
+        output: String::new(),
+    };
+
+    /// This CPU's lists, empty, taken out of [`EVENTS`] until
+    /// [`Self::apply`] gives them back. The slot only ever holds empty
+    /// lists, so a borrow that finds it taken, or a give-back on another
+    /// CPU, only loses room, never an event.
+    fn borrow() -> Self {
+        EVENTS.get(Arch::cpu()).map_or(Self::EMPTY, |events| {
+            core::mem::replace(&mut *events.lock(), Self::EMPTY)
+        })
+    }
+
+    fn gather(&mut self, system: &mut System) {
         KILLING.store(system.killing(), Ordering::Relaxed);
         REVOKING.store(system.revoking(), Ordering::Relaxed);
         EXPIRY.store(system.expiry(), Ordering::Relaxed);
-        Self {
-            wakes: system.wakes(),
-            freed: system.freed(),
-        }
+        system.move_events(&mut self.wakes, &mut self.freed);
     }
 
-    fn apply(self) {
-        for id in self.wakes {
+    /// Wakes, frees and writes what [`Self::gather`] and the call left,
+    /// then gives the emptied lists to the CPU it runs on, whose own are
+    /// dropped if it held any; says whether it woke anyone.
+    fn apply(&mut self) -> bool {
+        let woke = !self.wakes.is_empty();
+        for id in self.wakes.drain(..) {
             scheduler::wake(id);
         }
-        for frame in self.freed {
+        for frame in self.freed.drain(..) {
             crate::free_frame(frame);
         }
+        if !self.output.is_empty() {
+            let guard = OUTPUT.lock();
+            let _ = Serial::console().write_str(&self.output);
+            drop(guard);
+            zeroize::Zeroize::zeroize(&mut self.output);
+        }
+        self.wakes.shrink_to(KEPT_EVENTS);
+        self.freed.shrink_to(KEPT_EVENTS);
+        self.output.shrink_to(KEPT_EVENTS);
+        if let Some(events) = EVENTS.get(Arch::cpu()) {
+            *events.lock() = core::mem::replace(self, Self::EMPTY);
+        }
+        woke
     }
 }
 
-const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
 const PAGE_PRESENT: u64 = 1;
 const KILLED: UserOutcome = UserOutcome::Killed {
     fault: "killed",
@@ -627,18 +745,14 @@ pub fn unmap_expired() {
         let mut access = Access {
             space: session.space,
             device: session.device,
-            output: String::new(),
+            events: Events::borrow(),
         };
-        let events = {
+        {
             let mut system = SYSTEM.lock();
             system.tick(session.id, &mut access);
-            Events::take(&mut system)
-        };
-        events.apply();
-        if !access.output.is_empty() {
-            let _guard = OUTPUT.lock();
-            let _ = Serial::attach().write_str(&access.output);
+            access.events.gather(&mut system);
         }
+        access.events.apply();
     }
 }
 

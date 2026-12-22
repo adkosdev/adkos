@@ -2,8 +2,17 @@
 //! What every driver serves next to its class protocols: what the device is,
 //! which protocols it speaks, and a channel to each. A driver built later
 //! adds protocols here without changing the ones already defined.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
+
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
 use adkos_wire as wire;
+
+/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
+#[derive(Debug)]
+pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
 pub const PROTOCOL: u32 = 11;
@@ -518,13 +527,13 @@ impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct OpenResponse {
-    pub channel: wire::Handle,
+    pub channel: wire::Handle<wire::kind::Channel>,
 }
 
 impl OpenResponse {
     /// Sets `channel`.
     #[must_use]
-    pub const fn with_channel(mut self, channel: wire::Handle) -> Self {
+    pub const fn with_channel(mut self, channel: wire::Handle<wire::kind::Channel>) -> Self {
         self.channel = channel;
         self
     }
@@ -661,6 +670,33 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
             2 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Identify(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
+    }
+}
+
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        IDENTIFY => wire::arbitrary::reply_again::<IdentifyResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        PROTOCOLS => wire::arbitrary::reply_again::<ProtocolsResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        OPEN => {
+            wire::arbitrary::reply_again::<OpenResponse>(header, body, handles, level, bytes, sent)
+        }
+        _ => None,
     }
 }
 
@@ -887,12 +923,47 @@ mod tests {
             OpenRequest::default()
         );
         assert_eq!(
-            OpenResponse::default().with_channel(<wire::Handle>::default()),
+            OpenResponse::default().with_channel(<wire::Handle<wire::kind::Channel>>::default()),
             OpenResponse::default()
         );
         assert_eq!(
             PresentEvent::default().with_present(<bool>::default()),
             PresentEvent::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn identify_request() {
+        wire::decodes_back!(IdentifyRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn protocols_request() {
+        wire::decodes_back!(ProtocolsRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_request() {
+        wire::decodes_back!(OpenRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_response() {
+        wire::decodes_back!(OpenResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn present_event() {
+        wire::decodes_back!(PresentEvent, 32);
     }
 }

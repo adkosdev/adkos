@@ -5,6 +5,9 @@
 /// `get`, `set`, `keep`, `write` and `erase` are served, for that account
 /// alone. Closing it locks the account; those methods are refused on the
 /// shell's channel, and the others on a session.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol account = 8 @since(0) {
     const MAX_NAME = 32;
     const MAX_SECRET = 128;
@@ -67,7 +70,7 @@ protocol account = 8 @since(0) {
     /// the password or the recovery code its user then sets.
     @0 create(name: string<MAX_NAME>, proof: string<MAX_SECRET>)
         -> (code: string<MAX_CODE>) ! Failure;
-    @1 unlock(name: string<MAX_NAME>, password: string<MAX_SECRET>) -> (session: handle) ! Failure;
+    @1 unlock(name: string<MAX_NAME>, password: string<MAX_SECRET>) -> (session: handle<account>) ! Failure;
     /// The plain contents of an item of the session's account.
     @3 get(item: string<MAX_NAME>) -> (data: bytes<MAX_ITEM>) ! Failure;
     /// Replaces an item, readable only while the account is unlocked; answers
@@ -83,7 +86,7 @@ protocol account = 8 @since(0) {
     @10 keep(item: string<MAX_NAME>, text: string<MAX_ITEM>) -> (sealed: u32) ! Failure;
     /// Sets a new password with the recovery code, and unlocks.
     @11 recover(name: string<MAX_NAME>, code: string<MAX_CODE>, new: string<MAX_SECRET>)
-        -> (session: handle) ! Failure;
+        -> (session: handle<account>) ! Failure;
     /// Writes `text` at `offset`, at most the item's size, sealed in its class.
     @12 write(item: string<MAX_NAME>, offset: u64, text: string<MAX_ITEM>)
         -> (sealed: u32) ! Failure;
@@ -112,5 +115,11 @@ protocol account = 8 @since(0) {
     /// code no longer opens, then unlocks; answers the account's recovery
     /// code, shown once to the user alone.
     @17 claim(name: string<MAX_NAME>, code: string<MAX_CODE>, password: string<MAX_SECRET>)
-        -> (recovery: string<MAX_CODE>, session: handle) ! Failure;
+        -> (recovery: string<MAX_CODE>, session: handle<account>) ! Failure;
+    /// Replaces the recovery code of account `name`, proved by its
+    /// `password`, and answers the new one, shown once: the old code no
+    /// longer recovers the account. A wrong password counts as a failed
+    /// unlock.
+    @18 renew_recovery(name: string<MAX_NAME>, password: string<MAX_SECRET>)
+        -> (recovery: string<MAX_CODE>) ! Failure;
 }

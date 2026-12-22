@@ -1,8 +1,10 @@
 //! The TCP segment format: parsing a received segment and writing one to send.
+//!
+//! Attack: `fuzz net_frames`, `mutants libs/net/src/tcp/*.rs`
 
 use super::{PROTOCOL, SYN};
 use crate::{
-    Address, FRAME, IPV4, Ipv4, Mac, be16, checksum, ethernet, ipv4, place, pseudo, sum, take,
+    Address, FRAME, IPV4, Ipv4, Mac, be16, be32, checksum, ethernet, ipv4, place, pseudo, sum,
 };
 
 pub(super) const HEADER: usize = 20;
@@ -15,10 +17,6 @@ pub(super) struct Segment<'a> {
     pub(super) ack: u32,
     pub(super) flags: u8,
     pub(super) data: &'a [u8],
-}
-
-fn be32(data: &[u8], at: usize) -> Option<u32> {
-    take::<4>(data, at).map(u32::from_be_bytes)
 }
 
 pub(super) fn parse<'a>(packet: &Ipv4<'a>) -> Option<Segment<'a>> {

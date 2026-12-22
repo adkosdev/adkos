@@ -1,4 +1,6 @@
 //! Calls to the users service over the `account` protocol, at its first level.
+//!
+//! Attack: pending AUD-2, account logic moved to a library with host tests
 
 pub use adkos_protocols::account::*;
 use adkos_wire::MAX_MESSAGE;
@@ -43,7 +45,7 @@ pub const fn reason(failure: Failure) -> &'static str {
         Failure::StorageFull => "storage full",
         Failure::StorageDevice => "storage device",
         Failure::StorageCorrupt => "storage corrupt",
-        Failure::NoStorage => "no storage",
+        Failure::NoStorage => "no storage: the files service has ended; its last line says why",
         Failure::Unavailable => "unavailable",
         Failure::WeakPassword => "weak password, use eight characters with letters and digits",
         Failure::TpmChanged => "tpm changed, type the recovery code",

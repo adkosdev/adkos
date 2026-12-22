@@ -1,14 +1,19 @@
 //! What a process can ask about the system: entropy, handle descriptions,
 //! port access, system records and boot records.
+//!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
 use alloc::string::String;
 use core::fmt::Write;
+
+use crate::lock::Locks;
 
 use super::{
     Call, Error, MAX_MESSAGE, Object, Record, Rights, Stats, System, UserAccess, read_message,
 };
 
-impl System {
+impl<L: Locks> System<L> {
     pub(super) fn entropy(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
@@ -49,7 +54,7 @@ impl System {
             display.format,
         ];
         let mut bytes = [0; adkos_abi::display::FIELDS * 8];
-        for (chunk, field) in bytes.chunks_exact_mut(8).zip(fields) {
+        for (chunk, field) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(fields) {
             chunk.copy_from_slice(&u64::from(field).to_le_bytes());
         }
         if call.user.write(address, &bytes) {
@@ -170,9 +175,7 @@ impl System {
                     return Err(Error::BadAddress);
                 }
                 let blocked = call.user.blocked_dma(device)?;
-                owned = blocked
-                    .map(|at| at.to_le_bytes().to_vec())
-                    .unwrap_or_default();
+                owned = blocked.map_or_default(|at| at.to_le_bytes().to_vec());
                 &owned
             }
             _ => return Err(Error::WrongObject),
@@ -189,8 +192,8 @@ impl System {
         match branch {
             None => out.push_str("name=file\nname=proc\nname=sys\nname=dev\n"),
             Some("proc") => {
-                for (id, process) in &self.processes {
-                    let handles = process.handles.held();
+                for (id, process) in self.processes.iter() {
+                    let handles = process.handles.with(|handles| handles.held());
                     let _ = writeln!(out, "id={id} handles={handles}");
                 }
             }
@@ -199,10 +202,11 @@ impl System {
                     free_kib,
                     ticks,
                     usage: (busy, idle),
+                    cpus,
                 } = stats;
                 let _ = write!(
                     out,
-                    "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle}\n"
+                    "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle} cpus={cpus}\n"
                 );
                 if let Some(release) = self.release {
                     let (keys, floor) = (release.keys, release.floor);
@@ -210,13 +214,17 @@ impl System {
                 }
                 if let Some(machine) = self.machine {
                     let answer = |found: bool| if found { "yes" } else { "no" };
-                    let _ = writeln!(
+                    let _ = write!(
                         out,
                         "name=machine tpm={} iommu={} remapping={}",
                         answer(machine.tpm),
                         answer(machine.iommu),
                         answer(machine.remapping)
                     );
+                    if let Some(mode) = machine.mode {
+                        let _ = write!(out, " mode={mode}");
+                    }
+                    let _ = writeln!(out);
                 }
                 if let Some(state) = self.secure_boot {
                     let (enabled, setup) = (state.enabled, state.setup_mode);
