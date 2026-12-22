@@ -473,8 +473,8 @@ impl Tpm {
         primary: &adkos_tpm::Primary,
         key: &adkos_tpm::Primary,
     ) -> Result<(), Failure> {
-        let credential = Self::fresh::<32>()?;
-        let (id_object, secret) = Self::make_credential(key, &primary.name, &credential)?;
+        let credential = Self::fresh_secret::<32>()?;
+        let (id_object, secret) = Self::make_credential(key, &primary.name, credential.expose())?;
         let nonce = Self::nonce(Hash::Sha256)?;
         let session = self.endorsement_session()?;
         let command = endorsement::activate_credential(
@@ -485,7 +485,7 @@ impl Tpm {
         );
         let answer = self.call(&command);
         let _ = self.call(&adkos_tpm::flush(session));
-        match endorsement::activated(&answer?, &credential) {
+        match endorsement::activated(&answer?, credential.expose()) {
             Ok(true) => Ok(()),
             Ok(false) | Err(_) => Err(NOT_GENUINE),
         }
@@ -499,9 +499,9 @@ impl Tpm {
         credential: &[u8],
     ) -> Result<(Vec<u8>, Vec<u8>), Failure> {
         for _ in 0..4 {
-            let ephemeral = Self::fresh::<32>()?;
+            let ephemeral = Self::fresh_secret::<32>()?;
             if let Some(made) =
-                endorsement::make_credential(&key.point, &ephemeral, name, credential)
+                endorsement::make_credential(&key.point, ephemeral.expose(), name, credential)
             {
                 return Ok(made);
             }
@@ -851,11 +851,15 @@ impl Tpm {
         }
         let limits = adkos_tpm::lockout_parameters(MAX_TRIES, FORGIVE_AFTER, LOCKOUT_RECOVERY);
         adkos_tpm::done(&self.call(&limits)?).map_err(|_| "refused")?;
-        let auth = Self::fresh::<SECRET>()?;
+        let auth = Self::fresh_secret::<SECRET>()?;
         let nonce = Self::nonce(hash)?;
         let session = self.start_session(primary, hash, SessionKind::Hmac)?;
-        let answer = self.call(&adkos_tpm::change_lockout_auth(&session, &nonce, &auth));
-        let proved = adkos_tpm::with_auth(&session, &auth);
+        let answer = self.call(&adkos_tpm::change_lockout_auth(
+            &session,
+            &nonce,
+            auth.expose(),
+        ));
+        let proved = adkos_tpm::with_auth(&session, auth.expose());
         let changed = answer.and_then(|answer| {
             adkos_tpm::lockout_changed(&answer, &proved, &nonce).map_err(|_| "refused")
         });
@@ -1060,12 +1064,19 @@ impl Tpm {
         Ok(bytes)
     }
 
+    fn fresh_secret<const N: usize>() -> Result<Secret<[u8; N]>, Failure> {
+        let mut secret = Secret::new([0; N]);
+        entropy(secret.expose_mut()).map_err(|_| "entropy")?;
+        Ok(secret)
+    }
+
     /// An ephemeral ECDH share and its salt, drawing again in the rare case
     /// that the random secret is not below the group order; a point off the
     /// curve fails every draw.
     fn share(hash: Hash, point: &[u8; 64]) -> Result<([u8; 64], Vec<u8>), Failure> {
         for _ in 0..4 {
-            if let Some(share) = adkos_tpm::salt(hash, &Self::fresh::<32>()?, point) {
+            if let Some(share) = adkos_tpm::salt(hash, Self::fresh_secret::<32>()?.expose(), point)
+            {
                 return Ok(share);
             }
         }
@@ -1238,8 +1249,12 @@ type MachineSecret = Secret<[u8; SECRET]>;
 
 /// The machine secret in what the TPM unsealed.
 fn machine_secret(unsealed: &Secret<Vec<u8>>) -> Result<MachineSecret, Failure> {
-    let bytes = unsealed.expose().as_slice().try_into();
-    bytes.map(Secret::new).map_err(|_| "corrupt seal")
+    if unsealed.expose().len() != SECRET {
+        return Err("corrupt seal");
+    }
+    let mut machine = Secret::new([0; SECRET]);
+    machine.expose_mut().copy_from_slice(unsealed.expose());
+    Ok(machine)
 }
 
 /// A volume `files` asked to open, with its header and the TPM's secret
@@ -2833,8 +2848,8 @@ struct UserSession {
     wire: protocol::Session,
 }
 
-/// What a request answers when it succeeds. Recovery codes, disk secrets,
-/// account keys and item data leave memory wiped once the answer is sent.
+/// What a request answers when it succeeds. Recovery codes, disk secrets
+/// and item data leave memory wiped once the answer is sent.
 enum Answer {
     Done,
     Pending(Secret<String>),
