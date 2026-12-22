@@ -6,7 +6,8 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::gdt::{DOUBLE_FAULT_STACK, KERNEL_CODE, Pointer};
-use super::{Serial, halt};
+use super::halt;
+use crate::console::Serial;
 
 const EXCEPTIONS: usize = 32;
 const STUB_SIZE: u64 = 16;

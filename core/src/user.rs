@@ -13,7 +13,8 @@ use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
-use crate::arch::{self, AddressSpace, Arch, Caching, Cpu, LARGE, MAX_CPUS, PAGE, Serial, Timer};
+use crate::arch::{self, AddressSpace, Arch, Caching, Cpu, LARGE, MAX_CPUS, PAGE, Timer};
+use crate::console::Serial;
 use crate::scheduler::{self, UserThread};
 use crate::sync::{SpinLock, SpinLocks};
 
