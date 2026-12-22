@@ -81,6 +81,8 @@ the libraries, whose host tests cover them; not the boot loader, `core`, the
 the nightly runs `cargo xtask mutants`, with as many mutants at a time as
 the runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.
+The tests of the limit mutants run under the same cap: a test that fills a
+limit asks for twice the memory once the limit is doubled.
 cargo-nextest runs the tests of each mutant and stops at the first one that
 fails, so a mutant a quick test catches does not wait for the package's
 slowest test; it runs no doctests, so a mutant only a doctest catches counts

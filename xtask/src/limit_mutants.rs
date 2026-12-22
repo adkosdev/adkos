@@ -312,8 +312,10 @@ fn refused_build(errors: &str) -> Outcome {
     }
 }
 
+/// The tests of a row, with their heap capped: a test that fills a limit
+/// asks for twice the memory once the limit is doubled.
 fn test_command(package: &str, functions: &[String]) -> Command {
-    let mut command = build::cargo();
+    let mut command = build::cargo_with_capped_heap();
     command
         .args(["test", "--package", package, "--"])
         .args(functions)

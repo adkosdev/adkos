@@ -226,6 +226,30 @@ pub fn cargo() -> Command {
     command
 }
 
+/// The heap a process of a mutant's build or tests may hold on Linux, in
+/// KiB. The workspace's builds and tests all pass within it; a mutant that
+/// turns a bound into a loop that allocates, or doubles a limit a test
+/// fills, stops at this cap and fails alone, instead of filling the runner's
+/// memory until the runner is lost and its log with it.
+const MUTANT_HEAP_KIB: u64 = 4 * 1024 * 1024;
+
+/// `cargo` with every process it starts held to [`MUTANT_HEAP_KIB`] of heap.
+pub fn cargo_with_capped_heap() -> Command {
+    let cargo = cargo();
+    let mut command = Command::new("sh");
+    command
+        .current_dir(workspace())
+        .envs(
+            cargo
+                .get_envs()
+                .filter_map(|(key, value)| Some((key, value?))),
+        )
+        .arg("-c")
+        .arg(format!("ulimit -d {MUTANT_HEAP_KIB} && exec \"$0\" \"$@\""))
+        .arg(cargo.get_program());
+    command
+}
+
 pub fn public_key_path() -> PathBuf {
     target_directory().join("keys").join("boot.public")
 }
