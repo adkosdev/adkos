@@ -21,6 +21,8 @@ use crate::sync::SpinLock;
 /// registers: I/O APICs, HPET, TPM, local APICs and interrupt messages, and
 /// the firmware's flash.
 const CHIPSET: (u64, u64) = (0xfec0_0000, 0x140_0000);
+/// Chipsets place I/O APICs at steps of 1 KiB, so the registers of one never cross a page.
+const ALIGNMENT: u64 = 0x400;
 const SELECT: usize = 0;
 const WINDOW: usize = 4;
 const LOW_ACTIVE: u32 = 1 << 13;
@@ -33,7 +35,10 @@ static ROUTING: SpinLock<Option<Topology>> = SpinLock::new(None);
 /// it serves is routed.
 pub fn keep_routing(mut topology: Topology, memory: &[MemoryRegion]) {
     for controller in &mut topology.controllers {
-        *controller = controller.filter(|apic| registers::allowed(memory, apic.address, PAGE));
+        *controller = controller.filter(|apic| {
+            apic.address.is_multiple_of(ALIGNMENT)
+                && registers::allowed(memory, apic.address, ALIGNMENT)
+        });
     }
     *ROUTING.lock() = Some(topology);
 }

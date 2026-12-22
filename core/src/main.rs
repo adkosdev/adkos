@@ -440,8 +440,10 @@ fn discover(
     };
     let _ = writeln!(machine, "{}", tpm::Line(&tpm));
     let (units, started) = arch::start_iommus(&firmware, rsdp, memory);
-    let remapped =
-        arch::start_interrupt_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));
+    let remapped = started == units
+        && arch::start_interrupt_remapping(
+            topology.controllers.iter().flatten().map(|apic| apic.id),
+        );
     let translating = iommu::found_translating();
     let blocking = iommu::block(framebuffer);
     let pre_boot = adkos_acpi::pre_boot_dma_protection(&firmware, rsdp) == Ok(true);

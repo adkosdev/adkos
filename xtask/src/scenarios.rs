@@ -207,8 +207,12 @@ const SCENARIOS: &[(&str, Check)] = &[
         refuses_a_tpm_chip_without_its_certificate,
     ),
     (
-        "refuses_an_iommu_unit_on_memory",
-        refuses_an_iommu_unit_on_memory,
+        "refuses_an_amd_iommu_on_memory",
+        refuses_an_amd_iommu_on_memory,
+    ),
+    (
+        "refuses_an_intel_iommu_on_memory",
+        refuses_an_intel_iommu_on_memory,
     ),
     (
         "refuses_dma_to_legacy_virtio_behind_an_iommu",
@@ -815,38 +819,62 @@ pub fn boots_with_echo(esp: &Path) -> Result<Session> {
     Ok(session)
 }
 
-/// Adds an IVRS table whose only AMD-Vi unit names free RAM as its registers: neither the loader
-/// nor the kernel may drive it.
-fn refuses_an_iommu_unit_on_memory(esp: &Path) -> Result {
+/// Free RAM, where firmware tables that lie place an IOMMU unit's registers.
+const UNIT_ON_MEMORY: u64 = 0x0400_0000;
+
+/// Adds an AMD-Vi unit on free RAM beside a working VT-d unit: neither the loader nor the kernel
+/// may drive it, and without it interrupts may not count as remapped.
+fn refuses_an_amd_iommu_on_memory(esp: &Path) -> Result {
     let mut ivrs = vec![0; 12];
     ivrs.extend_from_slice(&[0x10, 0, 24, 0, 0, 0, 0, 0]);
-    ivrs.extend_from_slice(&0x0400_0000_u64.to_le_bytes());
+    ivrs.extend_from_slice(&UNIT_ON_MEMORY.to_le_bytes());
     ivrs.extend_from_slice(&[0; 8]);
-    let body = esp.with_file_name("ivrs-on-memory.bin");
-    fs::write(&body, ivrs)?;
-    let table = format!("sig=IVRS,rev=1,data={}", body.display()).leak();
-    let mut session = Machine::new(esp.to_path_buf())
-        .iommu(None)
-        .option("-acpitable", table)
-        .boot()?;
+    let machine = Machine::new(esp.to_path_buf());
+    let mut session = with_table(machine, esp, "IVRS", &ivrs)?.boot()?;
+    session.expect("adkos-boot: iommu units=1 ready to block")?;
+    session.expect("adkos: iommu units=2 active=yes blocking=1")?;
+    session.expect("adkos: interrupt remapping=no")?;
+    session.reject("panic")
+}
+
+/// Adds a VT-d unit on free RAM that reads as a unit with four-level tables: neither the loader
+/// nor the kernel may drive it.
+fn refuses_an_intel_iommu_on_memory(esp: &Path) -> Result {
+    const CAPABILITY: &str = "loader,addr=0x4000008,data=0x400,data-len=8";
+    let mut session = with_table(
+        Machine::new(esp.to_path_buf()).iommu(None),
+        esp,
+        "DMAR",
+        &dmar(0, UNIT_ON_MEMORY),
+    )?
+    .option("-device", CAPABILITY)
+    .boot()?;
     session.expect("adkos-boot: iommu units=0 ready to block")?;
     session.expect("adkos: iommu units=1 active=no blocking=0")?;
     session.reject("panic")
 }
 
+/// `machine` with one more ACPI table, whose bytes after the header are `body`.
+fn with_table(machine: Machine, esp: &Path, signature: &str, body: &[u8]) -> Result<Machine> {
+    let path = esp.with_file_name(format!("{signature}.bin"));
+    fs::write(&path, body)?;
+    let table = format!("sig={signature},rev=1,data={}", path.display()).leak();
+    Ok(machine.option("-acpitable", table))
+}
+
+/// The body of a DMAR table with one unit, at `base`, which serves every device of `segment`.
+fn dmar(segment: u8, base: u64) -> Vec<u8> {
+    let mut body = vec![47, 0];
+    body.resize(12, 0);
+    body.extend_from_slice(&[0, 0, 16, 0, 1, 0, segment, 0]);
+    body.extend_from_slice(&base.to_le_bytes());
+    body
+}
+
 /// Adds a DMAR table whose only VT-d unit sits on PCI segment 1, which the kernel cannot reach.
 fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
-    let mut dmar = vec![47, 0];
-    dmar.resize(12, 0);
-    dmar.extend_from_slice(&[0, 0, 16, 0, 1, 0, 1, 0]);
-    dmar.extend_from_slice(&0xfed9_0000_u64.to_le_bytes());
-    let body = esp.with_file_name("dmar-segment-1.bin");
-    fs::write(&body, dmar)?;
-    let table = format!("sig=DMAR,rev=1,data={}", body.display()).leak();
-    let mut session = Machine::new(esp.to_path_buf())
-        .iommu(None)
-        .option("-acpitable", table)
-        .boot()?;
+    let machine = Machine::new(esp.to_path_buf()).iommu(None);
+    let mut session = with_table(machine, esp, "DMAR", &dmar(1, 0xfed9_0000))?.boot()?;
     session.expect(
         "adkos: stopped: devices on a PCI segment other than 0 could reach memory (Ok(Some(1)))",
     )?;

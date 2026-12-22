@@ -166,11 +166,12 @@ device behind a bridge, and no USB controller is taken from the firmware.
   between the call and this step only the loader's own code runs.
 
 Neither the loader nor the kernel drives a unit whose registers the DMAR or
-IVRS table places in the first MiB or on any range of the memory map but the
+IVRS table places off a page boundary, in the first MiB or on any range of the memory map but the
 firmware's reserved space (and, for the loader, device registers, which the
 kernel's map counts as reserved): a table that lies cannot aim the unit's
 register writes at the kernel's memory. The devices behind a refused unit
-get no DMA from the kernel.
+get no DMA from the kernel, and since not every unit started, interrupts count
+as not remapped, which leaves every driver without DMA.
 
 The kernel's VT-d and AMD-Vi drivers are the ones the loader uses
 (`libs/iommu`). The

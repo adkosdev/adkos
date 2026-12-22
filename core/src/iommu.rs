@@ -210,14 +210,15 @@ impl Hardware for Unit {
     }
 }
 
-/// Whether a unit at `base` can be driven: on segment 0, inside the
-/// physical window and not already started.
+/// Whether a unit at `base` can be driven: on segment 0, on a whole page, where
+/// [`registers::allowed`] lets registers lie and not already started.
 fn usable(
     units: &[Remapper],
     memory: &[MemoryRegion],
     (segment, base, size): (u16, u64, u64),
 ) -> bool {
     segment == 0
+        && base.is_multiple_of(PAGE)
         && registers::allowed(memory, base, size)
         && units.iter().all(|remapper| remapper.unit.base != base)
 }

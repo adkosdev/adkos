@@ -52,7 +52,8 @@ impl Tpm {
     /// where `users` checks them after taking its locality; a CRB started
     /// through ACPI has its control area read with `read` (offset from
     /// `control` to a 32-bit register), and is refused when the control area
-    /// or buffers fall outside what [`pages`] allows.
+    /// or buffers fall outside what [`pages`] allows. So is any other TPM
+    /// whose register page does.
     pub fn new(
         control: u64,
         interface: Interface,
@@ -171,7 +172,7 @@ pub enum Missing {
     Unreadable,
     /// The table names an interface the kernel does not drive.
     Unsupported { start_method: u32, control: u64 },
-    /// A CRB whose control area, buffers or registers are not handed out.
+    /// A TPM whose register page, control area or buffers are not handed out.
     Refused(&'static str),
 }
 

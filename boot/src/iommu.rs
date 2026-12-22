@@ -74,7 +74,8 @@ impl Takeover {
         say_unreadable(firmware, "dmar reserved regions", read);
         let allowed = |base: u64, size: u64| {
             let end = base.saturating_add(size);
-            may_hold_registers(base, end, arch::physical_limit(), memory_ranges(&map))
+            base.is_multiple_of(PAGE)
+                && may_hold_registers(base, end, arch::physical_limit(), memory_ranges(&map))
         };
         let mut units = Vec::new();
         let read = adkos_acpi::remapping(&tables, rsdp, |unit| {
