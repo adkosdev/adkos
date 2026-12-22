@@ -62,7 +62,7 @@ format libraries those changes reach under Miri on s390x (`cargo xtask
 big-endian --since`); a shard left with no test still lists the
 tests before it stops. Undefined behaviour or a test too slow for Miri then
 shows on the pull request instead of failing its queue entry and every entry
-behind it. The scenarios under KASAN, coverage, the full Miri, Loom, timing and Kani
+behind it. The scenarios under KASAN, coverage, the full Miri, Loom and Kani
 run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
 and a full `ci-full` takes about 20 of them, so running it on every push of
@@ -72,7 +72,7 @@ cancelling a run frees its runners once any report upload ends: only the
 summary job outlives it. The nightly
 schedule runs `ci-full` on `main` and saves the caches that every other run
 reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
-same command and runs only on the schedule and by hand. In the queue the timing check runs only when the change touches what the timed primitives are built from (see [Known debt](debt.md#known-debt)).
+same command and runs only on the schedule and by hand. The secret-flow check runs on pull requests and in the queue only when the change touches what the primitives are built from; the clock-based timing check runs only in the nightly `ci-full` and by hand (see [Known debt](debt.md#known-debt)).
 
 Each pull request, and the queue again, runs cargo mutants on the lines the change touches in
 the files of `.cargo/mutants.toml` and in every other file of the kernel and
