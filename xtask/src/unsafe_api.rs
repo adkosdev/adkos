@@ -20,7 +20,9 @@ const PROGRAMS: &str = "user/src/bin";
 /// files allowed `unsafe`.
 pub fn problems(workspace: &Path, ledger: &[&str]) -> Result<Vec<String>> {
     let mut problems = Vec::new();
-    for file in rust_files(&workspace.join(LIBRARY))? {
+    let mut files = rust_files(&workspace.join(LIBRARY))?;
+    files.extend(rust_files(&workspace.join(PROGRAMS))?);
+    for file in files {
         let path = file.strip_prefix(workspace)?;
         if is_test_file(path) {
             continue;
