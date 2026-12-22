@@ -31,7 +31,7 @@ impl Device for &mut Sparse {
     }
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        self.writes += 1;
+        self.writes = self.writes.saturating_add(1);
         if self.writes > WRITES {
             return false;
         }
