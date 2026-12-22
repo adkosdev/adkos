@@ -67,7 +67,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         6,
         "scenario uses_x2apic_when_the_cpu_has_it",
     ),
-    ("core/src/arch/x86_64/context.rs", 5, PROGRAMS),
+    ("core/src/arch/x86_64/context.rs", 4, PROGRAMS),
     ("core/src/arch/x86_64/entry.rs", 2, PROGRAMS),
     (
         "core/src/arch/x86_64/gdt.rs",
@@ -76,7 +76,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     (
         "core/src/arch/x86_64/interrupts.rs",
-        6,
+        5,
         "scenario null_dereference_faults",
     ),
     (
@@ -124,7 +124,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         21,
         "user/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
     ),
-    ("user/src/arch/x86_64.rs", 6, PROGRAMS),
+    ("user/src/arch/x86_64.rs", 3, PROGRAMS),
     ("user/src/bin/hello.rs", 1, PROGRAMS),
 ];
 
