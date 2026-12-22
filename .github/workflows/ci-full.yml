@@ -171,7 +171,10 @@ jobs:
           save-cache: "false"
           tools: ""
       - id: reach
-        run: echo "packages=$(cargo xtask miri-packages HEAD^1)" | tee -a "$GITHUB_OUTPUT"
+        # On its own line, so that a failure of the command fails the job.
+        run: |
+          packages=$(cargo xtask miri-packages HEAD^1)
+          echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
 
   # On a pull request, only the packages its changes reach: Miri finds there
   # what would otherwise first fail in the merge queue.
