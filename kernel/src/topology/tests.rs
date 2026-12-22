@@ -620,3 +620,12 @@ fn a_bridge_that_reaches_past_its_parent_is_kept_up_to_the_parents_last_bus() {
     assert_eq!(topology.aliases(0x0308), Some(vec![0x0200, 0x0100]));
     assert_eq!(topology.aliases(0x0400), Some(vec![]));
 }
+
+#[test]
+fn only_functions_with_acs_count_as_isolating_and_one_never_found_does_not_isolate() {
+    let bridges = [bridge(0x0008, 1, 1, Link::Express)];
+    let topology = devices(&bridges, &[0x0100, 0x0010], &[0x0008, 0x0100]);
+    assert_eq!(topology.isolating(), 2);
+    assert_eq!(devices(&bridges, &[], &[]).isolating(), 0);
+    assert_eq!(topology.group(0x0101), Some(0x0100), "never found");
+}
