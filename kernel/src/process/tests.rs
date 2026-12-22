@@ -8,6 +8,7 @@ use std::vec::Vec;
 use super::*;
 use adkos_abi::process::{Launch, MAX_LAUNCH, Start};
 use handles::Table;
+mod launch_limits;
 
 /// The system as host tests build it, on standard mutexes.
 type System = super::System<crate::lock::host::Host>;

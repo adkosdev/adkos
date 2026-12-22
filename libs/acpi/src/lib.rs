@@ -229,6 +229,9 @@ const fn scope_kind(kind: u8, id: u8) -> Option<ScopeKind> {
     }
 }
 
+/// Calls `unit` with each VT-d unit the DMAR table lists, and returns whether the table exists. A
+/// unit entry shorter than its header is an error, returned once every other unit was given; one
+/// whose length does not fit the table ends it there.
 pub fn remapping<'a>(
     memory: &'a impl PhysicalMemory,
     rsdp: u64,
@@ -237,13 +240,18 @@ pub fn remapping<'a>(
     let Some((dmar, address)) = find(memory, rsdp, *b"DMAR")? else {
         return Ok(false);
     };
+    let mut damaged = false;
     for entry in Structures::new(dmar, DMAR_STRUCTURES) {
         let entry = entry.ok_or(Error::Truncated(address))?;
-        if dmar_kind(entry) == HARDWARE_UNIT
-            && let Some(found) = hardware_unit(entry)
-        {
-            unit(found);
+        if dmar_kind(entry) == HARDWARE_UNIT {
+            match hardware_unit(entry) {
+                Some(found) => unit(found),
+                None => damaged = true,
+            }
         }
+    }
+    if damaged {
+        return Err(Error::Truncated(address));
     }
     Ok(true)
 }
@@ -383,7 +391,8 @@ fn device_entry_len(bytes: &[u8]) -> usize {
 
 /// Calls `unit` with each AMD-Vi unit the IVRS table lists, in the order its
 /// base first appears. A unit listed by several blocks is given once, by the
-/// block of the highest type, the first of them when two share it.
+/// block of the highest type, the first of them when two share it. A unit
+/// block shorter than its header is an error, as in [`remapping`].
 pub fn amd_remapping<'a>(
     memory: &'a impl PhysicalMemory,
     rsdp: u64,
@@ -396,7 +405,7 @@ pub fn amd_remapping<'a>(
     if blocks.clone().any(|block| block.is_none()) {
         return Err(Error::Truncated(address));
     }
-    let units = blocks.flatten().filter_map(amd_unit);
+    let units = blocks.clone().flatten().filter_map(amd_unit);
     for (at, first) in units.clone().enumerate() {
         let same_base = |other: &AmdUnit<'_>| other.base == first.base;
         if !units.clone().take(at).any(|earlier| same_base(&earlier)) {
@@ -407,6 +416,9 @@ pub fn amd_remapping<'a>(
                     .unwrap_or(first),
             );
         }
+    }
+    if blocks.flatten().any(is_short_amd_unit) {
+        return Err(Error::Truncated(address));
     }
     Ok(true)
 }
@@ -451,6 +463,11 @@ const fn amd_unit_header(kind: u8) -> Option<usize> {
         0x11 | 0x40 => Some(40),
         _ => None,
     }
+}
+
+fn is_short_amd_unit(block: &[u8]) -> bool {
+    let header = block.first().and_then(|&kind| amd_unit_header(kind));
+    header.is_some_and(|header| block.len() < header)
 }
 
 fn amd_unit(block: &[u8]) -> Option<AmdUnit<'_>> {

@@ -90,8 +90,9 @@ The boot scenarios take a QEMU screen dump after the shell session and compare
 every pixel of the lines it printed that are still on screen with the font:
 a pixel the font covers must differ from the background, and the others not.
 
-**Legacy interrupts.** The kernel keeps the MADT's I/O APICs and its ISA
-overrides (the line's global interrupt and its polarity and trigger). It
+**Legacy interrupts.** The kernel keeps the MADT's I/O APICs, but none whose
+registers the table places where no firmware registers may lie (see "DMA at
+the handover"), and its ISA overrides (the line's global interrupt and its polarity and trigger). It
 routes ISA line 1 (PS/2 keyboard) and the console UART's line from the SPCR
 table (4 on a PC; the kernel enables its receive interrupt) to two vectors owned by `input`, aimed at the boot CPU, and hands
 them over as interrupt handles. `input` turns on the controller's keyboard
@@ -182,6 +183,17 @@ device behind a bridge, and no USB controller is taken from the firmware.
   registers until the kernel starts its own queue. Doing it after the call
   means no firmware code can turn the unit off again on its way out, and
   between the call and this step only the loader's own code runs.
+
+Neither the loader nor the kernel drives a unit whose registers the DMAR or
+IVRS table places off a page boundary, in the first MiB or on any range of the memory map but the
+firmware's reserved space (and, for the loader, device registers, which the
+kernel's map counts as reserved): a table that lies cannot aim the unit's
+register writes at the kernel's memory. A unit whose registers overlap those of
+a unit already taken is refused too, and so, by the kernel, is one on the local
+APIC, an I/O APIC it keeps or the PCI configuration space, since driving one
+would write to the other. The devices behind a refused unit
+get no DMA from the kernel, and since not every unit started, interrupts count
+as not remapped, which leaves every driver without DMA.
 
 The kernel's VT-d and AMD-Vi drivers are the ones the loader uses
 (`libs/iommu`). The

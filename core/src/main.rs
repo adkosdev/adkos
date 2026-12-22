@@ -24,6 +24,7 @@ mod iommu;
 mod kasan;
 mod log;
 mod pci;
+mod registers;
 mod scheduler;
 mod screen;
 mod sync;
@@ -293,7 +294,7 @@ impl Platform for Machine {
     }
 
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
-        let mut ranges = arch::chipset_registers();
+        let mut ranges = arch::interrupt_controllers();
         ranges.extend(iommu::registers());
         ranges.extend(pci::regions());
         ranges.extend(console::registers());
@@ -313,6 +314,10 @@ impl Platform for Machine {
 
     fn bypasses_iommu(&mut self, pci: &adkos_kernel::process::Pci) -> bool {
         iommu::bypasses(pci)
+    }
+
+    fn chipset_space(&mut self) -> Vec<(u64, u64)> {
+        Vec::from([arch::CHIPSET])
     }
 
     fn keyboard_controller(&mut self) -> bool {
@@ -501,7 +506,7 @@ fn discover(
                 ..Topology::new()
             }
         });
-    arch::keep_routing(topology);
+    arch::keep_routing(topology, memory);
     let pm_timer = fadt::keep(&firmware, rsdp);
     let tpm = match adkos_acpi::tpm_table(&firmware, rsdp) {
         Ok(Some(table)) => match table.supported() {
@@ -516,8 +521,10 @@ fn discover(
     };
     let _ = writeln!(machine, "{}", tpm::Line(&tpm));
     let (units, started) = arch::start_iommus(&firmware, rsdp, memory);
-    let remapped =
-        arch::start_interrupt_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));
+    let remapped = started == units
+        && arch::start_interrupt_remapping(
+            topology.controllers.iter().flatten().map(|apic| apic.id),
+        );
     let translating = iommu::found_translating();
     let blocking = iommu::block(framebuffer);
     let pre_boot = adkos_acpi::pre_boot_dma_protection(&firmware, rsdp) == Ok(true);

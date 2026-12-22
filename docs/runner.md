@@ -122,8 +122,13 @@ shrinks its cases under `cfg(miri)`. The run also warns, naming the test,
 when a test takes more than twice its listed time (counted as at least 100
 seconds), or more than 100 seconds if the file does not list it, so the
 change that slows a test can record its new time from that run's report.
-It only warns, because a test's time under Miri changes up to two and a
-half times with the tests that share its runner.
+On a pull request whose other tests pass, a test over 100 seconds that the
+file does not list fails the run, which prints the line to add. Such a test
+could still reach its five minutes in the merge queue, because its time under
+Miri changes up to two and a half times with the runner and the tests that
+share it. A slow runner can thus fail a pull request over a test it did not
+change; the added line settles it for every later run. Other slow times only
+warn, as do all of them in the queue and the nightly.
 The shared setup action (`.github/actions/setup`) first prints the
 runner's CPU model, its cores and the time it takes to hash 256 MiB (about
 300 ms on a usual runner), so every job that uses it names its machine. On a

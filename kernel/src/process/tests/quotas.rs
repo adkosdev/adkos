@@ -297,6 +297,10 @@ fn a_small_program_is_lent_more_than_its_part_of_the_tables() {
     let (mut system, mut user, launcher) = parent_with(100, u64::MAX - 1);
     assert!(launched(&mut system, &mut user, launcher, 1024));
     assert_eq!(system.processes[FIRST_LAUNCHED].table_budget, 50);
+    let (mut system, mut user, launcher) = parent_with(2048, u64::MAX - 1);
+    assert!(launched(&mut system, &mut user, launcher, 1_000_000));
+    let lent = system.processes[FIRST_LAUNCHED].table_budget;
+    assert_eq!(lent, MOST_SMALL_TABLES);
 }
 
 #[test]
