@@ -241,8 +241,8 @@ impl Command {
     }
 
     /// An auth area with the session handle, a nonce, `attributes` and an
-    /// HMAC over `cp_hash`, keyed with the session key and an empty auth
-    /// value.
+    /// HMAC over `cp_hash`, keyed with the session key, which ends
+    /// in the auth value when there is one.
     fn session_auth(self, session: &Session, nonce: &[u8], attributes: u8, cp_hash: &[u8]) -> Self {
         let proof = hmac(
             session.hash,
