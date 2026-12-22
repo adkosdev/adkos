@@ -37,8 +37,7 @@ runtime services use, and clear of the kernel's own registers and the
 framebuffer; a
 standard CRB's buffers must stay in its register page, which `users` checks
 after taking its locality. The register page of a standard CRB or a FIFO
-must lie outside the same memory and above the first MiB; it is not checked
-against the kernel's own registers. A standard CRB's locality counts as taken when
+is the one the TCG fixes, `0xfed40000`, and must lie outside the same memory. A standard CRB's locality counts as taken when
 its status register says granted, or when its state register is valid and
 shows locality 0 assigned and active, which is all some firmware TPMs
 show; otherwise opening it fails as `locality-invalid`,

@@ -23,6 +23,8 @@ const MAX_BUFFER_PAGES: u64 = 4;
 const HEADER: u64 = 10;
 /// The first MiB, the legacy area of a PC, where no TPM keeps registers or buffers.
 const LOW_MEMORY: u64 = 1 << 20;
+/// Where the TCG places the registers of a PC's TPM, and their size.
+const STANDARD_PAGE: (u64, u64) = (0xfed4_0000, PAGE);
 const SHIFT_CONTROL: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +54,7 @@ impl Tpm {
     /// where `users` checks them after taking its locality; a CRB started
     /// through ACPI has its control area read with `read` (offset from
     /// `control` to a 32-bit register), and is refused when the control area
-    /// or buffers fall outside what [`pages`] allows. So is any other TPM
+    /// is not aligned or it or the buffers fall outside what [`pages`] allows. So is any other TPM
     /// whose register page does.
     pub fn new(
         control: u64,
@@ -76,7 +78,7 @@ impl Tpm {
             return Ok(tpm);
         }
         let one_page = pages(memory, control, CONTROL_SIZE).is_some_and(|(_, bytes)| bytes == PAGE);
-        if !one_page {
+        if !one_page || !control.is_multiple_of(4) {
             return Err("control");
         }
         let mut buffer = |[size, low, high]: [u64; 3]| {
@@ -94,18 +96,23 @@ impl Tpm {
         self.control & !(PAGE - 1)
     }
 
-    /// Whether its buffers outside its register page, which ACPI names, keep
-    /// clear of `taken`: the kernel's registers and the framebuffer.
+    /// Whether its register page and its buffers, which ACPI names, keep clear
+    /// of `taken`: the kernel's registers and the framebuffer. The page the
+    /// TCG gives TPM registers may lie in `taken`, as the chipset's range
+    /// holds it.
     #[must_use]
     pub fn clear_of(&self, taken: &[(u64, u64)]) -> bool {
-        let own = (self.page(), PAGE);
         let buffers = self.buffers.into_iter().flatten();
-        buffers.filter(|&pages| pages != own).all(|(start, bytes)| {
-            let apart = |&(base, size): &(u64, u64)| {
-                base.saturating_add(size.max(PAGE)) <= start || start.saturating_add(bytes) <= base
-            };
-            taken.iter().all(apart)
-        })
+        let pages = core::iter::once((self.page(), PAGE)).chain(buffers);
+        pages
+            .filter(|&pages| pages != STANDARD_PAGE)
+            .all(|(start, bytes)| {
+                let apart = |&(base, size): &(u64, u64)| {
+                    base.saturating_add(size.max(PAGE)) <= start
+                        || start.saturating_add(bytes) <= base
+                };
+                taken.iter().all(apart)
+            })
     }
 
     /// What `users` starts with (`adkos_user::tpm` reads it): 1 for a FIFO, 2 for a CRB and 3 for a CRB
@@ -259,6 +266,7 @@ mod tests {
         assert_eq!(tpm.page(), 0xfd21_0000);
         assert!(tpm.clear_of(&[(0xfec0_0000, 0x140_0000)]));
         assert!(!tpm.clear_of(&[(RESERVED + 0x4ff0, 0x10)]));
+        assert!(!tpm.clear_of(&[(0xfd21_0000, 0x10)]));
         assert_eq!(tpm.argument(), 0x510_0003);
         assert_eq!(
             alloc::format!("{tpm}"),
@@ -301,6 +309,16 @@ mod tests {
         let read = control(RESERVED, RESERVED, 0x100);
         let across_pages = Tpm::new(0xfd21_0fe0, Interface::AcpiStart, &MEMORY, read);
         assert_eq!(across_pages, Err("control"));
+        let misaligned = Tpm::new(
+            0xfd21_0511,
+            Interface::AcpiStart,
+            &MEMORY,
+            |_| unreachable!(),
+        );
+        assert_eq!(misaligned, Err("control"));
+        let read = control(0xfed4_0080, 0xfed4_0080, 0xf80);
+        let standard = Tpm::new(0xfed4_0040, Interface::AcpiStart, &MEMORY, read).unwrap();
+        assert!(standard.clear_of(&[(0xfec0_0000, 0x140_0000)]));
     }
 
     #[test]

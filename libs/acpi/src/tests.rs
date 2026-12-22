@@ -561,17 +561,36 @@ fn pre_boot_dma_protection_is_the_dmar_opt_in_or_the_ivrs_remap_bit() {
 }
 
 #[test]
-fn only_full_hardware_units_are_reported() {
+fn a_unit_shorter_than_its_header_is_an_error() {
     let mut reserved = unit(0, 0xfed9_2000, &[]);
     reserved[0] = 1;
     let short = [0, 0, 8, 0, 1, 0, 0, 0];
-    let memory = with_dmar(&[reserved, short.to_vec(), unit(1, 0xfed9_3000, &[])]);
-    let mut bases = Vec::new();
+    let units = |entries: &[Vec<u8>]| {
+        let mut bases = Vec::new();
+        let read = remapping(&with_dmar(entries), RSDP, |unit| bases.push(unit.base));
+        (read, bases)
+    };
+    let full = [reserved, unit(1, 0xfed9_3000, &[])];
+    assert_eq!(units(&full), (Ok(true), std::vec![0xfed9_3000]));
+    let [reserved, full] = full;
     assert_eq!(
-        remapping(&memory, RSDP, |unit| bases.push(unit.base)),
-        Ok(true)
+        units(&[reserved, full, short.to_vec()]),
+        (Err(Error::Truncated(FADT)), std::vec![0xfed9_3000])
     );
-    assert_eq!(bases, [0xfed9_3000]);
+    for kind in [0x10, 0x11, 0x40] {
+        let mut block = ivhd(kind, 0xfeb8_0000, &[]);
+        block.pop();
+        block[2] -= 1;
+        let mut body = std::vec![0; 12];
+        body.extend(ivhd(0x10, 0xfeb9_0000, &[]));
+        body.extend(block);
+        let mut memory = machine(2, standard_madt());
+        memory.0.insert(FADT, sdt(*b"IVRS", &body));
+        assert_eq!(
+            amd_remapping(&memory, RSDP, |_| unreachable!()),
+            Err(Error::Truncated(FADT))
+        );
+    }
 }
 
 #[test]

@@ -65,7 +65,8 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/lib.rs::the_kernel_writes_a_message_table_only_on_the_device_own_pages`,
   `kernel/src/lib.rs::a_message_table_on_another_device_registers_is_not_written`,
   `kernel/src/lib.rs::a_refused_message_table_leaves_memory_decoding_and_msix_off`.
-- Every IOMMU unit that starts blocks DMA from the loader on, and a device reaches only
+- Every IOMMU unit that starts blocks DMA from the loader on (except one that
+  serves only the display, if the boot framebuffer is shown), and a device reaches only
   the pages mapped for it:
   `xtask/src/scenarios.rs::isolation_holds`,
   `libs/iommu/src/tests.rs::an_enabled_unit_blocks_devices_until_they_are_attached`,

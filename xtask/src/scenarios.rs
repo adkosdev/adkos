@@ -207,8 +207,8 @@ const SCENARIOS: &[(&str, Check)] = &[
         refuses_a_tpm_chip_without_its_certificate,
     ),
     (
-        "refuses_an_amd_iommu_on_memory",
-        refuses_an_amd_iommu_on_memory,
+        "refuses_an_amd_iommu_out_of_place",
+        refuses_an_amd_iommu_out_of_place,
     ),
     (
         "refuses_an_intel_iommu_on_memory",
@@ -822,19 +822,23 @@ pub fn boots_with_echo(esp: &Path) -> Result<Session> {
 /// Free RAM, where firmware tables that lie place an IOMMU unit's registers.
 const UNIT_ON_MEMORY: u64 = 0x0400_0000;
 
-/// Adds an AMD-Vi unit on free RAM beside a working VT-d unit: neither the loader nor the kernel
-/// may drive it, and without it interrupts may not count as remapped.
-fn refuses_an_amd_iommu_on_memory(esp: &Path) -> Result {
-    let mut ivrs = vec![0; 12];
-    ivrs.extend_from_slice(&[0x10, 0, 24, 0, 0, 0, 0, 0]);
-    ivrs.extend_from_slice(&UNIT_ON_MEMORY.to_le_bytes());
-    ivrs.extend_from_slice(&[0; 8]);
-    let machine = Machine::new(esp.to_path_buf());
-    let mut session = with_table(machine, esp, "IVRS", &ivrs)?.boot()?;
-    session.expect("adkos-boot: iommu units=1 ready to block")?;
-    session.expect("adkos: iommu units=2 active=yes blocking=1")?;
-    session.expect("adkos: interrupt remapping=no")?;
-    session.reject("panic")
+/// Adds an AMD-Vi unit beside a working VT-d unit, first on free RAM and then off a page boundary:
+/// neither the loader nor the kernel may drive it, and without it interrupts may not count as
+/// remapped.
+fn refuses_an_amd_iommu_out_of_place(esp: &Path) -> Result {
+    for base in [UNIT_ON_MEMORY, 0xfed8_0004] {
+        let mut ivrs = vec![0; 12];
+        ivrs.extend_from_slice(&[0x10, 0, 24, 0, 0, 0, 0, 0]);
+        ivrs.extend_from_slice(&base.to_le_bytes());
+        ivrs.extend_from_slice(&[0; 8]);
+        let machine = Machine::new(esp.to_path_buf());
+        let mut session = with_table(machine, esp, "IVRS", &ivrs)?.boot()?;
+        session.expect("adkos-boot: iommu units=1 ready to block")?;
+        session.expect("adkos: iommu units=2 active=yes blocking=1")?;
+        session.expect("adkos: interrupt remapping=no")?;
+        session.reject("panic")?;
+    }
+    Ok(())
 }
 
 /// Adds a VT-d unit on free RAM that reads as a unit with four-level tables: neither the loader

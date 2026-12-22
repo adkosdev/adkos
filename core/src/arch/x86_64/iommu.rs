@@ -137,7 +137,8 @@ impl Engine {
 }
 
 /// Starts every VT-d and AMD-Vi unit the firmware's DMAR and IVRS tables
-/// list, and returns how many units they list and how many started.
+/// list, and returns how many units they list and how many started. A table
+/// that cannot be read whole counts as one more unit that did not start.
 pub fn start_iommus(
     firmware: &impl PhysicalMemory,
     rsdp: u64,
@@ -155,7 +156,8 @@ pub fn start_iommus(
     if [intel, amd].iter().any(|found| *found != Ok(false)) {
         iommu::mark_present(intel.is_ok() && amd.is_ok());
     }
-    (units, started)
+    let unread = [intel, amd].iter().filter(|found| found.is_err()).count();
+    (units.saturating_add(unread), started)
 }
 
 /// Starts an AMD-Vi unit: the one the loader left running is taken over with the tables it built
