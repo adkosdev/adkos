@@ -247,7 +247,8 @@ const fn scope_kind(kind: u8, id: u8) -> Option<ScopeKind> {
 }
 
 /// Calls `unit` with each VT-d unit the DMAR table lists, and returns whether the table exists. A
-/// unit entry shorter than its header is an error, returned once every other unit was given.
+/// unit entry shorter than its header is an error, returned once every other unit was given; one
+/// whose length does not fit the table ends it there.
 pub fn remapping<'a>(
     memory: &'a impl PhysicalMemory,
     rsdp: u64,

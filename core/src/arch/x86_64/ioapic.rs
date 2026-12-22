@@ -21,6 +21,9 @@ use crate::sync::SpinLock;
 /// registers: I/O APICs, HPET, TPM, local APICs and interrupt messages, and
 /// the firmware's flash.
 pub const CHIPSET: (u64, u64) = (0xfec0_0000, 0x140_0000);
+/// The parts of [`CHIPSET`] that raise interrupts: where I/O APICs lie, those the firmware does not
+/// list or the kernel leaves out among them, and where a write is an interrupt message.
+const INTERRUPTS: [(u64, u64); 2] = [(0xfec0_0000, 0x10_0000), (0xfee0_0000, 0x10_0000)];
 /// Chipsets place I/O APICs at steps of 1 KiB, so the registers of one never cross a page.
 const ALIGNMENT: u64 = 0x400;
 const SELECT: usize = 0;
@@ -43,9 +46,11 @@ pub fn keep_routing(mut topology: Topology, memory: &[MemoryRegion]) {
     *ROUTING.lock() = Some(topology);
 }
 
-/// The registers of the local APIC and the I/O APICs.
+/// Every range where an access could raise an interrupt: [`INTERRUPTS`], and the local APIC and the
+/// I/O APICs wherever else they lie.
 pub fn interrupt_controllers() -> Vec<(u64, u64)> {
-    let mut ranges = Vec::from([(super::local_apic(), PAGE)]);
+    let mut ranges = Vec::from(INTERRUPTS);
+    ranges.push((super::local_apic(), PAGE));
     if let Some(topology) = *ROUTING.lock() {
         let io_apics = topology.controllers.iter().flatten();
         ranges.extend(io_apics.map(|apic| (apic.address, PAGE)));

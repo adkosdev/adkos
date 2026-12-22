@@ -337,6 +337,9 @@ mod tests {
         let standard = Tpm::new(0xfed4_0040, Interface::AcpiStart, &MEMORY, read).unwrap();
         assert!(standard.clear_of(&[], &CHIPSET));
         assert!(!standard.clear_of(&[(0xfed0_0000, 0x10_0000)], &CHIPSET));
+        let read = control(RESERVED, RESERVED, 0xf80);
+        let messages = Tpm::new(0xfee0_1344, Interface::AcpiStart, &MEMORY, read).unwrap();
+        assert!(!messages.clear_of(&[(0xfee0_0000, 0x10_0000)], &CHIPSET));
         let read = control(0xfec0_0000, RESERVED, 0xf80);
         let elsewhere = Tpm::new(0xfed7_0040, Interface::AcpiStart, &MEMORY, read).unwrap();
         assert!(!elsewhere.clear_of(&[], &CHIPSET));

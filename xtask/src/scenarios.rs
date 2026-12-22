@@ -208,6 +208,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         refuses_a_tpm_chip_without_its_certificate,
     ),
     (
+        "refuses_a_tpm_on_interrupt_messages",
+        refuses_a_tpm_on_interrupt_messages,
+    ),
+    (
         "refuses_an_amd_iommu_out_of_place",
         refuses_an_amd_iommu_out_of_place,
     ),
@@ -856,6 +860,19 @@ fn refuses_an_intel_iommu_on_memory(esp: &Path) -> Result {
     .boot()?;
     session.expect("adkos-boot: iommu units=0 ready to block")?;
     session.expect("adkos: iommu units=1 active=no blocking=0")?;
+    session.reject("panic")
+}
+
+/// Adds a TPM2 table that places a CRB started through ACPI where a write is an interrupt message:
+/// `users` may not get that page.
+fn refuses_a_tpm_on_interrupt_messages(esp: &Path) -> Result {
+    let mut tpm = vec![0; 4];
+    tpm.extend_from_slice(&0xfee0_1344_u64.to_le_bytes());
+    tpm.extend_from_slice(&2_u32.to_le_bytes());
+    let machine = Machine::new(esp.to_path_buf());
+    let mut session = with_table(machine, esp, "TPM2", &tpm)?.boot()?;
+    session.expect("adkos: tpm interface=none refused=")?;
+    session.sees("disk locked: type its password")?;
     session.reject("panic")
 }
 
