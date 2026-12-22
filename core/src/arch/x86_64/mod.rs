@@ -31,6 +31,7 @@ use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+pub use adkos_kernel::cores::MAX_CPUS;
 use adkos_kernel::{Fault, Use};
 pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, kick, message_address,
@@ -42,7 +43,7 @@ pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use ioapic::{chipset_registers, keep_routing, route_legacy};
 pub use iommu::{Engine as IommuEngine, claim_message, start_interrupt_remapping, start_iommus};
 pub use processor::processor;
-pub use smp::{MAX_CPUS, start_processors};
+pub use smp::start_processors;
 pub use speculation::{
     barrier_costs, left_open as speculation_left_open, report_line as speculation,
 };

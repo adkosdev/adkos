@@ -9,7 +9,7 @@
 use core::arch::x86_64::__cpuid;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use super::gdt::MAX_CPUS;
+use super::MAX_CPUS;
 use super::{HYPERVISOR, PAGE, cpu, physical_window, write_msr};
 
 /// Where a hypervisor's CPUID leaves start; KVM moves its own up by `LEAF_STEP` steps when it

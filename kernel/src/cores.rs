@@ -102,7 +102,7 @@ mod tests {
         assert!(one_thread_per_core(0, &[0, 1, 2], 31).is_empty());
     }
 
-    /// Processor IDs from 1, one per core, past the boot processor 0.
+    /// The boot processor 0 and `count` others, one per core.
     fn listed(count: u32) -> Vec<u32> {
         (0..=count).collect()
     }
@@ -128,6 +128,10 @@ mod tests {
         let millions = if cfg!(miri) { 1_000 } else { 1_000_000 };
         let started = to_start(0, &listed(millions), 0, |_| true);
         assert_eq!(started.len(), MAX_CPUS - 1);
+    }
+
+    #[test]
+    fn the_largest_processor_ids_start_too() {
         let ends = [u32::MAX - 1, u32::MAX, 1, 2];
         assert_eq!(to_start(u32::MAX, &ends, 0, |_| true), [u32::MAX - 1, 1, 2]);
     }

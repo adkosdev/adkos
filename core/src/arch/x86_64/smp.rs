@@ -7,9 +7,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use adkos_bootinfo::{MemoryKind, MemoryRegion};
 use adkos_kernel::cores::to_start;
 
-pub use super::gdt::MAX_CPUS;
 use super::{
-    CPU_INDEX, NO_EXECUTE_ENABLE, PAGE, apic, gdt, interrupts, root_table, unmap_page, write_msr,
+    CPU_INDEX, MAX_CPUS, NO_EXECUTE_ENABLE, PAGE, apic, gdt, interrupts, root_table, unmap_page,
+    write_msr,
 };
 
 const LOW_MEMORY: u64 = 0x10_0000;
