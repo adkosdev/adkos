@@ -9,6 +9,8 @@ use libcrux_sha3::portable::incremental::{Shake256Xof, Xof};
 
 #[cfg(kani)]
 mod proofs;
+#[cfg(test)]
+mod tests;
 
 const N: usize = 24;
 const FULL_HEIGHT: usize = 63;
@@ -423,10 +425,13 @@ pub fn public_key(seed: &[u8; SEED]) -> [u8; PUBLIC_KEY] {
     public
 }
 
-/// Signs deterministically, as FIPS 205 allows, with a context of at most
-/// 255 bytes.
+/// Signs deterministically, as FIPS 205 allows; `None` for a context
+/// longer than 255 bytes.
 #[must_use]
-pub fn sign(seed: &[u8; SEED], context: &[u8], message: &[u8]) -> [u8; SIGNATURE] {
+pub fn sign(seed: &[u8; SEED], context: &[u8], message: &[u8]) -> Option<[u8; SIGNATURE]> {
+    if context.len() > 255 {
+        return None;
+    }
     let (secret_seed, rest) = seed.split_at(N);
     let (message_seed, public_seed) = rest.split_at(N);
     let public = public_key(seed);
@@ -448,7 +453,7 @@ pub fn sign(seed: &[u8; SEED], context: &[u8], message: &[u8]) -> [u8; SIGNATURE
     keys.fors_sign(&digest[..FORS_DIGEST], &mut address, &mut head[N..]);
     let fors_public = keys.fors_public_from(&head[N..], &digest[..FORS_DIGEST], &mut address);
     keys.hypertree_sign(fors_public, tree, leaf, hypertree);
-    signature
+    Some(signature)
 }
 
 #[must_use]
