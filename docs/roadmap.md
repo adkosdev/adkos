@@ -30,7 +30,7 @@ of the base is outside the stages.
 
 ## Stage 1: real technical debt
 
-**Closed** on 22 December 2026, on `main` at `ce1eac1`, where the nightly run finished green; from `5fc799c` on, `cargo xtask chaos` had 3 failures in 3,043 random boots (two where a disk write that failed once left a file empty, since fixed, and one boot that stops in the loader after resets, still open); each reference machine gave a test mode report, and the closing reviews' findings are fixed or listed in Known debt. The TPM bus row opens stage 2, as its exit allows.
+**Closed** on 22 December 2026, on `main` at `ce1eac1`, where the nightly run finished green; the seven green nightly runs in a row were reached on 14 December. In 3,043 random boots from `5fc799c` to `d531d41`, `cargo xtask chaos` failed 3 times: twice a disk write that failed once left a file empty (fixed after `ce1eac1`), and once a boot stopped in the loader after resets (open, being traced). Each reference machine gave a test mode report on 18 December, on an earlier commit. The closing reviews' findings are fixed, except a denial of service by a device posing as a PCI bridge, listed in Known debt. The rows this stage left open move to stage 2, and what only the installer can close of the TPM bus row opens it, as the exit below allows.
 
 Critical debt is closed before anything else is built.
 
@@ -122,7 +122,7 @@ in test mode, as the [security model](FOUNDATIONS.md#security-model) says.
 reason and stage; no critical entry is open, except the parts of the TPM bus row (with its release index gaps)
 that only the installer can close, which become the
 first work of stage 2 and part of its exit; `ci-fast` and `ci-full` pass, seven nightly runs in a
-row finish green (a cancelled run does not count), and the nightly run is green on the
+row have finished green (a cancelled run does not count), the nightly run is green on the
 `main` the stage closes on, with the failure rate of the random boots of `cargo xtask chaos` on that `main` reported.
 
 ## Stage 2: the base complete in QEMU
