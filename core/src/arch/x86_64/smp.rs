@@ -9,8 +9,7 @@ use adkos_kernel::cores::one_thread_per_core;
 
 pub use super::gdt::MAX_CPUS;
 use super::{
-    CPU_INDEX, NO_EXECUTE_ENABLE, PAGE, apic, gdt, interrupts, root_table, unmap_page,
-    wait_for_interrupt, write_msr,
+    CPU_INDEX, NO_EXECUTE_ENABLE, PAGE, apic, gdt, interrupts, root_table, unmap_page, write_msr,
 };
 
 const LOW_MEMORY: u64 = 0x10_0000;
@@ -282,7 +281,7 @@ fn wait(ticks: u64, done: impl Fn() -> bool) -> bool {
         if apic::ticks().saturating_sub(start) >= ticks {
             return false;
         }
-        wait_for_interrupt();
+        apic::wait_for_interrupt();
     }
 }
 
@@ -301,7 +300,7 @@ extern "sysv64" fn processor_main(cpu: usize) -> ! {
     ARRIVED.store(cpu, Ordering::Release);
     let start = apic::cpu_ticks(cpu);
     while apic::cpu_ticks(cpu).saturating_sub(start) < READY_TICKS {
-        wait_for_interrupt();
+        apic::wait_for_interrupt();
     }
     READY.fetch_add(1, Ordering::Release);
     loop {
