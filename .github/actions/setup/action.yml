@@ -65,7 +65,7 @@ runs:
       run: |
         # The image's Microsoft source is not used here and sometimes answers 403.
         sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
-        .github/scripts/retry.sh sudo apt-get update -q
+        .github/scripts/retry.sh sudo timeout -k 10 120 apt-get update -q
         # Some runner images come without the Ubuntu archive in their apt sources.
         if ! apt-cache policy qemu-system-x86 | grep 'Candidate: [0-9]' > /dev/null; then
           codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
@@ -76,13 +76,14 @@ runs:
             'Components: main universe' \
             'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' |
             sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources
-          .github/scripts/retry.sh sudo apt-get update -q
+          .github/scripts/retry.sh sudo timeout -k 10 120 apt-get update -q
         fi
         # A mirror that answers slowly fails nothing and can take the whole
         # job, so each try to fetch the packages ends after three minutes and
-        # the next one resumes what apt already has.
+        # the next one resumes what apt already has; the updates above end
+        # after two.
         packages="qemu-system-x86 ovmf swtpm swtpm-tools"
-        .github/scripts/retry.sh sudo timeout 180 apt-get install -yq --download-only --no-install-recommends $packages
+        .github/scripts/retry.sh sudo timeout -k 10 180 apt-get install -yq --download-only --no-install-recommends $packages
         .github/scripts/retry.sh sudo apt-get install -yq --no-download --no-install-recommends $packages
         # Ubuntu 26.04 splits ovmf into ovmf-generic and friends; look for the files.
         find /usr/share -name 'OVMF_*.fd' | sort
