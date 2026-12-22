@@ -9,7 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System as Heap};
 use std::cell::Cell;
 use std::fmt;
 use std::ops::Range;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use adkos_abi::process::Launch;
 use adkos_kernel::lock::{Lock, Locks};
@@ -337,6 +337,7 @@ fn round_trips_reuse_the_senders_slots_and_allocate_nothing() {
 
 #[test]
 fn launch_arguments_leave_no_copy_in_freed_memory() {
+    static INITRD: OnceLock<Vec<u8>> = OnceLock::new();
     let quota = Quota {
         pages: u64::MAX,
         handles: 16,
@@ -345,7 +346,7 @@ fn launch_arguments_leave_no_copy_in_freed_memory() {
     };
     let initrd = adkos_initrd::archive(&[("hello", b"xyz")]).expect("the archive is valid");
     let mut system = System::<Host>::new();
-    system.programs(Box::leak(initrd.into_boxed_slice()), None);
+    system.programs(INITRD.get_or_init(|| initrd), None);
     system.set_testing(true);
     assert!(system.create(CLIENT, quota));
     assert_eq!(
