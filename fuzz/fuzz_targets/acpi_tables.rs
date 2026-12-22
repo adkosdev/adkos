@@ -25,14 +25,15 @@
 //! below the physical window and outside memory; a console UART behind
 //! ports ends within the 64 Ki ports; a UART's divisor is never 0 and its
 //! interrupt line is a PC-AT one; and as many I/O APICs are kept as were
-//! listed, up to the most that fit.
+//! listed, up to the most that fit. The input's first bytes are also read
+//! as a root bridge's resource descriptors.
 #![no_main]
 
 use std::collections::BTreeMap;
 
 use adkos_acpi::registers::{LOW_MEMORY, overlap};
 use adkos_acpi::spcr::{Uart, UartRegisters};
-use adkos_acpi::{MAX_IO_APICS, PhysicalMemory, Scopes, SegmentZero, smbios, spcr};
+use adkos_acpi::{MAX_IO_APICS, PhysicalMemory, Scopes, SegmentZero, resources, smbios, spcr};
 use adkos_bytes::le;
 use libfuzzer_sys::fuzz_target;
 
@@ -326,6 +327,7 @@ fn read_all(data: &[u8]) {
     check_config_space(kept);
     let _ = smbios::name(&memory, SMBIOS, smbios::SYSTEM);
     let _ = smbios::name(&memory, SMBIOS, smbios::BOARD);
+    let _ = resources::root_bus(|at| data.get(at..)?.first_chunk().copied());
 }
 
 fuzz_target!(|data: &[u8]| read_all(data));

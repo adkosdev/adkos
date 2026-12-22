@@ -62,7 +62,7 @@ format libraries those changes reach under Miri on s390x (`cargo xtask
 big-endian --since`); a shard left with no test still lists the
 tests before it stops. Undefined behaviour or a test too slow for Miri then
 shows on the pull request instead of failing its queue entry and every entry
-behind it. The scenarios under KASAN, coverage, the full Miri, Loom, timing and Kani
+behind it. The scenarios under KASAN, coverage, the full Miri, Loom and Kani
 run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
 and a full `ci-full` takes about 20 of them, so running it on every push of
@@ -72,7 +72,7 @@ cancelling a run frees its runners once any report upload ends: only the
 summary job outlives it. The nightly
 schedule runs `ci-full` on `main` and saves the caches that every other run
 reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
-same command and runs only on the schedule and by hand. In the queue the timing check runs only when the change touches what the timed primitives are built from (see [Known debt](debt.md#known-debt)).
+same command and runs only on the schedule and by hand. The secret-flow check runs on pull requests and in the queue only when the change touches what the primitives are built from; the clock-based timing check runs only in the nightly `ci-full` and by hand (see [Known debt](debt.md#known-debt)).
 
 Each pull request, and the queue again, runs cargo mutants on the lines the change touches in
 the files of `.cargo/mutants.toml` and in every other file of the kernel and
@@ -81,6 +81,8 @@ the libraries, whose host tests cover them; not the boot loader, `core`, the
 the nightly runs `cargo xtask mutants`, with as many mutants at a time as
 the runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.
+The tests of the limit mutants run under the same cap: a test that fills a
+limit asks for twice the memory once the limit is doubled.
 cargo-nextest runs the tests of each mutant and stops at the first one that
 fails, so a mutant a quick test catches does not wait for the package's
 slowest test; it runs no doctests, so a mutant only a doctest catches counts
@@ -148,8 +150,14 @@ sanitizers and the number of scenarios under KASAN.
 The report is rewritten after each stage, so a night cut short still
 shows what it finished.
 A runner that runs out of disk or memory is stopped without a word,
-so the log of the run says how much of each is free as every stage starts,
-and again every minute while either is under 2 GiB.
+so the night says how much of each is free as every stage starts, and again
+every minute while either is under 2 GiB. On GitHub Actions each of those
+lines is also an annotation of the run (`nightly`, a notice for a stage
+that starts and a warning for little room), so that a night whose runner
+is lost, which leaves no log, may still show on the page of the run which
+stage it was in and what it had left. GitHub shows the first ten
+annotations of each kind in a step: the night has at most ten stages, which
+a test checks, and of the warnings the first ten minutes of little room.
 
 The report also compares the night with the ones before it. `cargo xtask
 nightly` keeps one line per night in `target/nightly/history.tsv` (the

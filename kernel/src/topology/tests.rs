@@ -71,38 +71,55 @@ fn requests_through_bridges_take_the_ids_linux_would_alias() {
         bridge(0x0210, 3, 3, Link::Conventional),
         bridge(0x0010, 5, 5, Link::ToExpress),
     ];
-    assert_eq!(aliases(0x0018, &bridges), Some(vec![]));
-    assert_eq!(aliases(0x0100, &bridges), Some(vec![]));
-    assert_eq!(aliases(0x0208, &bridges), Some(vec![0x0200]));
-    assert_eq!(aliases(0x0200, &bridges), Some(vec![]));
-    assert_eq!(aliases(0x0308, &bridges), Some(vec![0x0210, 0x0200]));
-    assert_eq!(aliases(0x0500, &bridges), Some(vec![0x0010]));
+    let topology = devices(&bridges, &[], &[]);
+    assert_eq!(topology.aliases(0x0018), Some(vec![]));
+    assert_eq!(topology.aliases(0x0100), Some(vec![]));
+    assert_eq!(topology.aliases(0x0208), Some(vec![0x0200]));
+    assert_eq!(topology.aliases(0x0200), Some(vec![]));
+    assert_eq!(topology.aliases(0x0308), Some(vec![0x0210, 0x0200]));
+    assert_eq!(topology.aliases(0x0500), Some(vec![0x0010]));
     let clash = [
         bridge(0x0008, 2, 2, Link::Express),
         bridge(0x0010, 2, 2, Link::Express),
     ];
-    assert_eq!(aliases(0x0200, &clash), None);
+    assert_eq!(devices(&clash, &[], &[]).aliases(0x0200), None);
     assert_eq!(
-        aliases(0x0200, &[bridge(0x0300, 2, 2, Link::Express)]),
+        devices(&[bridge(0x0300, 2, 2, Link::Express)], &[], &[]).aliases(0x0200),
         None
     );
 }
 
-/// A topology whose functions are the bridges and `others`, with ACS on those listed in `acs`.
+/// A topology whose functions are the bridges and `others`, with ACS on those listed in `acs`,
+/// from a firmware that does not list its root buses.
 fn devices(bridges: &[Bridge], others: &[u16], acs: &[u16]) -> Topology {
+    devices_below(None, bridges, others, acs)
+}
+
+fn devices_below(
+    roots: Option<Buses>,
+    bridges: &[Bridge],
+    others: &[u16],
+    acs: &[u16],
+) -> Topology {
     let sources = bridges
         .iter()
         .map(|bridge| bridge.source)
         .chain(others.iter().copied());
-    Topology {
-        bridges: bridges.to_vec(),
-        functions: sources
-            .map(|source| Function {
-                source,
-                acs: acs.contains(&source),
-            })
-            .collect(),
+    let functions = sources
+        .map(|source| Function {
+            source,
+            acs: acs.contains(&source),
+        })
+        .collect();
+    Topology::new(roots, bridges.to_vec(), functions)
+}
+
+fn root_buses(buses: &[u8]) -> Buses {
+    let mut roots = Buses::EMPTY;
+    for &bus in buses {
+        roots.insert(bus);
     }
+    roots
 }
 
 /// A root port at 00:01.0 above a switch whose downstream ports 02:00.0 and 02:01.0 lead to buses
@@ -208,28 +225,41 @@ fn acs_space(offered: u32, control: u32) -> std::collections::HashMap<u16, u32> 
 }
 
 #[test]
-fn acs_isolation_is_turned_on_where_a_function_offers_it() {
-    let mut space = acs_space(0x3f, 0x20);
-    let space = std::cell::RefCell::new(&mut space);
-    let read = |offset| space.borrow().get(&offset).copied().unwrap_or(0);
-    let write = |offset, value| {
-        space.borrow_mut().insert(offset, value);
-    };
-    assert!(enable_acs(read, write));
-    assert_eq!(space.borrow()[&0x144], (0x20 | 0x1f) << 16 | 0x3f);
-    let mut direct = acs_space(0x7f, 0x40);
-    let direct = std::cell::RefCell::new(&mut direct);
+fn acs_isolation_is_turned_on_and_its_bypasses_off_whatever_the_firmware_left() {
+    for left in 0..=0x7f {
+        let space = std::cell::RefCell::new(acs_space(0x7f, left));
+        assert!(enable_acs(
+            |offset| space.borrow().get(&offset).copied().unwrap_or(0),
+            |offset, value| {
+                space.borrow_mut().insert(offset, value);
+            }
+        ));
+        assert_eq!(space.borrow()[&0x144], 0x1f << 16 | 0x7f, "{left:#x}");
+    }
+}
+
+#[test]
+fn turning_on_acs_isolation_keeps_the_enhanced_controls() {
+    let space = std::cell::RefCell::new(acs_space(0xff, 0x1f80));
     assert!(enable_acs(
-        |offset| direct.borrow().get(&offset).copied().unwrap_or(0),
+        |offset| space.borrow().get(&offset).copied().unwrap_or(0),
         |offset, value| {
-            direct.borrow_mut().insert(offset, value);
+            space.borrow_mut().insert(offset, value);
         }
     ));
-    assert_eq!(
-        direct.borrow()[&0x144] >> 16,
-        0x1f,
-        "direct translated turned off"
-    );
+    assert_eq!(space.borrow()[&0x144], 0x1f9f << 16 | 0xff);
+}
+
+#[test]
+fn a_function_whose_redirect_bypass_stays_on_does_not_isolate() {
+    for (control, isolates) in [(0x1f, true), (0x3f, false), (0x5f, false)] {
+        let stuck = acs_space(0x7f, control);
+        assert_eq!(
+            enable_acs(|offset| stuck.get(&offset).copied().unwrap_or(0), |_, _| {}),
+            isolates,
+            "{control:#x}"
+        );
+    }
 }
 
 #[test]
@@ -436,4 +466,185 @@ fn an_acs_capability_at_the_last_dword_stays_inside_the_extended_space() {
     let isolates = enable_acs(read, write);
     assert!(furthest.get() < 0x1000, "{:#x}", furthest.get());
     assert!(!isolates);
+}
+
+/// A machine with root buses 0 and 0x40: on bus 0 the switch of [`switch`] and a root port to an
+/// disk on bus 5, on bus 0x40 a conventional bridge to bus 0x41.
+fn two_roots() -> Vec<Bridge> {
+    let mut bridges = switch().to_vec();
+    bridges.push(bridge(0x0010, 5, 5, Link::Express));
+    bridges.push(bridge(0x4008, 0x41, 0x41, Link::Conventional));
+    bridges
+}
+
+const DISK: u16 = 0x0500;
+const BEHIND_PCI: u16 = 0x4100;
+const TWO_ROOT_DEVICES: [u16; 5] = [0x0300, 0x0400, DISK, 0x4010, BEHIND_PCI];
+
+/// [`two_roots`] with ACS on every port, and `forged` answering as a bridge.
+fn two_roots_with(roots: Option<Buses>, forged: Option<Bridge>) -> Topology {
+    let bridges: Vec<_> = two_roots().into_iter().chain(forged).collect();
+    let acs: Vec<_> = bridges.iter().map(|bridge| bridge.source).collect();
+    devices_below(roots, &bridges, &TWO_ROOT_DEVICES, &acs)
+}
+
+const LINKS: [Link; 5] = [
+    Link::Express,
+    Link::Upstream,
+    Link::ToPci,
+    Link::ToExpress,
+    Link::Conventional,
+];
+
+/// How many secondary buses [`forgeries`] tries: all of them, except under Miri, which is slow.
+const FORGED_SECONDARIES: usize = if cfg!(miri) { 1 } else { 256 };
+
+/// Every bridge the function `source` can claim to be.
+fn forgeries(source: u16) -> impl Iterator<Item = Bridge> {
+    let first = ((source >> 8) as u8).saturating_add(1);
+    (first..=u8::MAX)
+        .take(FORGED_SECONDARIES)
+        .flat_map(move |secondary| {
+            [secondary, secondary.saturating_add(1), u8::MAX]
+                .into_iter()
+                .flat_map(move |subordinate| {
+                    LINKS.map(|link| bridge(source, secondary, subordinate, link))
+                })
+        })
+}
+
+#[test]
+fn a_device_posing_as_a_bridge_cannot_deny_dma_to_another_port() {
+    let roots = Some(root_buses(&[0, 0x40]));
+    let honest = two_roots_with(roots, None);
+    assert_eq!(honest.group(DISK), Some(DISK));
+    for forged in forgeries(0x0300) {
+        let topology = two_roots_with(roots, Some(forged));
+        for source in [0x0300, 0x0400, DISK, 0x4010, BEHIND_PCI] {
+            assert_eq!(
+                topology.group(source),
+                honest.group(source),
+                "{source:#x} {forged:x?}"
+            );
+            assert_eq!(topology.aliases(source), honest.aliases(source));
+        }
+        assert!(topology.alone(DISK, &[0x0300]));
+    }
+}
+
+/// A forged bridge on bus 0 that claims a second root bus must not make a true bridge below that
+/// bus look out of place: without it, the devices behind it would lose the alias their DMA carries.
+#[test]
+fn a_forged_bridge_to_a_second_root_bus_drops_no_alias() {
+    let forged = bridge(0x0018, 0x40, 0x40, Link::Express);
+    let known = two_roots_with(Some(root_buses(&[0, 0x40])), Some(forged));
+    assert_eq!(known.aliases(BEHIND_PCI), Some(vec![0x4008]));
+    let unknown = two_roots_with(None, Some(forged));
+    assert_eq!(unknown.aliases(BEHIND_PCI), Some(vec![0x4008]));
+}
+
+/// The bridges above a bus bound what lies below it by the one that reaches furthest: a second
+/// forged claim to the same bus must not cut off the true bridge there.
+#[test]
+fn two_forged_bridges_cannot_make_a_true_one_look_out_of_place() {
+    let bridges = [
+        bridge(0x0008, 1, 2, Link::Express),
+        bridge(0x0100, 2, 2, Link::Conventional),
+        bridge(0x0018, 1, 1, Link::Express),
+        bridge(0x0019, 2, 2, Link::Express),
+    ];
+    let topology = devices_below(Some(root_buses(&[0])), &bridges, &[0x0208], &[]);
+    assert_eq!(topology.aliases(0x0208), None);
+    assert_eq!(topology.group(0x0208), None);
+}
+
+#[test]
+fn a_forged_bridge_on_one_root_bus_claims_nothing_below_another() {
+    let forged = bridge(0x0018, 0x41, 0x41, Link::Express);
+    let topology = two_roots_with(Some(root_buses(&[0, 0x40])), Some(forged));
+    assert_eq!(topology.aliases(BEHIND_PCI), Some(vec![0x4008]));
+}
+
+#[test]
+fn bridges_are_followed_down_whatever_order_they_are_found_in() {
+    let mut bridges = two_roots();
+    bridges.reverse();
+    let topology = devices_below(Some(root_buses(&[0, 0x40])), &bridges, &[], &[]);
+    assert_eq!(topology.aliases(0x0300), Some(vec![]));
+    assert_eq!(topology.aliases(BEHIND_PCI), Some(vec![0x4008]));
+}
+
+#[test]
+fn no_forged_bridge_splits_a_group_or_drops_an_alias() {
+    let no_acs = |roots, forged: Option<Bridge>| {
+        let bridges: Vec<_> = two_roots().into_iter().chain(forged).collect();
+        devices_below(roots, &bridges, &TWO_ROOT_DEVICES, &[])
+    };
+    let groups = |topology: &Topology| TWO_ROOT_DEVICES.map(|source| topology.group(source));
+    for roots in [Some(root_buses(&[0, 0x40])), None] {
+        let honest = no_acs(roots, None);
+        let honest_groups = groups(&honest);
+        let honest_aliases = TWO_ROOT_DEVICES.map(|source| honest.aliases(source).unwrap());
+        for source in [0x0018, 0x0108, 0x0210, 0x0300, 0x0400, DISK, 0x4010] {
+            for forged in forgeries(source) {
+                let topology = no_acs(roots, Some(forged));
+                let found = groups(&topology);
+                for (one, &device) in TWO_ROOT_DEVICES.iter().enumerate() {
+                    assert!(
+                        topology
+                            .aliases(device)
+                            .is_none_or(|aliases| honest_aliases[one]
+                                .iter()
+                                .all(|alias| aliases.contains(alias))),
+                        "{device:#x} {forged:x?}"
+                    );
+                    for other in 0..one {
+                        assert!(
+                            honest_groups[one] != honest_groups[other]
+                                || found[one] == found[other]
+                                || found[one].is_none()
+                                || found[other].is_none(),
+                            "{device:#x} {:#x} {forged:x?}",
+                            TWO_ROOT_DEVICES[other]
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bus_nothing_leads_to_is_in_no_group_when_the_root_buses_are_known() {
+    let known = devices_below(Some(root_buses(&[0])), &switch(), &[0x0700], &[]);
+    assert_eq!(known.group(0x0700), None);
+    assert_eq!(known.aliases(0x0700), None);
+    assert!(!known.alone(0x0700, &[]));
+    assert_eq!(known.group(0x0010), Some(0x0010));
+    let unknown = devices(&switch(), &[0x0700], &[]);
+    assert_eq!(unknown.group(0x0700), Some(0x0700));
+}
+
+/// A true bridge whose last bus is past its parent's still leads to the buses its parent forwards.
+#[test]
+fn a_bridge_that_reaches_past_its_parent_is_kept_up_to_the_parents_last_bus() {
+    let bridges = [
+        bridge(0x0008, 1, 3, Link::Express),
+        bridge(0x0100, 2, 9, Link::Conventional),
+        bridge(0x0200, 3, 3, Link::Conventional),
+        bridge(0x0208, 4, 4, Link::Conventional),
+        bridge(0x0010, 4, 4, Link::Express),
+    ];
+    let topology = devices_below(Some(root_buses(&[0])), &bridges, &[], &[]);
+    assert_eq!(topology.aliases(0x0308), Some(vec![0x0200, 0x0100]));
+    assert_eq!(topology.aliases(0x0400), Some(vec![]));
+}
+
+#[test]
+fn only_functions_with_acs_count_as_isolating_and_one_never_found_does_not_isolate() {
+    let bridges = [bridge(0x0008, 1, 1, Link::Express)];
+    let topology = devices(&bridges, &[0x0100, 0x0010], &[0x0008, 0x0100]);
+    assert_eq!(topology.isolating(), 2);
+    assert_eq!(devices(&bridges, &[], &[]).isolating(), 0);
+    assert_eq!(topology.group(0x0101), Some(0x0100), "never found");
 }

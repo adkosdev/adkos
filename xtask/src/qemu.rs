@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, thread};
 
 use crate::ek::Issuer;
@@ -21,6 +21,8 @@ pub const SCRATCH_SECTORS: usize = 2048;
 const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
 pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
+/// A second PCI root bus, which the firmware sees by the port on it.
+pub const SECOND_ROOT: &str = "pxb-pcie,id=root2,bus=pcie.0,bus_nr=64";
 const FILE_CHUNK: usize = 32 * 1024;
 /// The password that opens the scratch disk's encrypted volume, and that
 /// the scenarios which set up a disk give its first user.
@@ -34,17 +36,19 @@ const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
+/// How often QEMU resets the first CPU as it starts.
+const RESETS_AT_START: usize = 2;
 /// How often a reset is looked for in QEMU's log of CPU resets.
 const RESET_POLL: Duration = Duration::from_millis(10);
 /// How long a running machine must write nothing before [`Session::settle`] stops it.
 const QUIET: Duration = Duration::from_millis(300);
-/// A firmware that wrote nothing to its variables for this long while it
-/// printed nothing is not rewriting them.
-const FIRMWARE_QUIET: Duration = Duration::from_secs(10);
-/// The longest the firmware may keep rewriting its variables, from the wait
-/// it first held up: a rewrite of OVMF's 528 KiB store, measured at 5 KiB/s
-/// with three busy programs on one emulated core, takes under two minutes.
-const FIRMWARE_LONGEST: Duration = Duration::from_mins(5);
+/// The most QEMU may write from a machine's start until the firmware starts
+/// adkos's loader. Rewriting OVMF's 528 KiB store costs QEMU 460 MB, however
+/// busy the host, since it writes a block of the file for each byte: a
+/// firmware that writes four times that is in a loop. One that keeps making
+/// small changes and never ends takes long to reach it, and is left to the
+/// time limit of the job.
+const FIRMWARE_MOST_WRITTEN: u64 = 4 * 460_000_000;
 /// Between the two readings of where a machine that stopped printing is.
 const STATE_GAP: Duration = Duration::from_secs(1);
 /// How long a monitor read may take while describing that machine, so a hung
@@ -324,6 +328,12 @@ impl Machine {
         .option("-device", ROOT_PORT)
     }
 
+    /// A second PCI root bus with an empty root port.
+    pub fn second_root(self) -> Self {
+        self.option("-device", SECOND_ROOT)
+            .option("-device", "pcie-root-port,id=rp2,chassis=2,bus=root2")
+    }
+
     pub fn usb_storage(self) -> Self {
         Self {
             scratch: "usb-storage,drive=scratch,bus=usb.0,port=1.2",
@@ -444,6 +454,12 @@ impl Machine {
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
+        let variables = self.variables();
+        let start = FirmwareProgress {
+            stored: fs::metadata(&variables)?.modified()?,
+            written: Some(0),
+            resets: RESETS_AT_START,
+        };
         let (console, console_writer) = io::pipe()?;
         let monitor = socket(&self.esp, "monitor")?;
         let resets = reset_log(&monitor);
@@ -473,8 +489,8 @@ impl Machine {
             transcript: Vec::new(),
             deadline: Instant::now() + BOOT_TIMEOUT,
             tpm,
-            variables: self.variables(),
-            firmware: FirmwareStage::Running,
+            variables,
+            firmware: Some(FirmwareWork::new(start)),
         })
     }
 
@@ -1098,45 +1114,55 @@ pub struct Session {
     deadline: Instant,
     tpm: Option<Child>,
     variables: PathBuf,
-    firmware: FirmwareStage,
+    /// `None` once the firmware started adkos's loader.
+    firmware: Option<FirmwareWork>,
 }
 
-/// Where a boot is in the firmware, which has its own time, apart from the
-/// time adkos's loader and kernel get.
+/// What a machine has done so far while its firmware runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FirmwareStage {
-    /// The firmware runs and has held up no wait.
-    Running,
-    /// The firmware was found rewriting its variable store at this moment.
-    Rewriting(Instant),
-    /// It stopped rewriting and got the boot's time again, once.
-    Rewrote,
-    /// The firmware started adkos's loader: the rest is adkos's time.
-    Done,
+struct FirmwareProgress {
+    /// When the variable store last changed.
+    stored: SystemTime,
+    /// How many bytes QEMU has written, to that store and everywhere else;
+    /// `None` on a host that does not count them (only Linux does).
+    written: Option<u64>,
+    /// How often the first CPU was reset.
+    resets: usize,
 }
 
-/// What a wait that ran out before adkos's loader started does next.
-#[derive(Debug, PartialEq, Eq)]
-enum Hold {
-    Fail,
-    Extend,
-    Restart,
+/// The firmware's part of a boot, apart from the time adkos's loader and
+/// kernel get. It is measured by what the machine does, not by the clock: a
+/// busy host makes the same work take minutes more.
+#[derive(Debug)]
+struct FirmwareWork {
+    start: FirmwareProgress,
+    last_look: FirmwareProgress,
 }
 
-/// The next stage and what to do, for a wait that ran out in `stage` when
-/// the firmware last wrote its variables `written` ago (`None`: unknown),
-/// `now`.
-fn hold(stage: FirmwareStage, written: Option<Duration>, now: Instant) -> (FirmwareStage, Hold) {
-    let writing = written.is_some_and(|ago| ago <= FIRMWARE_QUIET);
-    match stage {
-        FirmwareStage::Running if writing => (FirmwareStage::Rewriting(now), Hold::Extend),
-        FirmwareStage::Rewriting(since)
-            if writing && now.duration_since(since) < FIRMWARE_LONGEST =>
-        {
-            (stage, Hold::Extend)
+impl FirmwareWork {
+    fn new(start: FirmwareProgress) -> Self {
+        Self {
+            start,
+            last_look: start,
         }
-        FirmwareStage::Rewriting(_) if !writing => (FirmwareStage::Rewrote, Hold::Restart),
-        _ => (stage, Hold::Fail),
+    }
+
+    /// Whether a wait that ran out goes on: the store changed since the last
+    /// look, the machine was not reset since the start, and QEMU wrote no
+    /// more than a firmware that ends makes it write.
+    fn goes_on(&mut self, now: FirmwareProgress) -> bool {
+        let advanced = now.stored != self.last_look.stored;
+        self.last_look = now;
+        advanced
+            && now.resets <= self.start.resets
+            && self
+                .written()
+                .is_some_and(|bytes| bytes <= FIRMWARE_MOST_WRITTEN)
+    }
+
+    /// How much QEMU wrote from the start to the last look.
+    fn written(&self) -> Option<u64> {
+        Some(self.last_look.written?.saturating_sub(self.start.written?))
     }
 }
 
@@ -1146,8 +1172,8 @@ impl Session {
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(remaining) {
                 Ok(line) => {
-                    if self.firmware != FirmwareStage::Done && starts_adkos(&line) {
-                        self.firmware = FirmwareStage::Done;
+                    if self.firmware.is_some() && starts_adkos(&line) {
+                        self.firmware = None;
                         self.deadline = self.deadline.max(Instant::now() + BOOT_TIMEOUT);
                     }
                     self.transcript.push(line.clone());
@@ -1187,41 +1213,65 @@ impl Session {
         self.reject("panic")?;
         self.reject("exception")?;
         self.transcript.clear();
+        self.firmware = Some(FirmwareWork::new(self.firmware_progress()?));
         self.monitor("cont")
             .map_err(|error| self.failure("the restart", &error.to_string()))?;
         self.deadline = Instant::now() + BOOT_TIMEOUT;
-        self.firmware = FirmwareStage::Running;
         Ok(())
     }
 
-    /// Gives the firmware more time when a wait runs out while it is still
-    /// rewriting its variable store, which it has done for under
-    /// [`FIRMWARE_LONGEST`], and the boot's time once more when it stops;
-    /// says whether the wait goes on. After a reset in the middle of a
-    /// variable write, OVMF rewrites its whole store one byte at a time, and
-    /// each byte costs QEMU's emulated flash a switch of its memory map: on a
-    /// busy host that takes minutes, which is not adkos's time. A firmware
-    /// that writes nothing for [`FIRMWARE_QUIET`] and prints nothing still
-    /// fails the wait, and so does anything once adkos's loader started.
-    fn hold_for_firmware(&mut self) -> bool {
-        let written = fs::metadata(&self.variables)
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok());
-        let now = Instant::now();
-        let (stage, hold) = hold(self.firmware, written, now);
-        self.firmware = stage;
-        match hold {
-            Hold::Fail => false,
-            Hold::Extend => {
-                self.deadline = now + FIRMWARE_QUIET;
-                true
+    fn firmware_progress(&self) -> Result<FirmwareProgress> {
+        let counters = fs::read_to_string(format!("/proc/{}/io", self.child.id()));
+        Ok(FirmwareProgress {
+            stored: fs::metadata(&self.variables)?.modified()?,
+            written: counters.ok().as_deref().and_then(written_bytes),
+            resets: self.first_cpu_resets(),
+        })
+    }
+
+    /// Waits until the firmware changes its variable store and then lets the
+    /// boot's time run out, as a busy host does: the next wait fails unless
+    /// it goes on for the firmware or the loader already printed. Does
+    /// nothing on a host that does not count what QEMU writes, where no wait
+    /// goes on.
+    pub fn run_out_of_time_in_the_firmware(&mut self) -> Result {
+        let Some(start) = self.firmware.as_ref().map(|work| work.start.stored) else {
+            return Ok(());
+        };
+        loop {
+            let now = self.firmware_progress()?;
+            if now.written.is_none() {
+                return Ok(());
             }
-            Hold::Restart => {
-                self.deadline = now + BOOT_TIMEOUT;
-                true
+            if now.stored != start || Instant::now() >= self.deadline {
+                break;
             }
+            thread::sleep(RESET_POLL);
         }
+        self.deadline = Instant::now();
+        Ok(())
+    }
+
+    /// Starts the boot's time again when a wait runs out while the firmware
+    /// rewrites its variable store, and says whether it did. After a reset in
+    /// the middle of a variable write, OVMF rewrites its whole store one byte
+    /// at a time, and each byte costs QEMU's emulated flash a switch of its
+    /// memory map: on a busy host that takes minutes, which is not adkos's
+    /// time. A firmware that left its store as it was since the last look,
+    /// reset the machine or made QEMU write more than
+    /// [`FIRMWARE_MOST_WRITTEN`] fails the wait, and so does anything once
+    /// adkos's loader started.
+    fn hold_for_firmware(&mut self) -> bool {
+        let now = self.firmware_progress();
+        let goes_on = self
+            .firmware
+            .as_mut()
+            .zip(now.ok())
+            .is_some_and(|(work, now)| work.goes_on(now));
+        if goes_on {
+            self.deadline = Instant::now() + BOOT_TIMEOUT;
+        }
+        goes_on
     }
 
     /// Lets the running machine write until it stays quiet for [`QUIET`], then stops it and
@@ -1480,9 +1530,15 @@ impl Session {
     /// QEMU runs it, where its first CPU was, twice one second apart (one
     /// place twice is a hang, two a loop or slow progress), and how often that
     /// CPU was reset, which QEMU does twice as it starts; a machine silent
-    /// after a reset that keeps resetting crashes before it prints.
+    /// after a reset that keeps resetting crashes before it prints. While the
+    /// loader's first line has not come, also how much QEMU wrote until then:
+    /// hundreds of MiB mean that the firmware rewrote its variable store.
     fn state(&self) -> String {
         let resets = self.first_cpu_resets();
+        let written = self.firmware.as_ref().and_then(FirmwareWork::written);
+        let firmware = written.map_or_else(String::new, |bytes| {
+            format!(", QEMU wrote {} KiB before the loader", bytes / 1024)
+        });
         let described = self.status().and_then(|status| {
             let before = self.instruction_pointer()?;
             thread::sleep(STATE_GAP);
@@ -1490,8 +1546,8 @@ impl Session {
             Ok(format!("machine {status}, cpu 0 at {before} then {after}"))
         });
         match described {
-            Ok(described) => format!("{described}, cpu 0 resets={resets}"),
-            Err(error) => format!("monitor unreachable: {error}; cpu 0 resets={resets}"),
+            Ok(described) => format!("{described}, cpu 0 resets={resets}{firmware}"),
+            Err(error) => format!("monitor unreachable: {error}; cpu 0 resets={resets}{firmware}"),
         }
     }
 
@@ -1560,6 +1616,14 @@ fn vm_status(reply: &str) -> Option<String> {
         .lines()
         .find_map(|line| line.trim().strip_prefix("VM status: "))
         .map(str::to_owned)
+}
+
+/// The bytes a process has written, from its `/proc/<pid>/io`.
+fn written_bytes(counters: &str) -> Option<u64> {
+    counters
+        .lines()
+        .find_map(|line| line.strip_prefix("wchar: "))
+        .and_then(|bytes| bytes.parse().ok())
 }
 
 /// How many times QEMU's reset log shows the first CPU reset.
@@ -1975,42 +2039,50 @@ mod tests {
     }
 
     #[test]
-    fn holds_a_wait_only_while_the_firmware_writes_its_variables() {
-        let start = Instant::now();
-        let ago = Duration::from_secs;
-        let later = |seconds| start + ago(seconds);
-        let running = FirmwareStage::Running;
-        assert_eq!(hold(running, None, start), (running, Hold::Fail));
-        assert_eq!(hold(running, Some(ago(11)), start), (running, Hold::Fail));
-        let rewriting = FirmwareStage::Rewriting(start);
-        assert_eq!(
-            hold(running, Some(ago(1)), start),
-            (rewriting, Hold::Extend)
-        );
-        assert_eq!(
-            hold(rewriting, Some(ago(2)), later(200)),
-            (rewriting, Hold::Extend)
-        );
-        assert_eq!(
-            hold(rewriting, Some(ago(2)), later(300)),
-            (rewriting, Hold::Fail)
-        );
-        let rewrote = FirmwareStage::Rewrote;
-        assert_eq!(
-            hold(rewriting, Some(ago(30)), later(60)),
-            (rewrote, Hold::Restart)
-        );
-        assert_eq!(
-            hold(rewrote, Some(ago(1)), later(90)),
-            (rewrote, Hold::Fail)
-        );
-        let done = FirmwareStage::Done;
-        assert_eq!(hold(done, Some(ago(0)), start), (done, Hold::Fail));
+    fn holds_a_wait_while_the_firmware_advances_however_long_it_takes() {
+        let progress = |seconds, written| FirmwareProgress {
+            stored: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+            written: Some(written),
+            resets: 3,
+        };
+        let mut work = FirmwareWork::new(progress(0, 1000));
+        for look in 1..=100 {
+            assert!(work.goes_on(progress(90 * look, 1000 + 4_600_000 * look)));
+        }
+        let mut stalled = progress(9000, 460_001_000);
+        assert!(!work.goes_on(stalled), "the store did not change");
+        stalled.written = Some(461_001_000);
+        assert!(!work.goes_on(stalled), "QEMU wrote, but not to the store");
+        assert!(work.goes_on(progress(9500, 1000 + FIRMWARE_MOST_WRITTEN)));
+        assert!(!work.goes_on(progress(9600, 1001 + FIRMWARE_MOST_WRITTEN)));
+        let mut reset = FirmwareWork::new(progress(0, 0));
+        let looping = FirmwareProgress {
+            resets: 4,
+            ..progress(90, 1000)
+        };
+        assert!(!reset.goes_on(looping), "the machine was reset");
+        let uncounted = FirmwareProgress {
+            written: None,
+            ..progress(180, 0)
+        };
+        let mut work = FirmwareWork::new(progress(0, 0));
+        assert!(!work.goes_on(uncounted), "nothing bounds the wait");
+    }
+
+    #[test]
+    fn knows_when_the_firmware_starts_adkos() {
         assert!(starts_adkos(
             "BdsDxe: starting Boot0001 \"UEFI Non-Block Boot Device\""
         ));
         assert!(starts_adkos("adkos-boot: secure boot key enrolled"));
         assert!(!starts_adkos("BdsDxe: loading Boot0001"));
+    }
+
+    #[test]
+    fn reads_how_much_a_process_wrote() {
+        let counters = "rchar: 4290461\nwchar: 2894\nsyscr: 89\nwrite_bytes: 4096\n";
+        assert_eq!(written_bytes(counters), Some(2894));
+        assert_eq!(written_bytes("rchar: 1\n"), None);
     }
 
     #[test]

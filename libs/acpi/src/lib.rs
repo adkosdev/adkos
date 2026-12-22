@@ -9,6 +9,7 @@ use core::cmp::Reverse;
 
 pub mod io_apic;
 pub mod registers;
+pub mod resources;
 pub mod smbios;
 pub mod spcr;
 

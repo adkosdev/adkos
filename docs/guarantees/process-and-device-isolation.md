@@ -128,12 +128,20 @@ Part of the [guarantees](../guarantees.md).
   `libs/iommu/src/amd/tests.rs::device_entries_leave_ats_off`.
 - ACS is turned on wherever it is offered, devices that can reach each other
   without the IOMMU share a group, and only one device of a group gets DMA:
-  `kernel/src/topology/tests.rs::acs_isolation_is_turned_on_where_a_function_offers_it`,
+  `kernel/src/topology/tests.rs::acs_isolation_is_turned_on_and_its_bypasses_off_whatever_the_firmware_left`,
+  `kernel/src/topology/tests.rs::a_function_whose_redirect_bypass_stays_on_does_not_isolate`,
   `kernel/src/topology/tests.rs::without_acs_devices_behind_one_root_slot_share_a_group`,
   `kernel/src/topology/tests.rs::a_root_port_without_acs_reaches_what_is_below_the_other_ports_of_its_slot`,
   `kernel/src/topology/tests.rs::a_function_without_acs_beside_an_upstream_port_reaches_what_is_below_it`,
   `kernel/src/topology/tests.rs::only_one_device_of_a_group_is_alone`,
   `kernel/src/topology/tests.rs::requests_through_bridges_take_the_ids_linux_would_alias`.
+- A device behind a port that poses as a PCI bridge takes no DMA from a
+  device behind another root port, and splits no group and drops no alias of
+  devices that are not behind it:
+  `kernel/src/topology/tests.rs::a_device_posing_as_a_bridge_cannot_deny_dma_to_another_port`,
+  `kernel/src/topology/tests.rs::a_forged_bridge_to_a_second_root_bus_drops_no_alias`,
+  `kernel/src/topology/tests.rs::no_forged_bridge_splits_a_group_or_drops_an_alias`,
+  `kernel/src/topology/tests.rs::two_forged_bridges_cannot_make_a_true_one_look_out_of_place`.
 
 - Planned: with hot plug, a device plugged in while the session is locked
   stays in a blocked domain with no driver until the session is unlocked, a

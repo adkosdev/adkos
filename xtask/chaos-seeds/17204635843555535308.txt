@@ -1,0 +1,7 @@
+cpus=2 online=1 memory=256 cpu=max reset-after=5600ms
+On a fully loaded host the boot after the reset printed nothing: the CPU stood
+in OVMF's code, before the loader. A reset in the middle of a variable write
+makes OVMF rewrite its whole variable store, and the wait for the loader gave
+that rewrite five minutes of the clock, which a host busy enough outlasts. The
+wait now goes on while the store changes, up to a number of bytes written, not
+of minutes.

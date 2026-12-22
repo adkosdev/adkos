@@ -35,7 +35,7 @@ use core::ptr::with_exposed_provenance_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
-use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
+use adkos_bootinfo::{BootInfo, Buses, MemoryRegion, Span};
 use adkos_kernel::Message;
 use adkos_kernel::clock::tsc::LogLine;
 use adkos_kernel::pci::Config;
@@ -530,8 +530,15 @@ fn discover(
     };
     let _ = writeln!(machine, "{iommu}");
     let _ = writeln!(machine, "{}", records::Remapping { on: remapped });
-    let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
-    let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
+    let roots = info.root_buses();
+    let (acs, groups) = iommu::read_topology(roots);
+    let _ = writeln!(
+        machine,
+        "adkos: pci roots={}",
+        roots.unwrap_or(Buses::EMPTY)
+    );
+    let _ = writeln!(machine, "adkos: pci acs={acs}");
+    let _ = writeln!(machine, "adkos: pci groups={groups}");
     let counter = arch::counter_rate(info.counter_hz());
     let _ = writeln!(machine, "adkos: tsc {}", LogLine(counter));
     let counter_hz = counter.and_then(|rate| rate.chosen).map(|chosen| chosen.hz);

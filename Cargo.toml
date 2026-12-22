@@ -65,7 +65,7 @@ der = { version = "=0.7.10", default-features = false }
 missing_debug_implementations = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 non_ascii_idents = "forbid"
-unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(kasan)", 'cfg(chacha20_backend, values("soft"))'] }
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(kasan)", "cfg(adkos_msan)", 'cfg(chacha20_backend, values("soft"))'] }
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
@@ -104,6 +104,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.adkos-crypto]
+opt-level = 3
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
 opt-level = 3
 
 [profile.dev.package.adkos-gpt]
