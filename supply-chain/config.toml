@@ -143,7 +143,7 @@ criteria = "safe-to-deploy"
 [[exemptions.der]]
 version = "0.8.3"
 criteria = "safe-to-deploy"
-notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+notes = "Platform key certificate reader in libs/secure-boot, and the P-384 and P-521 checks of the no-iommu mode; see docs/dependencies.md"
 
 [[exemptions.digest]]
 version = "0.9.0"

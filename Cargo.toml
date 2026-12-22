@@ -46,22 +46,22 @@ p521 = { version = "=0.14.1", default-features = false, features = ["ecdsa"] }
 sha2 = { version = "=0.10.9", default-features = false, features = ["force-soft"] }
 libcrux-sha3 = { version = "=0.0.13", default-features = false }
 chacha20 = { version = "=0.10.2", default-features = false, features = ["rng"] }
-crc32fast = { version = "=1.4.2", default-features = false }
+crc32fast = { version = "=1.5.6", default-features = false }
 libcrux-sha2 = { version = "=0.0.11", default-features = false, features = ["expose-hacl"] }
 libcrux-blake2 = { version = "=0.0.11", default-features = false }
 libcrux-hmac = { version = "=0.0.11", default-features = false }
 libcrux-p256 = { version = "=0.0.11", default-features = false, features = ["expose-hacl"] }
 libcrux-hacl-rs = { version = "=0.0.8", default-features = false, features = ["alloc"] }
-rustls-webpki = { version = "=0.103.16", default-features = false, features = ["alloc"] }
-rustls-pki-types = { version = "=1.15.1", default-features = false, features = ["alloc"] }
+rustls-webpki = { version = "=0.103.17", default-features = false, features = ["alloc"] }
+rustls-pki-types = { version = "=1.16.0", default-features = false, features = ["alloc"] }
 untrusted = { version = "=0.9.0", default-features = false }
 libcrux-secrets = { version = "=0.0.9", default-features = false }
 subtle = { version = "=2.6.1", default-features = false }
 argon2 = { version = "=0.6.0", default-features = false, features = ["zeroize"] }
-zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 aes = { version = "=0.8.4", default-features = false, features = ["zeroize"] }
 cfb-mode = { version = "=0.8.2", default-features = false, features = ["zeroize"] }
-der = { version = "=0.7.10", default-features = false }
+der = { version = "=0.8.3", default-features = false }
 
 [workspace.lints.rust]
 missing_debug_implementations = "deny"
