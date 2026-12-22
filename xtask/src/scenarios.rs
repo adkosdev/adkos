@@ -111,7 +111,8 @@ const SCENARIOS: &[(&str, Check)] = &[
             Machine::new(esp.to_path_buf())
                 .cpus(2)
                 .option("-device", "edu")
-                .nvme_behind_a_root_port(),
+                .nvme_behind_a_root_port()
+                .second_root(),
             "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
@@ -853,7 +854,8 @@ const LOADING_KERNEL: &str = "adkos-boot: loading \\adkos\\kernel";
 /// A reset while the firmware writes a UEFI variable leaves a variable it
 /// never marked valid. The next boot rewrites the firmware's whole variable
 /// store, which takes minutes on QEMU's emulated flash with a busy host, and
-/// still reaches the kernel; the variable is gone after it.
+/// still reaches the kernel, even when its time runs out during the rewrite;
+/// the variable is gone after it.
 fn boots_after_an_interrupted_variable_write(esp: &Path) -> Result {
     let machine = Machine::new(esp.to_path_buf());
     let variables = machine.variables();
@@ -863,6 +865,7 @@ fn boots_after_an_interrupted_variable_write(esp: &Path) -> Result {
     };
     fs::write(&variables, &store)?;
     let mut session = machine.boot()?;
+    session.run_out_of_time_in_the_firmware()?;
     loads_kernel(&mut session, false, false)?;
     session.expect("adkos: hello from the kernel")?;
     drop(session);
@@ -1541,6 +1544,11 @@ fn boots_from(
         .any(|cpu| machine.uses(cpu));
     let meltdown = machine.uses(MELTDOWN_CPU);
     let root_port = machine.uses(qemu::ROOT_PORT);
+    let roots = if machine.uses(qemu::SECOND_ROOT) {
+        "00,40"
+    } else {
+        "00"
+    };
     fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress\n")?;
     let mut session = machine.boot()?;
     start(&mut session)?;
@@ -1552,6 +1560,7 @@ fn boots_from(
     checks_kernel_page_tables(&mut session)?;
     session.expect("adkos: hello from the kernel")?;
     isolation_holds(&session, root_port)?;
+    session.sees(&format!("adkos: pci roots={roots}"))?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
         return skip(warning);
     }

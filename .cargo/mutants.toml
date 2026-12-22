@@ -23,6 +23,7 @@ examine_globs = [
     "libs/abi/src/lib.rs",
     "libs/acpi/src/lib.rs",
     "libs/acpi/src/registers.rs",
+    "libs/acpi/src/resources.rs",
     "libs/acpi/src/spcr.rs",
     "libs/crypto/src/argon2.rs",
     "libs/elf/src/lib.rs",
@@ -145,6 +146,9 @@ exclude_re = [
     # silent change, which cargo mutants can only report as a timeout.
     "^kernel/src/process/launch\\.rs:\\d+:24: delete ! in System(<L>)?::launch$",
     "^kernel/src/process/launch\\.rs:\\d+:60: delete ! in System(<L>)?::launch$",
+    # A bridge that claims its own bus, which Bridge::read never gives, then
+    # makes the walk upstream go round for ever: a hang, not a silent change.
+    "^kernel/src/topology\\.rs:\\d+:\\d+: replace < with <= in Topology::parent$",
     # Loops that then never advance: the scopes never end, or a device entry
     # takes no bytes.
     "^libs/acpi/src/lib\\.rs:\\d+:9: replace <impl Iterator for Scopes<'a>>::next -> Option<Self::Item> with Some\\(Default::default\\(\\)\\)$",

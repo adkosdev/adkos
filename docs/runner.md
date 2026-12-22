@@ -81,6 +81,8 @@ the libraries, whose host tests cover them; not the boot loader, `core`, the
 the nightly runs `cargo xtask mutants`, with as many mutants at a time as
 the runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.
+The tests of the limit mutants run under the same cap: a test that fills a
+limit asks for twice the memory once the limit is doubled.
 cargo-nextest runs the tests of each mutant and stops at the first one that
 fails, so a mutant a quick test catches does not wait for the package's
 slowest test; it runs no doctests, so a mutant only a doctest catches counts
@@ -148,8 +150,14 @@ sanitizers and the number of scenarios under KASAN.
 The report is rewritten after each stage, so a night cut short still
 shows what it finished.
 A runner that runs out of disk or memory is stopped without a word,
-so the log of the run says how much of each is free as every stage starts,
-and again every minute while either is under 2 GiB.
+so the night says how much of each is free as every stage starts, and again
+every minute while either is under 2 GiB. On GitHub Actions each of those
+lines is also an annotation of the run (`nightly`, a notice for a stage
+that starts and a warning for little room), so that a night whose runner
+is lost, which leaves no log, may still show on the page of the run which
+stage it was in and what it had left. GitHub shows the first ten
+annotations of each kind in a step: the night has at most ten stages, which
+a test checks, and of the warnings the first ten minutes of little room.
 
 The report also compares the night with the ones before it. `cargo xtask
 nightly` keeps one line per night in `target/nightly/history.tsv` (the

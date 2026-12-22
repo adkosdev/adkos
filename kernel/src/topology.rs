@@ -4,6 +4,8 @@
 use alloc::vec::Vec;
 use core::ops::RangeInclusive;
 
+use adkos_bootinfo::Buses;
+
 const ABSENT: u32 = 0xffff;
 const STATUS: u8 = 0x04;
 const HEADER_TYPE: u8 = 0x0c;
@@ -97,39 +99,32 @@ impl Bridge {
     }
 }
 
-/// Finds the bridge whose secondary bus is `bus`. `Err` means the bridges are inconsistent: two
-/// claim the bus, or the one that does sits on a bus that is not above it, so every step of a walk
-/// upstream climbs to a lower bus and the walk ends.
-fn parent(bus: u16, bridges: &[Bridge]) -> Result<Option<&Bridge>, ()> {
-    let mut parents = bridges
-        .iter()
-        .filter(|bridge| u16::from(bridge.secondary) == bus);
-    match (parents.next(), parents.next()) {
-        (None, _) => Ok(None),
-        (Some(parent), None) if parent.source >> 8 < bus => Ok(Some(parent)),
-        _ => Err(()),
-    }
-}
-
-/// Returns the requester IDs other than `source` that the device's DMA may carry when it reaches
-/// the remapping unit, walking the bridges above it the way Linux's `pci_for_each_dma_alias` does.
-/// `None` means the bridges are inconsistent.
-#[must_use]
-pub fn aliases(source: u16, bridges: &[Bridge]) -> Option<Vec<u16>> {
-    let mut found = Vec::new();
-    let mut bus = source >> 8;
-    while let Some(parent) = parent(bus, bridges).ok()? {
-        let alias = match parent.link {
-            Link::Express | Link::Upstream => None,
-            Link::ToPci => Some(u16::from(parent.secondary) << 8),
-            Link::ToExpress | Link::Conventional => Some(parent.source),
-        };
-        if let Some(alias) = alias.filter(|&alias| alias != source && !found.contains(&alias)) {
-            found.push(alias);
+/// Keeps the bridges the hardware can reach, walking down from the `roots`: each must lead to a bus
+/// the bridges above it forward to. A device can answer its configuration reads as a bridge to any
+/// bus above its own, but the port above it forwards only the port's own buses, so a claim outside
+/// them is false. Where several bridges claim one bus, the one that reaches furthest bounds what lies
+/// below, so that a false claim never drops a true one: the clash fails closed.
+fn reachable(roots: Buses, mut bridges: Vec<Bridge>) -> Vec<Bridge> {
+    let mut last = [None; 256];
+    let mut end = u8::MAX;
+    for bus in (0..=u8::MAX).rev().filter(|&bus| roots.contains(bus)) {
+        if let Some(root) = last.get_mut(usize::from(bus)) {
+            *root = Some(end);
         }
-        bus = parent.source >> 8;
+        end = bus.saturating_sub(1);
     }
-    Some(found)
+    bridges.sort_unstable_by_key(|bridge| bridge.source);
+    bridges.retain(|bridge| {
+        let above = last.get(usize::from(bridge.source >> 8)).copied().flatten();
+        let Some(above) = above.filter(|&above| bridge.secondary <= above) else {
+            return false;
+        };
+        if let Some(below) = last.get_mut(usize::from(bridge.secondary)) {
+            *below = (*below).max(Some(bridge.subordinate.min(above)));
+        }
+        true
+    });
+    bridges
 }
 
 /// Turns on the access control services (ACS) isolation a function offers, through
@@ -166,10 +161,13 @@ pub fn enable_acs(mut config: impl FnMut(u16) -> u32, mut write: impl FnMut(u16,
 }
 
 /// The bridges and functions of segment 0, and which functions isolate their DMA with ACS.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Topology {
-    pub bridges: Vec<Bridge>,
-    pub functions: Vec<Function>,
+    /// The root buses the firmware lists, or `None` when it does not, and then every bus no bridge
+    /// leads to counts as one.
+    roots: Option<Buses>,
+    bridges: Vec<Bridge>,
+    functions: Vec<Function>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +177,72 @@ pub struct Function {
 }
 
 impl Topology {
+    /// The topology of the `bridges` and `functions` found on every bus. With the firmware's root
+    /// buses, bridges that claim buses the hardware cannot reach through them are left out.
+    #[must_use]
+    pub fn new(roots: Option<Buses>, bridges: Vec<Bridge>, functions: Vec<Function>) -> Self {
+        let bridges = match roots {
+            Some(roots) => reachable(roots, bridges),
+            None => bridges,
+        };
+        Self {
+            roots,
+            bridges,
+            functions,
+        }
+    }
+
+    /// How many functions isolate with ACS.
+    #[must_use]
+    pub fn isolating(&self) -> usize {
+        self.functions
+            .iter()
+            .filter(|function| function.acs)
+            .count()
+    }
+
+    /// Finds the bridge whose secondary bus is `bus`, or `None` for a root bus. `Err` means the
+    /// bridges are inconsistent: two claim the bus, none does although it is not a root bus, or the
+    /// one that does sits on a bus that is not above it, so every step of a walk upstream climbs to a
+    /// lower bus and the walk ends.
+    fn parent(&self, bus: u16) -> Result<Option<&Bridge>, ()> {
+        let mut parents = self
+            .bridges
+            .iter()
+            .filter(|bridge| u16::from(bridge.secondary) == bus);
+        match (parents.next(), parents.next()) {
+            (None, _) if self.is_root(bus) => Ok(None),
+            (Some(parent), None) if parent.source >> 8 < bus => Ok(Some(parent)),
+            _ => Err(()),
+        }
+    }
+
+    fn is_root(&self, bus: u16) -> bool {
+        self.roots
+            .is_none_or(|roots| u8::try_from(bus).is_ok_and(|bus| roots.contains(bus)))
+    }
+
+    /// Returns the requester IDs other than `source` that the device's DMA may carry when it reaches
+    /// the remapping unit, walking the bridges above it the way Linux's `pci_for_each_dma_alias` does.
+    /// `None` means the bridges are inconsistent.
+    #[must_use]
+    pub fn aliases(&self, source: u16) -> Option<Vec<u16>> {
+        let mut found = Vec::new();
+        let mut bus = source >> 8;
+        while let Some(parent) = self.parent(bus).ok()? {
+            let alias = match parent.link {
+                Link::Express | Link::Upstream => None,
+                Link::ToPci => Some(u16::from(parent.secondary) << 8),
+                Link::ToExpress | Link::Conventional => Some(parent.source),
+            };
+            if let Some(alias) = alias.filter(|&alias| alias != source && !found.contains(&alias)) {
+                found.push(alias);
+            }
+            bus = parent.source >> 8;
+        }
+        Some(found)
+    }
+
     /// Whether `source` isolates with ACS. A bridge to or from conventional PCI never does, as
     /// the specification does not apply ACS to it.
     fn acs(&self, source: u16) -> bool {
@@ -214,7 +278,8 @@ impl Topology {
     /// anything but the IOMMU: it isolates, and so does every function that could send straight to
     /// it, the other functions of its device and, in a switch, every port beside it.
     fn isolates(&self, port: u16) -> Option<bool> {
-        let in_switch = parent(port >> 8, &self.bridges)
+        let in_switch = self
+            .parent(port >> 8)
             .ok()?
             .is_some_and(|above| above.link == Link::Upstream);
         Some(if in_switch {
@@ -239,7 +304,7 @@ impl Topology {
             if !isolates {
                 return Some(false);
             }
-            match parent(bridge.source >> 8, &self.bridges).ok()? {
+            match self.parent(bridge.source >> 8).ok()? {
                 Some(above) => bridge = *above,
                 None => return Some(true),
             }
@@ -276,7 +341,7 @@ impl Topology {
     pub fn group(&self, source: u16) -> Option<u16> {
         let mut member = source;
         for _ in 0..=u8::MAX {
-            let Some(above) = parent(member >> 8, &self.bridges).ok()? else {
+            let Some(above) = self.parent(member >> 8).ok()? else {
                 return Some(self.slot(member));
             };
             let ends = match above.link {

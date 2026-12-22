@@ -10,6 +10,7 @@ use core::ptr::with_exposed_provenance_mut;
 
 use alloc::vec::Vec;
 
+use adkos_bootinfo::Buses;
 use adkos_iommu::faults::Faults;
 use adkos_iommu::{DmaRules, Hardware};
 use adkos_kernel::Use;
@@ -109,9 +110,10 @@ pub(crate) fn bridge(source: u16) -> Option<Bridge> {
     Bridge::read(source, |offset| config(source, offset))
 }
 
-/// Reads every bridge and function of segment 0, turning on the ACS isolation each offers.
-fn topology() -> Topology {
-    let mut found = Topology::default();
+/// Reads every bridge and function of segment 0, whose root buses are `roots`, turning on the ACS
+/// isolation each offers.
+fn topology(roots: Option<Buses>) -> Topology {
+    let (mut bridges, mut functions) = (Vec::new(), Vec::new());
     for bus in 0..=u16::from(u8::MAX) {
         for device in 0..32 {
             let first = bus << 8 | device << 3;
@@ -127,16 +129,16 @@ fn topology() -> Topology {
                 if config(source, 0) & 0xffff == 0xffff {
                     continue;
                 }
-                found.bridges.extend(bridge(source));
+                bridges.extend(bridge(source));
                 let acs = topology::enable_acs(
                     |offset| crate::pci::read(source, offset),
                     |offset, value| crate::pci::write(source, offset, value),
                 );
-                found.functions.push(Function { source, acs });
+                functions.push(Function { source, acs });
             }
         }
     }
-    found
+    Topology::new(roots, bridges, functions)
 }
 
 fn owner<'a>(units: &'a mut [Remapper], lost: &Lost, source: u16) -> Option<&'a mut Remapper> {
@@ -326,7 +328,9 @@ pub fn isolate(pci: &Pci) -> bool {
         return false;
     };
     let bypasses = adkos_kernel::bypasses_iommu(pci);
-    let topology = topology.get_or_insert_with(self::topology);
+    let Some(topology) = topology else {
+        return false;
+    };
     if bypasses || !topology.alone(source, isolated) {
         if *rules != DmaRules::Relaxed {
             return false;
@@ -336,7 +340,7 @@ pub fn isolate(pci: &Pci) -> bool {
         }
     }
     let aliases = if engine.takes_aliases() {
-        topology::aliases(source, &topology.bridges)
+        topology.aliases(source)
     } else {
         Some(Vec::new())
     };
@@ -354,21 +358,13 @@ pub fn isolate(pci: &Pci) -> bool {
 }
 
 /// Reads the bridges and functions of segment 0, turning on ACS where they offer it, and returns
-/// how many functions isolate with it.
-pub fn read_topology() -> usize {
+/// how many functions isolate with it and how many groups the devices fall into (see
+/// [`Topology::groups`]). `roots` are the root buses the firmware lists, if it does. No device is
+/// isolated before this has run.
+pub fn read_topology(roots: Option<Buses>) -> (usize, usize) {
     let mut state = IOMMU.lock();
-    let topology = state.topology.get_or_insert_with(topology);
-    topology
-        .functions
-        .iter()
-        .filter(|function| function.acs)
-        .count()
-}
-
-/// How many groups the devices of segment 0 fall into; see
-/// [`Topology::groups`].
-pub fn groups() -> usize {
-    IOMMU.lock().topology.get_or_insert_with(topology).groups()
+    let topology = state.topology.insert(topology(roots));
+    (topology.isolating(), topology.groups())
 }
 
 /// The register ranges of every IOMMU unit the firmware lists, started or not.

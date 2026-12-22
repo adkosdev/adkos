@@ -70,6 +70,7 @@ counts in [Known debt](debt.md#known-debt).
 | Block devices the kernel hands to drivers | `kernel/src/lib.rs::MAX_BLOCKS` | Not tested yet |
 | PCI capabilities walked in one device's list | `kernel/src/pci.rs::MAX_CAPABILITIES` | `kernel/src/pci.rs::a_capability_list_that_loops_is_walked_at_most_its_limit` |
 | PCI capabilities walked to read a switch's topology | `kernel/src/topology.rs::MAX_CAPABILITIES` | `kernel/src/topology/tests.rs::a_capability_list_that_loops_is_walked_at_most_its_limit` |
+| Resource descriptors read from one PCI root bridge | `libs/acpi/src/resources.rs::MAX_DESCRIPTORS` | `libs/acpi/src/resources.rs::a_list_of_max_descriptors_is_read_and_a_longer_one_is_not` |
 | PCI Express extended capabilities walked | `kernel/src/topology.rs::MAX_EXTENDED` | `kernel/src/topology/tests.rs::an_extended_capability_list_that_loops_is_walked_at_most_its_limit` |
 | Highest device address an AMD IOMMU domain maps | `libs/iommu/src/amd.rs::LIMIT` | `libs/iommu/src/amd/tests/limits.rs::a_mapping_may_end_at_the_limit_but_not_pass_it`, `libs/iommu/src/amd/tests/limits.rs::mappings_ten_times_past_the_limit_or_wrapping_are_refused` |
 

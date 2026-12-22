@@ -1260,15 +1260,9 @@ fn extreme_passed(report: &str) -> usize {
         .count()
 }
 
-/// The heap a process of a mutants run may hold on Linux, in KiB. The
-/// workspace's builds and tests all pass within it; a mutant that turns a
-/// bound into a loop that allocates stops at this cap and fails alone, instead of filling the runner's memory
-/// until the runner is stopped and the log that names the mutant is lost.
-const MUTANT_HEAP_KIB: u64 = 4 * 1024 * 1024;
-
 /// Runs cargo-mutants with `options`, printing every mutant as it finishes so
-/// a run cut short still shows the last one, each process held to
-/// [`MUTANT_HEAP_KIB`] of heap. cargo-nextest runs the tests under its
+/// a run cut short still shows the last one, each process with its heap
+/// capped. cargo-nextest runs the tests under its
 /// `mutants` profile, which stops at the first test that fails. Which files are mutated is set in
 /// `.cargo/mutants.toml`. The lists of an earlier run are removed first, so
 /// that what is read afterwards is this run's. A failure names the mutants no
@@ -1278,19 +1272,9 @@ fn mutants(options: &[String]) -> Result {
     if output.exists() {
         std::fs::remove_dir_all(&output)?;
     }
-    let cargo = build::cargo();
-    let mut command = Command::new("sh");
+    let mut command = build::cargo_with_capped_heap();
     command
-        .current_dir(build::workspace())
-        .envs(
-            cargo
-                .get_envs()
-                .filter_map(|(key, value)| Some((key, value?))),
-        )
         .env("NEXTEST_PROFILE", "mutants")
-        .arg("-c")
-        .arg(format!("ulimit -d {MUTANT_HEAP_KIB} && exec \"$0\" \"$@\""))
-        .arg(cargo.get_program())
         .args(["mutants", "--caught", "--unviable"])
         .args(options);
     run(&mut command).map_err(|error| {
@@ -1353,6 +1337,11 @@ mod tests {
         let mut silent = Command::new("true");
         assert_eq!(run_reading_edges(&mut silent).unwrap(), None);
         assert!(run_reading_edges(&mut Command::new("false")).is_err());
+    }
+
+    #[test]
+    fn every_stage_of_the_night_fits_in_the_notices_github_shows() {
+        assert!(NIGHTLY_STAGES.len() <= 10);
     }
 
     fn options(text: &str) -> Vec<String> {

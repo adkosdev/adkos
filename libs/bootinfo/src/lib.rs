@@ -10,7 +10,7 @@ use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -30,6 +30,8 @@ const INSTALL_VERSION: u32 = 11;
 const MODE_VERSION: u32 = 12;
 /// The first version with [`BootInfo::counter_hz`].
 const COUNTER_VERSION: u32 = 13;
+/// The first version with [`BootInfo::root_buses`].
+const ROOT_BUSES_VERSION: u32 = 14;
 /// [`BootInfo::mode`] of a machine installed with every device behind an
 /// IOMMU.
 pub const STRICT: u32 = 0;
@@ -92,6 +94,9 @@ pub struct BootInfo {
     /// `x86_64`), as the loader measured it across the firmware's `Stall`
     /// service, or 0. See [`Self::counter_hz`].
     pub counter_hz: u64,
+    /// The root buses of PCI segment 0, or [`Buses::EMPTY`] when the
+    /// firmware did not list them all. See [`Self::root_buses`].
+    pub root_buses: Buses,
 }
 
 impl BootInfo {
@@ -125,6 +130,7 @@ impl BootInfo {
             install_image: 0,
             mode: STRICT,
             counter_hz: 0,
+            root_buses: Buses::EMPTY,
         }
     }
 
@@ -208,6 +214,14 @@ impl BootInfo {
         }
     }
 
+    /// The root buses of PCI segment 0, or `None` from a loader that
+    /// predates the field or could not learn them all.
+    #[must_use]
+    pub fn root_buses(&self) -> Option<Buses> {
+        (self.version >= ROOT_BUSES_VERSION && self.root_buses != Buses::EMPTY)
+            .then_some(self.root_buses)
+    }
+
     #[must_use]
     pub const fn is_compatible(&self) -> bool {
         self.magic == MAGIC && self.version >= MINIMUM_VERSION
@@ -274,6 +288,44 @@ impl SecureBoot {
         enabled: u8::MAX,
         setup_mode: u8::MAX,
     };
+}
+
+/// A set of the buses of one PCI segment: bit `n % 64` of word `n / 64` is
+/// bus `n`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Buses([u64; 4]);
+
+impl Buses {
+    pub const EMPTY: Self = Self([0; 4]);
+
+    pub fn insert(&mut self, bus: u8) {
+        if let Some(word) = self.0.get_mut(usize::from(bus / 64)) {
+            *word |= 1 << (bus % 64);
+        }
+    }
+
+    #[must_use]
+    pub fn contains(&self, bus: u8) -> bool {
+        self.0
+            .get(usize::from(bus / 64))
+            .is_some_and(|word| word >> (bus % 64) & 1 != 0)
+    }
+}
+
+impl fmt::Display for Buses {
+    /// As `00,40`, or `unknown` when empty.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if *self == Self::EMPTY {
+            return formatter.write_str("unknown");
+        }
+        let mut separator = "";
+        for bus in (0..=u8::MAX).filter(|&bus| self.contains(bus)) {
+            write!(formatter, "{separator}{bus:02x}")?;
+            separator = ",";
+        }
+        Ok(())
+    }
 }
 
 /// The key list version and the security floor in force on this boot: the
@@ -1297,6 +1349,38 @@ mod tests {
         assert_eq!(info.counter_hz(), Some(2_400_000_000));
         info.version = COUNTER_VERSION - 1;
         assert_eq!(info.counter_hz(), None);
+    }
+
+    #[test]
+    fn root_buses_are_unknown_from_an_older_loader_or_when_empty() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!(info.root_buses(), None);
+        info.root_buses.insert(0);
+        assert_eq!(info.root_buses(), Some(info.root_buses));
+        info.version = ROOT_BUSES_VERSION - 1;
+        assert_eq!(info.root_buses(), None);
+    }
+
+    #[test]
+    fn a_set_of_buses_holds_exactly_those_put_in_it() {
+        let mut buses = Buses::EMPTY;
+        let chosen = [0, 1, 63, 64, 127, 128, 200, 255];
+        for bus in chosen.into_iter().chain([0]) {
+            buses.insert(bus);
+        }
+        for bus in 0..=u8::MAX {
+            assert_eq!(buses.contains(bus), chosen.contains(&bus), "{bus}");
+        }
+        assert_eq!(std::format!("{buses}"), "00,01,3f,40,7f,80,c8,ff");
+        assert_eq!(std::format!("{}", Buses::EMPTY), "unknown");
     }
 
     #[test]
