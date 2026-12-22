@@ -52,24 +52,17 @@ static mut BLOCKS: [Block; MAX_CPUS] = [const {
 }; MAX_CPUS];
 
 /// Where the CPU pushes the frame of an entry from user mode: `rsp0`.
-#[expect(
-    clippy::indexing_slicing,
-    reason = "CPUs are numbered below `MAX_CPUS`"
-)]
 pub fn top(cpu: usize) -> u64 {
-    // SAFETY: `cpu` is below `MAX_CPUS`, so the field address is in bounds of the static array.
-    unsafe { (&raw const BLOCKS[cpu].header).addr() as u64 }
+    let block = super::element(&raw mut BLOCKS, cpu);
+    block.addr().saturating_add(offset_of!(Block, header)) as u64
 }
 
 /// The slot that holds the kernel stack top of the thread running user code
 /// on `cpu`; its address is `top(cpu)`.
-#[expect(
-    clippy::indexing_slicing,
-    reason = "CPUs are numbered below `MAX_CPUS`"
-)]
 pub fn thread_top_slot(cpu: usize) -> *mut u64 {
-    // SAFETY: `cpu` is below `MAX_CPUS`, so the field address is in bounds of the static array.
-    unsafe { &raw mut BLOCKS[cpu].header.thread_top }
+    let block = super::element(&raw mut BLOCKS, cpu);
+    let offset = offset_of!(Block, header).saturating_add(offset_of!(Header, thread_top));
+    block.wrapping_byte_add(offset).cast::<u64>()
 }
 
 /// Makes the stubs of this CPU load `kernel_root` on entry from user mode

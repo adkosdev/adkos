@@ -19,6 +19,8 @@
 //! certificate was issued: each CA must have been valid on that day. A
 //! certificate dated before 1970 is checked as of 1 January 1970.
 //!
+//! Crypto: wraps rustls-webpki; wraps adkos-crypto
+//!
 //! Attack: `fuzz ek_chain`
 
 use alloc::vec::Vec;

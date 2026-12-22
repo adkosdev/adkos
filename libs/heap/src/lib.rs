@@ -12,7 +12,14 @@ const LARGEST: usize = SMALLEST << (CLASSES - 1);
 const CHUNK_PAGES: usize = 16;
 const RETURN_PAGES: usize = 16;
 
-pub trait Source {
+/// Where the heap gets its pages and gives them back.
+///
+/// # Safety
+///
+/// `pages` returns `count` page-aligned pages that are readable, writable
+/// and used by nothing else until `release` gives them back; the heap
+/// writes its free lists into them.
+pub unsafe trait Source {
     fn pages(&mut self, count: usize) -> Option<NonNull<u8>>;
     fn release(&mut self, block: NonNull<u8>, count: usize) -> bool;
 }

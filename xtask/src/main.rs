@@ -26,6 +26,8 @@ mod fail_open;
 mod fat;
 mod fuzz_coverage;
 mod guarantees;
+#[cfg(test)]
+mod handwritten;
 mod hidden_chars;
 mod idl;
 mod included_code;
@@ -55,6 +57,7 @@ mod slots;
 mod test_modules;
 mod touched;
 mod tracked;
+mod unsafe_api;
 mod unsafe_ledger;
 #[cfg(test)]
 mod workflows;
@@ -142,7 +145,8 @@ commands:
              and the files and lines each queued row still owes
   limits     fail if a limit of the base is missing from docs/limits.md, or a
              limit's tests do not exist, name it or reach a type's MAX or
-             millions
+             millions; `limits --since <rev>` also fails if a limit is
+             without tests that was not so at the merge base with <rev>
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -294,6 +298,7 @@ fn execute(args: &[String]) -> Result {
                 "semver"
                     | "report"
                     | "age"
+                    | "limits"
                     | "chaos"
                     | "bench"
                     | "miri-times"
@@ -327,7 +332,8 @@ fn execute(args: &[String]) -> Result {
         Some("fail-open") => fail_open::check(&build::workspace()),
         Some("unsafe") => unsafe_ledger::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
-        Some("limits") => limits::check(&build::workspace()),
+        Some("limits") if options.is_empty() => limits::check(&build::workspace()),
+        Some("limits") => limits::check_since(&build::workspace(), since(options, "limits")?),
         Some("attack-map") if options.iter().any(|option| option == "--report") => {
             attack_map::report(&build::workspace())
         }

@@ -1,6 +1,8 @@
 //! Argon2id (RFC 9106), through `RustCrypto`'s `argon2`: one lane, version
 //! 0x13, no secret key and no associated data.
 //!
+//! Crypto: wraps argon2
+//!
 //! Attack: `mutants libs/crypto/src/argon2.rs`
 
 use alloc::vec::Vec;
