@@ -6,6 +6,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[macro_use]
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
@@ -529,6 +530,27 @@ impl<D: Device> Fs<D> {
         self.transaction(|fs| fs.create_now(path, kind))
     }
 
+    /// Creates a file holding `data`, all or nothing: an error or a crash
+    /// leaves the file whole or absent, never empty or partial. The data goes
+    /// to an orphan first, and the transaction that names the file takes it.
+    pub fn create_file(&mut self, path: &str, data: &[u8]) -> Result<u32> {
+        if data.len() <= self.budget() {
+            let result = self.transaction(|fs| {
+                let inode = fs.create_now(path, Kind::File)?;
+                fs.write_range(inode, 0, data)?;
+                Ok(inode)
+            });
+            if result != Err(Error::TooLarge) {
+                return result;
+            }
+        }
+        self.through_spare(data, |fs, spare| {
+            let inode = fs.create_now(path, Kind::File)?;
+            fs.swap(inode, spare)?;
+            Ok(inode)
+        })
+    }
+
     fn create_now(&mut self, path: &str, kind: Kind) -> Result<u32> {
         let (parent, name) = self.parent(path)?;
         if self.find(parent, name)?.is_some() {
@@ -611,16 +633,27 @@ impl<D: Device> Fs<D> {
                 return result;
             }
         }
+        self.through_spare(data, |fs, spare| fs.swap(inode, spare))
+    }
+
+    /// Writes `data` to a new orphan, then runs `finish` on it in one
+    /// transaction, which takes the data or leaves it to be freed with the
+    /// orphan.
+    fn through_spare<T>(
+        &mut self,
+        data: &[u8],
+        finish: impl FnOnce(&mut Self, u32) -> Result<T>,
+    ) -> Result<T> {
         let spare = self.transaction(|fs| {
             let spare = fs.free_inode()?;
             fs.orphan(spare, &Inode::default())?;
             Ok(spare)
         })?;
-        let swapped = self
+        let finished = self
             .write_parts(spare, 0, data)
-            .and_then(|()| self.transaction(|fs| fs.swap(inode, spare)));
+            .and_then(|()| self.transaction(|fs| finish(fs, spare)));
         let reaped = self.reap();
-        swapped.and(reaped)
+        finished.and_then(|value| reaped.map(|()| value))
     }
 
     fn swap(&mut self, inode: u32, spare: u32) -> Result<()> {

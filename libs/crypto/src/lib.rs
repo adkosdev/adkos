@@ -1,6 +1,7 @@
+//! Crypto: wraps libcrux-hmac; wraps subtle; ours: Sealing and HKDF
+//!
 //! Attack: pending AUD-1, replaced by audited libraries
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 #![allow(
@@ -12,11 +13,8 @@
     clippy::cast_possible_truncation,
     reason = "the algorithms split 32- and 64-bit words into bytes and index tables with them"
 )]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "the names and loop counters follow the published specifications"
-)]
 
+#[macro_use]
 extern crate alloc;
 
 use libcrux_secrets::Zeroize;

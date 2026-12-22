@@ -142,7 +142,14 @@ on the one below:
    (bring-up, per-CPU state, features, idle), `Paging`, `InterruptController`,
    `Timer`, `Context` (context switch, user entry and exit, vector state),
    `Iommu`, `Entropy` and `EarlyConsole`, with atomics and barriers. Adding an
-   architecture means implementing these traits and nothing else.
+   architecture means implementing these traits and nothing else. The traits
+   live in `core/src/arch/traits.rs`, and each architecture implements them
+   on its own `Arch` type; `Entropy` and `Timer` are there today, and the
+   others replace the layer's `x86_64` functions one by one. Starting the
+   timer and the clock still takes `x86_64` inputs (the ACPI power
+   management timer, the counter's reported rate), so those stay layer
+   functions until boot information reaches the layer in one form for
+   every architecture.
 2. **Platform discovery** (a device manager in user space; the kernel only
    reads what it needs to boot, such as CPUs and interrupt controllers): turns
    firmware descriptions into
@@ -376,7 +383,8 @@ after, and the simple path stays as the reference it must match.
    pages); CRC32C in hardware (SSE4.2, ARMv8 CRC32) for `adkfs` and its
    journal, with a table as the fallback, replacing today's CRC32 and so
    changing the on-disk format; accelerated cryptography (AES-NI or ARMv8 Crypto, SHA,
-   AVX2 for ML-DSA and Argon2) in user-space services, always in constant
+   AVX2 for ML-DSA, and for Argon2 once `argon2` can detect it without an
+   operating system) in user-space services, always in constant
    time; bit operations (`trailing_zeros`) in the frame allocator and bitmaps;
    time from a calibrated TSC with multiply and shift instead of division.
 3. **PCID**: each address space keeps its TLB entries across switches, with

@@ -29,7 +29,6 @@ const NOT_YET_MOVED: &[&str] = &[
     "kernel/src/lib.rs",
     "libs/acpi/src/lib.rs",
     "libs/bootinfo/src/lib.rs",
-    "libs/crypto/src/lib.rs",
     "libs/elf/src/lib.rs",
     "libs/fs/src/lib.rs",
     "libs/hid/src/lib.rs",

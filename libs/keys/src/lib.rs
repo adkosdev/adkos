@@ -1,4 +1,5 @@
-//! Attack: `libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun`
+//! Attack: `libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun`,
+//! `mutants libs/keys/src/lib.rs`
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]

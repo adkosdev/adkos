@@ -5,6 +5,8 @@
 //! `no-iommu` and `unproven-tpm` modes, which say what they cannot prove,
 //! may use them; the `strict` mode keeps to [`crate::verify`]. Nothing here is secret.
 //!
+//! Crypto: wraps p384; wraps p521; wraps adkos-sign
+//!
 //! Attack: `fuzz ek_chain`
 
 use alloc::vec::Vec;

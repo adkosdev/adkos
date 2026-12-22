@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use adkos_kernel::Work;
 
 use crate::arch::layout::{STACKS_END, STACKS_START};
-use crate::arch::{self, MAX_CPUS, PAGE};
+use crate::arch::{self, Arch, MAX_CPUS, PAGE, Timer};
 use crate::sync::SpinLock;
 
 /// How far the stacks may slide: half their range.
@@ -128,12 +128,27 @@ static CPUS: Cpus = Cpus(
     }; MAX_CPUS],
 );
 
+/// This CPU's entry, for use while interrupts stay disabled: with them on,
+/// the timer can move the thread to another CPU between finding the entry
+/// and reading it, while that CPU writes it.
 #[expect(
     clippy::indexing_slicing,
     reason = "`arch::cpu` numbers CPUs below `MAX_CPUS`"
 )]
 fn this_cpu() -> *mut Cpu {
+    debug_assert!(
+        interrupts_are_off(),
+        "a CPU's scheduler entry was read with interrupts on"
+    );
     CPUS.0[arch::cpu()].get()
+}
+
+/// Whether interrupts are off, read by turning them off and back to how
+/// they were.
+fn interrupts_are_off() -> bool {
+    let were_on = arch::disable_interrupts();
+    arch::restore_interrupts(were_on);
+    !were_on
 }
 
 pub fn spawn(work: Work) -> bool {
@@ -288,7 +303,7 @@ pub fn wake(id: u32) {
         Some((thread, _)) => {
             let woken = TIMING
                 .load(Ordering::Relaxed)
-                .then(|| (arch::timestamp(), arch::cpu()));
+                .then(|| (Arch::timestamp(), arch::cpu()));
             queue.ready.push_back((thread, woken));
         }
         None => {
@@ -311,8 +326,11 @@ pub fn expire(now: u64) {
     }
 }
 
+/// Whether this CPU runs its idle thread. Callable with interrupts on.
 pub fn idle() -> bool {
+    let interrupts = arch::disable_interrupts();
     let (current, home) = running(this_cpu());
+    arch::restore_interrupts(interrupts);
     current == home
 }
 
@@ -356,7 +374,7 @@ fn schedule(after: After) {
     let next = match popped {
         Some((next, woken)) => {
             if let Some((woken_at, woken_on)) = woken {
-                let cycles = arch::timestamp().saturating_sub(woken_at);
+                let cycles = Arch::timestamp().saturating_sub(woken_at);
                 crate::user::count_wake(cycles, woken_on == arch::cpu());
             }
             next

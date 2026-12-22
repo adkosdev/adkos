@@ -2,7 +2,7 @@
 //! event log is extended into them in turn, so a report can say whether the
 //! log the firmware handed over accounts for what the TPM holds.
 //!
-//! Attack: pending LF-11, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 
 use alloc::vec::Vec;
 

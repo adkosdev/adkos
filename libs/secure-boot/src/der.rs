@@ -3,7 +3,9 @@
 //! [`rsa_modulus`], which reads one back out of a certificate with the
 //! `der` crate's strict DER reader.
 //!
-//! Attack: pending LF-11, mutants over the crate, every survivor killed
+//! Crypto: wraps der; ours: Secure Boot DER
+//!
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 
 use alloc::vec::Vec;
 
