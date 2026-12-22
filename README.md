@@ -194,11 +194,12 @@ the new boot's checks, however late a busy host delivers it. A wait for the
 machine's output that runs out says whether QEMU runs it, where its first CPU
 is and how often it was reset. The firmware's time does not count in a boot's:
 the boot's time starts again when the firmware starts the loader. Before that,
-a wait goes on while the firmware keeps writing its variable store, for up to
-five minutes from the first wait it holds up, and the firmware gets its time
-once more when it stops: after a reset in the middle of a variable write OVMF
-rewrites the whole store, which takes minutes on QEMU's emulated flash when the
-host is busy.
+a wait that runs out starts again if the firmware changed its variable store
+since the last one, unless the machine was reset or QEMU has written four times
+what rewriting the whole store costs (Linux only, which counts what a process
+writes): after a reset in the middle of a variable write OVMF rewrites it,
+which takes minutes on QEMU's emulated flash when the host is busy. A wait that
+runs out before the loader's first line also says how much QEMU wrote.
 
 Add `--release` to `build`, `run`, `test`, `chaos` or `bench` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
