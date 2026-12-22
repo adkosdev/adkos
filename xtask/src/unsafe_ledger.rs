@@ -124,7 +124,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         19,
         "user/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
     ),
-    ("user/src/arch/x86_64.rs", 6, PROGRAMS),
+    ("user/src/arch/x86_64.rs", 3, PROGRAMS),
     ("user/src/bin/hello.rs", 1, PROGRAMS),
 ];
 

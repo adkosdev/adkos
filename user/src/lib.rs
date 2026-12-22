@@ -37,7 +37,7 @@ pub use adkos_abi::{
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
-pub use arch::{NAME as ARCH, barrier, privileged, read_counter, read_kernel, write_code};
+pub use arch::{Fault, NAME as ARCH, barrier, fault};
 
 #[macro_export]
 macro_rules! entry {
