@@ -222,6 +222,18 @@ fn acs_isolation_is_turned_on_and_its_bypasses_off_whatever_the_firmware_left() 
 }
 
 #[test]
+fn turning_on_acs_isolation_keeps_the_enhanced_controls() {
+    let space = std::cell::RefCell::new(acs_space(0xff, 0x1f80));
+    assert!(enable_acs(
+        |offset| space.borrow().get(&offset).copied().unwrap_or(0),
+        |offset, value| {
+            space.borrow_mut().insert(offset, value);
+        }
+    ));
+    assert_eq!(space.borrow()[&0x144], 0x1f9f << 16 | 0xff);
+}
+
+#[test]
 fn a_function_whose_redirect_bypass_stays_on_does_not_isolate() {
     for (control, isolates) in [(0x1f, true), (0x3f, false), (0x5f, false)] {
         let stuck = acs_space(0x7f, control);
