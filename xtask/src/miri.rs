@@ -87,8 +87,10 @@ const LIMIT_FACTOR: u64 = 3;
 const DRIFT_FACTOR: f64 = 2.0;
 
 /// The seconds a test `TIMES` does not list may take before the run warns
-/// and asks for its time to be listed: a third of `DEFAULT_LIMIT_MINUTES`, as
-/// `MAX_SECONDS` is of the longest limit. A listed test counts as taking at
+/// and asks for its time to be listed, and fails if it is a pull request's:
+/// a third of `DEFAULT_LIMIT_MINUTES`, as `MAX_SECONDS` is of the longest
+/// limit, since the same test has taken up to 2.4 times longer from one
+/// runner to another. A listed test counts as taking at
 /// least this long, so that short tests, whose times vary most, warn only
 /// past twice this, still under `DEFAULT_LIMIT_MINUTES`.
 const UNLISTED_DRIFT_SECONDS: f64 = 100.0;
@@ -221,7 +223,11 @@ pub fn miri(options: &Options) -> Result {
     let tested = tested.and_then(|()| {
         let junit = read(&report)
             .map_err(|error| format!("{error}: the run left no JUnit report to time its tests"))?;
-        warn_drift(&times, &junit_times(&junit)?);
+        let measured = junit_times(&junit)?;
+        warn_drift(&times, &measured);
+        if options.since.is_some() {
+            refuse_unlisted(&times, &measured)?;
+        }
         Ok(())
     });
     if options.shard.is_some_and(|shard| shard.index > 0) {
@@ -242,6 +248,26 @@ fn warn_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) {
             "::warning::{slow}: shrink it under cfg(miri), or record its time in {TIMES} with `cargo xtask miri-times` on this run's miri-junit report"
         );
     }
+}
+
+/// Fails if a test `TIMES` does not list took more than
+/// `UNLISTED_DRIFT_SECONDS`, giving the lines that list it: such a test can
+/// pass on its pull request and then reach `DEFAULT_LIMIT_MINUTES` on a
+/// slower runner of the merge queue.
+fn refuse_unlisted(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) -> Result {
+    let slow: BTreeMap<Test, f64> = measured
+        .iter()
+        .filter(|(test, seconds)| *seconds > UNLISTED_DRIFT_SECONDS && !times.contains_key(test))
+        .cloned()
+        .collect();
+    if slow.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "tests over {UNLISTED_DRIFT_SECONDS} s under Miri without a line in {TIMES}, which could reach their {DEFAULT_LIMIT_MINUTES} minutes in the merge queue; shrink them under cfg(miri), or add:\n{}",
+        times_lines(&slow)
+    )
+    .into())
 }
 
 /// Each measured test slower than `DRIFT_FACTOR` times its listed time (at
@@ -606,6 +632,22 @@ mod tests {
             ]
         );
         assert!(drifted(&times, &measured[..1]).is_empty());
+    }
+
+    #[test]
+    fn a_slow_test_without_a_line_is_refused_with_the_line_to_add() {
+        let times = BTreeMap::from([(test("adkos-fs", "listed"), 100)]);
+        let measured = [
+            (test("adkos-fs", "listed"), 280.0),
+            (test("adkos-fs", "quick"), 100.0),
+        ];
+        assert!(refuse_unlisted(&times, &measured).is_ok());
+        let measured = [
+            (test("adkos-fs", "quick"), 100.0),
+            (test("adkos-fs", "slow"), 100.6),
+        ];
+        let error = refuse_unlisted(&times, &measured).unwrap_err().to_string();
+        assert!(error.ends_with("or add:\n101 adkos-fs slow\n"), "{error}");
     }
 
     #[test]
