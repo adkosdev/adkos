@@ -896,10 +896,16 @@ mod tests {
             stride: 1280,
             format: DisplayFormat::Bgr as u32,
         };
-        for (size, trimmed) in [(1 << 30, 0x3e_8000), (u64::MAX, 0x3e_8000), (4096, 4096)] {
+        for (size, trimmed, usable) in [
+            (1280 * 800 * 4, 0x3e_8000, true),
+            (1 << 30, 0x3e_8000, true),
+            (u64::MAX, 0x3e_8000, true),
+            (4096, 4096, false),
+        ] {
             let display = Display { size, ..shown };
             assert_eq!(display.trimmed().size, trimmed);
-            assert_eq!(display.trimmed().is_usable(), display.is_usable());
+            assert_eq!(display.is_usable(), usable);
+            assert_eq!(display.trimmed().is_usable(), usable);
         }
         let (width, height) = (1366, 3);
         let uneven = Display {
@@ -918,6 +924,15 @@ mod tests {
         };
         assert_eq!(absurd.trimmed(), absurd);
         assert!(!absurd.is_usable());
+        for (width, height, stride) in [(1280, 800, 1279), (0, 800, 1280), (1280, 0, 1280)] {
+            let broken = Display {
+                width,
+                height,
+                stride,
+                ..shown
+            };
+            assert!(!broken.is_usable(), "{width}x{height} {stride}");
+        }
     }
 
     #[test]
