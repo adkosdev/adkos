@@ -11,7 +11,8 @@ use crate::lock::Locks;
 use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
     LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message, Object, Owner,
-    PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
+    PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, read_message,
+    store,
 };
 
 fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
@@ -98,21 +99,24 @@ impl<L: Locks> System<L> {
         self.launch(call, Image::Loaded(Arc::from(image)), options)
     }
 
+    /// The message that gives a program its arguments, or `None` without any.
+    /// They may hold a secret, so every copy made here is wiped when freed.
     fn arguments(
         call: &mut Call<'_, impl UserAccess>,
         (address, len): (u64, u64),
-    ) -> Result<Option<Vec<u8>>, Error> {
+    ) -> Result<Option<Message>, Error> {
         if len == 0 {
             return Ok(None);
         }
-        let text = usize::try_from(len)
-            .ok()
-            .filter(|&len| len <= adkos_protocols::process::MAX_ARGUMENTS)
-            .and_then(|len| call.user.read(address, len))
-            .ok_or(Error::BadAddress)?;
+        if len > adkos_protocols::process::MAX_ARGUMENTS as u64 {
+            return Err(Error::BadAddress);
+        }
+        let text = read_message(call, address, len)?;
         let text = core::str::from_utf8(&text).map_err(|_| Error::BadAddress)?;
         let event = Event::Arguments(ArgumentsEvent::default().with_text(adkos_wire::Text(text)));
-        encode(&event).map(Some)
+        let mut message = Message::slot();
+        encode_into(&event, &mut message.bytes)?;
+        Ok(Some(message))
     }
 
     fn lendable(
@@ -214,14 +218,8 @@ impl<L: Locks> System<L> {
         let both = Rights::READ.with(Rights::WRITE);
         self.grant(id, channel, both);
         self.retain(channel);
-        if let (Some(bytes), Object::Channel { id, end }) = (arguments.as_ref(), channel) {
-            self.with_channel(id, |channel| {
-                channel.inbox_mut(end).push_back(Message {
-                    bytes: bytes.clone(),
-                    handle: None,
-                    sender: None,
-                });
-            });
+        if let (Some(message), Object::Channel { id, end }) = (arguments, channel) {
+            self.with_channel(id, |channel| channel.inbox_mut(end).push_back(message));
         }
         let record = Exit {
             child: Some(id),
@@ -390,11 +388,20 @@ fn words(
 }
 
 fn encode(event: &Event<'_>) -> Result<Vec<u8>, Error> {
-    let mut bytes = alloc::vec![0; MAX_MESSAGE];
-    let (len, _) = event
-        .encode(adkos_protocols::process::SINCE, &mut bytes, &mut [])
-        .map_err(|_| Error::BadAddress)?;
-    bytes.truncate(len);
+    let mut bytes = Vec::new();
+    encode_into(event, &mut bytes)?;
     bytes.shrink_to_fit();
     Ok(bytes)
+}
+
+/// Replaces what `bytes` holds with `event`. A slot's bytes have room for
+/// it, so they stay where they are.
+fn encode_into(event: &Event<'_>, bytes: &mut Vec<u8>) -> Result<(), Error> {
+    bytes.clear();
+    bytes.resize(MAX_MESSAGE, 0);
+    let (len, _) = event
+        .encode(adkos_protocols::process::SINCE, bytes, &mut [])
+        .map_err(|_| Error::BadAddress)?;
+    bytes.truncate(len);
+    Ok(())
 }
