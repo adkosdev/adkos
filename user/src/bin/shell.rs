@@ -1029,7 +1029,8 @@ fn run(
             let _ = close(moved);
         }
         if let Some((header, body)) = request {
-            let body = Vec::from(body);
+            let copy = Secret::new(Vec::from(body));
+            let body = copy.expose().as_slice();
             let (session, levels) = match header.protocol {
                 file::PROTOCOL => (
                     &mut files,
@@ -1041,7 +1042,7 @@ fn run(
                 ),
                 _ => continue,
             };
-            let accepted = protocol::accept(child.channel, session, &header, &body, levels);
+            let accepted = protocol::accept(child.channel, session, &header, body, levels);
             let Ok(Some(level)) = accepted else {
                 if let Some(moved) = carried {
                     let _ = close(moved);
@@ -1049,7 +1050,7 @@ fn run(
                 continue;
             };
             if header.protocol == file::PROTOCOL {
-                let message = (&body[..], level, carried);
+                let message = (body, level, carried);
                 granted(
                     child.channel,
                     (launched.grant, user_session),
@@ -1057,7 +1058,7 @@ fn run(
                     message,
                 );
             } else {
-                lend(child.channel, launched.grant, &header, (&body, level));
+                lend(child.channel, launched.grant, &header, (body, level));
             }
         }
     };
@@ -1172,12 +1173,11 @@ fn account_item(
         ),
         _ => return Err(denied),
     };
-    let mut reply = [0; MAX_MESSAGE];
-    let mut slot = 0;
+    let mut buffer = wiped_reply();
+    let (reply, mut slot) = (buffer.expose_mut(), 0);
     let sent = if let FileRequest::Get(get) = request {
-        let got =
-            accounts::call::<accounts::GetResponse<'_>>(session, &call, &mut reply, &mut slot)
-                .map_err(|_| denied)?;
+        let got = accounts::call::<accounts::GetResponse<'_>>(session, &call, reply, &mut slot)
+            .map_err(|_| denied)?;
         let bytes = got.data.0;
         let rest = usize::try_from(get.offset)
             .ok()
@@ -1190,7 +1190,7 @@ fn account_item(
         let response = file::GetResponse::default().with_data(Bytes(data));
         protocol::answer(child, header, Ok(&response), file::SINCE)
     } else {
-        accounts::call::<accounts::SetResponse>(session, &call, &mut reply, &mut slot)
+        accounts::call::<accounts::SetResponse>(session, &call, reply, &mut slot)
             .map_err(|_| denied)?;
         if header.transaction == 0 {
             return Ok(());
@@ -1847,9 +1847,9 @@ fn set_up_disk(console: &mut Console) -> fmt::Result {
 /// Opens the locked disk with its password, a server's secret or the
 /// recovery code.
 fn start_disk(console: &mut Console) -> fmt::Result {
-    writeln!(console, "disk locked: type its password or recovery code")?;
+    let asked = format_args!("disk locked: type its password or recovery code");
     let mut line = secret_line();
-    let secret = ask_line(line.expose_mut(), false)?;
+    let secret = ask_secret(console, asked, &mut line)?;
     let request =
         accounts::Request::Start(accounts::StartRequest::default().with_secret(Text(secret)));
     let mut buffer = wiped_reply();

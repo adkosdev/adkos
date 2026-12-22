@@ -2045,7 +2045,6 @@ impl Service {
         }
         let opened = slots::parse_code(typed.as_bytes())
             .ok_or(Refused::Wrong)
-            .map(Secret::new)
             .and_then(|code| {
                 slots::open(header, Factor::Recovery, code.expose(), &[], COST)
                     .map(|key| Opened { key, code })
@@ -2896,7 +2895,7 @@ fn refuse_files(request: &wire::Header) {
 /// PIN slot may have checked it: a checked guess is always counted.
 fn unlock_volume(locked: &Locked, typed: &str) -> Result<Secret<Key>, Failure> {
     let (_, sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
-    let code = slots::parse_code(typed.as_bytes()).map(Secret::new);
+    let code = slots::parse_code(typed.as_bytes());
     let pin = typed_pin(typed);
     let by_pin = if sealed.is_empty() {
         slots::open(header, Factor::Pin, pin.expose(), &[], COST)
@@ -2930,7 +2929,7 @@ fn unlock_volume(locked: &Locked, typed: &str) -> Result<Secret<Key>, Failure> {
 /// What was typed at the disk prompt as the volume's slots take it: a
 /// recovery code in its shown form, anything else as typed.
 fn typed_pin(typed: &str) -> Secret<Vec<u8>> {
-    let Some(code) = slots::parse_code(typed.as_bytes()).map(Secret::new) else {
+    let Some(code) = slots::parse_code(typed.as_bytes()) else {
         return Secret::new(Vec::from(typed.as_bytes()));
     };
     Secret::new(slots::code_text(code.expose()).expose().to_vec())

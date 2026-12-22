@@ -81,19 +81,24 @@ pub fn write_at(
     (offset, bytes): (usize, &[u8]),
     random: impl FnOnce() -> Result<Secret<[u8; FILE_RANDOM]>, Failure>,
 ) -> Result<usize, Failure> {
-    let (class, mut text) = load(files, keys, (name, item))?;
-    if offset > text.len() {
+    let (class, old) = load(files, keys, (name, item))?;
+    let old = Secret::new(old);
+    if offset > old.expose().len() {
         return Err(PAST_THE_END);
     }
     let end = offset.checked_add(bytes.len()).ok_or(TOO_LARGE)?;
     if end > MAX_ITEM {
         return Err(TOO_LARGE);
     }
-    text.resize(text.len().max(end), 0);
-    text.get_mut(offset..end)
+    let mut text = Secret::new(alloc::vec![0; old.expose().len().max(end)]);
+    for (byte, kept) in text.expose_mut().iter_mut().zip(old.expose()) {
+        *byte = *kept;
+    }
+    text.expose_mut()
+        .get_mut(offset..end)
         .ok_or(TOO_LARGE)?
         .copy_from_slice(bytes);
-    store(files, keys, (name, item), (&text, class), random)
+    store(files, keys, (name, item), (text.expose(), class), random)
 }
 
 #[cfg(test)]
