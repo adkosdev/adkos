@@ -95,7 +95,7 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   The first request fixes the level for good: a `hello` that comes after it,
   or a second one, gets error `0xFFFF_0003`, and a `hello` that fails fixes
   nothing. Servers keep the level of each channel in
-  `adkos_wire::control::Session`, which the user runtime's
+  `adkos_wire::control::Session`, which the `adkos` library's
   `protocol::accept` uses with the `Speaks` (levels and name) of the
   server.
 - **Layout by level.** Fields are only ever added at the end of a struct or a
@@ -214,20 +214,20 @@ Each module also gets generated tests: every type, value and message round-trips
 
 With the `arbitrary` feature, which only the fuzzers enable, every type, request and event also implements `adkos_wire::arbitrary::Arbitrary`: it builds a value valid at a given level from fuzzer input, picking only the members, variants, methods and fields that level has. The `protocols` fuzzer round-trips every message built this way, and the `serve_*` fuzzers send runs of them to the code of the services in `libs/serve`.
 
-Every generated struct and enum is `#[non_exhaustive]`, so adding a method, an event, a field, a member or a union variant does not break code built against an older version: outside `adkos-protocols` a struct is built from `default()` and its `with_<field>` setters, read with `..` in patterns, and a `match` on an enum has a `_` arm (a service answers a method it does not know with `UNKNOWN_METHOD`). Only removing or changing something is a break. `adkos-protocols` and `adkos-user` have versions of their own, and `cargo xtask semver` (cargo-semver-checks) fails a pull request that breaks their public API without a new version (a new minor version before 1.0).
+Every generated struct and enum is `#[non_exhaustive]`, so adding a method, an event, a field, a member or a union variant does not break code built against an older version: outside `adkos-protocols` a struct is built from `default()` and its `with_<field>` setters, read with `..` in patterns, and a `match` on an enum has a `_` arm (a service answers a method it does not know with `UNKNOWN_METHOD`). Only removing or changing something is a break. `adkos-protocols` and `adkos` have versions of their own, and `cargo xtask semver` (cargo-semver-checks) fails a pull request that breaks their public API without a new version (a new minor version before 1.0).
 
-Programs send and receive these messages with `adkos_user::protocol`:
+Programs send and receive these messages with `adkos::protocol`:
 `send_with` sends whatever an encoder writes, and `wait_message` returns the
 header, the body and the handle that came with it. `user/src/bin/ping.rs` and
 `pong.rs` show a whole exchange: `hello`, one-way requests that lend handles,
 and calls answered by transaction. `call` sends a request and waits for its
 answer, `ask` also decodes the answer or its typed failure, `answer`
 replies to a request, and `accept` answers a `hello` or returns the level
-of the channel a request is served at. `adkos_user::file`
+of the channel a request is served at. `adkos::file`
 wraps the `file` protocol in one function per method,
 `adkos_user::account` gives `account` calls their failure reasons, and
-`adkos_user::socket` calls `socket` on the channel or, with `ask_lane`
+`adkos::socket` calls `socket` on the channel or, with `ask_lane`
 underneath, on a lane, and `adkos_user::block` does the same for `block`,
-with the sectors inside the messages or, once `buffer` lends a page, in that page. `adkos_user::screen` and `adkos_user::input` send and
+with the sectors inside the messages or, once `buffer` lends a page, in that page. `adkos::screen` and `adkos::input` send and
 receive on the one-way channels of the text console, waiting while a channel
 is full.

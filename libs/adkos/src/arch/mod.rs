@@ -1,4 +1,4 @@
-//! What the user runtime needs from the CPU: the system call instruction,
+//! What the `adkos` library needs from the CPU: the system call instruction,
 //! the barrier drivers put between their memory and their device's DMA, a
 //! cycle counter for test mode's measurements, and the faults test
 //! programs raise on purpose.

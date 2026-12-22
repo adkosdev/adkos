@@ -116,6 +116,7 @@ test = false
 bench = false
 
 [dependencies]
+adkos.workspace = true
 adkos-abi.workspace = true
 adkos-bootinfo.workspace = true
 adkos-crypto.workspace = true
@@ -124,11 +125,9 @@ adkos-disk.workspace = true
 adkos-hid.workspace = true
 adkos-fs.workspace = true
 adkos-gpt.workspace = true
-adkos-heap.workspace = true
 adkos-net.workspace = true
 adkos-protocols.workspace = true
 adkos-report.workspace = true
-adkos-ring.workspace = true
 adkos-secure-boot.workspace = true
 adkos-serve.workspace = true
 adkos-shell.workspace = true

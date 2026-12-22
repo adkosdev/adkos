@@ -238,7 +238,7 @@ controller's command ring at an address in the first MiB, which the kernel
 never hands out, so no DMA buffer lies there, rings it, and reads through
 its DMA handle, which the kernel gives the read right in test mode alone,
 the next DMA of its device that the IOMMU logged as blocked
-(`adkos_user::blocked_dma`; the kernel reads the unit's fault log, VT-d or
+(`adkos::blocked_dma`; the kernel reads the unit's fault log, VT-d or
 AMD-Vi, for the caller's device, and keeps the faults of other devices it
 reads on the way for them). A unit with few fault records drops a fault
 that arrives while another device's is unread, so the proof runs the fetch

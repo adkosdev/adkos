@@ -72,7 +72,7 @@ Part of the [guarantees](../guarantees.md).
   `libs/iommu/src/tests.rs::devices_reach_only_the_pages_mapped_for_them`,
   `libs/iommu/src/amd/tests.rs::devices_are_blocked_until_attached_and_reach_only_their_pages`,
   `libs/iommu/src/amd/tests.rs::an_adopted_unit_that_stops_answering_keeps_blocking`,
-  `user/src/tests.rs::dma_stays_inside_its_pages`,
+  `libs/adkos/src/tests.rs::dma_stays_inside_its_pages`,
   `scenario isolates_device_dma_with_an_iommu`,
   `scenario isolates_device_dma_with_an_amd_iommu`.
 - DMA runs are whole frames that overlap neither each other, the kernel
@@ -100,7 +100,7 @@ Part of the [guarantees](../guarantees.md).
 - A driver reads only its own device's configuration space, and a virtio
   driver uses only structures inside the registers it was given:
   `kernel/src/process/tests.rs::a_driver_reads_only_its_own_devices_configuration_and_never_past_its_end`,
-  `user/src/tests.rs::a_virtio_layout_lies_in_the_common_configuration_s_bar_and_registers`.
+  `user/src/virtio/tests.rs::a_virtio_layout_lies_in_the_common_configuration_s_bar_and_registers`.
 - Once the DMA probe sees an IOMMU let a stray DMA through, or cannot run
   on a machine with an IOMMU, no driven device gets DMA outside test mode
   (without an IOMMU, the `no-iommu` mode keeps its DMA), and every page fault
