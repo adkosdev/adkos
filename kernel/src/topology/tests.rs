@@ -656,3 +656,35 @@ fn only_functions_with_acs_count_as_isolating_and_one_never_found_does_not_isola
     assert_eq!(devices(&to_pci, &[], &[0x0008]).isolating(), 0);
     assert_eq!(topology.group(0x0101), Some(0x0100), "never found");
 }
+
+/// The last function of a device or bus counts as much as the first.
+#[test]
+fn every_function_of_a_device_and_every_port_of_a_switch_must_isolate() {
+    let device = devices(&[], &[0x00f9, 0x00ff], &[0x00f9]);
+    assert_eq!(device.group(0x00f9), Some(0x00f8));
+    let every_port = [0x0008, 0x0100, 0x0200, 0x0208];
+    let beside_ports = devices(&switch(), &[0x02f8, 0x0400], &every_port);
+    assert_eq!(beside_ports.group(0x0400), Some(0x0100));
+}
+
+#[test]
+fn outside_a_switch_only_the_port_s_own_device_must_isolate() {
+    let bridges = [
+        bridge(0x0008, 1, 2, Link::Express),
+        bridge(0x0100, 2, 2, Link::Express),
+    ];
+    let topology = devices(&bridges, &[0x0108, 0x0200], &[0x0008, 0x0100]);
+    assert_eq!(topology.group(0x0200), Some(0x0200));
+}
+
+/// An upstream port has no neighbour to send to unless its device has other functions.
+#[test]
+fn an_upstream_port_without_acs_isolates_only_when_alone_in_its_device() {
+    let mut bridges = switch();
+    bridges[1].source = 0x0101;
+    let ports = [0x0008, 0x0200, 0x0208];
+    let alone = devices(&bridges, &[0x0300, 0x0108], &ports);
+    assert_eq!(alone.group(0x0300), Some(0x0300));
+    let beside = devices(&bridges, &[0x0300, 0x0107], &ports);
+    assert_eq!(beside.group(0x0300), Some(0x0100));
+}
