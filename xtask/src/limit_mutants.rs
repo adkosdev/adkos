@@ -2,9 +2,13 @@
 //! uses a limit with tests, it uses twice the limit instead, one limit at a
 //! time, and the limit's tests must then fail. The tests still see the
 //! limit itself, so a test that passes does not check that the code holds
-//! to it. A compile-time check that refuses the mutant also kills it; any
-//! other mutant that does not build, or runs no test, proves nothing, and
-//! so does one whose tests already fail on the code as it is.
+//! to it. A compile-time check or an array type that refuses the mutant
+//! also kills it; any other mutant that does not build, or runs no test,
+//! proves nothing, and so does one whose tests already fail on the code as
+//! it is. Only limits of the base's code (`limits::SOURCES`) are mutated,
+//! and never in the modules kept for tests, which must see the limit
+//! itself. Tests stopped by a signal, such as a lack of memory, prove
+//! nothing either.
 //!
 //! Uses are found by name. Where another package declares a constant of the
 //! same name, its package, the files that import it and the paths through
@@ -30,8 +34,14 @@ enum Outcome {
 pub fn run(workspace: &Path) -> Result {
     let table = fs::read_to_string(workspace.join(limits::TABLE))?;
     let (rows, _) = limits::parse(&table);
+    let in_base = |constant: &str| {
+        limits::SOURCES
+            .iter()
+            .any(|directory| constant.starts_with(&format!("{directory}/")))
+    };
     let tested: Vec<_> = rows
         .iter()
+        .filter(|row| in_base(&row.constant))
         .filter_map(|row| Some((&row.constant, row.tests.as_ref()?)))
         .collect();
     let mut problems = Vec::new();
@@ -86,6 +96,11 @@ fn mutate(workspace: &Path, constant: &str, tests: &[String]) -> Result<Outcome>
             sources.push((package_of(&path)?, path, source));
         }
     }
+    let test_only: Vec<PathBuf> = sources
+        .iter()
+        .flat_map(|(_, path, source)| test_modules(path, source))
+        .collect();
+    sources.retain(|(_, path, _)| !test_only.iter().any(|test| path.starts_with(test)));
     let home = package_of(&workspace.join(file))?;
     let others: Vec<String> = sources
         .iter()
@@ -112,6 +127,32 @@ fn mutate(workspace: &Path, constant: &str, tests: &[String]) -> Result<Outcome>
     run_tests(workspace, tests)
 }
 
+/// The files and directories of the modules that `source`, at `path`,
+/// declares only for tests (`#[cfg(test)] mod name;`), so that a mutant
+/// never changes what the tests see.
+fn test_modules(path: &Path, source: &str) -> Vec<PathBuf> {
+    let parent = path.parent().unwrap_or(Path::new(""));
+    let stem = path.file_stem().unwrap_or_default();
+    let home = if ["lib", "main", "mod"].iter().any(|root| stem == *root) {
+        parent.to_path_buf()
+    } else {
+        parent.join(stem)
+    };
+    let mut modules = Vec::new();
+    let mut for_tests = false;
+    for line in source.lines().map(str::trim) {
+        let module = line
+            .strip_prefix("mod ")
+            .and_then(|rest| rest.strip_suffix(';'));
+        if let Some(name) = module.filter(|_| for_tests) {
+            modules.push(home.join(format!("{name}.rs")));
+            modules.push(home.join(name));
+        }
+        for_tests = line == "#[cfg(test)]";
+    }
+    modules
+}
+
 /// Whether the code of `source`, outside tests, declares the constant `name`.
 fn declares(source: &str, name: &str) -> bool {
     limits::non_test_lines(source)
@@ -128,7 +169,7 @@ fn crate_names(package: &str) -> [String; 2] {
 
 /// `source` with every use of `name` outside tests, `use` items, comments,
 /// string literals, paths through a `foreign` crate and its own declaration
-/// written `(name * 2)`, or `None` if none changed or a `use` item brings
+/// written `{ name * 2 }`, or `None` if none changed or a `use` item brings
 /// `name` from a `foreign` crate.
 fn doubled_uses(source: &str, name: &str, foreign: &[String]) -> Option<String> {
     let code = limits::non_test_lines(source).len();
@@ -189,7 +230,7 @@ fn identifiers(text: &str) -> Vec<&str> {
 }
 
 /// `line` with each whole identifier `name`, and the path that leads to it,
-/// written `(path::name * 2)`, unless it sits in a string literal or its
+/// written `{ path::name * 2 }`, unless it sits in a string literal or its
 /// path goes through a `foreign` crate.
 fn replace_identifier(line: &str, name: &str, foreign: &[String]) -> String {
     let mut out = String::new();
@@ -211,9 +252,9 @@ fn replace_identifier(line: &str, name: &str, foreign: &[String]) -> String {
         {
             out.push_str(name);
         } else {
-            out.insert(path_start, '(');
+            out.insert_str(path_start, "{ ");
             out.push_str(name);
-            out.push_str(" * 2)");
+            out.push_str(" * 2 }");
         }
         rest = &rest[at + name.len()..];
     }
@@ -245,6 +286,9 @@ fn run_tests(workspace: &Path, tests: &[String]) -> Result<Outcome> {
             return Ok(refused_build(&String::from_utf8_lossy(&build.stderr)));
         }
         let output = test_command(&package, &functions).output()?;
+        if output.status.code().is_none() {
+            return Ok(Outcome::Inconclusive("the tests were stopped by a signal"));
+        }
         if !output.status.success() {
             return Ok(Outcome::Killed);
         }
@@ -257,10 +301,11 @@ fn run_tests(workspace: &Path, tests: &[String]) -> Result<Outcome> {
     })
 }
 
-/// A build that a compile-time check of the limit refuses kills the
-/// mutant; any other build error proves nothing.
+/// A build that a compile-time check of the limit (E0080) or the type of an
+/// array the size of the limit (E0308) refuses kills the mutant; any other
+/// build error proves nothing.
 fn refused_build(errors: &str) -> Outcome {
-    if errors.contains("error[E0080]") {
+    if errors.contains("error[E0080]") || errors.contains("error[E0308]") {
         Outcome::Killed
     } else {
         Outcome::Inconclusive("the code does not build")
@@ -337,12 +382,12 @@ mod tests {
 }
 ";
         let mutant = doubled_uses(source, "MAX_A", &[]).unwrap();
-        assert!(mutant.contains("    n >= (MAX_A * 2) && n < MAX_AB\n"));
-        assert_eq!(mutant.matches("(MAX_A * 2)").count(), 1);
+        assert!(mutant.contains("    n >= { MAX_A * 2 } && n < MAX_AB\n"));
+        assert_eq!(mutant.matches("{ MAX_A * 2 }").count(), 1);
         assert_eq!(doubled_uses("const MAX_A: u8 = 1;\n", "MAX_A", &[]), None);
         assert_eq!(
             replace_identifier("f(crate::a::MAX_A, x::MAX_A)", "MAX_A", &[]),
-            "f((crate::a::MAX_A * 2), (x::MAX_A * 2))"
+            "f({ crate::a::MAX_A * 2 }, { x::MAX_A * 2 })"
         );
     }
 
@@ -356,15 +401,26 @@ mod tests {
                 "MAX_A",
                 &foreign
             ),
-            r#"f("MAX_A \" MAX_A", wire::MAX_A, (MAX_A * 2))"#
+            r#"f("MAX_A \" MAX_A", wire::MAX_A, { MAX_A * 2 })"#
         );
         let imported = "pub(crate) use adkos_wire::{\n    MAX_A,\n};\nconst B: usize = MAX_A;\n";
         assert_eq!(doubled_uses(imported, "MAX_A", &foreign), None);
         let local = "pub(crate) use super::{\n    MAX_A,\n};\nconst B: usize = MAX_A;\n";
         assert_eq!(
             doubled_uses(local, "MAX_A", &foreign).unwrap(),
-            local.replace("= MAX_A", "= (MAX_A * 2)")
+            local.replace("= MAX_A", "= { MAX_A * 2 }")
         );
+    }
+
+    #[test]
+    fn modules_kept_for_tests_are_found_beside_their_parent() {
+        let source = "mod a;\n#[cfg(test)]\nmod limits;\n#[cfg(test)]\nmod tests;\n";
+        let found = test_modules(Path::new("libs/x/src/lib.rs"), source);
+        assert!(found.contains(&PathBuf::from("libs/x/src/limits.rs")));
+        assert!(found.contains(&PathBuf::from("libs/x/src/tests")));
+        assert!(!found.iter().any(|path| path.ends_with("a.rs")));
+        let nested = test_modules(Path::new("kernel/src/process.rs"), source);
+        assert!(nested.contains(&PathBuf::from("kernel/src/process/limits.rs")));
     }
 
     #[test]
