@@ -279,7 +279,9 @@ a code the program does not know reads as `Unknown`, never as a value.
   budget and the address space at once, with the page tables they emptied; a
   large page goes back only whole, and the page holding the registered
   system call queue is never freed. The `adkos` library gives back freed blocks
-  of 64 KiB or more. The rest is freed with the process.
+  of 64 KiB or more; the smaller ones share allocations of a quarter of what
+  such blocks took before, from 64 KiB to 1 MiB, or of just what they need
+  when the budget has no room for that. The rest is freed with the process.
 - **Memory pressure.** `pressure` returns a handle (read, duplicate,
   transfer) that tells how tight memory is for the caller, or for a child
   through its process handle: `none`, `low` when the process has used three
