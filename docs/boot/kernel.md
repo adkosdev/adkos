@@ -6,7 +6,7 @@ Part of [boot](../boot.md). How the kernel lays out memory, starts the other CPU
 
 | Virtual range | Maps | Rights |
 |---|---|---|
-| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types; the loader prints how many | read, write, no execute |
+| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely, without the kernel image, when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types, and 4 KiB pages around the image and at the ends of the framebuffer, which is left out; the loader prints how many of 1 GiB | read, write, no execute; the image's code, constants and relocated data read only |
 | `0xffff_c000_0000_0000` plus a random 2 MiB step inside 16 TiB (KASLR) | Kernel heap, mapped by the kernel as it grows | read, write, no execute |
 | `0xffff_e000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Kernel thread stacks, mapped by the kernel | read, write, no execute |
 | `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
@@ -29,11 +29,14 @@ linker script also puts there the compiler's descriptions of the globals it
 checks, which hold addresses and are only read, and `core` is built with
 `--cfg no_io_statics`, so it has no writable static that holds an address.
 The destructors (`.fini_array`), which never run, are discarded. At boot
-`adkos: check relocations read-only ok` says the running page tables still
-map it read only through the image, with CR0.WP on so the kernel cannot write
-it there either; the physical window still maps the same frames writable, a
-row of [Known debt](../debt.md#known-debt). No address is printed: the scenarios read the window's place from the page
-tables through the QEMU monitor. Then `adkos: check locks ok` says a kernel lock
+`adkos: check image read-only ok` says the running page tables map the
+kernel's code, constants and relocated data read only, at the image's place and
+in the physical window, with CR0.WP on so the kernel cannot write them either.
+The window also leaves out the framebuffer, which the boot screen and `display`
+map write-combining; one the firmware also lists as RAM is not used, so there
+is no screen. No address is
+printed: the scenarios read the window's place from the page tables through the
+QEMU monitor. Then `adkos: check locks ok` says a kernel lock
 stays with its holder: an attempt that fails to take it, such as the boot
 screen's, which never waits, leaves it held.
 

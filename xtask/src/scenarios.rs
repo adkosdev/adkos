@@ -4724,7 +4724,7 @@ fn shared_by_all(boots: &[[String; 3]]) -> Option<&String> {
 
 /// The code and stack of process 1 as the kernel reports them, keeping
 /// their `code=` and `stack=` prefixes, and the kernel's physical window as
-/// the QEMU monitor shows it, after checking that each of the three runs of
+/// the QEMU monitor shows it, without the framebuffer, after checking that each of the three runs of
 /// process 4, which the kernel restarts twice, had its own stack. The CPU
 /// must not need page table isolation, as the monitor reads the tables of
 /// whatever runs, and a user root then has no physical window.
@@ -4744,34 +4744,68 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
         return Err(format!("the three runs of process 4 had the stacks {stacks:?}").into());
     }
     let line = session.sees("adkos: process 1 code=")?;
-    let window = physical_window(&session.monitor("info tlb")?)?;
+    let tlb = session.monitor("info tlb")?;
+    let window = physical_window(&tlb)?;
+    leaves_out_the_framebuffer(&tlb, window, &session.monitor("info pci")?)?;
+    let window = format!("window={window:#x}");
     Ok([field(&line, "code=")?, field(&line, "stack=")?, window])
 }
 
 /// The kernel's own checks of its page tables: a process space adds and
 /// removes tables and gives every frame back, a system call refuses to copy
-/// through a device page, KASLR left the relocated data read only, and a
+/// through a device page, the image's code, constants and relocated data are
+/// read only through every mapping, and a
 /// lock another attempt failed to take is still held.
 fn checks_kernel_page_tables(session: &mut Session) -> Result {
     session.expect("adkos: check page-tables ok")?;
-    session.expect("adkos: check relocations read-only ok")?;
+    session.expect("adkos: check image read-only ok")?;
     session.expect("adkos: check locks ok")?;
     Ok(())
 }
 
 /// The kernel address that maps physical address 0, the start of the
-/// physical window, in the page tables `info tlb` lists, as `window=`.
-fn physical_window(tlb: &str) -> Result<String> {
-    tlb.lines()
-        .find_map(|line| {
-            let (virtual_address, rest) = line.split_once(": ")?;
-            let physical = rest.split_whitespace().next()?;
-            let virtual_address = u64::from_str_radix(virtual_address.trim(), 16).ok()?;
-            let kernel_half = virtual_address & (1 << 47) != 0;
-            (kernel_half && u64::from_str_radix(physical, 16).ok()? == 0)
-                .then(|| format!("window={virtual_address:#x}"))
-        })
+/// physical window, in the page tables `info tlb` lists.
+fn physical_window(tlb: &str) -> Result<u64> {
+    kernel_mappings(tlb)
+        .find_map(|(address, physical)| (physical == 0).then_some(address))
         .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
+}
+
+/// The kernel maps the framebuffer, the first BAR of the display `info pci`
+/// lists, for its boot screen but none of those pages in the physical window
+/// at `window`.
+fn leaves_out_the_framebuffer(tlb: &str, window: u64, pci: &str) -> Result {
+    let hex = |text: &str| u64::from_str_radix(text.trim_start_matches("[0x"), 16).ok();
+    let bar = pci
+        .split_once("VGA controller")
+        .and_then(|(_, display)| display.split_once("BAR0: 32 bit prefetchable memory at 0x"))
+        .and_then(|(_, bar)| {
+            let (start, rest) = bar.split_once(' ')?;
+            Some(hex(start)?..=hex(rest.split_once(']')?.0)?)
+        })
+        .ok_or("info pci lists no framebuffer")?;
+    let (windowed, shown): (Vec<_>, Vec<_>) = kernel_mappings(tlb)
+        .filter(|(_, physical)| bar.contains(physical))
+        .partition(|(address, physical)| *address == window + physical);
+    let last = shown.iter().map(|&(_, physical)| physical).max();
+    let last = last.ok_or("the boot screen maps no framebuffer")?;
+    match windowed.iter().find(|&&(_, physical)| physical <= last) {
+        Some((address, _)) => {
+            Err(format!("the window maps the framebuffer at {address:#x}").into())
+        }
+        None => Ok(()),
+    }
+}
+
+/// The kernel addresses `info tlb` lists, each with the physical address it
+/// maps.
+fn kernel_mappings(tlb: &str) -> impl Iterator<Item = (u64, u64)> {
+    tlb.lines().filter_map(|line| {
+        let (address, rest) = line.split_once(": ")?;
+        let address = u64::from_str_radix(address.trim(), 16).ok()?;
+        let physical = u64::from_str_radix(rest.split_whitespace().next()?, 16).ok()?;
+        (address & (1 << 47) != 0).then_some((address, physical))
+    })
 }
 
 /// A user's sealed text, a new password, a wrong password and the password
@@ -5318,7 +5352,7 @@ mod tests {
             ffffb63440000000: 0000000000000000 X-PDA---W\r\n\
             ffffb63440200000: 0000000000200000 X-PDA---W\r\n\
             (qemu) ";
-        assert_eq!(physical_window(tlb).unwrap(), "window=0xffffb63440000000");
+        assert_eq!(physical_window(tlb).unwrap(), 0xffff_b634_4000_0000);
         assert!(physical_window("0000000000400000: 0000000000000000 ----A--U-\r\n").is_err());
     }
 

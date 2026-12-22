@@ -818,12 +818,12 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     Arch::halt()
 }
 
-/// Logs the kernel's checks of its own page tables, of the data KASLR
-/// relocated and of its locks.
+/// Logs the kernel's checks of its own page tables, of its image and of its
+/// locks.
 fn log_self_checks(machine: &mut Machine) {
     let checks = [
         ("page-tables", user::check_page_tables as fn() -> bool),
-        ("relocations read-only", relocations_read_only),
+        ("image read-only", image_read_only),
         ("locks", sync::exclusive),
     ];
     for (name, check) in checks {
@@ -832,15 +832,15 @@ fn log_self_checks(machine: &mut Machine) {
     }
 }
 
-/// Whether the data the loader relocated, from `__relro_start` to
-/// `__relro_end`, is now mapped read only, as KASLR promises.
-fn relocations_read_only() -> bool {
+/// Whether the kernel's code, its constants and the data the loader
+/// relocated, from `__image_start` to `__relro_end`, are mapped read only.
+fn image_read_only() -> bool {
     unsafe extern "C" {
-        static __relro_start: u8;
+        static __image_start: u8;
         static __relro_end: u8;
     }
     arch::read_only(
-        &raw const __relro_start as usize as u64,
+        &raw const __image_start as usize as u64,
         &raw const __relro_end as usize as u64,
     )
 }
