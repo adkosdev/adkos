@@ -1,7 +1,30 @@
 
 # cargo-vet audits file
 
-[audits]
+[[audits.crc32fast]]
+who = "adkos maintainers"
+criteria = "safe-to-deploy"
+delta = "1.4.2 -> 1.5.6"
+notes = """
+Reviewed by a separate Claude agent. build.rs only reads `rustc --version`.
+Unsafe is confined to specialized/{pclmulqdq,aarch64}.rs; every load is
+bounds-checked or follows a length check, and kernels run only after their target features
+are confirmed. Without the std feature, detection is compile-time only. Compared with 1.4.2 on
+every length 0..5000 at offsets 0..63, in seven builds (baseline, SSE, AVX2, AVX-512, native,
+std detection, debug assertions): identical.
+"""
+
+[[audits.zeroize]]
+who = "adkos maintainers"
+criteria = "safe-to-deploy"
+delta = "1.9.1 -> 1.9.2"
+notes = """
+Reviewed by a separate Claude agent. Adds a bulk path (write_bytes, then the
+unchanged asm! barrier) for every DefaultIsZeroes slice, MaybeUninit slices and flat types;
+targets without asm keep volatile writes, and their barrier fallback drops its read_volatile
+for black_box. Checked lengths 0..299 at offsets 0..15 for u8 to u128 slices: all
+zeroed, neighbours untouched.
+"""
 
 [[trusted.cfg-if]]
 criteria = "safe-to-deploy"
@@ -17,7 +40,13 @@ end = "2027-12-17"
 
 [[trusted.rustls-pki-types]]
 criteria = "safe-to-deploy"
-user-id = 4556 # Dirkjan Ochtman (djc)
+user-id = 2751 # Joe Birr-Pixton (ctz)
+start = "2023-01-09"
+end = "2027-12-22"
+
+[[trusted.rustls-pki-types]]
+criteria = "safe-to-deploy"
+user-id = 4556
 start = "2023-08-31"
 end = "2027-12-17"
 
@@ -26,6 +55,12 @@ criteria = "safe-to-deploy"
 user-id = 2751 # Joe Birr-Pixton (ctz)
 start = "2023-01-09"
 end = "2027-12-17"
+
+[[trusted.rustls-webpki]]
+criteria = "safe-to-deploy"
+user-id = 209038 # Daniel McCarney (cpu)
+start = "2023-01-09"
+end = "2027-12-22"
 
 [[trusted.wasi]]
 criteria = "safe-to-deploy"
