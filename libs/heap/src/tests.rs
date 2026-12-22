@@ -5,13 +5,16 @@ use core::ptr::NonNull;
 use std::alloc::{alloc_zeroed, dealloc};
 use std::vec::Vec;
 
-use super::{CHUNK_PAGES, Heap, PAGE, RETURN_PAGES, Run, Source};
+use super::{
+    ARENA_LEAST_PAGES, ARENA_MOST_PAGES, CHUNK_PAGES, Heap, PAGE, RETURN_PAGES, Run, Source,
+};
 
 #[derive(Debug)]
 struct Pages {
     given: Vec<(NonNull<u8>, usize)>,
     returned: Vec<(NonNull<u8>, usize)>,
     limit: usize,
+    refused: usize,
     refuse: bool,
 }
 
@@ -20,6 +23,7 @@ unsafe impl Source for Pages {
     fn pages(&mut self, count: usize) -> Option<NonNull<u8>> {
         let used: usize = self.given.iter().map(|&(_, pages)| pages).sum();
         if used.checked_add(count)? > self.limit {
+            self.refused = self.refused.saturating_add(1);
             return None;
         }
         let layout = Layout::from_size_align(count.checked_mul(PAGE)?, PAGE).ok()?;
@@ -58,6 +62,7 @@ fn heap(limit: usize) -> Heap<Pages> {
         given: Vec::new(),
         returned: Vec::new(),
         limit,
+        refused: 0,
         refuse: false,
     })
 }
@@ -83,11 +88,11 @@ fn small_blocks_are_aligned_distinct_and_reused() {
     // SAFETY: the block came from this heap with this layout.
     unsafe { heap.release(blocks[1], layouts[1]) };
     assert_eq!(heap.allocate(layouts[1]), blocks[1]);
-    let chunks = heap.source.given.len();
+    let arenas = heap.source.given.len();
     for _ in 0..CHUNK_PAGES * PAGE / 32 {
         assert!(!heap.allocate(layouts[1]).is_null());
     }
-    assert_eq!(heap.source.given.len(), chunks + 1);
+    assert_eq!(heap.source.given.len(), arenas);
 }
 
 #[test]
@@ -315,4 +320,50 @@ fn releasing_a_failed_allocation_changes_nothing() {
     }
     assert!(heap.runs.is_null());
     assert!(heap.free.iter().all(|head| head.is_null()));
+}
+
+#[test]
+fn a_growing_heap_asks_for_wider_arenas_and_wastes_little() {
+    let most = if cfg!(miri) { 200 } else { 10_000 };
+    for pages in [1, 9, RETURN_PAGES - 1] {
+        let mut heap = heap(usize::MAX);
+        let layout = Layout::from_size_align(pages * PAGE, 8).unwrap();
+        let mut used = 0;
+        while used < most {
+            assert!(!heap.allocate(layout).is_null());
+            used += pages;
+        }
+        check_runs(&heap);
+        let held: usize = heap.source.given.iter().map(|&(_, pages)| pages).sum();
+        let widest = heap.source.given.iter().map(|&(_, pages)| pages).max();
+        if !cfg!(miri) {
+            assert!(held < used + used / 2, "{pages}: {held}");
+            assert_eq!(widest, Some(ARENA_MOST_PAGES));
+            assert!(heap.source.given.len() < 90);
+        }
+    }
+}
+
+#[test]
+fn blocks_large_enough_to_go_back_never_share_an_arena() {
+    let mut heap = heap(usize::MAX);
+    let layout = Layout::from_size_align(RETURN_PAGES * PAGE, 8).unwrap();
+    let blocks: Vec<_> = (0..100).map(|_| heap.allocate(layout)).collect();
+    for block in blocks {
+        give(&mut heap, block, layout);
+    }
+    assert!(heap.source.given.is_empty() && heap.arenas == 0);
+}
+
+#[test]
+fn a_source_short_of_an_arena_still_gives_what_a_block_needs() {
+    let limit = 1000;
+    let mut heap = heap(limit);
+    let page = Layout::from_size_align(PAGE, 8).unwrap();
+    let small = Layout::from_size_align(16, 8).unwrap();
+    for _ in 0..limit {
+        assert!(!heap.allocate(page).is_null());
+    }
+    assert!(heap.allocate(page).is_null() && heap.allocate(small).is_null());
+    assert!(heap.source.refused <= ARENA_LEAST_PAGES + 4);
 }
