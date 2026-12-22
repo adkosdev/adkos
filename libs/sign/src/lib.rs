@@ -92,7 +92,7 @@ pub fn root_sign(
 ) -> Option<()> {
     let (hybrid, hashed) = root_halves(seed);
     signature[..SIGNATURE].copy_from_slice(&sign(&hybrid, message)?);
-    signature[SIGNATURE..].copy_from_slice(&slhdsa::sign(&hashed, CONTEXT, message));
+    signature[SIGNATURE..].copy_from_slice(&slhdsa::sign(&hashed, CONTEXT, message)?);
     Some(())
 }
 

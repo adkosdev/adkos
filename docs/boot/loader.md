@@ -128,8 +128,8 @@ Ed25519 (RFC 8032) from the audited `ed25519-dalek`, ML-DSA-65 (FIPS 204)
 and SHAKE256 from the proved `libcrux-ml-dsa` and `libcrux-sha3`, and SHA-512
 and SHA-384 from the proved `libcrux-sha2`
 ([audited code](../dependencies.md)), checked
-against the RFC vectors, keys and signatures made by OpenSSL and a NIST ACVP
-vector. Every key is hybrid (32 bytes
+against the RFC vectors, keys and signatures made by OpenSSL and NIST's ACVP
+vectors. Every key is hybrid (32 bytes
 of Ed25519 and 1952 of ML-DSA-65), and the kernel, initrd and loader are
 signed by a boot key from the key list below. The signed message is
 `adkos-boot-3`, a zero byte, the release record, and the SHA-512 of the
