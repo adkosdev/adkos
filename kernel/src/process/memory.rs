@@ -288,8 +288,8 @@ impl<L: Locks> System<L> {
         Ok(0)
     }
 
-    /// Charges `pages` to the caller, if its budget also has room for the
-    /// `tables` frames of page tables the call can add.
+    /// Charges `pages` to the caller, if its share of the table zone also has
+    /// room for the `tables` the call can add.
     fn charge(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
@@ -297,11 +297,13 @@ impl<L: Locks> System<L> {
         tables: u64,
     ) -> Result<(), Error> {
         let held = call.user.held();
-        self.admit(call.id, held);
-        let free = call.user.stats().free_kib / 4;
+        let held_tables = call.user.tables();
+        self.admit(call.id, held, held_tables);
+        let free = call.user.stats().available;
         let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
         let used = process.used.saturating_add(pages);
-        if used.saturating_add(tables) > process.budget
+        if used > process.budget
+            || (tables > 0 && held_tables.saturating_add(tables) > process.table_budget)
             || free.saturating_sub(pages) < RESERVE_PAGES
         {
             let kind = "exceeded its memory budget";
@@ -380,10 +382,10 @@ impl<L: Locks> System<L> {
     }
 
     /// Charges a process for the frames of the `held` in its address space
-    /// that it did not ask for (page tables, its image and its stack), and
-    /// tells whether its budget holds them. The kernel calls it before a
-    /// process runs and after each of its calls.
-    pub fn admit(&mut self, id: u32, held: u64) -> bool {
+    /// that it did not ask for (its image and its stack), and tells whether
+    /// its budget holds them and its share of the table zone its `tables`.
+    /// The kernel calls it before a process runs and after each of its calls.
+    pub fn admit(&mut self, id: u32, held: u64, tables: u64) -> bool {
         let Some(process) = self.processes.get_mut(id) else {
             return false;
         };
@@ -394,7 +396,7 @@ impl<L: Locks> System<L> {
             .saturating_sub(process.overhead);
         process.overhead = overhead;
         process.check_charges();
-        process.used <= process.budget
+        process.used <= process.budget && tables <= process.table_budget
     }
 
     fn refund(&mut self, id: u32, pages: u64) {

@@ -88,6 +88,49 @@ flags the stubs read on the way out, in their own page-aligned sections
 `core/linker.ld`), so no other kernel data shares their pages. A double
 fault keeps its own stack and is never moved.
 
+## Physical memory zones
+
+A program that hammers its own DRAM rows can flip bits in the rows beside
+them (Rowhammer), and a flip in a page table can hand it the machine. So
+`adkos_kernel::Zones` splits the free frames by who writes them:
+
+- **The table zone**: one run of frames, near the top of the highest region
+  of RAM that holds it. Every page table, for the kernel or a program, and
+  every IOMMU table comes from it, and nothing else does. It is one part in 32 of the
+  usable memory, from 2.5 MiB to 256 MiB, and never less than one in 128,
+  four times what maps all of it once in 4 KiB pages.
+- **The guards**: the frames within the guard distance of the zone, or of
+  the memory the loader keeps for the kernel (its image, its first page
+  tables and the IOMMU tables of the handover). Only the kernel's own data
+  goes there, its heap and thread stacks first of all, so the guards double
+  as the 8 MiB the kernel keeps for itself. They are one part in 64 of the
+  usable memory, from 4 MiB to 32 MiB, on each side.
+- **Everything else**, for programs, shared memory and DMA buffers.
+
+The boot log gives both sizes: `adkos: table zone=<KiB> KiB guard=<KiB> KiB`.
+When the zone is full, a mapping that needs a table fails; it never takes a
+frame from elsewhere. Debug builds stop if a page table ever lies outside
+the zone.
+
+What the guard assumes: two addresses in neighbouring rows of a DRAM bank lie
+at most one row stride apart (the bytes of a row times the banks, ranks and
+channels interleaved over it), and a flip reaches at most two rows away. The strides published for desktop and laptop
+memory controllers go from 128 KiB to 2 MiB, so 32 MiB, on a machine with 2 GiB
+or more, is 16 rows or wider; 4 MiB, the least, is two. Where that does not hold, the guard is thinner or none:
+
+- a server that interleaves many channels, whose stride is larger;
+- a module that renumbers its rows inside: DDR4 mirrors some row address
+  bits on its second rank, so a few rows may neighbour rows up to 129 away;
+- a virtual machine whose host does not back its memory with one run of
+  the host's.
+
+The guards keep programs away only from tables and from what the loader
+keeps. The kernel's heap and stacks may lie beside a program's rows once the
+guards are full, two programs' rows may touch, and a program can make the CPU
+itself read its page tables over and over, which hammers table rows from
+inside the zone (PThammer). These stay in
+[Known debt](../debt.md#known-debt).
+
 ## Kernel heap
 
 `core` owns the frame allocator behind a spin lock that also disables
@@ -249,13 +292,18 @@ a code the program does not know reads as `Unknown`, never as a value.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
   and never executable, at a random address, and counts them, together with
   shared memory and DMA pages, against the process's memory budget. The
-  budget also pays for the frames the kernel maps for the process on its
-  own: its image, its stack, every page table and, for a driver, the IOMMU
-  tables of its device's DMA domain. They are charged before
-  the process first runs, which it does not if they do not fit, and after
-  each call; a call that maps memory needs room for the page tables it can
-  add, one per 2 MiB, 1 GiB and 512 GiB it spans plus three, and twice
-  that for a DMA buffer, whose IOMMU tables need as many. The
+  budget also pays for its image and its stack, charged before the process
+  first runs, which it does not if they do not fit. Its page tables and, for
+  a driver, the IOMMU tables of its device's DMA domain come from the table
+  zone ([above](#physical-memory-zones)), of which each process has a share
+  of its own, so that no program can use up the tables of the rest. A call
+  that maps memory needs room in that share for the tables it can add, one
+  per 2 MiB, 1 GiB and 512 GiB it spans plus three, and twice that for a DMA
+  buffer, whose IOMMU tables need as many. The kernel keeps 64 tables for
+  itself and those its own heap can need, gives every service 40 and splits
+  the rest as it does memory; a program is lent the same part of its
+  parent's tables as of its budget, and at least 20 and one for every 8
+  pages of its budget, up to 52, while its parent has them. The
   kernel splits the memory free at boot, less its 8 MiB reserve and the
   kernel heap the services' quotas can take, between them by weight, so
   their budgets never add up to more than was free: 8 for the shell, which lends from it to the programs it
@@ -276,7 +324,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   every page when no such run is free, is a 4 KiB page. A process that got
   large pages is reported as `adkos: process <id> large-pages=<n>` when it
   ends. `free` returns any whole pages of an allocation, which leave the
-  budget and the address space at once, with the page tables they emptied; a
+  budget and the address space at once, and so do the page tables they emptied; a
   large page goes back only whole, and the page holding the registered
   system call queue is never freed. The user runtime gives back freed blocks
   of 64 KiB or more. The rest is freed with the process.

@@ -191,18 +191,17 @@ fn allocate_stack() -> Option<u64> {
     }
     let base = stacks.next.saturating_add(PAGE);
     let top = base.saturating_add(STACK_PAGES * PAGE);
-    if top > STACKS_END || (crate::free_frames() as u64) < STACK_PAGES + TABLE_RESERVE {
+    if top > STACKS_END || !crate::room_for(STACK_PAGES, TABLE_RESERVE) {
         return None;
     }
     #[cfg(kasan)]
-    if !crate::kasan::stack_mapped(stacks.next, top)
-        || (crate::free_frames() as u64) < STACK_PAGES + TABLE_RESERVE
+    if !crate::kasan::stack_mapped(stacks.next, top) || !crate::room_for(STACK_PAGES, TABLE_RESERVE)
     {
         return None;
     }
     (base..top)
         .step_by(PAGE as usize)
-        .all(|page| arch::map_page(page, crate::allocate_frame))
+        .all(|page| arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
         .then(|| {
             stacks.next = top;
             fresh(top)

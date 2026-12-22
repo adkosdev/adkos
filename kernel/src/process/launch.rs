@@ -10,9 +10,13 @@ use crate::lock::Locks;
 
 use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
-    LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message, Object, Owner,
-    PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
+    LAUNCH_SHARE, LEAST_TABLES, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message,
+    Object, Owner, PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess,
+    store,
 };
+
+/// The most tables past [`LEAST_TABLES`] a program is lent for being small.
+const MOST_SMALL_TABLES: u64 = 32;
 
 fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
     let first = call.user.read(address, 8).ok_or(Error::BadAddress)?;
@@ -121,7 +125,7 @@ impl<L: Locks> System<L> {
         asked: Quota,
         moved: usize,
     ) -> Result<Quota, Error> {
-        let free = call.user.stats().free_kib / 4 / LAUNCH_SHARE;
+        let free = call.user.stats().available / LAUNCH_SHARE;
         let caller = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let remaining = caller.budget.saturating_sub(caller.used);
         let spare = caller
@@ -151,6 +155,33 @@ impl<L: Locks> System<L> {
         Ok(quota)
     }
 
+    /// The page tables the caller lends a program it lends `pages` to: the
+    /// same part of its own share, but enough for a small program to use all
+    /// its pages, if the caller has them, and at least [`LEAST_TABLES`].
+    fn lendable_tables(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        pages: u64,
+    ) -> Result<u64, Error> {
+        let caller = self.processes.get(call.id).ok_or(Error::BadHandle)?;
+        if caller.table_budget == UNBOUNDED {
+            return Ok(pages);
+        }
+        let remaining = caller.table_budget.saturating_sub(call.user.tables());
+        let part = u128::from(caller.table_budget)
+            .saturating_mul(pages.into())
+            .checked_div(caller.budget.into())
+            .and_then(|part| u64::try_from(part).ok())
+            .unwrap_or(0);
+        if remaining < LEAST_TABLES {
+            let kind = "exceeded its quota";
+            self.audit(call, kind, format_args!("{kind}"));
+            return Err(Error::NoMemory);
+        }
+        let enough = LEAST_TABLES.saturating_add((pages / 8).min(MOST_SMALL_TABLES));
+        Ok(part.max(enough).min(remaining))
+    }
+
     fn launch(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
@@ -176,12 +207,14 @@ impl<L: Locks> System<L> {
             arguments: u32::try_from(options.arguments.1).map_err(|_| Error::BadAddress)?,
         };
         let quota = self.lendable(call, options.quota, moved.len())?;
+        let tables = self.lendable_tables(call, quota.pages)?;
         let id = (FIRST_LAUNCHED..MAX_PROCESSES)
             .find(|id| !self.processes.contains_key(*id) && !self.finished.contains_key(id))
             .ok_or(Error::NoMemory)?;
         if !self.create(id, quota) {
             return Err(Error::NoMemory);
         }
+        self.limit_tables(id, tables);
         let Some((caller, child)) = self.processes.pair_mut(call.id, id) else {
             self.processes.remove(id);
             return Err(Error::BadHandle);
@@ -207,6 +240,9 @@ impl<L: Locks> System<L> {
         caller
             .handles
             .with(|handles| handles.lend(usize::try_from(quota.handles).unwrap_or(usize::MAX)));
+        if caller.table_budget != UNBOUNDED {
+            caller.table_budget = caller.table_budget.saturating_sub(tables);
+        }
         caller.lend_messages(lent.messages);
         caller.programs = caller.programs.saturating_sub(lent.programs);
         let owner = (call.id, caller.serial);
@@ -239,6 +275,7 @@ impl<L: Locks> System<L> {
                 exit,
                 parent: owner,
                 lent,
+                tables,
             },
         );
         if let (Some(watch), Some(talk)) = (watch, talk)
@@ -333,6 +370,17 @@ impl<L: Locks> System<L> {
             .with(|handles| handles.repay(usize::try_from(lent.handles).unwrap_or(usize::MAX)));
         process.messages = process.messages.saturating_add(lent.messages);
         process.programs = process.programs.saturating_add(lent.programs);
+    }
+
+    /// Gives `tables` page tables a program was lent back to its parent.
+    pub(super) fn repay_tables(&mut self, (id, serial): Owner, tables: u64) {
+        if let Some(process) = self
+            .processes
+            .get_mut(id)
+            .filter(|process| process.serial == serial)
+        {
+            process.table_budget = process.table_budget.saturating_add(tables);
+        }
     }
 
     /// Charges to `parent` what the ending process `id` still has out: messages not yet received and

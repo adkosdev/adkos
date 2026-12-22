@@ -147,7 +147,7 @@ fuzz_target!(|data: &[u8]| {
     check_sorted_apart_and_merged(map);
     check_kept(map, &kept);
 
-    let Some(storage) = FrameAllocator::storage(map) else {
+    let Some(storage) = FrameAllocator::storage(map, 1) else {
         return;
     };
     let mut free_map = vec![0; FrameAllocator::words(map)];

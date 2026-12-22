@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::sync::atomic::Ordering;
 
+use adkos_kernel::Use;
+
 use super::gdt::{USER_CODE, USER_DATA};
 use super::isolation;
 use super::layout::USER_END;
@@ -175,6 +177,8 @@ pub struct AddressSpace {
     /// owns (heap, large pages, owned physical mappings); borrowed device
     /// frames are not counted.
     allocated: u64,
+    /// How many of `allocated` are its roots and tables.
+    tables: u64,
     large: u64,
 }
 
@@ -208,6 +212,7 @@ impl AddressSpace {
             root,
             user_root,
             allocated: if user_root == 0 { 1 } else { 2 },
+            tables: if user_root == 0 { 1 } else { 2 },
             large: 0,
         })
     }
@@ -272,14 +277,20 @@ impl AddressSpace {
             Some(table)
         });
         self.allocated = self.allocated.saturating_add(allocated);
+        self.tables = self.tables.saturating_add(allocated);
         self.mirror(address);
         debug_assert!(allocated == 0 || self.top_entries().is_some());
         entry
     }
 
-    /// Frames this space holds: page tables and the pages it owns.
+    /// Pages this space owns, its page tables apart.
     pub const fn held(&self) -> u64 {
-        self.allocated
+        self.allocated.saturating_sub(self.tables)
+    }
+
+    /// Its page tables, the roots included.
+    pub const fn tables(&self) -> u64 {
+        self.tables
     }
 
     pub const fn large_pages(&self) -> u64 {
@@ -291,17 +302,19 @@ impl AddressSpace {
         address: u64,
         writable: bool,
         executable: bool,
-        mut allocate: impl FnMut() -> Option<u64>,
+        tables: impl FnMut() -> Option<u64>,
+        allocate: impl FnOnce() -> Option<u64>,
     ) -> Option<&mut [u8; PAGE as usize]> {
         if address >= USER_END || !address.is_multiple_of(PAGE) {
             return None;
         }
-        let entry = self.grow(address, 0, &mut allocate)?;
+        let entry = self.grow(address, 0, tables)?;
         // SAFETY: `grow` returns a valid entry of this space's page tables.
         if unsafe { *entry } & PRESENT != 0 {
             return None;
         }
         let frame = allocate()?;
+        debug_assert!(crate::lies_in(frame, Use::Program));
         self.allocated = self.allocated.saturating_add(1);
         let writable = if writable { WRITABLE } else { 0 };
         let flags = writable | if executable { 0 } else { NO_EXECUTE };
@@ -337,6 +350,7 @@ impl AddressSpace {
                 return false;
             }
             for page in (0..LARGE).step_by(PAGE as usize) {
+                debug_assert!(crate::lies_in(physical.saturating_add(page), Use::Program));
                 (*table(physical.saturating_add(page))).fill(0);
             }
             *entry = physical | PRESENT | USER | WRITABLE | HUGE | NO_EXECUTE;
@@ -600,6 +614,7 @@ impl AddressSpace {
             debug_assert!(self.top_entries().is_some());
             free(child);
             self.allocated = self.allocated.saturating_sub(1);
+            self.tables = self.tables.saturating_sub(1);
         }
     }
 

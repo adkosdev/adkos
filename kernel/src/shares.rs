@@ -10,17 +10,28 @@ use core::num::NonZeroU64;
 
 use adkos_bootinfo::PAGE_SIZE;
 
+use crate::lock::Locks;
 use crate::process;
-use crate::{FILES, Platform, SERVICE, SHELL, USERS, UserCheckError};
+use crate::{FILES, FreeFrames, Platform, SERVICE, SHELL, USERS, UserCheckError};
 
 /// Spare pages are shared so that one in every `RECORDS_PER_PAGE + 1` holds
 /// the records of the others.
 const RECORD_PAGE_SHARE: u64 = process::RECORDS_PER_PAGE + 1;
 
+/// Page tables every service gets before the rest are split by weight: small
+/// services map as many separate ranges as large ones.
+const SERVICE_TABLES: u64 = 40;
+
+/// Pages one page table maps.
+const PAGES_PER_TABLE: u64 = 512;
+
 /// Splits the pages free at boot, less the kernel's reserve and the kernel
 /// heap their quotas and records can take, between the services in `ids` by
 /// weight, so their budgets never add up to more than was free.
-pub(crate) fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
+///
+/// The second answer is its share of the table zone, less the kernel's own
+/// reserve there and the tables of that heap, split the same way.
+pub(crate) fn service(free: FreeFrames, ids: &[u32], id: u32) -> (process::Quota, u64) {
     let weight = |id| match id {
         SHELL => 8,
         FILES | USERS => 4,
@@ -32,16 +43,38 @@ pub(crate) fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
     };
     let weights =
         NonZeroU64::new(ids.iter().map(|&id| weight(id)).sum()).unwrap_or(NonZeroU64::MIN);
+    let services = NonZeroU64::new(ids.len() as u64).unwrap_or(NonZeroU64::MIN);
     let kernel = ids
         .iter()
         .map(|&id| process::kernel_pages(quota(id)))
         .sum::<u64>();
-    let spare = free.saturating_sub(kernel.saturating_add(process::RESERVE_PAGES));
-    let spare = spare.saturating_sub(spare.div_ceil(RECORD_PAGE_SHARE));
-    process::Quota {
-        pages: (spare / weights).saturating_mul(weight(id)),
+    let spare = free.spare(kernel.saturating_add(process::RESERVE_PAGES));
+    let records = spare.div_ceil(RECORD_PAGE_SHARE);
+    let spare = spare.saturating_sub(records);
+    let heap = kernel.saturating_add(records) / PAGES_PER_TABLE;
+    let tables = free
+        .tables
+        .saturating_sub(process::RESERVE_TABLES.saturating_add(heap));
+    let each = SERVICE_TABLES.min(tables / services);
+    let left = tables.saturating_sub(each.saturating_mul(services.get()));
+    let weighed = |frames: u64| (frames / weights).saturating_mul(weight(id));
+    let quota = process::Quota {
+        pages: weighed(spare),
         ..quota(id)
-    }
+    };
+    (quota, each.saturating_add(weighed(left)))
+}
+
+/// Creates service `id` with its share of the `free` frames.
+pub(crate) fn create<L: Locks>(
+    system: &mut process::System<L>,
+    free: FreeFrames,
+    ids: &[u32],
+    id: u32,
+) {
+    let (quota, tables) = service(free, ids, id);
+    system.create(id, quota);
+    system.limit_tables(id, tables);
 }
 
 /// A service whose share of the free memory may not hold its image, stack
@@ -49,6 +82,7 @@ pub(crate) fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shortfall {
     name: &'static str,
+    what: &'static str,
     needed: u64,
     share: u64,
     free: u64,
@@ -59,9 +93,10 @@ impl fmt::Display for Shortfall {
         let kib = |pages: u64| pages.saturating_mul(PAGE_SIZE / 1024);
         write!(
             formatter,
-            "not enough memory: {} needs {} KiB to start, its share of the {} KiB free is {} KiB",
+            "not enough memory: {} needs {} KiB{} to start, its share of the {} KiB free is {} KiB",
             self.name,
             kib(self.needed),
+            self.what,
             kib(self.free),
             kib(self.share)
         )
@@ -74,8 +109,8 @@ pub(crate) fn room(
     platform: &impl Platform,
     drivers: &[(u32, &'static str)],
     images: &[&[u8]],
-) -> Result<u64, UserCheckError> {
-    let free = platform.free_frames() as u64;
+) -> Result<FreeFrames, UserCheckError> {
+    let free = platform.free_frames();
     let pages: Vec<u64> = images
         .iter()
         .map(|image| platform.image_pages(image))
@@ -83,26 +118,50 @@ pub(crate) fn room(
     shortfall(drivers, &pages, free).map_or(Ok(free), |short| Err(UserCheckError::NoMemory(short)))
 }
 
-/// The first service in `drivers` whose share of `free` pages may not
+/// The first service in `drivers` whose share of the `free` frames may not
 /// start its image of `images` pages, if any.
-fn shortfall(drivers: &[(u32, &'static str)], images: &[u64], free: u64) -> Option<Shortfall> {
+fn shortfall(
+    drivers: &[(u32, &'static str)],
+    images: &[u64],
+    free: FreeFrames,
+) -> Option<Shortfall> {
     let ids: Vec<u32> = drivers.iter().map(|&(id, _)| id).collect();
     drivers
         .iter()
         .zip(images)
-        .map(|(&(id, name), &image)| Shortfall {
-            name,
-            needed: process::start_pages(image),
-            share: service(free, &ids, id).pages,
-            free,
+        .flat_map(|(&(id, name), &image)| {
+            let (quota, tables) = service(free, &ids, id);
+            let short = |what, needed, share, free| Shortfall {
+                name,
+                what,
+                needed,
+                share,
+                free,
+            };
+            let needed = process::start_tables(image);
+            [
+                short("", process::start_pages(image), quota.pages, free.total()),
+                short(" of page tables", needed, tables, free.tables),
+            ]
         })
         .find(|shortfall| shortfall.share < shortfall.needed)
 }
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use crate::{INPUT, NET};
+
+    /// `program` free frames, no guard, and more tables than the services need.
+    const fn frames(program: u64) -> FreeFrames {
+        FreeFrames {
+            program,
+            guard: 0,
+            tables: 4096,
+        }
+    }
 
     #[test]
     fn boot_services_split_the_free_memory_past_the_reserve() {
@@ -115,36 +174,106 @@ mod tests {
             + process::kernel_pages(SERVICE)
             + 4 * process::kernel_pages(alone);
         let records = 2304 / process::RECORDS_PER_PAGE;
-        let free = kernel + 2304 + records;
-        let pages = ids.map(|id| service(free, &ids, id).pages);
+        let free = frames(kernel + 2304 + records);
+        let quota = |free, id| service(free, &ids, id).0;
+        let pages = ids.map(|id| quota(free, id).pages);
         assert_eq!(pages, [1024, 512, 512, 128, 128]);
         assert_eq!(pages.iter().sum::<u64>(), 2304);
-        assert_eq!(service(free, &ids, SHELL).handles, SERVICE.handles);
-        assert_eq!(service(free, &ids, SHELL).programs, SERVICE.programs);
-        assert_eq!(service(free, &ids, FILES).programs, 0);
-        assert_eq!(service(kernel, &ids, SHELL).pages, 0);
+        assert_eq!(quota(free, SHELL).handles, SERVICE.handles);
+        assert_eq!(quota(free, SHELL).programs, SERVICE.programs);
+        assert_eq!(quota(free, FILES).programs, 0);
+        assert_eq!(quota(frames(kernel), SHELL).pages, 0);
+        let guarded = FreeFrames {
+            program: free.program - 1000,
+            guard: 1000,
+            ..free
+        };
+        assert_eq!(ids.map(|id| quota(guarded, id).pages), pages);
+        let wide = FreeFrames {
+            guard: 2 * kernel,
+            ..frames(2304 + records)
+        };
+        assert_eq!(ids.map(|id| quota(wide, id).pages), pages);
+    }
+
+    #[test]
+    fn boot_services_split_the_table_zone_past_the_reserve() {
+        let ids = [SHELL, FILES, USERS, NET, INPUT];
+        let tables = |tables| {
+            let free = FreeFrames {
+                tables,
+                ..frames(0)
+            };
+            ids.map(|id| service(free, &ids, id).1)
+        };
+        let each = SERVICE_TABLES;
+        let alone = process::Quota {
+            programs: 0,
+            ..SERVICE
+        };
+        let heap = process::kernel_pages(SERVICE) + 4 * process::kernel_pages(alone);
+        let reserve = process::RESERVE_TABLES + heap / PAGES_PER_TABLE;
+        let past = reserve + 5 * each;
+        assert_eq!(tables(past), [each; 5]);
+        assert_eq!(
+            tables(past + 18),
+            [each + 8, each + 4, each + 4, each + 1, each + 1]
+        );
+        assert_eq!(tables(reserve + 5), [1; 5]);
+        assert_eq!(tables(reserve), [0; 5]);
+        for zone in [0, 1, past, past + 17, 1 << 20, u64::MAX] {
+            let sum = tables(zone)
+                .iter()
+                .map(|&share| u128::from(share))
+                .sum::<u128>();
+            assert!(sum <= u128::from(zone.saturating_sub(reserve)));
+        }
     }
 
     #[test]
     fn a_service_is_short_only_when_its_share_may_not_start_its_image() {
         let drivers = [(SHELL, "shell"), (USERS, "users")];
         let images = [1, 256];
-        let short = shortfall(&drivers, &images, 5000).unwrap();
+        let pages = |program| shortfall(&drivers, &images, frames(program));
+        let short = pages(5000).unwrap();
         assert_eq!(short.name, "users");
         assert_eq!(short.needed, process::start_pages(256));
         assert!(short.share < short.needed);
-        assert!(shortfall(&drivers, &images, 0).is_some_and(|short| short.name == "shell"));
-        let enough = (5000..1 << 20)
-            .find(|&free| shortfall(&drivers, &images, free).is_none())
-            .unwrap();
+        assert!(pages(0).is_some_and(|short| short.name == "shell"));
+        let enough = (5000..1 << 20).find(|&free| pages(free).is_none()).unwrap();
         let alone = [(INPUT, "input")];
         let exact = (0..1 << 20)
-            .find(|&free| service(free, &[INPUT], INPUT).pages == process::start_pages(1))
+            .find(|&free| service(frames(free), &[INPUT], INPUT).0.pages == process::start_pages(1))
             .unwrap();
-        assert_eq!(shortfall(&alone, &[1], exact), None);
-        assert!(shortfall(&alone, &[1], exact - 1).is_some());
-        let users = service(enough, &[SHELL, USERS], USERS).pages;
+        assert_eq!(shortfall(&alone, &[1], frames(exact)), None);
+        assert!(shortfall(&alone, &[1], frames(exact - 1)).is_some());
+        let users = service(frames(enough), &[SHELL, USERS], USERS).0.pages;
         assert!(users >= process::start_pages(256));
         assert!(users < process::start_pages(256) + 4);
+    }
+
+    #[test]
+    fn a_service_whose_tables_do_not_fit_its_share_is_short() {
+        let alone = [(INPUT, "input")];
+        let needed = process::start_tables(1);
+        let with = |tables| {
+            let free = FreeFrames {
+                tables,
+                ..frames(1 << 20)
+            };
+            shortfall(&alone, &[1], free)
+        };
+        let enough = (0..4096).find(|&tables| with(tables).is_none()).unwrap();
+        assert!(enough >= process::RESERVE_TABLES + needed);
+        let short = with(enough - 1).unwrap();
+        assert_eq!((short.needed, short.share), (needed, needed - 1));
+        assert_eq!(
+            std::format!("{short}"),
+            std::format!(
+                "not enough memory: input needs 56 KiB of page tables to start, \
+                 its share of the {} KiB free is 52 KiB",
+                (enough - 1) * 4
+            )
+        );
     }
 }
