@@ -483,14 +483,14 @@ const LINKS: [Link; 5] = [
     Link::Conventional,
 ];
 
-/// How far apart the secondary buses of [`forgeries`] lie: Miri takes only some of them.
-const FORGERY_STEP: usize = if cfg!(miri) { 63 } else { 1 };
+/// How many secondary buses [`forgeries`] tries: all of them, except under Miri, which is slow.
+const FORGED_SECONDARIES: usize = if cfg!(miri) { 1 } else { 256 };
 
 /// Every bridge the function `source` can claim to be.
 fn forgeries(source: u16) -> impl Iterator<Item = Bridge> {
     let first = ((source >> 8) as u8).saturating_add(1);
     (first..=u8::MAX)
-        .step_by(FORGERY_STEP)
+        .take(FORGED_SECONDARIES)
         .flat_map(move |secondary| {
             [secondary, secondary.saturating_add(1), u8::MAX]
                 .into_iter()
@@ -567,26 +567,32 @@ fn no_forged_bridge_splits_a_group_or_drops_an_alias() {
         let bridges: Vec<_> = two_roots().into_iter().chain(forged).collect();
         devices_below(roots, &bridges, &TWO_ROOT_DEVICES, &[])
     };
+    let groups = |topology: &Topology| TWO_ROOT_DEVICES.map(|source| topology.group(source));
     for roots in [Some(root_buses(&[0, 0x40])), None] {
         let honest = no_acs(roots, None);
+        let honest_groups = groups(&honest);
+        let honest_aliases = TWO_ROOT_DEVICES.map(|source| honest.aliases(source).unwrap());
         for source in [0x0018, 0x0108, 0x0210, 0x0300, 0x0400, DISK, 0x4010] {
             for forged in forgeries(source) {
                 let topology = no_acs(roots, Some(forged));
-                for one in TWO_ROOT_DEVICES {
-                    let expected = honest.aliases(one).unwrap();
+                let found = groups(&topology);
+                for (one, &device) in TWO_ROOT_DEVICES.iter().enumerate() {
                     assert!(
                         topology
-                            .aliases(one)
-                            .is_none_or(|found| expected.iter().all(|alias| found.contains(alias))),
-                        "{one:#x} {forged:x?}"
+                            .aliases(device)
+                            .is_none_or(|aliases| honest_aliases[one]
+                                .iter()
+                                .all(|alias| aliases.contains(alias))),
+                        "{device:#x} {forged:x?}"
                     );
-                    for other in TWO_ROOT_DEVICES {
+                    for other in 0..one {
                         assert!(
-                            honest.group(one) != honest.group(other)
-                                || topology.group(one) == topology.group(other)
-                                || topology.group(one).is_none()
-                                || topology.group(other).is_none(),
-                            "{one:#x} {other:#x} {forged:x?}"
+                            honest_groups[one] != honest_groups[other]
+                                || found[one] == found[other]
+                                || found[one].is_none()
+                                || found[other].is_none(),
+                            "{device:#x} {:#x} {forged:x?}",
+                            TWO_ROOT_DEVICES[other]
                         );
                     }
                 }
