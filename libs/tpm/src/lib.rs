@@ -19,6 +19,8 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use adkos_crypto::Secret;
+
 const NO_SESSIONS: u16 = 0x8001;
 const SESSIONS: u16 = 0x8002;
 const HEADER: usize = 10;
@@ -244,7 +246,7 @@ impl Command {
     fn session_auth(self, session: &Session, nonce: &[u8], attributes: u8, cp_hash: &[u8]) -> Self {
         let proof = hmac(
             session.hash,
-            &session.key,
+            session.key.expose(),
             &[cp_hash, nonce, &session.nonce, &[attributes]],
         );
         let auth = Self(Vec::new())
@@ -514,7 +516,10 @@ fn create_primary(hierarchy: u32, public: &[u8]) -> Vec<u8> {
 /// The entity a command acts on, such as the parent a new object is
 /// created under, with its name, and the salted HMAC session that hides the
 /// command's first parameter on the bus.
-#[derive(Debug)]
+#[expect(
+    missing_debug_implementations,
+    reason = "it leads to the session's key, which is never printed"
+)]
 pub struct Authorized<'a> {
     pub handle: u32,
     pub name: &'a [u8],
@@ -539,13 +544,17 @@ fn hidden_first(code: u32, on: &Authorized<'_>, first: &[u8], rest: &[u8]) -> Ve
     let session = on.session;
     let mask = kdfa(
         session.hash,
-        &session.key,
+        session.key.expose(),
         b"XOR",
         on.nonce,
         &session.nonce,
         first.len(),
     );
-    let masked: Vec<u8> = first.iter().zip(mask).map(|(a, b)| a ^ b).collect();
+    let masked: Vec<u8> = first
+        .iter()
+        .zip(mask.expose())
+        .map(|(a, b)| a ^ b)
+        .collect();
     let parameters = Command(Vec::new()).sized(&masked).bytes(rest).0;
     let cp_hash = session
         .hash
@@ -626,7 +635,7 @@ pub fn create_sealed(
     policy: &[u8],
     hash: Hash,
 ) -> Vec<u8> {
-    let sensitive = Command(Vec::new()).sized(auth).sized(secret).0;
+    let sensitive = sensitive_area(auth, secret);
     let public = Command(Vec::new())
         .u16(KEYED_HASH)
         .u16(hash.id())
@@ -635,7 +644,16 @@ pub fn create_sealed(
         .u16(NULL)
         .u16(0)
         .0;
-    create(parent, &sensitive, &public)
+    create(parent, sensitive.expose(), &public)
+}
+
+/// An object's sensitive area, its auth value and its data, made in one piece of memory so that
+/// growing it leaves no copy behind.
+fn sensitive_area(auth: &[u8], data: &[u8]) -> Secret<Vec<u8>> {
+    let sizes = size_of::<[u16; 2]>();
+    let bytes = auth.len().saturating_add(data.len()).saturating_add(sizes);
+    let area = Command(Vec::with_capacity(bytes)).sized(auth).sized(data);
+    Secret::new(area.0)
 }
 
 /// The public area of a Secure Boot key named with `hash`, up to its modulus:
@@ -658,9 +676,9 @@ fn signing_template(hash: Hash) -> Vec<u8> {
 /// and named with `hash`.
 #[must_use]
 pub fn create_signing_key(parent: &Authorized<'_>, auth: &[u8], hash: Hash) -> Vec<u8> {
-    let sensitive = Command(Vec::new()).sized(auth).u16(0).0;
+    let sensitive = sensitive_area(auth, &[]);
     let public = Command(signing_template(hash)).u16(0).0;
-    create(parent, &sensitive, &public)
+    create(parent, sensitive.expose(), &public)
 }
 
 /// The modulus of a Secure Boot key `object` (its sized private and public
@@ -812,11 +830,15 @@ pub fn policy_auth_value(session: u32) -> Vec<u8> {
 }
 
 /// A started session: its handle, hash, key and the TPM's latest nonce.
-#[derive(Debug)]
+#[expect(
+    missing_debug_implementations,
+    reason = "it holds the session's key, which is never printed"
+)]
 pub struct Session {
     pub handle: u32,
     pub hash: Hash,
-    pub key: Vec<u8>,
+    /// Followed by the auth value of the entity it is used on (see [`with_auth`]).
+    pub key: Secret<Vec<u8>>,
     pub nonce: Vec<u8>,
 }
 
@@ -832,7 +854,7 @@ pub fn with_auth(session: &Session, auth: &[u8]) -> Session {
     Session {
         handle: session.handle,
         hash: session.hash,
-        key: [&session.key[..], used].concat(),
+        key: Secret::new([session.key.expose(), used].concat()),
         nonce: session.nonce.clone(),
     }
 }
@@ -1409,7 +1431,11 @@ fn authenticated<'r>(
     }
     let hash = session.hash;
     let rp_hash = hash.digest(&[&0u32.to_be_bytes()[..], &code.to_be_bytes(), parameters].concat());
-    let expected = hmac(hash, &session.key, &[&rp_hash, fresh, nonce, &[attributes]]);
+    let expected = hmac(
+        hash,
+        session.key.expose(),
+        &[&rp_hash, fresh, nonce, &[attributes]],
+    );
     if !adkos_crypto::same_bytes(&expected, proof) {
         return Err(MALFORMED);
     }
@@ -1436,19 +1462,23 @@ pub fn pcr_values(response: &[u8], hash: Hash) -> Result<[Vec<u8>; 6], u32> {
 /// The unsealed data, once the response HMAC proves it came encrypted from the
 /// TPM, decrypted with the session key: the TPM masks it with a `KDFa` stream
 /// over its new nonce and the caller's.
-pub fn unsealed(response: &[u8], session: &Session, nonce: &[u8]) -> Result<Vec<u8>, u32> {
+pub fn unsealed(response: &[u8], session: &Session, nonce: &[u8]) -> Result<Secret<Vec<u8>>, u32> {
     let (parameters, fresh, attributes) = authenticated(response, UNSEAL, session, nonce)?;
     let mut fields = Reader(parameters);
     let data = fields.sized().ok_or(MALFORMED)?;
     if !fields.0.is_empty() || attributes & ENCRYPT == 0 {
         return Err(MALFORMED);
     }
-    let mask = kdfa(session.hash, &session.key, b"XOR", fresh, nonce, data.len());
-    Ok(data
-        .iter()
-        .zip(mask)
-        .map(|(byte, mask)| byte ^ mask)
-        .collect())
+    let mask = kdfa(
+        session.hash,
+        session.key.expose(),
+        b"XOR",
+        fresh,
+        nonce,
+        data.len(),
+    );
+    let plain = data.iter().zip(mask.expose());
+    Ok(Secret::new(plain.map(|(byte, mask)| byte ^ mask).collect()))
 }
 
 /// The storage primary key as created: its handle, name algorithm, name and
@@ -1499,7 +1529,11 @@ fn created_primary(response: &[u8], template: &[u8], hash: Hash) -> Result<Prima
 /// annex C.6.1). `None` when the secret is out of range or the point is not
 /// on the curve.
 #[must_use]
-pub fn salt(hash: Hash, ephemeral: &[u8; 32], point: &[u8; 64]) -> Option<([u8; 64], Vec<u8>)> {
+pub fn salt(
+    hash: Hash,
+    ephemeral: &[u8; 32],
+    point: &[u8; 64],
+) -> Option<([u8; 64], Secret<Vec<u8>>)> {
     kdfe(hash, b"SECRET\0", ephemeral, point)
 }
 
@@ -1512,20 +1546,20 @@ fn kdfe(
     label: &[u8],
     ephemeral: &[u8; 32],
     point: &[u8; 64],
-) -> Option<([u8; 64], Vec<u8>)> {
+) -> Option<([u8; 64], Secret<Vec<u8>>)> {
     let share = adkos_crypto::p256_public(ephemeral)?;
-    let shared = adkos_crypto::p256_shared(ephemeral, point)?;
-    let seed = hash.digest(
-        &[
+    let shared = Secret::new(adkos_crypto::p256_shared(ephemeral, point)?);
+    let input = Secret::new(
+        [
             &1u32.to_be_bytes()[..],
-            &shared,
+            shared.expose(),
             label,
             &share[..32],
             &point[..32],
         ]
         .concat(),
     );
-    Some((share, seed))
+    Some((share, Secret::new(hash.digest(input.expose()))))
 }
 
 /// The handle and the TPM's nonce from a session's start.
@@ -1536,7 +1570,7 @@ pub fn started(response: &[u8]) -> Result<(u32, &[u8]), u32> {
 }
 
 #[must_use]
-pub fn session_key(hash: Hash, salt: &[u8], tpm: &[u8], caller: &[u8]) -> Vec<u8> {
+pub fn session_key(hash: Hash, salt: &[u8], tpm: &[u8], caller: &[u8]) -> Secret<Vec<u8>> {
     kdfa(hash, salt, b"ATH", tpm, caller, hash.size())
 }
 
@@ -1642,7 +1676,7 @@ fn hmac(hash: Hash, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
 }
 
 /// `KDFa` with the HMAC of `hash` (TPM 2.0 part 1, 11.4.10.2), `len` bytes
-/// long.
+/// long. It fills memory taken once, so that growing leaves no copy behind.
 fn kdfa(
     hash: Hash,
     key: &[u8],
@@ -1650,29 +1684,22 @@ fn kdfa(
     context_u: &[u8],
     context_v: &[u8],
     len: usize,
-) -> Vec<u8> {
+) -> Secret<Vec<u8>> {
     let bits = len
         .checked_mul(8)
         .and_then(|bits| u32::try_from(bits).ok())
         .unwrap_or(u32::MAX)
         .to_be_bytes();
-    (1u32..)
-        .flat_map(|counter| {
-            hmac(
-                hash,
-                key,
-                &[
-                    &counter.to_be_bytes(),
-                    label,
-                    &[0],
-                    context_u,
-                    context_v,
-                    &bits,
-                ],
-            )
-        })
-        .take(len)
-        .collect()
+    let mut output = Secret::new(alloc::vec![0; len]);
+    for (counter, part) in (1u32..).zip(output.expose_mut().chunks_mut(hash.size())) {
+        let counter = counter.to_be_bytes();
+        let context: [&[u8]; 6] = [&counter, label, &[0], context_u, context_v, &bits];
+        let block = Secret::new(hmac(hash, key, &context));
+        for (byte, derived) in part.iter_mut().zip(block.expose()) {
+            *byte = *derived;
+        }
+    }
+    output
 }
 
 /// Checks that the index is our boot counter, defined as [`define_counter`]
