@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::File;
+use std::io;
 use std::os::unix::fs::FileExt;
 use std::thread;
 
@@ -16,14 +17,13 @@ const PASSWORD: &[u8] = b"a password long enough to be told from noise";
 
 /// The [`LOOKED_AT`] bytes of stack below the caller, the nearest last.
 #[inline(never)]
-fn stack_below() -> Vec<u8> {
+fn stack_below() -> io::Result<Vec<u8>> {
     let mut stack = vec![0; LOOKED_AT];
     let here = 0_u8;
-    let end = u64::try_from((&raw const here).addr()).unwrap();
-    let memory = File::open("/proc/self/mem").unwrap();
-    let start = end - u64::try_from(LOOKED_AT).unwrap();
-    memory.read_exact_at(&mut stack, start).unwrap();
-    stack
+    let start = (&raw const here).addr().saturating_sub(LOOKED_AT);
+    let start = u64::try_from(start).map_err(io::Error::other)?;
+    File::open("/proc/self/mem")?.read_exact_at(&mut stack, start)?;
+    Ok(stack)
 }
 
 fn holds(stack: &[u8], needle: &[u8]) -> bool {
@@ -43,10 +43,12 @@ fn the_stack_argon2id_used_is_wiped_when_it_returns() {
         (stack_below(), out)
     };
     let looking = thread::Builder::new().stack_size(8 * LOOKED_AT);
-    let (stack, out) = looking.spawn(looks).unwrap().join().unwrap();
+    let looked = looking.spawn(looks).expect("a thread starts").join();
+    let (stack, out) = looked.expect("the thread ends");
+    let stack = stack.expect("the stack can be read");
     assert!(!holds(&stack, &out), "the output");
     assert!(!holds(&stack, &PASSWORD[..16]), "the password");
     let used = stack.iter().position(|&byte| byte != 0);
-    let used = used.map_or(0, |first| LOOKED_AT - first);
+    let used = used.map_or(0, |first| LOOKED_AT.saturating_sub(first));
     assert!(used <= OWN, "{used} bytes of the stack are not wiped");
 }
