@@ -119,7 +119,10 @@ in test mode, as the [security model](FOUNDATIONS.md#security-model) says.
 **Exit**: items 1 to 4, the critical debt from later items, test mode and the audited code done; the findings of the outside reviews of `main` fixed; every entry in Known debt carries its class,
 reason and stage; no critical entry is open, except the parts of the TPM bus row (with its release index gaps)
 that only the installer can close, which become the
-first work of stage 2 and part of its exit; `ci-fast` and `ci-full` pass, and seven nightly runs in a
+first work of stage 2 and part of its exit, and what the Rowhammer row says
+is left once the page tables and IOMMU tables have a guarded zone of their
+own, an accepted risk with no fix planned, which no later stage's exit counts
+as open; `ci-fast` and `ci-full` pass, and seven nightly runs in a
 row finish green (a cancelled run does not count), the last two on the
 `main` the stage closes on.
 
