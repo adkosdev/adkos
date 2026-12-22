@@ -13,7 +13,7 @@ use adkos_bootinfo::{MINIMUM_PHYSICAL_WINDOW, rate};
 use adkos_kernel::cores::legacy_smt_bits;
 use adkos_kernel::speculation::family;
 
-use super::gdt::MAX_CPUS;
+use super::MAX_CPUS;
 use super::interrupts::{RESCHEDULE_VECTOR, SPURIOUS_VECTOR, TIMER_VECTOR};
 use super::port::Port;
 use super::{AMD_VENDOR, INTEL_VENDOR, cpu, read_msr, write_msr};
