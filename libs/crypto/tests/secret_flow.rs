@@ -8,9 +8,13 @@
 //! `tests/timing.rs` measures every night. `cargo xtask secret-flow` builds it under
 //! `MemorySanitizer`; elsewhere the marks do nothing and the tests only run the primitives.
 //!
+//! Miri skips it: without the sanitizer it only runs the primitives, which their unit tests already
+//! run under Miri, and in a fraction of the time.
+//!
 //! P-256 is left to the clock: `libcrux-p256` answers whether the secret is in range, a bit that
 //! is public by design, and the first branch on it would stop the test.
 
+#![cfg(not(miri))]
 #![allow(
     clippy::indexing_slicing,
     reason = "the leaky references index on purpose"
