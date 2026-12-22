@@ -141,7 +141,8 @@ fn launch_in_a_loop(system: &mut System, user: &mut User, launcher: u64, tries: 
 #[test]
 fn a_launcher_in_a_loop_takes_no_more_than_its_share() {
     let (mut system, mut user, launcher) = launcher();
-    let tries = usize::try_from(QUOTA.programs.saturating_mul(10)).unwrap();
+    let times = if cfg!(miri) { 2 } else { 10 };
+    let tries = usize::try_from(QUOTA.programs.saturating_mul(times)).unwrap();
     let children = launch_in_a_loop(&mut system, &mut user, launcher, tries);
     assert!(children > 1 && (children as u64) < QUOTA.programs);
     let first = &system.processes[FIRST_LAUNCHED];
