@@ -1,15 +1,17 @@
 //! Sending and receiving take nothing from the kernel heap once each
 //! sender holds slots for the messages it has in flight: a message travels
 //! in a slot of its sender's, which goes back to the sender when it is
-//! received. This test counts the allocations of whole system calls, made
-//! through the call queue as a program makes them.
+//! received. A program's launch arguments may hold a secret, so no block
+//! the kernel frees may still hold them. These tests watch the heap during
+//! whole system calls.
 
 use std::alloc::{GlobalAlloc, Layout, System as Heap};
 use std::cell::Cell;
 use std::fmt;
 use std::ops::Range;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
+use adkos_abi::process::Launch;
 use adkos_kernel::lock::{Lock, Locks};
 use adkos_kernel::process::{
     Error, Image, NO_HANDLE, Object, Outcome, Pci, Quota, Rights, Stats, System, UserAccess, call,
@@ -19,10 +21,17 @@ use adkos_kernel::process::{
 std::thread_local! {
     /// Allocations this thread made while counting, or `None`.
     static ALLOCATIONS: Cell<Option<u64>> = const { Cell::new(None) };
+    /// Byte buffers this thread freed with [`SECRET`] in them while looking,
+    /// or `None`.
+    static LEAKS: Cell<Option<u64>> = const { Cell::new(None) };
     static HELD: Cell<u8> = const { Cell::new(0) };
 }
 
-/// The host heap, counting the allocations of a thread that asks to.
+const SECRET: &[u8] = b"CANARY-7f3a1c";
+
+/// The host heap, counting the allocations of a thread that asks to and the
+/// byte buffers it frees with [`SECRET`] in them. Every block starts zeroed,
+/// so that a buffer can be read whole when it is freed.
 struct Counting;
 
 fn count() {
@@ -32,23 +41,35 @@ fn count() {
         .unwrap_or_default();
 }
 
-// SAFETY: every call goes on to the host heap unchanged; the count only follows it.
+/// Counts a freed `buffer` that still holds [`SECRET`].
+fn look(buffer: &[u8]) {
+    let holds = |buffer: &[u8]| buffer.windows(SECRET.len()).any(|part| part == SECRET);
+    LEAKS
+        .try_with(|leaks| {
+            if let Some(count) = leaks.get()
+                && holds(buffer)
+            {
+                leaks.set(Some(count.wrapping_add(1)));
+            }
+        })
+        .unwrap_or_default();
+}
+
+// SAFETY: every block comes from the host heap and goes back to it with the caller's layout; a block that grows or shrinks is a new one, as the trait does by default.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count();
         // SAFETY: the caller's layout goes on to the host heap as it came.
-        unsafe { Heap.alloc(layout) }
+        unsafe { Heap.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        if layout.align() == 1 {
+            // SAFETY: `block` has `layout`'s size, was zeroed when allocated and, with an alignment of 1, has held only bytes.
+            look(unsafe { std::slice::from_raw_parts(block, layout.size()) });
+        }
         // SAFETY: `block` came from `alloc`, so from the host heap, with `layout`.
         unsafe { Heap.dealloc(block, layout) }
-    }
-
-    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        count();
-        // SAFETY: `block` came from the host heap with `layout`, as the caller promises.
-        unsafe { Heap.realloc(block, layout, size) }
     }
 }
 
@@ -60,6 +81,13 @@ fn allocations(work: impl FnOnce()) -> u64 {
     ALLOCATIONS.with(|count| count.set(Some(0)));
     work();
     ALLOCATIONS.with(|count| count.replace(None)).unwrap_or(0)
+}
+
+/// How many byte buffers `work` frees on this thread with [`SECRET`] in them.
+fn leaks(work: impl FnOnce()) -> u64 {
+    LEAKS.with(|leaks| leaks.set(Some(0)));
+    work();
+    LEAKS.with(|leaks| leaks.replace(None)).unwrap_or(0)
 }
 
 /// The standard mutex as a kernel lock.
@@ -249,7 +277,7 @@ impl UserAccess for Memory {
         0
     }
     fn start(&mut self, _: u32, _: Image, _: u64) -> bool {
-        false
+        true
     }
     fn blocked_dma(&mut self, _: Pci) -> Result<Option<u64>, Error> {
         Err(Error::NotFound)
@@ -309,4 +337,48 @@ fn round_trips_reuse_the_senders_slots_and_allocate_nothing() {
         }
     });
     assert_eq!(made, 0);
+}
+
+#[test]
+fn launch_arguments_leave_no_copy_in_freed_memory() {
+    static INITRD: OnceLock<Vec<u8>> = OnceLock::new();
+    let quota = Quota {
+        pages: u64::MAX,
+        handles: 16,
+        messages: 64,
+        programs: 4,
+    };
+    let initrd = adkos_initrd::archive(&[("hello", b"xyz")]).expect("the archive is valid");
+    let mut system = System::<Host>::new();
+    system.programs(INITRD.get_or_init(|| initrd), None);
+    system.set_testing(true);
+    assert!(system.create(CLIENT, quota));
+    assert_eq!(
+        system.grant(CLIENT, Object::Launcher, Rights::WRITE),
+        Some(0)
+    );
+    let mut memory = Memory(vec![0; SIZE]);
+    assert_eq!(
+        system.syscall(CLIENT, &mut memory, call::QUEUE, [QUEUE_AT, 0, 0, 0]),
+        Outcome::Return(0)
+    );
+    let (name, options, text) = (BODY, BODY + 0x100, RECEIVED);
+    assert!(memory.write(name, b"hello"));
+    assert!(memory.write(text, SECRET));
+    assert!(memory.write(text + SECRET.len() as u64, &[0xff]));
+    let mut launch = |system: &mut System<Host>, len: usize| {
+        let arguments = Launch {
+            arguments: (text, len as u64),
+            ..Launch::default()
+        };
+        assert!(memory.write(options, &arguments.encode()));
+        let launched = memory.call(system, CLIENT, call::SPAWN, [0, name, 5, options]);
+        Error::decode(launched).is_ok()
+    };
+    let left = leaks(|| {
+        assert!(launch(&mut system, SECRET.len()));
+        assert!(!launch(&mut system, SECRET.len() + 1), "not text");
+        drop(system);
+    });
+    assert_eq!(left, 0);
 }
