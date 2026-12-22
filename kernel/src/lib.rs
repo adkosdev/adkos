@@ -2742,6 +2742,26 @@ mod tests {
     }
 
     #[test]
+    fn users_gets_the_tpm_outside_test_mode() {
+        let tpm = tpm::Tpm {
+            control: 0xfed4_0040,
+            interface: tpm::Interface::Crb,
+            buffers: Some([(0xfed4_0000, 0x1000), (0xdd85_8000, 0x1000)]),
+        };
+        let hardware = Hardware {
+            tpm: Ok(tpm),
+            ..HARDWARE
+        };
+        let mut platform = FakePlatform::new();
+        platform.user_flaw = Some(UserFlaw::Running);
+        boot_with(&mut platform, "", Some(hardware)).unwrap();
+        platform.system(&mut |system| {
+            let held = system.held(USERS);
+            assert!(tpm.registers().iter().all(|page| held.contains(page)));
+        });
+    }
+
+    #[test]
     fn refuses_a_tpm_whose_buffers_reach_the_kernel_s_registers() {
         let mut platform = FakePlatform {
             kernel_registers: Vec::from([(0xfee0_0000, 0x1000)]),
