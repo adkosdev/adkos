@@ -3,18 +3,18 @@
 
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::gdt::{DOUBLE_FAULT_STACK, KERNEL_CODE, Pointer};
 use super::{Serial, halt};
 
 const EXCEPTIONS: usize = 32;
 const STUB_SIZE: u64 = 16;
-const DOUBLE_FAULT: usize = 8;
+const DOUBLE_FAULT: u8 = 8;
 const PAGE_FAULT: u64 = 14;
 const INTERRUPT_GATE: u64 = 0x8e;
 const USER_GATE: u64 = 0xee;
-const SYSCALL_VECTOR: usize = 0x80;
+const SYSCALL_VECTOR: u8 = 0x80;
 
 const NAMES: [&str; EXCEPTIONS] = [
     "divide-error",
@@ -227,9 +227,9 @@ extern "sysv64" fn device(vector: u32) {
 }
 
 #[unsafe(link_section = ".bss.user_entry")]
-static mut TABLE: [[u64; 2]; 256] = [[0; 2]; 256];
+static TABLE: [[AtomicU64; 2]; 256] = [const { [const { AtomicU64::new(0) }; 2] }; 256];
 /// The table's limit: its size less one.
-const TABLE_LIMIT: u16 = (size_of::<[[u64; 2]; 256]>() - 1) as u16;
+const TABLE_LIMIT: u16 = (size_of::<[[AtomicU64; 2]; 256]>() - 1) as u16;
 
 const fn gate(handler: u64, stack: u8, kind: u64) -> [u64; 2] {
     [
@@ -242,48 +242,37 @@ const fn gate(handler: u64, stack: u8, kind: u64) -> [u64; 2] {
     ]
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "every vector is below 256, the table's length"
-)]
 pub fn load() {
     let stubs = (&raw const adkos_exception_stubs).addr() as u64;
-    let table = &raw mut TABLE;
-    // SAFETY: the table is only written here, before any interrupt is enabled.
-    unsafe {
-        let entries = &mut *table;
-        for (vector, entry) in entries[..EXCEPTIONS].iter_mut().enumerate() {
-            let stack = if vector == DOUBLE_FAULT {
-                DOUBLE_FAULT_STACK
-            } else {
-                0
-            };
-            *entry = gate(stub(stubs, vector), stack, INTERRUPT_GATE);
-        }
-        entries[usize::from(TIMER_VECTOR)] = gate(
-            (&raw const adkos_timer_stub).addr() as u64,
-            0,
-            INTERRUPT_GATE,
-        );
-        entries[usize::from(SPURIOUS_VECTOR)] = gate(
-            (&raw const adkos_spurious_stub).addr() as u64,
-            0,
-            INTERRUPT_GATE,
-        );
-        let devices = (&raw const adkos_device_stubs).addr() as u64;
-        for (slot, entry) in entries[usize::from(FIRST_DEVICE)..=usize::from(RESCHEDULE_VECTOR)]
-            .iter_mut()
-            .enumerate()
-        {
-            *entry = gate(stub(devices, slot), 0, INTERRUPT_GATE);
-        }
-        entries[SYSCALL_VECTOR] = gate(
-            (&raw const super::user::adkos_syscall_stub).addr() as u64,
-            0,
-            USER_GATE,
-        );
+    for (index, vector) in (0..=u8::MAX).take(EXCEPTIONS).enumerate() {
+        let stack = if vector == DOUBLE_FAULT {
+            DOUBLE_FAULT_STACK
+        } else {
+            0
+        };
+        set(vector, gate(stub(stubs, index), stack, INTERRUPT_GATE));
     }
+    let timer = (&raw const adkos_timer_stub).addr() as u64;
+    set(TIMER_VECTOR, gate(timer, 0, INTERRUPT_GATE));
+    let spurious = (&raw const adkos_spurious_stub).addr() as u64;
+    set(SPURIOUS_VECTOR, gate(spurious, 0, INTERRUPT_GATE));
+    let devices = (&raw const adkos_device_stubs).addr() as u64;
+    for (slot, vector) in (FIRST_DEVICE..=RESCHEDULE_VECTOR).enumerate() {
+        set(vector, gate(stub(devices, slot), 0, INTERRUPT_GATE));
+    }
+    let syscall = (&raw const super::user::adkos_syscall_stub).addr() as u64;
+    set(SYSCALL_VECTOR, gate(syscall, 0, USER_GATE));
     install();
+}
+
+/// Writes the gate of `vector`, which every vector fits. Only `load` writes
+/// the table, before any CPU turns interrupts on.
+fn set(vector: u8, gate: [u64; 2]) {
+    if let Some(entry) = TABLE.get(usize::from(vector)) {
+        for (word, value) in entry.iter().zip(gate) {
+            word.store(value, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The address of stub `index` in the run of stubs at `first`.
