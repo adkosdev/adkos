@@ -60,8 +60,8 @@ takes two places on the screen and shifts the columns after it.
 
 When a step fails, the shell says why in words and, where it can, what to
 type instead (`error: the directory is not empty; rm what it holds first`).
-The texts come from one `explain` per service: `user/src/file.rs` for
-`files`, `user/src/socket.rs` for the network, `user/src/install.rs` for
+The texts come from one `explain` per service: `libs/adkos/src/file.rs` for
+`files`, `libs/adkos/src/socket.rs` for the network, `user/src/install.rs` for
 disks, and the `Display` of the grammar's `Error` for a line the shell
 cannot read; a line that does not follow its command's form is answered
 with its forms from `help`. A fault of the channel to `files`, `install` or
