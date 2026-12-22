@@ -21,6 +21,8 @@ pub const SCRATCH_SECTORS: usize = 2048;
 const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
 pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
+/// A second PCI root bus, which the firmware sees by the port on it.
+pub const SECOND_ROOT: &str = "pxb-pcie,id=root2,bus=pcie.0,bus_nr=64";
 const FILE_CHUNK: usize = 32 * 1024;
 /// The password that opens the scratch disk's encrypted volume, and that
 /// the scenarios which set up a disk give its first user.
@@ -301,6 +303,12 @@ impl Machine {
             ..self
         }
         .option("-device", ROOT_PORT)
+    }
+
+    /// A second PCI root bus with an empty root port.
+    pub fn second_root(self) -> Self {
+        self.option("-device", SECOND_ROOT)
+            .option("-device", "pcie-root-port,id=rp2,chassis=2,bus=root2")
     }
 
     pub fn usb_storage(self) -> Self {

@@ -453,8 +453,15 @@ fn discover(
     };
     let _ = writeln!(machine, "{iommu}");
     let _ = writeln!(machine, "{}", records::Remapping { on: remapped });
-    let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
-    let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
+    let roots = info.root_buses();
+    let (acs, groups) = iommu::read_topology(roots);
+    let _ = writeln!(
+        machine,
+        "adkos: pci roots={}",
+        roots.map_or(0, |roots| roots.count())
+    );
+    let _ = writeln!(machine, "adkos: pci acs={acs}");
+    let _ = writeln!(machine, "adkos: pci groups={groups}");
     let counter = arch::counter_rate(info.counter_hz());
     let _ = writeln!(machine, "adkos: tsc {}", LogLine(counter));
     let counter_hz = counter.and_then(|rate| rate.chosen).map(|chosen| chosen.hz);

@@ -1,13 +1,16 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 
-use adkos_bootinfo::{Clock, Display, DisplayFormat, SecureBoot};
+use adkos_acpi::{PhysicalMemory, resources};
+use adkos_bootinfo::{Buses, Clock, Display, DisplayFormat, SecureBoot};
 use adkos_gpt::device_path;
 use adkos_keys::RootKey;
 use core::cell::RefCell;
 use core::ffi::c_void;
 use core::fmt;
 use core::ptr;
+
+use crate::iommu::Tables;
 
 pub type Handle = *mut c_void;
 
@@ -117,6 +120,22 @@ const RNG: Guid = Guid(
     0x433d,
     [0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44],
 );
+
+const PCI_ROOT_BRIDGE_IO: Guid = Guid(
+    0x2f70_7ebb,
+    0x4a1a,
+    0x11d4,
+    [0x9a, 0x38, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d],
+);
+
+/// The start of `EFI_PCI_ROOT_BRIDGE_IO_PROTOCOL` (UEFI 2.10, 14.2).
+#[repr(C)]
+struct PciRootBridge {
+    parent: Handle,
+    access_and_attributes: [usize; 16],
+    configuration: unsafe extern "efiapi" fn(*mut Self, *mut *const u8) -> Status,
+    segment: u32,
+}
 
 #[repr(C)]
 struct Rng {
@@ -808,19 +827,7 @@ impl Firmware {
         let Some(runtime) = self.runtime() else {
             return false;
         };
-        let mut size = value.len();
-        let mut attributes = 0;
-        // SAFETY: the name is null terminated UTF-16, the GUID is valid, `attributes` is a valid
-        // output location and `value` holds `size` bytes.
-        let status = unsafe {
-            (runtime.get_variable)(
-                name.as_ptr(),
-                vendor,
-                &raw mut attributes,
-                &raw mut size,
-                value.as_mut_ptr().cast(),
-            )
-        };
+        let (status, attributes, size) = read_variable(runtime, vendor, name, value);
         let found = status.result().is_ok();
         if found && attributes == NON_VOLATILE_BOOT_ONLY && size == value.len() {
             return true;
@@ -862,20 +869,9 @@ impl Firmware {
         let Some(runtime) = self.runtime() else {
             return 0;
         };
-        let mut value = 0u8;
-        let mut size = 1;
-        // SAFETY: the name is null terminated UTF-16, the GUID is valid, a null attributes
-        // pointer is allowed and `value` holds `size` bytes.
-        let status = unsafe {
-            (runtime.get_variable)(
-                name.as_ptr(),
-                &GLOBAL_VARIABLES,
-                ptr::null_mut(),
-                &raw mut size,
-                (&raw mut value).cast(),
-            )
-        };
-        u8::from(status.result().is_ok() && value == 1)
+        let mut value = [0];
+        let (status, ..) = read_variable(runtime, &GLOBAL_VARIABLES, name, &mut value);
+        u8::from(status.result().is_ok() && value == [1])
     }
 
     /// The TPM event log in the crypto-agile format, as the firmware keeps
@@ -1098,6 +1094,31 @@ impl Firmware {
         }
     }
 
+    /// The root buses of PCI segment 0, from each root bridge's own bus
+    /// range, or `None` unless every root bridge gives a bus of its own.
+    pub fn root_buses(&self) -> Option<Buses> {
+        let mut buses = Buses::EMPTY;
+        for &handle in self.handles(&PCI_ROOT_BRIDGE_IO) {
+            let bridge: *mut PciRootBridge = self.protocol(handle, &PCI_ROOT_BRIDGE_IO).ok()?;
+            let mut list = ptr::null();
+            // SAFETY: the firmware returned this protocol for the handle and keeps it until exit, and `list` is a valid output location.
+            let (segment, status) = unsafe {
+                let configuration = (*bridge).configuration;
+                ((*bridge).segment, configuration(bridge, &raw mut list))
+            };
+            if segment != 0 {
+                continue;
+            }
+            status.result().ok()?;
+            let bus = root_bus(list)?;
+            if buses.contains(bus) {
+                return None;
+            }
+            buses.insert(bus);
+        }
+        (buses != Buses::EMPTY).then_some(buses)
+    }
+
     /// The whole disk the loader was started from: the one whose device path
     /// begins the path of the partition holding the loader's image.
     pub fn boot_disk(&self) -> Option<BlockDisk> {
@@ -1199,18 +1220,7 @@ impl Firmware {
         else {
             return false;
         };
-        let mut size = held.len();
-        // SAFETY: the name is null terminated UTF-16, the GUID is valid, a null attributes
-        // pointer is allowed and `held` holds `size` bytes.
-        let status = unsafe {
-            (runtime.get_variable)(
-                name.as_ptr(),
-                &Guid::from_bytes(vendor),
-                ptr::null_mut(),
-                &raw mut size,
-                held.as_mut_ptr().cast(),
-            )
-        };
+        let (status, _, size) = read_variable(runtime, &Guid::from_bytes(vendor), &name, held);
         status.result().is_ok() && held.get(..size) == Some(value)
     }
 
@@ -1415,6 +1425,46 @@ impl Firmware {
 
 /// `pointer`, or an error when the firmware reported success but handed
 /// back a null pointer, so the loader never dereferences one.
+/// The root bus in the resource descriptors at `list`, which the firmware
+/// keeps at its own address and closes with an end tag.
+fn root_bus(list: *const u8) -> Option<u8> {
+    let list = list.expose_provenance() as u64;
+    resources::root_bus(|at| {
+        let at = list.checked_add(at as u64)?;
+        let tag = Tables.read(at, 1)?;
+        if tag == [resources::END_TAG] {
+            return None;
+        }
+        Tables
+            .read(at, resources::DESCRIPTOR)?
+            .first_chunk()
+            .copied()
+    })
+}
+
+/// Reads the variable `name`, null terminated, of `vendor` into `value`: the
+/// firmware's answer, the variable's attributes and its size.
+fn read_variable(
+    runtime: &RuntimeServices,
+    vendor: &Guid,
+    name: &[u16],
+    value: &mut [u8],
+) -> (Status, u32, usize) {
+    let (mut attributes, mut size) = (0, value.len());
+    // SAFETY: the name is null terminated UTF-16, the GUID is valid, `attributes` is a valid
+    // output location and `value` holds `size` bytes.
+    let status = unsafe {
+        (runtime.get_variable)(
+            name.as_ptr(),
+            vendor,
+            &raw mut attributes,
+            &raw mut size,
+            value.as_mut_ptr().cast(),
+        )
+    };
+    (status, attributes, size)
+}
+
 fn present<T>(pointer: *mut T) -> Result<*mut T, Status> {
     if pointer.is_null() {
         Err(Status::LOAD_ERROR)
