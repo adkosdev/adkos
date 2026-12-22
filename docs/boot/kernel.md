@@ -33,7 +33,8 @@ The destructors (`.fini_array`), which never run, are discarded. At boot
 kernel's code, constants and relocated data read only, at the image's place and
 in the physical window, with CR0.WP on so the kernel cannot write them either.
 The window also leaves out the framebuffer, which the boot screen and `display`
-map write-combining, unless the firmware lists it as RAM too. No address is
+map write-combining; one the firmware also lists as RAM is not used, so there
+is no screen. No address is
 printed: the scenarios read the window's place from the page tables through the
 QEMU monitor. Then `adkos: check locks ok` says a kernel lock
 stays with its holder: an attempt that fails to take it, such as the boot

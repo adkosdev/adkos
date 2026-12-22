@@ -92,6 +92,11 @@ pub fn prepare(
     let (pci, takeover) = prepare_dma_block(firmware, display.is_usable());
     let mut map = firmware.memory_map_buffer()?;
     firmware.read_memory_map(&mut map)?;
+    let shown = clear_of_ram(display, &map);
+    if shown != display {
+        say!(firmware, "adkos-boot: framebuffer listed as RAM, not used");
+    }
+    let display = shown;
     let top = map
         .descriptors()
         .map(|descriptor| end_of(&descriptor))
@@ -211,6 +216,30 @@ fn end_of(descriptor: &MemoryDescriptor) -> u64 {
         .saturating_add(descriptor.pages.saturating_mul(PAGE))
 }
 
+/// The memory the firmware lists that the kernel may use or read as RAM.
+fn ram(map: &MemoryMap) -> impl Iterator<Item = core::ops::Range<u64>> + Clone {
+    map.descriptors()
+        .filter(|descriptor| {
+            !matches!(
+                descriptor.kind,
+                MemoryType::Reserved | MemoryType::Other | MemoryType::DeviceRegisters
+            )
+        })
+        .map(|descriptor| descriptor.start..end_of(&descriptor))
+}
+
+/// `display`, or none when the firmware also lists part of its framebuffer
+/// as RAM: the kernel could use those frames, and the screen would draw over
+/// them.
+fn clear_of_ram(display: Display, map: &MemoryMap) -> Display {
+    let end = display.base.saturating_add(display.size);
+    if ram(map).any(|range| range.start < end && display.base < range.end) {
+        Display::NONE
+    } else {
+        display
+    }
+}
+
 /// Maps the physical window: `top` bytes at `offset`, without the
 /// framebuffer. Returns how many 1 GiB pages it has.
 fn map_window(
@@ -221,22 +250,14 @@ fn map_window(
 ) -> Result<u64, Status> {
     let (start, end) = kernel.executable.span();
     let image = kernel.physical..kernel.physical.saturating_add(end.saturating_sub(start));
-    let ram = map
-        .descriptors()
-        .filter(|descriptor| {
-            !matches!(
-                descriptor.kind,
-                MemoryType::Reserved | MemoryType::Other | MemoryType::DeviceRegisters
-            )
-        })
-        .map(|descriptor| descriptor.start..end_of(&descriptor));
+    let ram = ram(map);
     let huge = map_physical_memory(
         address_space,
         (offset, top, x86_64::huge_pages()),
         &ram,
         &image,
     )?;
-    leave_out_framebuffer(address_space, (offset, top), display, &ram)?;
+    leave_out_framebuffer(address_space, (offset, top), display)?;
     Ok(huge)
 }
 
@@ -267,21 +288,16 @@ fn map_physical_memory(
 }
 
 /// Takes the framebuffer out of the physical window, since the boot screen
-/// and `display` map it write-combining and a frame should have one cache
-/// type. One the firmware also lists as RAM stays: the kernel may use it.
+/// and `display` map it write-combining and a frame has one cache type.
 fn leave_out_framebuffer(
     address_space: &mut AddressSpace,
     (offset, top): (u64, u64),
     display: &Display,
-    ram: &(impl Iterator<Item = core::ops::Range<u64>> + Clone),
 ) -> Result<(), Status> {
-    let end = display.base.saturating_add(display.size).min(top);
-    let is_ram = ram
-        .clone()
-        .any(|range| range.start < end && display.base < range.end);
-    if !display.is_usable() || is_ram {
+    if !display.is_usable() {
         return Ok(());
     }
+    let end = display.base.saturating_add(display.size).min(top);
     let size = end.saturating_sub(display.base).next_multiple_of(PAGE);
     address_space.unmap(offset.saturating_add(display.base), size)
 }
