@@ -110,6 +110,9 @@ fn t_over<const N: usize>(
 /// `measure` takes the measurement's number as its seed. Checks with a scattered fixed key draw it
 /// from the seed too, so a gap tied to one key value on one CPU is not confirmed, while a branch on
 /// the key shows under both keys (docs/debt.md).
+///
+/// Each repeat prints a GitHub Actions warning titled `retried` on a line of its own, kept as an
+/// annotation of the run, so repeats can be counted and one that keeps coming back is looked into.
 fn assert_constant(name: &str, measure: impl Fn(u64) -> f64) {
     let t = measure(1);
     println!("{name}: t = {t:.2}");
@@ -117,7 +120,7 @@ fn assert_constant(name: &str, measure: impl Fn(u64) -> f64) {
         return;
     }
     let again = measure(2);
-    println!("{name}: t = {again:.2} on a second measurement");
+    println!("\n::warning title=retried::{name}: t = {t:.2}, then {again:.2} (limit {LIMIT})");
     assert!(
         again.abs() < LIMIT,
         "{name} leaks timing: t = {t:.2}, then {again:.2}"

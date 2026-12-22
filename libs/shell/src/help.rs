@@ -1,6 +1,6 @@
 //! What `help` says: the verbs on files, the kinds, the filters and the
 //! options, and for each step built its level of danger
-//! ([shell.md](../../../docs/shell.md#help-completion-and-errors)).
+//! ([docs/shell/grammar.md](../../../docs/shell/grammar.md#help-completion-and-errors)).
 //!
 //! Attack: `fuzz shell_line`
 
@@ -94,7 +94,11 @@ pub const USERS: [Step; 7] = [
         "opens it with its recovery key and sets a new password",
         Level::Normal,
     ),
-    step("lock user <name>", "closes it", Level::Normal),
+    step(
+        "lock user <name>",
+        "closes it and clears the screen",
+        Level::Normal,
+    ),
     step(
         "set user <name> password",
         "changes its password",

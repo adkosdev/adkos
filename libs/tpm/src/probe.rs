@@ -1,10 +1,12 @@
 //! What a test mode report reads from a TPM: a fixed list of
-//! `GetCapability` questions, one `PCR_Read` and an `NV_ReadPublic` of each
+//! `GetCapability` questions, one `PCR_Read`, an `NV_ReadPublic` of each
 //! index where a manufacturer may store an endorsement key certificate,
-//! which read and change nothing in it, and what their answers say. No
-//! answer that identifies one TPM (its endorsement key, its certificate or
-//! serial) is asked for, and the values of PCRs 0 to 7 are read only to
-//! compare them with the event log, never reported.
+//! and the reads of the ECC P-256 one ([`crate::certificate`]), which read
+//! and change nothing in it, and what their answers say. Nothing that
+//! identifies one TPM (its endorsement key, its certificate or serial) is
+//! reported: the certificate is read only to check its chain against the
+//! manufacturers' CAs, and the values of PCRs 0 to 7 only to compare them
+//! with the event log.
 //!
 //! Attack: pending COB-6, mutants over the crate, every survivor killed
 
@@ -76,8 +78,9 @@ pub fn certificate_questions() -> [Vec<u8>; EK_CERTIFICATE_KINDS] {
 }
 
 /// Whether `command` only reads: a `GetCapability`, a `PCR_Read` or an
-/// `NV_ReadPublic` of one of [`CERTIFICATES`] without sessions, the
-/// commands a test mode report may send.
+/// `NV_ReadPublic` of one of [`CERTIFICATES`] without sessions, or a read
+/// of the ECC P-256 EK certificate, the commands a test mode report may
+/// send.
 #[must_use]
 pub fn reads_only(command: &[u8]) -> bool {
     let mut reader = Reader(command);
@@ -89,9 +92,21 @@ pub fn reads_only(command: &[u8]) -> bool {
         && reader
             .u32()
             .is_some_and(|index| CERTIFICATES.iter().any(|&(known, _)| known == index));
-    tag == Some(NO_SESSIONS)
+    let plain = tag == Some(NO_SESSIONS)
         && len == Some(command.len())
-        && (code == Some(GET_CAPABILITY) || code == Some(PCR_READ) || certificate)
+        && (code == Some(GET_CAPABILITY) || code == Some(PCR_READ) || certificate);
+    plain || reads_the_certificate(command)
+}
+
+/// Whether `command` is exactly a [`crate::certificate::read_piece`], a
+/// read of the ECC P-256 EK certificate with the owner's empty password.
+fn reads_the_certificate(command: &[u8]) -> bool {
+    let [.., len_high, len_low, offset_high, offset_low] = *command else {
+        return false;
+    };
+    let len = u16::from_be_bytes([len_high, len_low]);
+    let offset = u16::from_be_bytes([offset_high, offset_low]);
+    command == crate::certificate::read_piece(offset, len).as_slice()
 }
 
 /// What the answers to [`certificate_questions`] say, as report fields:

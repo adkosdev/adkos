@@ -1,8 +1,7 @@
 //! Attack: none, drives the processor or firmware state it set up itself
-//!
-//! Size: at most 102 code lines
 
 use core::arch::asm;
+use core::mem::offset_of;
 
 use super::entry::Stack;
 
@@ -72,16 +71,11 @@ static mut CPUS: [Cpu; MAX_CPUS] = [const {
     }
 }; MAX_CPUS];
 
-#[expect(clippy::indexing_slicing, reason = "`index` is below `MAX_CPUS`")]
 pub fn load(index: usize) {
-    // SAFETY: `index` is below `MAX_CPUS` and each CPU only touches its own entry.
-    let cpu = unsafe { &raw mut CPUS[index] };
-    // SAFETY: `cpu` points into the static array, so taking a field address is in bounds.
-    let fault_stack_top = unsafe { (&raw const (*cpu).fault_stack) }
-        .addr()
-        .saturating_add(FAULT_STACK_SIZE);
-    // SAFETY: `cpu` points into the static array, so taking a field address is in bounds.
-    let task_state = unsafe { (&raw const (*cpu).task_state) }.addr() as u64;
+    let cpu = super::element(&raw mut CPUS, index);
+    let field = |offset: usize| cpu.addr().saturating_add(offset);
+    let fault_stack_top = field(offset_of!(Cpu, fault_stack)).saturating_add(FAULT_STACK_SIZE);
+    let task_state = field(offset_of!(Cpu, task_state)) as u64;
     let entry_stack_top = super::trampoline::top(index);
     let low = TASK_STATE_LIMIT
         | (task_state & 0xff_ffff) << 16

@@ -1,13 +1,11 @@
 //! Attack: none, the kernel's own allocator, fed only by kernel code
-//!
-//! Size: at most 134 code lines
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{null_mut, with_exposed_provenance_mut};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::layout::{HEAP_END, HEAP_START};
-use crate::arch::{self, MAX_CPUS};
+use crate::arch::{self, Arch, Cpu, MAX_CPUS};
 use crate::sync::SpinLock;
 
 /// How far the heap start may slide: half the heap range.
@@ -46,7 +44,7 @@ pub fn allocations(cpu: usize) -> u64 {
 
 fn count_allocation() {
     if COUNTING.load(Ordering::Relaxed)
-        && let Some(count) = ALLOCATIONS.get(arch::cpu())
+        && let Some(count) = ALLOCATIONS.get(Arch::cpu())
     {
         count.fetch_add(1, Ordering::Relaxed);
     }

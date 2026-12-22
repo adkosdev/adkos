@@ -6,15 +6,17 @@
 //! A sealed blob records its [`Profile`], the hash and AES key size chosen
 //! when sealing, and is always released with it.
 //!
+//! Crypto: wraps adkos-crypto; ours: TPM key derivations
+//!
 //! Attack: `fuzz tpm_responses`,
 //! `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[macro_use]
 extern crate alloc;
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 const NO_SESSIONS: u16 = 0x8001;
@@ -1788,6 +1790,7 @@ fn split_release(values: [u8; 16]) -> Result<(u64, u64), u32> {
 pub mod certificate;
 pub mod endorsement;
 pub mod genuine;
+pub mod manufacturers;
 pub mod probe;
 #[cfg(kani)]
 mod proofs;

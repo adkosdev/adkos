@@ -1,10 +1,10 @@
 //! The kernel's random generator: several sources are hashed into a pool
 //! that keys `ChaCha20`, and the key is replaced after each use.
 //!
+//! Crypto: wraps chacha20; wraps adkos-sign; ours: Random pool
+//!
 //! Attack: none, mixes processor and TPM entropy into a generator; parses
 //! nothing
-//!
-//! Size: at most 128 code lines
 
 use adkos_sign::Sha512;
 use chacha20::ChaCha20Rng;

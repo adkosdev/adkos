@@ -25,7 +25,7 @@ use alloc::vec::Vec;
 
 use adkos_user::app::{Network, PARENT};
 use adkos_user::lane::Lane;
-use adkos_user::{Error, MAX_MESSAGE, call, checked, clock, close, say, socket, wait};
+use adkos_user::{Error, MAX_MESSAGE, clock, close, say, share, socket, wait};
 
 adkos_user::entry!(main);
 
@@ -74,11 +74,15 @@ fn bad_lane_is_ended() -> bool {
     let Ok(channel) = network_channel() else {
         return false;
     };
-    let Ok(memory) = checked(call::SHARE, [1, 0, 0, 0]) else {
+    let Ok(memory) = share(1) else {
         return false;
     };
     let ended = Lane::offer(channel, memory).is_ok()
         && wait(channel, &mut [0; MAX_MESSAGE]) == Err(Error::PeerClosed);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the result is whether the peer closed first; closing our end after it cannot change that"
+    )]
     let _ = close(channel);
     ended
 }
@@ -88,5 +92,5 @@ fn network_channel() -> Result<u64, Error> {
     let request = socket::Request::Network(socket::NetworkRequest::default());
     let answer: socket::NetworkResponse =
         socket::call(PARENT, &request, &mut buffer, &mut slot).map_err(socket::error)?;
-    Ok(answer.channel.0)
+    Ok(answer.channel.raw())
 }

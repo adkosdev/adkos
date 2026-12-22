@@ -70,7 +70,7 @@ pub fn answer<'a, D: Device>(
         return Reply::Failed(Failure::Denied);
     }
     let result = match request {
-        Request::Map(map) => copy(fs, path, (lent, map.into.0), data).map(Reply::Map),
+        Request::Map(map) => copy(fs, path, (lent, map.into.raw()), data).map(Reply::Map),
         Request::List(list) => {
             self::list(fs, path, list.start, listed).map(|more| Reply::List(listed, more))
         }
@@ -183,12 +183,11 @@ fn copy<D: Device>(
 }
 
 fn set_file<D: Device>(fs: &mut Fs<D>, path: &str, data: &[u8]) -> Result<(), Error> {
-    let inode = match fs.lookup(path) {
-        Ok((inode, _, _)) => inode,
-        Err(Error::NotFound) => fs.create(path, Kind::File)?,
-        Err(error) => return Err(error),
-    };
-    fs.write(inode, data)
+    match fs.lookup(path) {
+        Ok((inode, _, _)) => fs.write(inode, data),
+        Err(Error::NotFound) => fs.create_file(path, data).map(drop),
+        Err(error) => Err(error),
+    }
 }
 
 fn write_at<D: Device>(fs: &mut Fs<D>, path: &str, offset: u64, data: &[u8]) -> Result<(), Error> {

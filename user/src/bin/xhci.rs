@@ -2,6 +2,7 @@
 //! card answers
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
+#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -18,16 +19,17 @@ use core::fmt::Write;
 use adkos_hid::{
     BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
     capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
-    hub_ports, interface_class, pressed, read_command, scratchpad_pages, speed_name, write_command,
+    hub_ports, interface_class, pressed, read_command, speed_name, write_command,
     xhci::{
         COMMAND_EVENT, CYCLE, FULL_SPEED, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted,
-        TRANSFER_EVENT, TRB, TRBS, Trb, Wanted, legacy_support,
+        TRANSFER_EVENT, TRB, TRBS, Trb, Wanted, capabilities, legacy_support,
     },
 };
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
 use adkos_user::{
-    Dma, Error, FOREVER, MAX_MESSAGE, Registers, Text, barrier, blocked_dma, clock, close,
+    Dma, Error, FOREVER, MAX_MESSAGE, Patience, Registers, Text, barrier, blocked_dma, clock,
+    close,
     driver::{self, Failure, Step},
     input, receive, sleep, wait_any, write,
 };
@@ -74,7 +76,6 @@ const RECOVERY_MS: u64 = 10;
 const CHANGES: u32 = 0x7f << 17;
 const FIRMWARE_OWNED: u32 = 1 << 16;
 const SYSTEM_OWNED: u32 = 1 << 24;
-const WIDE_CONTEXTS: u32 = 1 << 2;
 const PAGE: usize = 4096;
 const SLOTS_AT: usize = 0;
 const COMMANDS_AT: usize = PAGE;
@@ -242,7 +243,7 @@ fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
 
 /// The physical address of offset `at` in `memory`.
 const fn bus_address(memory: &Dma, at: usize) -> u64 {
-    memory.physical.saturating_add(at as u64)
+    memory.physical().saturating_add(at as u64)
 }
 
 /// The `pages` scratchpad pages the controller asks for, in allocations of
@@ -300,12 +301,13 @@ fn deadline(milliseconds: u64) -> u64 {
 impl Controller {
     fn open(interrupts: bool, test_mode: bool) -> Result<Self, Failure> {
         let mut registers = Registers::map(REGISTERS).step("registers")?;
-        let operational = (registers.read(0) & 0xff) as usize;
+        let first = registers.read(0);
+        let operational = capabilities::operational_offset(first);
         let structure = registers.read(STRUCTURE);
         let features = registers.read(FEATURES);
-        let scratch = scratchpad_pages(registers.read(SCRATCHPADS));
-        let version = registers.read(0) >> 16;
-        let extended = ((features >> 16) as usize).saturating_mul(4);
+        let scratch = capabilities::scratchpad_pages(registers.read(SCRATCHPADS));
+        let version = capabilities::interface_version(first);
+        let extended = capabilities::extended_capabilities_offset(features);
         if extended != 0 {
             take_ownership(&mut registers, extended).step("firmware handoff")?;
         }
@@ -314,14 +316,10 @@ impl Controller {
         let buffers = scratchpad(scratch, sizes).step("scratchpad")?;
         let mut controller = Self {
             operational,
-            runtime: (registers.read(RUNTIME) & !0x1f) as usize,
-            doorbells: (registers.read(DOORBELLS) & !0x3) as usize,
-            stride: if features & WIDE_CONTEXTS == 0 {
-                32
-            } else {
-                64
-            },
-            ports: (structure >> 24) as usize,
+            runtime: capabilities::runtime_offset(registers.read(RUNTIME)),
+            doorbells: capabilities::doorbell_offset(registers.read(DOORBELLS)),
+            stride: capabilities::context_size(features),
+            ports: capabilities::root_ports(structure),
             registers,
             memory,
             scratch: Vec::new(),
@@ -340,7 +338,10 @@ impl Controller {
             driver::say_blocked(CONSOLE, "xhci", blocked);
         }
         controller
-            .start((structure & 0xff).min(MAX_DEVICES), &buffers)
+            .start(
+                capabilities::device_slots(structure).min(MAX_DEVICES),
+                &buffers,
+            )
             .step("controller start")?;
         controller.scratch = buffers;
         Ok(controller)
@@ -394,7 +395,7 @@ impl Controller {
         self.halt_and_reset()?;
         if !scratch.is_empty() {
             let pages = scratch.iter().flat_map(|buffer| {
-                (0..buffer.len)
+                (0..buffer.len())
                     .step_by(PAGE)
                     .map(|page| bus_address(buffer, page))
             });
@@ -496,7 +497,7 @@ impl Controller {
             slot,
             endpoint,
         };
-        let limit = deadline(LIMIT);
+        let mut patience = Patience::new(LIMIT);
         loop {
             let next = self.event()?;
             match next.map(|event| wanted.sort(event)) {
@@ -510,7 +511,7 @@ impl Controller {
                 }
                 _ => {}
             }
-            if clock() >= limit {
+            if patience.ran_out() {
                 return Err(Error::TimedOut);
             }
             if next.is_none() {
@@ -601,7 +602,7 @@ impl Controller {
         put(
             &mut self.memory,
             SLOTS_AT.saturating_add((slot as usize).saturating_mul(8)),
-            &memory.physical.to_le_bytes(),
+            &memory.physical().to_le_bytes(),
         )?;
         let packet = match place.speed {
             HIGH_SPEED => 64,
@@ -902,13 +903,13 @@ impl Controller {
             (RESET_PORT, &USB2_PORT_CHANGES[..])
         };
         self.request(device, SET_PORT_FEATURE | feature(reset), 0)?;
-        let limit = deadline(LIMIT);
+        let mut patience = Patience::new(LIMIT);
         let status = loop {
             let status = self.port_status(device, port)?;
             if status & HUB_RESETTING == 0 && status & HUB_ENABLED != 0 {
                 break status;
             }
-            if clock() >= limit {
+            if patience.ran_out() {
                 return Err(Error::TimedOut);
             }
             sleep(PAUSE);
@@ -1332,9 +1333,9 @@ const fn halves(value: u64) -> [u32; 2] {
 }
 
 fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) -> Result<(), Error> {
-    let limit = deadline(milliseconds);
+    let mut patience = Patience::new(milliseconds);
     while !done() {
-        if clock() >= limit {
+        if patience.ran_out() {
             return Err(Error::TimedOut);
         }
         let _ = wait_any(line.as_slice(), deadline(1));

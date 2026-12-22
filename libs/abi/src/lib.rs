@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 22;
+pub const VERSION: u64 = 25;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
@@ -30,6 +30,8 @@ pub mod call {
     pub const SEND: u64 = 5;
     pub const RECEIVE: u64 = 6;
     pub const YIELD: u64 = 7;
+    /// Maps the object behind a handle; the fourth argument names the kind
+    /// expected there (`map`), and another kind is `WrongObject`.
     pub const MAP: u64 = 8;
     pub const DESCRIBE: u64 = 9;
     pub const PORT_IN: u64 = 10;
@@ -60,6 +62,31 @@ pub mod call {
     /// address is `BadAddress`. Dropping `adkos_user::Shared` calls it.
     /// Numbers 28 and 29 are reserved (`docs/roadmap.md`).
     pub const UNMAP: u64 = 30;
+
+    /// How many of the four argument words call `number` reads. The rest are
+    /// reserved and must be zero, or the call fails with `BadCall`, so a
+    /// later level can give them a meaning without an older kernel saying
+    /// yes to what it did not do. An unknown number reads all four.
+    #[must_use]
+    pub const fn arguments(number: u64) -> usize {
+        match number {
+            YIELD | VERSION | CLOCK | CHANNEL | SUBMIT => 0,
+            EXIT | CLOSE | ALLOCATE | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
+            DESCRIBE | ENTROPY | FREE => 2,
+            WRITE | DUPLICATE | PORT_IN | WAIT => 3,
+            _ => 4,
+        }
+    }
+
+    /// Whether every argument word past those call `number` reads is zero.
+    #[must_use]
+    pub fn unused_are_zero(number: u64, arguments: &[u64; 4]) -> bool {
+        arguments
+            .get(self::arguments(number)..)
+            .unwrap_or_default()
+            .iter()
+            .all(|word| *word == 0)
+    }
 }
 
 /// Memory pressure levels, read from a pressure handle.
@@ -199,8 +226,17 @@ pub struct Quota {
 }
 
 pub mod process {
-    use super::Quota;
+    use super::{Error, Quota};
 
+    /// The most bytes of launch options a caller may pass, its own size word
+    /// included.
+    pub const MAX_LAUNCH: usize = 4096;
+
+    /// The options of a launch, passed by pointer as little-endian words: the
+    /// size of the whole structure in bytes, then the fields in the order
+    /// below. A caller built against an older list passes fewer fields, and
+    /// the missing ones read as zero; one built against a newer list passes
+    /// more, and the kernel refuses them unless they are zero.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Launch {
         pub arguments: (u64, u64),
@@ -209,17 +245,19 @@ pub mod process {
     }
 
     impl Launch {
-        pub const SIZE: usize = 64;
+        /// The bytes of the options this build knows, the size word included.
+        pub const SIZE: usize = 72;
 
         #[must_use]
-        pub const fn words(self) -> [u64; 8] {
+        pub fn encode(self) -> [u8; Self::SIZE] {
             let Quota {
                 pages,
                 handles,
                 messages,
                 programs,
             } = self.quota;
-            [
+            let words = [
+                Self::SIZE as u64,
                 self.arguments.0,
                 self.arguments.1,
                 self.handles.0,
@@ -228,21 +266,47 @@ pub mod process {
                 handles,
                 messages,
                 programs,
-            ]
+            ];
+            let mut bytes = [0; Self::SIZE];
+            for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+                *chunk = word.to_le_bytes();
+            }
+            bytes
         }
 
-        #[must_use]
-        pub fn decode(bytes: &[u8]) -> Option<Self> {
+        /// The size a caller's options declare in their first eight bytes:
+        /// whole words, from the size word alone up to `MAX_LAUNCH`.
+        pub fn size(first: &[u8]) -> Result<usize, Error> {
+            let size = adkos_bytes::Fields::new(first)
+                .u64_le(0)
+                .ok_or(Error::BadAddress)?;
+            usize::try_from(size)
+                .ok()
+                .filter(|size| (8..=MAX_LAUNCH).contains(size) && size % 8 == 0)
+                .ok_or(Error::BadCall)
+        }
+
+        /// Reads options of the size their first word declares, which must be
+        /// the length of `bytes`; words past the fields this build knows must
+        /// be zero.
+        pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+            if Self::size(bytes)? != bytes.len() {
+                return Err(Error::BadCall);
+            }
+            let unknown = bytes.get(Self::SIZE..).unwrap_or_default();
+            if unknown.iter().any(|byte| *byte != 0) {
+                return Err(Error::BadCall);
+            }
             let fields = adkos_bytes::Fields::new(bytes);
-            let word = |index: usize| fields.u64_le(index.checked_mul(8)?);
-            Some(Self {
-                arguments: (word(0)?, word(1)?),
-                handles: (word(2)?, word(3)?),
+            let word = |offset: usize| fields.u64_le(offset).unwrap_or(0);
+            Ok(Self {
+                arguments: (word(8), word(16)),
+                handles: (word(24), word(32)),
                 quota: Quota {
-                    pages: word(4)?,
-                    handles: word(5)?,
-                    messages: word(6)?,
-                    programs: word(7)?,
+                    pages: word(40),
+                    handles: word(48),
+                    messages: word(56),
+                    programs: word(64),
                 },
             })
         }
@@ -270,6 +334,18 @@ pub mod process {
             }
         }
     }
+}
+
+/// The kind of object `MAP`'s fourth argument expects behind its handle;
+/// the call fails with `WrongObject` when the handle holds another kind, so
+/// a caller that trusts what `MAP` reports about the object cannot be handed
+/// a different one. `ANY` maps whatever the handle holds.
+pub mod map {
+    pub const ANY: u64 = 0;
+    pub const DISPLAY: u64 = 1;
+    pub const REGISTERS: u64 = 2;
+    pub const DMA: u64 = 3;
+    pub const MEMORY: u64 = 4;
 }
 
 pub mod display {

@@ -18,10 +18,17 @@
 //! section's raw data in file order, then any data after the sections, up
 //! to the certificate table.
 //!
-//! Attack: pending LF-11, mutants over the crate, every survivor killed
+//! Crypto: wraps adkos-crypto
+//!
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[expect(
+    unused_imports,
+    reason = "`vec!` is for cargo-mutants, which replaces a body that returns a `Vec` with one"
+)]
+#[macro_use]
 extern crate alloc;
 
 use alloc::vec::Vec;

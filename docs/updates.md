@@ -45,7 +45,7 @@ Every rule below answers a real failure of another system; the
   writes them, in the loader and in the running system; no file system and no
   firmware call after boot are involved. The update writes only the inactive slot; the loader tries it a
   limited number of times and falls back unless the new system confirms a
-  healthy boot (started, see [boot](boot.md#base-slots-ab)). The active slot is never touched while it runs. The boot path
+  healthy boot (started, see [boot](boot/loader.md#base-slots-ab)). The active slot is never touched while it runs. The boot path
   never depends on a writable file system being consistent.
 - **Packages, generations**: blobs are written first, then one pointer moves to
   the new manifest. The previous generation stays until the next one is
@@ -53,7 +53,7 @@ Every rule below answers a real failure of another system; the
 - **Data survives rollback**: a service reads the data format of the previous
   release, so returning to it never leaves data unreadable. (started: adkfs mounts
   format 4 volumes as they are, without converting them, see
-  [boot](boot.md#file-system).)
+  [boot](boot/services.md#file-system).)
 - **Security floor**: every signed release carries its version and a floor,
   the lowest version allowed to run after it. A release that closes a
   vulnerability raises the floor; one that does not keeps it, so the previous
@@ -61,7 +61,7 @@ Every rule below answers a real failure of another system; the
   floor it has seen, kept in a boot-only UEFI variable and in the TPM's
   release index, the higher of the two in force. (started: the release
   record, the floor and the release index, see
-  [boot](boot.md#signed-images).)
+  [boot](boot/loader.md#signed-images).)
 
 ## Signatures, keys and revocation
 

@@ -45,7 +45,7 @@ protocol sample = 0xF000_0000 @since(1) {
     }
 
     @1 list(path: string<MAX_NAME>, limit: u8) -> (entries: vec<Entry, MAX_ITEMS>) ! Failure;
-    @2 lend(memory: handle, spare: handle?);
+    @2 lend(memory: handle<memory>, spare: handle<sample>?, other: handle<file>);
     @3 close() @deprecated(3);
     @4 aim(target: Target, shape: Shape, scale: f64, ok: bool, small: i8, mid: i16, big: i64, tiny: u16 @deprecated(3)) -> () @since(2) @deprecated(3, list);
     @5 event moved(to: Point);

@@ -1,6 +1,4 @@
 //! Attack: none, drives the processor or firmware state it set up itself
-//!
-//! Size: at most 45 code lines
 
 use core::arch::global_asm;
 
@@ -51,7 +49,7 @@ pub fn initial_frame(top: u64, argument: u64) -> ([u64; SAVED + 1], u64) {
     (frame, top.saturating_sub(size_of_val(&frame) as u64))
 }
 
-pub fn enable_interrupts() {
-    // SAFETY: interrupt handlers are installed before any thread enables interrupts.
-    unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+/// Enables interrupts; their handlers are installed before any thread runs.
+pub(super) fn enable_interrupts() {
+    super::restore_interrupts(true);
 }

@@ -46,21 +46,81 @@ dependency-criteria = { hax-lib = [] }
 [policy.xtask]
 criteria = "safe-to-run"
 
+[[exemptions.argon2]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto's Argon2id; no public audit and none imported, read before it shipped; checked against the reference implementation (argon2-cffi) over 336 costs and lengths"
+
+[[exemptions.autocfg]]
+version = "1.5.1"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.base16ct]]
+version = "1.0.0"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.base64ct]]
+version = "1.8.3"
+criteria = "safe-to-deploy"
+notes = "Pulled by argon2; only its parameter-string parsing reaches its unsafe code, which adkos never calls; no imported audit"
+
 [[exemptions.bitflags]]
 version = "2.13.2"
 criteria = "safe-to-run"
+
+[[exemptions.blake2]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "Pulled by argon2 as its BLAKE2b; no imported audit, read before it shipped; Argon2id's reference outputs check it"
+
+[[exemptions.block-buffer]]
+version = "0.12.2"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
 
 [[exemptions.cc]]
 version = "1.13.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.cmov]]
+version = "0.5.4"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.const-oid]]
+version = "0.10.3"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.cpubits]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
 [[exemptions.cpufeatures]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.crypto-bigint]]
+version = "0.7.12"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
 [[exemptions.crypto-common]]
 version = "0.1.7"
 criteria = "safe-to-deploy"
+
+[[exemptions.crypto-common]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.ctutils]]
+version = "0.4.9"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
 
 [[exemptions.curve25519-dalek]]
 version = "4.1.0"
@@ -70,9 +130,24 @@ criteria = "safe-to-deploy"
 version = "0.1.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.der]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
 [[exemptions.digest]]
 version = "0.9.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.digest]]
+version = "0.11.3"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.ecdsa]]
+version = "0.17.1"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
 
 [[exemptions.ed25519]]
 version = "2.2.1"
@@ -81,6 +156,21 @@ criteria = "safe-to-deploy"
 [[exemptions.ed25519-dalek]]
 version = "2.2.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.elliptic-curve]]
+version = "0.14.3"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.ff]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.fiat-crypto]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
 
 [[exemptions.find-msvc-tools]]
 version = "0.1.17"
@@ -93,6 +183,21 @@ criteria = "safe-to-deploy"
 [[exemptions.getrandom]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.group]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.hmac]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.hybrid-array]]
+version = "0.4.16"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
 
 [[exemptions.libc]]
 version = "0.2.191"
@@ -146,6 +251,26 @@ criteria = "safe-to-deploy"
 version = "0.0.11"
 criteria = "safe-to-deploy"
 
+[[exemptions.p384]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.p521]]
+version = "0.14.1"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.primefield]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.primeorder]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
 [[exemptions.proptest]]
 version = "1.12.0"
 criteria = "safe-to-run"
@@ -158,6 +283,26 @@ criteria = "safe-to-deploy"
 version = "0.10.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.rfc6979]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.sec1]]
+version = "0.8.1"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.sha2]]
+version = "0.11.3"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.signature]]
+version = "3.0.0"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
 [[exemptions.typenum]]
 version = "1.20.1"
 criteria = "safe-to-deploy"
@@ -165,3 +310,8 @@ criteria = "safe-to-deploy"
 [[exemptions.version_check]]
 version = "0.9.5"
 criteria = "safe-to-deploy"
+
+[[exemptions.wnaf]]
+version = "0.14.1"
+criteria = "safe-to-deploy"
+notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"

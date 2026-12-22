@@ -1,6 +1,4 @@
 //! Attack: none, drives the processor or firmware state it set up itself
-//!
-//! Size: at most 287 code lines
 
 use core::arch::global_asm;
 use core::ptr::with_exposed_provenance_mut;
@@ -11,8 +9,7 @@ use adkos_kernel::cores::one_thread_per_core;
 
 pub use super::gdt::MAX_CPUS;
 use super::{
-    CPU_INDEX, NO_EXECUTE_ENABLE, PAGE, apic, gdt, interrupts, root_table, unmap_page,
-    wait_for_interrupt, write_msr,
+    CPU_INDEX, NO_EXECUTE_ENABLE, PAGE, apic, gdt, interrupts, root_table, unmap_page, write_msr,
 };
 
 const LOW_MEMORY: u64 = 0x10_0000;
@@ -163,9 +160,7 @@ pub fn start_processors(
     prepare(code, base, physical_offset, [page(1), page(2), page(3)])?;
     let mut arrived = 0_usize;
     for (cpu, id) in (1..MAX_CPUS).zip(others) {
-        #[expect(clippy::indexing_slicing, reason = "`cpu` is below `MAX_CPUS`")]
-        // SAFETY: taking the address of a static stack does not access it.
-        let slot = unsafe { (&raw const STACKS[cpu]).addr() } as u64;
+        let slot = super::element(&raw mut STACKS, cpu).addr() as u64;
         if !unmap_page(slot) {
             return Err("kernel stacks are not mapped with 4 KiB pages");
         }
@@ -204,11 +199,9 @@ fn prepare(
     physical_offset: u64,
     [root, directory_pointers, directory]: [*mut [u64; 512]; 3],
 ) -> Result<(), &'static str> {
-    let address = |symbol: &u8| core::ptr::from_ref(symbol).addr() as u64;
-    // SAFETY: only the address of the symbol is taken.
-    let start = address(unsafe { &adkos_trampoline });
-    // SAFETY: only the address of the symbol is taken.
-    let len = address(unsafe { &adkos_trampoline_end })
+    let address = |symbol: *const u8| symbol.addr() as u64;
+    let start = address(&raw const adkos_trampoline);
+    let len = address(&raw const adkos_trampoline_end)
         .checked_sub(start)
         .and_then(|len| usize::try_from(len).ok())
         .filter(|&len| len as u64 <= PARAMETERS)
@@ -217,7 +210,7 @@ fn prepare(
     let source = unsafe { core::slice::from_raw_parts(&raw const adkos_trampoline, len) };
     code.fill(0);
     code.split_at_mut(len).0.copy_from_slice(source);
-    let relocated = |symbol: &u8| base.saturating_add(address(symbol).saturating_sub(start));
+    let relocated = |symbol: *const u8| base.saturating_add(address(symbol).saturating_sub(start));
     put(
         code,
         GDT_POINTER,
@@ -226,19 +219,16 @@ fn prepare(
     put(
         code,
         FAR_32,
-        // SAFETY: only the address of the symbol is taken.
-        CODE_32 << 32 | relocated(unsafe { &adkos_trampoline_protected }),
+        CODE_32 << 32 | relocated(&raw const adkos_trampoline_protected),
     );
     put(
         code,
         FAR_64,
-        // SAFETY: only the address of the symbol is taken.
-        CODE_64 << 32 | relocated(unsafe { &adkos_trampoline_long }),
+        CODE_64 << 32 | relocated(&raw const adkos_trampoline_long),
     );
     put(code, TEMPORARY_ROOT, base.saturating_add(PAGE));
     put(code, EXTENDED_FEATURES, LONG_MODE | NO_EXECUTE_ENABLE);
-    // SAFETY: only the address of the symbol is taken.
-    put(code, ENTRY, address(unsafe { &adkos_processor_entry }));
+    put(code, ENTRY, address(&raw const adkos_processor_entry));
     put(code, KERNEL_ROOT, root_table());
     for (offset, descriptor) in (GDT..).step_by(8).zip(DESCRIPTORS) {
         put(code, offset, descriptor);
@@ -291,7 +281,7 @@ fn wait(ticks: u64, done: impl Fn() -> bool) -> bool {
         if apic::ticks().saturating_sub(start) >= ticks {
             return false;
         }
-        wait_for_interrupt();
+        apic::wait_for_interrupt();
     }
 }
 
@@ -310,10 +300,10 @@ extern "sysv64" fn processor_main(cpu: usize) -> ! {
     ARRIVED.store(cpu, Ordering::Release);
     let start = apic::cpu_ticks(cpu);
     while apic::cpu_ticks(cpu).saturating_sub(start) < READY_TICKS {
-        wait_for_interrupt();
+        apic::wait_for_interrupt();
     }
     READY.fetch_add(1, Ordering::Release);
     loop {
-        wait_for_interrupt();
+        crate::scheduler::yield_now();
     }
 }

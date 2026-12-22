@@ -82,12 +82,12 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "kernel/src/lib.rs",
-        "let trusted = probe.is_none_or(",
+        ".is_none_or(|(pci, base)| probe_isolation(platform, pci, base))",
         "no probe device, or an image not built for the scenarios: nothing to probe, and the report counts DMA isolation as untested",
     ),
     (
         "kernel/src/process/ipc.rs",
-        "is_none_or(|channel| !channel.inbox",
+        ".unwrap_or(true),",
         "a channel already gone wakes its waiter, which then sees it closed",
     ),
     (
@@ -193,6 +193,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "user/src/bin/ping.rs",
         "let Some(timed) = timed",
+        "without a cycle counter there is nothing to time; the round trips already passed",
+    ),
+    (
+        "user/src/bin/ping.rs",
+        "let Some(busy) = busy",
         "without a cycle counter there is nothing to time; the round trips already passed",
     ),
     (

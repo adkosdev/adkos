@@ -2,7 +2,7 @@
 
 How adkos signs its loader for UEFI Secure Boot, built in the steps of the
 order of work below on the measured boot and the TPM seal that
-[boot](boot.md#encrypted-users-and-the-tpm) describes. What is left is in
+[boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) describes. What is left is in
 the boot chain rows of [Known debt](debt.md#known-debt).
 
 ## Why
@@ -113,7 +113,7 @@ firmware's own updates restore it.
 
 Clearing the keys and turning Secure Boot on change PCR 7, so the first boot
 after enrolment needs the disk recovery code once. A changed PCR 7 otherwise
-refuses a new seal ([boot](boot.md#encrypted-users-and-the-tpm)); the one
+refuses a new seal ([boot](boot/encrypted-users.md#encrypted-users-and-the-tpm)); the one
 exception is a boot under exactly the keys enrolment staged, and only when
 all of these hold (`users`, `boot_under_staged_keys`):
 

@@ -287,13 +287,15 @@ fn advisory_exists(name: &str, advisory: &str) -> Result<bool> {
     }
 }
 
-fn merge_base(since: &str) -> Result<String> {
+/// The merge base of HEAD and `since`.
+pub fn merge_base(since: &str) -> Result<String> {
     git(&["merge-base", "HEAD", since])
         .map(|base| base.trim().to_owned())
         .map_err(|_| format!("no merge base of HEAD and {since}; fetch it first").into())
 }
 
-fn git(args: &[&str]) -> Result<String> {
+/// What `git` with `args` prints, run in the workspace.
+pub fn git(args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .current_dir(build::workspace())
         .args(args)

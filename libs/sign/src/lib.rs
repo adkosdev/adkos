@@ -1,3 +1,5 @@
+//! Crypto: ours: Hybrid signature
+//!
 //! Attack: pending COB-6, mutants over the crate, every survivor killed
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]

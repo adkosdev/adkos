@@ -3,28 +3,28 @@
 //! listed there, as a limit or as no limit at all. Each limit names the
 //! tests that drive it to the limit, ten times over it and to the largest
 //! value of its type or millions of times; each of those tests names the
-//! constant, and one of them a type's `MAX` or a count in millions. Limits without such tests yet are marked `Not tested yet`,
-//! and their count may only fall.
+//! constant, and one of them a type's `MAX` or a count in millions. Limits
+//! without such tests yet are marked `Not tested yet`, and a change may not
+//! add one: with `--since`, every such row was already there and already so
+//! marked at the merge base.
 
 use std::fs;
 use std::path::Path;
 
-use crate::{Result, guarantees};
+use crate::{Result, age, guarantees};
 
-const TABLE: &str = "docs/limits.md";
-const SOURCES: &[&str] = &["kernel", "core", "libs", "user", "boot"];
+pub(crate) const TABLE: &str = "docs/limits.md";
+pub(crate) const SOURCES: &[&str] = &["kernel", "core", "libs", "user", "boot"];
 const NOT_LIMITS: &str = "## Not limits";
 const NOT_TESTED: &str = "Not tested yet";
 /// What an absurd value looks like in a test: a type's largest value, or
 /// a count in millions written with `_` separators.
 const ABSURD: &[&str] = &["::MAX", "_000_000"];
-/// Limits listed without their extreme tests. Lower it as tests land.
-const UNTESTED: usize = 113;
 
 #[derive(Debug, PartialEq, Eq)]
-struct Row {
-    constant: String,
-    tests: Option<Vec<String>>,
+pub(crate) struct Row {
+    pub(crate) constant: String,
+    pub(crate) tests: Option<Vec<String>>,
 }
 
 pub fn check(workspace: &Path) -> Result {
@@ -45,11 +45,6 @@ pub fn check(workspace: &Path) -> Result {
         }
     }
     let untested = rows.iter().filter(|row| row.tests.is_none()).count();
-    if untested != UNTESTED {
-        problems.push(format!(
-            "{untested} limits are `{NOT_TESTED}`, not {UNTESTED}: set `UNTESTED` in xtask/src/limits.rs to {untested}, and only ever lower it"
-        ));
-    }
     println!(
         "limits: {} listed, {untested} without extreme tests",
         rows.len()
@@ -60,8 +55,40 @@ pub fn check(workspace: &Path) -> Result {
     Err(format!("{TABLE} is out of step:\n  {}", problems.join("\n  ")).into())
 }
 
+/// `check`, and then that no limit is `Not tested yet` here that was not
+/// already so at the merge base of HEAD and `since`.
+pub fn check_since(workspace: &Path, since: &str) -> Result {
+    check(workspace)?;
+    let base = age::merge_base(since)?;
+    let before = age::git(&["show", &format!("{base}:{TABLE}")])?;
+    let now = fs::read_to_string(workspace.join(TABLE))?;
+    let added = newly_untested(&parse(&before).0, &parse(&now).0);
+    if added.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{TABLE} marks limits `{NOT_TESTED}` that the merge base with {since} does not; add their extreme tests:\n  {}",
+        added.join("\n  ")
+    )
+    .into())
+}
+
+/// The constants without tests in `now` that `before` does not list
+/// without tests: new limits, and limits that lost their tests.
+fn newly_untested(before: &[Row], now: &[Row]) -> Vec<String> {
+    let was_untested = |constant: &str| {
+        before
+            .iter()
+            .any(|row| row.tests.is_none() && row.constant == constant)
+    };
+    now.iter()
+        .filter(|row| row.tests.is_none() && !was_untested(&row.constant))
+        .map(|row| row.constant.clone())
+        .collect()
+}
+
 /// The rows of the tables, and the constants listed as no limits.
-fn parse(table: &str) -> (Vec<Row>, Vec<String>) {
+pub(crate) fn parse(table: &str) -> (Vec<Row>, Vec<String>) {
     let mut rows = Vec::new();
     let mut not_limits = Vec::new();
     let mut in_not_limits = false;
@@ -205,7 +232,7 @@ fn limit_constants(workspace: &Path) -> Result<Vec<String>> {
 
 /// The lines of `source` before its inline test module: a `mod … {` at
 /// column 0 whose attributes hold `#[cfg(test)]`.
-fn non_test_lines(source: &str) -> Vec<&str> {
+pub(crate) fn non_test_lines(source: &str) -> Vec<&str> {
     let lines: Vec<&str> = source.lines().collect();
     let end = (0..lines.len())
         .find(|&index| {
@@ -224,25 +251,20 @@ fn non_test_lines(source: &str) -> Vec<&str> {
 }
 
 /// The `.rs` files under `directory`, leaving out test files and folders.
-fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
-    let mut files = Vec::new();
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name == "tests" || name == "tests.rs" || name == "target" {
-            continue;
-        }
-        if path.is_dir() {
-            files.extend(rust_files(&path)?);
-        } else if name.ends_with(".rs") {
-            files.push(path);
-        }
-    }
+pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let is_test = |file: &std::path::PathBuf| {
+        file.strip_prefix(directory)
+            .unwrap_or(file)
+            .iter()
+            .any(|part| part == "tests" || part == "tests.rs")
+    };
+    let mut files = crate::size::rust_files(directory)?;
+    files.retain(|file| !is_test(file));
     Ok(files)
 }
 
 /// The name a line declares as a constant, if it declares one.
-fn declared_constant(line: &str) -> Option<&str> {
+pub(crate) fn declared_constant(line: &str) -> Option<&str> {
     let line = line.trim_start();
     let line = match line.strip_prefix("pub") {
         Some(rest) => rest.trim_start_matches(|c| c != ' ').trim_start(),
@@ -303,6 +325,26 @@ mod tests {
             ]
         );
         assert_eq!(not_limits, ["core/src/gdt.rs::TABLE_LIMIT"]);
+    }
+
+    #[test]
+    fn only_limits_untested_before_may_stay_untested() {
+        let row = |constant: &str, tested: bool| Row {
+            constant: constant.to_owned(),
+            tests: tested.then(Vec::new),
+        };
+        let before = [row("a.rs::MAX_OLD", false), row("a.rs::MAX_DONE", true)];
+        let now = [
+            row("a.rs::MAX_OLD", false),
+            row("a.rs::MAX_DONE", false),
+            row("a.rs::MAX_NEW", false),
+            row("a.rs::MAX_NEW_TESTED", true),
+        ];
+        assert_eq!(
+            newly_untested(&before, &now),
+            ["a.rs::MAX_DONE", "a.rs::MAX_NEW"]
+        );
+        assert!(newly_untested(&now, &before).is_empty());
     }
 
     #[test]

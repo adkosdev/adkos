@@ -1,7 +1,5 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
-//!
-//! Size: at most 649 code lines
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -10,22 +8,25 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
-use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAccess};
+use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, UserAccess};
 use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
-use crate::arch::{self, AddressSpace, Caching, LARGE, MAX_CPUS, PAGE, Serial};
+use crate::arch::{self, AddressSpace, Arch, Caching, Cpu, LARGE, MAX_CPUS, PAGE, Serial, Timer};
 use crate::scheduler::{self, UserThread};
-use crate::sync::SpinLock;
+use crate::sync::{SpinLock, SpinLocks};
 
 const CODE_START: u64 = 1 << 32;
 const STACK_START: u64 = 1 << 46;
 const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
-const STACK_PAGES: u64 = 32;
+const STACK_PAGES: u64 = adkos_kernel::process::USER_STACK_PAGES;
 const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
 const _: () = assert!(Machine::X86_64.page_size().get() == PAGE);
+
+/// The kernel's records, each process behind a spin lock of its own.
+pub type System = adkos_kernel::process::System<SpinLocks>;
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
@@ -50,8 +51,8 @@ pub fn count_wake(cycles: u64, same_cpu: bool) {
 /// allocations made there and the cycle counter. Interrupts stay off until
 /// [`count_call`], so the call stays on its CPU and only it allocates there.
 fn call_start() -> (usize, u64, u64) {
-    let cpu = arch::cpu();
-    (cpu, crate::heap::allocations(cpu), arch::timestamp())
+    let cpu = Arch::cpu();
+    (cpu, crate::heap::allocations(cpu), Arch::timestamp())
 }
 
 /// Adds a call that started at `start`, got the lock at `got` and let it
@@ -172,6 +173,10 @@ impl UserAccess for Access<'_> {
 
     fn console(&mut self, process: u32, bytes: &[u8]) {
         let output = &mut self.events.output;
+        make_room(
+            output,
+            CONSOLE_PREFIX.saturating_add(bytes.len()).saturating_add(1),
+        );
         let _ = write!(output, "adkos: process {process} says ");
         output.extend(bytes.iter().map(|&byte| {
             if byte.is_ascii_graphic() || byte == b' ' {
@@ -188,15 +193,17 @@ impl UserAccess for Access<'_> {
     }
 
     fn audit(&mut self, event: fmt::Arguments<'_>) {
-        let _ = writeln!(self.events.output, "adkos: audit {event}");
+        let line = alloc::format!("adkos: audit {event}\n");
+        make_room(&mut self.events.output, line.len());
+        self.events.output.push_str(&line);
     }
 
     fn stats(&mut self) -> Stats {
         Stats {
             free_kib: (crate::free_frames() as u64).saturating_mul(PAGE / 1024),
-            ticks: arch::ticks(),
-            usage: arch::usage(),
-            cpus: arch::ticking_cpus(),
+            ticks: Arch::ticks(),
+            usage: Arch::usage(),
+            cpus: Arch::ticking_cpus(),
         }
     }
 
@@ -454,7 +461,7 @@ pub fn check_page_tables() -> bool {
             .is_some()
     });
     let top = space.top_entries();
-    let interrupts = arch::disable_interrupts();
+    let interrupts = Arch::disable_interrupts();
     arch::set_root(Some(space.roots()));
     let tops = pages.map(|page| {
         let unmapped = space.unmap_heap(page, 1, crate::free_frame);
@@ -481,7 +488,7 @@ pub fn check_page_tables() -> bool {
             && space.top_entries() == Some(0)
     });
     arch::set_root(None);
-    arch::restore_interrupts(interrupts);
+    Arch::restore_interrupts(interrupts);
     if let Some(frame) = borrowed {
         crate::free_frame(frame);
     }
@@ -492,6 +499,18 @@ pub fn check_page_tables() -> bool {
         && tops == [Some(1), Some(0)]
         && held == released
         && crate::free_frames() == before
+}
+
+/// Pages that `image` spans once [`load`] maps it, its zeroed data included;
+/// 0 if it is not a program this kernel runs.
+pub fn image_pages(image: &[u8]) -> u64 {
+    Executable::parse(image, Machine::X86_64)
+        .ok()
+        .filter(Executable::relocatable)
+        .map_or(0, |executable| {
+            let (start, end) = executable.span();
+            end.div_ceil(PAGE).saturating_sub(start / PAGE)
+        })
 }
 
 fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> bool {
@@ -536,7 +555,7 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
 /// here past the system call's frames, so under KASAN their redzones are
 /// forgotten.
 fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, argument: u64) {
-    let interrupts = arch::disable_interrupts();
+    let interrupts = Arch::disable_interrupts();
     scheduler::set_user(Some(UserThread {
         roots,
         kernel_stack: 0,
@@ -551,7 +570,7 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
     }
     scheduler::set_user(None);
     arch::set_root(None);
-    arch::restore_interrupts(interrupts);
+    Arch::restore_interrupts(interrupts);
 }
 
 fn leave(user: *mut UserThread, outcome: UserOutcome) -> ! {
@@ -570,7 +589,7 @@ pub extern "sysv64" fn dispatch(
     fourth: u64,
 ) -> u64 {
     let Some(user) = scheduler::user() else {
-        arch::halt()
+        Arch::halt()
     };
     // SAFETY: the session lives on the kernel stack of this thread until it leaves user mode.
     let session = unsafe { &mut *(*user).session.cast::<Session<'_>>() };
@@ -579,13 +598,14 @@ pub extern "sysv64" fn dispatch(
         device: session.device,
         events: Events::EMPTY,
     };
+    let mut woke = false;
     loop {
-        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         access.events = Events::borrow();
+        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         let (outcome, got) = {
             let mut system = SYSTEM.lock();
             let got = if start.is_some() {
-                arch::timestamp()
+                Arch::timestamp()
             } else {
                 0
             };
@@ -598,13 +618,16 @@ pub extern "sysv64" fn dispatch(
             access.events.gather(&mut system);
             (outcome, got)
         };
-        let released = arch::timestamp();
-        access.events.apply();
+        let released = Arch::timestamp();
+        woke |= access.events.apply();
         if let Some(start) = start {
             count_call(start, got, released);
         }
         return match outcome {
-            Outcome::Return(value) => value,
+            Outcome::Return(value) => {
+                scheduler::returning(woke);
+                value
+            }
             Outcome::Yield => {
                 scheduler::yield_now();
                 0
@@ -631,6 +654,22 @@ struct Events {
 /// How many entries, or output bytes, each of a CPU's lists keeps room for
 /// between calls, so that one large exit does not hold memory until reboot.
 const KEPT_EVENTS: usize = 256;
+/// The longest prefix of a program's console line, `adkos: process <u32> says `.
+const CONSOLE_PREFIX: usize = 31;
+
+/// Makes room in `output` for `needed` more bytes. A string that grows by
+/// itself frees its old block unwiped, which would leave a copy of the
+/// lines it holds, a shown secret among them, in the kernel's heap.
+fn make_room(output: &mut String, needed: usize) {
+    if output.capacity().saturating_sub(output.len()) >= needed {
+        return;
+    }
+    let room = output.len().saturating_add(needed).max(KEPT_EVENTS);
+    let mut grown = String::with_capacity(room);
+    grown.push_str(output);
+    zeroize::Zeroize::zeroize(output);
+    *output = grown;
+}
 
 static EVENTS: [SpinLock<Events>; MAX_CPUS] = [const { SpinLock::new(Events::EMPTY) }; MAX_CPUS];
 
@@ -646,7 +685,7 @@ impl Events {
     /// lists, so a borrow that finds it taken, or a give-back on another
     /// CPU, only loses room, never an event.
     fn borrow() -> Self {
-        EVENTS.get(arch::cpu()).map_or(Self::EMPTY, |events| {
+        EVENTS.get(Arch::cpu()).map_or(Self::EMPTY, |events| {
             core::mem::replace(&mut *events.lock(), Self::EMPTY)
         })
     }
@@ -660,8 +699,9 @@ impl Events {
 
     /// Wakes, frees and writes what [`Self::gather`] and the call left,
     /// then gives the emptied lists to the CPU it runs on, whose own are
-    /// dropped if it held any.
-    fn apply(&mut self) {
+    /// dropped if it held any; says whether it woke anyone.
+    fn apply(&mut self) -> bool {
+        let woke = !self.wakes.is_empty();
         for id in self.wakes.drain(..) {
             scheduler::wake(id);
         }
@@ -669,16 +709,18 @@ impl Events {
             crate::free_frame(frame);
         }
         if !self.output.is_empty() {
-            let _guard = OUTPUT.lock();
+            let guard = OUTPUT.lock();
             let _ = Serial::console().write_str(&self.output);
-            self.output.clear();
+            drop(guard);
+            zeroize::Zeroize::zeroize(&mut self.output);
         }
         self.wakes.shrink_to(KEPT_EVENTS);
         self.freed.shrink_to(KEPT_EVENTS);
         self.output.shrink_to(KEPT_EVENTS);
-        if let Some(events) = EVENTS.get(arch::cpu()) {
+        if let Some(events) = EVENTS.get(Arch::cpu()) {
             *events.lock() = core::mem::replace(self, Self::EMPTY);
         }
+        woke
     }
 }
 

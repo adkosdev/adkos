@@ -95,10 +95,12 @@ the disk still opens with its password alone, until roadmap item 11 refuses it.
 
 A normal boot in the default `strict` mode keeps every security rule with no
 exception, even if that leaves some hardware unused; the `no-iommu` install
-mode ([modes](docs/installer.md#modes)) drops the IOMMU alone, and says so. The `selftest` boot option is test mode, for diagnosis
+mode ([modes](docs/installer.md#modes)) drops the IOMMU alone, and the
+`unproven-tpm` mode keeps it but takes a TPM that cannot prove it is genuine,
+such as Intel's before its 11th generation; both say so. The `selftest` boot option is test mode, for diagnosis
 only: it warns that it is not secure, opens no disk or account, relaxes the DMA
 rules to run on more machines and reports which devices needed it
-([self-test](docs/boot.md#self-test)).
+([self-test](docs/boot/self-test.md#self-test)).
 
 It is early work. It has booted in QEMU and on three physical machines (a
 laptop, a tower and a mini PC), with screen and keyboard; on all three test
@@ -176,20 +178,27 @@ cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
-cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, a reset or a power cut at some moment)
+cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, and a reset, a power cut, a second cut while the disk recovers, a stop of up to 30 s, a slow disk, rotten bits or a failing sector on the disk, the network cable out, the TPM lost while the disk is made, or less memory than the system is built for)
 cargo xtask bench net                      # measure the network against the system's echo: round trips, transactions, throughput
 ```
 
 A boot of `chaos` that fails keeps what it printed in
 `target/chaos/failed-seed-<seed>.txt`. The files stay until they are removed,
-so a loop of runs keeps every failure it met. A wait for the machine's output
-that runs out says whether QEMU runs it, where its first CPU is and how often
-it was reset. The firmware's time does not count in a boot's: the boot's time
-starts again when the firmware starts the loader. Before that, a wait goes on
-while the firmware keeps writing its variable store, for up to five minutes
-from the first wait it holds up, and the firmware gets its time once more when
-it stops: after a reset in the middle of a variable write OVMF rewrites the
-whole store, which takes minutes on QEMU's emulated flash when the host is busy.
+so a loop of runs keeps every failure it met. A seed that found a failure is
+kept as `xtask/chaos-seeds/<seed>.txt`, whose first line is the machine it
+drew; `cargo xtask chaos --kept --release` boots each of those machines again,
+even once later changes make the seed draw another, and so does the nightly. A
+reset stops the machine and reads its console up to a mark written behind
+QEMU's output before the new boot starts, so no line of the old boot reaches
+the new boot's checks, however late a busy host delivers it. A wait for the
+machine's output that runs out says whether QEMU runs it, where its first CPU
+is and how often it was reset. The firmware's time does not count in a boot's:
+the boot's time starts again when the firmware starts the loader. Before that,
+a wait goes on while the firmware keeps writing its variable store, for up to
+five minutes from the first wait it holds up, and the firmware gets its time
+once more when it stops: after a reset in the middle of a variable write OVMF
+rewrites the whole store, which takes minutes on QEMU's emulated flash when the
+host is busy.
 
 Add `--release` to `build`, `run`, `test`, `chaos` or `bench` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
@@ -209,13 +218,13 @@ CI runs in three tiers on GitHub-hosted runners, described in
 
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, two clocks compared only through paired readings, generated protocol code, size budget, guarantees tied to tests, limits tied to extreme tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
-| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios, short fuzzing, mutants of the changed lines, Miri over the packages they reach and the secret-flow check when they touch the primitives | boot scenarios, the same under KASAN, coverage, Miri, Loom, the secret-flow check, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
-| `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, timing, boot scenarios under KASAN, mutation testing |
+| `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, two clocks compared only through paired readings, no code compiled from a file other than a tracked `.rs` one (`#[path]`, `include!`, assembly outside the architecture layers, crate targets), modules named like test code (`tests`, `fuzz`, `proofs`, `arbitrary`) compiled only for what their name says, generated protocol code, size budget, guarantees tied to tests, limits tied to extreme tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
+| `ci-full` | the merge queue and every night (timing only at night); pull requests run only its boot scenarios, short fuzzing, mutants of the changed lines, Miri over the packages they reach and the secret-flow check when they touch the primitives | boot scenarios, the same under KASAN, coverage, Miri, Loom, the secret-flow check, timing, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
+| `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing, limits pushed far over and doubled in the code |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
-merge queue runs them in full, without `semver`, on the pull request applied
-on top of `main`.
+merge queue runs them in full on the pull request applied on top of `main`
+and the entries ahead of it, with `semver` against the entry ahead.
 
 GitHub's code scanning (CodeQL, default setup) also analyses the Rust code and
 the workflows on every pull request and every week. `.github/codeql/config.yml`
@@ -223,8 +232,8 @@ leaves the test files out of it: their published test vectors read as
 hard-coded keys.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
-on pull requests, `node --test .github/scripts/*.test.mjs` for the
-contribution gate and `cargo mutants --in-diff <diff>` for the pull requests' and merge queue's
+on pull requests and in the merge queue, `node --test .github/scripts/*.test.mjs` for the
+contribution gate and `cargo xtask mutants --in-diff <diff>` for the pull requests' and merge queue's
 mutants, so any run can be reproduced locally. The gate itself,
 `contribution-gate`, closes a pull request from outside the project that
 misses the minimum in [CONTRIBUTING.md](CONTRIBUTING.md).

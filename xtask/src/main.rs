@@ -5,6 +5,10 @@
     clippy::arithmetic_side_effects,
     reason = "host build tool that reads only the repository"
 )]
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "host build tool: it writes to strings, cleans up and stops QEMU on a best-effort basis, and checks what a dropped read or write meant at the next step"
+)]
 
 mod age;
 mod attack_map;
@@ -13,19 +17,31 @@ mod build;
 mod build_time;
 mod chaos;
 mod clocks;
+#[cfg(test)]
+mod deadlines;
+mod discarded;
 mod doc_lines;
+mod ek;
 mod fail_open;
 mod fat;
+mod fuzz_coverage;
 mod guarantees;
+#[cfg(test)]
+mod handwritten;
 mod hidden_chars;
 mod idl;
+mod included_code;
 mod jump_tables;
 mod kani;
+mod limit_mutants;
 mod limits;
 mod markers;
 mod miri;
+#[cfg(test)]
+mod mutant_vec;
 mod nightly;
 mod outdated;
+mod ports;
 mod power_cuts;
 mod qemu;
 mod raw_bytes;
@@ -39,15 +55,19 @@ mod secrets;
 mod shared_lists;
 mod size;
 mod slots;
+mod test_modules;
 mod touched;
 mod tracked;
+mod unsafe_api;
 mod unsafe_ledger;
+mod unsafe_ratchet;
 #[cfg(test)]
 mod workflows;
 
 use std::error::Error;
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use build::Profile;
@@ -57,7 +77,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
        cargo xtask scenarios [<name>]
-       cargo xtask chaos [--seed <n>] [--boots <n>] [--release | --kasan]
+       cargo xtask chaos [--seed <n>] [--boots <n> | --kept] [--release | --kasan]
        cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
        cargo xtask semver [--since <rev>]
@@ -65,7 +85,8 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask age [--since <rev>]
        cargo xtask miri [--shard <n>/<count>] [--since <rev>]
        cargo xtask miri-packages <rev>
-       cargo xtask miri-times <junit.xml>...
+       cargo xtask miri-times <junit.xml>... | --since <rev>
+       cargo xtask big-endian [--since <rev>]
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
        cargo xtask release --root-public <file>
@@ -86,12 +107,18 @@ commands:
              `scenarios <name>` runs that one alone, and so does `kasan <name>`
   chaos      boot machines drawn from a seed (default: the clock), 8 unless
              `--boots` says how many: CPUs, threads per core, memory, CPU
-             model and whether a reset or a power cut interrupts a first
-             boot; ends with `chaos seed=<n> scenarios=<n> failed=<n>
+             model and whether a reset, a power cut, a second cut while the
+             disk recovers, a stop, a slow disk, rotten bits or a failing
+             sector on the disk, the network cable out, or the TPM lost
+             while the disk is made interrupt a first boot, or the machine
+             has less memory than the system is built for;
+             ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
-             its machine again
+             its machine again; `--kept` boots instead every seed kept in
+             xtask/chaos-seeds/, one file per seed that once failed, and
+             ends with `chaos kept scenarios=<n> failed=<n> skipped=<n>`
   bench      `bench net` measures the network from the host against the
-             system's echo in test mode, or with `--peer` against any echo
+             scenarios image's echo in test mode, or with `--peer` against any echo
              server on UDP and TCP at that address, 5 seconds a measure
              unless `--seconds` says how many: round trips, transactions,
              throughput, round trips under load and a flood of datagrams
@@ -102,16 +129,17 @@ commands:
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64 and riscv64
-  size       print the kernel's code lines and the unsafe sites; `--since <rev>`
-             fails when either grew since the merge base with <rev>, unless a
-             commit since then has a `Size: <why>` or `Unsafe: <why>` line
+  size       print the kernel's and the programs' (user/src/bin) code lines
+             and the unsafe sites; `--since <rev>` fails when one grew since
+             the merge base with <rev>, unless a commit since then has a
+             `Size: <why>`, `Programs: <why>` or `Unsafe: <why>` line
   fail-open  fail if production code turns a missing value into `true`
              without being listed with a reason in xtask/src/fail_open.rs
   unsafe     fail if a file's unsafe sites differ from xtask/src/unsafe_ledger.rs,
              an entry names no real test, or a crate not allowed unsafe does
              not forbid it
   guarantees fail if a guarantee of the security model has no entry in
-             docs/guarantees.md, or an entry names a test that does not exist
+             docs/guarantees/, or an entry names a test that does not exist
              or has no test
   attack-map fail if a source file or an on-disk format has no fuzz target,
              mutants or proof, no reason why outside input never reaches it,
@@ -119,7 +147,16 @@ commands:
              and the files and lines each queued row still owes
   limits     fail if a limit of the base is missing from docs/limits.md, or a
              limit's tests do not exist, name it or reach a type's MAX or
-             millions
+             millions; `limits --since <rev>` also fails if a limit is
+             without tests that was not so at the merge base with <rev>
+  limits-long
+             the long tests far over each limit (`extreme_*`, ignored
+             elsewhere), in release; LIMITS_SCALE sets their length (10);
+             fails if none runs
+  limits-mutants
+             double each tested limit of docs/limits.md in turn; fails if its
+             tests still pass, fail without the mutant, run no test, or if a
+             mutant does not build
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -144,12 +181,20 @@ commands:
              changes since rev reach, through their files or their dependencies
   miri-packages
              print the packages with Miri tests that the changes since rev reach
-  miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload
+  miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload,
+             lowering a time only when 3 or more reports time its test; `--since <rev>` instead
+             warns about each time lower than at rev
+  big-endian run the tests of the format libraries under Miri on s390x, a big-endian target
+             (needs the nightly miri and rust-src components); `--since <rev>` keeps only
+             the libraries that the changes since rev reach
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
-  mutants    find parser and handle changes that no test notices (needs cargo-mutants)
-  loom       explore every interleaving of the shared-memory ring and the kernel spin lock under Loom
+  mutants    find parser and handle changes that no test notices (needs cargo-mutants
+             and cargo-nextest);
+             options go to cargo-mutants, and each process gets at most 4 GiB of heap
+  loom       explore every interleaving of the shared-memory ring, the kernel spin lock and
+             the scheduler's halted-CPU marks under Loom
   timing     check in a release build that every primitive that handles a secret
              takes the same time for every input, on this CPU
   secret-flow
@@ -165,17 +210,17 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, hidden characters, doc lines, idl --check,
-             size, guarantees, limits, power cuts, attack map, lint, deny,
-             unused, vet, build-time and host unit tests: minutes, for every
-             pull request
+  ci-fast    conflict markers, hidden characters, doc lines, port use,
+             idl --check, size, guarantees, limits, power cuts, attack map,
+             lint, deny, unused, vet, build-time and host unit tests: minutes,
+             for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, secret-flow, a short fuzz, then verify: for
-             every merge
+             every merge (the workflow adds timing at night)
   ci         same as ci-full
-  nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
-             timing,
-             the boot scenarios under KASAN, then mutants: every stage runs
+  nightly    ten minutes of fuzzing per target, long property tests, the long
+             limit tests and their mutants, sanitizers, the boot scenarios under
+             KASAN, the kept chaos seeds, then mutants: every stage runs
              even after one fails, and target/nightly/report.md says how each
              ended, how long it took and what it did, beside the nights before
              it";
@@ -185,7 +230,7 @@ commands:
 const NIGHTLY_STAGES: &[nightly::Stage] = &[
     nightly::Stage {
         name: "fuzz",
-        run: || fuzz(600),
+        run: nightly_fuzz,
         details: fuzz_figures,
     },
     nightly::Stage {
@@ -196,14 +241,19 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
         },
     },
     nightly::Stage {
+        name: "limits",
+        run: limits_long,
+        details: || "the `extreme_*` tests far over each limit".to_owned(),
+    },
+    nightly::Stage {
+        name: "limit mutants",
+        run: || limit_mutants::run(&build::workspace()),
+        details: || "each tested limit doubled in turn".to_owned(),
+    },
+    nightly::Stage {
         name: "sanitizers",
         run: sanitize,
         details: || SANITIZERS.join(" and "),
-    },
-    nightly::Stage {
-        name: "timing",
-        run: timing,
-        details: || "the primitives that handle secrets, on this runner's CPU".into(),
     },
     nightly::Stage {
         name: "kasan",
@@ -211,8 +261,13 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
         details: || format!("{} scenarios", scenarios::count()),
     },
     nightly::Stage {
+        name: "chaos-seeds",
+        run: || chaos::run(Profile::Release, &["--kept".to_owned()]),
+        details: || "the kept chaos seeds, in release".to_owned(),
+    },
+    nightly::Stage {
         name: "mutants",
-        run: mutants,
+        run: || mutants(&["--jobs".to_owned(), mutant_jobs(cores()).to_string()]),
         details: || nightly::figures::mutants(&mutants_output()),
     },
 ];
@@ -238,6 +293,40 @@ fn boot_scenarios(profile: Profile, options: &[String]) -> Result {
     }
 }
 
+/// Refuses an option `command` does not take.
+fn check_options(command: Option<&str>, options: &[String]) -> Result {
+    let names_a_scenario = matches!(command, Some("scenarios" | "kasan"));
+    let allowed = |arg: &str| {
+        arg == "--release"
+            || arg == "--kasan"
+            || (command == Some("idl") && arg == "--check")
+            || (command == Some("attack-map") && arg == "--report")
+            || (names_a_scenario && !arg.starts_with('-'))
+            || (command == Some("vet") && arg == "--update")
+    };
+    let checks_its_own_options = matches!(
+        command,
+        Some(
+            "semver"
+                | "report"
+                | "age"
+                | "limits"
+                | "chaos"
+                | "bench"
+                | "miri-times"
+                | "miri-packages"
+                | "big-endian"
+                | "size"
+                | "mutants"
+        )
+    ) || command == Some("release");
+    let checked: &[String] = if checks_its_own_options { &[] } else { options };
+    if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
+        return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
+    }
+    Ok(())
+}
+
 fn execute(args: &[String]) -> Result {
     let profile = if args.iter().any(|arg| arg == "--kasan") {
         Profile::Kasan
@@ -253,32 +342,7 @@ fn execute(args: &[String]) -> Result {
     } else if command == Some("miri") {
         miri_options = miri::Options::parse(options)?;
     } else {
-        let names_a_scenario = matches!(command, Some("scenarios" | "kasan"));
-        let allowed = |arg: &str| {
-            arg == "--release"
-                || arg == "--kasan"
-                || (command == Some("idl") && arg == "--check")
-                || (command == Some("attack-map") && arg == "--report")
-                || (names_a_scenario && !arg.starts_with('-'))
-                || (command == Some("vet") && arg == "--update")
-        };
-        let checks_its_own_options = matches!(
-            command,
-            Some(
-                "semver"
-                    | "report"
-                    | "age"
-                    | "chaos"
-                    | "bench"
-                    | "miri-times"
-                    | "miri-packages"
-                    | "size"
-            )
-        ) || command == Some("release");
-        let checked: &[String] = if checks_its_own_options { &[] } else { options };
-        if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
-            return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
-        }
+        check_options(command, options)?;
     }
     build::prepare_keys()?;
     match command {
@@ -299,7 +363,10 @@ fn execute(args: &[String]) -> Result {
         Some("fail-open") => fail_open::check(&build::workspace()),
         Some("unsafe") => unsafe_ledger::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
-        Some("limits") => limits::check(&build::workspace()),
+        Some("limits") if options.is_empty() => limits::check(&build::workspace()),
+        Some("limits") => limits::check_since(&build::workspace(), since(options, "limits")?),
+        Some("limits-long") => limits_long(),
+        Some("limits-mutants") => limit_mutants::run(&build::workspace()),
         Some("attack-map") if options.iter().any(|option| option == "--report") => {
             attack_map::report(&build::workspace())
         }
@@ -311,12 +378,13 @@ fn execute(args: &[String]) -> Result {
         Some("outdated") => outdated::check(),
         Some("build-time") => build_time::check(),
         Some("miri") => miri::miri(&miri_options),
-        Some("miri-times") => miri::write_times(options),
         Some("miri-packages") => miri::print_reached(options),
+        Some("miri-times") => miri::write_times(options),
+        Some("big-endian") => miri::big_endian(options),
         Some("coverage") => coverage(),
-        Some("fuzz") => fuzz(60),
-        Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
-        Some("mutants") => mutants(),
+        Some("fuzz") => fuzz(60).map(drop),
+        Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS).map(drop),
+        Some("mutants") => mutants(options),
         Some("loom") => loom(),
         Some("timing") => timing(),
         Some("secret-flow") => secret_flow(),
@@ -331,7 +399,7 @@ fn execute(args: &[String]) -> Result {
     }
 }
 
-/// Every check a merge needs, in the order `ci-full.yml` splits into jobs.
+/// Every stage of `ci-full`, one after the other.
 fn ci_full() -> Result {
     ci_fast()?;
     scenarios::run_all(Profile::from_flag(false))?;
@@ -339,6 +407,7 @@ fn ci_full() -> Result {
     scenarios::run_all(Profile::Kasan)?;
     coverage()?;
     miri::miri(&miri::Options::default())?;
+    miri::big_endian(&[])?;
     loom()?;
     secret_flow()?;
     fuzz(SHORT_FUZZ_SECONDS)?;
@@ -350,12 +419,18 @@ fn ci_fast() -> Result {
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
     clocks::check(&texts)?;
+    included_code::check(&texts)?;
+    test_modules::check(&texts)?;
     doc_lines::check(&texts)?;
+    ports::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     let since = std::env::var("ADKOS_SIZE_SINCE")
         .ok()
         .filter(|since| !since.is_empty());
     size::check(&build::workspace(), since.as_deref())?;
+    if let Some(since) = &since {
+        doc_lines::check_against(&build::workspace(), &texts, since)?;
+    }
     guarantees::check(&build::workspace())?;
     limits::check(&build::workspace())?;
     fail_open::check(&build::workspace())?;
@@ -518,17 +593,23 @@ fn portable_packages() -> Vec<&'static str> {
 }
 
 /// The packages with features. Clippy reads them with every feature on and
-/// again with none, so code behind `cfg(not(feature = ...))` is read too.
+/// again with none, so code behind `cfg(not(feature = ...))` is read too: a
+/// package built for a target of its own without features there, as its
+/// programs need that target's panic handler.
 const FEATURED_PACKAGES: &[&str] = &[
     "adkos-core",
+    "adkos-crypto",
     "adkos-kernel",
     "adkos-protocols",
+    "adkos-tpm",
+    "adkos-user",
     "adkos-wire",
 ];
 
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
     raw_bytes::check(&build::workspace())?;
+    discarded::check(&build::workspace())?;
     secrets::check(&build::workspace())?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()
@@ -538,9 +619,14 @@ fn lint() -> Result {
         .args(["clippy", "--all-targets", "--all-features"])
         .args(&host_packages)
         .args(["--", "-D", "warnings"]))?;
+    let on_a_target = |package: &&&str| {
+        build::TARGET_PACKAGES
+            .iter()
+            .any(|(target_package, _)| target_package == *package)
+    };
     let featured_host: Vec<&str> = FEATURED_PACKAGES
         .iter()
-        .filter(|package| build::HOST_PACKAGES.contains(package))
+        .filter(|package| build::HOST_PACKAGES.contains(package) && !on_a_target(package))
         .flat_map(|package| ["--package", package])
         .collect();
     run(build::cargo()
@@ -849,6 +935,11 @@ fn coverage() -> Result {
     })
 }
 
+/// The longest one input may run before libFuzzer reports it as a hang.
+/// Its default, 1200 seconds, is longer than a whole run, so a loop that
+/// never ends would pass unseen.
+const FUZZ_INPUT_SECONDS: u32 = 10;
+
 /// The fuzz targets: one file each in `fuzz/fuzz_targets/`, named like the
 /// target, sorted by name. A new target needs no list to edit.
 fn fuzz_targets(fuzz: &std::path::Path) -> Result<Vec<String>> {
@@ -889,25 +980,51 @@ const SHORT_FUZZ_SECONDS: u32 = 10;
 /// Fuzzes every target for `seconds`, as many at a time as the machine has
 /// CPUs, since a libFuzzer run uses one. The targets are built first, in one
 /// cargo run, so that no job waits for another's build. Crashes land in
-/// `fuzz/artifacts/<target>/`.
-fn fuzz(seconds: u32) -> Result {
+/// `fuzz/artifacts/<target>/`. Returns the code edges each target reached.
+fn fuzz(seconds: u32) -> Result<fuzz_coverage::Coverage> {
     let toolchain = nightly_toolchain();
     let host = host_triple(&toolchain)?;
     let targets = fuzz_targets(&build::workspace().join("fuzz"))?;
     run(nightly_cargo(&toolchain).args(["fuzz", "build", "--target", &host]))
         .map_err(|error| with_fuzz_hint(error.as_ref(), &toolchain))?;
     let next = AtomicUsize::new(0);
+    let coverage = Mutex::new(fuzz_coverage::Coverage::new());
     let workers = thread::available_parallelism().map_or(1, usize::from);
+    let job = FuzzJob {
+        targets: &targets,
+        next: &next,
+        coverage: &coverage,
+        toolchain: &toolchain,
+        host: &host,
+        seconds,
+    };
     let failures: Vec<String> = thread::scope(|scope| {
         let jobs: Vec<_> = (0..workers.min(targets.len()))
-            .map(|_| scope.spawn(|| fuzz_targets_from(&targets, &next, &toolchain, &host, seconds)))
+            .map(|_| scope.spawn(|| job.run()))
             .collect();
         jobs.into_iter().filter_map(failure_of).collect()
     });
     if failures.is_empty() {
-        Ok(())
+        Ok(coverage
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner))
     } else {
         Err(failures.join("\n").into())
+    }
+}
+
+/// The night's fuzzing: ten minutes per target, then each target's code
+/// edges against the ones kept, beside the history, the night before.
+fn nightly_fuzz() -> Result {
+    let tonight = fuzz(600)?;
+    let kept = build::target_directory().join("nightly/fuzz-coverage.tsv");
+    let before = fuzz_coverage::load(&kept)?;
+    fuzz_coverage::save(&kept, &tonight)?;
+    let falls = fuzz_coverage::falls(&before, &tonight);
+    if falls.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("fuzz targets reach less code:\n  {}", falls.join("\n  ")).into())
     }
 }
 
@@ -919,24 +1036,58 @@ fn failure_of(job: thread::ScopedJoinHandle<Result>) -> Option<String> {
     }
 }
 
-/// Takes targets from the shared list until none is left or one of its own
-/// fails; the other jobs go on with the rest.
-fn fuzz_targets_from(
-    targets: &[String],
-    next: &AtomicUsize,
-    toolchain: &str,
-    host: &str,
+/// What the fuzz jobs share: the targets and which is next, where each
+/// leaves its code edges, and how to run one.
+struct FuzzJob<'a> {
+    targets: &'a [String],
+    next: &'a AtomicUsize,
+    coverage: &'a Mutex<fuzz_coverage::Coverage>,
+    toolchain: &'a str,
+    host: &'a str,
     seconds: u32,
-) -> Result {
-    while let Some(target) = targets.get(next.fetch_add(1, Ordering::Relaxed)) {
-        let mut fuzz = nightly_cargo(toolchain);
-        fuzz.args(["fuzz", "run", "--target", host, target])
-            .args(inputs(target)?)
-            .arg("--")
-            .arg(format!("-max_total_time={seconds}"));
-        run(&mut fuzz).map_err(|error| with_fuzz_hint(error.as_ref(), toolchain))?;
+}
+
+impl FuzzJob<'_> {
+    /// Takes targets from the shared list until none is left or one of its
+    /// own fails; the other jobs go on with the rest.
+    fn run(&self) -> Result {
+        while let Some(target) = self.targets.get(self.next.fetch_add(1, Ordering::Relaxed)) {
+            let mut fuzz = nightly_cargo(self.toolchain);
+            fuzz.args(["fuzz", "run", "--target", self.host, target])
+                .args(inputs(target)?)
+                .arg("--")
+                .arg(format!("-max_total_time={}", self.seconds))
+                .arg(format!("-timeout={FUZZ_INPUT_SECONDS}"));
+            let edges = run_reading_edges(&mut fuzz)
+                .map_err(|error| with_fuzz_hint(error.as_ref(), self.toolchain))?;
+            let edges = edges.ok_or_else(|| format!("{target} reported no code edges"))?;
+            self.coverage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(target.clone(), edges);
+        }
+        Ok(())
     }
-    Ok(())
+}
+
+/// Runs a fuzz `command`, passing on what it writes to the standard error,
+/// and returns the code edges its last report gives.
+fn run_reading_edges(command: &mut Command) -> Result<Option<u64>> {
+    let mut child = command.stderr(std::process::Stdio::piped()).spawn()?;
+    let output = child.stderr.take().ok_or("no standard error to read")?;
+    let mut edges = None;
+    for line in std::io::BufRead::split(std::io::BufReader::new(output), b'\n') {
+        let line = line?;
+        let line = String::from_utf8_lossy(&line);
+        eprintln!("{line}");
+        edges = fuzz_coverage::edges(&line).or(edges);
+    }
+    let status = child.wait()?;
+    if status.success() {
+        Ok(edges)
+    } else {
+        Err(format!("{command:?} failed with {status}").into())
+    }
 }
 
 /// `error` with what fuzzing needs installed, in case a tool is missing.
@@ -1069,23 +1220,97 @@ fn long_properties() -> Result {
         .env("POWER_CUT_MASKS", POWER_CUT_MASKS))
 }
 
-/// Which files are mutated is set in `.cargo/mutants.toml`. The lists of an
-/// earlier run are removed first, so that what is read afterwards is this
-/// run's. A failure names the mutants no test caught.
-fn mutants() -> Result {
+/// The `#[ignore]`d `extreme_*` tests of every host package, which push
+/// each limit of `docs/limits.md` millions of times; `LIMITS_SCALE`
+/// multiplies their rounds, 10 unless set. Fails if none of them ran.
+fn limits_long() -> Result {
+    let scale = std::env::var("LIMITS_SCALE").unwrap_or_else(|_| "10".to_owned());
+    let output = build::cargo()
+        .args(["test", "--release"])
+        .args(
+            build::HOST_PACKAGES
+                .iter()
+                .flat_map(|package| ["--package", package]),
+        )
+        .args(["--", "--ignored", "extreme_"])
+        .env("LIMITS_SCALE", scale)
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    let report = String::from_utf8_lossy(&output.stdout);
+    print!("{report}");
+    if !output.status.success() {
+        return Err(format!("the long limit tests failed with {}", output.status).into());
+    }
+    if extreme_passed(&report) == 0 {
+        return Err("no `extreme_*` test ran".into());
+    }
+    Ok(())
+}
+
+/// How many `extreme_*` tests the libtest `report` shows as passed.
+fn extreme_passed(report: &str) -> usize {
+    report
+        .lines()
+        .filter(|line| line.starts_with("test ") && line.ends_with(" ... ok"))
+        .filter(|line| line.contains("extreme_"))
+        .count()
+}
+
+/// The heap a process of a mutants run may hold on Linux, in KiB. The
+/// workspace's builds and tests all pass within it; a mutant that turns a
+/// bound into a loop that allocates stops at this cap and fails alone, instead of filling the runner's memory
+/// until the runner is stopped and the log that names the mutant is lost.
+const MUTANT_HEAP_KIB: u64 = 4 * 1024 * 1024;
+
+/// Runs cargo-mutants with `options`, printing every mutant as it finishes so
+/// a run cut short still shows the last one, each process held to
+/// [`MUTANT_HEAP_KIB`] of heap. cargo-nextest runs the tests under its
+/// `mutants` profile, which stops at the first test that fails. Which files are mutated is set in
+/// `.cargo/mutants.toml`. The lists of an earlier run are removed first, so
+/// that what is read afterwards is this run's. A failure names the mutants no
+/// test caught.
+fn mutants(options: &[String]) -> Result {
     let output = mutants_output();
     if output.exists() {
         std::fs::remove_dir_all(&output)?;
     }
-    run(build::cargo().arg("mutants")).map_err(|error| {
+    let cargo = build::cargo();
+    let mut command = Command::new("sh");
+    command
+        .current_dir(build::workspace())
+        .envs(
+            cargo
+                .get_envs()
+                .filter_map(|(key, value)| Some((key, value?))),
+        )
+        .env("NEXTEST_PROFILE", "mutants")
+        .arg("-c")
+        .arg(format!("ulimit -d {MUTANT_HEAP_KIB} && exec \"$0\" \"$@\""))
+        .arg(cargo.get_program())
+        .args(["mutants", "--caught", "--unviable"])
+        .args(options);
+    run(&mut command).map_err(|error| {
         let missed = nightly::figures::mutants_list(&output, "missed");
         let missed = if missed.is_empty() {
             String::new()
         } else {
             format!("mutants no test caught:\n{}\n", missed.trim_end())
         };
-        format!("{error}\n{missed}if a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
+        format!("{error}\n{missed}if a tool is missing, mutants needs cargo-mutants and cargo-nextest: cargo install --locked cargo-mutants cargo-nextest").into()
     })
+}
+
+/// The cores of this machine, or one where it does not say.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+/// How many mutants the night builds and tests at a time on `cores` cores:
+/// all but one, which is left as room. The kernel's tests take some twenty
+/// seconds and run once for each of its mutants, so one at a time they no
+/// longer fit in the night.
+fn mutant_jobs(cores: usize) -> usize {
+    cores.saturating_sub(1).max(1)
 }
 
 /// The folder cargo-mutants writes its lists to.
@@ -1112,6 +1337,19 @@ fn run(command: &mut Command) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fuzz_run_gives_the_edges_of_its_last_report_and_fails_when_it_fails() {
+        let mut reports = Command::new("sh");
+        reports.args([
+            "-c",
+            "echo '#1 NEW cov: 5 ft: 9' >&2; echo '#9 DONE cov: 7 ft: 9' >&2",
+        ]);
+        assert_eq!(run_reading_edges(&mut reports).unwrap(), Some(7));
+        let mut silent = Command::new("true");
+        assert_eq!(run_reading_edges(&mut silent).unwrap(), None);
+        assert!(run_reading_edges(&mut Command::new("false")).is_err());
+    }
 
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
@@ -1365,6 +1603,33 @@ mod tests {
             .map_or(String::new(), |(_, value)| {
                 value.trim().trim_matches('"').to_owned()
             })
+    }
+
+    #[test]
+    fn every_workflow_runs_mutants_under_the_heap_cap() -> Result {
+        let workflows =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows");
+        for entry in std::fs::read_dir(workflows)? {
+            let path = entry?.path();
+            let text = std::fs::read_to_string(&path)?;
+            assert!(
+                !text
+                    .lines()
+                    .any(|line| !line.trim_start().starts_with('#')
+                        && line.contains("cargo mutants")),
+                "{} runs cargo mutants without `cargo xtask mutants` and its heap cap",
+                path.display()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_night_tests_mutants_on_all_cores_but_one() {
+        assert_eq!(mutant_jobs(4), 3);
+        assert_eq!(mutant_jobs(2), 1);
+        assert_eq!(mutant_jobs(1), 1);
+        assert_eq!(mutant_jobs(0), 1);
     }
 
     #[test]

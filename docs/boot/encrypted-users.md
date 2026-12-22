@@ -1,0 +1,560 @@
+# Encrypted users and the TPM
+
+Part of [boot](../boot.md). The encrypted user volumes, their TPM seal, sessions and confirmations.
+
+## Encrypted users and the TPM
+
+`libs/crypto` is our own AES-256 (and XTS), Argon2id (one
+lane, through RustCrypto's `argon2`), a one-block HKDF and
+`seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
+cut to 32 bytes, compared in constant time), with SHA-256 from `libcrux-sha2`,
+BLAKE2b from `libcrux-blake2`, SHA-384 from `libs/sign` and HMAC (RFC 2104)
+from `libcrux-hmac`, and P-256 ECDH from `libcrux-p256` ([audited code](../dependencies.md)). Its tests check the published
+vectors and values computed with Python's `cryptography` and `hashlib`.
+
+After verifying the kernel and initrd, the loader extends PCR 12 with its
+root public key (the key that signs the key list), through the firmware's TCG2 protocol when it
+has one (`signing key measured into pcr 12`). Measuring the key instead of the
+images keeps the seal valid across signed updates and key rotations; a new
+root key, such as the one that added SLH-DSA, changes PCR 12, so secrets
+sealed before it must be sealed again.
+
+When the ACPI `TPM2` table names the FIFO interface (start method 6), or the
+CRB interface (start method 7) with its control area in the register page,
+the kernel hands the TPM registers at `0xfed40000` (locality 0, 4 KiB) to
+`users` as an uncached register handle and tells it which interface in its
+argument. When it names a CRB that the firmware starts through ACPI (start
+method 2, or 8 for a CRB with a start method), as AMD's firmware TPMs do,
+the control area may lie anywhere, without locality registers in front of
+it, and the command and response buffers in other pages. The kernel reads
+the buffers' addresses and sizes from the control area at boot and hands
+their pages to `users` as two more register handles, only when the control
+area fits in one page, each buffer holds a response header and spans at
+most four pages below the addresses a page table entry holds, and every
+page lies outside the memory map or in memory it marks reserved or ACPI
+non-volatile, never memory the kernel or the firmware's runtime services
+use, and clear of the kernel's own registers and the framebuffer; a
+standard CRB's buffers must stay in its register page, which `users` checks
+after taking its locality. A standard CRB's locality counts as taken when
+its status register says granted, or when its state register is valid and
+shows locality 0 assigned and active, which is all some firmware TPMs
+show; otherwise opening it fails as `locality-invalid`,
+`locality-unassigned` or `locality-other`, named for the part of the state
+that is missing. Such a TPM is not started with the ACPI `_DSM` method, which
+needs an AML interpreter: `users` writes the start register and waits for
+it to clear, as AMD's `_DSM` does, and skips the locality, ready and idle
+requests. `users` drives the TIS FIFO with byte accesses and burst counts,
+or the CRB command buffer, through the transport in `adkos_user::tpm` (the
+`keeps_users_sealed_with_a_crb_tpm` scenario boots with a CRB TPM that has
+only the SHA-256 bank, expects a seal with `bank=sha256 aes=256`, and checks
+both protection classes and recovery), and builds TPM 2.0 commands with
+`libs/tpm` (tested against the specification encoding and, during
+development, against swtpm). The machine secret is 32 random
+bytes, kernel entropy mixed with `GetRandom`, sealed under an ECC P-256
+storage primary as a keyed-hash object whose only authorization is a
+`PolicyPCR` on PCRs 4, 7 and 12 at their values when sealed, PCR 14 as the
+loader will measure the release index, PCR 13 at its reset value or, on a
+disk installed in another mode, `no-iommu` or `unproven-tpm`, as the
+loader leaves it with that mode's mark alone (computed, never read back; see
+[modes](../installer.md#modes)), and PCR 15 at its reset value, then `PolicyNV` on the release index and `PolicyAuthValue`. The firmware measures every UEFI application it
+starts into PCR 4 before running it, so the seal holds only for the loader
+that made it: any other system, booted from the ESP or a USB stick, has its
+own loader in PCR 4 before it can run a single instruction, and extending
+PCR 12 with the public root key no longer releases the secret. PCR 7 holds
+the Secure Boot state, its key databases and the keys that let each image
+run, so turning Secure Boot on or off, or changing its keys, also keeps the
+secret. The loader extends PCR 13 with the SHA-512 of `\adkos\cmdline` when it
+holds more than ASCII whitespace (`boot options measured into pcr 13`), and
+stops if the firmware refuses the measurement, so a boot with options,
+even with the right loader, does not release it either; `users` checks PCR
+13 before it asks, and says `tpm changed, type the recovery code` rather than
+offering to seal the disk again, and it refuses to seal during such a boot.
+A boot whose measured mode differs from the one the volume header records
+is answered the same way as one with options.
+It extends PCR 13 with `adkos install image` too when the slot it boots lies
+on a disk without a data partition (`install image measured into pcr 13`),
+so install mode never runs with the secret's PCRs, even on an installed disk
+whose data partition entry was removed, and with `adkos-mode-no-iommu` or
+`adkos-mode-unproven-tpm` on a disk installed in that mode (`mode no-iommu
+measured into pcr 13`, `mode unproven-tpm measured into pcr 13`; see
+[modes](../installer.md#modes)), so a disk's secret is never released to
+another mode. A data partition naming no known mode stops
+the boot.
+The loader also extends PCR 14 with the TPM's release index (see
+[signed images](loader.md#signed-images)). The seal binds PCR 14 as the loader will
+extend it with the values `users` writes to the index when it seals, and
+requires the index to hold exactly those values (`PolicyNV`), so `users`
+reads the index before it unseals. When the loader enforced higher values
+(an update raised them), `users` seals the machine secret again as the
+disk opens, has `files` store that header, and raises the index once the
+volume is mounted (`users release raised keys=1 floor=1`); the
+`keeps_users_sealed_with_a_crb_tpm` scenario signs a release with floor 1,
+expects that line, and expects the disk to open with the TPM on the next
+boot. That seal opens under either the values the index holds or the
+raised ones (`PolicyOR`, see [TPM hardening](../tpm.md#rollback)), so a raise
+cut short after `files` stored the header still opens with the password
+alone, and the raise is done again; the same scenario then signs a release
+with floor 2, stops the machine as soon as `files replaced the volume
+header`, and expects the next boot to open with the password and raise the
+index, and the boot after to open with the raised values. That boot seals
+the header again to the raised values alone, so the previous release reads
+it, and the scenario expects `files` to replace the header once more, and
+not on the boot after. adkos boots without shim, which uses PCR 14 for its
+own keys.
+`users` also refuses to seal when PCR 4 or 12 is still zero, as on firmware
+that measured nothing: another system could reach the same values. A new
+loader, or firmware that starts other applications before it, changes PCR
+4, and a firmware update of the Secure Boot databases changes PCR 7; the
+TPM then refuses the secret, and the shell asks for the disk recovery code
+on every boot, which opens the disk and leaves the accounts unavailable,
+until an update seals to the new loader. This relies on the firmware
+measuring each application it starts, as the TCG PC client profile requires.
+The `keeps_users_encrypted_with_a_tpm` scenario boots the sealed disk with a
+loader whose PE time stamp differs and expects `tpm changed, type the
+recovery code`, then with the boot option `unused` and expects `boot options
+keep the tpm secret: remove them or type the recovery code`, then with
+options that are only whitespace and expects the disk to open.
+After unsealing it, `users` extends PCR 15 and checks that a second unseal
+fails, so no later program can get the secret before a reboot. Without a TPM
+the machine secret is zero and only the password protects the keys.
+
+When `users` seals the disk to a TPM that does not hold its key yet, at
+setup or when the disk is sealed again to a new or cleared TPM, it creates
+the machine's [Secure Boot](../secure-boot.md) key: an RSA-2048 key that signs
+with RSASSA and SHA-256, under the storage primary of the seal's profile,
+whose only authorization is a value derived from the volume key
+(`derive(volume key, "adkos secure boot")`) and which does not
+count towards the TPM's lockout. The value is stored nowhere: `users` holds
+the volume key at setup, at a reseal and when it opens the disk, and keeps
+only the derived value. With it, `users` defines the TPM's release index
+again, written only with this key, writes the key list version and floor the
+loader enforced (read from `/sys/release`), and then seals. The volume
+header keeps the key's blob, pinned to that primary as a sealed blob is,
+beside the name of the writer it records and under the same MAC, so the key
+cannot be lost apart from the seal that needs it. The TPM also keeps the key
+as a persistent object at `0x8102ad01`: on every boot `users` reads its
+public area, and when the name it hashes to is the writer's it raises the
+release index, signs and certifies with that object without the blob;
+otherwise it loads the blob and makes it persistent again, and a TPM that
+refuses (`users secure boot key not persistent reason=...`) is used with
+the blob alone ([rollback](../tpm.md#rollback)). A header that records a writer but not its
+blob is of an older format and is refused (`users unavailable
+reason=older disk format: install again`). A reseal with the recovery code keeps that key
+when the TPM's storage primary is still the one the old seal pins and the
+TPM holds the release index written with the key the header records: it
+reads the index through an HMAC session salted to that primary, seals the
+new machine secret to the values the index holds and records the same key
+in the new header. A changed primary (a new or cleared TPM), a missing index
+or a read the TPM refuses as for another writer gets a new key; any other
+failure, such as a busy TPM, fails the reseal, which the next boot tries
+again. `users` prints a
+fingerprint of it, the first eight bytes of the SHA-256 of its modulus
+(`users secure boot key 0123456789abcdef certified`), and the TPM scenarios
+check that it stays the same on the same TPM and changes with a new one.
+When `/users/.secure-boot-certificate` does not hold this key's self-signed
+certificate yet ([Secure Boot](../secure-boot.md)), the key signs one
+(`TPM2_Sign` through a salted HMAC session, as the release index is
+written; the signature is taken only with the TPM's HMAC over its answer)
+and `users` keeps it there; a new key gets a new certificate. A kept
+certificate is checked to be byte for byte this key's, not its signature,
+since only `users` writes the authenticated volume. The key also signs the
+loader and the `PK`, `KEK` and `db` writes of
+[enrolment](../secure-boot.md#enrolment), and nothing else. A TPM may take many seconds to make an
+RSA key; it happens at setup and when the disk is sealed to a new or
+cleared TPM.
+
+Each sealed blob records a profile: the hash of its PCR bank, policy, session
+and names, and the AES key size of the storage primary that wraps it. When
+sealing, `users` asks the TPM for its allocated banks (`GetCapability`) and
+takes SHA-384 when a SHA-384 bank holds PCRs 4, 7, 12, 13, 14 and 15 and the loader's
+measurement reached it (PCR 12 is not zero there), otherwise SHA-256, which
+is all many PC TPMs allocate. The loader needs no choice of its own: it
+measures through the firmware's `HashLogExtendEvent`, which extends every
+active bank. The policy digest, the sealed object's and the primary's name
+algorithm, the session's salt (`KDFe`), key, HMACs and XOR mask (`KDFa`) all
+use that hash. The primary wraps with AES-256-CFB when `TestParms` accepts it;
+otherwise `users` keeps AES-128-CFB, which the TPM 2.0 PC profile requires
+of every TPM. The principle allows it because the key is fixed by the
+hardware and is never the only guard: the sealed secret is one factor of each
+disk slot and account, next to a password through Argon2id. `users` prints
+the choice on the console (`users sealed bank=sha384 aes=256`, or `aes=128`).
+On release `users` takes the profile from the blob and never asks the TPM
+again, so a device that answers for the TPM on a later boot cannot steer the
+release to a weaker bank or key. Changing the profile in the blob does not
+help either: the primary it names has another name than the one pinned, and
+the TPM checks the sealed object's policy digest and its parent's key. Only
+the first seal follows the TPM's answers, and a device answering for the TPM
+at that moment can offer a primary of its own and read the new secret
+(below). PCR 15 is capped in
+every bank among SHA-256 and SHA-384 that holds those five PCRs. The
+session's nonces are as long as its hash's digest. The boot counter's NV
+index keeps its SHA-256 name: it guards no secret, and changing it would
+refuse counters already defined. `users` reads it through a salted HMAC
+session to the primary the seal pins, after checking that primary's name,
+and keeps the value only when the answer's HMAC proves it came from the TPM,
+so a device answering for the TPM cannot give an older value without the
+machine secret (which an active attacker on the bus can still unseal, see
+[TPM hardening](../tpm.md#the-tpm-bus)).
+
+The secret crosses the bus encrypted. `users` unseals through a policy session
+salted with an ephemeral P-256 ECDH share against the storage primary
+(`KDFe`, then the session key by `KDFa`), with the encrypt attribute set, so
+the TPM masks its answer with a `KDFa` stream over the session key and both
+nonces (XOR parameter encryption, which the TPM 2.0 library recommends; a TPM
+without it refuses the session and the volume stays closed). The policy
+also requires `PolicyAuthValue`, so the TPM checks an HMAC of the unseal
+command under the session key, which covers the request to encrypt, and
+`users` checks the HMAC of the answer before decrypting it. When sealing,
+`users` appends the primary's name to the blob; before every unseal it refuses
+a blob without one or a primary whose name differs, so a device on the bus
+cannot stand in for the TPM's key. This closes passive sniffing of the bus and
+a device that answers for the TPM.
+
+The sealed object also has an auth value: a key derived from the disk
+secret (the password, or a server's secret), which `PolicyAuthValue`
+requires. `users` proves it by the HMAC of the unseal command, keyed with
+the session key and the auth value, so it never crosses the bus, and asks
+the TPM for the machine secret only once the secret is typed at the disk
+prompt; until then it checks only what it can without it (the boot has no
+options, and the TPM's primary is the pinned one). An active attacker on the
+bus of a discrete TPM, who can send commands of their own, therefore needs
+the disk secret too, and each wrong guess counts towards the TPM's
+dictionary-attack lockout (`TPM_RC_AUTH_FAIL`, which the shell shows as a
+wrong password). Each time it seals or releases, `users` checks that lockout:
+while the lockout hierarchy has no auth value, it sets the limit to 32 wrong
+values, one forgiven every ten minutes of TPM uptime, then gives the
+hierarchy a random auth value and forgets it (until the final volume keeps
+it, [the TPM's lockout auth](../volume.md#the-tpms-lockout-auth)), taking the change as done only
+with the TPM's HMAC over its answer, so no one can reset the count or raise
+the limits (`users lockout open reason=...` when that fails); a TPM whose
+lockout hierarchy already has an auth value keeps its own limits. The auth
+value keys the HMAC without its trailing zero bytes, as the TPM uses it. A TPM that was not
+shut down in order counts its next boot as one wrong value, which the limit
+leaves room for. `users` sends a command again when the TPM answers
+`TPM_RC_RETRY`, as it may while it records a failure. A recovery code typed
+at the disk prompt opens its slot without the TPM, so on that boot the
+machine secret stays sealed and the accounts unavailable (`users
+unavailable reason=opened by recovery code`). A volume header made before the
+installer, whose seal has no auth value or no release index, does not
+record the release index's writer, or holds a boot record of one digest of
+PCRs 4 and 7, is refused and left as it is (`users unavailable
+reason=older disk format: install again`): it is not converted in place, as
+[names](../naming.md) asks of every format, and the machine is installed again
+([installer](../installer.md#disks-made-before-the-installer)). A seal that
+does not parse is refused as a corrupt seal; the disk still opens with its
+recovery code (the shell asks for it as for a changed TPM, `tpm changed,
+type the recovery code`), and its accounts, bound to the machine secret it
+held, stay unavailable (`users unavailable reason=corrupt seal`). The session's ECDH
+secret comes from the kernel's generator, which without `RDSEED` and `RDRAND`
+waits for timing jitter (see Clock and entropy). Sealing goes through a
+salted HMAC session of the same kind with the decrypt attribute, so the new
+secret, the first parameter of `TPM2_Create`, crosses the bus masked with a
+`KDFa` stream over the session key and both nonces; the HMAC authorizes the
+primary's empty auth value, and `users` keeps the created object only when the
+answer's HMAC proves it came from the TPM. The Secure Boot key's auth value is
+sent the same way. A passive probe on the bus therefore sees neither; a device
+answering for the TPM when the primary is first created still can (the TPM
+bus row of [Known debt](../debt.md#known-debt)). The design for the rest of the
+bus and for rollback is in [TPM hardening](../tpm.md).
+
+P-256 is classical cryptography, which the [principles](../FOUNDATIONS.md#principles) treat as
+broken and accept only as an extra layer beside a post-quantum one: the salted
+session is such a layer, against probes on the bus, and not what keeps the
+disk safe. That guarantee comes from the disk key's slots, below: none opens
+with the TPM alone, so the disk needs a secret typed at boot as well.
+
+Volume key slots (`libs/vault`, `volume`; the format that replaces them is
+designed in [the final volume](../volume.md)): a header
+lists up to eight slots, each wrapping the same 512-bit volume key under one
+factor, so factors can be added or removed without encrypting the volume
+again. A slot is a kind, a version, a length and its payload; the kinds are a
+PIN with the TPM secret, a PIN on a machine without a TPM and the recovery
+code (which works without the TPM), and two reserved for later, a network key
+combined with the TPM secret and an escrow to an organization's key, which
+opens the volume and never an account, since no account key is derived from
+the volume key. No kind
+opens with the TPM alone, PINs need eight characters with letters and digits,
+and each factor goes through Argon2id outside the TPM, so a TPM whose attempt
+limit is bypassed still leaves an offline search. Kinds fix their algorithms
+in code and the caller gives the Argon2id cost, so the header names no
+parameter an attacker could weaken, and an HMAC-SHA512 under a key derived
+from the volume key covers the whole header: a changed, added or removed slot
+opens nothing. An older header of the same volume still verifies, so removing
+a slot does not revoke a factor from someone who kept a copy of that header;
+only a new volume key does. Slots of an unknown kind or version are skipped,
+so a later kind, such as one for a post-quantum TPM, needs no new format.
+
+`files` asks `users` for the volume key before mounting, with one call of the
+`volume` protocol of `idl/volume.adl` (`new` or `open`, then
+`advance` after an `open` checked against the boot counter, below). `users`
+owns the volume header and `files` stores it without reading it: one byte
+naming what sealed the machine secret (0 for nothing, on a machine without a
+TPM, whose blob is then empty; 1 for a TPM 2.0), the length of the sealed
+blob (two bytes, little-endian), the blob and the slot header
+(`volume::pack` and `volume::unpack`), at most `MAX_HEADER`, 3072 bytes. An
+unknown sealer, 0 with a blob or 1 without one is refused, and a sealing
+mechanism of another architecture (such as s390x Secure Execution) takes a new value
+without a new format. Eight PIN or recovery slots take 1103 bytes and a
+sealed blob at most 498, which leaves room for a network slot of about 1.2 KB
+in place of one of them; the eight-slot limit is the slot header's own. So
+`new` answers the key, the header and the epoch, and `open` takes the header.
+
+- a disk whose first sector starts with `adkos-scratch` is formatted
+  encrypted: `users` makes and seals a new machine secret, draws a random
+  volume key and builds a header with two slots, one for the disk secret
+  (with the TPM secret, or alone without a TPM) and one for a recovery code;
+  `files` writes the header area (`adkos-crypt4`, `libs/vault`'s `area`):
+  two copies of eight sectors (4 KiB each, enough for `MAX_HEADER`), each
+  with the magic, a NUL, a generation (four bytes), the header's length (two
+  bytes), the header and a SHA-384 checksum of all that. A new disk gets
+  both copies at generation 0, the second first, so a power loss leaves
+  either the scratch magic, which formats it again, or a whole copy. A
+  reader takes the copy with the highest generation among those whose
+  checksum holds, so a header will be replaced by writing over the older
+  copy alone and survive a power loss in the middle of the write; a disk
+  whose first copy is damaged is found by its second. The file system
+  lives from sector 16 on, every block encrypted with AES-256-XTS under
+  the volume key, with the block number as the tweak, and the volume is
+  sealed (format 6) under a second key derived from that one;
+- an encrypted disk is opened by sending the newest whole copy of the header
+  to `users`, which answers the key once a secret typed at the
+  shell opens one of its slots, and mounts only if it is sealed, so an
+  encrypted volume of format 5 or older is refused rather than read
+  unauthenticated;
+- a disk in an older format is refused (`files refused an encrypted volume
+  of an older format`) and left as it is, to be installed again:
+  `adkos-crypt3`, whose volume header does not name its sealer,
+  `adkos-crypt2`, with one copy of the header, and the first, `adkos-crypt`,
+  whose key came from the TPM alone. Each magic ends with a NUL, so none is
+  a prefix of another;
+- any other disk, a plain `adkfs` volume included, is skipped: every volume
+  is encrypted, so a disk swapped in, or a block driver that forges one,
+  cannot stand in for the encrypted disk. When no disk holds a volume,
+  `files` prints `files found no file system` and ends, which closes its
+  channel to `users`; `users` then leaves the disk closed (`users
+  unavailable reason=no storage`);
+- a volume that does not open once its key is asked for ends `files` the
+  same way, after one line that says why: it is damaged (`files cannot
+  mount the volume: it is damaged`), the disk failed to read or write it,
+  `users` refused the key, the disk could not be formatted, or the boot
+  counter could not be recorded or moved. `users` opens the disk only
+  once `files` serves the volume, so the shell answers the secret with
+  `error: no storage: the files service has ended; its last line says why`,
+  never `disk open`, and every later file command with that same line.
+
+While `files` waits for its answer, `users` serves the shell, which asks
+`disk` (`idl/account.adl`) once before it prints `shell ready`: `open` and
+`failed` need nothing.
+
+- `new`: the shell prints `new disk: type the first user's name`, the same
+  on every machine, and refuses an empty one. The person types a name and a
+  password, twice; the password is the disk secret (one secret, as FileVault does)
+  and must pass `volume::strong_pin` (eight characters with letters and
+  digits), and `setup` creates that first account with it, already claimed since
+  its own user typed the password, so the shell prints the account's recovery key
+  and the disk recovery code, both shown only then. `users` also sets up a
+  server, with an empty name: it makes a random 256-bit disk secret and
+  creates no account; the shell does not offer it, which the advanced
+  install will, with a disk PIN apart from the first user's password
+  ([installer](../installer.md#the-installer)).
+- `locked`: the shell prints `disk locked: type its password or recovery
+  code` and sends what is typed with `start`. `users` tries the PIN slot with
+  the TPM's secret, which it released when `files` asked, and, when the text
+  parses as a recovery code, the recovery slot; a server's secret is typed
+  the same way, in either case. A wrong secret answers `wrong password` and
+  the shell asks again; after three wrong attempts each one waits, doubling
+  from a second up to an hour, as account passwords do, counted in memory
+  since the disk is not open yet. When the TPM refuses the secret because it
+  changed (a new or cleared TPM, whose primary has another name, or whose
+  PCRs no longer match), the disk is in the current format and this boot is
+  the one the seal recorded, `start` answers `reseal` to whatever is typed.
+  Each seal records the bank and the values of PCRs 4 and 7 in the header,
+  authenticated with the volume key; `users` compares them with the current
+  values before it offers, and again after the recovery code opens the key,
+  so a new loader, other firmware or a forged record never leads to a new
+  seal. The one exception is the first boot after enrolling the machine's
+  own Secure Boot key: PCR 4 must still match, and the TPM-checked event
+  log must show Secure Boot on with that key's certificate as `PK`
+  ([Secure Boot](../secure-boot.md#enrolment)). A record made before PCR 4 was
+  kept apart has another length and never matches. The shell
+  then asks for the disk recovery code (`tpm changed: type the disk recovery
+  code; each user then needs their recovery key`) and a new disk password,
+  twice, refusing an empty one, and sends them with `reseal`. `users` opens
+  the recovery slot (a wrong code counts as a wrong disk secret), seals a new
+  machine secret to the TPM, builds a header with the same volume key, a slot
+  for the new password (or, for an empty one, a new server secret)
+  with that secret, and the recovery slot, and answers `open` with it. The
+  old password's slot is dropped, since it needs the old secret. When the TPM
+  still holds the boot counter, the volume is checked against it as on any
+  boot, so an older copy of the disk is refused; only a TPM without one, a
+  new or cleared TPM, defines a new counter, and the volume adopts its value
+  (`adopt`). `files` mounts the volume, records the adopted epoch, then
+  writes the header over the older copy of the header area (`files replaced
+  the volume header`), so a power loss before it leaves the old header,
+  which is sealed again on the next boot; a header it cannot write refuses
+  the disk for that boot. The shell prints `disk open and sealed again`. A
+  seal that is corrupt or from an earlier release, or a disk in the previous
+  format, which cannot take a new header, is not sealed again: the shell
+  prints `tpm changed, type the recovery code`, the recovery code opens the
+  disk unchecked against the boot counter, and the accounts stay unavailable
+  (`users unavailable reason=...`), as before. So whoever can write the disk
+  cannot make its owner seal it again and drop every account's binding.
+
+  Each account records a tag of the machine secret it is bound to (`machine`
+  in its directory, a key derived from the secret, which reveals nothing of
+  it), and its recovery key wraps its key alone, without the machine secret:
+  a recovery key is 160 random bits, so the machine secret adds nothing
+  against guessing it offline. An account whose tag names another machine
+  secret answers `tpm changed, type the recovery code` to its password, and
+  `recover` with its recovery key binds it to the new secret with a new
+  password. Accounts made before accounts recorded their tag keep a
+  recovery key bound to the old secret, and are lost when it changes.
+- `failed`: the disk could not be set up or opened (a refused volume, a TPM
+  error); the shell goes on without it. When `files` refuses a volume that
+  `users` opened before the boot counter moves (out of step, or not
+  sealed), it ends without sending `advance`, which closes its channel and
+  ends the wait of `users`, so neither waits for the other.
+
+Recovery codes and a server's secret are 32 random bytes shown as eight
+groups of eight lowercase hex digits, each followed by a check digit (Luhn
+mod 16 over the group, which catches any one wrong digit and any two swapped
+neighbours but `0` and `f`), joined by `-`: 79 characters. `volume::parse_code`
+accepts either case and refuses a code whose groups do not check; the
+recovery slot wraps the 32 bytes, so the code opens it however it is typed.
+Users created later get no disk slot, and changing the first user's password
+does not change the disk password ([Known debt](../debt.md#known-debt)).
+
+With a TPM, a sealed volume is also checked against a boot counter, so a
+whole copy of the disk put back from an earlier boot is refused. `users`
+keeps the counter at NV index `0x0180ad00`, defined under the owner
+hierarchy (with its empty password) when a volume is created: a TPM counter
+only grows, is read and moved with the index's empty password, and is never
+orderly, so a power loss cannot make it jump. Before using the index `users`
+reads its public area and refuses one with other attributes, which someone
+could have defined in its place; an index deleted and defined again starts
+above every value the old one held. `new` and `open` answer the counter's
+value (0 without a TPM), and a new volume records it as its epoch. On `open`,
+`files` refuses a volume whose epoch is neither the counter nor one more
+(`files refused a volume out of step with the boot counter`), records one more if
+it is not there yet, and only then asks `users` to `advance` the counter to
+it, so a power loss between the two leaves a volume one ahead, which the next
+boot accepts. A copy taken during one boot still mounts at the next boot,
+and not after it: the counter moves once per boot, not once per write.
+
+The shell talks to `users` over the `account` protocol of `idl/account.adl`,
+whose failures are a typed code that the shell prints as a short reason
+(`wrong password`, `locked`, `not found`), while `users` keeps the detailed
+one to itself:
+`new user <name>`, `unlock user <name>`, `lock user <name>`, `set user
+<name> password`, `unlock user <name> recovery`, `new user <name> recovery`
+(a new recovery key, proved by the password, replacing the old one) and
+`rm user <name>`, which asks for the name typed back first (the first
+spelling, `do /user/<name> create` and so on, still runs with a note),
+`set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
+after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
+unlock": its key stays in `users` until the user is removed or the system
+restarts, for background work, which has no reader yet) and `get
+/user/<name>/<file>`. Unlocking (and `recover` and `claim`, which unlock)
+answers a session: a new channel to `users` on which alone that user's files
+are read and written, by item name and with no user name, so who asks is the
+handle, not text anyone can type. The shell keeps one session at a time:
+unlocking another user, `lock` or removing the user closes it, and `users`
+then wipes that user's "only while unlocked" key. A file of any other user
+answers `locked`, whatever its class. The keys held and the sealing of
+files live in `adkos_vault::keyring` and `adkos_vault::items`, apart from the
+service's system calls, so host tests check them. Setting up the disk leaves the first
+user locked. Secrets never go on the command line: after
+`unlock`, `password` or `recover` the shell asks for the password, the old
+one or the recovery key, and every new password is asked for twice and
+refused when the two differ. Nothing typed at these prompts is echoed, and a
+`do` on a user is echoed only up to its action, so a password typed after it,
+or in its place, by mistake is not shown. `create` takes the owner's proof
+and nothing else: `users` makes the account with no password and no key,
+only a `pending` record that wraps a throwaway key under a one-use code
+(with the machine secret, as a password is), and the shell prints that
+code once (`first unlock code`). The owner gives it to the user, who types
+it at their first `unlock`; `users` answers `first unlock`, the shell asks
+the user for their own password, twice, and `claim` makes the account's
+key, wraps it under that password and a new recovery key, removes the
+`pending` record and unlocks. The shell prints that recovery key once, to
+the user alone, so the owner who created the account can neither open it
+nor read what it seals, and the one-use code opens nothing afterwards.
+Each of the three records that wrap an account's key (`key`, `recovery`,
+`pending`) starts with a format version byte (1), and its wrapping key is
+derived from the account's name and the record's kind
+(`<name>/<kind>/1`), so a copy of one record put in place of another, or
+under another account, opens nothing; a record of another version or size,
+as a cut write leaves it, answers `tampered` before any password is tried
+and counts no attempt (`adkos_vault::account`).
+`recover` uses the recovery key to set a new password. Every boot scenario without a TPM that mounts the scratch disk types its
+password and
+expects `users ok tpm=no`; the
+`keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
+`swtpm_setup`, except in
+CI, where every skipped scenario fails the run) attaches a
+`tpm-tis` backed by swtpm with SHA-256 and SHA-384 banks (allocated by
+`swtpm_setup` when the TPM is new) and boots one installed disk
+([installer](../installer.md)) in place of the ESP drive and scratch disk: the
+ESP image, base slot A holding the base and confirmed, an empty slot B, an
+empty staging partition and a blank data partition. A kept disk gets the ESP
+and base slot of the ESP directory again before each boot, so a scenario
+changes what boots as it did with the ESP drive. The scenario expects the
+measurement and a seal with `bank=sha384 aes=256`,
+answers the first boot's questions (a weak password is refused, then the
+first user is created with a strong one), expects an encrypted format and
+`users ok tpm=yes`, stores a note,
+locks, fails with a wrong password, unlocks, reads the note back, checks that
+the shell cannot read `/file/users`, hits the attempt limit, changes the
+password and unlocks with the new one, and checks that neither the note, the
+file system magic, the names, the passwords nor the disk recovery code reach
+the disk, nor the passwords the console, in clear text. It then boots the
+same disk again, where a wrong disk password is refused and the right one
+opens it, puts back a copy taken before that boot and expects the boot
+counter to refuse it, and boots with a new TPM (`reseals_to_a_new_tpm`),
+where the password is answered by the recovery prompt, which refuses the
+old password, the recovery code and a new password seal the disk to the new
+TPM, the account `dan`, made in the
+boot before, answers `tpm changed` until his recovery key binds it, and the
+next boot opens with the new password and unlocks `dan` with his. `users` creates each user's attempt counter with the user, records
+each attempt before it checks the password, and refuses the attempt when the
+counter cannot be written; `throttles_passwords_on_a_full_volume` fills the
+volume and still expects the attempt limit, and the right password afterwards.
+The time of the last failure is kept in memory for the last eight accounts
+that failed. Every other account waits from the latest time dropped from
+that list, or from the start of `users`, so failing on other accounts or
+restarting `users` never cuts a wait short (`adkos_vault::attempts`). This
+order lives in `adkos_vault::account`, apart from the service's system
+calls, so host tests check it on files in memory.
+
+### Sessions, the powerbox and confirmations
+
+The shell is the session: it holds the only channels to `files` and `users`,
+and every program it starts gets just the console and a channel back to the
+shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
+person picks one file under `/file` or `/user/<name>`, and the shell answers
+`get`, `set` and `write` from that child (`file` requests with an empty path)
+for that file only, and `map` too for a file under `/file`; for a file under
+`/user/<name>` it turns them into the `account` calls `get`, `set` and `write`
+on that user's session, only while it is the one unlocked, and `users` opens
+the sealed file, writes at the offset (at most its size, at most 256 bytes in
+all) and seals it again in the same class; any request that names a path, or
+comes from a child given no file,
+answers `Denied`. `shout`, an allowed test program of the scenarios build, tries another path, then
+reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
+`/file/shout.txt`, and the TPM scenario on an encrypted note.
+
+Creating and removing a user need a proof that `users` checks, not the
+shell: creating one takes the disk password or the disk recovery code (the
+machine's owner), and removing one also takes that user's own password. A
+server's disk secret, typed at every boot, is not enough. The shell asks
+for the proof without echoing it, reading it straight from the key channel, which only the keyboard
+and serial drivers can write. Wrong proofs are delayed like wrong passwords,
+and `users` logs each proof it checks as `users create|remove <name> proof
+accepted` or `refused reason=...`. `rm user <name>` deletes the user's files, key
+and counter and frees their blocks, which stay encrypted, and `rm /user/<name>/<file>` erases one
+file of the user unlocked.
+
+Not done yet: disk slots for users created after the first, disk secrets
+that can be changed, a recovery
+key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
+is not restarted, so its accounts stay closed until a reboot.

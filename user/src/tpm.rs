@@ -5,9 +5,14 @@
 //! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
 //! card answers
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{MAX_MESSAGE, Registers, clock, sleep};
+use adkos_gpt::installed::Mode;
+use adkos_tpm::genuine::{self, Checks, Proof, Refusal};
+use adkos_tpm::{certificate, manufacturers};
+
+use crate::{MAX_MESSAGE, Patience, Registers, sleep};
 
 /// Milliseconds a TPM may take to answer an ordinary command.
 pub const PATIENCE: u64 = 10_000;
@@ -129,13 +134,13 @@ impl Tpm {
         self.within(PATIENCE, ready)
     }
 
-    fn within(&self, patience: u64, ready: impl Fn(&Self) -> bool) -> Option<()> {
-        let deadline = clock().saturating_add(patience);
+    fn within(&self, limit: u64, ready: impl Fn(&Self) -> bool) -> Option<()> {
+        let mut patience = Patience::new(limit);
         loop {
             if ready(self) {
                 return Some(());
             }
-            if clock() >= deadline {
+            if patience.ran_out() {
                 return None;
             }
             sleep(1);
@@ -367,6 +372,140 @@ pub const fn may_be_a_chip(argument: u64) -> bool {
     argument & INTERFACE_BITS != ACPI_STARTED_TPM
 }
 
+/// The TPM holds no certificate for its endorsement key.
+pub const NO_CERTIFICATE: Failure = "no certificate";
+/// The TPM did not give its endorsement key's certificate as asked.
+pub const UNREADABLE_CERTIFICATE: Failure = "certificate unreadable";
+
+/// The certificate of the ECC P-256 endorsement key, read through `call`
+/// in pieces as large as the TPM gives, without any padding after it
+/// ([`certificate::without_padding`]), or why the TPM shows none. A
+/// failure of `call` itself, to talk to the TPM, is the outer error, so it
+/// never reads as a missing certificate.
+pub fn read_certificate(
+    mut call: impl FnMut(&[u8]) -> Result<Vec<u8>, Failure>,
+) -> Result<Result<Vec<u8>, Failure>, Failure> {
+    let Ok(buffer) = certificate::buffer_max(&call(&certificate::buffer_question())?) else {
+        return Ok(Err(UNREADABLE_CERTIFICATE));
+    };
+    let size = match certificate::stored_size(&call(&certificate::size_question())?) {
+        Ok(Some(size)) => size,
+        Ok(None) => return Ok(Err(NO_CERTIFICATE)),
+        Err(_) => return Ok(Err(UNREADABLE_CERTIFICATE)),
+    };
+    let mut der = Vec::with_capacity(usize::from(size));
+    for (offset, len) in certificate::pieces(size, buffer) {
+        let answer = call(&certificate::read_piece(offset, len))?;
+        let Ok(piece) = certificate::piece(&answer, len) else {
+            return Ok(Err(UNREADABLE_CERTIFICATE));
+        };
+        der.extend_from_slice(piece);
+    }
+    let kept = certificate::without_padding(&der).len();
+    der.truncate(kept);
+    Ok(Ok(der))
+}
+
+/// What the test mode's report says of the EK certificate `der`: whether
+/// it chains to the manufacturers' CAs (`proven` when `strict` takes it,
+/// `unproven` when only `no-iommu` and `unproven-tpm` do, or why none does), checked
+/// against the key it names, since test mode makes no EK, so it shows the
+/// chain and not that the TPM holds the key; and when it is not proven,
+/// the name of the CA that issued it ([`issuer_text`]), which says which
+/// CA the store may lack.
+#[must_use]
+pub fn chain_report(der: &[u8]) -> (Failure, Option<String>) {
+    let shown = genuine::certified_point(der).and_then(|point| {
+        genuine::check(der, &point, manufacturers::CAS, &[], Checks::AlsoUnproven)
+    });
+    let chain = match shown {
+        Ok(Proof::Proven) => return ("proven", None),
+        Ok(Proof::Unproven) => "unproven",
+        Err(refused) => refusal_reason(refused),
+    };
+    (chain, genuine::issuer_name(der).map(issuer_text))
+}
+
+/// A CA's `name`, as unverified text for the report: printable ASCII, at
+/// most 64 characters, and every digit as `#`. The name comes from a
+/// certificate whose chain failed, so anyone who can write the TPM's index
+/// chooses it, and a number in it could name one machine; a CA's family
+/// is enough to find it.
+#[must_use]
+pub fn issuer_text(name: &str) -> String {
+    name.chars()
+        .filter(|character| character.is_ascii_graphic() || *character == ' ')
+        .map(|character| {
+            if character.is_ascii_digit() {
+                '#'
+            } else {
+                character
+            }
+        })
+        .take(64)
+        .collect()
+}
+
+/// The code that may check the chain of a TPM's EK certificate in `mode`:
+/// only proved code in `strict`, and also code not proved yet in
+/// `no-iommu` and `unproven-tpm`, which give what security they can.
+#[must_use]
+pub const fn certificate_checks(mode: Mode) -> Checks {
+    match mode {
+        Mode::Strict => Checks::Proven,
+        Mode::NoIommu | Mode::UnprovenTpm => Checks::AlsoUnproven,
+    }
+}
+
+/// Why an EK certificate the check `refused` does not show a real TPM, as
+/// [`verdict`] reports it.
+#[must_use]
+pub const fn refusal_reason(refused: Refusal) -> Failure {
+    match refused {
+        Refusal::Malformed => "certificate malformed",
+        Refusal::OtherKey => "certificate of another key",
+        Refusal::NotForAnEk => "certificate not for a tpm",
+        Refusal::Unsupported => "certificate algorithm unsupported",
+        Refusal::Untrusted => "certificate untrusted",
+    }
+}
+
+/// The mode the TPM says the loader `measured` into PCR 13, once it is the
+/// mode the kernel says the loader `named`: the TPM's word alone is not
+/// enough, as a device answering for it on its bus could name a mode that
+/// takes an unproven TPM on a `strict` disk.
+pub fn installed_mode(measured: Mode, named: Option<Mode>) -> Result<Mode, Failure> {
+    match named {
+        Some(named) if named == measured => Ok(measured),
+        Some(_) => Err("mode not measured"),
+        None => Err("mode unknown"),
+    }
+}
+
+/// Whether a first seal may go to a TPM, in `mode`, once its EK
+/// certificate `shown` the [`Proof`] that it is a manufacturer's, or why it
+/// did not. Proved code's proof seals as is (`Ok(None)`). For a TPM that
+/// may be a chip of its own ([`may_be_a_chip`]), anything less refuses in
+/// `strict` with its reason (`Err`), since a device on the TPM's bus could
+/// be answering for it, and seals with that reason as a warning in
+/// `no-iommu` and `unproven-tpm` (`Ok(Some)`). A firmware TPM, with no bus
+/// to answer for it on, only warns.
+pub const fn verdict(
+    may_be_a_chip: bool,
+    mode: Mode,
+    shown: Result<Proof, Failure>,
+) -> Result<Option<Failure>, Failure> {
+    let reason = match shown {
+        Ok(Proof::Proven) => return Ok(None),
+        Ok(Proof::Unproven) => "unproven signature",
+        Err(reason) => reason,
+    };
+    match (may_be_a_chip, mode) {
+        (true, Mode::Strict) => Err(reason),
+        (true, Mode::NoIommu | Mode::UnprovenTpm) | (false, _) => Ok(Some(reason)),
+    }
+}
+
 /// Whether a CRB gave us locality 0, from its locality state and status
 /// registers: the status register's granted bit, or the state register
 /// valid with locality 0 assigned and active, which is all some firmware
@@ -387,7 +526,23 @@ fn crb_locality(state: u32, status: u32) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACPI_STARTED_TPM, CONTROL_SHIFT, CRB_TPM, FIFO_TPM, crb_locality, may_be_a_chip};
+    extern crate std;
+
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use adkos_gpt::installed::Mode;
+    use adkos_tpm::certificate;
+    use adkos_tpm::genuine::{Checks, Proof, Refusal};
+
+    use super::{
+        ACPI_STARTED_TPM, CONTROL_SHIFT, CRB_TPM, FIFO_TPM, certificate_checks, crb_locality,
+        installed_mode, may_be_a_chip, refusal_reason, verdict,
+    };
+    use super::{
+        Failure, NO_CERTIFICATE, UNREADABLE_CERTIFICATE, chain_report, issuer_text,
+        read_certificate,
+    };
 
     #[test]
     fn only_a_crb_started_through_acpi_is_inside_the_processor() {
@@ -410,5 +565,184 @@ mod tests {
         assert_eq!(crb_locality(0x02, 0), Err("locality-invalid"));
         assert_eq!(crb_locality(0x80, 0), Err("locality-unassigned"));
         assert_eq!(crb_locality(0x86, 0), Err("locality-other"));
+    }
+
+    #[test]
+    fn strict_seals_only_with_a_proven_certificate() {
+        assert_eq!(verdict(true, Mode::Strict, Ok(Proof::Proven)), Ok(None));
+        assert_eq!(
+            verdict(true, Mode::Strict, Ok(Proof::Unproven)),
+            Err("unproven signature")
+        );
+        assert_eq!(
+            verdict(true, Mode::Strict, Err("no certificate")),
+            Err("no certificate")
+        );
+        assert_eq!(certificate_checks(Mode::Strict), Checks::Proven);
+    }
+
+    #[test]
+    fn a_tpm_cannot_name_another_mode_than_the_loader() {
+        for named in Mode::ALL {
+            assert_eq!(installed_mode(named, Some(named)), Ok(named));
+            assert_eq!(installed_mode(named, None), Err("mode unknown"));
+            for measured in Mode::ALL.into_iter().filter(|&mode| mode != named) {
+                assert_eq!(
+                    installed_mode(measured, Some(named)),
+                    Err("mode not measured")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_modes_besides_strict_seal_with_a_warning_without_a_proven_certificate() {
+        for mode in [Mode::NoIommu, Mode::UnprovenTpm] {
+            assert_eq!(verdict(true, mode, Ok(Proof::Proven)), Ok(None));
+            assert_eq!(
+                verdict(true, mode, Ok(Proof::Unproven)),
+                Ok(Some("unproven signature"))
+            );
+            assert_eq!(
+                verdict(true, mode, Err("no endorsement key")),
+                Ok(Some("no endorsement key"))
+            );
+            assert_eq!(certificate_checks(mode), Checks::AlsoUnproven);
+        }
+    }
+
+    #[test]
+    fn a_firmware_tpm_only_warns_in_either_mode() {
+        for mode in Mode::ALL {
+            assert_eq!(verdict(false, mode, Ok(Proof::Proven)), Ok(None));
+            assert_eq!(
+                verdict(false, mode, Err("no endorsement key")),
+                Ok(Some("no endorsement key"))
+            );
+            assert_eq!(
+                verdict(false, mode, Ok(Proof::Unproven)),
+                Ok(Some("unproven signature"))
+            );
+        }
+    }
+
+    #[test]
+    fn every_refusal_has_a_reason_of_its_own() {
+        let reasons = [
+            Refusal::Malformed,
+            Refusal::OtherKey,
+            Refusal::NotForAnEk,
+            Refusal::Unsupported,
+            Refusal::Untrusted,
+        ]
+        .map(refusal_reason);
+        for (index, reason) in reasons.iter().enumerate() {
+            assert!(reasons[..index].iter().all(|other| other != reason));
+        }
+    }
+
+    #[test]
+    fn the_report_names_the_chain_and_a_masked_issuer() {
+        let ek = include_bytes!("../../libs/tpm/src/genuine/vectors/ek.bin");
+        assert_eq!(
+            chain_report(ek),
+            (
+                "certificate untrusted",
+                Some(String::from("Test Maker TPM ECC CA ##"))
+            )
+        );
+        assert_eq!(chain_report(&ek[1..]), ("certificate malformed", None));
+        let root = include_bytes!("../../libs/tpm/src/genuine/vectors/root.bin");
+        assert_eq!(chain_report(root).0, "certificate of another key");
+        let long = "SN 0123456789\n=\u{7f}".repeat(9);
+        let text = issuer_text(&long);
+        assert!(text.len() <= 64 && !text.chars().any(|c| c.is_ascii_digit() || c == '\n'));
+    }
+
+    /// A TPM that answers `answers` in turn, counting the commands it gets.
+    fn fake(answers: Vec<Vec<u8>>) -> impl FnMut(&[u8]) -> Result<Vec<u8>, Failure> {
+        let mut answers = answers.into_iter();
+        move |_| answers.next().ok_or("no answer")
+    }
+
+    fn answer(tag: u16, body: &[u8]) -> Vec<u8> {
+        let size = u32::try_from(body.len().saturating_add(10)).unwrap_or_default();
+        let mut answer = tag.to_be_bytes().to_vec();
+        answer.extend(size.to_be_bytes());
+        answer.extend([0; 4]);
+        answer.extend(body);
+        answer
+    }
+
+    fn buffer(bytes: u32) -> Vec<u8> {
+        let mut body = std::vec![0, 0, 0, 0, 6, 0, 0, 0, 1, 0, 0, 1, 0x2c];
+        body.extend(bytes.to_be_bytes());
+        answer(0x8001, &body)
+    }
+
+    fn size(stored: u16) -> Vec<u8> {
+        let mut public = certificate::INDEX.to_be_bytes().to_vec();
+        public.extend([0, 0x0b, 0x20, 0x06, 0, 0x02, 0, 0]);
+        public.extend(stored.to_be_bytes());
+        let mut body = u16::try_from(public.len())
+            .unwrap_or_default()
+            .to_be_bytes()
+            .to_vec();
+        body.extend(public);
+        body.extend([0, 2, 0, 0x0b]);
+        answer(0x8001, &body)
+    }
+
+    fn piece(bytes: &[u8]) -> Vec<u8> {
+        let len = u16::try_from(bytes.len()).unwrap_or_default();
+        let mut body = u32::from(len).saturating_add(2).to_be_bytes().to_vec();
+        body.extend(len.to_be_bytes());
+        body.extend(bytes);
+        body.extend([0, 0, 1, 0, 0]);
+        answer(0x8002, &body)
+    }
+
+    #[test]
+    fn reads_the_certificate_in_pieces_without_its_padding() {
+        let stored: Vec<u8> = [0x30, 0x81, 100]
+            .into_iter()
+            .chain(core::iter::repeat_n(7, 100))
+            .chain([0xff; 27])
+            .collect();
+        let answers = std::vec![
+            buffer(64),
+            size(130),
+            piece(&stored[..64]),
+            piece(&stored[64..128]),
+            piece(&stored[128..])
+        ];
+        assert_eq!(
+            read_certificate(fake(answers)),
+            Ok(Ok(stored[..103].to_vec()))
+        );
+    }
+
+    #[test]
+    fn says_why_there_is_no_certificate() {
+        assert_eq!(
+            read_certificate(fake(std::vec![buffer(1)])),
+            Ok(Err(UNREADABLE_CERTIFICATE))
+        );
+        let missing = answer(0x8001, &[]);
+        let mut missing = missing;
+        missing[6..10].copy_from_slice(&0x18b_u32.to_be_bytes());
+        assert_eq!(
+            read_certificate(fake(std::vec![buffer(64), missing])),
+            Ok(Err(NO_CERTIFICATE))
+        );
+        let short = std::vec![buffer(64), size(70), piece(&[0x30; 63])];
+        assert_eq!(
+            read_certificate(fake(short)),
+            Ok(Err(UNREADABLE_CERTIFICATE))
+        );
+        assert_eq!(
+            read_certificate(fake(std::vec![buffer(64)])),
+            Err("no answer")
+        );
     }
 }

@@ -1,9 +1,14 @@
-//! Attack: `fuzz vault_header`
+//! Attack: `fuzz vault_header`, `mutants libs/vault/src/*.rs`
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[expect(
+    unused_imports,
+    reason = "`vec!` is for cargo-mutants, which replaces a body that returns a `Vec` with one"
+)]
+#[macro_use]
 extern crate alloc;
 
 pub mod account;
@@ -16,7 +21,7 @@ pub mod volume;
 use alloc::vec::Vec;
 
 pub use adkos_crypto::Secret;
-use adkos_crypto::{Cost, TAG, argon2id, derive, open, seal};
+use adkos_crypto::{Argon2Refused, Cost, TAG, argon2id, derive, open, seal};
 
 pub const SALT: usize = 16;
 pub const NONCE: usize = 16;
@@ -37,6 +42,16 @@ pub const RECOVERY: usize = 20;
 
 pub type Key = [u8; KEY];
 
+/// Why a secret opened no key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The secret is wrong, or what it should open is damaged.
+    Wrong,
+    /// There was no memory to stretch the secret, so it was never checked:
+    /// it is neither right nor wrong, and is not an attempt.
+    NoMemory,
+}
+
 /// The key that wraps a user key, wiped when dropped like the stretched
 /// password and the machine secret it comes from.
 fn wrapping(
@@ -45,13 +60,14 @@ fn wrapping(
     machine: &[u8],
     salt: &[u8],
     cost: Cost,
-) -> Option<Secret<Key>> {
+) -> Result<Secret<Key>, Refused> {
     let mut stretched = Secret::new([0; 32]);
-    if !argon2id(password, salt, cost, stretched.expose_mut()) {
-        return None;
-    }
+    argon2id(password, salt, cost, stretched.expose_mut()).map_err(|refused| match refused {
+        Argon2Refused::NoMemory => Refused::NoMemory,
+        Argon2Refused::BadCost => Refused::Wrong,
+    })?;
     let secret = Secret::new([&stretched.expose()[..], machine].concat());
-    Some(Secret::new(derive(secret.expose(), salt, name.as_bytes())))
+    Ok(Secret::new(derive(secret.expose(), salt, name.as_bytes())))
 }
 
 fn split<const N: usize>(bytes: &[u8]) -> Option<([u8; N], &[u8])> {
@@ -70,7 +86,7 @@ pub fn wrap(
 ) -> Option<[u8; RECORD]> {
     let (salt, nonce) = random.split_at(SALT);
     let nonce: [u8; NONCE] = nonce.try_into().ok()?;
-    let wrapping = wrapping(name, password, machine, salt, cost)?;
+    let wrapping = wrapping(name, password, machine, salt, cost).ok()?;
     let mut wrapped = *key;
     let tag = seal(wrapping.expose(), &nonce, &mut wrapped);
     let mut record = [0; RECORD];
@@ -80,24 +96,41 @@ pub fn wrap(
     Some(record)
 }
 
-#[must_use]
+/// The key `record` wraps under `password` and `machine`.
+///
+/// # Errors
+///
+/// [`Refused::Wrong`] for a wrong password or a damaged record, and
+/// [`Refused::NoMemory`] when there was no memory to check the password.
 pub fn unlock(
     name: &str,
     password: &[u8],
     machine: &[u8],
     record: &[u8],
     cost: Cost,
-) -> Option<Secret<Key>> {
+) -> Result<Secret<Key>, Refused> {
+    let (salt, nonce, mut key, tag) = record_parts(record).ok_or(Refused::Wrong)?;
+    let wrap = wrapping(name, password, machine, &salt, cost)?;
+    if open(wrap.expose(), &nonce, key.expose_mut(), &tag) {
+        Ok(key)
+    } else {
+        Err(Refused::Wrong)
+    }
+}
+
+/// The salt, nonce, wrapped key and tag of a wrapped record.
+type RecordParts = ([u8; SALT], [u8; NONCE], Secret<Key>, [u8; TAG]);
+
+/// The parts of a wrapped `record`, when it has the size of one.
+fn record_parts(record: &[u8]) -> Option<RecordParts> {
     if record.len() != RECORD {
         return None;
     }
     let (salt, rest) = split::<SALT>(record)?;
     let (nonce, rest) = split::<NONCE>(rest)?;
     let (key, rest) = split::<KEY>(rest)?;
-    let mut key = Secret::new(key);
-    let tag: [u8; TAG] = rest.try_into().ok()?;
-    let wrap = wrapping(name, password, machine, &salt, cost)?;
-    open(wrap.expose(), &nonce, key.expose_mut(), &tag).then_some(key)
+    let tag = rest.try_into().ok()?;
+    Some((salt, nonce, Secret::new(key), tag))
 }
 
 #[must_use]

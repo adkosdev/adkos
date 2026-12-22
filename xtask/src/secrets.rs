@@ -89,7 +89,7 @@ fn lint_settings(workspace: &Path) -> Result<Vec<String>> {
 fn manifests(directory: &Path, workspace: &Path, found: &mut Vec<String>) -> Result {
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();
-        if path.is_dir() && !path.ends_with("target") {
+        if path.is_dir() && !crate::size::is_build_output(&path) {
             manifests(&path, workspace, found)?;
         } else if path.file_name().is_some_and(|name| name == "Cargo.toml") {
             found.push(path.strip_prefix(workspace)?.to_string_lossy().into_owned());

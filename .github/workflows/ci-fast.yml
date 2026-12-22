@@ -95,10 +95,23 @@ jobs:
           CARGO_HOME: ${{ runner.temp }}/empty-cargo-home
           XDG_CACHE_HOME: ${{ runner.temp }}/empty-cache
         run: .github/scripts/offline.sh cargo xtask vet
-      - if: github.event_name == 'pull_request'
-        run: cargo xtask semver --since "origin/$BASE"
+      # In the merge queue HEAD^1 is the entry ahead, so two entries that
+      # break the same API cannot both claim one new version.
+      - if: contains(fromJSON('["pull_request", "merge_group"]'), github.event_name)
+        run: cargo xtask semver --since "$SINCE"
         env:
-          BASE: ${{ github.base_ref }}
+          SINCE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD^1' }}
+      # Warns about Miri times a change lowers; only several runs may.
+      - if: contains(fromJSON('["pull_request", "merge_group"]'), github.event_name)
+        run: cargo xtask miri-times --since "$SINCE"
+        env:
+          SINCE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD^1' }}
+      # No limit joins the ones without extreme tests. In the queue HEAD^1 is
+      # the entry ahead.
+      - if: contains(fromJSON('["pull_request", "merge_group"]'), github.event_name)
+        run: cargo xtask limits --since "$SINCE"
+        env:
+          SINCE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD^1' }}
       - if: github.event_name == 'pull_request'
         run: cargo xtask age --since "origin/$BASE"
         env:

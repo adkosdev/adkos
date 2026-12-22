@@ -39,7 +39,8 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     ("boot/src/uefi.rs", 53, BOOTS),
     ("boot/src/usb.rs", 2, "scenario types_on_a_usb_keyboard"),
-    ("boot/src/x86_64.rs", 8, BOOTS),
+    ("boot/src/x86_64.rs", 7, BOOTS),
+    ("boot/src/x86_64/port.rs", 1, BOOTS),
     (
         "core/src/heap.rs",
         5,
@@ -57,7 +58,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         2,
         "scenario isolates_device_dma_with_an_iommu",
     ),
-    ("core/src/scheduler.rs", 10, CPUS),
+    ("core/src/scheduler.rs", 11, CPUS),
     ("core/src/screen.rs", 1, BOOTS),
     ("core/src/sync/lock.rs", 3, CPUS),
     ("core/src/user.rs", 5, PROGRAMS),
@@ -66,16 +67,16 @@ const LEDGER: &[(&str, usize, &str)] = &[
         6,
         "scenario uses_x2apic_when_the_cpu_has_it",
     ),
-    ("core/src/arch/x86_64/context.rs", 5, PROGRAMS),
+    ("core/src/arch/x86_64/context.rs", 4, PROGRAMS),
     ("core/src/arch/x86_64/entry.rs", 2, PROGRAMS),
     (
         "core/src/arch/x86_64/gdt.rs",
-        5,
+        2,
         "scenario stack_overflow_hits_the_guard_page",
     ),
     (
         "core/src/arch/x86_64/interrupts.rs",
-        6,
+        5,
         "scenario null_dereference_faults",
     ),
     (
@@ -88,16 +89,26 @@ const LEDGER: &[(&str, usize, &str)] = &[
         6,
         "scenario isolates_kernel_page_tables_on_intel",
     ),
-    ("core/src/arch/x86_64/mod.rs", 36, CPUS),
+    (
+        "core/src/arch/x86_64/entropy.rs",
+        2,
+        "scenario boots_with_memory_above_4_gib",
+    ),
+    ("core/src/arch/x86_64/mod.rs", 34, CPUS),
     ("core/src/arch/x86_64/port.rs", 7, BOOTS),
     ("core/src/arch/x86_64/serial.rs", 5, BOOTS),
-    ("core/src/arch/x86_64/smp.rs", 12, CPUS),
+    ("core/src/arch/x86_64/smp.rs", 6, CPUS),
     (
         "core/src/arch/x86_64/speculation.rs",
         8,
         "scenario runs_no_programs_on_a_cpu_without_branch_controls",
     ),
-    ("core/src/arch/x86_64/trampoline.rs", 6, CPUS),
+    (
+        "core/src/arch/x86_64/steal.rs",
+        1,
+        "scenario stays_idle_on_a_starved_host",
+    ),
+    ("core/src/arch/x86_64/trampoline.rs", 4, CPUS),
     (
         "core/src/arch/x86_64/user.rs",
         22,
@@ -105,15 +116,16 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     (
         "libs/heap/src/lib.rs",
-        9,
+        10,
         "libs/heap/src/tests.rs::runs_freed_out_of_order_merge_into_one",
     ),
     (
         "user/src/lib.rs",
-        19,
+        21,
         "user/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
     ),
-    ("user/src/arch/x86_64.rs", 6, PROGRAMS),
+    ("user/src/arch/x86_64.rs", 3, PROGRAMS),
+    ("user/src/bin/hello.rs", 1, PROGRAMS),
 ];
 
 const BOOTS: &str = "scenario boots_to_kernel_with_128_mib";
@@ -158,6 +170,8 @@ pub fn check(workspace: &Path) -> Result {
         problems.extend(test_problem(workspace, test).map(|problem| format!("{file}: {problem}")));
     }
     problems.extend(unforbidden_crates(workspace)?);
+    let listed: Vec<&str> = LEDGER.iter().map(|entry| entry.0).collect();
+    problems.extend(crate::unsafe_api::problems(workspace, &listed)?);
     println!("unsafe: {} files in the ledger", LEDGER.len());
     if problems.is_empty() {
         Ok(())

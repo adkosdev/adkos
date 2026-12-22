@@ -2,6 +2,8 @@
 //! data. The S-box is the Boyar–Peralta circuit run over the bits of every byte of the state at
 //! once.
 //!
+//! Crypto: ours: AES-256 and AES-128-CFB; ours: XTS mode
+//!
 //! Attack: pending AUD-1, replaced by audited libraries
 
 /// The round keys of AES-256: 14 rounds and the initial key.

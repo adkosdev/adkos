@@ -6,7 +6,7 @@
 //! take the SHA-256 digest to sign from here, have the TPM sign it with
 //! RSASSA-PKCS1-v1_5, then pass the signature back here.
 //!
-//! Attack: pending LF-11, mutants over the crate, every survivor killed
+//! Attack: `mutants libs/secure-boot/src/*.rs`
 
 use alloc::vec::Vec;
 

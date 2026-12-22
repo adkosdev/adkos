@@ -49,10 +49,32 @@ const USER_PROGRAMS: &[&str] = &[
     "files", "net", "echo", "xhci", "users", "shout", "fetch", "crowd", "stress", "selftest",
     "install",
 ];
+/// The programs of the boot archive: all of them for the boot scenarios,
+/// otherwise those an image that ships holds.
+fn archived_programs(scenarios: bool) -> impl Iterator<Item = &'static str> {
+    USER_PROGRAMS
+        .iter()
+        .copied()
+        .filter(move |name| scenarios || !SCENARIO_PROGRAMS.contains(name))
+}
+
+#[test]
+fn an_image_that_ships_holds_no_program_only_the_scenarios_run() {
+    let shipped: Vec<&str> = archived_programs(false).collect();
+    assert!(
+        SCENARIO_PROGRAMS
+            .iter()
+            .all(|name| USER_PROGRAMS.contains(name))
+    );
+    assert!(SCENARIO_PROGRAMS.iter().all(|name| !shipped.contains(name)));
+    assert!(!shipped.contains(&"echo"));
+    assert_eq!(archived_programs(true).count(), USER_PROGRAMS.len());
+}
+
 /// Programs only the boot scenarios run, left out of an image that ships.
-const SCENARIO_PROGRAMS: &[&str] = &["shout", "fetch", "crowd"];
+const SCENARIO_PROGRAMS: &[&str] = &["shout", "fetch", "crowd", "echo"];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
-    --cfg chacha20_backend=\"soft\"";
+    --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\"";
 
 struct Artifact {
     package: &'static str,
@@ -92,7 +114,7 @@ const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 /// 204 makes vanishingly rare.
 const SIGNING_FAILED: &str = "ML-DSA signing gave up on this message";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     Debug,
     Release,
@@ -609,18 +631,21 @@ fn initrd(
     if let Some((commit, tree)) = commit() {
         command.env("ADKOS_COMMIT", commit).env("ADKOS_TREE", tree);
     }
+    if scenarios {
+        crate::ek::check_test_ca()?;
+        command.args(["--features", "scenarios"]);
+    }
     run(command)?;
     let built = target.join(KERNEL.target).join(profile.cargo_directory());
-    let programs = USER_PROGRAMS
-        .iter()
-        .filter(|name| scenarios || !SCENARIO_PROGRAMS.contains(name))
-        .map(|name| Ok((*name, fs::read(built.join(name))?)))
+    let programs = archived_programs(scenarios)
+        .map(|name| Ok((name, fs::read(built.join(name))?)))
         .collect::<Result<Vec<_>>>()?;
     let files: Vec<(&str, &[u8])> = programs
         .iter()
         .map(|(name, data)| (*name, data.as_slice()))
         .collect();
-    Ok(adkos_initrd::archive(&files))
+    adkos_initrd::archive(&files)
+        .map_err(|error| format!("the initrd cannot hold the programs: {error:?}").into())
 }
 
 /// The commit the workspace is at, in 12 hex digits, and `clean` or

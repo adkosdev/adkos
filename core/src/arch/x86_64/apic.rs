@@ -1,6 +1,7 @@
-//! Attack: none, drives the processor or firmware state it set up itself
+//! Ports (2): the ACPI PM timer at the port the FADT gives, and the legacy PIC's two mask ports,
+//! written once so that it raises nothing.
 //!
-//! Size: at most 310 code lines
+//! Attack: none, drives the processor or firmware state it set up itself
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
@@ -13,7 +14,7 @@ use adkos_kernel::cores::legacy_smt_bits;
 use adkos_kernel::speculation::family;
 
 use super::gdt::MAX_CPUS;
-use super::interrupts::{SPURIOUS_VECTOR, TIMER_VECTOR};
+use super::interrupts::{RESCHEDULE_VECTOR, SPURIOUS_VECTOR, TIMER_VECTOR};
 use super::port::Port;
 use super::{AMD_VENDOR, INTEL_VENDOR, cpu, read_msr, write_msr};
 
@@ -40,6 +41,8 @@ const INTERRUPT_COMMAND_HIGH: u32 = 0x310;
 const DELIVERY_PENDING: u32 = 1 << 12;
 pub const INIT: u32 = 0x4500;
 pub const STARTUP: u32 = 0x4600;
+const ASSERT: u32 = 1 << 14;
+const NO_ID: u32 = u32::MAX;
 const SOFTWARE_ENABLE: u32 = 1 << 8;
 const MASKED: u32 = 1 << 16;
 const PERIODIC: u32 = 1 << 17;
@@ -54,10 +57,11 @@ static X2APIC: AtomicBool = AtomicBool::new(false);
 static REGISTERS: AtomicU64 = AtomicU64::new(0);
 static PERIOD: AtomicU32 = AtomicU32::new(0);
 static TICKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-static IDLE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+/// The local APIC ID of each CPU whose timer has started.
+static IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(NO_ID) }; MAX_CPUS];
 
 #[derive(Debug, Clone, Copy)]
-pub struct Timer {
+pub struct TimerSetup {
     pub apic: &'static str,
     pub clock: &'static str,
     pub input_hz: u32,
@@ -81,9 +85,7 @@ pub fn cpu_ticks(cpu: usize) -> u64 {
 )]
 pub extern "sysv64" fn tick(frame: *const u64) {
     TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
-    if crate::scheduler::idle() {
-        IDLE[cpu()].fetch_add(1, Ordering::Relaxed);
-    }
+    super::usage::tick(crate::scheduler::idle());
     write(END_OF_INTERRUPT, 0);
     if cpu() == 0 {
         crate::scheduler::expire(crate::clock());
@@ -94,19 +96,6 @@ pub extern "sysv64" fn tick(frame: *const u64) {
         crate::user::unmap_expired();
         crate::user::stop_if_killed();
     }
-}
-
-pub fn usage() -> (u64, u64) {
-    TICKS
-        .iter()
-        .zip(&IDLE)
-        .fold((0, 0), |(busy, idle), (ticks, idled)| {
-            let (ticks, idled) = (ticks.load(Ordering::Relaxed), idled.load(Ordering::Relaxed));
-            (
-                busy.saturating_add(ticks.saturating_sub(idled)),
-                idle.saturating_add(idled),
-            )
-        })
 }
 
 /// How many CPUs have ticked.
@@ -130,7 +119,7 @@ pub fn start_timer(
     hz: u32,
     pm_timer: Option<PmTimer>,
     counter_hz: Option<u64>,
-) -> Result<Timer, &'static str> {
+) -> Result<TimerSetup, &'static str> {
     mask_legacy_pic();
     let apic = enable(physical_offset)?;
     prepare();
@@ -144,8 +133,9 @@ pub fn start_timer(
         u32::try_from(period.max(1)).unwrap_or(u32::MAX),
         Ordering::Relaxed,
     );
+    super::usage::start(hz);
     start_periodic();
-    Ok(Timer {
+    Ok(TimerSetup {
         apic,
         clock,
         input_hz: per_calibration.saturating_mul(CALIBRATION_HZ),
@@ -160,11 +150,15 @@ pub fn start_local_timer() {
     };
     write_msr(APIC_BASE, read_msr(APIC_BASE) | GLOBAL_ENABLE | mode);
     prepare();
+    super::usage::start_this_cpu();
     start_periodic();
 }
 
 fn prepare() {
     write(SPURIOUS, SOFTWARE_ENABLE | u32::from(SPURIOUS_VECTOR));
+    if let Some(slot) = IDS.get(cpu()) {
+        slot.store(id(), Ordering::Relaxed);
+    }
     write(DIVIDE, DIVIDE_BY_16);
     write(TIMER, MASKED);
 }
@@ -253,6 +247,19 @@ pub fn send(destination: u32, command: u32) {
     }
 }
 
+/// Interrupts `cpu` with the reschedule vector, so that a halted CPU looks
+/// for a ready thread now instead of at its next timer tick. Does nothing
+/// for a CPU whose timer has not started.
+pub fn kick(cpu: usize) {
+    if let Some(id) = IDS
+        .get(cpu)
+        .map(|id| id.load(Ordering::Relaxed))
+        .filter(|&id| id != NO_ID)
+    {
+        send(id, ASSERT | u32::from(RESCHEDULE_VECTOR));
+    }
+}
+
 /// The physical address of this CPU's local APIC registers.
 pub fn base() -> u64 {
     read_msr(APIC_BASE) & BASE_ADDRESS
@@ -287,7 +294,7 @@ fn calibrate_with_pm_timer(timer: PmTimer) -> Option<u32> {
     )
 }
 
-/// Counts the timer's input against the time stamp counter, whose rate the loader measured, when
+/// Counts the timer's input against the time stamp counter, at the rate the kernel chose, when
 /// that rate holds: the CPU says its TSC is invariant, or a hypervisor runs it at a fixed rate.
 fn calibrate_with_counter(counter_hz: u64) -> Option<u32> {
     if !super::clock::steady() {
@@ -359,7 +366,7 @@ fn register(offset: u32) -> *mut u32 {
     )
 }
 
-pub fn wait_for_interrupt() {
+pub(super) fn wait_for_interrupt() {
     // SAFETY: interrupt handlers are installed; enabling interrupts only around `hlt` keeps the rest of the kernel uninterrupted.
-    unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) }
+    unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
 }
