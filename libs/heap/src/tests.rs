@@ -5,7 +5,7 @@ use core::ptr::NonNull;
 use std::alloc::{alloc_zeroed, dealloc};
 use std::vec::Vec;
 
-use super::{CHUNK_PAGES, Heap, PAGE, RETURN_PAGES, Run, Source};
+use super::{ARENA_MOST_PAGES, CHUNK_PAGES, Heap, PAGE, RETURN_PAGES, Run, Source};
 
 #[derive(Debug)]
 struct Pages {
@@ -315,4 +315,36 @@ fn releasing_a_failed_allocation_changes_nothing() {
     }
     assert!(heap.runs.is_null());
     assert!(heap.free.iter().all(|head| head.is_null()));
+}
+
+#[test]
+fn a_growing_heap_asks_for_wider_arenas_and_wastes_little() {
+    let mut heap = heap(usize::MAX);
+    let page = Layout::from_size_align(PAGE, 8).unwrap();
+    let mut used = 0;
+    let most = if cfg!(miri) { 200 } else { 10_000 };
+    while used < most {
+        assert!(!heap.allocate(page).is_null());
+        used += 1;
+        let held: usize = heap.source.given.iter().map(|&(_, pages)| pages).sum();
+        assert!(held <= (used + used / 3).max(used + CHUNK_PAGES), "{used}");
+    }
+    check_runs(&heap);
+    let widest = heap.source.given.iter().map(|&(_, pages)| pages).max();
+    if !cfg!(miri) {
+        assert_eq!(widest, Some(ARENA_MOST_PAGES));
+        assert!(heap.source.given.len() < 45, "{}", heap.source.given.len());
+    }
+}
+
+#[test]
+fn a_source_short_of_an_arena_still_gives_what_a_block_needs() {
+    let mut heap = heap(CHUNK_PAGES + 3);
+    let page = Layout::from_size_align(PAGE, 8).unwrap();
+    let small = Layout::from_size_align(16, 8).unwrap();
+    for _ in 0..CHUNK_PAGES + 3 {
+        assert!(!heap.allocate(page).is_null());
+    }
+    assert!(heap.allocate(page).is_null() && heap.allocate(small).is_null());
+    assert_eq!(heap.arenas, CHUNK_PAGES);
 }
