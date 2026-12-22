@@ -4,8 +4,9 @@
 //! refuses, and the machine would stop. The `xhci` driver takes its controller again when it
 //! starts, which then finds it already the system's. A controller's registers are only read or
 //! written where the firmware's memory map lists nothing and every bridge above it forwards, so a
-//! device that declares its registers on memory, an IOMMU unit's or another slot's registers
-//! cannot make the loader write there.
+//! device that declares its registers on memory, or one behind a PCI Express root port that
+//! declares them on an IOMMU unit or behind another port, cannot make the loader write there.
+//! What the bridges do not tell apart is in Known debt.
 //!
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
@@ -88,8 +89,9 @@ struct Registers<'a> {
 impl Registers<'_> {
     /// The address of the register at `offset`, unless it lies on a region the memory map lists
     /// as anything but device registers, such as memory, past the CPU's physical addresses or
-    /// outside the windows of a bridge above the controller. On a root bus other than 0, whose
-    /// root ports cannot be told from a forged bridge, no window is checked.
+    /// outside the windows of a bridge above the controller. Where no bridge on bus 0 leads to
+    /// the controller, no window is checked: on another root bus, its root ports cannot be told
+    /// from a forged bridge.
     fn at(&self, offset: u64) -> Option<u64> {
         let listed = self
             .map

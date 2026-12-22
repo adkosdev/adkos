@@ -47,8 +47,9 @@ pub enum Placement {
     Inside,
     /// Some bridge does not forward the whole range to the device.
     Outside,
-    /// No bridge on bus 0 leads to the device's bus: it hangs from another
-    /// root bus, or its bus number is made up.
+    /// No PCI-to-PCI bridge on bus 0 leads to the device's bus: it hangs from
+    /// another root bus, a `CardBus` bridge or a root port whose function 0 is
+    /// hidden, or its bus number is made up.
     OtherRoot,
 }
 
@@ -88,26 +89,30 @@ pub fn placement(
 }
 
 /// The first bridge on `bus` whose buses include `target`, and its secondary
-/// bus. Every function on `bus` is visited, those past a gap in a device's
-/// functions too. The secondary bus must lie above `bus`, so that walking
-/// down always ends.
+/// bus. Every function of a multifunction device is visited, those past a
+/// gap too. The secondary bus must lie above `bus`, so that walking down
+/// always ends.
 fn downstream(config: &mut impl FnMut(u16, u8) -> u32, bus: u8, target: u8) -> Option<(u16, u8)> {
-    (0..32_u16)
-        .flat_map(|device| (0..8).map(move |function| (device << 3 | function, function)))
-        .map(|(low, function)| (u16::from(bus) << 8 | low, function))
-        .find_map(|(source, function)| {
-            let first = source & !0x7;
-            let present = config(source, ID) & 0xffff != ABSENT
-                && (function == 0
-                    || config(first, ID) & 0xffff != ABSENT
-                        && config(first, HEADER) & MULTIFUNCTION != 0);
-            if !present || config(source, HEADER) & HEADER_LAYOUT != BRIDGE_LAYOUT {
-                return None;
+    for device in 0..32 {
+        let first = u16::from(bus) << 8 | device << 3;
+        if config(first, ID) & 0xffff == ABSENT {
+            continue;
+        }
+        let multifunction = config(first, HEADER) & MULTIFUNCTION != 0;
+        for function in 0..if multifunction { 8 } else { 1 } {
+            let source = first | function;
+            if config(source, ID) & 0xffff == ABSENT
+                || config(source, HEADER) & HEADER_LAYOUT != BRIDGE_LAYOUT
+            {
+                continue;
             }
             let [_, secondary, subordinate, _] = config(source, BUSES).to_le_bytes();
-            let leads = bus < secondary && (secondary..=subordinate).contains(&target);
-            leads.then_some((source, secondary))
-        })
+            if bus < secondary && (secondary..=subordinate).contains(&target) {
+                return Some((source, secondary));
+            }
+        }
+    }
+    None
 }
 
 /// Whether ports `base..=last` lie in the first 256 ports of one 1 KiB

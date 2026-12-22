@@ -113,6 +113,8 @@ exclude_re = [
     "^libs/pci/src/fields\\.rs:\\d+:(28|31|54): replace \\| with \\^ in io_window$",
     "^libs/pci/src/fields\\.rs:\\d+:41: replace \\| with \\^ in memory_window$",
     "^libs/pci/src/fields\\.rs:\\d+:(34|35): replace \\| with \\^ in prefetch_window$",
+    # pci: bus, device and function bits are disjoint.
+    "^libs/pci/src/lib\\.rs:\\d+:(32|41): replace \\| with \\^ in downstream$",
     # acpi: bus, device and function bits are disjoint in a valid PCI path.
     "^libs/acpi/src/lib\\.rs:\\d+:25: replace \\| with \\^ in source$",
     "^libs/acpi/src/lib\\.rs:\\d+:58: replace \\| with \\^ in source$",
