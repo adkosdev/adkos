@@ -796,7 +796,8 @@ const SANITIZERS: &[&str] = &["thread", "address"];
 /// asks for an impossible block on purpose and expects it to fail, not to
 /// abort the process, and kernel tests leak their fixtures to get `'static`
 /// data, so leaks are not checked. `xtask` is left out: it is build tooling
-/// that runs rustfmt and QEMU, not adkos code.
+/// that runs rustfmt and QEMU, not adkos code. So is the test of the stack
+/// Argon2id uses, which instrumented code takes more of than is wiped.
 fn sanitize() -> Result {
     let toolchain = nightly_toolchain();
     for sanitizer in SANITIZERS {
@@ -821,7 +822,8 @@ fn sanitize() -> Result {
                     .iter()
                     .filter(|package| **package != "xtask")
                     .flat_map(|package| ["--package", package]),
-            );
+            )
+            .args(["--", "--skip", "the_stack_argon2id_used"]);
         run(&mut test).map_err(|error| {
             format!(
                 "{error}\nif a tool is missing, sanitize needs: rustup toolchain install {toolchain} --component rust-src"
