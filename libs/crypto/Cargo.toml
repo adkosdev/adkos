@@ -10,6 +10,8 @@ publish.workspace = true
 ignored = ["adkos-crypto"]
 
 [dependencies]
+aes.workspace = true
+cfb-mode.workspace = true
 argon2.workspace = true
 zeroize.workspace = true
 adkos-sign.workspace = true

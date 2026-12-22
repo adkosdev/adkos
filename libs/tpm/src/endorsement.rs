@@ -8,7 +8,7 @@
 //! the TPM can make an EK of its own. That check is not made yet; it belongs
 //! where [`endorsement_primary`] answers the EK.
 //!
-//! Crypto: ours: AES-256 and AES-128-CFB; wraps adkos-crypto
+//! Crypto: wraps adkos-crypto
 //!
 //! Attack: pending COB-6, mutants over the crate, every survivor killed
 
@@ -117,8 +117,8 @@ pub fn make_credential(
     let (share, seed) = kdfe(EK_HASH, b"IDENTITY\0", ephemeral, ek_point)?;
     let key = kdfa(EK_HASH, &seed, b"STORAGE", object_name, &[], KEY_BYTES);
     let key: [u8; KEY_BYTES] = key.try_into().ok()?;
-    let identity = Command(Vec::new()).sized(credential).0;
-    let encrypted = cfb_encrypt(&key, identity);
+    let mut encrypted = Command(Vec::new()).sized(credential).0;
+    adkos_crypto::aes128_cfb_encrypt(&key, &mut encrypted);
     let hmac_key = kdfa(EK_HASH, &seed, b"INTEGRITY", &[], &[], EK_HASH.size());
     let outer = hmac(EK_HASH, &hmac_key, &[&encrypted, object_name]);
     let id_object = Command(Vec::new()).sized(&outer).bytes(&encrypted).0;
@@ -127,20 +127,6 @@ pub fn make_credential(
         .sized(&share[32..])
         .0;
     Some((id_object, secret))
-}
-
-/// AES-128 in CFB mode with a zero IV, as the TPM wraps a credential.
-fn cfb_encrypt(key: &[u8; KEY_BYTES], mut data: Vec<u8>) -> Vec<u8> {
-    let cipher = adkos_crypto::Aes128::new(key);
-    let mut register = [0; 16];
-    for block in data.chunks_mut(16) {
-        let stream = cipher.encrypt(&register);
-        for ((byte, mask), next) in block.iter_mut().zip(stream).zip(register.iter_mut()) {
-            *byte ^= mask;
-            *next = *byte;
-        }
-    }
-    data
 }
 
 /// `TPM2_ActivateCredential` of the object at `object`, authorized with its
