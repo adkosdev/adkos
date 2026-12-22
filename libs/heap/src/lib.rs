@@ -9,14 +9,16 @@ pub const PAGE: usize = 4096;
 const SMALLEST: usize = 16;
 const CLASSES: usize = 8;
 const LARGEST: usize = SMALLEST << (CLASSES - 1);
-const CHUNK_PAGES: usize = 16;
+const CHUNK_PAGES: usize = 8;
 const RETURN_PAGES: usize = 16;
-/// Small blocks take pages from the source in arenas of one part in this
-/// many of the pages all arenas before it hold, so that a growing heap makes
-/// few requests, each of which costs page tables of its own.
+/// Blocks of fewer than `RETURN_PAGES` share arenas, each of one part in this
+/// many of the pages those before it took, so that a growing heap makes few
+/// requests, each of which costs page tables of its own.
 const ARENA_SHARE: usize = 4;
-/// The widest arena: one large page.
-const ARENA_MOST_PAGES: usize = 512;
+/// The narrowest and the widest arena, the widest below the 512 pages of a
+/// large page, whose pieces the kernel does not take back.
+const ARENA_LEAST_PAGES: usize = 16;
+const ARENA_MOST_PAGES: usize = 256;
 
 /// Where the heap gets its pages and gives them back.
 ///
@@ -42,7 +44,7 @@ pub struct Heap<S> {
     source: S,
     free: [*mut u8; CLASSES],
     runs: *mut u8,
-    /// The pages of all arenas.
+    /// Pages taken for arenas since the source last refused one.
     arenas: usize,
 }
 
@@ -214,25 +216,24 @@ impl<S: Source> Heap<S> {
         self.grow(count).map_or(ptr::null_mut(), NonNull::as_ptr)
     }
 
-    /// `count` pages from the source: few of them come from a new arena, if
-    /// the source has room for one, whose other pages stay free.
+    /// `count` pages from the source. A small count comes from a new arena,
+    /// whose other pages stay free, if the source has room for one.
     fn grow(&mut self, count: usize) -> Option<NonNull<u8>> {
-        if count > CHUNK_PAGES {
+        if count >= RETURN_PAGES {
             return self.source.pages(count);
         }
-        let arena = (self.arenas / ARENA_SHARE).clamp(CHUNK_PAGES, ARENA_MOST_PAGES);
+        let arena = (self.arenas / ARENA_SHARE).clamp(ARENA_LEAST_PAGES, ARENA_MOST_PAGES);
         let Some(block) = self.source.pages(arena) else {
-            return (arena > count).then(|| self.source.pages(count)).flatten();
+            self.arenas = 0;
+            return self.source.pages(count);
         };
         self.arenas = self.arenas.saturating_add(arena);
-        if arena > count {
-            // SAFETY: the source just gave `arena` fresh pages, of which those past `count` are used by no one.
-            unsafe {
-                self.keep(
-                    block.add(count.saturating_mul(PAGE)),
-                    arena.saturating_sub(count),
-                );
-            }
+        // SAFETY: the source just gave `arena` fresh pages, more than `count`, and no one uses those past `count`.
+        unsafe {
+            self.keep(
+                block.add(count.saturating_mul(PAGE)),
+                arena.saturating_sub(count),
+            );
         }
         Some(block)
     }
