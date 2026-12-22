@@ -882,64 +882,56 @@ impl Registers {
         self.len
     }
 
-    fn register(&self, offset: usize) -> Option<*mut u32> {
-        (offset.is_multiple_of(4) && offset.checked_add(4)? <= self.len)
-            .then(|| self.base.wrapping_add(offset / 4))
+    /// The register of type `T` at `offset`, if it is aligned and lies
+    /// inside the mapping.
+    fn at<T>(&self, offset: usize) -> Option<*mut T> {
+        let size = size_of::<T>();
+        (offset.is_multiple_of(size) && offset.checked_add(size)? <= self.len)
+            .then(|| self.base.cast::<u8>().wrapping_add(offset).cast::<T>())
     }
 
-    fn half(&self, offset: usize) -> Option<*mut u16> {
-        (offset.is_multiple_of(2) && offset.checked_add(2)? <= self.len)
-            .then(|| self.base.cast::<u16>().wrapping_add(offset / 2))
+    /// Reads a register of one of the widths below, or none outside the
+    /// mapping.
+    fn load<T: Copy>(&self, offset: usize) -> Option<T> {
+        let register = self.at::<T>(offset)?;
+        // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the register is aligned and in bounds.
+        Some(unsafe { register.read_volatile() })
     }
 
-    fn byte(&self, offset: usize) -> Option<*mut u8> {
-        (offset < self.len).then(|| self.base.cast::<u8>().wrapping_add(offset))
+    fn store<T>(&mut self, offset: usize, value: T) {
+        if let Some(register) = self.at::<T>(offset) {
+            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the register is aligned and in bounds.
+            unsafe { register.write_volatile(value) };
+        }
     }
 
     #[must_use]
     pub fn read_byte(&self, offset: usize) -> u8 {
-        // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is in bounds.
-        self.byte(offset)
-            .map_or(u8::MAX, |register| unsafe { register.read_volatile() })
+        self.load::<u8>(offset).unwrap_or(u8::MAX)
     }
 
     pub fn write_byte(&mut self, offset: usize, value: u8) {
-        if let Some(register) = self.byte(offset) {
-            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is in bounds.
-            unsafe { register.write_volatile(value) };
-        }
+        self.store(offset, value);
     }
 
     /// The little-endian 16-bit register at `offset`.
     #[must_use]
     pub fn read_u16(&self, offset: usize) -> u16 {
-        self.half(offset).map_or(u16::MAX, |register| {
-            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
-            u16::from_le(unsafe { register.read_volatile() })
-        })
+        self.load::<u16>(offset).map_or(u16::MAX, u16::from_le)
     }
 
     pub fn write_u16(&mut self, offset: usize, value: u16) {
-        if let Some(register) = self.half(offset) {
-            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
-            unsafe { register.write_volatile(value.to_le()) };
-        }
+        self.store(offset, value.to_le());
     }
 
     /// The little-endian 32-bit register at `offset`.
     #[must_use]
     pub fn read(&self, offset: usize) -> u32 {
-        self.register(offset).map_or(u32::MAX, |register| {
-            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
-            u32::from_le(unsafe { register.read_volatile() })
-        })
+        self.load::<u32>(offset).map_or(u32::MAX, u32::from_le)
     }
 
     pub fn write(&mut self, offset: usize, value: u32) {
-        if let Some(register) = self.register(offset) {
-            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
-            unsafe { register.write_volatile(value.to_le()) };
-        }
+        self.store(offset, value.to_le());
     }
 }
 

@@ -69,7 +69,7 @@ pub fn route_legacy(line: u8, owner: u32) -> Option<u8> {
         let Some(window) = crate::map_register_page(controller.address) else {
             continue;
         };
-        let apic = IoApic(with_exposed_provenance_mut(window as usize));
+        let apic = IoApic(with_exposed_provenance_mut(window.address() as usize));
         let Some(redirection) = controller.redirection(apic.read(VERSION_REGISTER), route.gsi)
         else {
             continue;
