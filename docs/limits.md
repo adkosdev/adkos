@@ -13,6 +13,11 @@ processes, and it works again once the load falls. Tests that take long
 (millions of operations) are `#[ignore]`d and named `extreme_*`; they run in
 the nightly pass.
 
+`cargo xtask limits-mutants`, also nightly, checks that a row's tests see
+the limit being broken: it makes the code (not the tests) use twice each
+tested limit in turn, and fails unless the row's host tests then fail or a
+compile-time check refuses the build.
+
 `cargo xtask limits`, part of `ci-fast`, fails when:
 
 - a constant of `kernel`, `core`, `libs`, `user` or `boot` whose name marks
@@ -128,7 +133,7 @@ counts in [Known debt](debt.md#known-debt).
 | Milliseconds a block transfer may take | `user/src/bin/block.rs::LIMIT` | Not tested yet |
 | Milliseconds a block cache flush may take | `user/src/bin/block.rs::FLUSH_LIMIT` | Not tested yet |
 | Milliseconds a virtio device may take to reset | `user/src/virtio.rs::RESET_LIMIT` | `user/src/virtio/tests.rs::a_reset_wait_ends_at_its_limit_and_counts_a_clock_jump_as_one_step` |
-| Capabilities a virtio driver walks in its device's configuration | `user/src/virtio.rs::MAX_CAPABILITIES` | `user/src/virtio/tests.rs::every_list_without_a_loop_fits_in_the_walk`, `user/src/virtio/tests.rs::a_list_that_loops_or_points_past_the_end_finds_nothing` |
+| Capabilities a virtio driver walks in its device's configuration | `user/src/virtio.rs::MAX_CAPABILITIES` | `user/src/virtio/tests.rs::a_list_that_loops_is_walked_at_most_its_limit`, `user/src/virtio/tests.rs::every_list_without_a_loop_fits_in_the_walk`, `user/src/virtio/tests.rs::a_list_that_loops_or_points_past_the_end_finds_nothing` |
 | Milliseconds an NVMe command may take | `user/src/bin/nvme.rs::LIMIT` | Not tested yet |
 | Milliseconds an NVMe cache flush may take | `user/src/bin/nvme.rs::FLUSH_LIMIT` | Not tested yet |
 | Milliseconds an AHCI command may take | `user/src/bin/ahci.rs::LIMIT` | Not tested yet |

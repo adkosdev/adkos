@@ -15,7 +15,7 @@ use adkos_iommu::{DmaRules, Hardware};
 use adkos_kernel::process::{Error, Pci};
 use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 
-use crate::arch::{self, Arch, IommuEngine as Engine, Timer};
+use crate::arch::{self, Arch, Cpu, IommuEngine as Engine, Timer};
 use crate::sync::SpinLock;
 
 const PROBE_SOURCE: u64 = 0x80;
@@ -569,7 +569,7 @@ pub fn probe(
             if finished() || Arch::ticks() >= deadline {
                 break;
             }
-            arch::wait_for_interrupt();
+            Arch::wait_for_interrupt();
         }
         finished()
     };

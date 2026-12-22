@@ -55,12 +55,12 @@ fn a_list_that_loops_or_points_past_the_end_finds_nothing() {
 
 #[test]
 fn a_reset_wait_ends_at_its_limit_and_counts_a_clock_jump_as_one_step() {
-    let mut steady = crate::Patience::starting(RESET_LIMIT, 0);
+    let mut steady = reset_patience(0);
     for now in (1..RESET_LIMIT).step_by(50) {
         assert!(!steady.ran_out_at(now), "ended at {now}");
     }
     assert!(steady.ran_out_at(RESET_LIMIT));
-    let mut jumped = crate::Patience::starting(RESET_LIMIT, 0);
+    let mut jumped = reset_patience(0);
     let mut now = 1_000_000;
     let mut looks = 0;
     while !jumped.ran_out_at(now) {
@@ -72,4 +72,61 @@ fn a_reset_wait_ends_at_its_limit_and_counts_a_clock_jump_as_one_step() {
         looks < RESET_LIMIT / 100,
         "the jump counted as more than one step"
     );
+}
+
+/// A capability list that loops, whose header of the wanted kind is read
+/// only as the `wanted`-th header.
+fn endless_walk(wanted: usize) -> Option<(usize, Region)> {
+    let plain = [
+        VENDOR_SPECIFIC,
+        0x40,
+        0,
+        COMMON,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let found = [
+        VENDOR_SPECIFIC,
+        0x40,
+        0,
+        DEVICE,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut read = 0_usize;
+    walk(0x40, DEVICE, |_| {
+        read = read.saturating_add(1);
+        Some(if read == wanted {
+            &found[..]
+        } else {
+            &plain[..]
+        })
+    })
+}
+
+#[test]
+fn a_list_that_loops_is_walked_at_most_its_limit() {
+    assert!(endless_walk(MAX_CAPABILITIES).is_some());
+    assert!(endless_walk(MAX_CAPABILITIES + 1).is_none());
+    assert!(endless_walk(usize::MAX).is_none());
 }

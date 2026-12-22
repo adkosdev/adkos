@@ -13,8 +13,8 @@ use std::path::Path;
 
 use crate::{Result, age, guarantees};
 
-const TABLE: &str = "docs/limits.md";
-const SOURCES: &[&str] = &["kernel", "core", "libs", "user", "boot"];
+pub(crate) const TABLE: &str = "docs/limits.md";
+pub(crate) const SOURCES: &[&str] = &["kernel", "core", "libs", "user", "boot"];
 const NOT_LIMITS: &str = "## Not limits";
 const NOT_TESTED: &str = "Not tested yet";
 /// What an absurd value looks like in a test: a type's largest value, or
@@ -22,9 +22,9 @@ const NOT_TESTED: &str = "Not tested yet";
 const ABSURD: &[&str] = &["::MAX", "_000_000"];
 
 #[derive(Debug, PartialEq, Eq)]
-struct Row {
-    constant: String,
-    tests: Option<Vec<String>>,
+pub(crate) struct Row {
+    pub(crate) constant: String,
+    pub(crate) tests: Option<Vec<String>>,
 }
 
 pub fn check(workspace: &Path) -> Result {
@@ -88,7 +88,7 @@ fn newly_untested(before: &[Row], now: &[Row]) -> Vec<String> {
 }
 
 /// The rows of the tables, and the constants listed as no limits.
-fn parse(table: &str) -> (Vec<Row>, Vec<String>) {
+pub(crate) fn parse(table: &str) -> (Vec<Row>, Vec<String>) {
     let mut rows = Vec::new();
     let mut not_limits = Vec::new();
     let mut in_not_limits = false;
@@ -232,7 +232,7 @@ fn limit_constants(workspace: &Path) -> Result<Vec<String>> {
 
 /// The lines of `source` before its inline test module: a `mod … {` at
 /// column 0 whose attributes hold `#[cfg(test)]`.
-fn non_test_lines(source: &str) -> Vec<&str> {
+pub(crate) fn non_test_lines(source: &str) -> Vec<&str> {
     let lines: Vec<&str> = source.lines().collect();
     let end = (0..lines.len())
         .find(|&index| {
@@ -251,7 +251,7 @@ fn non_test_lines(source: &str) -> Vec<&str> {
 }
 
 /// The `.rs` files under `directory`, leaving out test files and folders.
-fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let is_test = |file: &std::path::PathBuf| {
         file.strip_prefix(directory)
             .unwrap_or(file)
@@ -264,7 +264,7 @@ fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
 }
 
 /// The name a line declares as a constant, if it declares one.
-fn declared_constant(line: &str) -> Option<&str> {
+pub(crate) fn declared_constant(line: &str) -> Option<&str> {
     let line = line.trim_start();
     let line = match line.strip_prefix("pub") {
         Some(rest) => rest.trim_start_matches(|c| c != ' ').trim_start(),

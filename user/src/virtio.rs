@@ -10,7 +10,7 @@
 
 use adkos_abi::CONFIG_BYTES;
 
-use super::{Dma, Error, Patience, Registers, barrier, read_record, yield_now};
+use super::{Dma, Error, Patience, Registers, barrier, clock, read_record, yield_now};
 
 pub const NEXT: u16 = 1;
 pub const DEVICE_WRITES: u16 = 2;
@@ -109,9 +109,22 @@ fn capability(config: &[u8; CONFIG_BYTES], kind: u8) -> Option<(usize, Region)> 
     if config[STATUS_REGISTER] & HAS_CAPABILITIES == 0 {
         return None;
     }
-    let mut at = usize::from(config[CAPABILITY_POINTER] & 0xfc);
+    let first = usize::from(config[CAPABILITY_POINTER] & 0xfc);
+    walk(first, kind, |at| {
+        config.get(at..at.checked_add(16)?).filter(|_| at >= 0x40)
+    })
+}
+
+/// Follows the capability list from `at`, reading each 16-byte header with
+/// `header_at`, for at most `MAX_CAPABILITIES` headers, so a list that loops
+/// ends.
+fn walk<'a>(
+    mut at: usize,
+    kind: u8,
+    mut header_at: impl FnMut(usize) -> Option<&'a [u8]>,
+) -> Option<(usize, Region)> {
     for _ in 0..MAX_CAPABILITIES {
-        let header = config.get(at..at.checked_add(16)?).filter(|_| at >= 0x40)?;
+        let header = header_at(at)?;
         if header.first() == Some(&VENDOR_SPECIFIC) && header.get(3) == Some(&kind) {
             let region = Region {
                 bar: *header.get(4)?,
@@ -204,7 +217,7 @@ impl Device {
     /// longer touches the memory it was given.
     pub fn reset(&mut self) -> Result<(), Error> {
         self.set_status(0);
-        let mut patience = Patience::new(RESET_LIMIT);
+        let mut patience = reset_patience(clock());
         while self.status() != 0 {
             if patience.ran_out() {
                 return Err(Error::TimedOut);
@@ -399,6 +412,11 @@ fn notify_at(device: &Device, offset: u16) -> Result<usize, Error> {
     (within.saturating_add(2) <= area.len && at.is_multiple_of(2))
         .then_some(at)
         .ok_or(Error::BadAddress)
+}
+
+/// How long a reset may take, counted from the clock reading `now`.
+const fn reset_patience(now: u64) -> Patience {
+    Patience::starting(RESET_LIMIT, now)
 }
 
 #[cfg(test)]
