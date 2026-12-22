@@ -95,6 +95,11 @@ impl Hardware for Fake {
     }
 
     fn write(&mut self, offset: u32, value: u64, _: bool) {
+        let running = self.read(CONTROL, true) & ENABLE != 0;
+        assert!(
+            !(running && [EXCLUSION_BASE, EXCLUSION_LIMIT].contains(&offset)),
+            "the exclusion range changes only while the unit is off"
+        );
         self.registers.insert(offset, value);
         if offset == COMMAND_HEAD {
             self.head = value;
@@ -212,6 +217,7 @@ fn an_exclusion_range_the_firmware_left_on_opens_no_memory() {
     assert_eq!(fake.translate(0x0018, 0x20_1000), Some(0x20_1000));
     iommu.enable(&mut fake).unwrap();
     assert_eq!(fake.translate(0x0018, 0x20_1000), None);
+    assert_eq!(fake.registers[&EXCLUSION_LIMIT], 0);
 }
 
 #[test]
