@@ -1,7 +1,8 @@
 //! What the night has left of disk and memory. A runner that runs out of
 //! either is stopped without a word, so the night says what is free as each
 //! stage starts, and again every minute while either is low, in lines that
-//! are also annotations of the run, which outlive a runner that is lost.
+//! are also annotations of the run, so that a runner that is lost, and
+//! leaves no log, may still show how far the night got.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,10 +47,9 @@ pub fn watch(directory: PathBuf) {
 }
 
 /// Prints `text` as a line of the night and, on GitHub Actions, also as an
-/// annotation of `level` (`notice` or `warning`). The runner sends an
-/// annotation to the page of the run as it is printed, while the log is only
-/// kept when the job ends: a runner that is lost leaves no log, and the
-/// annotations are what is left to say how far the night got.
+/// annotation of `level` (`notice` or `warning`), for the night whose
+/// runner is lost and leaves no log. `text` is one line without `%`.
+/// GitHub shows the first ten annotations of a level in a step.
 pub fn say(level: &str, text: &str) {
     eprintln!("nightly: {text}");
     if std::env::var_os("GITHUB_ACTIONS").is_some() {

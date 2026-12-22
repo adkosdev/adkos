@@ -151,10 +151,11 @@ A runner that runs out of disk or memory is stopped without a word,
 so the night says how much of each is free as every stage starts, and again
 every minute while either is under 2 GiB. On GitHub Actions each of those
 lines is also an annotation of the run (`nightly`, a notice for a stage
-that starts and a warning for little room): the log of a job is kept only
-when the job ends, so a runner that is lost leaves none, and the
-annotations on the page of the run are what says which stage it was in
-and what it had left.
+that starts and a warning for little room), so that a night whose runner
+is lost, which leaves no log, may still show on the page of the run which
+stage it was in and what it had left. GitHub shows the first ten
+annotations of each kind in a step: the night has at most ten stages, which
+a test checks, and of the warnings the first ten minutes of little room.
 
 The report also compares the night with the ones before it. `cargo xtask
 nightly` keeps one line per night in `target/nightly/history.tsv` (the

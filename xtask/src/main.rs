@@ -1287,6 +1287,11 @@ mod tests {
         assert!(run_reading_edges(&mut Command::new("false")).is_err());
     }
 
+    #[test]
+    fn every_stage_of_the_night_fits_in_the_notices_github_shows() {
+        assert!(NIGHTLY_STAGES.len() <= 10);
+    }
+
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
     }
