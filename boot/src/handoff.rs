@@ -1,8 +1,8 @@
 //! Attack: pending COB-4, fuzz the boot handoff and the release index
 
 use adkos_bootinfo::{
-    BootInfo, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
-    PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, covers, kernel_map, slide,
+    BootInfo, Buses, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion,
+    PHYSICAL_OFFSET, PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, covers, kernel_map, slide,
 };
 use adkos_gpt::installed::Mode;
 
@@ -49,6 +49,7 @@ pub struct Handoff {
     install_image: bool,
     mode: Mode,
     counter_hz: u64,
+    root_buses: Buses,
     takeover: Takeover,
     pci: Config,
     kept: &'static [Kept],
@@ -86,19 +87,7 @@ pub fn prepare(
     if !x86_64::enable_no_execute() {
         return Err(BootError::NoExecuteMissing);
     }
-    #[expect(clippy::indexing_slicing, reason = "an array of one value")]
-    let info = &mut firmware.allocate_array(
-        1,
-        BootInfo::new(
-            Span::default(),
-            Span::default(),
-            Span::default(),
-            Span::default(),
-            Display::NONE,
-            0,
-            0,
-        ),
-    )?[0];
+    let info = allocate_info(firmware)?;
     let display = firmware.display();
     let (pci, takeover) = prepare_dma_block(firmware, display.is_usable());
     let mut map = firmware.memory_map_buffer()?;
@@ -179,10 +168,27 @@ pub fn prepare(
         install_image: verified.install_image,
         mode: verified.mode,
         counter_hz: crate::clock::counter_hz(firmware),
+        root_buses: firmware.root_buses().unwrap_or(Buses::EMPTY),
         takeover,
         pci,
         kept,
     })
+}
+
+/// Memory for the boot information, which [`Handoff`] fills in at the end.
+fn allocate_info(firmware: &Firmware) -> Result<&'static mut BootInfo, Status> {
+    let empty = BootInfo::new(
+        Span::default(),
+        Span::default(),
+        Span::default(),
+        Span::default(),
+        Display::NONE,
+        0,
+        0,
+    );
+    #[expect(clippy::indexing_slicing, reason = "an array of one value")]
+    let info = &mut firmware.allocate_array(1, empty)?[0];
+    Ok(info)
 }
 
 /// Copies the TPM event log out of boot services memory, which the kernel
@@ -298,6 +304,7 @@ impl Handoff {
             install_image,
             mode,
             counter_hz,
+            root_buses,
             takeover,
             pci,
             kept,
@@ -334,6 +341,7 @@ impl Handoff {
         info.install_image = u32::from(install_image);
         info.mode = u32::from(mode.value());
         info.counter_hz = counter_hz;
+        info.root_buses = root_buses;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }

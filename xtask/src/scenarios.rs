@@ -111,7 +111,8 @@ const SCENARIOS: &[(&str, Check)] = &[
             Machine::new(esp.to_path_buf())
                 .cpus(2)
                 .option("-device", "edu")
-                .nvme_behind_a_root_port(),
+                .nvme_behind_a_root_port()
+                .second_root(),
             "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
@@ -1543,6 +1544,11 @@ fn boots_from(
         .any(|cpu| machine.uses(cpu));
     let meltdown = machine.uses(MELTDOWN_CPU);
     let root_port = machine.uses(qemu::ROOT_PORT);
+    let roots = if machine.uses(qemu::SECOND_ROOT) {
+        "00,40"
+    } else {
+        "00"
+    };
     fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress\n")?;
     let mut session = machine.boot()?;
     start(&mut session)?;
@@ -1554,6 +1560,7 @@ fn boots_from(
     checks_kernel_page_tables(&mut session)?;
     session.expect("adkos: hello from the kernel")?;
     isolation_holds(&session, root_port)?;
+    session.sees(&format!("adkos: pci roots={roots}"))?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
         return skip(warning);
     }
