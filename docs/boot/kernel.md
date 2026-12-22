@@ -95,8 +95,11 @@ them (Rowhammer), and a flip in a page table can hand it the machine. So
 `adkos_kernel::Zones` splits the free frames by who writes them:
 
 - **The table zone**: one run of frames, near the top of the highest region
-  of RAM that holds it. Every page table, for the kernel or a program, and
-  every IOMMU table comes from it, and nothing else does. It is one part in
+  of RAM that holds it. Every page table the kernel makes, for itself or a
+  program, and every IOMMU table comes from it, and nothing else does; only
+  the loader's first tables, which have guards of their own, and the three
+  that start the other processors, below 1 MiB and before any program runs,
+  lie elsewhere. It is one part in
   32 of the usable memory, from 2.5 MiB to 256 MiB, and never less than one
   in 128, four times what maps all of it once in 4 KiB pages. The allocator's
   own free maps lie right below it.
@@ -109,9 +112,9 @@ them (Rowhammer), and a flip in a page table can hand it the machine. So
   usable memory, from 4 MiB to 32 MiB, on each side.
 - **Everything else**, for programs, shared memory and DMA buffers.
 
-A machine whose free memory lies in small pieces gets half the zone and half
-the guard, as often as it takes, but never less guard than 4 MiB; with no
-piece for that it stops with `adkos: no run of free memory holds the page
+A machine whose free memory lies in small pieces gets a smaller zone, down to
+an eighth, and only then a narrower guard, never below 4 MiB; with no piece
+for that it stops with `adkos: no run of free memory holds the page
 tables and their guards`. The boot log gives both sizes:
 `adkos: table zone=<KiB> KiB guard=<KiB> KiB`. When the zone is full, a
 mapping that needs a table fails; it never takes a frame from elsewhere.

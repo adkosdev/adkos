@@ -2302,10 +2302,10 @@ const USERS_UNREACHABLE: &str =
     "adkos: process 9 says error: the users service could not be reached";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
-/// OVMF: debug, release and KASAN. The debug one is what was measured, a
-/// machine of 128 MiB; the others are 1 MiB above it.
+/// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
+/// (127, 79 and 112 MiB).
 const LEAST_MEMORY_MIB: [u32; 3] = [128, 80, 113];
-/// The most [`LEAST_MEMORY_MIB`] is declared above the measured least.
+/// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
 const LEAST_MEMORY_HEADROOM_MIB: u32 = 1;
 /// Sizes around the one, 89 MiB with the firmware measured, where a KASAN
 /// build, whose shadow takes about 11.5 MiB, starts `users` but `users` runs

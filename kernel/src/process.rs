@@ -759,7 +759,7 @@ impl<L: Locks> System<L> {
             .filter(|supervision| killed && supervision.left > 0)?;
         let process = self.processes.get_mut(id)?;
         process.used = process.lent;
-        (process.owned, process.overhead) = (0, 0);
+        (process.owned, process.overhead, process.tables) = (0, 0, 0);
         process.heap.clear();
         self.doomed.remove(&id);
         let mut mapped = core::mem::take(&mut process.mapped);

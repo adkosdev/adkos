@@ -39,6 +39,9 @@ const TABLES_LEAST: u64 = 5 * MIB / 2;
 const TABLES_MAX: u64 = 256 * MIB;
 const TABLES_LEAST_SHARE: u64 = 128;
 
+/// How often the zone and its guards halve to fit a memory in small pieces.
+const HALVINGS: u32 = 3;
+
 /// Free maps [`Zones`] keeps, one after another in their storage.
 pub const ZONE_MAPS: usize = 4;
 
@@ -103,8 +106,9 @@ pub struct Plan {
 
 impl Plan {
     /// Places the zone at the end of the highest usable region that holds it
-    /// with the free maps and both guards. While none does, it tries half the
-    /// zone and half the guard, down to the narrowest.
+    /// with the free maps and both guards. If none does, it tries half the
+    /// zone, down to an eighth, and only then half the guard, down to the
+    /// least.
     #[must_use]
     pub fn of(regions: &[MemoryRegion]) -> Option<Self> {
         let total = usable(regions).fold(0_u64, |total, range| {
@@ -118,12 +122,7 @@ impl Plan {
         let tables = aligned(total / TABLES_SHARE)
             .clamp(TABLES_LEAST, TABLES_MAX)
             .max(aligned(total / TABLES_LEAST_SHARE));
-        (0..u64::BITS).find_map(|halvings| {
-            let size = aligned(tables >> halvings);
-            let guard = aligned(guard >> halvings).max(GUARD_LEAST);
-            if size == 0 {
-                return None;
-            }
+        let place = |size: u64, guard: u64| {
             usable(regions)
                 .filter_map(|range| {
                     let end = aligned(range.end.checked_sub(guard)?);
@@ -136,6 +135,10 @@ impl Plan {
                     })
                 })
                 .max_by_key(|plan| plan.tables.start)
+        };
+        (0..=HALVINGS).find_map(|halvings| {
+            let guard = aligned(guard >> halvings).max(GUARD_LEAST);
+            (0..=HALVINGS).find_map(|halvings| place(aligned(tables >> halvings), guard))
         })
     }
 
@@ -461,9 +464,9 @@ mod tests {
                 .collect();
             Plan::of(&regions).map(|plan| (plan.tables.end - plan.tables.start, plan.guard))
         };
-        assert_eq!(pieces(255), Some((255 * MIB / 2, 16 * MIB)));
-        assert_eq!(pieces(64), Some((16 * MIB, 8 * MIB)));
-        assert!(pieces(10).is_some_and(|(_, guard)| guard == GUARD_LEAST));
+        assert_eq!(pieces(255), Some((255 * MIB / 2, GUARD_MAX)));
+        assert_eq!(pieces(64), Some((16 * MIB, 16 * MIB)));
+        assert!(pieces(11).is_some_and(|(_, guard)| guard == GUARD_LEAST));
         assert_eq!(pieces(8), None);
     }
 
