@@ -76,7 +76,7 @@ impl Config {
 /// The ranges of `memory` where no register block may lie, `start..end`: all but device
 /// registers and the firmware's reserved space, so a type the loader does not name counts as
 /// memory.
-fn memory_ranges(memory: &MemoryMap) -> impl Iterator<Item = (u64, u64)> + '_ {
+pub fn memory_ranges(memory: &MemoryMap) -> impl Iterator<Item = (u64, u64)> + '_ {
     memory
         .descriptors()
         .filter(|descriptor| {

@@ -32,10 +32,11 @@ their pages to `users` as two more register handles, only when the control
 area fits in one page, each buffer holds a response header and spans at
 most four pages below the addresses a page table entry holds, and every
 page lies outside the memory map or in memory it marks reserved or ACPI
-non-volatile, never memory the kernel or the firmware's runtime services
-use, and clear of the kernel's own registers and the framebuffer; a
+non-volatile, above the first MiB, never memory the kernel or the firmware's
+runtime services use, and clear of the kernel's own registers and the framebuffer; a
 standard CRB's buffers must stay in its register page, which `users` checks
-after taking its locality. A standard CRB's locality counts as taken when
+after taking its locality. The register page of a standard CRB or a FIFO is
+refused by the same rule, whatever address the table gives. A standard CRB's locality counts as taken when
 its status register says granted, or when its state register is valid and
 shows locality 0 assigned and active, which is all some firmware TPMs
 show; otherwise opening it fails as `locality-invalid`,

@@ -207,6 +207,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         refuses_a_tpm_chip_without_its_certificate,
     ),
     (
+        "refuses_an_iommu_unit_on_memory",
+        refuses_an_iommu_unit_on_memory,
+    ),
+    (
         "refuses_dma_to_legacy_virtio_behind_an_iommu",
         refuses_dma_to_legacy_virtio_behind_an_iommu,
     ),
@@ -809,6 +813,25 @@ pub fn boots_with_echo(esp: &Path) -> Result<Session> {
     let mut session = Machine::new(esp.to_path_buf()).legacy_virtio().boot()?;
     session.expect("says echo listening on tcp and udp port 7")?;
     Ok(session)
+}
+
+/// Adds an IVRS table whose only AMD-Vi unit names free RAM as its registers: neither the loader
+/// nor the kernel may drive it.
+fn refuses_an_iommu_unit_on_memory(esp: &Path) -> Result {
+    let mut ivrs = vec![0; 12];
+    ivrs.extend_from_slice(&[0x10, 0, 24, 0, 0, 0, 0, 0]);
+    ivrs.extend_from_slice(&0x0400_0000_u64.to_le_bytes());
+    ivrs.extend_from_slice(&[0; 8]);
+    let body = esp.with_file_name("ivrs-on-memory.bin");
+    fs::write(&body, ivrs)?;
+    let table = format!("sig=IVRS,rev=1,data={}", body.display()).leak();
+    let mut session = Machine::new(esp.to_path_buf())
+        .iommu(None)
+        .option("-acpitable", table)
+        .boot()?;
+    session.expect("adkos-boot: iommu units=0 ready to block")?;
+    session.expect("adkos: iommu units=1 active=no blocking=0")?;
+    session.reject("panic")
 }
 
 /// Adds a DMAR table whose only VT-d unit sits on PCI segment 1, which the kernel cannot reach.

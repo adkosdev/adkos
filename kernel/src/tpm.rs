@@ -21,6 +21,8 @@ const RESPONSE: [u64; 3] = [0x24, 0x28, 0x2c];
 const MAX_BUFFER_PAGES: u64 = 4;
 /// A TPM response header, the smallest useful buffer.
 const HEADER: u64 = 10;
+/// The first MiB, the legacy area of a PC, where no TPM keeps registers or buffers.
+const LOW_MEMORY: u64 = 1 << 20;
 const SHIFT_CONTROL: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +64,9 @@ impl Tpm {
             interface,
             buffers: None,
         };
+        if interface != Interface::AcpiStart && pages(memory, tpm.page(), PAGE).is_none() {
+            return Err("control");
+        }
         if interface == Interface::Fifo {
             return Ok(tpm);
         }
@@ -117,9 +122,9 @@ impl Tpm {
 }
 
 /// The whole pages holding `size` bytes at `address`, if they may be handed
-/// to a service: a TPM response header at least, at most four pages, below
-/// the addresses a page table entry can hold, and only firmware-reserved
-/// memory or addresses outside the memory map, never memory the kernel or the
+/// to a service: a TPM response header at least, at most four pages, above
+/// the first MiB and below the addresses a page table entry can hold, and only
+/// firmware-reserved memory or addresses outside the memory map, never memory the kernel or the
 /// firmware's runtime services use.
 #[must_use]
 pub fn pages(memory: &[MemoryRegion], address: u64, size: u64) -> Option<(u64, u64)> {
@@ -134,7 +139,11 @@ pub fn pages(memory: &[MemoryRegion], address: u64, size: u64) -> Option<(u64, u
         );
         !overlaps || reserved
     });
-    (size >= HEADER && end <= PHYSICAL_END && bytes <= MAX_BUFFER_PAGES * PAGE && allowed)
+    (size >= HEADER
+        && end <= PHYSICAL_END
+        && bytes <= MAX_BUFFER_PAGES * PAGE
+        && start >= LOW_MEMORY
+        && allowed)
         .then_some((start, bytes))
 }
 
@@ -309,6 +318,12 @@ mod tests {
             "interface=none start-method=2 control=0xfd210510"
         );
         let fifo = Tpm::new(0xfed4_0000, Interface::Fifo, &MEMORY, |_| 0).unwrap();
+        for interface in [Interface::Fifo, Interface::Crb] {
+            for on_memory in [0x10_0000, 0x1f_f040, LOW_MEMORY - PAGE, u64::MAX] {
+                let refused = Tpm::new(on_memory, interface, &MEMORY, unread);
+                assert_eq!(refused, Err("control"), "{on_memory:#x}");
+            }
+        }
         assert_eq!((fifo.buffers, fifo.argument()), (None, 1));
         let shown = alloc::format!("{}", Status(&Ok(fifo)));
         assert_eq!(shown, "interface=fifo control=0xfed40000");

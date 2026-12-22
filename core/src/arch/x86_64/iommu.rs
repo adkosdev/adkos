@@ -8,14 +8,13 @@ use alloc::vec::Vec;
 
 use adkos_acpi::{AmdUnit, PhysicalMemory, RemappingUnit, ScopeKind};
 use adkos_bootinfo::{MemoryKind, MemoryRegion, covers};
-use adkos_iommu::amd::AmdIommu;
+use adkos_iommu::amd::{self, AmdIommu};
 use adkos_iommu::{Error, Iommu};
 use adkos_kernel::process::Pci;
 use adkos_kernel::topology::Scope;
 
 use crate::iommu::{self, Remapper, Serves, Unit, bridge};
 
-const AMD_REGISTERS: u64 = 0x4000;
 /// QEMU's AMD IOMMU logs page faults with the address left at zero.
 const QEMU_AMD_FAULT_ADDRESS: u64 = 0;
 
@@ -147,7 +146,7 @@ pub fn start_iommus(
     let (mut units, mut started) = (0_usize, 0_usize);
     let intel = adkos_acpi::remapping(firmware, rsdp, |unit| {
         units = units.saturating_add(1);
-        started = started.saturating_add(usize::from(start_vtd(&unit)));
+        started = started.saturating_add(usize::from(start_vtd(&unit, memory)));
     });
     let amd = adkos_acpi::amd_remapping(firmware, rsdp, |unit| {
         units = units.saturating_add(1);
@@ -180,8 +179,8 @@ fn start_amd_vi(scope: &AmdUnit<'_>, memory: &[MemoryRegion]) -> bool {
         .filter(|region| region.kind == MemoryKind::Kernel)
         .map(|region| region.start..region.end());
     let kept = |start: u64, len: u64| covers(&kernel, &(start..start.saturating_add(len)));
-    let place = (scope.segment, scope.base, AMD_REGISTERS);
-    iommu::add_unit(place, serves, |unit| {
+    let place = (scope.segment, scope.base, amd::REGISTER_BYTES);
+    iommu::add_unit(memory, place, serves, |unit| {
         let adopted = AmdIommu::adopt(unit, kept);
         let found_translating = adopted.is_some();
         let iommu = adopted.or_else(|| AmdIommu::new(unit).ok())?;
@@ -192,15 +191,16 @@ fn start_amd_vi(scope: &AmdUnit<'_>, memory: &[MemoryRegion]) -> bool {
 }
 
 /// Starts a VT-d unit with new tables.
-fn start_vtd(scope: &RemappingUnit<'_>) -> bool {
+fn start_vtd(scope: &RemappingUnit<'_>, memory: &[MemoryRegion]) -> bool {
     let (devices, io_apics, complete) = resolve(scope);
     let serves = Serves {
         all: scope.all,
         scope: devices,
         resolved: complete,
     };
-    let size = iommu::register_bytes(scope.segment, scope.base, Iommu::register_bytes);
-    let started = iommu::add_unit((scope.segment, scope.base, size), serves, |unit| {
+    let size = iommu::register_bytes(memory, (scope.segment, scope.base), Iommu::register_bytes);
+    let place = (scope.segment, scope.base, size);
+    let started = iommu::add_unit(memory, place, serves, |unit| {
         let iommu = Iommu::new(unit).ok().filter(|iommu| iommu.span() <= size)?;
         let found_translating = iommu.found_translating();
         let kind = Kind::Intel(iommu);

@@ -90,8 +90,9 @@ The boot scenarios take a QEMU screen dump after the shell session and compare
 every pixel of the lines it printed that are still on screen with the font:
 a pixel the font covers must differ from the background, and the others not.
 
-**Legacy interrupts.** The kernel keeps the MADT's I/O APICs and its ISA
-overrides (the line's global interrupt and its polarity and trigger). It
+**Legacy interrupts.** The kernel keeps the MADT's I/O APICs, but none whose
+registers the table places where no firmware registers may lie (see "DMA at
+the handover"), and its ISA overrides (the line's global interrupt and its polarity and trigger). It
 routes ISA line 1 (PS/2 keyboard) and the console UART's line from the SPCR
 table (4 on a PC; the kernel enables its receive interrupt) to two vectors owned by `input`, aimed at the boot CPU, and hands
 them over as interrupt handles. `input` turns on the controller's keyboard
@@ -163,6 +164,13 @@ device behind a bridge, and no USB controller is taken from the firmware.
   registers until the kernel starts its own queue. Doing it after the call
   means no firmware code can turn the unit off again on its way out, and
   between the call and this step only the loader's own code runs.
+
+Neither the loader nor the kernel drives a unit whose registers the DMAR or
+IVRS table places in the first MiB or on any range of the memory map but the
+firmware's reserved space (and, for the loader, device registers, which the
+kernel's map counts as reserved): a table that lies cannot aim the unit's
+register writes at the kernel's memory. The devices behind a refused unit
+get no DMA from the kernel.
 
 The kernel's VT-d and AMD-Vi drivers are the ones the loader uses
 (`libs/iommu`). The

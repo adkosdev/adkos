@@ -59,6 +59,9 @@ pub struct AmdIommu {
     enabled: bool,
 }
 
+/// The bytes of registers this driver keeps for a unit, in whole pages.
+pub const REGISTER_BYTES: u64 = 0x4000;
+
 impl AmdIommu {
     pub fn new(hardware: &mut impl Hardware) -> Result<Self, Error> {
         let devices = hardware.allocate_run(DEVICE_PAGES).ok_or(Error::NoMemory)?;

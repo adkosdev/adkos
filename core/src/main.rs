@@ -24,6 +24,7 @@ mod iommu;
 mod kasan;
 mod log;
 mod pci;
+mod registers;
 mod scheduler;
 mod screen;
 mod sync;
@@ -424,7 +425,7 @@ fn discover(
                 ..Topology::new()
             }
         });
-    arch::keep_routing(topology);
+    arch::keep_routing(topology, memory);
     let pm_timer = fadt::keep(&firmware, rsdp);
     let tpm = match adkos_acpi::tpm_table(&firmware, rsdp) {
         Ok(Some(table)) => match table.supported() {

@@ -17,12 +17,14 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
+use adkos_acpi::registers::may_hold_registers;
 use adkos_acpi::{PhysicalMemory, ReservedRegion, ScopeKind, Scopes};
 use adkos_bootinfo::covers;
-use adkos_iommu::amd::AmdIommu;
+use adkos_iommu::amd::{AmdIommu, REGISTER_BYTES};
 use adkos_iommu::{Hardware, Iommu};
 
-use crate::pci::Config;
+use crate::arch;
+use crate::pci::{Config, memory_ranges};
 use crate::uefi::{Firmware, MemoryType, PAGE, PAGE_SIZE};
 use crate::x86_64;
 
@@ -46,7 +48,8 @@ enum Engine {
 }
 
 impl Takeover {
-    /// Builds the tables of every IOMMU unit on segment 0, in pages the kernel never reuses.
+    /// Builds the tables of every IOMMU unit on segment 0, in pages the kernel never reuses. A unit
+    /// a table places on memory is left alone, for the kernel to refuse.
     pub fn prepare(firmware: &Firmware, rsdp: u64, pci: &Config, framebuffer: bool) -> Self {
         let Some(map) = firmware.memory_map_buffer().ok().and_then(|mut map| {
             firmware.read_memory_map(&mut map).ok()?;
@@ -69,17 +72,21 @@ impl Takeover {
             }
         });
         say_unreadable(firmware, "dmar reserved regions", read);
+        let allowed = |base: u64, size: u64| {
+            let end = base.saturating_add(size);
+            may_hold_registers(base, end, arch::physical_limit(), memory_ranges(&map))
+        };
         let mut units = Vec::new();
         let read = adkos_acpi::remapping(&tables, rsdp, |unit| {
             let graphics =
                 framebuffer && !unit.all && serves_only_display(pci, unit.scopes.clone());
             if unit.segment == 0 && !graphics {
-                units.extend(build(firmware, unit.base, &regions));
+                units.extend(build(firmware, unit.base, &regions, allowed));
             }
         });
         say_unreadable(firmware, "dmar", read);
         let read = adkos_acpi::amd_remapping(&tables, rsdp, |unit| {
-            if unit.segment == 0 {
+            if unit.segment == 0 && allowed(unit.base, REGISTER_BYTES) {
                 units.extend(build_amd(firmware, unit.base));
             }
         });
@@ -113,13 +120,24 @@ impl Takeover {
 }
 
 /// A unit's tables: every device blocked, and each device a reserved region lists mapped to that
-/// region at its own address.
-fn build(firmware: &Firmware, base: u64, regions: &[(u16, u64, u64)]) -> Option<(u64, Engine)> {
+/// region at its own address. A unit whose registers do not all lie where `allowed` lets them,
+/// by base and size, gets none.
+fn build(
+    firmware: &Firmware,
+    base: u64,
+    regions: &[(u16, u64, u64)],
+    allowed: impl Fn(u64, u64) -> bool,
+) -> Option<(u64, Engine)> {
+    if !allowed(base, PAGE) {
+        return None;
+    }
     let mut unit = Unit {
         base,
         firmware: Some(firmware),
     };
-    let mut iommu = Iommu::new(&mut unit).ok()?;
+    let mut iommu = Iommu::new(&mut unit)
+        .ok()
+        .filter(|iommu| allowed(base, iommu.span()))?;
     for &(source, start, pages) in regions {
         #[expect(
             clippy::let_underscore_must_use,

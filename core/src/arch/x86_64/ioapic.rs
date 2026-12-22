@@ -11,7 +11,10 @@ use core::ptr::with_exposed_provenance_mut;
 use adkos_acpi::Topology;
 use adkos_acpi::io_apic::VERSION_REGISTER;
 
+use adkos_bootinfo::MemoryRegion;
+
 use super::PAGE;
+use crate::registers;
 use crate::sync::SpinLock;
 
 /// The top of the 32-bit space, which x86 chipsets keep for their own
@@ -25,8 +28,13 @@ const LEVEL: u32 = 1 << 15;
 
 static ROUTING: SpinLock<Option<Topology>> = SpinLock::new(None);
 
-/// Keeps the I/O APICs and ISA routes the firmware lists for later routing.
-pub fn keep_routing(topology: Topology) {
+/// Keeps the I/O APICs and ISA routes the firmware lists for later routing. An I/O APIC whose
+/// registers may not lie where the table says is left out, so nothing writes there and no line
+/// it serves is routed.
+pub fn keep_routing(mut topology: Topology, memory: &[MemoryRegion]) {
+    for controller in &mut topology.controllers {
+        *controller = controller.filter(|apic| registers::allowed(memory, apic.address, PAGE));
+    }
     *ROUTING.lock() = Some(topology);
 }
 
