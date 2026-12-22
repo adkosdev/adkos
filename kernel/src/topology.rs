@@ -25,9 +25,10 @@ const ACS: u32 = 0x0d;
 /// straight to a neighbour, and refuses requests that claim to be translated already, as no device
 /// gets ATS.
 const ACS_ISOLATION: u32 = 0b1_1111;
-/// Direct translated peer-to-peer: with it on, requests that claim to be translated skip the
-/// redirect and go straight to a neighbour.
-const ACS_DIRECT_TRANSLATED: u32 = 1 << 6;
+/// The controls that let requests skip the redirect and go straight to a neighbour: egress
+/// control, for every neighbour whose bit in its vector is clear, and direct translated
+/// peer-to-peer, for requests that claim to be translated.
+const ACS_BYPASS: u32 = 0b110_0000;
 
 /// How a bridge forwards the requester ID of the requests it carries upstream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +136,7 @@ pub fn aliases(source: u16, bridges: &[Bridge]) -> Option<Vec<u16>> {
 /// Turns on the access control services (ACS) isolation a function offers, through
 /// `config(offset)` and `write(offset, value)` on its extended configuration space, and returns
 /// whether it now isolates: it has the capability, every isolation control it offers is on and
-/// direct translated peer-to-peer is off.
+/// those that bypass the redirect are off.
 /// Controls a function does not offer count as on, as the specification makes them unnecessary
 /// there and Linux reads them.
 pub fn enable_acs(mut config: impl FnMut(u16) -> u32, mut write: impl FnMut(u16, u32)) -> bool {
@@ -152,10 +153,10 @@ pub fn enable_acs(mut config: impl FnMut(u16) -> u32, mut write: impl FnMut(u16,
                 return false;
             }
             let offered = word & ACS_ISOLATION;
-            let control = (word >> 16 | offered) & !ACS_DIRECT_TRANSLATED;
+            let control = (word >> 16 | offered) & !ACS_BYPASS;
             write(at, word & 0xffff | control << 16);
             let control = config(at) >> 16;
-            return control & offered == offered && control & ACS_DIRECT_TRANSLATED == 0;
+            return control & offered == offered && control & ACS_BYPASS == 0;
         }
         at = (header >> 20 & 0xffc) as u16;
         if at < EXTENDED {

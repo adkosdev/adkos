@@ -119,7 +119,7 @@ Part of the [guarantees](../guarantees.md).
   `libs/iommu/src/amd/tests.rs::device_entries_leave_ats_off`.
 - ACS is turned on wherever it is offered, devices that can reach each other
   without the IOMMU share a group, and only one device of a group gets DMA:
-  `kernel/src/topology/tests.rs::acs_isolation_is_turned_on_where_a_function_offers_it`,
+  `kernel/src/topology/tests.rs::acs_isolation_is_turned_on_and_its_bypasses_off_whatever_the_firmware_left`,
   `kernel/src/topology/tests.rs::without_acs_devices_behind_one_root_slot_share_a_group`,
   `kernel/src/topology/tests.rs::a_root_port_without_acs_reaches_what_is_below_the_other_ports_of_its_slot`,
   `kernel/src/topology/tests.rs::a_function_without_acs_beside_an_upstream_port_reaches_what_is_below_it`,

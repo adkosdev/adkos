@@ -208,28 +208,29 @@ fn acs_space(offered: u32, control: u32) -> std::collections::HashMap<u16, u32> 
 }
 
 #[test]
-fn acs_isolation_is_turned_on_where_a_function_offers_it() {
-    let mut space = acs_space(0x3f, 0x20);
-    let space = std::cell::RefCell::new(&mut space);
-    let read = |offset| space.borrow().get(&offset).copied().unwrap_or(0);
-    let write = |offset, value| {
-        space.borrow_mut().insert(offset, value);
-    };
-    assert!(enable_acs(read, write));
-    assert_eq!(space.borrow()[&0x144], (0x20 | 0x1f) << 16 | 0x3f);
-    let mut direct = acs_space(0x7f, 0x40);
-    let direct = std::cell::RefCell::new(&mut direct);
-    assert!(enable_acs(
-        |offset| direct.borrow().get(&offset).copied().unwrap_or(0),
-        |offset, value| {
-            direct.borrow_mut().insert(offset, value);
-        }
-    ));
-    assert_eq!(
-        direct.borrow()[&0x144] >> 16,
-        0x1f,
-        "direct translated turned off"
-    );
+fn acs_isolation_is_turned_on_and_its_bypasses_off_whatever_the_firmware_left() {
+    for left in 0..=0x7f {
+        let space = std::cell::RefCell::new(acs_space(0x7f, left));
+        assert!(enable_acs(
+            |offset| space.borrow().get(&offset).copied().unwrap_or(0),
+            |offset, value| {
+                space.borrow_mut().insert(offset, value);
+            }
+        ));
+        assert_eq!(space.borrow()[&0x144], 0x1f << 16 | 0x7f, "{left:#x}");
+    }
+}
+
+#[test]
+fn a_function_whose_redirect_bypass_stays_on_does_not_isolate() {
+    for (control, isolates) in [(0x1f, true), (0x3f, false), (0x5f, false)] {
+        let stuck = acs_space(0x7f, control);
+        assert_eq!(
+            enable_acs(|offset| stuck.get(&offset).copied().unwrap_or(0), |_, _| {}),
+            isolates,
+            "{control:#x}"
+        );
+    }
 }
 
 #[test]
