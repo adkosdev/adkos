@@ -13,7 +13,7 @@ use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
-use crate::arch::{self, AddressSpace, Arch, Caching, LARGE, MAX_CPUS, PAGE, Serial, Timer};
+use crate::arch::{self, AddressSpace, Arch, Caching, Cpu, LARGE, MAX_CPUS, PAGE, Serial, Timer};
 use crate::scheduler::{self, UserThread};
 use crate::sync::{SpinLock, SpinLocks};
 
@@ -51,7 +51,7 @@ pub fn count_wake(cycles: u64, same_cpu: bool) {
 /// allocations made there and the cycle counter. Interrupts stay off until
 /// [`count_call`], so the call stays on its CPU and only it allocates there.
 fn call_start() -> (usize, u64, u64) {
-    let cpu = arch::cpu();
+    let cpu = Arch::cpu();
     (cpu, crate::heap::allocations(cpu), Arch::timestamp())
 }
 
@@ -461,7 +461,7 @@ pub fn check_page_tables() -> bool {
             .is_some()
     });
     let top = space.top_entries();
-    let interrupts = arch::disable_interrupts();
+    let interrupts = Arch::disable_interrupts();
     arch::set_root(Some(space.roots()));
     let tops = pages.map(|page| {
         let unmapped = space.unmap_heap(page, 1, crate::free_frame);
@@ -488,7 +488,7 @@ pub fn check_page_tables() -> bool {
             && space.top_entries() == Some(0)
     });
     arch::set_root(None);
-    arch::restore_interrupts(interrupts);
+    Arch::restore_interrupts(interrupts);
     if let Some(frame) = borrowed {
         crate::free_frame(frame);
     }
@@ -555,7 +555,7 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
 /// here past the system call's frames, so under KASAN their redzones are
 /// forgotten.
 fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, argument: u64) {
-    let interrupts = arch::disable_interrupts();
+    let interrupts = Arch::disable_interrupts();
     scheduler::set_user(Some(UserThread {
         roots,
         kernel_stack: 0,
@@ -570,7 +570,7 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
     }
     scheduler::set_user(None);
     arch::set_root(None);
-    arch::restore_interrupts(interrupts);
+    Arch::restore_interrupts(interrupts);
 }
 
 fn leave(user: *mut UserThread, outcome: UserOutcome) -> ! {
@@ -589,7 +589,7 @@ pub extern "sysv64" fn dispatch(
     fourth: u64,
 ) -> u64 {
     let Some(user) = scheduler::user() else {
-        arch::halt()
+        Arch::halt()
     };
     // SAFETY: the session lives on the kernel stack of this thread until it leaves user mode.
     let session = unsafe { &mut *(*user).session.cast::<Session<'_>>() };
@@ -685,7 +685,7 @@ impl Events {
     /// lists, so a borrow that finds it taken, or a give-back on another
     /// CPU, only loses room, never an event.
     fn borrow() -> Self {
-        EVENTS.get(arch::cpu()).map_or(Self::EMPTY, |events| {
+        EVENTS.get(Arch::cpu()).map_or(Self::EMPTY, |events| {
             core::mem::replace(&mut *events.lock(), Self::EMPTY)
         })
     }
@@ -717,7 +717,7 @@ impl Events {
         self.wakes.shrink_to(KEPT_EVENTS);
         self.freed.shrink_to(KEPT_EVENTS);
         self.output.shrink_to(KEPT_EVENTS);
-        if let Some(events) = EVENTS.get(arch::cpu()) {
+        if let Some(events) = EVENTS.get(Arch::cpu()) {
             *events.lock() = core::mem::replace(self, Self::EMPTY);
         }
         woke
