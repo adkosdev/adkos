@@ -29,6 +29,19 @@ pub fn may_hold_registers(
             .all(|(first, last)| !overlap((start, end), (first, last)))
 }
 
+/// Whether the `size` bytes of registers at `start` share none with the blocks in `taken`, each a
+/// start and a size, so that driving one cannot write to the other.
+#[must_use]
+pub fn stands_apart(
+    (start, size): (u64, u64),
+    taken: impl IntoIterator<Item = (u64, u64)>,
+) -> bool {
+    let block = (start, start.saturating_add(size));
+    taken
+        .into_iter()
+        .all(|(other, size)| !overlap(block, (other, other.saturating_add(size))))
+}
+
 /// Whether the ranges `a` and `b`, each `start..end`, share an address.
 #[must_use]
 pub const fn overlap(a: (u64, u64), b: (u64, u64)) -> bool {
