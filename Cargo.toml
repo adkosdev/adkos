@@ -88,6 +88,9 @@ let_underscore_must_use = "deny"
 [profile.dev]
 panic = "abort"
 
+[profile.dev.package."*"]
+debug = "line-tables-only"
+
 [profile.dev.package.adkos-sign]
 opt-level = 3
 
