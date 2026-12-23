@@ -82,7 +82,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "kernel/src/lib.rs",
-        "let Some((allowed, blocked)) = platform.probe_isolation(pci, base)",
+        "no domain\"); if !platform.iommu().0 { return true; } platform.distrust_iommu(); return false; };",
         "with an IOMMU a probe that could not run distrusts it; without one there is nothing to trust",
     ),
     (
@@ -329,6 +329,9 @@ mod tests {
             "x.unwrap_or_else(|_| { log(); true })",
             "assert!(x.unwrap_or(true), \"text\")",
             "certain!(let y = 1; x.unwrap_or(true))",
+            "matches!(q, Some(y) if y.is_none_or(f))",
+            "Option::is_none_or(x, f)",
+            "x.map_or(true && c, f)",
         ] {
             assert_eq!(sites(source).len(), 1, "{source}");
         }
@@ -345,6 +348,11 @@ mod tests {
             "Some(1) => false, _ => true",
             "Some(1) => false, other => unsafe { true }",
             "Some(1) => false, _ if y => true, None => false",
+            "(Some(a), Some(b)) => a == b, (None, Some(_)) => false, _ => true",
+            "(Some(a), Some(b)) => a == b, (_, _) => true",
+            "None if z => false, Some(x) => x, _ => true",
+            "None => break true, Some(x) => x",
+            "Err(_) => c || true, Ok(x) => x",
             "Err(Gone) => false, _ => match y { 1 => true, _ => false }",
         ] {
             assert_eq!(sites(&format!("match q {{ {arms} }}")).len(), 1, "{arms}");
@@ -352,14 +360,21 @@ mod tests {
     }
 
     #[test]
-    fn an_else_that_gives_true_is_a_site_named_by_its_first_line() {
+    fn a_let_whose_missing_side_gives_true_is_a_site() {
+        assert_eq!(sites("if let None = x { true } else { false }").len(), 1);
+        assert_eq!(sites("if let Err(e) = x { return true; }").len(), 1);
         assert_eq!(sites("if let Some(x) = y { x } else { true }").len(), 1);
         assert_eq!(
             sites("if a && let Ok(x) = y { x } else if b { true } else { false }").len(),
             1
         );
         let source = "let Some(probe) = functions\n    .iter()\n    .find(f)\nelse {\n    if f {\n        return Ok(true);\n    }\n    return Ok(false);\n};";
-        assert_eq!(sites(source), ["let Some(probe) = functions"]);
+        assert_eq!(
+            sites(source),
+            [
+                "let Some(probe) = functions .iter() .find(f) else { if f { return Ok(true); } return Ok(false); };"
+            ]
+        );
     }
 
     #[test]
@@ -379,7 +394,9 @@ mod tests {
             "match q { Some(_) => true, None => false }",
             "match q { Some(1) => true, _ => false }",
             "match q { Some(1) => false, None => false, _ => true }",
+            "match q { None | Some(1) => false, _ => true }",
             "match q { 1 => false, _ => true }",
+            "if let None = x { false } else { true }",
             "if let Some(x) = y { true } else { false }",
             "if a { false } else { true }",
             "let Some(x) = y else { return false; };",
@@ -419,12 +436,13 @@ mod tests {
     }
 
     #[test]
-    fn the_old_probe_that_trusted_a_probe_that_could_not_run_is_not_allowed() {
-        let line = "let Some((allowed, blocked)) = platform.probe_isolation(probe) else {";
+    fn trusting_an_iommu_whose_probe_could_not_run_is_not_allowed() {
+        let site = "let Some((allowed, blocked)) = platform.probe_isolation(pci, base) else { return true; };";
+        assert_eq!(sites(site), [site]);
         assert!(
             !ALLOWED
                 .iter()
-                .any(|entry| allows(entry, "kernel/src/lib.rs", line))
+                .any(|entry| allows(entry, "kernel/src/lib.rs", site))
         );
     }
 }

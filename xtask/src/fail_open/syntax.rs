@@ -7,23 +7,25 @@
 //! - a `match` arm that gives `true` and takes `None` or `Err(..)`, by name
 //!   or as what the arms before it left;
 //! - an `else` that gives `true` after an `if let` or `let` of `Some(..)` or
-//!   `Ok(..)`.
+//!   `Ok(..)`, and an `if let` of `None` or `Err(..)` that gives `true`.
 //!
-//! An expression gives `true` when any of its branches ends in `true`,
-//! `Ok(true)` or `Some(true)`, or returns one of them.
+//! An expression gives `true` when any of its branches or operands ends in
+//! `true`, `Ok(true)` or `Some(true)`, or returns or breaks with one of them.
 
+use proc_macro2::{TokenStream, TokenTree};
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, Attribute, Block, Expr, ExprClosure, ExprIf, ExprMatch, ExprMethodCall, ExprReturn,
-    ExprUnary, Ident, ImplItem, Item, Lit, Local, Macro, Pat, Stmt, Token, UnOp,
+    Arm, Attribute, BinOp, Block, Expr, ExprBreak, ExprClosure, ExprIf, ExprMatch, ExprMethodCall,
+    ExprReturn, ExprUnary, Ident, ImplItem, Item, Lit, Local, Macro, Pat, Stmt, Token, UnOp,
 };
 
 /// The first and last lines, counted from 1, of what names each place of
-/// `source` outside its tests that turns a missing value into `true`: the
-/// method, the pattern of the arm, the condition or the `let`.
+/// `source` that turns a missing value into `true`: the method, the pattern
+/// of the arm, the condition, or the whole `let` with its `else`. Functions,
+/// implementations and modules built only for tests are left out.
 pub fn fail_open_lines(source: &str) -> syn::Result<Vec<(usize, usize)>> {
     let mut sites = Sites::default();
     sites.visit_file(&syn::parse_file(source)?);
@@ -39,6 +41,16 @@ impl Sites {
     fn add(&mut self, place: &impl Spanned) {
         let span = place.span();
         self.lines.push((span.start().line, span.end().line));
+    }
+
+    fn visit_tokens(&mut self, tokens: TokenStream) {
+        for token in tokens {
+            match token {
+                TokenTree::Ident(name) => self.visit_ident(&name),
+                TokenTree::Group(group) => self.visit_tokens(group.stream()),
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            }
+        }
     }
 }
 
@@ -64,7 +76,6 @@ impl<'ast> Visit<'ast> for Sites {
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
         let default = call.args.first();
         let fails_open = match call.method.to_string().as_str() {
-            "is_none_or" => true,
             "map_or" | "map_or_else" | "unwrap_or" | "unwrap_or_else" => {
                 default.is_some_and(gives_true)
             }
@@ -74,6 +85,13 @@ impl<'ast> Visit<'ast> for Sites {
             self.add(&call.method);
         }
         visit::visit_expr_method_call(self, call);
+    }
+
+    /// `is_none_or`, called as a method or by its path.
+    fn visit_ident(&mut self, name: &'ast Ident) {
+        if name == "is_none_or" {
+            self.add(name);
+        }
     }
 
     fn visit_expr_unary(&mut self, negation: &'ast ExprUnary) {
@@ -98,10 +116,11 @@ impl<'ast> Visit<'ast> for Sites {
     }
 
     fn visit_expr_if(&mut self, branch: &'ast ExprIf) {
-        if binds_present(&branch.cond)
-            && let Some((_, otherwise)) = &branch.else_branch
-            && gives_true(otherwise)
-        {
+        let otherwise = branch.else_branch.as_ref();
+        let fails_open = binds(&branch.cond, PRESENT)
+            && otherwise.is_some_and(|(_, otherwise)| gives_true(otherwise))
+            || binds(&branch.cond, MISSING) && block_gives_true(&branch.then_branch);
+        if fails_open {
             self.add(&branch.cond);
         }
         visit::visit_expr_if(self, branch);
@@ -112,13 +131,13 @@ impl<'ast> Visit<'ast> for Sites {
             && let Some((_, otherwise)) = local.init.as_ref().and_then(|init| init.diverge.as_ref())
             && gives_true(otherwise)
         {
-            self.add(&local.let_token);
+            self.add(local);
         }
         visit::visit_local(self, local);
     }
 
     /// Looks inside a macro whose arguments are expressions or statements, as
-    /// those of `assert!` and `writeln!` are.
+    /// those of `assert!` and `writeln!` are, and for `is_none_or` in others.
     fn visit_macro(&mut self, call: &'ast Macro) {
         let arguments = Punctuated::<Expr, Token![,]>::parse_terminated;
         let mut inside = Self::default();
@@ -130,6 +149,8 @@ impl<'ast> Visit<'ast> for Sites {
             for statement in &statements {
                 inside.visit_stmt(statement);
             }
+        } else {
+            inside.visit_tokens(call.tokens.clone());
         }
         self.lines.append(&mut inside.lines);
     }
@@ -178,23 +199,34 @@ fn takes_the_rest(pattern: &Pat) -> bool {
         Pat::Ident(name) => name.subpat.is_none() && !names(pattern, MISSING),
         Pat::Paren(inner) => takes_the_rest(&inner.pat),
         Pat::Guard(guarded) => takes_the_rest(&guarded.pat),
+        Pat::Tuple(parts) => parts.elems.iter().all(takes_the_rest),
         _ => false,
     }
 }
 
 /// Whether the arms `before` one that takes the rest name a present value
-/// and leave it a missing one: only an arm for `None` is sure to take all.
+/// and leave it a missing one: only an arm for `None`, whole and without a
+/// guard, is sure to take them all.
 fn leaves_missing(before: &[Arm]) -> bool {
     let any = |wanted: &'static [&'static str]| before.iter().any(|arm| names(&arm.pat, wanted));
-    any(&["Ok", "Err"]) || (any(&["Some"]) && !any(&["None"]))
+    any(&["Ok", "Err"]) || (any(&["Some"]) && !before.iter().any(|arm| takes_every_none(&arm.pat)))
 }
 
-/// Whether the condition of an `if` is, or joins with `&&`, a `let` of
-/// `Some(..)` or `Ok(..)`.
-fn binds_present(condition: &Expr) -> bool {
+fn takes_every_none(pattern: &Pat) -> bool {
+    match pattern {
+        Pat::Ident(name) => name.ident == "None",
+        Pat::Or(choice) => choice.cases.iter().any(takes_every_none),
+        Pat::Paren(inner) => takes_every_none(&inner.pat),
+        _ => false,
+    }
+}
+
+/// Whether the condition of an `if` is, or joins with `&&`, a `let` whose
+/// pattern has one of the names `wanted`.
+fn binds(condition: &Expr, wanted: &'static [&'static str]) -> bool {
     match condition {
-        Expr::Let(binding) => names(&binding.pat, PRESENT),
-        Expr::Binary(joined) => binds_present(&joined.left) || binds_present(&joined.right),
+        Expr::Let(binding) => names(&binding.pat, wanted),
+        Expr::Binary(joined) => binds(&joined.left, wanted) || binds(&joined.right, wanted),
         _ => false,
     }
 }
@@ -208,7 +240,15 @@ fn bare(expression: &Expr) -> &Expr {
 }
 
 fn gives_true(expression: &Expr) -> bool {
-    ends_in_true(expression) || returns_true(expression)
+    let mut returns = Returns::default();
+    returns.visit_expr(expression);
+    returns.found || ends_in_true(expression)
+}
+
+fn block_gives_true(block: &Block) -> bool {
+    let mut returns = Returns::default();
+    returns.visit_block(block);
+    returns.found || block_ends_in_true(block)
 }
 
 fn ends_in_true(expression: &Expr) -> bool {
@@ -217,6 +257,10 @@ fn ends_in_true(expression: &Expr) -> bool {
         Expr::Call(call) => {
             matches!(&*call.func, Expr::Path(path) if PRESENT.iter().any(|name| path.path.is_ident(name)))
                 && call.args.first().is_some_and(ends_in_true)
+        }
+        Expr::Binary(joined) => {
+            matches!(joined.op, BinOp::And(_) | BinOp::Or(_))
+                && (ends_in_true(&joined.left) || ends_in_true(&joined.right))
         }
         Expr::Closure(closure) => gives_true(&closure.body),
         Expr::Block(inner) => block_ends_in_true(&inner.block),
@@ -234,22 +278,22 @@ fn block_ends_in_true(block: &Block) -> bool {
     matches!(block.stmts.last(), Some(Stmt::Expr(last, None)) if ends_in_true(last))
 }
 
-/// Whether a `return` of `expression`, outside its closures, gives `true`.
-fn returns_true(expression: &Expr) -> bool {
-    #[derive(Default)]
-    struct Returns {
-        found: bool,
-    }
-    impl<'ast> Visit<'ast> for Returns {
-        fn visit_expr_return(&mut self, returned: &'ast ExprReturn) {
-            self.found |= returned.expr.as_deref().is_some_and(ends_in_true);
-        }
+/// Whether a `return` or `break` outside closures and items gives `true`.
+#[derive(Default)]
+struct Returns {
+    found: bool,
+}
 
-        fn visit_expr_closure(&mut self, _: &'ast ExprClosure) {}
-
-        fn visit_item(&mut self, _: &'ast Item) {}
+impl<'ast> Visit<'ast> for Returns {
+    fn visit_expr_return(&mut self, returned: &'ast ExprReturn) {
+        self.found |= returned.expr.as_deref().is_some_and(ends_in_true);
     }
-    let mut returns = Returns::default();
-    returns.visit_expr(expression);
-    returns.found
+
+    fn visit_expr_break(&mut self, broken: &'ast ExprBreak) {
+        self.found |= broken.expr.as_deref().is_some_and(ends_in_true);
+    }
+
+    fn visit_expr_closure(&mut self, _: &'ast ExprClosure) {}
+
+    fn visit_item(&mut self, _: &'ast Item) {}
 }
