@@ -1,8 +1,8 @@
 //! Randomness for address layout: the kernel's `ChaCha20` pool, fed by the
-//! CPU's generators and counter jitter.
+//! CPU's generators, counter jitter and the random bytes the loader passes.
 //!
-//! Attack: none, feeds the kernel's layout pool from the CPU's own generators
-//! and jitter
+//! Attack: none, feeds the kernel's layout pool from the CPU's own generators,
+//! jitter and the loader's bytes
 
 use adkos_kernel::random::{Pool, Sources};
 
@@ -11,7 +11,7 @@ use crate::sync::SpinLock;
 
 static LAYOUT: SpinLock<Pool> = SpinLock::new(Pool::new());
 
-/// The CPU's sources, for the layout pool and for each process's own pool:
+/// The CPU's sources, for the layout pool and for the one programs draw from:
 /// the architecture's [`Entropy`] behind the `kernel` crate's [`Sources`],
 /// the seam its host tests use.
 pub struct Cpu;
@@ -34,6 +34,19 @@ impl Sources for Cpu {
 /// generator nor a counter that jitters, where layouts must not be guessable.
 pub fn layout_word() -> Option<u64> {
     LAYOUT.lock().word(&mut Cpu)
+}
+
+/// Mixes the random bytes the loader got from the TPM and the firmware into
+/// the layout pool, before it draws its first word.
+pub fn start(boot: &[u8; 32]) {
+    LAYOUT.lock().mix(boot);
+}
+
+/// Feeds `pool`, which hands randomness to programs, from the CPU and from
+/// the layout pool, which holds what the loader passed.
+pub fn feed(pool: &mut Pool) {
+    pool.mix_from(&mut LAYOUT.lock());
+    pool.harvest(&mut Cpu);
 }
 
 /// Mixes fresh CPU words and jitter into the layout pool.

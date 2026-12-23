@@ -189,12 +189,15 @@ under KASAN, the long property tests, the long limit tests and the limit
 mutants of [limits](limits.md), then runs cargo mutants over the files listed
 in `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer or KASAN
 report, an undetected mutant (of the code or of a limit) or a timeout. It also goes red when a fuzz
-target reaches a tenth fewer code edges than the night before: libFuzzer
-reports the edges of each run, and the night keeps them in
+target reaches a tenth fewer code edges than the night before and its
+share of the edges it has also drops by a tenth, since removing code lowers
+the edges alone. A target that stops calling part of its code can lose edges
+and keep its share; only the review sees that. libFuzzer
+reports both for each run, and the night keeps them in
 `target/nightly/fuzz-coverage.tsv`, cached from night to night, also after a night that failed. The
 corpus only grows, so a fall means the target or the code it attacks
 changed, for instance a new check that the inputs no longer get past; the
-night after compares with the new number. Equivalent mutants are excluded by
+night after compares with the new numbers. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
 green; editing one of those lines turns it red until its entry is checked. The
 report is kept as an artifact of the run. One run goes at a time: a scheduled
@@ -228,8 +231,9 @@ request could run its own code on that machine.
   no credentials in the checkout and use no secrets. `ci-fast` may also read
   issues, to see the merge freeze. A host test (`xtask/src/workflows.rs`) fails
   if a workflow names `secrets` in any form, sets no top-level permissions,
-  writes `permissions` in a form it cannot read, or asks for a permission not
-  listed there with its reason.
+  writes `permissions` in a form it cannot read, asks for a permission not
+  listed there with its reason, or grants a permission to write to the whole
+  workflow instead of to the job that writes.
 - `sources` may write releases: on each change of a lock file in `main` it
   uploads every crates.io package that a lock file of `main` has named and
   that is not kept yet, as the `.crate` checked against the lock's SHA-256,

@@ -10,7 +10,7 @@ use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -32,6 +32,8 @@ const MODE_VERSION: u32 = 12;
 const COUNTER_VERSION: u32 = 13;
 /// The first version with [`BootInfo::root_buses`].
 const ROOT_BUSES_VERSION: u32 = 14;
+/// The first version with [`BootInfo::random`].
+const RANDOM_VERSION: u32 = 15;
 /// [`BootInfo::mode`] of a machine installed with every device behind an
 /// IOMMU.
 pub const STRICT: u32 = 0;
@@ -97,6 +99,10 @@ pub struct BootInfo {
     /// The root buses of PCI segment 0, or [`Buses::EMPTY`] when the
     /// firmware did not list them all. See [`Self::root_buses`].
     pub root_buses: Buses,
+    /// Random bytes of the TPM and the firmware, hashed together, or zeros
+    /// when neither gave any; the kernel erases them once used. See
+    /// [`Self::random`].
+    pub random: [u8; 32],
 }
 
 impl BootInfo {
@@ -131,6 +137,7 @@ impl BootInfo {
             mode: STRICT,
             counter_hz: 0,
             root_buses: Buses::EMPTY,
+            random: [0; 32],
         }
     }
 
@@ -220,6 +227,13 @@ impl BootInfo {
     pub fn root_buses(&self) -> Option<Buses> {
         (self.version >= ROOT_BUSES_VERSION && self.root_buses != Buses::EMPTY)
             .then_some(self.root_buses)
+    }
+
+    /// The random bytes of the TPM and the firmware, or `None` from a loader
+    /// that predates the field or got none.
+    #[must_use]
+    pub fn random(&self) -> Option<&[u8; 32]> {
+        (self.version >= RANDOM_VERSION && self.random != [0; 32]).then_some(&self.random)
     }
 
     #[must_use]
@@ -381,6 +395,18 @@ impl Release {
         floor.copy_from_slice(&self.floor.to_be_bytes());
         bytes
     }
+}
+
+/// `TPM2_GetRandom` for 32 bytes, a SHA-256 digest, which every TPM returns
+/// at once: the command the loader sends through TCG2.
+pub const TPM_RANDOM: [u8; 12] = [0x80, 0x01, 0, 0, 0, 12, 0, 0, 0x01, 0x7b, 0, 32];
+
+/// The random bytes in the TPM's answer to [`TPM_RANDOM`]: `None` unless it
+/// is a success with exactly 32 of them.
+#[must_use]
+pub fn tpm_random(answer: &[u8]) -> Option<[u8; 32]> {
+    const HEADER: [u8; 12] = [0x80, 0x01, 0, 0, 0, 44, 0, 0, 0, 0, 0, 32];
+    answer.strip_prefix(&HEADER)?.try_into().ok()
 }
 
 /// A date and time as the firmware clock reads it, local time on most PCs;
@@ -1532,6 +1558,44 @@ mod tests {
         assert_eq!(info.event_log(), Some(info.event_log));
         info.event_log.len = u64::MAX;
         assert_eq!(info.event_log(), None);
+    }
+
+    #[test]
+    fn random_bytes_come_only_from_a_loader_that_got_some() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!(info.random(), None);
+        info.random = [7; 32];
+        assert_eq!(info.random(), Some(&[7; 32]));
+        info.version = RANDOM_VERSION - 1;
+        assert_eq!(info.random(), None);
+    }
+
+    #[test]
+    fn tpm_random_takes_only_a_whole_successful_answer() {
+        let answer = |tag: u8, code: u8, count: u8, bytes: usize| {
+            let mut answer = std::vec![0x80, tag, 0, 0, 0, 12 + count, 0, 0, 0, code, 0, count];
+            answer.resize(12 + bytes, 9);
+            answer
+        };
+        assert_eq!(tpm_random(&answer(1, 0, 32, 32)), Some([9; 32]));
+        for refused in [
+            answer(2, 0, 32, 32),
+            answer(1, 1, 32, 32),
+            answer(1, 0, 16, 16),
+            answer(1, 0, 32, 31),
+            answer(1, 0, 32, 33),
+            std::vec::Vec::new(),
+        ] {
+            assert_eq!(tpm_random(&refused), None);
+        }
     }
 
     #[test]

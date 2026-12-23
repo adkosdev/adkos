@@ -106,7 +106,7 @@ fn counter(key: &[u8; KEY], nonce: &[u8; 16], data: &mut [u8]) {
 }
 
 fn keys(key: &[u8; 64]) -> (Secret<[u8; KEY]>, Secret<[u8; KEY]>) {
-    let (mut cipher, mut mac) = (Secret::new([0; KEY]), Secret::new([0; KEY]));
+    let (mut cipher, mut mac) = (Secret::unfilled(), Secret::unfilled());
     cipher.expose_mut().copy_from_slice(&key[..KEY]);
     mac.expose_mut().copy_from_slice(&key[KEY..]);
     (cipher, mac)

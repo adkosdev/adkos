@@ -14,6 +14,9 @@ ed25519-dalek.workspace = true
 sha2.workspace = true
 libcrux-ml-dsa.workspace = true
 libcrux-sha2.workspace = true
+slh-dsa.workspace = true
+
+[dev-dependencies]
 libcrux-sha3.workspace = true
 
 [lints]

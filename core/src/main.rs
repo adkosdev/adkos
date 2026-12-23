@@ -50,6 +50,7 @@ use arch::layout::REGISTERS_START;
 use arch::{Arch, Cpu, Timer};
 use console::Serial;
 use user::System;
+use zeroize::Zeroize;
 
 /// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
 const STACK_SCALE: usize = if cfg!(kasan) { 4 } else { 1 };
@@ -719,14 +720,17 @@ fn start_measuring(machine: &mut Machine) {
     scheduler::TIMING.store(true, Ordering::Relaxed);
 }
 
-extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
+extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     // SAFETY: the loader passes a valid pointer to the boot information, or null.
-    let Some(info) = (unsafe { boot_info.as_ref() }).filter(|info| info.is_compatible()) else {
+    let Some(info) = (unsafe { boot_info.as_mut() }).filter(|info| info.is_compatible()) else {
         let _ = writeln!(Serial::console(), "adkos: incompatible boot information");
         Arch::halt()
     };
     Arch::start_boot_cpu(info.physical_offset);
     let console = console::start(info);
+    let loader_random = info.random().map(entropy::start).is_some();
+    info.random.zeroize();
+    let info = &*info;
     heap::place(entropy::layout_word());
     scheduler::place_stacks(entropy::layout_word());
     place_registers(entropy::layout_word());
@@ -735,6 +739,8 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         len: 0,
         physical_offset: info.physical_offset,
     };
+    let given = if loader_random { "yes" } else { "no" };
+    let _ = writeln!(machine, "adkos: random bytes from the loader={given}");
     let framebuffer = info.display.is_usable();
     let memory = slice::<MemoryRegion>(info.memory_map);
     start_pci(&mut machine, memory, info.acpi_rsdp);

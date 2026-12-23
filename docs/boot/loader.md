@@ -123,9 +123,9 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
 
 ## Signed images
 
-`libs/sign` holds SLH-DSA-SHAKE-192s (FIPS 205) of our own,
+`libs/sign` holds SLH-DSA-SHAKE-192s (FIPS 205) from RustCrypto's `slh-dsa`,
 Ed25519 (RFC 8032) from the audited `ed25519-dalek`, ML-DSA-65 (FIPS 204)
-and SHAKE256 from the proved `libcrux-ml-dsa` and `libcrux-sha3`, and SHA-512
+from the proved `libcrux-ml-dsa`, and SHA-512
 and SHA-384 from the proved `libcrux-sha2`
 ([audited code](../dependencies.md)), checked
 against the RFC vectors, keys and signatures made by OpenSSL and NIST's ACVP
@@ -384,6 +384,7 @@ All addresses are virtual, inside the physical memory window.
 | `mode` | From version 12: 0 when the disk booted was installed in the `strict` mode, 1 in the `no-iommu` one, 2 in the `unproven-tpm` one ([modes](../installer.md#modes)); any other value is a mode the kernel does not know, with which it starts neither `files` nor `users`; an older version means `strict` |
 | `counter_hz` | From version 13: ticks per second of the TSC the loader measured across `Stall`, or 0 when it could not; 0 or an older version means unknown |
 | `root_buses` | From version 14: the root buses of PCI segment 0, a bit each, from the bus range of each root bridge's `EFI_PCI_ROOT_BRIDGE_IO_PROTOCOL`; none, as when a root bridge gives no range or none gives bus 0, or an older version means unknown |
+| `random` | From version 15: 32 bytes of SHA-512 over the TPM's `GetRandom` and the firmware's `EFI_RNG_PROTOCOL`, 32 bytes each; zeros when neither gave any, and an older version means none. The kernel hashes them into its [pool](kernel.md#user-mode) and erases this copy |
 
 From version 6 the structure only grows at its end: a kernel accepts any
 version from 6 on and reads only the fields that version has (the loader

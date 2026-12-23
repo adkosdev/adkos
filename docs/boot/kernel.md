@@ -81,7 +81,8 @@ Each CPU also has a 4 KiB entry stack, where the task state sends every
 interrupt and system call from user mode. The stub copies the frame to the
 kernel stack of the running thread and continues there; on the way back to
 user mode it copies the frame to the entry stack of the CPU it is on and
-returns from there. The scheduler records that CPU's entry stack just above
+returns from there. What passes through is zeroed at once, except the frame
+`iretq` reads. The scheduler records that CPU's entry stack just above
 the thread's kernel stack whenever it switches to the thread, so a thread that
 moved to another CPU leaves through the right one. Only the entry stacks, the
 stubs and the descriptor tables have to stay mapped while user code runs,
@@ -382,6 +383,11 @@ a code the program does not know reads as `Unknown`, never as a value.
   `RDSEED` and `RDRAND` the call blocks, retrying every millisecond, until
   jitter has earned its 256 bits, so keys never come from the time stamp
   counter alone, and on a counter that does not move it blocks for good.
+  The random bytes the loader got from the TPM and the firmware go into the
+  first reseed of the kernel's layout pool, and 32 bytes of that pool into the
+  one behind `entropy` on each call, so when there are any, whoever knows only
+  the CPU's words cannot follow either pool. They earn no credit, since a TPM of
+  its own sends them over a bus that can be watched.
   `users` also mixes the TPM's `GetRandom` into every secret it draws.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB,
   refusing more as a bad address (larger data goes through shared memory),
