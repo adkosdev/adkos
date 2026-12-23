@@ -230,7 +230,9 @@ and the entries ahead of it, with `semver` against the entry ahead.
 GitHub's code scanning (CodeQL, default setup) also analyses the Rust code and
 the workflows on every pull request and every week. `.github/codeql/config.yml`
 leaves the test files out of it: their published test vectors read as
-hard-coded keys.
+hard-coded keys. `.github/codeql/extensions` tells it that a secret made with
+`Secret::unfilled` is zeros about to be overwritten, not a hard-coded key; a
+buffer of zeros made any other way and used as a key is still reported.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
 on pull requests and in the merge queue, `node --test .github/scripts/*.test.mjs` for the

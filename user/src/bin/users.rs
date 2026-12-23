@@ -1065,7 +1065,7 @@ impl Tpm {
     }
 
     fn fresh_secret<const N: usize>() -> Result<Secret<[u8; N]>, Failure> {
-        let mut secret = Secret::new([0; N]);
+        let mut secret = Secret::unfilled();
         entropy(secret.expose_mut()).map_err(|_| "entropy")?;
         Ok(secret)
     }
@@ -1252,7 +1252,7 @@ fn machine_secret(unsealed: &Secret<Vec<u8>>) -> Result<MachineSecret, Failure> 
     if unsealed.expose().len() != SECRET {
         return Err("corrupt seal");
     }
-    let mut machine = Secret::new([0; SECRET]);
+    let mut machine = Secret::unfilled();
     machine.expose_mut().copy_from_slice(unsealed.expose());
     Ok(machine)
 }
@@ -1384,7 +1384,7 @@ impl Service {
 
     /// A random secret, filled in place.
     fn random_secret<const N: usize>(&mut self) -> Result<Secret<[u8; N]>, Failure> {
-        let mut secret = Secret::new([0; N]);
+        let mut secret = Secret::unfilled();
         fill_random(&mut self.tpm, secret.expose_mut())?;
         Ok(secret)
     }
@@ -2947,7 +2947,7 @@ fn seal_auth(pin: &[u8]) -> Secret<[u8; SECRET]> {
 /// `label`.
 fn derived_auth(secret: &[u8], label: &[u8]) -> Secret<[u8; 32]> {
     let derived = Secret::new(adkos_crypto::derive(secret, label, b""));
-    let mut auth = Secret::new([0; 32]);
+    let mut auth = Secret::unfilled();
     auth.expose_mut().copy_from_slice(&derived.expose()[..32]);
     auth
 }
