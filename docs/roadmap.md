@@ -30,7 +30,7 @@ of the base is outside the stages.
 
 ## Stage 1: real technical debt
 
-**Closed** on 23 December 2026, on `main` at `0366f12`, where the nightly run finished green; the seven green nightly runs in a row were reached on 14 December. In 2,104 random boots of `cargo xtask chaos` from `b10613a` on, 944 of them on `0366f12` or later, none failed. Each reference machine gave a test mode report on 22 December, on `7136338`, before the last fix to ACS. Page tables and IOMMU tables are kept apart from user pages; what Rowhammer can still reach stays a critical row of Known debt, accepted in writing. The rows this stage left open move to stage 2, and what only the installer can close of the TPM bus row opens it, as the exit below allows.
+**Closed** on 23 December 2026, on `main` at `0366f12`, where the nightly run finished green; the seven green nightly runs in a row were reached on 14 December. No random boot of `cargo xtask chaos` failed: 0 of 944 on `0366f12` or later, and 0 of 2,104 from `b10613a` on. Each reference machine gave a test mode report on 22 December, on `7136338`, before the last fix to ACS. Reviewers other than the authors of the code tried to break `main` on 11, 12, 18 and 21 December; their findings are fixed, or listed in Known debt where they only deny service. Page tables and IOMMU tables are kept apart from user pages; what Rowhammer can still reach stays a critical row of Known debt, accepted in writing. The rows this stage left open move to stage 2; the part of the TPM bus row that only the installer can close is its first work, as the exit below allows.
 
 Critical debt is closed before anything else is built.
 
@@ -125,8 +125,9 @@ first work of stage 2 and part of its exit, and what the Rowhammer row says
 is left once the page tables and IOMMU tables have a guarded zone of their
 own, an accepted risk with no fix planned, which no later stage's exit counts
 as open; `ci-fast` and `ci-full` pass, seven nightly runs in a
-row have finished green (a cancelled run does not count), the nightly run is green on the
-`main` the stage closes on, with the failure rate of the random boots of `cargo xtask chaos` on that `main` reported.
+row have finished green (a cancelled run does not count), and the nightly run is green on
+the `main` the stage closes on, with the failure rate of the random boots of
+`cargo xtask chaos` on it reported.
 
 ## Stage 2: the base complete in QEMU
 
