@@ -17,8 +17,8 @@ pub struct Device<'a> {
     pub address: &'a str,
     /// `vendor:device`, in hex.
     pub ids: &'a str,
-    /// The class and subclass, as `class=` gives them.
-    pub class: u16,
+    /// The class, subclass and programming interface, as `class=` gives them.
+    pub class: u32,
     /// The driver the kernel gave it, if any.
     pub driver: Option<&'a str>,
     /// Whether the driver's device was left off, as test mode does to disks.
@@ -38,8 +38,8 @@ impl Device<'_> {
         let mut value = format!(
             "{} class={:04x} kind={} driver={}",
             self.ids,
-            self.class,
-            kind(self.class).0,
+            self.class >> 8,
+            self.kind().0,
             self.driver.unwrap_or("none")
         );
         if self.off {
@@ -66,19 +66,29 @@ impl Device<'_> {
         if self.driver.is_some() {
             return None;
         }
-        let (name, support) = kind(self.class);
+        let (name, support) = self.kind();
         Some(format!("{name}: {}", support.text()?))
+    }
+
+    /// Its kind, by its class, and what the base offers for it: for a
+    /// hypervisor's device by its ids, as its class says nothing of the
+    /// interface it speaks, and for any other by its class.
+    fn kind(&self) -> (&'static str, Support) {
+        let (name, support) = kind(self.class);
+        (name, hypervisor(self.ids).unwrap_or(support))
     }
 }
 
 /// What the base offers for a kind of device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Support {
-    /// A base driver serves the class's standard interface (AHCI, `NVMe`,
-    /// xHCI); the class alone does not say whether the device has it.
+    /// A base driver serves its interface (AHCI, `NVMe`, xHCI, or a virtio
+    /// disk or network card).
     Base,
     /// An open standard whose base driver is planned (roadmap item 20).
     Planned,
+    /// A hypervisor's own device, whose base driver is planned (roadmap item 16).
+    Hypervisor,
     /// No open standard: a vendor's or the community's capsule drives it.
     Capsule,
     /// A display: the firmware's framebuffer shows it, a capsule accelerates it.
@@ -97,8 +107,9 @@ impl Support {
     #[must_use]
     pub const fn text(self) -> Option<&'static str> {
         Some(match self {
-            Self::Base => "a base driver serves its standard interface but was not started for it",
+            Self::Base => "a base driver serves its interface but was not started for it",
             Self::Planned => "open standard, base driver planned (roadmap item 20)",
+            Self::Hypervisor => "hypervisor device, base driver planned (roadmap item 16)",
             Self::Capsule => "no open standard, needs a vendor or community capsule",
             Self::Framebuffer => {
                 "shown through the firmware framebuffer, acceleration needs a capsule"
@@ -110,16 +121,18 @@ impl Support {
     }
 }
 
-/// The kind of device of the PCI class and subclass `class` and what the
-/// base offers for it.
+/// The kind of device of the PCI class, subclass and programming interface
+/// `class` and what the base offers for it (PCI Code and ID Assignment
+/// Specification, "Class Codes").
 #[must_use]
-pub const fn kind(class: u16) -> (&'static str, Support) {
-    match class {
+pub const fn kind(class: u32) -> (&'static str, Support) {
+    let interface = class & 0xff;
+    match class >> 8 {
         0x0101 => ("ide", Support::Legacy),
         0x0104 => ("raid", Support::Capsule),
         0x0107 => ("sas", Support::Capsule),
-        0x0106 => ("sata", Support::Base),
-        0x0108 => ("nvme", Support::Base),
+        0x0106 => ("sata", sata(interface)),
+        0x0108 => ("nvme", nvme(interface)),
         0x0200 => ("ethernet", Support::Capsule),
         0x0280 => ("wireless", Support::Capsule),
         0x0300 => ("display", Support::Framebuffer),
@@ -127,16 +140,62 @@ pub const fn kind(class: u16) -> (&'static str, Support) {
         0x0401 | 0x0480 => ("multimedia", Support::Capsule),
         0x0403 => ("hd-audio", Support::Planned),
         0x0805 => ("sd-card", Support::Planned),
-        0x0c03 => ("usb", Support::Base),
+        0x0c03 => ("usb", usb(interface)),
         0x0c05 => ("smbus", Support::NotNeeded),
         0x0d11 => ("bluetooth", Support::Capsule),
         0x0b40 => ("coprocessor", Support::Capsule),
-        _ => match class >> 8 {
+        _ => match class >> 16 {
             0x05 => ("memory", Support::NotNeeded),
             0x06 => ("bridge", Support::NotNeeded),
             0x07 | 0x08 | 0x10 | 0x11 | 0x13 => ("platform", Support::NotNeeded),
             _ => ("other", Support::Unknown),
         },
+    }
+}
+
+/// What the base offers for a SATA controller: AHCI, or a vendor's own.
+const fn sata(interface: u32) -> Support {
+    match interface {
+        0x00 => Support::Capsule,
+        0x01 => Support::Base,
+        _ => Support::Unknown,
+    }
+}
+
+/// What the base offers for a non-volatile memory controller: `NVMe`.
+const fn nvme(interface: u32) -> Support {
+    match interface {
+        0x02 => Support::Base,
+        _ => Support::Unknown,
+    }
+}
+
+/// What the base offers for a USB controller: UHCI, OHCI or EHCI, xHCI, a
+/// USB4 host interface, or a USB device rather than a host.
+const fn usb(interface: u32) -> Support {
+    match interface {
+        0x00 | 0x10 | 0x20 => Support::Legacy,
+        0x30 => Support::Base,
+        0x40 => Support::Planned,
+        0xfe => Support::NotNeeded,
+        _ => Support::Unknown,
+    }
+}
+
+/// What the base offers for the hypervisor's device of the PCI ids `ids`, or
+/// `None` for one that is not a hypervisor's: virtio, `VMware`'s network card
+/// and disk controller, and the network cards of AWS, Azure and Google Cloud.
+fn hypervisor(ids: &str) -> Option<Support> {
+    let (vendor, device) = ids.split_once(':')?;
+    let device = u16::from_str_radix(device, 16).ok()?;
+    match (vendor, device) {
+        ("1af4", 0x1000 | 0x1001 | 0x1041 | 0x1042) => Some(Support::Base),
+        ("1af4", 0x1002..=0x107f)
+        | ("15ad", 0x07b0 | 0x07c0)
+        | ("1d0f", 0x0ec2 | 0x1ec2 | 0xec20 | 0xec21)
+        | ("1414", 0x00ba)
+        | ("1ae0", 0x0042) => Some(Support::Hypervisor),
+        _ => None,
     }
 }
 
@@ -198,7 +257,7 @@ fn mark_dma(found: &mut [Device<'_>], address: &str, dma: &'static str) {
 fn listed(line: &str) -> Option<Device<'_>> {
     let mut words = line.strip_prefix("adkos: pci ")?.split(' ');
     let (address, ids) = (words.next()?, words.next()?);
-    let class = u16::from_str_radix(words.next()?.strip_prefix("class=")?, 16).ok()?;
+    let class = u32::from_str_radix(words.next()?.strip_prefix("class=")?, 16).ok()?;
     is_address(address).then_some(Device {
         address,
         ids,

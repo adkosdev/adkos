@@ -218,8 +218,9 @@ and how long drawing took, `paint-ms`, `redraw-ms` and `scroll-16-ms`
 process the kernel names as `display` alone. `[tpm]` gives what `selftest`
 reads of the TPM, never a key, a PCR value or a certificate
 ([TPM hardening](../tpm.md#the-tpm-in-the-test-report)). `[missing]` gives each function without a driver
-that needs one, with what the base offers for its kind: a base driver for
-the standard interface of its class that was not started for it, an open standard whose base driver is planned
+that needs one, with what the base offers for it, by its class and
+programming interface or, for a hypervisor's device, its ids: a base driver for
+its interface that was not started for it, a hypervisor's device whose base driver is planned (roadmap item 16), an open standard whose base driver is planned
 (roadmap item 20), a display shown through the firmware framebuffer, no
 open standard (a vendor's or the community's capsule), a legacy interface
 the base leaves out, or a class the report does not know. A section takes only the keys it allows (`Section::allows`: a

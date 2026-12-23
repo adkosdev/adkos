@@ -187,13 +187,13 @@ fn a_time_too_large_to_scale_still_compares() {
 }
 
 const DEVICES_LOG: &str = "adkos: records version=1\n\
-    adkos: pci 00:08.1 1022:15db class=0604\n\
-    adkos: pci 01:00.0 14a4:3500 class=0108\n\
-    adkos: pci 02:00.0 10ec:c822 class=0280\n\
-    adkos: pci 03:00.1 1022:15de class=0403\n\
-    adkos: pci 03:00.3 1022:15e0 class=0c03\n\
-    adkos: pci 03:00.4 1022:15e1 class=0c03\n\
-    adkos: process 9 says adkos: pci 09:00.0 1234:5678 class=0200\n\
+    adkos: pci 00:08.1 1022:15db class=060400\n\
+    adkos: pci 01:00.0 14a4:3500 class=010802\n\
+    adkos: pci 02:00.0 10ec:c822 class=028000\n\
+    adkos: pci 03:00.1 1022:15de class=040300\n\
+    adkos: pci 03:00.3 1022:15e0 class=0c0330\n\
+    adkos: pci 03:00.4 1022:15e1 class=0c0330\n\
+    adkos: process 9 says adkos: pci 09:00.0 1234:5678 class=020000\n\
     adkos: driver nvme for 01:00.0 off\n\
     adkos: driver xhci for 03:00.3 process=17 isolated=no\n\
     adkos: dma only-in-test-mode=03:00.3\n\
@@ -256,9 +256,7 @@ fn says_what_the_base_offers_for_each_device_without_a_driver() {
             ),
             (
                 "03:00.4",
-                String::from(
-                    "usb: a base driver serves its standard interface but was not started for it"
-                )
+                String::from("usb: a base driver serves its interface but was not started for it")
             ),
         ]
     );
@@ -284,13 +282,72 @@ fn a_device_section_takes_only_pci_addresses() {
 #[test]
 fn names_each_kind_by_its_pci_class_and_subclass() {
     for (class, name) in [
-        (0x0104, "raid"),
-        (0x0107, "sas"),
-        (0x0c0a, "other"),
-        (0x0c03, "usb"),
-        (0x0403, "hd-audio"),
+        (0x0001_0400, "raid"),
+        (0x0001_0700, "sas"),
+        (0x000c_0a00, "other"),
+        (0x000c_0330, "usb"),
+        (0x0004_0300, "hd-audio"),
     ] {
-        assert_eq!(kind(class).0, name, "{class:04x}");
+        assert_eq!(kind(class).0, name, "{class:06x}");
+    }
+}
+
+#[test]
+fn offers_a_base_driver_only_for_the_interface_it_speaks() {
+    for (class, served) in [
+        (0x0001_0600_u32, [0x01_u32].as_slice()),
+        (0x0001_0800, &[0x02]),
+        (0x000c_0300, &[0x30]),
+    ] {
+        for interface in 0..=0xff {
+            assert_eq!(
+                kind(class | interface).1 == Support::Base,
+                served.contains(&interface),
+                "{class:06x} {interface:02x}"
+            );
+        }
+    }
+    for (class, support) in [
+        (0x0001_0600, Support::Capsule),
+        (0x0001_0803, Support::Unknown),
+        (0x000c_0300, Support::Legacy),
+        (0x000c_0310, Support::Legacy),
+        (0x000c_0320, Support::Legacy),
+        (0x000c_0340, Support::Planned),
+        (0x000c_03fe, Support::NotNeeded),
+        (0x000c_0380, Support::Unknown),
+    ] {
+        assert_eq!(kind(class).1, support, "{class:06x}");
+    }
+}
+
+#[test]
+fn tells_the_devices_of_a_hypervisor_by_their_ids() {
+    let planned = "hypervisor device, base driver planned (roadmap item 16)";
+    let base = "a base driver serves its interface but was not started for it";
+    let capsule = "no open standard, needs a vendor or community capsule";
+    for (function, missing) in [
+        ("1af4:1000 class=020000", format!("ethernet: {base}")),
+        ("1af4:1001 class=010000", format!("other: {base}")),
+        ("1af4:1041 class=020000", format!("ethernet: {base}")),
+        ("1af4:1042 class=010000", format!("other: {base}")),
+        ("1af4:1002 class=00ff00", format!("other: {planned}")),
+        ("1af4:1050 class=038000", format!("gpu: {planned}")),
+        ("1af4:107f class=00ff00", format!("other: {planned}")),
+        ("15ad:07b0 class=020000", format!("ethernet: {planned}")),
+        ("15ad:07c0 class=010700", format!("sas: {planned}")),
+        ("1d0f:0ec2 class=020000", format!("ethernet: {planned}")),
+        ("1d0f:1ec2 class=020000", format!("ethernet: {planned}")),
+        ("1d0f:ec20 class=020000", format!("ethernet: {planned}")),
+        ("1d0f:ec21 class=020000", format!("ethernet: {planned}")),
+        ("1414:00ba class=020000", format!("ethernet: {planned}")),
+        ("1ae0:0042 class=020000", format!("ethernet: {planned}")),
+        ("1af4:1080 class=020000", format!("ethernet: {capsule}")),
+        ("8086:1000 class=020000", format!("ethernet: {capsule}")),
+    ] {
+        let log = format!("adkos: pci 00:03.0 {function}");
+        let found: Vec<Option<String>> = devices(&log).iter().map(Device::missing).collect();
+        assert_eq!(found, vec![Some(missing)], "{function}");
     }
 }
 
