@@ -151,8 +151,9 @@ impl Record {
 fn holds(kind: Kind, body: &[u8]) -> bool {
     match kind {
         Kind::ReleaseSeen => ReleaseSeen::decode(body).is_some(),
+        Kind::TpmProfile => TpmProfile::decode(body).is_some(),
         Kind::SlotAuth | Kind::LockoutAuth => slots::is_kept(body),
-        Kind::Boot | Kind::Writer | Kind::Mode | Kind::WriterKey | Kind::TpmProfile => true,
+        Kind::Boot | Kind::Writer | Kind::Mode | Kind::WriterKey => true,
         slot => slots::Body::decode(slot, body).is_some(),
     }
 }
@@ -281,5 +282,61 @@ impl ReleaseSeen {
             index_floor: fields.u64_le(24)?,
             failed_raises: fields.u32_le(32)?,
         })
+    }
+}
+
+/// How every sealed object of the header is made, and the TPM index whose
+/// bits revoke slots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TpmProfile {
+    /// The TPM's number for the hash of the PCR bank.
+    pub bank: u16,
+    /// The AES key bits of the storage primary.
+    pub aes: u16,
+    /// The PCRs of the policy, one bit each.
+    pub pcrs: u32,
+    pub revocation_index: u32,
+    /// Rises each time the index is defined.
+    pub revocation_generation: u32,
+    /// The bits that must be set in the index: the slots revoked so far.
+    pub revoked: u64,
+    /// The name of the storage primary.
+    pub primary: Vec<u8>,
+}
+
+impl TpmProfile {
+    const FIXED: usize = 26;
+
+    /// `None` when the primary has no name or one too long.
+    #[must_use]
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        let len = u16::try_from(self.primary.len()).ok()?;
+        (len != 0).then(|| {
+            [
+                &self.bank.to_le_bytes()[..],
+                &self.aes.to_le_bytes(),
+                &self.pcrs.to_le_bytes(),
+                &self.revocation_index.to_le_bytes(),
+                &self.revocation_generation.to_le_bytes(),
+                &self.revoked.to_le_bytes(),
+                &len.to_le_bytes(),
+                &self.primary,
+            ]
+            .concat()
+        })
+    }
+
+    pub(super) fn decode(body: &[u8]) -> Option<Self> {
+        let fields = Fields::new(body);
+        let profile = Self {
+            bank: fields.u16_le(0)?,
+            aes: fields.u16_le(2)?,
+            pcrs: fields.u32_le(4)?,
+            revocation_index: fields.u32_le(8)?,
+            revocation_generation: fields.u32_le(12)?,
+            revoked: fields.u64_le(16)?,
+            primary: Vec::from(body.get(Self::FIXED..)?),
+        };
+        (profile.encode()? == body).then_some(profile)
     }
 }

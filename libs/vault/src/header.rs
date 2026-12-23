@@ -13,6 +13,7 @@
 //! Attack: `fuzz volume_header`, `mutants libs/vault/src/*.rs`,
 //! `libs/vault/src/header/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one`
 
+pub mod disk;
 mod records;
 mod slots;
 
@@ -27,7 +28,7 @@ use adkos_bytes::Fields;
 use adkos_crypto::{Secret, derive, hmac, same_bytes, sha384};
 
 use crate::Key;
-pub use records::{Kind, MAX_TPM_SLOTS, Record, ReleaseSeen};
+pub use records::{Kind, MAX_TPM_SLOTS, Record, ReleaseSeen, TpmProfile};
 pub use slots::{
     COST_CEILING, COST_FLOOR, Factor, MAX_TRIES, NewSlot, Password, SECRET, SLOT_RANDOM, Sealed,
     Secret32, Slot, hint, phrase_secret,
@@ -429,6 +430,14 @@ impl Header {
     pub fn release_seen(&self) -> Option<ReleaseSeen> {
         self.record(Kind::ReleaseSeen, 0)
             .and_then(ReleaseSeen::decode)
+    }
+
+    /// How the header's objects are sealed and which slots are revoked, once
+    /// a TPM seals any.
+    #[must_use]
+    pub fn tpm_profile(&self) -> Option<TpmProfile> {
+        self.record(Kind::TpmProfile, 0)
+            .and_then(TpmProfile::decode)
     }
 
     /// The body of the record of `kind` about slot `id`, or 0 for the

@@ -636,6 +636,41 @@ impl Header {
         self.set_record(Kind::LockoutAuth, 0, body);
     }
 
+    /// The lowest revocation bit that no slot has and none had before, for a
+    /// new slot; `None` without a TPM profile, or when the index has run out
+    /// of bits.
+    #[must_use]
+    pub fn free_bit(&self) -> Option<u8> {
+        let revoked = self.tpm_profile()?.revoked;
+        let used = self
+            .sealed_bits()
+            .fold(revoked, |used, (_, bit)| used | 1 << bit);
+        u8::try_from(used.trailing_ones())
+            .ok()
+            .filter(|bit| *bit < REVOCATION_BITS)
+    }
+
+    /// Removes the TPM slot `id` and adds its bit to those the index must
+    /// have set. `None`, changing nothing, when there is no such slot or no
+    /// TPM profile.
+    pub fn revoke_slot(&mut self, id: u32) -> Option<()> {
+        let mut profile = self.tpm_profile()?;
+        let (_, bit) = self.sealed_bits().find(|(slot, _)| *slot == id)?;
+        profile.revoked |= 1 << bit;
+        let body = profile.encode()?;
+        self.remove_slot(id);
+        self.set_record(Kind::TpmProfile, 0, body);
+        Some(())
+    }
+
+    /// The id and revocation bit of each slot with the TPM.
+    fn sealed_bits(&self) -> impl Iterator<Item = (u32, u8)> {
+        self.records.iter().filter_map(|record| {
+            let bit = Body::decode(record.known()?, &record.body)?.revocation_bit()?;
+            Some((record.id, bit))
+        })
+    }
+
     fn reseal_info<'a>(&'a self, id: &'a [u8; 4]) -> [&'a [u8]; 3] {
         [RESEAL, &self.volume, id]
     }

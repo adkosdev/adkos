@@ -128,11 +128,15 @@ which replaces `adkos-crypt4` and `adkos-slots-1`.
   block size or length differ from the values above or do not fit the
   partition, before it uses them. What it reads before the MAC checks is used
   only to choose what to ask for.
-- **Being made.** Setup first overwrites the start of both copies with zeros
-  and flushes, so a header of an earlier installation is never chosen for its
-  higher generation. It then writes a header with state 1, the file system
-  and its first epoch, flushes, and writes both copies with state 0 before
-  the volume is first used. A
+- **Being made.** A disk that waits for its first setup starts with
+  `adkos-scratch`, whatever follows. The installer, and each setup before it
+  begins, writes that over the start of copy A, flushes, and then overwrites
+  the start of copy B with zeros and flushes, so a header of an earlier
+  installation is never chosen for its higher generation. Setup then writes a
+  header with state 1 in copy B, the file system
+  and its first epoch, flushes, and writes both copies with state 0, A first,
+  before the volume is first used. A power loss at any step leaves the mark or
+  a header in state 1 or 0. A
   disk found in state 1 holds no data yet, so `files` offers to start the
   setup again, after the person confirms it on the trusted path: nothing can
   prove that state before a slot opens, and whoever could forge it could also

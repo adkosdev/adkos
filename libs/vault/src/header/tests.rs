@@ -519,3 +519,72 @@ fn two_slots_never_share_a_revocation_bit() {
         assert!(!with(bit), "{bit}");
     }
 }
+
+#[test]
+fn the_tpm_profile_is_kept_as_the_document_says() {
+    let profile = TpmProfile {
+        bank: 11,
+        aes: 256,
+        pcrs: 0x3010,
+        revocation_index: 0x0180_ad02,
+        revocation_generation: 5,
+        revoked: 6,
+        primary: vec![7; 34],
+    };
+    let mut body = vec![11, 0, 0, 1, 0x10, 0x30, 0, 0, 2, 0xad, 0x80, 1, 5, 0, 0, 0];
+    body.extend([6, 0, 0, 0, 0, 0, 0, 0, 34, 0]);
+    body.extend([7; 34]);
+    assert_eq!(profile.encode().unwrap(), body);
+    let mut header = header();
+    assert_eq!(header.tpm_profile(), None);
+    assert!(header.set_record(Kind::TpmProfile, 0, body.clone()));
+    assert_eq!(header.tpm_profile(), Some(profile.clone()));
+    assert_eq!(reread(&stored(&header)), header);
+    let unnamed = [&body[..24], &[0, 0]].concat();
+    for refused in [&body[..59], &body[..25], &[], &unnamed] {
+        assert!(header.set_record(Kind::TpmProfile, 0, refused.to_vec()));
+        assert_eq!(header.encode(&KEY), None);
+    }
+    for primary in [vec![], vec![7; 65_536]] {
+        let refused = TpmProfile {
+            primary,
+            ..profile.clone()
+        };
+        assert_eq!(refused.encode(), None);
+    }
+}
+
+#[test]
+fn a_revoked_bit_is_never_given_again() {
+    let mut header = header();
+    assert_eq!((header.free_bit(), header.revoke_slot(1)), (None, None));
+    let with = |revoked| {
+        let profile = TpmProfile {
+            bank: 11,
+            aes: 128,
+            pcrs: 0,
+            revocation_index: 0,
+            revocation_generation: 1,
+            revoked,
+            primary: vec![1],
+        };
+        profile.encode().unwrap()
+    };
+    assert!(header.set_record(Kind::TpmProfile, 0, with(0b101)));
+    assert_eq!(header.free_bit(), Some(3));
+    assert!(header.set_record(Kind::TpmProfile, 0, with(0b111)));
+    assert_eq!(header.free_bit(), Some(3));
+    assert!(header.set_record(Kind::TpmProfile, 0, with(0b101)));
+    let before = header.clone();
+    assert_eq!((header.revoke_slot(2), header.revoke_slot(9)), (None, None));
+    assert_eq!(header, before);
+    assert_eq!(header.revoke_slot(1), Some(()));
+    assert_eq!(header.tpm_profile().unwrap().revoked, 0b111);
+    assert_eq!(header.record(Kind::SlotAuth, 1), None);
+    assert_eq!((header.free_bit(), header.revoke_slot(1)), (Some(3), None));
+    assert_eq!(reread(&stored(&header)), header);
+    assert!(header.set_record(Kind::TpmProfile, 0, with(u64::MAX >> 1)));
+    assert_eq!(header.free_bit(), Some(63));
+    assert!(header.set_record(Kind::TpmProfile, 0, with(u64::MAX)));
+    assert_eq!(header.free_bit(), None);
+}
