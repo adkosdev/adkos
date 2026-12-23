@@ -96,4 +96,6 @@ windows_i686_msvc 0.52.6: build script; points the linker at its bundled import 
 windows_x86_64_gnu 0.52.6: build script; points the linker at its bundled import library (windows-targets, through ring; Windows only, never built here)
 windows_x86_64_gnullvm 0.52.6: build script; points the linker at its bundled import library (windows-targets, through ring; Windows only, never built here)
 windows_x86_64_msvc 0.52.6: build script; points the linker at its bundled import library (windows-targets, through ring; Windows only, never built here)
+zerocopy 0.8.27: build script; reads the compiler version to enable newer language features (slh-dsa)
+zerocopy-derive 0.8.27: procedural macro; derives byte views of slh-dsa's address structures (slh-dsa)
 zmij 1.0.23: build script; probes the compiler version (serde_json)

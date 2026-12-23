@@ -204,6 +204,11 @@ version = "0.4.16"
 criteria = "safe-to-deploy"
 notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
 
+[[exemptions.keccak]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "Pulled by slh-dsa through shake; its unsafe is NEON code that cpufeatures never selects without an operating system; no imported audit of 0.2, read before it shipped"
+
 [[exemptions.libc]]
 version = "0.2.191"
 criteria = "safe-to-deploy"
@@ -266,6 +271,11 @@ version = "0.14.1"
 criteria = "safe-to-deploy"
 notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
 
+[[exemptions.pkcs8]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "Pulled by slh-dsa for its key encodings, which adkos never calls; forbids unsafe; no imported audit"
+
 [[exemptions.primefield]]
 version = "0.14.0"
 criteria = "safe-to-deploy"
@@ -303,10 +313,30 @@ version = "0.11.3"
 criteria = "safe-to-deploy"
 notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
 
+[[exemptions.shake]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "Pulled by slh-dsa as its SHAKE256; forbids unsafe; no imported audit, read before it shipped"
+
 [[exemptions.signature]]
 version = "3.0.0"
 criteria = "safe-to-deploy"
 notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
+
+[[exemptions.slh-dsa]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto's SLH-DSA; no public audit and none imported, read before it shipped (no unsafe); passes every NIST ACVP case for SHAKE-192s"
+
+[[exemptions.spki]]
+version = "0.8.1"
+criteria = "safe-to-deploy"
+notes = "Pulled by slh-dsa through pkcs8, never called; forbids unsafe; no imported audit"
+
+[[exemptions.sponge-cursor]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "Pulled by slh-dsa through shake; five unsafe sites (byte views of the Keccak state, unchecked branches its constructor makes unreachable); no imported audit, read before it shipped"
 
 [[exemptions.typenum]]
 version = "1.20.1"
