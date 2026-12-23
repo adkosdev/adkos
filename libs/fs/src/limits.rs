@@ -15,12 +15,13 @@ use super::{
     MAX_FILE, MAX_JOURNAL, MAX_NAME, MAX_TRANSACTION, superblock,
 };
 
-/// A disk of any size that keeps only the blocks written to it; the rest
-/// read as zeros.
+/// A disk of any size that keeps only the blocks written to it, the rest
+/// reading as zeros, and fails every write past [`WRITES`].
 #[derive(Default)]
 struct Sparse {
     size: u64,
     written: BTreeMap<u64, [u8; BLOCK]>,
+    writes: u64,
 }
 
 impl Device for &mut Sparse {
@@ -30,6 +31,10 @@ impl Device for &mut Sparse {
     }
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        self.writes = self.writes.saturating_add(1);
+        if self.writes > WRITES {
+            return false;
+        }
         let inside = block < self.size;
         if inside {
             self.written.insert(block, *data);
@@ -46,8 +51,14 @@ fn sparse(size: u64) -> Sparse {
     Sparse {
         size,
         written: BTreeMap::new(),
+        writes: 0,
     }
 }
+
+/// Writes a test disk takes before it fails them all: ten times what any
+/// test here needs, so a volume that formats far past its limit fails
+/// quickly instead of filling the host's memory.
+const WRITES: u64 = 1 << 16;
 
 /// Large enough that the journal takes its largest size.
 const VOLUME: u64 = 16 * MAX_JOURNAL;

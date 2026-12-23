@@ -10,9 +10,13 @@ use crate::lock::Locks;
 
 use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
-    LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message, Object, Owner,
-    PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
+    LAUNCH_SHARE, LEAST_TABLES, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message,
+    Object, Owner, PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess,
+    read_message, store,
 };
+
+/// The most page tables a program is lent past its part of the caller's.
+pub(super) const MOST_SMALL_TABLES: u64 = 256;
 
 fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
     let first = call.user.read(address, 8).ok_or(Error::BadAddress)?;
@@ -30,7 +34,7 @@ const fn share(spare: u64, asked: u64) -> u64 {
 }
 
 /// The largest signed program: an image of at most `MAX_IMAGE` bytes and its signature.
-const MAX_SIGNED_IMAGE: u64 = MAX_IMAGE + adkos_sign::SIGNATURE as u64;
+pub(super) const MAX_SIGNED_IMAGE: u64 = MAX_IMAGE + adkos_sign::SIGNATURE as u64;
 
 impl<L: Locks> System<L> {
     pub(super) fn spawn(
@@ -98,21 +102,24 @@ impl<L: Locks> System<L> {
         self.launch(call, Image::Loaded(Arc::from(image)), options)
     }
 
+    /// The message that gives a program its arguments, or `None` without any.
+    /// They may hold a secret, so every copy made here is wiped when freed.
     fn arguments(
         call: &mut Call<'_, impl UserAccess>,
         (address, len): (u64, u64),
-    ) -> Result<Option<Vec<u8>>, Error> {
+    ) -> Result<Option<Message>, Error> {
         if len == 0 {
             return Ok(None);
         }
-        let text = usize::try_from(len)
-            .ok()
-            .filter(|&len| len <= adkos_protocols::process::MAX_ARGUMENTS)
-            .and_then(|len| call.user.read(address, len))
-            .ok_or(Error::BadAddress)?;
+        if len > adkos_protocols::process::MAX_ARGUMENTS as u64 {
+            return Err(Error::BadAddress);
+        }
+        let text = read_message(call, address, len)?;
         let text = core::str::from_utf8(&text).map_err(|_| Error::BadAddress)?;
         let event = Event::Arguments(ArgumentsEvent::default().with_text(adkos_wire::Text(text)));
-        encode(&event).map(Some)
+        let mut message = Message::slot();
+        encode_into(&event, &mut message.bytes)?;
+        Ok(Some(message))
     }
 
     fn lendable(
@@ -121,7 +128,7 @@ impl<L: Locks> System<L> {
         asked: Quota,
         moved: usize,
     ) -> Result<Quota, Error> {
-        let free = call.user.stats().free_kib / 4 / LAUNCH_SHARE;
+        let free = call.user.stats().available / LAUNCH_SHARE;
         let caller = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let remaining = caller.budget.saturating_sub(caller.used);
         let spare = caller
@@ -151,6 +158,34 @@ impl<L: Locks> System<L> {
         Ok(quota)
     }
 
+    /// The page tables the caller lends a program it lends `pages` to: the
+    /// same part of its own share, or more for a small program, which maps
+    /// many small ranges, but then at most half of what the caller has left;
+    /// never less than [`LEAST_TABLES`].
+    fn lendable_tables(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        pages: u64,
+    ) -> Result<u64, Error> {
+        let tables = call.user.tables();
+        let held = call.user.held();
+        self.admit(call.id, held, tables);
+        let caller = self.processes.get(call.id).ok_or(Error::BadHandle)?;
+        let remaining = caller.spare_tables();
+        let part = u128::from(caller.table_budget)
+            .saturating_mul(pages.into())
+            .checked_div(caller.budget.into())
+            .and_then(|part| u64::try_from(part).ok())
+            .unwrap_or(0);
+        if remaining < LEAST_TABLES {
+            let kind = "exceeded its quota";
+            self.audit(call, kind, format_args!("{kind}"));
+            return Err(Error::NoMemory);
+        }
+        let small = (pages / 4).min(MOST_SMALL_TABLES).min(remaining / 2);
+        Ok(part.max(small).clamp(LEAST_TABLES, remaining))
+    }
+
     fn launch(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
@@ -176,12 +211,14 @@ impl<L: Locks> System<L> {
             arguments: u32::try_from(options.arguments.1).map_err(|_| Error::BadAddress)?,
         };
         let quota = self.lendable(call, options.quota, moved.len())?;
+        let tables = self.lendable_tables(call, quota.pages)?;
         let id = (FIRST_LAUNCHED..MAX_PROCESSES)
             .find(|id| !self.processes.contains_key(*id) && !self.finished.contains_key(id))
             .ok_or(Error::NoMemory)?;
         if !self.create(id, quota) {
             return Err(Error::NoMemory);
         }
+        self.limit_tables(id, tables);
         let Some((caller, child)) = self.processes.pair_mut(call.id, id) else {
             self.processes.remove(id);
             return Err(Error::BadHandle);
@@ -207,6 +244,7 @@ impl<L: Locks> System<L> {
         caller
             .handles
             .with(|handles| handles.lend(usize::try_from(quota.handles).unwrap_or(usize::MAX)));
+        caller.lent_tables = caller.lent_tables.saturating_add(tables);
         caller.lend_messages(lent.messages);
         caller.programs = caller.programs.saturating_sub(lent.programs);
         let owner = (call.id, caller.serial);
@@ -214,14 +252,8 @@ impl<L: Locks> System<L> {
         let both = Rights::READ.with(Rights::WRITE);
         self.grant(id, channel, both);
         self.retain(channel);
-        if let (Some(bytes), Object::Channel { id, end }) = (arguments.as_ref(), channel) {
-            self.with_channel(id, |channel| {
-                channel.inbox_mut(end).push_back(Message {
-                    bytes: bytes.clone(),
-                    handle: None,
-                    sender: None,
-                });
-            });
+        if let (Some(message), Object::Channel { id, end }) = (arguments, channel) {
+            self.with_channel(id, |channel| channel.inbox_mut(end).push_back(message));
         }
         let record = Exit {
             child: Some(id),
@@ -239,6 +271,7 @@ impl<L: Locks> System<L> {
                 exit,
                 parent: owner,
                 lent,
+                tables,
             },
         );
         if let (Some(watch), Some(talk)) = (watch, talk)
@@ -335,6 +368,17 @@ impl<L: Locks> System<L> {
         process.programs = process.programs.saturating_add(lent.programs);
     }
 
+    /// Gives `tables` page tables a program was lent back to its parent.
+    pub(super) fn repay_tables(&mut self, (id, serial): Owner, tables: u64) {
+        if let Some(process) = self
+            .processes
+            .get_mut(id)
+            .filter(|process| process.serial == serial)
+        {
+            process.lent_tables = process.lent_tables.saturating_sub(tables);
+        }
+    }
+
     /// Charges to `parent` what the ending process `id` still has out: messages not yet received and
     /// shared memory not yet freed. Returns that amount, which stays out of the parent's budget.
     pub(super) fn hand_over(&mut self, id: u32, parent: Owner) -> Quota {
@@ -390,11 +434,20 @@ fn words(
 }
 
 fn encode(event: &Event<'_>) -> Result<Vec<u8>, Error> {
-    let mut bytes = alloc::vec![0; MAX_MESSAGE];
-    let (len, _) = event
-        .encode(adkos_protocols::process::SINCE, &mut bytes, &mut [])
-        .map_err(|_| Error::BadAddress)?;
-    bytes.truncate(len);
+    let mut bytes = Vec::new();
+    encode_into(event, &mut bytes)?;
     bytes.shrink_to_fit();
     Ok(bytes)
+}
+
+/// Replaces what `bytes` holds with `event`. A slot's bytes have room for
+/// it, so they stay where they are.
+fn encode_into(event: &Event<'_>, bytes: &mut Vec<u8>) -> Result<(), Error> {
+    bytes.clear();
+    bytes.resize(MAX_MESSAGE, 0);
+    let (len, _) = event
+        .encode(adkos_protocols::process::SINCE, bytes, &mut [])
+        .map_err(|_| Error::BadAddress)?;
+    bytes.truncate(len);
+    Ok(())
 }

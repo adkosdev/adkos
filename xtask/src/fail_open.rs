@@ -31,6 +31,11 @@ const FORMS: &[&str] = &[
 /// of the line (for a `let ... else`, of the `let` line), and why.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
+        "kernel/src/topology.rs",
+        "roots.is_none_or(|roots| roots.contains(bus))",
+        "without the firmware's list of root buses, a bus no bridge claims is taken as one, as a machine with several root buses needs; bridges are then never left out, so no group is split",
+    ),
+    (
         "libs/acpi/src/lib.rs",
         "is_none_or(|(fadt, _)| has_keyboard_controller(fadt))",
         "without a FADT the PS/2 controller is driven as before ACPI said anything; it only hands the trusted input driver two fixed ports",
@@ -176,12 +181,12 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "an unsealed volume has no seal to check; mount_sealed is the path that needs one",
     ),
     (
-        "user/src/lib.rs",
+        "libs/adkos/src/lib.rs",
         "is_none_or(|end| end > self.len)",
         "an end that overflows is out of range: refused",
     ),
     (
-        "user/src/lib.rs",
+        "libs/adkos/src/lib.rs",
         "is_none_or(|end| end > self.len)",
         "an end that overflows is out of range: refused",
     ),

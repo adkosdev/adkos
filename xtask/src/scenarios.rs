@@ -111,7 +111,8 @@ const SCENARIOS: &[(&str, Check)] = &[
             Machine::new(esp.to_path_buf())
                 .cpus(2)
                 .option("-device", "edu")
-                .nvme_behind_a_root_port(),
+                .nvme_behind_a_root_port()
+                .second_root(),
             "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
@@ -205,6 +206,18 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "refuses_a_tpm_chip_without_its_certificate",
         refuses_a_tpm_chip_without_its_certificate,
+    ),
+    (
+        "refuses_a_tpm_on_interrupt_messages",
+        refuses_a_tpm_on_interrupt_messages,
+    ),
+    (
+        "refuses_an_amd_iommu_out_of_place",
+        refuses_an_amd_iommu_out_of_place,
+    ),
+    (
+        "refuses_an_intel_iommu_on_memory",
+        refuses_an_intel_iommu_on_memory,
     ),
     (
         "refuses_dma_to_legacy_virtio_behind_an_iommu",
@@ -811,19 +824,82 @@ pub fn boots_with_echo(esp: &Path) -> Result<Session> {
     Ok(session)
 }
 
+/// Free RAM, where firmware tables that lie place an IOMMU unit's registers.
+const UNIT_ON_MEMORY: u64 = 0x0400_0000;
+
+/// Adds an AMD-Vi unit beside a working VT-d unit, on free RAM, off a page boundary
+/// and on the page before the VT-d unit, which its registers then cover:
+/// the loader prepares nothing for it, the kernel does not start it, and without it interrupts may
+/// not count as remapped.
+fn refuses_an_amd_iommu_out_of_place(esp: &Path) -> Result {
+    for base in [UNIT_ON_MEMORY, 0xfed8_0004, 0xfed8_f000] {
+        let mut ivrs = vec![0; 12];
+        ivrs.extend_from_slice(&[0x10, 0, 24, 0, 0, 0, 0, 0]);
+        ivrs.extend_from_slice(&base.to_le_bytes());
+        ivrs.extend_from_slice(&[0; 8]);
+        let machine = Machine::new(esp.to_path_buf());
+        let mut session = with_table(machine, esp, "IVRS", &ivrs)?.boot()?;
+        session.expect("adkos-boot: iommu units=1 ready to block")?;
+        session.expect("adkos: iommu units=2 active=yes blocking=1")?;
+        session.expect("adkos: interrupt remapping=no")?;
+        session.reject("panic")?;
+    }
+    Ok(())
+}
+
+/// Adds a VT-d unit on free RAM that reads as a unit with four-level tables: neither the loader
+/// nor the kernel may drive it.
+fn refuses_an_intel_iommu_on_memory(esp: &Path) -> Result {
+    const CAPABILITY: &str = "loader,addr=0x4000008,data=0x400,data-len=8";
+    let mut session = with_table(
+        Machine::new(esp.to_path_buf()).iommu(None),
+        esp,
+        "DMAR",
+        &dmar(0, UNIT_ON_MEMORY),
+    )?
+    .option("-device", CAPABILITY)
+    .boot()?;
+    session.expect("adkos-boot: iommu units=0 ready to block")?;
+    session.expect("adkos: iommu units=1 active=no blocking=0")?;
+    session.reject("panic")
+}
+
+/// Adds a TPM2 table that places a CRB started through ACPI where a write is an interrupt message:
+/// `users` may not get that page. Under KVM the page may read as all ones, which is refused as a
+/// CRB before its place is checked.
+fn refuses_a_tpm_on_interrupt_messages(esp: &Path) -> Result {
+    let mut tpm = vec![0; 4];
+    tpm.extend_from_slice(&0xfee0_1344_u64.to_le_bytes());
+    tpm.extend_from_slice(&2_u32.to_le_bytes());
+    let machine = Machine::new(esp.to_path_buf());
+    let mut session = with_table(machine, esp, "TPM2", &tpm)?.boot()?;
+    let refused = if qemu::has_kvm() { "" } else { "registers" };
+    session.expect(&format!("adkos: tpm interface=none refused={refused}"))?;
+    session.sees("disk locked: type its password")?;
+    session.reject("panic")
+}
+
+/// `machine` with one more ACPI table, whose bytes after the header are `body`.
+fn with_table(machine: Machine, esp: &Path, signature: &str, body: &[u8]) -> Result<Machine> {
+    let path = esp.with_file_name(format!("{signature}.bin"));
+    fs::write(&path, body)?;
+    let table = format!("sig={signature},rev=1,data={}", path.display()).leak();
+    Ok(machine.option("-acpitable", table))
+}
+
+/// The body of a DMAR table with one unit, at `base`, which serves every device of `segment`.
+fn dmar(segment: u8, base: u64) -> Vec<u8> {
+    let mut body = vec![47, 0];
+    body.resize(12, 0);
+    body.extend_from_slice(&[0, 0, 16, 0, 1, 0, segment, 0]);
+    body.extend_from_slice(&base.to_le_bytes());
+    body
+}
+
 /// Adds a DMAR table whose only VT-d unit sits on PCI segment 1, which the kernel cannot reach.
 fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
-    let mut dmar = vec![47, 0];
-    dmar.resize(12, 0);
-    dmar.extend_from_slice(&[0, 0, 16, 0, 1, 0, 1, 0]);
-    dmar.extend_from_slice(&0xfed9_0000_u64.to_le_bytes());
-    let body = esp.with_file_name("dmar-segment-1.bin");
-    fs::write(&body, dmar)?;
-    let table = format!("sig=DMAR,rev=1,data={}", body.display()).leak();
-    let mut session = Machine::new(esp.to_path_buf())
-        .iommu(None)
-        .option("-acpitable", table)
-        .boot()?;
+    let machine = Machine::new(esp.to_path_buf()).iommu(None);
+    let mut session = with_table(machine, esp, "DMAR", &dmar(1, 0xfed9_0000))?.boot()?;
     session.expect(
         "adkos: stopped: devices on a PCI segment other than 0 could reach memory (Ok(Some(1)))",
     )?;
@@ -853,7 +929,8 @@ const LOADING_KERNEL: &str = "adkos-boot: loading \\adkos\\kernel";
 /// A reset while the firmware writes a UEFI variable leaves a variable it
 /// never marked valid. The next boot rewrites the firmware's whole variable
 /// store, which takes minutes on QEMU's emulated flash with a busy host, and
-/// still reaches the kernel; the variable is gone after it.
+/// still reaches the kernel, even when its time runs out during the rewrite;
+/// the variable is gone after it.
 fn boots_after_an_interrupted_variable_write(esp: &Path) -> Result {
     let machine = Machine::new(esp.to_path_buf());
     let variables = machine.variables();
@@ -863,6 +940,7 @@ fn boots_after_an_interrupted_variable_write(esp: &Path) -> Result {
     };
     fs::write(&variables, &store)?;
     let mut session = machine.boot()?;
+    session.run_out_of_time_in_the_firmware()?;
     loads_kernel(&mut session, false, false)?;
     session.expect("adkos: hello from the kernel")?;
     drop(session);
@@ -1541,6 +1619,11 @@ fn boots_from(
         .any(|cpu| machine.uses(cpu));
     let meltdown = machine.uses(MELTDOWN_CPU);
     let root_port = machine.uses(qemu::ROOT_PORT);
+    let roots = if machine.uses(qemu::SECOND_ROOT) {
+        "00,40"
+    } else {
+        "00"
+    };
     fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress\n")?;
     let mut session = machine.boot()?;
     start(&mut session)?;
@@ -1552,6 +1635,7 @@ fn boots_from(
     checks_kernel_page_tables(&mut session)?;
     session.expect("adkos: hello from the kernel")?;
     isolation_holds(&session, root_port)?;
+    session.sees(&format!("adkos: pci roots={roots}"))?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
         return skip(warning);
     }
@@ -2302,15 +2386,15 @@ const USERS_UNREACHABLE: &str =
     "adkos: process 9 says error: the users service could not be reached";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
-/// OVMF: debug, release and KASAN. Each is 2 MiB above what was measured
-/// (124, 78 and 111 MiB), for firmware that keeps a little more and for
-/// the page tables of randomly placed programs.
-const LEAST_MEMORY_MIB: [u32; 3] = [126, 80, 113];
+/// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
+/// (127, 79 and 112 MiB).
+const LEAST_MEMORY_MIB: [u32; 3] = [128, 80, 113];
 /// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
-const LEAST_MEMORY_HEADROOM_MIB: u32 = 2;
-/// The sizes where a KASAN build, whose shadow takes about 11.5 MiB, starts
-/// `users` but `users` runs out of memory as it begins.
-const KASAN_USERS_ENDS_MIB: [u32; 2] = [87, 88];
+const LEAST_MEMORY_HEADROOM_MIB: u32 = 1;
+/// Sizes around the one, 89 MiB with the firmware measured, where a KASAN
+/// build, whose shadow takes about 11.5 MiB, starts `users` but `users` runs
+/// out of memory as it begins.
+const KASAN_USERS_ENDS_MIB: [u32; 2] = [87, 89];
 
 /// The least memory on which `profile` opens the disk and answers.
 const fn least_memory_mib(profile: Profile) -> u32 {
@@ -4893,9 +4977,9 @@ mod tests {
                     .all(|&mib| may_fall_short(profile, mib))
             );
         }
-        assert_eq!(below_the_least(Profile::Kasan), [110, 87, 88]);
-        assert_eq!(below_the_least(Profile::Release), [77]);
-        assert_eq!(below_the_least(Profile::Debug), [123]);
+        assert_eq!(below_the_least(Profile::Kasan), [111, 87, 89]);
+        assert_eq!(below_the_least(Profile::Release), [78]);
+        assert_eq!(below_the_least(Profile::Debug), [126]);
     }
 
     #[test]

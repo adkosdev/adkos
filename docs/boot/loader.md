@@ -47,11 +47,12 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    `adkos: tpm interface=none` with why: `table=no` when the firmware lists no
    TPM, as when its firmware TPM is turned off, `start-method=<n>
    control=<address>` for a TPM the kernel cannot drive,
-   `refused=control|command|response` for a CRB whose control area or
+   `refused=control|command|response` for a TPM whose registers or
    buffers it does not hand out (see [the TPM](encrypted-users.md#encrypted-users-and-the-tpm)),
-   or `table=unreadable`; and how many groups ACS splits the PCI devices into
-   (`adkos: pci groups=<n>`). When it starts the drivers it drops a TPM whose
-   buffers reach its own registers or the framebuffer (`refused=registers`).
+   or `table=unreadable`; the PCI root buses the firmware lists
+   (`adkos: pci roots=<bus>,...`, or `unknown`); and how many groups ACS splits
+   the PCI devices into (`adkos: pci groups=<n>`). When it starts the drivers it drops a TPM whose
+   registers or buffers reach its own registers or the framebuffer (`refused=registers`).
    The shell shows the same TPM line as `get sys tpm` (`name=tpm interface=...`),
    so it can be read on a machine whose boot lines go by too fast.
 4. It enables no-execute pages, which W^X needs, and stops with an error
@@ -382,6 +383,7 @@ All addresses are virtual, inside the physical memory window.
 | `install_image` | From version 11: 1 when the slot booted lies on a disk without a data partition, which starts install mode (see [boot options](#boot-options)); any other value, or an older version, means no |
 | `mode` | From version 12: 0 when the disk booted was installed in the `strict` mode, 1 in the `no-iommu` one, 2 in the `unproven-tpm` one ([modes](../installer.md#modes)); any other value is a mode the kernel does not know, with which it starts neither `files` nor `users`; an older version means `strict` |
 | `counter_hz` | From version 13: ticks per second of the TSC the loader measured across `Stall`, or 0 when it could not; 0 or an older version means unknown |
+| `root_buses` | From version 14: the root buses of PCI segment 0, a bit each, from the bus range of each root bridge's `EFI_PCI_ROOT_BRIDGE_IO_PROTOCOL`; none, as when a root bridge gives no range or none gives bus 0, or an older version means unknown |
 
 From version 6 the structure only grows at its end: a kernel accepts any
 version from 6 on and reads only the fields that version has (the loader
@@ -391,9 +393,13 @@ which slots do not replace, boots every slot built since. A version 5 kernel is
 refused; slots with one existed only in tests, since no update client has
 installed a slot yet. A slot from version 13 on, on a machine without the ACPI
 PM timer, needs a loader of version 13 or later to time itself: an older one
-does not measure the TSC, and such a slot stops with `no timer`.
+does not measure the TSC, and such a slot stops with `no timer`. A slot from
+version 14 on boots with an older loader, but without the root buses it cannot
+tell a [forged PCI bridge](drivers.md#pci-bridges) from a true one.
 
-Memory kinds: `Usable`, `Kernel`, `Bootloader` (reclaimable once the kernel no
+Memory kinds: `Usable`, `Kernel` (its image, its first page tables and the
+IOMMU tables of the handover; [the guards](kernel.md#physical-memory-zones)
+keep programs away from these and from the next kind), `Bootloader` (reclaimable once the kernel no
 longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
 `FirmwareRuntime`, `Reserved`, `Defective`.
 

@@ -7,6 +7,7 @@ use std::process::Command;
 use crate::{Result, run};
 
 pub const HOST_PACKAGES: &[&str] = &[
+    "adkos",
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -24,6 +25,7 @@ pub const HOST_PACKAGES: &[&str] = &[
     "adkos-kernel",
     "adkos-keys",
     "adkos-net",
+    "adkos-pci",
     "adkos-protocols",
     "adkos-report",
     "adkos-ring",
@@ -40,6 +42,7 @@ pub const HOST_PACKAGES: &[&str] = &[
 pub const TARGET_PACKAGES: &[(&str, &str)] = &[
     (LOADER.package, LOADER.target),
     (KERNEL.package, KERNEL.target),
+    ("adkos", KERNEL.target),
     (USER_PACKAGE, KERNEL.target),
 ];
 
@@ -74,7 +77,7 @@ fn an_image_that_ships_holds_no_program_only_the_scenarios_run() {
 /// Programs only the boot scenarios run, left out of an image that ships.
 const SCENARIO_PROGRAMS: &[&str] = &["shout", "fetch", "crowd", "echo"];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
-    --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\"";
+    --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg aes_force_soft";
 
 struct Artifact {
     package: &'static str,
@@ -148,7 +151,7 @@ impl Profile {
 /// redzones are poisoned through calls for the same reason. The mapping
 /// offset puts the shadow of the kernel half at `0xffff_9000_0000_0000`.
 const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel -C jump-tables=no --cfg kasan \
-    --cfg chacha20_backend=\"soft\" --cfg no_io_statics \
+    --cfg chacha20_backend=\"soft\" --cfg aes_force_soft --cfg no_io_statics \
     -Zsanitizer=kernel-address -Cllvm-args=-asan-instrumentation-with-call-threshold=0 \
     -Cllvm-args=-asan-mapping-offset=0xdfffa00000000000 \
     -Cllvm-args=-asan-max-inline-poisoning-size=0 -Cllvm-args=-asan-use-after-return=never \
@@ -163,7 +166,7 @@ pub fn kasan_lint() -> Command {
         .env("RUSTC_BOOTSTRAP", "1")
         .env(
             "RUSTFLAGS",
-            "--cfg kasan --cfg chacha20_backend=\"soft\" --cfg no_io_statics",
+            "--cfg kasan --cfg chacha20_backend=\"soft\" --cfg aes_force_soft --cfg no_io_statics",
         )
         .args([
             "clippy",
@@ -220,6 +223,29 @@ pub fn cargo() -> Command {
     command
         .current_dir(workspace())
         .env("ADKOS_PUBLIC_KEY", public_key_path());
+    command
+}
+
+/// The heap a process that runs a mutant may hold on Linux, in KiB. The workspace's builds and tests all pass within it; a mutant that
+/// turns a bound into a loop that allocates, or doubles a limit a test
+/// fills, stops at this cap and fails alone, instead of filling the runner's
+/// memory until the runner is lost and its log with it.
+const MUTANT_HEAP_KIB: u64 = 4 * 1024 * 1024;
+
+/// `cargo` with every process it starts held to [`MUTANT_HEAP_KIB`] of heap.
+pub fn cargo_with_capped_heap() -> Command {
+    let cargo = cargo();
+    let mut command = Command::new("sh");
+    command
+        .current_dir(workspace())
+        .envs(
+            cargo
+                .get_envs()
+                .filter_map(|(key, value)| Some((key, value?))),
+        )
+        .arg("-c")
+        .arg(format!("ulimit -d {MUTANT_HEAP_KIB} && exec \"$0\" \"$@\""))
+        .arg(cargo.get_program());
     command
 }
 

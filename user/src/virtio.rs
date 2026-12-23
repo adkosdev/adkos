@@ -78,7 +78,7 @@ impl Queue {
         let used = (avail + 6 + 2 * entries).next_multiple_of(PAGE);
         let pages = (used + 6 + 8 * entries).div_ceil(PAGE);
         let ring = Dma::allocate(memory, pages as u64)?;
-        let frame = u32::try_from(ring.physical / PAGE as u64).map_err(|_| Error::BadAddress)?;
+        let frame = u32::try_from(ring.physical() / PAGE as u64).map_err(|_| Error::BadAddress)?;
         port_write(device, QUEUE_ADDRESS, frame, 4)?;
         Ok(Self {
             device,

@@ -7,6 +7,8 @@ use std::vec::Vec;
 use super::registers::RING;
 use super::*;
 
+mod limits;
+
 const VALID: u64 = 1;
 const TRANSLATED: u64 = 1 << 1;
 const READ_WRITE: u64 = 3 << 61;
@@ -17,6 +19,8 @@ const INTERRUPT_FAULT: u64 = 1 << 51;
 const INTERRUPTS_CHECKED: u64 = 1;
 const INTERRUPTS_256: u64 = 8 << 1;
 const INTERRUPTS_REMAPPED: u64 = 2 << 60;
+/// `ExEn` and `Allow`: the exclusion range is on, for every device.
+const EXCLUDES_ALL: u64 = 0b11;
 
 struct Fake {
     registers: HashMap<u32, u64>,
@@ -50,9 +54,20 @@ impl Fake {
         }
     }
 
+    /// Whether `address` lies in an exclusion range that is on for every device, whose limit names
+    /// the last page.
+    fn excluded(&mut self, address: u64) -> bool {
+        let base = self.read(EXCLUSION_BASE, true);
+        let limit = self.read(EXCLUSION_LIMIT, true) | 0xfff;
+        base & EXCLUDES_ALL == EXCLUDES_ALL && (base & ADDRESS..=limit).contains(&address)
+    }
+
     /// Where `source`'s DMA to `address` lands, through the entry the unit cached or else the
     /// one in the device table its register names.
     fn translate(&mut self, source: u16, address: u64) -> Option<u64> {
+        if self.excluded(address) {
+            return Some(address & ADDRESS);
+        }
         let at = (self.registers[&DEVICE_TABLE] & ADDRESS)
             .saturating_add(u64::from(source).saturating_mul(32));
         let stored = self.table(at & !0xfff)[((at & 0xfff) / 8) as usize];
@@ -82,6 +97,11 @@ impl Hardware for Fake {
     }
 
     fn write(&mut self, offset: u32, value: u64, _: bool) {
+        let running = self.read(CONTROL, true) & ENABLE != 0;
+        assert!(
+            !(running && [EXCLUSION_BASE, EXCLUSION_LIMIT].contains(&offset)),
+            "the exclusion range changes only while the unit is off"
+        );
         self.registers.insert(offset, value);
         if offset == COMMAND_HEAD {
             self.head = value;
@@ -187,6 +207,19 @@ fn devices_are_blocked_until_attached_and_reach_only_their_pages() {
     iommu.clear(&mut fake, 0x0018).unwrap();
     assert_eq!(fake.translate(0x0018, 0x10_1000), None);
     assert_eq!(fake.tables.len(), before - 3);
+}
+
+#[test]
+fn an_exclusion_range_the_firmware_left_on_opens_no_memory() {
+    let mut fake = Fake::new();
+    fake.registers
+        .insert(EXCLUSION_BASE, 0x20_0000 | EXCLUDES_ALL);
+    fake.registers.insert(EXCLUSION_LIMIT, 0x2f_f000);
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    assert_eq!(fake.translate(0x0018, 0x20_1000), Some(0x20_1000));
+    iommu.enable(&mut fake).unwrap();
+    assert_eq!(fake.translate(0x0018, 0x20_1000), None);
+    assert_eq!(fake.registers[&EXCLUSION_LIMIT], 0);
 }
 
 #[test]

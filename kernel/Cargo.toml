@@ -10,6 +10,7 @@ adkos-abi.workspace = true
 adkos-initrd.workspace = true
 adkos-bootinfo.workspace = true
 adkos-keys.workspace = true
+adkos-pci.workspace = true
 adkos-sign.workspace = true
 adkos-protocols.workspace = true
 adkos-report.workspace = true

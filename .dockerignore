@@ -1,0 +1,6 @@
+target
+*/target
+fuzz/corpus
+fuzz/artifacts
+mutants.out*
+fuzz/coverage

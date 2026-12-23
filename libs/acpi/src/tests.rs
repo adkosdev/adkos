@@ -561,17 +561,36 @@ fn pre_boot_dma_protection_is_the_dmar_opt_in_or_the_ivrs_remap_bit() {
 }
 
 #[test]
-fn only_full_hardware_units_are_reported() {
+fn a_unit_shorter_than_its_header_is_an_error() {
     let mut reserved = unit(0, 0xfed9_2000, &[]);
     reserved[0] = 1;
     let short = [0, 0, 8, 0, 1, 0, 0, 0];
-    let memory = with_dmar(&[reserved, short.to_vec(), unit(1, 0xfed9_3000, &[])]);
-    let mut bases = Vec::new();
+    let units = |entries: &[Vec<u8>]| {
+        let mut bases = Vec::new();
+        let read = remapping(&with_dmar(entries), RSDP, |unit| bases.push(unit.base));
+        (read, bases)
+    };
+    let full = [reserved, unit(1, 0xfed9_3000, &[])];
+    assert_eq!(units(&full), (Ok(true), std::vec![0xfed9_3000]));
+    let [reserved, full] = full;
     assert_eq!(
-        remapping(&memory, RSDP, |unit| bases.push(unit.base)),
-        Ok(true)
+        units(&[reserved, short.to_vec(), full]),
+        (Err(Error::Truncated(FADT)), std::vec![0xfed9_3000])
     );
-    assert_eq!(bases, [0xfed9_3000]);
+    for kind in [0x10, 0x11, 0x40] {
+        let mut block = ivhd(kind, 0xfeb8_0000, &[]);
+        block.pop();
+        block[2] -= 1;
+        let mut body = std::vec![0; 12];
+        body.extend(ivhd(0x10, 0xfeb9_0000, &[]));
+        body.extend(block);
+        let mut memory = machine(2, standard_madt());
+        memory.0.insert(FADT, sdt(*b"IVRS", &body));
+        let mut bases = Vec::new();
+        let read = amd_remapping(&memory, RSDP, |unit| bases.push(unit.base));
+        assert_eq!(read, Err(Error::Truncated(FADT)));
+        assert_eq!(bases, [0xfeb9_0000]);
+    }
 }
 
 #[test]
@@ -1170,4 +1189,20 @@ fn register_blocks_fit_only_between_memory_and_below_the_limit() {
     ));
     assert!(overlap((0, 2), (1, 3)) && overlap((1, 3), (0, 2)));
     assert!(!overlap((0, 1), (1, 2)) && !overlap((1, 2), (0, 1)));
+}
+
+#[test]
+fn a_register_block_stands_apart_only_from_blocks_it_does_not_touch() {
+    use crate::registers::stands_apart;
+    let unit = (0xfed9_0000, 0x1000);
+    let apart = |start, size| stands_apart((start, size), [(0xfec0_0000, 0x1000), unit]);
+    assert!(apart(0xfed8_c000, 0x4000));
+    assert!(apart(0xfed9_1000, 0x1000));
+    assert!(!apart(0xfed8_d000, 0x4000));
+    assert!(!apart(0xfed8_f000, 0x4000));
+    assert!(!apart(0xfed9_0fff, 1));
+    assert!(!apart(0xfed9_0000, 0x1000));
+    assert!(!apart(0xfec0_0400, 0x400));
+    assert!(!apart(0, u64::MAX));
+    assert!(stands_apart(unit, []));
 }

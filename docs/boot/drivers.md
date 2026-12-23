@@ -90,8 +90,9 @@ The boot scenarios take a QEMU screen dump after the shell session and compare
 every pixel of the lines it printed that are still on screen with the font:
 a pixel the font covers must differ from the background, and the others not.
 
-**Legacy interrupts.** The kernel keeps the MADT's I/O APICs and its ISA
-overrides (the line's global interrupt and its polarity and trigger). It
+**Legacy interrupts.** The kernel keeps the MADT's I/O APICs, but none whose
+registers the table places where no firmware registers may lie (see "DMA at
+the handover"), and its ISA overrides (the line's global interrupt and its polarity and trigger). It
 routes ISA line 1 (PS/2 keyboard) and the console UART's line from the SPCR
 table (4 on a PC; the kernel enables its receive interrupt) to two vectors owned by `input`, aimed at the boot CPU, and hands
 them over as interrupt handles. `input` turns on the controller's keyboard
@@ -105,6 +106,19 @@ port's completion and task-file-error interrupts and sleeps on its handle
 between checks.
 
 Not done yet: there is one keyboard layout.
+
+## PCI bridges
+
+The kernel reads every bridge once at boot to find which devices can reach
+each other without the IOMMU and which requester IDs their DMA may carry. Any
+device can answer its configuration reads as a bridge, so the kernel does not
+take its word: it walks down from the root buses the loader got from the
+firmware, and leaves out a bridge that claims a bus which the bridges above it
+do not forward. A device behind a port therefore cannot take the bus behind
+another root port, nor a second root bus. A function on a root bus itself is
+the chipset's own and trusted. A bus two remaining bridges claim, or one that
+none leads to and is not a root bus, is in no group, and its devices get no
+DMA.
 
 ## DMA at the handover
 
@@ -145,16 +159,22 @@ device behind a bridge, and no USB controller is taken from the firmware.
   the firmware's USB SMIs off: firmware code in system management mode that
   still drives a USB keyboard would otherwise wait forever for DMA the
   blocked unit refuses, and the machine would stop. It reads and writes a
-  controller's registers only below the CPU's physical limit and where the
-  firmware's memory map lists nothing but device registers, so a device
-  that declares its registers on memory, the kernel's image among it,
-  cannot make the loader write there; a controller with a refused register
-  is left to the firmware.
+  controller's registers only below the CPU's physical limit, where the
+  firmware's memory map lists nothing but device registers and inside a
+  window of every bridge between bus 0 and the controller (`libs/pci`, the
+  check the kernel makes before it gives a driver a device's registers), so
+  a device that declares its registers on memory, the kernel's image among
+  it, or one behind a PCI Express root port that declares them on an IOMMU
+  unit or behind another port, cannot make the loader write there. Where no
+  bridge on bus 0 leads to the controller, such as on another root bus, no
+  window is checked ([Known debt](../debt.md#known-debt)). A controller with
+  a refused register is left to the firmware.
 - **Then**, before it enters the kernel, it points
   each unit at those tables and turns translation on, or swaps them in under
   translation the firmware left on; an AMD-Vi unit is turned off, given its
-  tables and turned on again, since its base registers may not change while
-  it runs, and then told to drop every device table entry it cached (one
+  tables, its exclusion range cleared (memory a device would reach without
+  translation, which the firmware can leave on), and turned on again, since
+  its base registers may not change while it runs, and then told to drop every device table entry it cached (one
   `INVALIDATE_IOMMU_ALL` where the unit offers it, else one command per
   device ID), since an entry the firmware left could otherwise keep translating into memory
   the kernel reuses; the kernel does the same when it swaps in its own
@@ -163,6 +183,17 @@ device behind a bridge, and no USB controller is taken from the firmware.
   registers until the kernel starts its own queue. Doing it after the call
   means no firmware code can turn the unit off again on its way out, and
   between the call and this step only the loader's own code runs.
+
+Neither the loader nor the kernel drives a unit whose registers the DMAR or
+IVRS table places off a page boundary, in the first MiB or on any range of the memory map but the
+firmware's reserved space (and, for the loader, device registers, which the
+kernel's map counts as reserved): a table that lies cannot aim the unit's
+register writes at the kernel's memory. A unit whose registers overlap those of
+a unit already taken is refused too, and so, by the kernel, is one on the local
+APIC, an I/O APIC it keeps or the PCI configuration space, since driving one
+would write to the other. The devices behind a refused unit
+get no DMA from the kernel, and since not every unit started, interrupts count
+as not remapped, which leaves every driver without DMA.
 
 The kernel's VT-d and AMD-Vi drivers are the ones the loader uses
 (`libs/iommu`). The

@@ -13,7 +13,11 @@ requires it. Retrying hides no fault in the code: what is fetched is checked
 by a lock file's checksum, apt's signatures or a pinned SHA-256. Kani is pinned
 to one release, its bundle checked against its SHA-256 before setup unpacks it,
 and its cache is keyed by that release alone, so a new Rust toolchain does not
-send every merge queue run back to the download.
+send every merge queue run back to the download. A server that answers
+slowly fails nothing, so the fetch of the QEMU packages, the largest from apt,
+is stopped after three minutes a try and resumed by the next one, and
+`apt-get update` after two; a slow
+mirror once took 25 of a job's 30 minutes.
 
 Some runners give their VM no IBRS or IBPB, so a KVM guest there cannot be
 kept from reading its kernel and adkos stops before its first program. On
@@ -62,22 +66,27 @@ format libraries those changes reach under Miri on s390x (`cargo xtask
 big-endian --since`); a shard left with no test still lists the
 tests before it stops. Undefined behaviour or a test too slow for Miri then
 shows on the pull request instead of failing its queue entry and every entry
-behind it. The scenarios under KASAN, coverage, the full Miri, Loom, timing and Kani
+behind it. The scenarios under KASAN, coverage, the full Miri, Loom and Kani
 run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
 and a full `ci-full` takes about 20 of them, so running it on every push of
-every pull request left jobs waiting longer than they ran. The nightly
+every pull request left jobs waiting longer than they ran. Outside pull
+requests every job but the summary asks for its runner as the run starts, and
+cancelling a run frees its runners once any report upload ends: only the
+summary job outlives it. The nightly
 schedule runs `ci-full` on `main` and saves the caches that every other run
 reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
-same command and runs only on the schedule and by hand. In the queue the timing check runs only when the change touches what the timed primitives are built from (see [Known debt](debt.md#known-debt)).
+same command and runs only on the schedule and by hand. The secret-flow check runs on pull requests and in the queue only when the change touches what the primitives are built from; the clock-based timing check runs only in the nightly `ci-full` and by hand (see [Known debt](debt.md#known-debt)).
 
 Each pull request, and the queue again, runs cargo mutants on the lines the change touches in
 the files of `.cargo/mutants.toml` and in every other file of the kernel and
 the libraries, whose host tests cover them; not the boot loader, `core`, the
-user runtime and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --file ...`;
+`adkos` library and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --file ...`;
 the nightly runs `cargo xtask mutants`, with as many mutants at a time as
 the runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.
+The tests of the limit mutants run under the same cap: a test that fills a
+limit asks for twice the memory once the limit is doubled.
 cargo-nextest runs the tests of each mutant and stops at the first one that
 fails, so a mutant a quick test catches does not wait for the package's
 slowest test; it runs no doctests, so a mutant only a doctest catches counts
@@ -117,8 +126,13 @@ shrinks its cases under `cfg(miri)`. The run also warns, naming the test,
 when a test takes more than twice its listed time (counted as at least 100
 seconds), or more than 100 seconds if the file does not list it, so the
 change that slows a test can record its new time from that run's report.
-It only warns, because a test's time under Miri changes up to two and a
-half times with the tests that share its runner.
+On a pull request whose other tests pass, a test over 100 seconds that the
+file does not list fails the run, which prints the line to add. Such a test
+could still reach its five minutes in the merge queue, because its time under
+Miri changes up to two and a half times with the runner and the tests that
+share it. A slow runner can thus fail a pull request over a test it did not
+change; the added line settles it for every later run. Other slow times only
+warn, as do all of them in the queue and the nightly.
 The shared setup action (`.github/actions/setup`) first prints the
 runner's CPU model, its cores and the time it takes to hash 256 MiB (about
 300 ms on a usual runner), so every job that uses it names its machine. On a
@@ -145,8 +159,14 @@ sanitizers and the number of scenarios under KASAN.
 The report is rewritten after each stage, so a night cut short still
 shows what it finished.
 A runner that runs out of disk or memory is stopped without a word,
-so the log of the run says how much of each is free as every stage starts,
-and again every minute while either is under 2 GiB.
+so the night says how much of each is free as every stage starts, and again
+every minute while either is under 2 GiB. On GitHub Actions each of those
+lines is also an annotation of the run (`nightly`, a notice for a stage
+that starts and a warning for little room), so that a night whose runner
+is lost, which leaves no log, may still show on the page of the run which
+stage it was in and what it had left. GitHub shows the first ten
+annotations of each kind in a step: the night has at most ten stages, which
+a test checks, and of the warnings the first ten minutes of little room.
 
 The report also compares the night with the ones before it. `cargo xtask
 nightly` keeps one line per night in `target/nightly/history.tsv` (the
@@ -179,6 +199,12 @@ green; editing one of those lines turns it red until its entry is checked. The
 report is kept as an artifact of the run. One run goes at a time: a scheduled
 or hand-started run waits for the one in progress, and of several waiting only
 the newest is kept (the others show as cancelled without having started).
+
+`cflite` builds the fuzz targets each week the way OSS-Fuzz does, in the
+image `.clusterfuzzlite/` describes (a pinned OSS-Fuzz image with a pinned
+nightly, each target starting from its seeds and saved regressions), and runs
+OSS-Fuzz's bad build checks, so those files are ready the day the project
+applies to OSS-Fuzz. The fuzzing itself is `ci-full`'s and the nightly's.
 
 `scorecard` runs [OpenSSF Scorecard](https://scorecard.dev) each week and
 after each push to `main`: it rates the supply-chain practices of the

@@ -43,6 +43,11 @@ dependency-criteria = { crabgrind = [], hax-lib = [] }
 [policy."libcrux-sha3:0.0.13"]
 dependency-criteria = { hax-lib = [] }
 
+[[exemptions.aes]]
+version = "0.7.5"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto; no whole-version audit exists (the 2020 NCC Group review predates the fixsliced code); 0.7.5 is the base of the imported audits of the changes to 0.8.4, and we read the portable code of 0.8.4 that the images build"
+
 [[exemptions.argon2]]
 version = "0.6.0"
 criteria = "safe-to-deploy"
@@ -73,6 +78,11 @@ criteria = "safe-to-deploy"
 [[exemptions.cc]]
 version = "1.12.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.cfb-mode]]
+version = "0.8.2"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto, for the TPM's CFB; read before it shipped, no whole-version audit imported"
 
 [[exemptions.cmov]]
 version = "0.5.4"
@@ -144,10 +154,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.ff]]
 version = "0.14.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.fiat-crypto]]
-version = "0.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.find-msvc-tools]]
@@ -232,10 +238,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.libfuzzer-sys]]
 version = "0.4.13"
-criteria = "safe-to-deploy"
-
-[[exemptions.num-traits]]
-version = "0.2.19"
 criteria = "safe-to-deploy"
 
 [[exemptions.p384]]

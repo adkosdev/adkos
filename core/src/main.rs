@@ -24,6 +24,7 @@ mod iommu;
 mod kasan;
 mod log;
 mod pci;
+mod registers;
 mod scheduler;
 mod screen;
 mod sync;
@@ -35,15 +36,19 @@ use core::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
-use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
+use adkos_bootinfo::{BootInfo, Buses, MemoryRegion, Span};
 use adkos_kernel::Message;
 use adkos_kernel::clock::tsc::LogLine;
 use adkos_kernel::pci::Config;
 use adkos_kernel::tpm::{self, Tpm};
-use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
+use adkos_kernel::{
+    Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, FreeFrames, Hardware, Plan, Platform, Use,
+    Work, ZONE_MAPS, Zones,
+};
 use adkos_report::records;
 use arch::layout::REGISTERS_START;
-use arch::{Arch, Cpu, Serial, Timer};
+use arch::{Arch, Cpu, Timer};
+use console::Serial;
 use user::System;
 
 /// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
@@ -52,7 +57,7 @@ const STACK_SCALE: usize = if cfg!(kasan) { 4 } else { 1 };
 #[global_allocator]
 static KERNEL_HEAP: heap::KernelHeap = heap::KernelHeap;
 
-static FRAMES: sync::SpinLock<Option<FrameAllocator<'static>>> = sync::SpinLock::new(None);
+static FRAMES: sync::SpinLock<Option<Zones<'static>>> = sync::SpinLock::new(None);
 
 /// Under KASAN, frames are poisoned in the physical window while they are free.
 fn handed_out(address: u64, bytes: u64) -> u64 {
@@ -68,13 +73,31 @@ fn freed(address: u64) {
     let _ = address;
 }
 
-fn allocate_frame() -> Option<u64> {
-    let address = FRAMES.lock().as_mut()?.allocate()?.address();
+fn allocate(purpose: Use) -> Option<u64> {
+    let address = FRAMES.lock().as_mut()?.allocate(purpose)?.address();
     Some(handed_out(address, FRAME_SIZE as u64))
 }
 
-fn allocate_contiguous(pages: u32) -> Option<u64> {
-    let address = FRAMES.lock().as_mut()?.allocate_contiguous(pages)?;
+/// A frame a program or a device may write.
+fn allocate_frame() -> Option<u64> {
+    allocate(Use::Program)
+}
+
+/// A frame for data only the kernel writes.
+fn allocate_kernel_frame() -> Option<u64> {
+    allocate(Use::Kernel)
+}
+
+/// A frame for a page table or an IOMMU table.
+fn allocate_table() -> Option<u64> {
+    allocate(Use::Table)
+}
+
+fn allocate_contiguous(pages: u32, purpose: Use) -> Option<u64> {
+    let address = FRAMES
+        .lock()
+        .as_mut()?
+        .allocate_contiguous(pages, purpose)?;
     Some(handed_out(
         address,
         u64::from(pages).saturating_mul(FRAME_SIZE as u64),
@@ -88,16 +111,26 @@ fn allocate_large() -> Option<u64> {
 
 fn free_frame(address: u64) {
     if let Some(frames) = FRAMES.lock().as_mut() {
-        frames.free_address(address);
+        frames.free(address);
         freed(address);
     }
 }
 
-fn free_frames() -> usize {
-    FRAMES
-        .lock()
-        .as_ref()
-        .map_or(0, FrameAllocator::free_frames)
+/// Whether the frame at `address` lies where `purpose` allows.
+fn lies_in(address: u64, purpose: Use) -> bool {
+    let frames = FRAMES.lock();
+    frames.as_ref().map(|zones| zones.purpose(address)) == Some(purpose)
+}
+
+fn free_frames() -> FreeFrames {
+    FRAMES.lock().as_ref().map_or_default(Zones::free_frames)
+}
+
+/// Whether `pages` frames of the kernel's own and the `tables` that map them
+/// are free.
+fn room_for(pages: u64, tables: u64) -> bool {
+    let free = free_frames();
+    free.program.saturating_add(free.guard) >= pages && free.tables >= tables
 }
 
 const LINE: usize = 256;
@@ -145,7 +178,7 @@ impl Platform for Machine {
     }
 
     fn allocate_frame(&mut self) -> Option<Frame> {
-        let frame = FRAMES.lock().as_mut()?.allocate()?;
+        let frame = FRAMES.lock().as_mut()?.allocate(Use::Program)?;
         handed_out(frame.address(), FRAME_SIZE as u64);
         Some(frame)
     }
@@ -153,12 +186,12 @@ impl Platform for Machine {
     fn free_frame(&mut self, frame: Frame) {
         if let Some(frames) = FRAMES.lock().as_mut() {
             let address = frame.address();
-            frames.free(frame);
+            frames.free(address);
             freed(address);
         }
     }
 
-    fn free_frames(&self) -> usize {
+    fn free_frames(&self) -> FreeFrames {
         free_frames()
     }
 
@@ -261,11 +294,15 @@ impl Platform for Machine {
     }
 
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
-        let mut ranges = arch::chipset_registers();
+        let mut ranges = arch::interrupt_controllers();
         ranges.extend(iommu::registers());
         ranges.extend(pci::regions());
         ranges.extend(console::registers());
         ranges
+    }
+
+    fn chipset_space(&mut self) -> Vec<(u64, u64)> {
+        Vec::from([arch::CHIPSET])
     }
 
     fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
@@ -341,7 +378,7 @@ fn map_register_page(physical: u64) -> Option<u64> {
     let end = REGISTERS
         .load(Ordering::Relaxed)
         .saturating_add(REGISTERS_SIZE);
-    (page < end && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
+    (page < end && arch::map_registers(page, physical & !(PAGE - 1), allocate_table))
         .then_some(page.saturating_add(physical % PAGE))
 }
 
@@ -424,7 +461,7 @@ fn discover(
                 ..Topology::new()
             }
         });
-    arch::keep_routing(topology);
+    arch::keep_routing(topology, memory);
     let pm_timer = fadt::keep(&firmware, rsdp);
     let tpm = match adkos_acpi::tpm_table(&firmware, rsdp) {
         Ok(Some(table)) => match table.supported() {
@@ -439,8 +476,10 @@ fn discover(
     };
     let _ = writeln!(machine, "{}", tpm::Line(&tpm));
     let (units, started) = arch::start_iommus(&firmware, rsdp, memory);
-    let remapped =
-        arch::start_interrupt_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));
+    let remapped = started == units
+        && arch::start_interrupt_remapping(
+            topology.controllers.iter().flatten().map(|apic| apic.id),
+        );
     let translating = iommu::found_translating();
     let blocking = iommu::block(framebuffer);
     let pre_boot = adkos_acpi::pre_boot_dma_protection(&firmware, rsdp) == Ok(true);
@@ -453,8 +492,15 @@ fn discover(
     };
     let _ = writeln!(machine, "{iommu}");
     let _ = writeln!(machine, "{}", records::Remapping { on: remapped });
-    let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
-    let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
+    let roots = info.root_buses();
+    let (acs, groups) = iommu::read_topology(roots);
+    let _ = writeln!(
+        machine,
+        "adkos: pci roots={}",
+        roots.unwrap_or(Buses::EMPTY)
+    );
+    let _ = writeln!(machine, "adkos: pci acs={acs}");
+    let _ = writeln!(machine, "adkos: pci groups={groups}");
     let counter = arch::counter_rate(info.counter_hz());
     let _ = writeln!(machine, "adkos: tsc {}", LogLine(counter));
     let counter_hz = counter.and_then(|rate| rate.chosen).map(|chosen| chosen.hz);
@@ -464,7 +510,7 @@ fn discover(
             "adkos: clock counts timer ticks and loses time a cpu does not run: {reason}"
         );
     }
-    if arch::start_stolen_time(allocate_frame) {
+    if arch::start_stolen_time(allocate_kernel_frame) {
         let _ = writeln!(
             machine,
             "adkos: cpu time leaves out what the hypervisor steals"
@@ -509,6 +555,24 @@ fn start_tpm(found: adkos_acpi::Tpm, memory: &[MemoryRegion]) -> Result<Tpm, &'s
             u32::from_le(unsafe { register.read_volatile() })
         })
     })
+}
+
+/// Splits the free memory of the machine into its zones, and says where the
+/// table zone lies. False if there is too little.
+fn start_frames(machine: &mut Machine, memory: &[MemoryRegion]) -> bool {
+    let Some(plan) = Plan::of(memory) else {
+        return false;
+    };
+    let words = FrameAllocator::words(memory);
+    let pointer = machine.direct_map::<u64>(plan.maps.start);
+    // SAFETY: the plan sets this range aside for the free maps, and it is mapped through the physical window.
+    let maps = unsafe { core::slice::from_raw_parts_mut(pointer, words.saturating_mul(ZONE_MAPS)) };
+    let mut maps = maps.chunks_mut(words.max(1));
+    let maps = core::array::from_fn(|_| maps.next().unwrap_or_default());
+    let zones = Zones::new(memory, maps, &plan);
+    let _ = writeln!(machine, "{plan}");
+    *FRAMES.lock() = Some(zones);
+    true
 }
 
 /// What the kernel learns from the loader and from the machine.
@@ -639,16 +703,14 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         let _ = writeln!(machine, "adkos: boot options are not UTF-8, ignoring them");
         ""
     });
-    let Some(storage) = FrameAllocator::storage(memory) else {
-        let _ = writeln!(machine, "adkos: no memory for the frame allocator");
+    if !start_frames(&mut machine, memory) {
+        let _ = writeln!(
+            machine,
+            "adkos: no run of free memory holds the page tables and their guards"
+        );
         Arch::halt()
-    };
-    let words = FrameAllocator::words(memory);
-    let pointer = machine.direct_map::<u64>(storage.start);
-    // SAFETY: the storage range was reserved for the free map and is mapped through the physical window.
-    let free_map = unsafe { core::slice::from_raw_parts_mut(pointer, words) };
-    *FRAMES.lock() = Some(FrameAllocator::new(memory, free_map, &storage));
-    if !arch::share_kernel_half(allocate_frame) {
+    }
+    if !arch::share_kernel_half(allocate_table) {
         let _ = writeln!(machine, "adkos: no memory for the kernel page tables");
         Arch::halt()
     }
@@ -656,7 +718,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         .load(Ordering::Relaxed)
         .saturating_add(arch::LARGE);
     screen::start(&info.display, window, |page, physical| {
-        arch::map_framebuffer(page, physical, allocate_frame)
+        arch::map_framebuffer(page, physical, allocate_table)
     });
     #[cfg(kasan)]
     {
