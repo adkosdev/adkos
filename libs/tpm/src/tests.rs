@@ -560,16 +560,16 @@ fn salt_session_key_and_mask_match(model: &Model) {
         share[..32],
         hex("dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180")[..]
     );
-    assert_eq!(salt, hex(model.salt));
+    assert_eq!(*salt.expose(), hex(model.salt));
     let size = hash.size();
-    let key = session_key(hash, &salt, &vec![3; size], &vec![4; size]);
-    assert_eq!(key, hex(model.key));
+    let key = session_key(hash, salt.expose(), &vec![3; size], &vec![4; size]);
+    assert_eq!(*key.expose(), hex(model.key));
     assert_eq!(
-        kdfa(hash, &[7; 32], b"XOR", &[1; 16], &[2; 16], 40),
+        *kdfa(hash, &[7; 32], b"XOR", &[1; 16], &[2; 16], 40).expose(),
         hex(model.mask)
     );
     assert_eq!(
-        kdfa(hash, &[7; 200], b"XOR", &[1; 16], &[2; 16], 40),
+        *kdfa(hash, &[7; 200], b"XOR", &[1; 16], &[2; 16], 40).expose(),
         hex(model.long_key_mask)
     );
     let session = Session {
@@ -580,7 +580,7 @@ fn salt_session_key_and_mask_match(model: &Model) {
     };
     answers_are_checked_and_decrypted(&session, model);
     requests_carry_the_hmac(&session, model);
-    assert_eq!(salt_of_point_off_the_curve(hash), None);
+    assert!(refuses_a_point_off_the_curve(hash));
 }
 
 fn answers_are_checked_and_decrypted(session: &Session, model: &Model) {
@@ -604,34 +604,36 @@ fn answers_are_checked_and_decrypted(session: &Session, model: &Model) {
     };
     let ours = vec![6; nonce];
     assert_eq!(
-        unsealed(&answer(&cipher, ENCRYPT), session, &ours),
+        opened(&answer(&cipher, ENCRYPT), session, &ours),
         Ok(vec![9; 32])
     );
-    assert_eq!(
-        unsealed(&answer(&cipher, 0), session, &ours),
-        Err(MALFORMED)
-    );
+    assert_eq!(opened(&answer(&cipher, 0), session, &ours), Err(MALFORMED));
     let mut short = answer(&cipher, ENCRYPT);
     short.pop();
     let len = u32::try_from(short.len()).unwrap().to_be_bytes();
     short[2..6].copy_from_slice(&len);
     let last = short.len().checked_sub(proof.len()).unwrap();
     short[last] = size.checked_sub(1).unwrap();
-    assert_eq!(unsealed(&short, session, &ours), Err(MALFORMED));
+    assert_eq!(opened(&short, session, &ours), Err(MALFORMED));
     let mut trailing = answer(&cipher, ENCRYPT);
     trailing.push(0);
     let len = u32::try_from(trailing.len()).unwrap().to_be_bytes();
     trailing[2..6].copy_from_slice(&len);
-    assert_eq!(unsealed(&trailing, session, &ours), Err(MALFORMED));
+    assert_eq!(opened(&trailing, session, &ours), Err(MALFORMED));
     let mut untagged = answer(&cipher, ENCRYPT);
     untagged[..2].copy_from_slice(&NO_SESSIONS.to_be_bytes());
-    assert_eq!(unsealed(&untagged, session, &ours), Err(MALFORMED));
+    assert_eq!(opened(&untagged, session, &ours), Err(MALFORMED));
     let mut flipped = cipher.clone();
     flipped[0] ^= 1;
     assert_eq!(
-        unsealed(&answer(&flipped, ENCRYPT), session, &ours),
+        opened(&answer(&flipped, ENCRYPT), session, &ours),
         Err(MALFORMED)
     );
+}
+
+/// What [`unsealed`] answers, to compare.
+fn opened(response: &[u8], session: &Session, nonce: &[u8]) -> Result<Vec<u8>, u32> {
+    unsealed(response, session, nonce).map(|data| data.expose().clone())
 }
 
 fn requests_carry_the_hmac(session: &Session, model: &Model) {
@@ -651,10 +653,10 @@ fn requests_carry_the_hmac(session: &Session, model: &Model) {
     );
 }
 
-fn salt_of_point_off_the_curve(hash: Hash) -> Option<([u8; 64], Vec<u8>)> {
+fn refuses_a_point_off_the_curve(hash: Hash) -> bool {
     let mut point = tpm_point();
     point[63] ^= 1;
-    salt(hash, &ephemeral(), &point)
+    salt(hash, &ephemeral(), &point).is_none()
 }
 
 #[test]
@@ -1017,7 +1019,7 @@ fn test_session(hash: Hash) -> Session {
     Session {
         handle: 0x0200_0000,
         hash,
-        key: vec![0x11; hash.size()],
+        key: adkos_crypto::Secret::new(vec![0x11; hash.size()]),
         nonce: vec![0x22; hash.size()],
     }
 }
@@ -1054,7 +1056,7 @@ fn created_areas(session: &Session, command: &[u8]) -> (Vec<u8>, Vec<u8>) {
         .digest(&[&CREATE.to_be_bytes()[..], &PARENT_NAME, parameters].concat());
     let proof = hmac(
         session.hash,
-        &session.key,
+        session.key.expose(),
         &[&cp_hash, &CALLER_NONCE, &session.nonce, &[DECRYPT]],
     );
     assert_eq!(auth.sized(), Some(&proof[..]));
@@ -1063,13 +1065,17 @@ fn created_areas(session: &Session, command: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let masked = fields.sized().unwrap();
     let mask = kdfa(
         session.hash,
-        &session.key,
+        session.key.expose(),
         b"XOR",
         &CALLER_NONCE,
         &session.nonce,
         masked.len(),
     );
-    let sensitive: Vec<u8> = masked.iter().zip(mask).map(|(a, b)| a ^ b).collect();
+    let sensitive: Vec<u8> = masked
+        .iter()
+        .zip(mask.expose())
+        .map(|(a, b)| a ^ b)
+        .collect();
     let public = fields.sized().unwrap().to_vec();
     assert_eq!(fields.0, hex("000000000000"));
     (sensitive, public)
@@ -1104,7 +1110,7 @@ fn a_created_object_is_taken_only_with_the_tpm_hmac() {
             &[&rp_hash, &fresh, &CALLER_NONCE, &[DECRYPT]],
         )
     };
-    let proof = proof_with(&session.key);
+    let proof = proof_with(session.key.expose());
     let genuine = answer(&parameters, &proof, DECRYPT);
     assert_eq!(created(&genuine, &session, &CALLER_NONCE), Ok(&object[..]));
     let mut untagged = genuine.clone();
@@ -1207,7 +1213,7 @@ fn the_release_index_commands_match_the_specification_encoding() {
     );
     let auth = [&[0x99; 31][..], &[1, 0, 0]].concat();
     let keyed = Session {
-        key: [&session.key[..], &auth[..32]].concat(),
+        key: adkos_crypto::Secret::new([&session.key.expose()[..], &auth[..32]].concat()),
         ..test_session(Hash::Sha256)
     };
     let secret = policy_secret((0x8100_0001, &WRITER), 0x0300_0000, &keyed, &CALLER_NONCE);
@@ -1251,20 +1257,26 @@ fn release_values_are_taken_only_with_the_tpm_hmac() {
     };
     let values = hex("001000000000000000030000000000000005");
     let read = |answer: Vec<u8>| release_values(&answer, &session, &CALLER_NONCE);
-    assert_eq!(read(answer(NV_READ, &values, &session.key)), Ok((3, 5)));
+    assert_eq!(
+        read(answer(NV_READ, &values, session.key.expose())),
+        Ok((3, 5))
+    );
     assert_eq!(read(answer(NV_READ, &values, &[0x12; 32])), Err(MALFORMED));
     assert_eq!(
-        read(answer(NV_WRITE, &values, &session.key)),
+        read(answer(NV_WRITE, &values, session.key.expose())),
         Err(MALFORMED)
     );
     let short = hex("00080000000000000003");
-    assert_eq!(read(answer(NV_READ, &short, &session.key)), Err(MALFORMED));
-    let trailing = [&values[..], &[0]].concat();
     assert_eq!(
-        read(answer(NV_READ, &trailing, &session.key)),
+        read(answer(NV_READ, &short, session.key.expose())),
         Err(MALFORMED)
     );
-    let empty = answer(NV_WRITE, &[], &session.key);
+    let trailing = [&values[..], &[0]].concat();
+    assert_eq!(
+        read(answer(NV_READ, &trailing, session.key.expose())),
+        Err(MALFORMED)
+    );
+    let empty = answer(NV_WRITE, &[], session.key.expose());
     assert_eq!(release_written(&empty, &session, &CALLER_NONCE), Ok(()));
     assert_eq!(
         secret_proved(&empty, &session, &CALLER_NONCE),
@@ -1285,13 +1297,13 @@ fn the_lockout_limits_match_the_specification_encoding() {
 #[test]
 fn an_auth_value_keys_the_session_without_its_trailing_zeros() {
     let session = test_session(Hash::Sha256);
-    let key = |auth: &[u8]| with_auth(&session, auth).key;
+    let key = |auth: &[u8]| with_auth(&session, auth).key.expose().clone();
     assert_eq!(
         key(&[1, 0, 2, 0, 0]),
-        [&session.key[..], &[1, 0, 2]].concat()
+        [&session.key.expose()[..], &[1, 0, 2]].concat()
     );
-    assert_eq!(key(&[0, 0]), session.key);
-    assert_eq!(key(&[]), session.key);
+    assert_eq!(key(&[0, 0]), *session.key.expose());
+    assert_eq!(key(&[]), *session.key.expose());
 }
 
 #[test]
@@ -1310,11 +1322,11 @@ fn a_lockout_auth_change_is_taken_only_with_the_hmac_of_the_new_auth() {
     };
     let proved = with_auth(&session, &auth);
     assert_eq!(
-        lockout_changed(&answer(&proved.key), &proved, &CALLER_NONCE),
+        lockout_changed(&answer(proved.key.expose()), &proved, &CALLER_NONCE),
         Ok(())
     );
     assert_eq!(
-        lockout_changed(&answer(&session.key), &proved, &CALLER_NONCE),
+        lockout_changed(&answer(session.key.expose()), &proved, &CALLER_NONCE),
         Err(MALFORMED)
     );
     assert!(lockout_changed(&response(0, &[]), &proved, &CALLER_NONCE).is_err());
@@ -1406,7 +1418,7 @@ fn the_secure_boot_key_signs_a_digest_with_its_own_scheme() {
         let cp_hash = hash.digest(&[&SIGN.to_be_bytes()[..], &PARENT_NAME, &parameters].concat());
         let proof = hmac(
             hash,
-            &session.key,
+            session.key.expose(),
             &[&cp_hash, &CALLER_NONCE, &session.nonce, &[0]],
         );
         assert!(command.windows(proof.len()).any(|part| part == proof));
@@ -1448,19 +1460,31 @@ fn a_signature_is_taken_only_with_the_tpm_hmac_on(hash: Hash) {
     };
     let read = |answer: Vec<u8>| signature(&answer, &session, &CALLER_NONCE);
     let good = rsassa("0014000b", 256);
-    assert_eq!(read(answer(SIGN, &good, &session.key)), Ok([0xa7; MODULUS]));
+    assert_eq!(
+        read(answer(SIGN, &good, session.key.expose())),
+        Ok([0xa7; MODULUS])
+    );
     assert_eq!(read(answer(SIGN, &good, &[0x12; 32])), Err(MALFORMED));
-    assert_eq!(read(answer(UNSEAL, &good, &session.key)), Err(MALFORMED));
+    assert_eq!(
+        read(answer(UNSEAL, &good, session.key.expose())),
+        Err(MALFORMED)
+    );
     for wrong in [
         rsassa("0016000b", 256),
         rsassa("0014000c", 256),
         rsassa("0014000b", 255),
         rsassa("0014000b", 257),
     ] {
-        assert_eq!(read(answer(SIGN, &wrong, &session.key)), Err(MALFORMED));
+        assert_eq!(
+            read(answer(SIGN, &wrong, session.key.expose())),
+            Err(MALFORMED)
+        );
     }
     let trailing = [&good[..], &[0]].concat();
-    assert_eq!(read(answer(SIGN, &trailing, &session.key)), Err(MALFORMED));
+    assert_eq!(
+        read(answer(SIGN, &trailing, session.key.expose())),
+        Err(MALFORMED)
+    );
     let refused = response(0x9a2, &[]);
     assert!(read(refused).is_err());
 }
