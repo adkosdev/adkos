@@ -324,16 +324,20 @@ fn offers_a_base_driver_only_for_the_interface_it_speaks() {
 #[test]
 fn tells_the_devices_of_a_hypervisor_by_their_ids() {
     let planned = "hypervisor device, base driver planned (roadmap item 16)";
-    let base = "a base driver serves its interface but was not started for it";
+    let modern = "a base driver serves its modern virtio interface but was not started for it";
+    let unknown = "class or interface unknown to the report";
     let capsule = "no open standard, needs a vendor or community capsule";
     for (function, missing) in [
-        ("1af4:1000 class=020000", format!("ethernet: {base}")),
-        ("1af4:1001 class=010000", format!("other: {base}")),
-        ("1af4:1041 class=020000", format!("ethernet: {base}")),
-        ("1af4:1042 class=010000", format!("other: {base}")),
+        ("1af4:1000 class=020000", format!("ethernet: {modern}")),
+        ("1af4:1001 class=010000", format!("other: {modern}")),
+        ("1af4:1041 class=020000", format!("ethernet: {modern}")),
+        ("1af4:1042 class=010000", format!("other: {modern}")),
         ("1af4:1002 class=00ff00", format!("other: {planned}")),
         ("1af4:1050 class=038000", format!("gpu: {planned}")),
-        ("1af4:107f class=00ff00", format!("other: {planned}")),
+        ("1af4:1057 class=00ff00", format!("other: {planned}")),
+        ("1af4:1004 class=010000", format!("other: {unknown}")),
+        ("1af4:1048 class=010000", format!("other: {unknown}")),
+        ("1af4:105a class=018000", format!("other: {unknown}")),
         ("15ad:07b0 class=020000", format!("ethernet: {planned}")),
         ("15ad:07c0 class=010700", format!("sas: {planned}")),
         ("1d0f:0ec2 class=020000", format!("ethernet: {planned}")),
@@ -342,6 +346,7 @@ fn tells_the_devices_of_a_hypervisor_by_their_ids() {
         ("1d0f:ec21 class=020000", format!("ethernet: {planned}")),
         ("1414:00ba class=020000", format!("ethernet: {planned}")),
         ("1ae0:0042 class=020000", format!("ethernet: {planned}")),
+        ("8086:1452 class=020001", format!("ethernet: {unknown}")),
         ("1af4:1080 class=020000", format!("ethernet: {capsule}")),
         ("8086:1000 class=020000", format!("ethernet: {capsule}")),
     ] {

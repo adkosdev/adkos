@@ -3584,6 +3584,9 @@ mod tests {
         platform
             .config
             .insert(0x8000_0000 | 3 << 11 | 3 << 8, 0x15e0_1022);
+        platform
+            .config
+            .insert(0x8000_0008 | 3 << 11 | 3 << 8, 0x0c03_3001);
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
@@ -3604,7 +3607,11 @@ mod tests {
         };
         let _ = start_drivers(&mut platform, &boot, Mode::SelfTest);
         assert!(platform.console.contains("adkos: pci 00:03.0 1022:1485"));
-        assert!(platform.console.contains("adkos: pci 00:03.3 1022:15e0"));
+        assert!(
+            platform
+                .console
+                .contains("adkos: pci 00:03.3 1022:15e0 class=0c0330\n")
+        );
     }
 
     #[test]

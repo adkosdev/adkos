@@ -82,9 +82,11 @@ impl Device<'_> {
 /// What the base offers for a kind of device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Support {
-    /// A base driver serves its interface (AHCI, `NVMe`, xHCI, or a virtio
-    /// disk or network card).
+    /// A base driver serves its interface (AHCI, `NVMe`, xHCI).
     Base,
+    /// A virtio disk or network card, which a base driver serves through the
+    /// modern interface alone; its ids do not say whether it has it.
+    Virtio,
     /// An open standard whose base driver is planned (roadmap item 20).
     Planned,
     /// A hypervisor's own device, whose base driver is planned (roadmap item 16).
@@ -97,7 +99,7 @@ pub enum Support {
     Legacy,
     /// Nothing needs a driver: bridges, memory controllers, platform parts.
     NotNeeded,
-    /// A class the table does not know.
+    /// A class or interface the table does not know.
     Unknown,
 }
 
@@ -108,6 +110,9 @@ impl Support {
     pub const fn text(self) -> Option<&'static str> {
         Some(match self {
             Self::Base => "a base driver serves its interface but was not started for it",
+            Self::Virtio => {
+                "a base driver serves its modern virtio interface but was not started for it"
+            }
             Self::Planned => "open standard, base driver planned (roadmap item 20)",
             Self::Hypervisor => "hypervisor device, base driver planned (roadmap item 16)",
             Self::Capsule => "no open standard, needs a vendor or community capsule",
@@ -115,7 +120,7 @@ impl Support {
                 "shown through the firmware framebuffer, acceleration needs a capsule"
             }
             Self::Legacy => "legacy interface the base leaves out",
-            Self::Unknown => "class unknown to the report",
+            Self::Unknown => "class or interface unknown to the report",
             Self::NotNeeded => return None,
         })
     }
@@ -133,7 +138,7 @@ pub const fn kind(class: u32) -> (&'static str, Support) {
         0x0107 => ("sas", Support::Capsule),
         0x0106 => ("sata", sata(interface)),
         0x0108 => ("nvme", nvme(interface)),
-        0x0200 => ("ethernet", Support::Capsule),
+        0x0200 => ("ethernet", ethernet(interface)),
         0x0280 => ("wireless", Support::Capsule),
         0x0300 => ("display", Support::Framebuffer),
         0x0302 | 0x0380 => ("gpu", Support::Capsule),
@@ -150,6 +155,15 @@ pub const fn kind(class: u32) -> (&'static str, Support) {
             0x07 | 0x08 | 0x10 | 0x11 | 0x13 => ("platform", Support::NotNeeded),
             _ => ("other", Support::Unknown),
         },
+    }
+}
+
+/// What the base offers for an Ethernet card: nothing without a standard
+/// interface, which only the value 0 says.
+const fn ethernet(interface: u32) -> Support {
+    match interface {
+        0x00 => Support::Capsule,
+        _ => Support::Unknown,
     }
 }
 
@@ -183,14 +197,17 @@ const fn usb(interface: u32) -> Support {
 }
 
 /// What the base offers for the hypervisor's device of the PCI ids `ids`, or
-/// `None` for one that is not a hypervisor's: virtio, `VMware`'s network card
+/// `None` for any other: the virtio devices the roadmap names, `VMware`'s network card
 /// and disk controller, and the network cards of AWS, Azure and Google Cloud.
 fn hypervisor(ids: &str) -> Option<Support> {
     let (vendor, device) = ids.split_once(':')?;
     let device = u16::from_str_radix(device, 16).ok()?;
     match (vendor, device) {
-        ("1af4", 0x1000 | 0x1001 | 0x1041 | 0x1042) => Some(Support::Base),
-        ("1af4", 0x1002..=0x107f)
+        ("1af4", 0x1000 | 0x1001 | 0x1041 | 0x1042) => Some(Support::Virtio),
+        (
+            "1af4",
+            0x1002 | 0x1003 | 0x1005 | 0x1043..=0x1045 | 0x1050 | 0x1052 | 0x1053 | 0x1057,
+        )
         | ("15ad", 0x07b0 | 0x07c0)
         | ("1d0f", 0x0ec2 | 0x1ec2 | 0xec20 | 0xec21)
         | ("1414", 0x00ba)
