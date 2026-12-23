@@ -31,17 +31,14 @@ Part of the [guarantees](../guarantees.md).
   what it seals, unwiped:
   `libs/tpm/tests/freed_memory.rs::a_session_frees_no_auth_value_or_sealed_secret_unwiped`.
   Argon2id's stack, which holds the stretched password, is wiped when it
-  returns:
-  `libs/crypto/tests/argon2_stack.rs::the_stack_argon2id_used_is_wiped_when_it_returns`.
-  `users` and the shell wipe the stack they worked on after each request and
-  each line in the same way, so no key they moved, shared with the TPM or
-  hashed stays there. What a program held is wiped when it ends
-  ([isolation](process-and-device-isolation.md)). The keys of the open disk
-  stay in `files` until the machine stops, and the "after first unlock" key
-  of an account in `users`.
-  A line with a user's text is kept out of the log and the history:
-  `libs/shell/src/tests.rs::an_items_text_is_neither_echoed_nor_remembered`,
-  `libs/shell/src/tests.rs::echo_never_shows_what_follows_a_user_action`.
+  returns, and so is the stack of any other work done through `then_wiped`,
+  as `users` does each request and the shell each line, so that no key they
+  moved, shared with the TPM or hashed stays there:
+  `libs/crypto/tests/wiped_stack.rs::the_stack_argon2id_used_is_wiped_when_it_returns`,
+  `libs/crypto/tests/wiped_stack.rs::work_that_is_then_wiped_leaves_nothing_on_the_stack`.
+  The memory of a program is wiped when it ends
+  ([isolation](process-and-device-isolation.md)). The keys that a running
+  service keeps are a row of [Known debt](../debt.md#known-debt).
 - The machine secret is sealed to the loader, the Secure Boot state, the
   boot options, the root key and the release index, so another loader or
   options cannot release it:

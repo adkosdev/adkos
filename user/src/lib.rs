@@ -22,10 +22,12 @@ pub mod report;
 pub mod tpm;
 pub mod virtio;
 
-/// How much of its stack a service that holds secrets wipes after each
-/// request: three quarters of the 128 KiB it has, which leaves room for the
-/// buffers of its own loop.
-pub const WORKED_STACK: usize = 96 * 1024;
+/// Does `work`, and then wipes three quarters of the 128 KiB of stack a
+/// program has, which leaves room for the buffers of its own loop: for each
+/// request of a service that holds secrets.
+pub fn then_wiped<T>(work: impl FnOnce() -> T) -> T {
+    adkos_crypto::then_wiped::<{ 96 * 1024 }, _>(work)
+}
 
 #[cfg(test)]
 mod tests;

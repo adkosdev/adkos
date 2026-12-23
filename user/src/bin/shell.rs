@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_console::{Editor, MAX_LINE, printable};
-use adkos_crypto::{Secret, wipe_stack};
+use adkos_crypto::Secret;
 use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
@@ -32,9 +32,9 @@ use adkos_shell::{
     account, checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
 };
 use adkos_user::{
-    Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, WORKED_STACK,
-    account as accounts, channel, clock, close, duplicate, file, input, load, protocol, query,
-    receive, rights, screen, send, sleep, socket, spawn, wait, wait_any, write,
+    Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
+    clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen, send,
+    sleep, socket, spawn, then_wiped, wait, wait_any, write,
 };
 use zeroize::Zeroize;
 
@@ -1763,7 +1763,6 @@ fn wait_for_selftest(console: &mut Console) -> fmt::Result {
 
 /// Asks `users` what the encrypted disk needs, and has the person set it up
 /// or open it, until it is open or cannot be.
-#[inline(never)]
 fn open_disk(console: &mut Console) -> fmt::Result {
     let mut reply = [0; MAX_MESSAGE];
     let closed = loop {
@@ -1927,7 +1926,6 @@ fn help_of(line: &str) -> Option<Result<help::Help, help::Refused>> {
     }
 }
 
-#[inline(never)]
 fn execute(
     line: &str,
     here: &mut Place,
@@ -2091,7 +2089,7 @@ fn main(mode: u64) -> u64 {
         screen: true,
     };
     let start = match mode {
-        0 => open_disk(&mut console),
+        0 => then_wiped(|| open_disk(&mut console)),
         1 => wait_for_selftest(&mut console),
         _ => Ok(()),
     };
@@ -2101,7 +2099,6 @@ fn main(mode: u64) -> u64 {
     {
         return 1;
     }
-    wipe_stack::<WORKED_STACK>();
     let mut reply = [0; MAX_MESSAGE];
     let mut session = Unlocked::default();
     let mut here = Place::root();
@@ -2121,16 +2118,15 @@ fn main(mode: u64) -> u64 {
         let text = core::str::from_utf8(copied).unwrap_or_default();
         let echo = format!("{}", Echo(text));
         editor.finish(echo.split_whitespace().eq(text.split_whitespace()));
-        let executed = text.trim().is_empty()
-            || log(format_args!("> {echo}"))
+        let run = || {
+            log(format_args!("> {echo}"))
                 .and_then(|()| execute(text, &mut here, &mut session, &mut reply, &mut console))
-                .is_ok();
-        line.zeroize();
-        reply.zeroize();
-        wipe_stack::<WORKED_STACK>();
-        if !executed {
+        };
+        if !text.trim().is_empty() && then_wiped(run).is_err() {
             return 3;
         }
+        line.zeroize();
+        reply.zeroize();
     }
 }
 

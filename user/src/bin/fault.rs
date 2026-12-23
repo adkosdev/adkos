@@ -1,6 +1,7 @@
 //! Raises the fault its argument names, or with [`SPIN`] keeps its CPU in user
-//! mode until it is killed, or with [`FILL`] ends with its memory full of
-//! [`FILLED`] times that number, for the boot scenarios.
+//! mode until it is killed, or with [`FILL`] fills its memory with
+//! [`FILLED`] times that number, gives half back and ends, for the boot
+//! scenarios.
 //!
 //! Attack: pending LF-9, test programs leave the release image
 
@@ -18,7 +19,7 @@ adkos_user::entry!(main);
 
 const SPIN: u64 = 5;
 const FILL: u64 = 6;
-/// How many words [`FILL`] fills.
+/// How many words each half of [`FILL`] has.
 const WORDS: usize = 1 << 15;
 /// Odd, so that no other number gives the same words.
 const FILLED: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -34,7 +35,9 @@ fn main(start: u64) -> u64 {
             core::hint::spin_loop();
         },
         FILL => {
-            core::hint::black_box(vec![number.wrapping_mul(FILLED); WORDS]);
+            let [freed, kept] = [(); 2].map(|()| vec![number.wrapping_mul(FILLED); WORDS]);
+            drop(core::hint::black_box(freed));
+            core::mem::forget(core::hint::black_box(kept));
             return 0;
         }
         _ => return 1,

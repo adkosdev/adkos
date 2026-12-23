@@ -26,17 +26,19 @@ mod blake2b;
 mod p256;
 mod secret;
 mod sha256;
+mod stack;
 #[cfg(feature = "unproven")]
 pub mod unproven;
 pub mod verify;
 
 pub use adkos_sign::sha384;
 pub use aes::{Aes256, Xts, aes128_cfb_encrypt};
-pub use argon2::{Cost, Refused as Argon2Refused, argon2id, wipe_stack};
+pub use argon2::{Cost, Refused as Argon2Refused, argon2id};
 pub use blake2b::blake2b;
 pub use p256::{p256_public, p256_shared};
 pub use secret::Secret;
 pub use sha256::{Sha256, sha256};
+pub use stack::then_wiped;
 
 pub const KEY: usize = 32;
 pub const TAG: usize = 32;

@@ -8,14 +8,13 @@
 use alloc::vec::Vec;
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
-use zeroize::Zeroize;
 
-use crate::Secret;
+use crate::{Secret, then_wiped};
 
 /// The shortest salt RFC 9106 takes.
 const MIN_SALT: usize = 8;
 
-/// More stack than Argon2id takes in any build; `tests/argon2_stack.rs`
+/// More stack than Argon2id takes in any build; `tests/wiped_stack.rs`
 /// fails if it ever takes more.
 const STACK: usize = 16 * 1024;
 
@@ -47,12 +46,9 @@ pub enum Refused {
 /// [`Refused::NoMemory`] when the memory it asks for could not be had, so
 /// a caller can tell a secret it never checked from a wrong one.
 pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> Result<(), Refused> {
-    let stretched = stretch(password, salt, cost, out);
-    wipe_stack::<STACK>();
-    stretched
+    then_wiped::<STACK, _>(|| stretch(password, salt, cost, out))
 }
 
-#[inline(never)]
 fn stretch(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> Result<(), Refused> {
     let params = Params::new(cost.memory_kib, cost.passes, 1, Some(out.len()))
         .map_err(|_| Refused::BadCost)?;
@@ -70,14 +66,4 @@ fn stretch(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> Result<(
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into_with_memory(password, salt, out, memory.expose_mut())
         .map_err(|_| Refused::BadCost)
-}
-
-/// Overwrites the `BYTES` of stack below its caller, where the functions the
-/// caller called before left what they worked with. It reaches nothing of a
-/// function the compiler put inside the caller, so mark those that hold
-/// secrets `#[inline(never)]`.
-#[inline(never)]
-pub fn wipe_stack<const BYTES: usize>() {
-    let mut below = [0_u8; BYTES];
-    below.zeroize();
 }

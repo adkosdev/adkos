@@ -27,6 +27,7 @@ examine_globs = [
     "libs/acpi/src/spcr.rs",
     "libs/crypto/src/aes.rs",
     "libs/crypto/src/argon2.rs",
+    "libs/crypto/src/stack.rs",
     "libs/elf/src/lib.rs",
     "libs/hid/src/xhci/capabilities.rs",
     "libs/initrd/src/lib.rs",

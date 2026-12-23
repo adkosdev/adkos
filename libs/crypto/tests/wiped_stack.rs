@@ -1,14 +1,15 @@
-//! Argon2id wipes the stack it used, which holds what the password became:
-//! a thread with a fresh stack, all zeros, looks at the memory below it once
-//! the call returned.
+//! `then_wiped` wipes the stack that work used, and so does Argon2id, whose
+//! stack holds what the password became: a thread with a fresh stack, all
+//! zeros, looks at the memory below it once the call returned.
 #![cfg(target_os = "linux")]
 
 use std::fs::File;
+use std::hint::black_box;
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::{process, thread};
 
-use adkos_crypto::{Cost, argon2id};
+use adkos_crypto::{Cost, argon2id, then_wiped};
 
 const LOOKED_AT: usize = 256 * 1024;
 /// What this test's own calls use of the stack they look at.
@@ -46,13 +47,45 @@ fn the_stack_argon2id_used_is_wiped_when_it_returns() {
         assert_eq!(argon2id(&typed, &typed, cost, &mut out), Ok(()));
         (stack_below(), out)
     };
-    let looking = thread::Builder::new().stack_size(8 * LOOKED_AT);
-    let looked = looking.spawn(looks).expect("a thread starts").join();
-    let (stack, out) = looked.expect("the thread ends");
+    let (stack, out) = on_a_fresh_stack(looks).expect("the thread ends");
     let stack = stack.expect("the stack can be read");
     assert!(!holds(&stack, &out), "the output");
     assert!(!holds(&stack, &password[..16]), "the password");
+    only_the_wipe_left_bytes(&stack);
+}
+
+/// Runs `work` on a thread whose stack nothing used before.
+fn on_a_fresh_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let looking = thread::Builder::new().stack_size(8 * LOOKED_AT);
+    looking.spawn(work).ok()?.join().ok()
+}
+
+/// Fails when more than the wipe's own calls left anything in `stack`, below
+/// what the calls that looked at it use.
+fn only_the_wipe_left_bytes(stack: &[u8]) {
     let deeper = stack.iter().take(LOOKED_AT.saturating_sub(OWN));
     let left = deeper.filter(|&&byte| byte != 0).count();
     assert!(left <= WIPES_OWN, "{left} bytes of the stack are not wiped");
+}
+
+/// Work that fills 16 KiB of stack at each of `levels`.
+fn works_deep(byte: u8, levels: u8) -> u8 {
+    let worked = black_box([byte; 16 * 1024]);
+    let deeper = levels.checked_sub(1).map(|left| works_deep(byte, left));
+    deeper.unwrap_or_default() | worked.iter().fold(0, |all, byte| all | byte)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "reads its own memory through /proc")]
+fn work_that_is_then_wiped_leaves_nothing_on_the_stack() {
+    let byte = black_box(0xa7);
+    let (done, stack) = on_a_fresh_stack(move || {
+        let done = then_wiped::<{ 96 * 1024 }, _>(|| works_deep(byte, 1));
+        (done, stack_below())
+    })
+    .expect("the thread ends");
+    assert_eq!(done, byte);
+    let stack = stack.expect("the stack can be read");
+    assert!(!holds(&stack, &[byte; 16]), "the work");
+    only_the_wipe_left_bytes(&stack);
 }
