@@ -59,8 +59,8 @@ libcrux-secrets = { version = "=0.0.9", default-features = false }
 subtle = { version = "=2.6.1", default-features = false }
 argon2 = { version = "=0.6.0", default-features = false, features = ["zeroize"] }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
-aes = { version = "=0.8.4", default-features = false, features = ["zeroize"] }
-cfb-mode = { version = "=0.8.2", default-features = false, features = ["zeroize"] }
+aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }
+cfb-mode = { version = "=0.9.1", default-features = false, features = ["zeroize"] }
 der = { version = "=0.8.3", default-features = false }
 
 [workspace.lints.rust]
