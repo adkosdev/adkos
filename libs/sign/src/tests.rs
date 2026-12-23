@@ -195,7 +195,8 @@ fn slhdsa_matches_the_nist_vector() {
     assert!(!slhdsa::verify(public, b"", &[0x18], expected));
     assert!(!slhdsa::verify(public, b"x", &[0x19], expected));
     assert_eq!(slhdsa::public_key(seed), *public);
-    assert_eq!(slhdsa::sign(seed, b"", &[0x19]), *expected);
+    assert_eq!(slhdsa::sign(seed, b"", &[0x19]), Some(*expected));
+    assert_eq!(slhdsa::sign(seed, &[0; 256], &[0x19]), None);
 }
 
 #[test]

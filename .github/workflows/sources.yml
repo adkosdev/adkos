@@ -3,8 +3,8 @@
 # releases, so any commit of main still builds if crates.io withdraws a
 # version. See docs/dependencies.md.
 #
-# It only downloads: no crate's code runs here, which is why this is the one
-# workflow that may write (to releases).
+# It only downloads: no crate's code runs here, which is why its job is the
+# one that may write the repository's contents (its releases).
 name: sources
 
 on:
@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: sources
@@ -26,6 +26,8 @@ jobs:
   archive:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

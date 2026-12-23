@@ -118,7 +118,10 @@ fuzz_target!(|data: &[u8]| {
                     AFTER_FIRST_UNLOCK
                 };
                 let text = vec![arg; usize::from(arg) + 1];
-                let stored = items::store(&files, &keys, at, (&text, class), || Ok(random)).is_ok();
+                let stored = items::store(&files, &keys, at, (&text, class), || {
+                    Ok(Secret::new(random))
+                })
+                .is_ok();
                 assert_eq!(stored, model.may_open(name, class));
                 if stored {
                     model.wrote(&files, at, class, text);
@@ -127,8 +130,13 @@ fuzz_target!(|data: &[u8]| {
             5 => {
                 let before = items::load(&files, &keys, at).ok();
                 let offset = usize::from(arg % 8);
-                if items::write_at(&files, &keys, at, (offset, &[arg; 3]), || Ok(random)).is_ok() {
-                    let (class, mut text) = before.expect("a write opened what a read could not");
+                if items::write_at(&files, &keys, at, (offset, &[arg; 3]), || {
+                    Ok(Secret::new(random))
+                })
+                .is_ok()
+                {
+                    let (class, before) = before.expect("a write opened what a read could not");
+                    let mut text = before.expose().clone();
                     let end = offset + 3;
                     text.resize(text.len().max(end), 0);
                     text[offset..end].fill(arg);
@@ -167,7 +175,7 @@ fn check(files: &Memory, keys: &Keyring, model: &Model, at: (&'static str, &'sta
         stored(files, at) == expected.sealed,
         "an item changed on disk opened"
     );
-    assert_eq!((class, &text), (expected.class, &expected.text));
+    assert_eq!((class, text.expose()), (expected.class, &expected.text));
     assert!(
         model.may_open(at.0, class),
         "an item opened outside its class"

@@ -123,27 +123,38 @@ impl Firmware {
     }
 }
 
+const VIRTIO_SCRATCH: &str = "virtio-blk-pci,drive=scratch,serial=adkos";
+
 /// The IOMMU every machine has unless a scenario picks another or none, since
 /// the kernel gives drivers DMA only behind one.
 const INTEL_IOMMU: &str = "intel-iommu,intremap=on";
 
-/// The transport of a machine's virtio ESP, network card and other disk.
-/// The kernel drives legacy ones, but gives them DMA only where a device the
-/// IOMMU cannot isolate would get it: in test mode, or in an install or
-/// `no-iommu` boot of a machine without an IOMMU. No driver takes modern
-/// ones.
+/// The transport of a machine's virtio ESP, network card and other disk,
+/// and of a virtio scratch disk. The kernel drives only modern virtio
+/// devices, and gives DMA outside test mode only to those that offer
+/// `VIRTIO_F_ACCESS_PLATFORM` (QEMU's `iommu_platform`), whose DMA goes
+/// through the IOMMU.
 #[derive(Debug, Clone, Copy)]
 enum Virtio {
-    Modern,
+    /// Legacy only, which no driver takes, as every machine has unless it
+    /// picks another transport.
     Legacy,
+    /// Modern, with its DMA through the IOMMU.
+    Modern,
+    /// Modern, with its DMA around the IOMMU, which the kernel gives DMA
+    /// only where a device the IOMMU cannot isolate would get it: in test
+    /// mode, or in an install or `no-iommu` boot of a machine without an
+    /// IOMMU.
+    Bypassing,
 }
 
 impl Virtio {
-    /// QEMU's `disable-legacy` property for this transport.
-    const fn disable_legacy(self) -> &'static str {
+    /// QEMU's properties for this transport.
+    const fn properties(self) -> &'static str {
         match self {
-            Self::Modern => "on",
-            Self::Legacy => "off",
+            Self::Legacy => "disable-legacy=off,disable-modern=on",
+            Self::Modern => "disable-legacy=on,iommu_platform=on",
+            Self::Bypassing => "disable-legacy=on",
         }
     }
 }
@@ -204,7 +215,7 @@ impl Machine {
             cpus: 1,
             options: Vec::new(),
             scratch: "nvme,drive=scratch,serial=adkos",
-            virtio: Virtio::Modern,
+            virtio: Virtio::Legacy,
             tpm: None,
             tpm_issuer: Some(Issuer::TestCa),
             installed: false,
@@ -282,18 +293,28 @@ impl Machine {
         .option("-device", "ahci,id=sata")
     }
 
-    /// A legacy virtio ESP, network card and other disk: see [`Virtio`].
-    pub fn legacy_virtio(self) -> Self {
+    /// A modern virtio ESP, network card and other disk, whose DMA goes
+    /// through the IOMMU.
+    pub fn modern_virtio(self) -> Self {
         Self {
-            virtio: Virtio::Legacy,
+            virtio: Virtio::Modern,
             ..self
         }
     }
 
-    /// A legacy virtio scratch disk, which gets DMA as [`Virtio`] says.
+    /// A modern virtio ESP, network card and other disk whose DMA goes
+    /// around the IOMMU: see [`Virtio::Bypassing`].
+    pub fn bypassing_virtio(self) -> Self {
+        Self {
+            virtio: Virtio::Bypassing,
+            ..self
+        }
+    }
+
+    /// A virtio scratch disk, with the machine's virtio transport.
     pub fn virtio_disk(self) -> Self {
         Self {
-            scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off,serial=adkos",
+            scratch: VIRTIO_SCRATCH,
             ..self
         }
     }
@@ -528,11 +549,14 @@ impl Machine {
     /// The boot order is given to the firmware, since its own boot entries
     /// name PCI slots, which move when another disk comes or goes.
     fn scratch_device(&self) -> String {
-        if self.installed {
-            format!("{},bootindex=1", self.scratch)
-        } else {
-            self.scratch.to_owned()
+        let mut device = self.scratch.to_owned();
+        if self.scratch == VIRTIO_SCRATCH {
+            device = format!("{device},{}", self.virtio.properties());
         }
+        if self.installed {
+            device.push_str(",bootindex=1");
+        }
+        device
     }
 
     fn other_drive(&self) -> Vec<String> {
@@ -542,8 +566,8 @@ impl Machine {
                 format!("if=none,id=other,format=raw,file={}", escape(path)),
                 "-device".to_owned(),
                 format!(
-                    "virtio-blk-pci,drive=other,serial=target01,disable-legacy={}",
-                    self.virtio.disable_legacy()
+                    "virtio-blk-pci,drive=other,serial=target01,{}",
+                    self.virtio.properties()
                 ),
             ]
         })
@@ -556,12 +580,12 @@ impl Machine {
             return Ok(Vec::new());
         }
         let esp = escape(&esp_image(&self.esp)?);
-        let legacy = self.virtio.disable_legacy();
+        let transport = self.virtio.properties();
         Ok(vec![
             "-drive".to_owned(),
             format!("if=none,id=esp,format=raw,readonly=on,file={esp}"),
             "-device".to_owned(),
-            format!("virtio-blk-pci,drive=esp,disable-legacy={legacy},bootindex=0"),
+            format!("virtio-blk-pci,drive=esp,{transport},bootindex=0"),
         ])
     }
 
@@ -633,8 +657,8 @@ impl Machine {
                 "user,id=net,hostfwd=udp:127.0.0.1:0-:7,hostfwd=tcp:127.0.0.1:0-:7",
                 "-device",
                 &format!(
-                    "virtio-net-pci,netdev=net,disable-legacy={},romfile=",
-                    self.virtio.disable_legacy()
+                    "virtio-net-pci,netdev=net,{},romfile=",
+                    self.virtio.properties()
                 ),
             ])
             .args(self.iommu.map_or(Vec::new(), |device| {
@@ -1467,6 +1491,21 @@ impl Session {
         let memory = fs::read(&path);
         let _ = fs::remove_file(&path);
         memory.map_err(|error| format!("no memory dump ({error}): {reply}").into())
+    }
+
+    /// The 64-bit words of the guest's physical memory at `address`.
+    pub fn words(&self, address: u64, count: usize) -> Result<Vec<u64>> {
+        let reply = self.monitor(&format!("xp /{count}gx {address:#x}"))?;
+        let words: Vec<u64> = reply
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix("0x"))
+            .filter_map(|word| u64::from_str_radix(word, 16).ok())
+            .collect();
+        if words.len() == count {
+            Ok(words)
+        } else {
+            Err(format!("the monitor did not show {count} words: {reply}").into())
+        }
     }
 
     pub fn screen(&self) -> Result<Screen> {

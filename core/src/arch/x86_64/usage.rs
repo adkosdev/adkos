@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_kernel::cpu_time::split;
 
-use super::gdt::MAX_CPUS;
+use super::MAX_CPUS;
 use super::{clock, cpu, steal, timestamp};
 
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;

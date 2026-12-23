@@ -1,0 +1,7 @@
+name: adkosdev/adkos-rust-models
+version: 0.0.1
+library: true
+extensionTargets:
+  codeql/rust-all: "*"
+dataExtensions:
+  - "*.model.yml"

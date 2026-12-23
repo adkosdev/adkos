@@ -1,12 +1,17 @@
-//! What unlocking leaves in the heap blocks it frees: a global allocator
+//! What unlocking and items leave in the heap blocks they free: a global allocator
 //! that looks at each block as it is freed.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use adkos_crypto::{Cost, argon2id};
-use adkos_vault::{KEY, unlock, wrap};
+use adkos_vault::account::{Failure, NOT_FOUND, Store};
+use adkos_vault::items::{MAX_ITEM, TOO_LARGE, load, path, store, write_at};
+use adkos_vault::keyring::Keyring;
+use adkos_vault::{FILE_RANDOM, KEY, Secret, UNLOCKED, seal_file, unlock, wrap};
 
 const COST: Cost = Cost {
     memory_kib: 64,
@@ -95,4 +100,45 @@ fn unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped() {
     });
     assert_eq!(unlocked, Some(key));
     assert_eq!(freed, (0, 0));
+}
+
+#[derive(Default)]
+struct Memory(RefCell<BTreeMap<String, Vec<u8>>>);
+
+impl Store for Memory {
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        self.0.borrow().get(path).cloned().ok_or(NOT_FOUND)
+    }
+
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+        self.0.borrow_mut().insert(path.into(), data.into());
+        Ok(())
+    }
+}
+
+#[test]
+fn an_item_frees_no_text_unwiped() {
+    const TEXT: [u8; 32] = *b"the text an item keeps in secret";
+    const RANDOM: [u8; FILE_RANDOM] = [5; FILE_RANDOM];
+    let at = ("ana", "note");
+    let random = || Ok(Secret::new(RANDOM));
+    let (files, mut keys) = (Memory::default(), Keyring::default());
+    keys.unlock(at.0, &Secret::new([9; KEY])).expect("unlocked");
+    store(&files, &keys, at, (&TEXT, UNLOCKED), random).expect("stored");
+    let freed = freed_while(TEXT, || {
+        assert!(write_at(&files, &keys, at, (TEXT.len(), b"!"), random).is_ok());
+        assert!(load(&files, &keys, at).is_ok());
+    });
+    assert_eq!(freed.0, 0);
+
+    let key = keys.class_key(at.0, UNLOCKED).expect("unlocked");
+    let too_long = TEXT.repeat(MAX_ITEM / TEXT.len() + 1);
+    let sealed = seal_file(key.expose(), at.1, &RANDOM, &too_long);
+    let place = path(at.0, at.1).expect("valid names");
+    let stored = [&[UNLOCKED][..], &sealed].concat();
+    files.write(&place, &stored).expect("stored");
+    let freed = freed_while(TEXT, || {
+        assert_eq!(load(&files, &keys, at).err(), Some(TOO_LARGE));
+    });
+    assert_eq!(freed.0, 0);
 }

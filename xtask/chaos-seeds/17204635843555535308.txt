@@ -1,7 +1,12 @@
 cpus=2 online=1 memory=256 cpu=max reset-after=5600ms
-On a fully loaded host the boot after the reset printed nothing: the CPU stood
-in OVMF's code, before the loader. A reset in the middle of a variable write
-makes OVMF rewrite its whole variable store, and the wait for the loader gave
-that rewrite five minutes of the clock, which a host busy enough outlasts. The
-wait now goes on while the store changes, up to a number of bytes written, not
-of minutes.
+This machine resets while adkos runs. On a host busy enough, two faults were
+seen behind it. The first: a reset in the middle of a UEFI variable write left
+a variable OVMF never marked valid, so the next boot rewrote the whole store,
+which a loaded host outlasts; the wait for the loader now goes on while the
+store changes (fixed, #941). The second: edk2-stable202511's OVMF reads its
+memory map and what to boot from two pages it hands to the system as free RAM,
+and a reset keeps RAM, so it took what adkos left there and crashed in the
+firmware before the loader, at a page multiple of low memory no e820 or CMOS
+gives. The loader now reserves and clears those pages
+(`boots_after...keeps_the_firmware_parameters_from_the_system` is the
+deterministic guard; this seed's replay depends on the host's load).

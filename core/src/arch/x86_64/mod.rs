@@ -31,6 +31,7 @@ use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+pub use adkos_kernel::cores::MAX_CPUS;
 use adkos_kernel::{Fault, Use};
 pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, kick, message_address,
@@ -44,7 +45,7 @@ pub use ioapic::{
 };
 pub use iommu::{Engine as IommuEngine, claim_message, start_interrupt_remapping, start_iommus};
 pub use processor::processor;
-pub use smp::{MAX_CPUS, start_processors};
+pub use smp::start_processors;
 pub use speculation::{
     barrier_costs, left_open as speculation_left_open, report_line as speculation,
 };
@@ -161,9 +162,9 @@ pub fn protections() -> [(&'static str, bool); 4] {
 }
 
 /// Whether the running page tables map every page from `start` to `end`
-/// and the kernel itself cannot write any of them. It only reads the
-/// tables: an allocator that answers `None` stops the walk at a missing
-/// table instead of adding one.
+/// and the kernel itself cannot write any of them, there or through the
+/// physical window. It only reads the tables: an allocator that answers
+/// `None` stops the walk at a missing table instead of adding one.
 pub fn read_only(start: u64, end: u64) -> bool {
     let cr0: u64;
     // SAFETY: reading CR0 has no side effects.
@@ -172,12 +173,18 @@ pub fn read_only(start: u64, end: u64) -> bool {
     cr0 & WRITE_PROTECT != 0
         && start < end
         && (first..end).step_by(PAGE as usize).all(|page| {
-            entry(root_table(), page, 0, false, || None).is_some_and(|entry| {
-                // SAFETY: `entry` returns a valid entry of the running page tables.
-                let entry = unsafe { *entry };
-                entry & (PRESENT | WRITABLE) == PRESENT
-            })
+            read_only_frame(page)
+                .and_then(|frame| read_only_frame(physical_window(frame) as u64))
+                .is_some()
         })
+}
+
+/// The frame a 4 KiB page maps, if it maps one read only.
+fn read_only_frame(page: u64) -> Option<u64> {
+    let entry = leaf(root_table(), page, false, || None)?;
+    // SAFETY: `leaf` returns a valid entry of the running page tables.
+    let entry = unsafe { *entry };
+    (entry & (PRESENT | WRITABLE) == PRESENT).then_some(entry & ADDRESS)
 }
 
 /// The first top-level entry whose range the kernel may still map something

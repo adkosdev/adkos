@@ -22,11 +22,10 @@ Part of the [guarantees](../guarantees.md).
 - The loader puts the physical window at a new address on each boot, read
   from the page tables through the QEMU monitor, so the guest prints none:
   `scenario moves_programs_on_every_boot`.
-- The loader relocates only data that it then maps read only through the
-  image, for the kernel too (CR0.WP), checked at boot through the running
-  page tables (the physical window still maps those frames writable, a row
-  of [Known debt](../debt.md#known-debt)):
-  `adkos: check relocations read-only ok` in `xtask/src/scenarios.rs::boots_with`.
+- The loader relocates only data that it then maps read only, at the image's
+  place and in the physical window, for the kernel too (CR0.WP), checked at
+  boot through the running page tables:
+  `adkos: check image read-only ok` in `xtask/src/scenarios.rs::boots_with`.
 - A failed attempt to take a kernel lock without waiting leaves it with its
   holder, so two CPUs never change what it guards at once:
   `adkos: check locks ok` in `xtask/src/scenarios.rs::boots_from`,

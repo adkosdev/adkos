@@ -66,7 +66,6 @@ skip = [
     { crate = "crypto-common@0.1.7", reason = "pulled by digest 0.10 for ed25519-dalek 2" },
     { crate = "sha2@0.10.9", reason = "ed25519-dalek 2 needs sha2 0.10, p384 and p521 0.14 need 0.11" },
     { crate = "signature@2.2.0", reason = "ed25519 2 needs signature 2, ecdsa 0.17 needs 3" },
-    { crate = "der@0.7.10", reason = "adkos-secure-boot reads with der 0.7, which has an audit; ecdsa 0.17 for P-384 and P-521 needs 0.8" },
 ]
 
 [sources]

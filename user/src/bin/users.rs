@@ -951,7 +951,7 @@ impl Tpm {
         let secret =
             answer.and_then(
                 |answer| match adkos_tpm::unsealed(&answer, &session, fresh) {
-                    Ok(secret) => machine_secret(&Secret::new(secret)),
+                    Ok(secret) => machine_secret(&secret),
                     Err(adkos_tpm::MALFORMED) => Err("tampered"),
                     Err(code) if adkos_tpm::policy_failed(code) => Err("locked"),
                     Err(code) if adkos_tpm::wrong_auth(code) => Err("wrong password"),
@@ -1016,7 +1016,7 @@ impl Tpm {
         Ok(adkos_tpm::Session {
             handle,
             hash,
-            key: adkos_tpm::session_key(hash, &salt, theirs, &nonce),
+            key: adkos_tpm::session_key(hash, salt.expose(), theirs, &nonce),
             nonce: Vec::from(theirs),
         })
     }
@@ -1065,7 +1065,7 @@ impl Tpm {
     }
 
     fn fresh_secret<const N: usize>() -> Result<Secret<[u8; N]>, Failure> {
-        let mut secret = Secret::new([0; N]);
+        let mut secret = Secret::unfilled();
         entropy(secret.expose_mut()).map_err(|_| "entropy")?;
         Ok(secret)
     }
@@ -1073,7 +1073,7 @@ impl Tpm {
     /// An ephemeral ECDH share and its salt, drawing again in the rare case
     /// that the random secret is not below the group order; a point off the
     /// curve fails every draw.
-    fn share(hash: Hash, point: &[u8; 64]) -> Result<([u8; 64], Vec<u8>), Failure> {
+    fn share(hash: Hash, point: &[u8; 64]) -> Result<([u8; 64], Secret<Vec<u8>>), Failure> {
         for _ in 0..4 {
             if let Some(share) = adkos_tpm::salt(hash, Self::fresh_secret::<32>()?.expose(), point)
             {
@@ -1252,7 +1252,7 @@ fn machine_secret(unsealed: &Secret<Vec<u8>>) -> Result<MachineSecret, Failure> 
     if unsealed.expose().len() != SECRET {
         return Err("corrupt seal");
     }
-    let mut machine = Secret::new([0; SECRET]);
+    let mut machine = Secret::unfilled();
     machine.expose_mut().copy_from_slice(unsealed.expose());
     Ok(machine)
 }
@@ -1382,11 +1382,8 @@ impl Service {
         random(&mut self.tpm)
     }
 
-    /// A random secret, filled in place.
     fn random_secret<const N: usize>(&mut self) -> Result<Secret<[u8; N]>, Failure> {
-        let mut secret = Secret::new([0; N]);
-        fill_random(&mut self.tpm, secret.expose_mut())?;
-        Ok(secret)
+        random_secret(&mut self.tpm)
     }
 
     /// A copy of the machine secret, or why accounts cannot use it.
@@ -2048,7 +2045,6 @@ impl Service {
         }
         let opened = slots::parse_code(typed.as_bytes())
             .ok_or(Refused::Wrong)
-            .map(Secret::new)
             .and_then(|code| {
                 slots::open(header, Factor::Recovery, code.expose(), &[], COST)
                     .map(|key| Opened { key, code })
@@ -2780,17 +2776,18 @@ impl Service {
                     &self.keys,
                     at,
                     (offset, write.text.0.as_bytes()),
-                    || random(&mut self.tpm),
+                    || random_secret(&mut self.tpm),
                 )
                 .map(Answer::Sealed)
             }
-            _ => items::load(&self.files, &self.keys, at)
-                .map(|(_, text)| Answer::Data(Secret::new(text))),
+            _ => items::load(&self.files, &self.keys, at).map(|(_, text)| Answer::Data(text)),
         }
     }
 
     fn store(&mut self, at: (&str, &str), text: (&[u8], u8)) -> Result<usize, Failure> {
-        items::store(&self.files, &self.keys, at, text, || random(&mut self.tpm))
+        items::store(&self.files, &self.keys, at, text, || {
+            random_secret(&mut self.tpm)
+        })
     }
 
     /// Unlocks account `name` with `key` and answers the far end of a new
@@ -2897,7 +2894,7 @@ fn refuse_files(request: &wire::Header) {
 /// PIN slot may have checked it: a checked guess is always counted.
 fn unlock_volume(locked: &Locked, typed: &str) -> Result<Secret<Key>, Failure> {
     let (_, sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
-    let code = slots::parse_code(typed.as_bytes()).map(Secret::new);
+    let code = slots::parse_code(typed.as_bytes());
     let pin = typed_pin(typed);
     let by_pin = if sealed.is_empty() {
         slots::open(header, Factor::Pin, pin.expose(), &[], COST)
@@ -2931,7 +2928,7 @@ fn unlock_volume(locked: &Locked, typed: &str) -> Result<Secret<Key>, Failure> {
 /// What was typed at the disk prompt as the volume's slots take it: a
 /// recovery code in its shown form, anything else as typed.
 fn typed_pin(typed: &str) -> Secret<Vec<u8>> {
-    let Some(code) = slots::parse_code(typed.as_bytes()).map(Secret::new) else {
+    let Some(code) = slots::parse_code(typed.as_bytes()) else {
         return Secret::new(Vec::from(typed.as_bytes()));
     };
     Secret::new(slots::code_text(code.expose()).expose().to_vec())
@@ -2947,7 +2944,7 @@ fn seal_auth(pin: &[u8]) -> Secret<[u8; SECRET]> {
 /// `label`.
 fn derived_auth(secret: &[u8], label: &[u8]) -> Secret<[u8; 32]> {
     let derived = Secret::new(adkos_crypto::derive(secret, label, b""));
-    let mut auth = Secret::new([0; 32]);
+    let mut auth = Secret::unfilled();
     auth.expose_mut().copy_from_slice(&derived.expose()[..32]);
     auth
 }
@@ -3042,6 +3039,13 @@ fn random<const N: usize>(tpm: &mut Option<Tpm>) -> Result<[u8; N], Failure> {
     let mut bytes = [0; N];
     fill_random(tpm, &mut bytes)?;
     Ok(bytes)
+}
+
+/// A random secret, filled in place.
+fn random_secret<const N: usize>(tpm: &mut Option<Tpm>) -> Result<Secret<[u8; N]>, Failure> {
+    let mut secret = Secret::new([0; N]);
+    fill_random(tpm, secret.expose_mut())?;
+    Ok(secret)
 }
 
 /// Fills `bytes` from the kernel and mixes in the TPM's randomness.

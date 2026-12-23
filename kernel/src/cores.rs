@@ -7,6 +7,27 @@
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
+/// Processors the kernel brings up, the boot processor included. The
+/// scheduler keeps one bit per processor in a `u64`.
+pub const MAX_CPUS: usize = 64;
+
+/// The processors to start besides `boot`: one thread per core, among those
+/// `addressable` says the kernel can wake, and no more than `MAX_CPUS` with
+/// `boot`. The rest stay off, however many the firmware lists.
+#[must_use]
+pub fn to_start(
+    boot: u32,
+    processors: &[u32],
+    smt_bits: u32,
+    addressable: impl Fn(u32) -> bool,
+) -> Vec<u32> {
+    one_thread_per_core(boot, processors, smt_bits)
+        .into_iter()
+        .filter(|&id| addressable(id))
+        .take(MAX_CPUS.saturating_sub(1))
+        .collect()
+}
+
 /// The processors to start besides `boot`, in the order listed. `smt_bits` is
 /// how many low bits of an APIC ID number the threads of one core.
 #[must_use]
@@ -79,5 +100,47 @@ mod tests {
     fn an_absurd_thread_width_keeps_only_the_boot_processor() {
         assert!(one_thread_per_core(0, &[0, 1, 2], 32).is_empty());
         assert!(one_thread_per_core(0, &[0, 1, 2], 31).is_empty());
+    }
+
+    /// The boot processor 0 and `count` others, one per core.
+    fn listed(count: u32) -> Vec<u32> {
+        (0..=count).collect()
+    }
+
+    #[test]
+    fn processors_up_to_max_cpus_all_start() {
+        let below = u32::try_from(MAX_CPUS).unwrap() - 1;
+        assert_eq!(to_start(0, &listed(below), 0, |_| true), listed(below)[1..]);
+    }
+
+    #[test]
+    fn processors_past_max_cpus_stay_off() {
+        for count in [MAX_CPUS, 10 * MAX_CPUS] {
+            let count = u32::try_from(count).unwrap();
+            let started = to_start(0, &listed(count), 0, |_| true);
+            assert_eq!(started.len(), MAX_CPUS - 1);
+            assert_eq!(started, listed(count)[1..MAX_CPUS]);
+        }
+    }
+
+    #[test]
+    fn millions_of_processors_start_only_max_cpus() {
+        let millions = if cfg!(miri) { 1_000 } else { 1_000_000 };
+        let started = to_start(0, &listed(millions), 0, |_| true);
+        assert_eq!(started.len(), MAX_CPUS - 1);
+    }
+
+    #[test]
+    fn the_largest_processor_ids_start_too() {
+        let ends = [u32::MAX - 1, u32::MAX, 1, 2];
+        assert_eq!(to_start(u32::MAX, &ends, 0, |_| true), [u32::MAX - 1, 1, 2]);
+    }
+
+    #[test]
+    fn processors_the_kernel_cannot_wake_leave_room_for_others() {
+        let wide = listed(10 * u32::try_from(MAX_CPUS).unwrap());
+        let started = to_start(0, &wide, 0, |id| id % 2 == 0);
+        assert_eq!(started.len(), MAX_CPUS - 1);
+        assert!(started.iter().all(|id| id % 2 == 0));
     }
 }

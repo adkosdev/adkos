@@ -85,6 +85,9 @@ struct State {
     /// DMA handles but leaves out of `isolated`, so that they never take a
     /// group from a device beside them.
     shared: Vec<u16>,
+    /// Devices whose DMA goes around the IOMMU, so that no domain holds it
+    /// back: virtio devices that do not offer `VIRTIO_F_ACCESS_PLATFORM`.
+    bypassing: Vec<u16>,
     /// Table frames each domain's DMA mappings have added, by source.
     tables: Vec<(u16, u64)>,
     /// Blocked DMA read from a fault log for one device, kept for another.
@@ -102,6 +105,7 @@ static IOMMU: SpinLock<State> = SpinLock::new(State {
     isolated: Vec::new(),
     rules: DmaRules::Strict,
     shared: Vec::new(),
+    bypassing: Vec::new(),
     tables: Vec::new(),
     faults: Faults::new(),
 });
@@ -344,13 +348,14 @@ pub fn isolate(pci: &Pci) -> bool {
         isolated,
         rules,
         shared,
+        bypassing,
         ..
     } = &mut *IOMMU.lock();
     let source = source(pci);
     let Some(Remapper { engine, unit, .. }) = owner(units, lost, source) else {
         return false;
     };
-    let bypasses = adkos_kernel::bypasses_iommu(pci);
+    let bypasses = bypassing.contains(&source);
     let Some(topology) = topology else {
         return false;
     };
@@ -429,9 +434,23 @@ pub fn allows_dma(pci: &Pci) -> bool {
         return state.rules == DmaRules::Relaxed;
     }
     let source = source(pci);
-    let bypassing = adkos_kernel::bypasses_iommu(pci) && state.shared.contains(&source);
+    let bypassing = state.bypassing.contains(&source) && state.shared.contains(&source);
     let isolated = state.isolated.contains(&source) || bypassing;
     state.rules.allow(state.present, state.remapping, isolated)
+}
+
+/// Records that `pci`'s DMA goes around the IOMMU: it is never isolated and
+/// gets DMA only where a device the IOMMU cannot isolate would.
+pub fn bypass(pci: &Pci) {
+    let mut state = IOMMU.lock();
+    let source = source(pci);
+    if !state.bypassing.contains(&source) {
+        state.bypassing.push(source);
+    }
+}
+
+pub fn bypasses(pci: &Pci) -> bool {
+    IOMMU.lock().bypassing.contains(&source(pci))
 }
 
 /// A probe saw the units let a stray DMA through: from now on only test
@@ -465,20 +484,24 @@ pub fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> 
 
 /// The address of the next DMA of `pci` its unit blocked, if any. Faults
 /// of other devices read from the unit's shared log on the way are kept for
-/// them. [`Error::NotFound`] when no unit serves `pci`, or when a probe saw
-/// the units let a stray DMA through ([`distrust`]), so that no test-mode
-/// proof then sends a device to stray memory a unit would not block.
+/// them. [`Error::NotFound`] when no unit serves `pci`, when its DMA goes
+/// around the units ([`bypass`]), or when a probe saw the units let a stray
+/// DMA through ([`distrust`]), so that no test-mode proof sends a device to
+/// stray memory a unit would not block.
 pub fn blocked_dma(pci: &Pci) -> Result<Option<u64>, Error> {
     let State {
         units,
         lost,
         faults,
         distrusted,
+        bypassing,
         ..
     } = &mut *IOMMU.lock();
-    let served = owner(units, lost, source(pci)).filter(|_| !*distrusted);
+    let source = source(pci);
+    let served =
+        owner(units, lost, source).filter(|_| !*distrusted && !bypassing.contains(&source));
     let Remapper { engine, unit, .. } = served.ok_or(Error::NotFound)?;
-    Ok(faults.take(source(pci), || engine.fault(unit)))
+    Ok(faults.take(source, || engine.fault(unit)))
 }
 
 pub fn map(pci: &Pci, physical: u64, pages: u64) -> bool {

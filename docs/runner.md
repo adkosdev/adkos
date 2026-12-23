@@ -30,7 +30,8 @@ The scenario `stays_idle_on_a_starved_host` needs `taskset` and `timeout`
 core of the runner busy for about ten seconds.
 
 The setup mounts `target/scenarios`, where the scenarios keep their machines'
-disks and TPM state, in memory, up to 6 GiB. `swtpm_setup` waits two seconds
+disks and TPM state, in memory, up to 6 GiB; a run of every scenario removes
+those of each scenario that passes. `swtpm_setup` waits two seconds
 for a new TPM's first answer; on a runner whose disk is slow to sync that
 fails with `Could not receive response to CMD_GET_INFO`, and a guest's writes
 to a disk time out.
@@ -188,17 +189,32 @@ under KASAN, the long property tests, the long limit tests and the limit
 mutants of [limits](limits.md), then runs cargo mutants over the files listed
 in `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer or KASAN
 report, an undetected mutant (of the code or of a limit) or a timeout. It also goes red when a fuzz
-target reaches a tenth fewer code edges than the night before: libFuzzer
-reports the edges of each run, and the night keeps them in
+target reaches a tenth fewer code edges than the night before and its
+share of the edges it has also drops by a tenth, since removing code lowers
+the edges alone. A target that stops calling part of its code can lose edges
+and keep its share; only the review sees that. libFuzzer
+reports both for each run, and the night keeps them in
 `target/nightly/fuzz-coverage.tsv`, cached from night to night, also after a night that failed. The
 corpus only grows, so a fall means the target or the code it attacks
 changed, for instance a new check that the inputs no longer get past; the
-night after compares with the new number. Equivalent mutants are excluded by
+night after compares with the new numbers. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
 green; editing one of those lines turns it red until its entry is checked. The
 report is kept as an artifact of the run. One run goes at a time: a scheduled
 or hand-started run waits for the one in progress, and of several waiting only
 the newest is kept (the others show as cancelled without having started).
+
+`cflite` builds the fuzz targets each week the way OSS-Fuzz does, in the
+image `.clusterfuzzlite/` describes (a pinned OSS-Fuzz image with a pinned
+nightly, each target starting from its seeds and saved regressions), and runs
+OSS-Fuzz's bad build checks, so those files are ready the day the project
+applies to OSS-Fuzz. The fuzzing itself is `ci-full`'s and the nightly's.
+
+`scorecard` runs [OpenSSF Scorecard](https://scorecard.dev) each week and
+after each push to `main`: it rates the supply-chain practices of the
+repository, shows what it finds in code scanning and publishes the score.
+Only that job may write security events and ask for an OIDC token, which the
+Scorecard API needs to know which repository publishes.
 
 Scheduled times sit off the hour because GitHub delays or drops scheduled runs
 at busy times; a run that never starts shows no entry at all, so check the
@@ -215,8 +231,9 @@ request could run its own code on that machine.
   no credentials in the checkout and use no secrets. `ci-fast` may also read
   issues, to see the merge freeze. A host test (`xtask/src/workflows.rs`) fails
   if a workflow names `secrets` in any form, sets no top-level permissions,
-  writes `permissions` in a form it cannot read, or asks for a permission not
-  listed there with its reason.
+  writes `permissions` in a form it cannot read, asks for a permission not
+  listed there with its reason, or grants a permission to write to the whole
+  workflow instead of to the job that writes.
 - `sources` may write releases: on each change of a lock file in `main` it
   uploads every crates.io package that a lock file of `main` has named and
   that is not kept yet, as the `.crate` checked against the lock's SHA-256,

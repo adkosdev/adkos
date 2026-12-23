@@ -466,7 +466,7 @@ pub fn proves_owner(
     cost: Cost,
 ) -> Result<(), Refused> {
     let key = match (parse_code(typed), machine) {
-        (Some(code), _) => open(header, Factor::Recovery, &code, &[], cost),
+        (Some(code), _) => open(header, Factor::Recovery, code.expose(), &[], cost),
         (None, None) => open(header, Factor::Pin, typed, &[], cost),
         (None, Some(machine)) => open(header, Factor::TpmPin, typed, machine, cost),
     };
@@ -497,7 +497,7 @@ pub fn code_text(code: &[u8; CODE]) -> Secret<[u8; CODE_TEXT]> {
     let mut text = Secret::new([b'-'; CODE_TEXT]);
     let groups = text.expose_mut().chunks_mut(GROUP_DIGITS + 2);
     for (places, bytes) in groups.zip(code.as_chunks::<{ CODE / GROUPS }>().0) {
-        let mut held = Secret::new([0; GROUP_DIGITS]);
+        let mut held = Secret::<[u8; GROUP_DIGITS]>::unfilled();
         let nibbles = bytes.iter().flat_map(|byte| [byte >> 4, byte & 0xf]);
         for (digit, nibble) in held.expose_mut().iter_mut().zip(nibbles) {
             *digit = nibble;
@@ -514,21 +514,21 @@ pub fn code_text(code: &[u8; CODE]) -> Secret<[u8; CODE_TEXT]> {
 /// The bytes of a code typed as [`code_text`] shows it, in either case, or
 /// `None` when its shape is wrong or a group fails its check digit.
 #[must_use]
-pub fn parse_code(text: &[u8]) -> Option<[u8; CODE]> {
+pub fn parse_code(text: &[u8]) -> Option<Secret<[u8; CODE]>> {
     if text.len() != CODE_TEXT {
         return None;
     }
-    let mut code = [0; CODE];
+    let mut code = Secret::<[u8; CODE]>::unfilled();
     let mut groups = text.split(|&byte| byte == b'-');
-    for bytes in code.as_chunks_mut::<{ CODE / GROUPS }>().0 {
+    for bytes in code.expose_mut().as_chunks_mut::<{ CODE / GROUPS }>().0 {
         let group = groups
             .next()
             .filter(|group| group.len() == GROUP_DIGITS + 1)?;
-        let digits = group
-            .iter()
-            .map(|&byte| hex_digit(byte))
-            .collect::<Option<Vec<u8>>>()?;
-        let (check, digits) = digits.split_last()?;
+        let mut held = Secret::<[u8; GROUP_DIGITS + 1]>::unfilled();
+        for (digit, &byte) in held.expose_mut().iter_mut().zip(group) {
+            *digit = hex_digit(byte)?;
+        }
+        let (check, digits) = held.expose().split_last()?;
         if check_digit(digits) != *check {
             return None;
         }
@@ -578,7 +578,7 @@ pub fn unpack(header: &[u8]) -> Option<(Sealer, &[u8], &[u8])> {
 #[must_use]
 pub fn block_seal_key(key: &Key) -> Secret<[u8; BLOCK_SEAL_KEY]> {
     let derived = Secret::new(derive(key, BLOCK_SEAL_LABEL, b""));
-    let mut seal = Secret::new([0; BLOCK_SEAL_KEY]);
+    let mut seal = Secret::unfilled();
     seal.expose_mut()
         .copy_from_slice(&derived.expose()[..BLOCK_SEAL_KEY]);
     seal

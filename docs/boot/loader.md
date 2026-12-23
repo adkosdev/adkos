@@ -4,7 +4,17 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
 
 ## Flow
 
-1. The firmware starts `\EFI\BOOT\BOOTX64.EFI` (crate `boot`).
+1. The firmware starts `\EFI\BOOT\BOOTX64.EFI` (crate `boot`). The loader
+   first reserves and clears two pages, at `0x812000` and `0x813000`. OVMF,
+   the firmware of virtual machines, reads from them at every start the
+   memory map, CPU count and images to boot of an IGVM file (its
+   `PcdOvmfIgvmParamBase` and `PcdOvmfIgvmHobBase`), whether or not one is in
+   use; from edk2-stable202511 to 202601 it leaves them to the OS as free
+   memory, and a warm reset keeps RAM, so whatever the OS wrote there would
+   steer or crash the next boot in the firmware (edk2-stable202602 reserves
+   them, as this does). A page the firmware does not hand over as free is
+   left untouched, so a real machine whose RAM there is in use never fails for
+   it; the reservation costs 8 KiB.
 2. The loader reads `\adkos\kernel`, `\adkos\initrd` and
    `\adkos\signature` and refuses to go on unless the signature verifies (see
    "Signed images" below). It then checks the kernel with `libs/elf` (W^X: no
@@ -123,13 +133,13 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
 
 ## Signed images
 
-`libs/sign` holds SLH-DSA-SHAKE-192s (FIPS 205) of our own,
+`libs/sign` holds SLH-DSA-SHAKE-192s (FIPS 205) from RustCrypto's `slh-dsa`,
 Ed25519 (RFC 8032) from the audited `ed25519-dalek`, ML-DSA-65 (FIPS 204)
-and SHAKE256 from the proved `libcrux-ml-dsa` and `libcrux-sha3`, and SHA-512
+from the proved `libcrux-ml-dsa`, and SHA-512
 and SHA-384 from the proved `libcrux-sha2`
 ([audited code](../dependencies.md)), checked
-against the RFC vectors, keys and signatures made by OpenSSL and a NIST ACVP
-vector. Every key is hybrid (32 bytes
+against the RFC vectors, keys and signatures made by OpenSSL and NIST's ACVP
+vectors. Every key is hybrid (32 bytes
 of Ed25519 and 1952 of ML-DSA-65), and the kernel, initrd and loader are
 signed by a boot key from the key list below. The signed message is
 `adkos-boot-3`, a zero byte, the release record, and the SHA-512 of the
@@ -384,6 +394,7 @@ All addresses are virtual, inside the physical memory window.
 | `mode` | From version 12: 0 when the disk booted was installed in the `strict` mode, 1 in the `no-iommu` one, 2 in the `unproven-tpm` one ([modes](../installer.md#modes)); any other value is a mode the kernel does not know, with which it starts neither `files` nor `users`; an older version means `strict` |
 | `counter_hz` | From version 13: ticks per second of the TSC the loader measured across `Stall`, or 0 when it could not; 0 or an older version means unknown |
 | `root_buses` | From version 14: the root buses of PCI segment 0, a bit each, from the bus range of each root bridge's `EFI_PCI_ROOT_BRIDGE_IO_PROTOCOL`; none, as when a root bridge gives no range or none gives bus 0, or an older version means unknown |
+| `random` | From version 15: 32 bytes of SHA-512 over the TPM's `GetRandom` and the firmware's `EFI_RNG_PROTOCOL`, 32 bytes each; zeros when neither gave any, and an older version means none. The kernel hashes them into its [pool](kernel.md#user-mode) and erases this copy |
 
 From version 6 the structure only grows at its end: a kernel accepts any
 version from 6 on and reads only the fields that version has (the loader

@@ -1,115 +1,404 @@
 # The final volume
 
-Part of the [foundations](FOUNDATIONS.md). The design of the one on-disk
-format that item 8 of the [roadmap](roadmap.md#stage-2-the-base-complete-in-qemu)
-freezes in part A of stage 2, before any volume holds real data: the
-encrypted volume's header and key slots, and the `adkfs` blocks inside it.
+Part of the [foundations](FOUNDATIONS.md). The one on-disk format that item 8
+of the [roadmap](roadmap.md#stage-2-the-base-complete-in-qemu) freezes in part
+A of stage 2, before any volume holds real data. This document fixes the
+encrypted volume: its header, cipher suite, key slots and what it keeps for
+the TPM. [The file system](volume/adkfs.md) fixes the `adkfs` blocks inside it
+and their journal.
+
 Nothing here is built yet; today's format 6 is described in
-[boot](boot/services.md#file-system), its header in [boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) and their limits in
+[boot](boot/services.md#file-system), its header in
+[boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) and their limits in
 [Known debt](debt.md#known-debt). One change of format brings everything
-below, so no volume is converted twice.
+below, so no volume is converted twice. A byte layout here is normative for
+the code that builds it, and is frozen only once that code exists, has been
+cut and attacked as [below](#before-the-freeze), and its cost is measured on
+real machines.
 
-## Blocks and integrity
+## Rules for every structure
 
-- Blocks of 4096 bytes. Every offset and length in the header and the
-  superblock counts bytes or 4 KiB blocks, never device sectors, so disks of
-  512-byte and 4 KiB sectors hold identical volumes.
-- Data is encrypted by the volume's suite (below) in units of one block,
-  with the block number as a little-endian `u64`, padded with zeros to the
-  cipher's tweak size, as the tweak.
-- Every block, tree node and the superblock carries a 32-byte tag: a 256-bit
-  MAC (BLAKE2b-256 in keyed mode under a 256-bit key, a personalization
-  string per use) over the encrypted block, its number and the transaction
-  that wrote it. A tree node
-  of 4096 bytes holds 128 tags, so tags take about 0.8 % of the disk and a
-  volume of 2^48 blocks needs seven levels.
-- The superblock's transaction digest is keyed too, and the hybrid journal of
-  item 8, with small changes as compact entries, is part of the same format.
-- The superblock keeps the boot counter's epoch, as format 6 does
-  ([boot](boot/drivers.md#pci-and-disks)), so a whole disk copied back from an
-  earlier boot is refused.
+- Integers are little-endian. Offsets and lengths count bytes or 4096-byte
+  blocks, never device sectors, so disks of 512-byte and 4 KiB sectors hold
+  identical volumes.
+- A reserved byte is written as zero. A reader that finds another value in a
+  structure whose version it knows refuses the structure, except in `adkfs`
+  while an unknown `compat` or `ro_compat` [flag](volume/adkfs.md#feature-flags)
+  is set, which may have given it a meaning.
+- `‖` joins byte strings. Every field joined into a key derivation has a fixed
+  length, except a label, which ends in a NUL.
 - An older format is refused with a clear message, never read half-way.
   Volumes of format 6 hold no real data when this format ships, so it is
   one of the exceptions of
   [names and versions](naming.md#on-disk-and-signed-formats) to reading the
   previous format.
 
+## Layout
+
+| Bytes of the partition | What |
+| --- | --- |
+| 0 to 1 MiB | Copy A of the header |
+| 1 MiB to 2 MiB | Copy B of the header |
+| from 2 MiB | The file system, in blocks of 4096 bytes numbered from 0 |
+
+The last 4096 bytes of each copy are reserved, written as zeros and ignored,
+so a header takes at most 1 MiB less 4096 bytes. The magic is `adkos-crypt5`,
+which replaces `adkos-crypt4` and `adkos-slots-1`.
+
 ## The cipher suite
 
-- The fixed header and the superblock carry a 16-bit suite number, which
+- The header and the `adkfs` superblock carry a 16-bit suite number, which
   names the data cipher and the tag MAC. Suite 1 is AES-256-XTS with keyed
   BLAKE2b-256. Suite 2 is reserved for Adiantum (XChaCha12 with AES-256, a
-  256-bit key), for CPUs without AES instructions.
-- Every key comes from the volume key through HKDF-SHA512, with the suite,
-  the volume id and the key's purpose as its info, so a changed suite number
-  gives wrong keys instead of a weaker cipher. An
-  unknown suite is refused.
-- Every build carries every suite that exists, in portable code, so a disk moved to
-  another CPU always opens; the suite is chosen when the volume is made and
-  never changes silently.
+  256-bit key), for CPUs without AES instructions. 0 is never valid.
+- Data is encrypted in units of one block, with the block number as a `u64`,
+  padded with zeros to the cipher's tweak size, as the tweak.
+- The volume key is 64 random bytes. Every key of the volume is
+  HKDF-SHA512 with the volume key as input, no salt, and as info
+  `label ‖ suite (u16) ‖ volume id`, so a changed suite number gives wrong
+  keys instead of a weaker cipher:
+
+| Label | Key |
+| --- | --- |
+| `adkos-crypt5 header` | the header's HMAC-SHA512, 64 bytes |
+| `adkos-crypt5 data` | the data cipher, 64 bytes for suite 1 |
+| `adkos-crypt5 tag` | the tag of a block or tree node, 32 bytes |
+| `adkos-crypt5 super` | the superblock's own tag, 32 bytes |
+| `adkos-crypt5 digest` | the digest of a transaction, 32 bytes |
+| `adkos-crypt5 log` | the tag of a logical journal block, 32 bytes |
+| `adkos-crypt5 secure boot` | the auth value of the machine's Secure Boot key, 32 bytes |
+
+- One key per use separates the uses of BLAKE2b, since the proved library we
+  use does not offer its personalization field.
+- Every build carries every suite that exists, in portable code, so a disk
+  moved to another CPU always opens; an unknown suite is refused. The suite is
+  chosen when the volume is made and never changes silently.
 
 ## The header
 
-- Two copies of a 1 MiB area at the start of the partition; the file system
-  starts at 2 MiB. Each copy has a 64-bit generation. A change is written
-  over the older copy, flushed, and only then used; a reader takes the
-  newest copy whose checksum holds and whose MAC verifies, and rewrites the
-  other from it. A torn newer copy therefore yields the older one, which
-  revocation (below) still governs.
-- An HMAC-SHA512 under a key derived from the volume key covers every byte
-  of the header: magic, suite, a random 32-byte volume id, the header
-  generation, the key generation, the area and file system bounds, the block size, the
-  re-encryption mark, and every slot, known or not. A checksum stays only
-  to find a torn write quickly; the MAC decides whether a copy is trusted.
-- The key generation and the re-encryption mark are zero until online
-  re-encryption (item 10) uses them, so it needs no new format.
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 16 | magic: `adkos-crypt5`, then zeros |
+| 16 | 8 | generation of this copy |
+| 24 | 4 | length: the bytes from offset 0 to the end of the MAC |
+| 28 | 2 | suite |
+| 30 | 1 | state: 0 ready, 1 being made |
+| 31 | 1 | reserved |
+| 32 | 32 | volume id, random |
+| 64 | 8 | length of one copy in bytes, 1 MiB |
+| 72 | 8 | start of the file system in bytes, 2 MiB |
+| 80 | 8 | length of the file system in bytes |
+| 88 | 4 | block size, 4096 |
+| 92 | 4 | number of slots and records |
+| 96 | 4 | key generation |
+| 100 | 4 | next slot id |
+| 104 | 24 | reserved |
+| 128 | | the slots and records, one after another |
+| length − 64 | 64 | MAC: HMAC-SHA512 over every byte before it |
+| length | 48 | checksum: SHA-384 over every byte before it |
 
-## Key slots
+- **Which copy.** A reader takes the copy with the highest generation whose
+  magic, length and checksum hold. The checksum only finds a torn write
+  quickly; the MAC decides whether the copy is trusted. When a slot gives a
+  key but the MAC of that copy does not check under it, the other copy is
+  checked under the same key and used if its MAC holds; the typed secret is
+  never tried a second time for this, since the TPM counts tries.
+- **Changing it.** The new header is written over the older copy with the next
+  generation and flushed, and only then used. The reader then rewrites the
+  other copy from it, so a removed slot does not stay on the disk. A power
+  loss leaves the older copy or the newer one, whole. A writer refuses a
+  generation it cannot raise.
+- **Put back by hand.** The superblock records the lowest header generation
+  it accepts ([the superblock](volume/adkfs.md#the-superblock)), raised after
+  each change of the header is flushed. A header below it is older than its
+  file system, and is treated as [an older disk](#an-older-disk). Both put
+  back together are caught by the boot counter. This stops adkos from acting
+  on an old header; it does not stop someone who holds a factor of that
+  header and reads the disk with a program of their own.
+- **Before acting on it.** Until `files` has accepted the superblock, its
+  epoch and its header generation, `users` changes nothing in the TPM but the
+  tries it counts (no revocation bit set, no count reset), seals nothing,
+  writes no header and lends the machine secret to no account, except in
+  memory to read [an older disk](#an-older-disk). The only exceptions are the
+  first setup and [a new TPM](#sealing-to-the-tpm), which must define the boot
+  counter first.
+- **Bounds.** A reader refuses a header whose copy length, file system start,
+  block size or length differ from the values above or do not fit the
+  partition, before it uses them. What it reads before the MAC checks is used
+  only to choose what to ask for.
+- **Being made.** Setup first overwrites the start of both copies with zeros
+  and flushes, so a header of an earlier installation is never chosen for its
+  higher generation. It then writes a header with state 1, the file system
+  and its first epoch, flushes, and writes both copies with state 0 before
+  the volume is first used. A
+  disk found in state 1 holds no data yet, so `files` offers to start the
+  setup again, after the person confirms it on the trusted path: nothing can
+  prove that state before a slot opens, and whoever could forge it could also
+  erase the disk.
+- **Re-encryption.** The key generation is zero until online re-encryption
+  (item 10) uses it. How far it has gone is kept in the superblock, so that it
+  moves in the same transaction as the blocks; the old volume key is then
+  wrapped by a record of its own, with the required flag. The change that
+  builds it says which key each tag and log uses meanwhile, under an
+  `incompat` flag.
 
-- One slot per factor of each user: a password with the TPM, the recovery
-  code, a network key and an organization's escrow. A password slot without
-  the TPM exists only to open a disk moved to a machine whose TPM does not
-  hold its seal; no machine is installed without a TPM.
-  There is no limit on the number of slots, only the size of the area, which
-  holds hundreds of network slots of about 1.3 KB (ML-KEM-768 with X25519).
-- Each slot starts with 16 bytes, little-endian: kind (`u16`), version
-  (`u16`), flags (`u16`), group (`u8`) and threshold (`u8`), both zero until
-  thresholds exist, length (`u32`) and id (`u32`). The hint byte below is
-  the first byte of the body.
-- A password slot holds a 32-byte random salt, and a slot that uses the TPM
-  holds its own sealed object. Each slot wraps the volume key with an
-  encrypt-then-MAC under HMAC-SHA512, keyed by HKDF-SHA512 from its factor. A slot of an unknown
-  kind or version is skipped, so a later kind needs no new format.
-- A password slot stores its Argon2id cost (memory, passes, lanes), bound
-  into its key, and the code refuses a cost below the floor of the slot's
-  version: 64 MiB and three passes for version 1, raised at setup until it
-  takes about a second. Slots for 256-bit secrets (the recovery code, network
-  and escrow) use HKDF alone. Network and escrow slots wrap with X25519 and
-  ML-KEM-768 together, never a classical exchange alone.
-- A password slot also names the rule it was accepted under: with the TPM at
-  least eight characters, not only digits, and not in a list of common
-  passwords; without the TPM at least fourteen characters or a generated
-  five-word phrase, since the search then needs only the disk. A stricter
-  rule later asks for a new password instead of changing the format.
-- A one-byte hint per slot, keyed BLAKE2b of the volume id and the account
-  name, lets an unlock try only the matching slots. It reveals eight bits of
-  the name, enough for someone holding a list of names to guess which hold a
-  slot.
+## Slots and records
 
-## Revoking an old header
+A slot wraps the volume key under one factor. A record keeps something else
+the header must protect. Both start with the same 16 bytes:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 2 | kind |
+| 2 | 2 | version, 1 for every kind below |
+| 4 | 2 | flags: bit 0, required; the rest reserved |
+| 6 | 1 | group, 0 until thresholds exist |
+| 7 | 1 | threshold, 0 until thresholds exist |
+| 8 | 4 | length of the body that follows |
+| 12 | 4 | id |
+
+- A slot takes the header's next slot id, which then rises; an id is never
+  used again in the volume. A record about one slot has that slot's id, and
+  any other record has id 0. Slot ids start at 1.
+- A slot or record of an unknown kind or version is skipped, and kept byte
+  for byte when the header is written again, so a later kind needs no new
+  format and returning to the previous release loses nothing. One with the
+  required flag is refused instead, and the volume with it.
+- At most 48 slots with the TPM (kinds 1 and 4) exist at once, so that all of
+  them always fit in one [revocation index](#revoking-a-slot) with room for
+  changes. Other slots are limited only by the size of the area.
+
+| Kind | What | Opens |
+| --- | --- | --- |
+| 1 | slot: a password with the TPM | volume, and its sealed object the machine secret |
+| 2 | slot: a password without the TPM, for a disk moved to a machine whose TPM does not hold its seal; no machine is installed without a TPM | volume |
+| 3 | slot: the recovery code | volume |
+| 4 | slot: a network key with the TPM | volume, and its sealed object the machine secret |
+| 5 | slot: an organization's escrow | volume |
+| 6 | record: the boot the secrets were sealed to | |
+| 7 | record: the name of the key that writes the TPM's indexes | |
+| 8 | record: the mode the machine was installed in | |
+| 9 | record: the blob of the key of kind 7 | |
+| 10 | record: the auth value of slot *id*, to seal it again | |
+| 11 | record: the TPM's lockout auth | |
+| 12 | record: the TPM profile and the revocation index | |
+| 13 | record: the highest release this volume was opened by | |
+| 14 | slot: the device phrase, with the same body as kind 3 | machine secret |
+
+Kinds 6 to 9 hold what the records of the same number hold in
+`adkos-slots-1` ([boot](boot/encrypted-users.md#encrypted-users-and-the-tpm)).
+
+### The body of a slot
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 2 | hint |
+| 2 | 1 | policy: the rule the password was accepted under |
+| 3 | 1 | Argon2id passes |
+| 4 | 1 | Argon2id lanes |
+| 5 | 1 | reserved |
+| 6 | 2 | Argon2id memory in MiB |
+| 8 | 32 | salt, random |
+| 40 | 16 | nonce, random |
+| 56 | 64 | wrapped: the volume key, or in kind 14 the machine secret and 32 zeros |
+| 120 | 32 | tag |
+
+Then, in kinds 4 and 5, the id of the server's or organization's key (64
+bytes, a SHA-512), the X25519 share (32) and the ML-KEM-768 ciphertext
+(1088). Then, in kinds 1 and 4, the slot's bit in the revocation index (`u8`),
+the number of that index (`u8`, 0 while there is one), the length of the
+sealed object (`u16`), the number of policy branches (`u8`, 1 or 2), three
+reserved bytes, the policy digest of each branch (32 bytes each) and the
+object, the `TPM2B_PRIVATE` and `TPM2B_PUBLIC` the TPM gave. A boot can compute
+only its own branch, so it needs the other's digest to satisfy `PolicyOR`. The
+first eight bytes are zero where they do not apply. A body of any other length
+is refused.
+
+- **From the factor to the key.** `F` is 32 bytes: Argon2id of the password
+  under the salt and the slot's cost, or for a 256-bit secret (the recovery
+  code, the network's or the escrow's) HKDF-SHA512 of it under the salt with
+  the label `adkos-crypt5 factor`. The 256 bits of the
+  [device phrase](authority.md#the-phrase) are the recovery code of kind 3; the
+  secret of kind 14 is HKDF-SHA512 of them, no salt, with info
+  `adkos-crypt5 phrase ‖ volume id`, cut to 32 bytes. For kinds 4 and 5 that secret is both
+  shared secrets, X25519's then ML-KEM's, followed by the share and the
+  ciphertext; never a classical exchange alone.
+- **The TPM's half.** The machine secret `M` is 32 random bytes, one for the
+  machine, which accounts are bound to as well. Each TPM slot has a sealed
+  object of its own that holds `M`. The object's auth value is HKDF-SHA512 of
+  `F` under the salt with the label `adkos-crypt5 auth`, cut to 32 bytes, so it
+  is proved to the TPM and never sent, and each wrong try counts towards the
+  lockout.
+- **The wrap.** The wrapping key is HKDF-SHA512 of `F ‖ M` in kinds 1 and 4,
+  and of `F` alone in the others, under the salt, with info `adkos-crypt5
+  wrap ‖ volume id ‖ kind ‖ version ‖ id ‖ the first eight bytes of the body`.
+  It gives 32 bytes for AES-256 in counter mode from the nonce and 32 for
+  HMAC-SHA512 over the nonce and the ciphertext, cut to 32 bytes: encrypt,
+  then MAC. What follows the tag about the TPM (the bit, the index, the
+  digests and the object) is outside the info, because sealing again changes them while the password is not at hand; the
+  header's MAC covers them.
+- **Who can search a password.** With the disk alone nobody can, since `M` is
+  missing. Whoever learns `M` and has the header can search every password of
+  the machine offline, through Argon2id and with no count of tries: a user
+  with a slot of their own and a device on a discrete TPM's bus, the holder of
+  the phrase, or whoever breaks the TPM. The cost and the rule below are what
+  holds then, so neither assumes that the TPM counts.
+- **The cost.** Version 1 refuses a cost below 64 MiB, three passes and one
+  lane, or above 1 GiB, 16 passes and four lanes: the cost is read before
+  anything is authenticated, so a forged one must neither weaken the search
+  nor stop the machine. Setup raises it from the floor until it takes about a
+  second.
+- **The rule.** `policy` 1: a password with the TPM, at least eight
+  characters, not only digits, and not in a list of common passwords.
+  `policy` 2: without the TPM, at least fourteen characters or a generated
+  five-word phrase, since the search then needs only the disk. `policy` 3: a
+  password with a firmware TPM or one whose bus is not protected, stricter
+  than 1 and fixed by the time Argon2id takes on the slowest reference
+  machine. 0 is for slots without a password. A stricter rule later takes a
+  new number and asks for a new password; it does not change the format.
+- **The hint.** The first two bytes of BLAKE2b-256 of the account's name,
+  keyed with the volume id, or 0 for a slot of no account.
+  It lets an unlock try only the matching slots. It reveals sixteen bits of the
+  name, enough for someone holding a list of names to tell which hold a slot.
+  Two accounts with one hint, which is rare, cost the second a counted try at
+  each unlock.
+  An unlock tries at most eight slots, lowest id first, so a forged header
+  cannot keep the machine busy; a ninth slot with one hint is refused when it
+  is made.
+
+## Sealing to the TPM
+
+Record 12 holds, for every sealed object of the header: the hash of the PCR
+bank (`u16`, a TPM algorithm id), the AES key bits of the storage primary
+(`u16`), the PCRs of the policy as a bit set (`u32`), the revocation index's
+handle (`u32`) and generation (`u32`), the bits that must be set in it
+(`u64`), and the primary's name (its length as a `u16`, then the name). A
+later policy, such as one with PCRs 0 and 2, changes the set, not the format.
+
+Each object of a TPM slot opens under `PolicyPCR`, `PolicyNV` on the
+[release index](tpm.md#rollback), `PolicyNV` on the slot's revocation bit
+(clear) and `PolicyAuthValue`, or under `PolicyOR` of two such branches while
+an update is in progress.
+
+**Sealing again without every password.** An update changes what the objects
+are sealed to, and only one person is at the keyboard. Record 10 therefore
+keeps the auth value of each TPM slot, sealed under `M`: a 16-byte nonce, the
+32 bytes encrypted and a 32-byte tag, as the wrap is made, with the key
+HKDF-SHA512 of `M`, no salt, and info `adkos-crypt5 reseal ‖ volume id ‖ id`.
+Once any slot has released `M`, `users` can seal every slot again to the new
+values in one change of the header. An escrow, `files` and a recovery code
+without a slot of kind 14 hold only the volume key and cannot read these
+records.
+
+**A new or cleared TPM.** With a slot of kind 14 the phrase gives `M` back, so
+`users` seals every slot to the new TPM and nobody else has to do anything.
+Without one the recovery code makes a new `M` with one slot, and the other
+users prove themselves with their own recovery key, as today. The TPM is new
+when its primary is not the one record 12 names; then:
+
+- Its boot counter, if it has one, says nothing about this disk. Once the
+  phrase or the recovery code has opened the volume, `users` defines the
+  counter again, `files` checks the header generation, records the counter's
+  value as the epoch and flushes, and only then are the slots sealed and the
+  header written. A power loss before that header repeats all of it. The
+  person is told that an older copy of the disk cannot be noticed this once.
+- Record 6 is not compared, since another board measures another boot, but
+  written again; the boot options and the mode are still checked.
+- Record 11 is dropped, as it holds the other TPM's value.
+- Records 7 and 9 are made again for a new Secure Boot key. For it the release
+  index is defined with the values the loader accepted and the revocation
+  index at a generation above the header's, and the machine's
+  [enrolment](secure-boot.md#enrolment) is done again.
+
+**The release this volume has seen.** Record 13 holds the key list version and
+the security floor (`u64` each) of the highest release that opened the volume,
+and those the TPM's index was last proved to hold (`u64` each), then how many
+raises in a row have failed (`u32`) and four reserved bytes. An update writes
+the first pair, with the objects sealed under two branches, before it raises
+the index; the second pair and the count follow the attempt. A release whose
+own values are below the first pair withholds the machine secret and says why
+(`users unavailable reason=newer release seen`); a return to the previous
+release with the same values works as before. So a raise that fails on
+every boot, as a device on the TPM's bus can force, no longer lets the release
+before the update open accounts, as long as that release knows this record.
+The older release checks this itself and whoever holds the volume key can
+rewrite it, so the guarantee is the TPM's index once it has risen.
+
+## Revoking a slot
 
 An attacker who kept a copy of an older header could bring back a slot that
-was removed. Each slot that uses the TPM therefore seals its own secret under
-a policy that also needs one bit of a set-only TPM bit index (`PolicyNV`,
-bit clear) to be clear; the bit is the slot's id. Removing the slot sets its
-bit, so its sealed object no longer opens on this TPM, whatever header it
-comes from. The index is written only through a policy with the machine's
-Secure Boot key, as the release index is ([TPM hardening](tpm.md)), so
-nobody can set bits to lock the owner out. A volume has 64 such ids; past
-them, the next re-encryption defines a new index. A factor that works
-without the TPM (the recovery code, a moved disk's password, an escrow) is
-revoked only by a new volume key. The TPM mechanism is reviewed with the
-format in part A.
+was removed or a password that was changed. Each TPM slot's object therefore
+also needs one bit of a set-only TPM index (`TPM_NT_BITS`) to be clear.
+
+- Removing or replacing a slot writes the header without it and with its bit
+  added to the bits of record 12, flushes, and then sets the bit in the TPM.
+  Every open sets the bits of record 12 that the TPM does not have yet, once
+  the volume is accepted, so a power loss between the two is made good.
+- The index is written only through `PolicySecret` with the machine's Secure
+  Boot key, as the release index is ([TPM hardening](tpm.md)). `users` writes
+  it once when it defines it, with no bit set, since `PolicyNV` fails on an
+  index never written.
+- The policy's `policyRef` is HKDF-SHA512 of the volume id, no salt, with info
+  `adkos-crypt5 revocation ‖ generation (u32)`, cut to 32 bytes, which every
+  TPM takes, so each generation's index has a name of its own. An index that
+  `users` defines always takes a generation above the header's, also when it
+  finds the index missing, so an index someone deleted never comes back with
+  its bits clear.
+- An index holds 64 bits. When they run out, `users` defines the next
+  generation at the other of two handles, `0x0180ad02` and `0x0180ad03`,
+  seals every remaining slot to it with bits from 0, and deletes the old one
+  once that header is flushed; every object sealed to the old index then
+  opens no more. An index at the two handles that the header does not name is
+  removed once the volume is accepted.
+- That key's auth value comes from the volume key, so whoever holds the volume
+  key (the recovery code, a compromised `files`) can bring back an index with
+  its bits clear. If a former user may have known the recovery code, the
+  answer is a new volume key, not a bit.
+- A factor that works without the TPM (the recovery code, a moved disk's
+  password, an escrow) is revoked only by a new volume key.
+- The bit makes the TPM refuse `M`; it does not make a removed slot useless to
+  someone who already knows `M`, who opens it from an old header with that
+  slot's password. If `M` may be known, as when the phrase was, a new `M` goes
+  with the new volume key.
+- **What a new volume key costs.** Only the slots whose secret is at hand can
+  be made for it, since no record keeps another person's `F`: doing so would
+  give whoever knows `M` every slot. The other slots are dropped, and each
+  person or server adds theirs again once somebody has opened the disk. With a
+  new `M`, an account is bound to it when its user next proves themselves with
+  their recovery key. The Secure Boot key is made again too (records 7 and 9
+  and the TPM's object), since its auth value comes from the volume key and an
+  old blob would still write the indexes. The header for the new volume key,
+  with its new recovery slot shown to the person first and every slot sealed
+  to the names the new indexes will have, is flushed before the old release
+  index is deleted, since both take the same handle. The release index is then
+  defined with the values it held and the revocation index at a new
+  generation, and the machine's [enrolment](secure-boot.md#enrolment) is done
+  again, which needs the person at the firmware's setup. A power loss in
+  between, and the first boot after that enrolment, need the new recovery code
+  once.
+
+## An older disk
+
+The superblock keeps the boot counter's epoch, as format 6 does
+([boot](boot/drivers.md#pci-and-disks)), so a whole disk copied back from an
+earlier boot is refused. A counter below the epoch, more than the step a power
+loss explains, means that the TPM's own state was put back, and is refused and
+reported apart.
+
+A disk that confirms a flush and then loses what it wrote looks the same as
+such a copy. So a volume older than the counter, or with a header older than
+its file system, is refused for normal use, but its owner may open it with the
+recovery code to read. It is mounted with a warning that the disk lost writes
+or was replaced. Its journal is replayed in memory only, nothing is written to
+the disk (neither header copy) or to the TPM, and no account is created or
+changed. A user opens their account in memory only, with their recovery key,
+or with their password when the phrase gave `M`, and copies their files out.
+
+**What a rewritten TPM still gets.** Someone who can rewrite the flash chip a
+firmware TPM keeps its state in returns its count of wrong tries to zero, and
+can rewrite any count we would keep on the same disk too. The format therefore
+keeps none; what holds is Argon2id and the password's rule. The reserved end
+of each header copy leaves room for one that only reports.
 
 ## The TPM's lockout auth
 
@@ -118,35 +407,58 @@ resets the dictionary-attack count or clears the TPM (the firmware's own
 prompt clears it too). Today `users` sets a random one and forgets it
 ([TPM hardening](tpm.md)); the final header keeps it instead:
 
-- A record of its own kind in the slot area holds the value as a TPM sealed
-  object under the storage primary the seal pins, whose only policy is
-  `PolicyAuthValue` with the seal's auth value, the one derived from the
-  disk secret. It is not bound to PCRs, so a reseal after a changed boot
-  still opens it, but only with the disk secret: never with the volume key
-  alone, so the recovery code, an escrow, a network slot or a compromised
-  `files` cannot reset the count and guess the password without limit, and
-  each wrong try counts towards the same lockout. Its hint byte, group and
-  threshold are zero, and there is at most one record.
-- When `users` first seals to a TPM whose lockout hierarchy has an empty
-  auth value, it sets the limits (with a lockout recovery of one day, never
-  zero), sets this value and seals it, both through a salted session to the
+- Record 11 holds the 32-byte value sealed under `M`, as record 10 is, with
+  info `adkos-crypt5 lockout ‖ volume id`. There is at most one. The TPM
+  releases `M` only for a boot it was sealed to and a right secret, and each
+  wrong try counts towards the same lockout. An escrow, a compromised `files`
+  or a recovery code without a slot of kind 14 hold the volume key alone, so
+  they cannot reset the count and guess the password without limit. During a
+  lockout the TPM does not release `M` either, so only the phrase or the TPM's
+  own recovery time ends it. It is no TPM object of its own:
+  one that opens without the measured boot would let another system on the
+  machine try passwords against it.
+- When an accepted volume in state 0 is open with `M` and the TPM's lockout
+  hierarchy has an empty auth value, at the first setup or at any later open,
+  `users` sets the limits (with a lockout recovery of one day, never
+  zero), sets this value through a salted session to the
   primary it proved ([the TPM bus](tpm.md#the-tpm-bus)), so the value never
-  crosses the bus in clear; until the endorsement key's certificate is
-  checked, a device answering for the whole TPM learns it, as it would the
-  machine secret. A TPM whose hierarchy already has another value is left
-  as it is, with no record.
-- After the TPM releases the machine secret to a typed disk secret, `users`
-  unseals the value and resets the count (`TPM2_DictionaryAttackLockReset`,
-  proved by an HMAC), so an owner's earlier typing errors and unclean power
-  offs no longer narrow the tries left. A refused reset is reported and
-  changes nothing else; a device on the bus that makes it fail on purpose
-  only blocks resets and clears for the lockout recovery time.
+  crosses the bus in clear, and writes the record; until the endorsement key's
+  certificate is checked, a device answering for the whole TPM learns it, as it
+  would the machine secret. The record is flushed before the value is set, and
+  an open that finds the record and an empty value sets it again, so a power
+  loss neither loses the value nor leaves it empty; a setup that starts again
+  has not set any. A TPM whose hierarchy already has another value is
+  left as it is, with no record.
+- After the TPM releases `M` to a typed disk secret and the volume is
+  accepted, `users` resets the count
+  (`TPM2_DictionaryAttackLockReset`, proved by an HMAC), so an owner's earlier
+  typing errors and unclean power offs no longer narrow the tries left. It does
+  so only while a single password slot uses the TPM: with more, one user could
+  guess another's password and clear the count with their own, so there only
+  an owner resets it, from the shell. A slot opened by the network never
+  resets it. A refused reset is reported and changes nothing else; a device on
+  the bus that makes it fail on purpose only blocks resets and clears for the
+  lockout recovery time.
 - The owner can clear the TPM from the shell with the value, after the
   trusted confirmation says that every seal on it is lost, those of other
   systems too, with the release and revocation indexes, and that the next
   boot needs the recovery code.
-- A new disk secret seals the value again to its auth value; a new or
-  cleared TPM gets a new record.
+- When `M` is replaced the value is lost with it, and that TPM keeps its limits
+  without resets until the firmware clears it. The phrase's slot keeps `M`.
+
+## Resetting the machine
+
+A reset of the machine first sets the TPM's lockout auth back to empty, when
+`M` is at hand to open record 11, so the next setup can keep a new one; a setup
+over a volume it cannot open says that only clearing the TPM from the firmware
+gives that back. It then overwrites both copies of the header with zeros and
+flushes, removes the revocation index from the TPM, and asks the disk to discard every block and, where it offers it, to
+sanitize itself. The volume key and `M` then exist nowhere on the machine, so
+neither the phrase nor a recovery key opens what the disk may still hold. A
+flash disk may keep an old copy of a block it was told to overwrite; reading
+it takes the disk's own chips, and the sanitize command is what removes it. A
+copy of the header taken before the reset still opens with a factor that works
+without the TPM ([device authority](authority.md)).
 
 ## Escrow for an organization
 
@@ -155,3 +467,17 @@ key can be derived from the volume key or any slot: everything of a user,
 file names included, stays under the account key. It is created only by a
 profile an owner signs, which names the organization's key in the slot, and
 every user sees at login that it exists. Removing it needs a new volume key.
+
+## Before the freeze
+
+- Tests cover a block torn at a 512-byte sector, a disk that lies about
+  flushes, a firmware update that changes the measured boot, a cleared TPM, a
+  TPM whose state is put back, a power loss at
+  each step of an A/B update, of a slot's removal and of a new revocation
+  index, and a power loss at each step of the first setup.
+- Fuzzers read the header, the slots, the superblock and
+  both kinds of journal, and recorded volumes are mounted again by every
+  change.
+- The test mode measures, on each reference machine, Argon2id at the floor,
+  one sealed object made and opened, a read of each index, and the disk with
+  tags against the disk without them.

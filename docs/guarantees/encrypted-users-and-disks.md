@@ -28,6 +28,9 @@ Part of the [guarantees](../guarantees.md).
   with the machine secret, which would open the account without the
   password, before wiping them:
   `libs/vault/tests/freed_memory.rs::unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped`.
+  Nor does a TPM session free the auth value derived from the password, or
+  what it seals, unwiped:
+  `libs/tpm/tests/freed_memory.rs::a_session_frees_no_auth_value_or_sealed_secret_unwiped`.
   Argon2id's stack, which holds the stretched password, is wiped when it
   returns:
   `libs/crypto/tests/argon2_stack.rs::the_stack_argon2id_used_is_wiped_when_it_returns`.

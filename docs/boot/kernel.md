@@ -6,7 +6,7 @@ Part of [boot](../boot.md). How the kernel lays out memory, starts the other CPU
 
 | Virtual range | Maps | Rights |
 |---|---|---|
-| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types; the loader prints how many | read, write, no execute |
+| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely, without the kernel image, when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types, and 4 KiB pages around the image and at the ends of the framebuffer, which is left out; the loader prints how many of 1 GiB | read, write, no execute; the image's code, constants and relocated data read only |
 | `0xffff_c000_0000_0000` plus a random 2 MiB step inside 16 TiB (KASLR) | Kernel heap, mapped by the kernel as it grows | read, write, no execute |
 | `0xffff_e000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Kernel thread stacks, mapped by the kernel | read, write, no execute |
 | `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
@@ -29,11 +29,14 @@ linker script also puts there the compiler's descriptions of the globals it
 checks, which hold addresses and are only read, and `core` is built with
 `--cfg no_io_statics`, so it has no writable static that holds an address.
 The destructors (`.fini_array`), which never run, are discarded. At boot
-`adkos: check relocations read-only ok` says the running page tables still
-map it read only through the image, with CR0.WP on so the kernel cannot write
-it there either; the physical window still maps the same frames writable, a
-row of [Known debt](../debt.md#known-debt). No address is printed: the scenarios read the window's place from the page
-tables through the QEMU monitor. Then `adkos: check locks ok` says a kernel lock
+`adkos: check image read-only ok` says the running page tables map the
+kernel's code, constants and relocated data read only, at the image's place and
+in the physical window, with CR0.WP on so the kernel cannot write them either.
+The window also leaves out the framebuffer, which the boot screen and `display`
+map write-combining; one the firmware also lists as RAM is not used, so there
+is no screen. No address is
+printed: the scenarios read the window's place from the page tables through the
+QEMU monitor. Then `adkos: check locks ok` says a kernel lock
 stays with its holder: an attempt that fails to take it, such as the boot
 screen's, which never waits, leaves it held.
 
@@ -78,7 +81,8 @@ Each CPU also has a 4 KiB entry stack, where the task state sends every
 interrupt and system call from user mode. The stub copies the frame to the
 kernel stack of the running thread and continues there; on the way back to
 user mode it copies the frame to the entry stack of the CPU it is on and
-returns from there. The scheduler records that CPU's entry stack just above
+returns from there. What passes through is zeroed at once, except the frame
+`iretq` reads. The scheduler records that CPU's entry stack just above
 the thread's kernel stack whenever it switches to the thread, so a thread that
 moved to another CPU leaves through the right one. Only the entry stacks, the
 stubs and the descriptor tables have to stay mapped while user code runs,
@@ -206,7 +210,10 @@ kernel stack of the next thread on every switch.
   two segments may share a page, and the `R_X86_64_RELATIVE` relocations are
   applied for the chosen base; any other relocation, a relocation outside
   writable data, or a table of relocations the loaders do not apply (`DT_REL`,
-  `DT_JMPREL`, `DT_RELR` or relocations of code) is refused.
+  `DT_JMPREL`, `DT_RELR` or relocations of code) is refused. The data they
+  change is then made read only where the image asks for it
+  (`PT_GNU_RELRO`), so neither the program nor a system call it makes can
+  write it.
 - **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), drawn from the kernel's `ChaCha20` pool,
   which `RDSEED`, `RDRAND` and credited TSC jitter seed and each process start
@@ -376,6 +383,11 @@ a code the program does not know reads as `Unknown`, never as a value.
   `RDSEED` and `RDRAND` the call blocks, retrying every millisecond, until
   jitter has earned its 256 bits, so keys never come from the time stamp
   counter alone, and on a counter that does not move it blocks for good.
+  The random bytes the loader got from the TPM and the firmware go into the
+  first reseed of the kernel's layout pool, and 32 bytes of that pool into the
+  one behind `entropy` on each call, so when there are any, whoever knows only
+  the CPU's words cannot follow either pool. They earn no credit, since a TPM of
+  its own sends them over a bus that can be watched.
   `users` also mixes the TPM's `GetRandom` into every secret it draws.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB,
   refusing more as a bad address (larger data goes through shared memory),
@@ -430,5 +442,4 @@ not a longer check. Nothing counts the CPUs each process ran on: the
 migrations follow from the shared queue, not from a measurement.
 
 Not done yet: user processes do not save FPU or SSE state (nothing uses it
-yet), a process that never exits keeps its thread, and a program's read-only
-data after relocation stays writable.
+yet), and a process that never exits keeps its thread.

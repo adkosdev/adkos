@@ -94,6 +94,7 @@ pub const fn start_tables(image_pages: u64) -> u64 {
 
 /// Pages no charge may take, kept for the kernel itself.
 pub const RESERVE_PAGES: u64 = 2048;
+pub use adkos_abi::CONFIG_BYTES;
 /// Frames of the table zone lent to no process, kept for the kernel's own
 /// page tables: those of its heap and its thread stacks.
 pub const RESERVE_TABLES: u64 = 64;
@@ -172,6 +173,9 @@ pub enum Record {
     EventLog,
     /// The loader the release signature covers.
     Loader,
+    /// The first 256 bytes of the configuration space of the reader's own
+    /// device, which a driver reads to find its registers.
+    Config,
 }
 
 #[derive(Debug, Clone)]
@@ -301,6 +305,8 @@ pub trait UserAccess {
     /// way are dropped. `Error::NotFound` when no IOMMU unit serves
     /// `device`.
     fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error>;
+    /// The first [`CONFIG_BYTES`] bytes of `device`'s configuration space.
+    fn device_config(&mut self, device: Pci) -> [u8; CONFIG_BYTES];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

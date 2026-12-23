@@ -8,7 +8,7 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
-use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, UserAccess};
+use adkos_kernel::process::{CONFIG_BYTES, Error, Image, Outcome, Pci, Stats, UserAccess};
 use adkos_kernel::random::Pool;
 use adkos_kernel::{Use, UserOutcome, UserRun};
 
@@ -276,11 +276,20 @@ impl UserAccess for Access<'_> {
     }
 
     fn entropy(&mut self, pool: &mut Pool) {
-        pool.harvest(&mut crate::entropy::Cpu);
+        crate::entropy::feed(pool);
     }
 
     fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error> {
         crate::iommu::blocked_dma(&device)
+    }
+
+    fn device_config(&mut self, device: Pci) -> [u8; CONFIG_BYTES] {
+        let source = crate::iommu::source(&device);
+        let mut bytes = [0; CONFIG_BYTES];
+        for (offset, dword) in (0..).step_by(4).zip(bytes.as_chunks_mut::<4>().0) {
+            *dword = crate::pci::read(source, offset).to_le_bytes();
+        }
+        bytes
     }
 }
 
@@ -457,11 +466,12 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
 }
 
 /// Maps a page at each end of one top-level entry, 512 GiB of address space,
-/// and unmaps them in turn, then maps a borrowed page there, copies into it,
-/// maps it uncached as a device page that a copy must refuse, then reserves
-/// and releases it. The entry must stay until the last page is gone, the user
-/// root must match the root below the kernel half throughout, and every frame
-/// must come back.
+/// makes the first read only, which a copy must respect and a page of the
+/// kernel must refuse, and unmaps both in turn, then maps a borrowed page
+/// there, copies into it, maps it uncached as a device page that a copy must
+/// refuse, then reserves and releases it. The entry must stay until the last
+/// page is gone, the user root must match the root below the kernel half
+/// throughout, and every frame must come back.
 pub fn check_page_tables() -> bool {
     const TOP: u64 = 1 << 39;
     let pages = [TOP, 2 * TOP - PAGE];
@@ -480,6 +490,12 @@ pub fn check_page_tables() -> bool {
             )
             .is_some()
     });
+    let kernel = &raw const OUTPUT as usize as u64;
+    let protected = space.write(TOP, &[0])
+        && space.protect(TOP)
+        && !space.write(TOP, &[0])
+        && !space.protect(TOP + PAGE)
+        && !space.protect(kernel & !(PAGE - 1));
     let top = space.top_entries();
     let interrupts = Arch::disable_interrupts();
     arch::set_root(Some(space.roots()));
@@ -514,6 +530,7 @@ pub fn check_page_tables() -> bool {
     }
     let (held, released) = space.release(crate::free_frame);
     mapped
+        && protected
         && shared
         && top == Some(1)
         && tops == [Some(1), Some(0)]
@@ -566,9 +583,19 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
             }
         }
     }
-    executable.relocations().all(|(offset, addend)| {
+    let relocated = executable.relocations().all(|(offset, addend)| {
         base.checked_add(offset)
             .is_some_and(|at| space.write(at, &(base.wrapping_add(addend)).to_le_bytes()))
+    });
+    relocated && protect_relocated(space, executable, base)
+}
+
+/// Makes the pages the image wants read only once it is relocated so. A page
+/// the image does not map refuses it.
+fn protect_relocated(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> bool {
+    executable.read_only_pages().all(|page| {
+        base.checked_add(page)
+            .is_some_and(|page| space.protect(page))
     })
 }
 
