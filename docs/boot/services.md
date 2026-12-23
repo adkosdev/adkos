@@ -55,10 +55,11 @@ lands whole or not at all. While the disk refuses writes the volume is read
 only: a commit that reached the journal but not its place is held in memory,
 where reads find it, and every change answers `Device` until one gets the held
 blocks written. While the disk refuses reads, they answer `Device` too, and a
-volume whose journal cannot be replayed does not mount. A sealed volume recovers only to the superblock in force before
-that commit or the one it wrote: a disk that serves an older genuine volume
-after a failed write is refused as corrupt until the next mount, so a write
-error cannot roll the volume back.
+volume whose journal cannot be replayed, or whose orphans cannot be removed,
+does not mount (see Known debt). A sealed volume recovers only to the
+superblock in force before that commit or the one it wrote: a disk that serves
+an older genuine volume after a failed write is refused as corrupt until the
+next mount, so a write error cannot roll the volume back.
 
 A sealed volume (format 6, `Fs::format_sealed` and `Fs::mount_sealed`, in
 `libs/fs/src/seal.rs`) also authenticates every block from the bitmap on with

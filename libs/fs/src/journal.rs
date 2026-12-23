@@ -51,10 +51,13 @@ impl<D: Device> Fs<D> {
     }
 
     /// Writes the held blocks home and then clears the journal that carries
-    /// them. While the disk refuses, they stay held.
+    /// them. The journal is flushed first: after a failed flush it may be
+    /// only in the disk's cache, and a power loss must not find the homes
+    /// half written without it. While the disk refuses, they stay held.
     fn land(&mut self) -> Result<()> {
         let held = core::mem::take(&mut self.held);
-        let landed = held.iter().all(|(&at, data)| self.device_write(at, data))
+        let landed = self.device.flush()
+            && held.iter().all(|(&at, data)| self.device_write(at, data))
             && self.device.flush()
             && self.device_write(JOURNAL_START, &[0; BLOCK]);
         if landed {

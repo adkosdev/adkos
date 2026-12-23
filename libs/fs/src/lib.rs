@@ -441,6 +441,7 @@ impl<D: Device> Fs<D> {
     fn recover(&mut self) -> Result<()> {
         self.health = Health::Sound;
         self.pending.clear();
+        self.held.clear();
         for page in &mut self.cache {
             page.first = u64::MAX;
             page.checked.fill(false);

@@ -1923,3 +1923,146 @@ fn every_crash_point_of_creating(data: &[u8], miri_stride: usize) {
         );
     }
 }
+
+/// A disk with a write cache that a power loss can take. It fails one
+/// flush, which leaves the cache as it was, and then takes `left` more
+/// writes and flushes before the power goes.
+struct Cached {
+    durable: Disk,
+    cache: Vec<(u64, [u8; BLOCK])>,
+    /// The writes in the cache when the flush failed.
+    unflushed: usize,
+    fail_flush: bool,
+    left: Option<usize>,
+}
+
+impl Cached {
+    fn out_of_power(&mut self) -> bool {
+        match self.left {
+            Some(0) => return true,
+            Some(left) => self.left = left.checked_sub(1),
+            None => {}
+        }
+        false
+    }
+
+    /// The disk after the power loss: the writes the failed flush left in
+    /// the cache are gone, those after them landed.
+    fn after_the_loss(mut self) -> Disk {
+        for (block, data) in self.cache.iter().skip(self.unflushed) {
+            assert!((&mut self.durable).write(*block, data));
+        }
+        self.durable
+    }
+}
+
+impl Device for &mut Cached {
+    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
+        match self.cache.iter().rfind(|(at, _)| *at == block) {
+            Some((_, cached)) => {
+                *data = *cached;
+                true
+            }
+            None => (&mut self.durable).read(block, data),
+        }
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        let powered = !self.out_of_power();
+        if powered {
+            self.cache.push((block, *data));
+        }
+        powered
+    }
+
+    fn flush(&mut self) -> bool {
+        if self.out_of_power() {
+            return false;
+        }
+        if core::mem::take(&mut self.fail_flush) {
+            self.unflushed = self.cache.len();
+            return false;
+        }
+        self.unflushed = 0;
+        core::mem::take(&mut self.cache)
+            .iter()
+            .all(|(block, data)| (&mut self.durable).write(*block, data))
+    }
+}
+
+/// A commit whose first flush fails is in the journal only as far as the
+/// disk's cache: a power loss at any step of the next change leaves the
+/// file as before that commit or as after it, never half of each.
+#[test]
+fn a_power_loss_after_a_failed_flush_never_tears_a_commit() {
+    for sealed in [false, true] {
+        let mut base = disk(1024);
+        let mut fs = if sealed {
+            Fs::format_sealed(&mut base, 1024, [1; 16], SEAL).unwrap()
+        } else {
+            Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap()
+        };
+        let file = fs.create("/f", Kind::File).unwrap();
+        fs.write(file, &[1; 3000]).unwrap();
+        drop(fs);
+        for left in (0..40).step_by(scaled(1, 9)) {
+            let mut cached = Cached {
+                durable: base.clone(),
+                cache: Vec::new(),
+                unflushed: 0,
+                fail_flush: true,
+                left: None,
+            };
+            let mut fs = if sealed {
+                Fs::mount_sealed(&mut cached, SEAL).unwrap()
+            } else {
+                Fs::mount(&mut cached).unwrap()
+            };
+            assert_eq!(fs.write_at(file, 0, &[8; 3000]), Err(Error::Device));
+            fs.device_mut().left = Some(left);
+            let made = fs.create("/g", Kind::File);
+            assert!(made.is_ok() || made == Err(Error::Device), "{made:?}");
+            drop(fs);
+            let mut left_behind = Refusing {
+                disk: cached.after_the_loss(),
+                takes: usize::MAX,
+                refused: 0,
+            };
+            let mut fs = mount_refusing(&mut left_behind, sealed).unwrap();
+            let seen = read_f_now(&mut fs).unwrap();
+            assert!(
+                seen == [1; 3000] || seen == [8; 3000],
+                "sealed={sealed} left={left}: /f is torn"
+            );
+        }
+    }
+}
+
+/// A disk that, when a write fails, serves an older genuine journal and
+/// refuses writes, and then comes back: the recovery refuses that journal
+/// and forgets it, so the next change does not write it over the volume.
+#[test]
+fn a_refused_journal_is_never_written_home() {
+    let mut current = uncleared_journal();
+    let mut old = current.clone();
+    old.blocks[0][100] ^= 1;
+    write_f(&mut current, 9);
+    let mut refusing = Refusing {
+        disk: current.clone(),
+        takes: usize::MAX,
+        refused: 0,
+    };
+    let mut fs = mount_refusing(&mut refusing, true).unwrap();
+    let (file, _, _) = fs.lookup("/f").unwrap();
+    **fs.device_mut() = Refusing {
+        disk: old,
+        takes: 0,
+        refused: 0,
+    };
+    assert_eq!(fs.write_at(file, 0, b"x"), Err(Error::Device));
+    assert_eq!(fs.lookup("/f").err(), Some(Error::Corrupt));
+    fs.device_mut().disk = current;
+    fs.device_mut().takes = usize::MAX;
+    fs.create("/g", Kind::File).unwrap();
+    assert_eq!(read_f_now(&mut fs).unwrap(), [9; 3000]);
+}
