@@ -33,3 +33,11 @@ updates:
     directory: /.clusterfuzzlite
     schedule:
       interval: monthly
+  # rust-toolchain.toml's stable release; a new Rust usually brings new lints,
+  # so its pull request carries their fixes before it merges.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
