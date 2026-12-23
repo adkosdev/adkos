@@ -9,9 +9,10 @@ and the kernel, not for using the system. The kernel writes `adkos: test
 mode, not secure: for diagnosis only; disks and accounts stay closed` right
 after the boot's origin, and starts no `files` or `users` and serves no disk,
 so no disk, account or key is opened; each disk controller's decoding and
-bus mastering are turned off, but an NVMe or AHCI controller's, whose
-`nvme` or `ahci` driver starts only to show the IOMMU blocking its DMA
-(below) and then stops. The shell says the same, then waits until
+bus mastering are turned off, but an NVMe or AHCI controller's or a virtio
+disk's whose DMA goes through the IOMMU, whose `nvme`, `ahci` or `block`
+driver starts only to show the IOMMU blocking its DMA (below) and then
+stops. The shell says the same, then waits until
 `selftest` writes to a channel the kernel gave both (the shell's handle 7)
 or ends, and only then says `shell ready, type help`; its argument is 1 in
 test mode. Commands that need the disk or the accounts fail. Since `files`
@@ -285,10 +286,10 @@ the same with one `VIRTIO_BLK_T_GET_ID` request, which moves no disk data:
 it resets the device, sets up its first queue in its own memory with the
 request's header and serial number there and its status byte at that
 address, and offers it, so the stray DMA is that byte; even an IOMMU that
-let it through would get one byte written in the first MiB. The kernel
-answers `blocked_dma` as if no IOMMU served a virtio device whose DMA goes
-around it, so that one is never sent there and says `untested`, though
-test mode gives it DMA. The `proves_nvme_dma_blocked_in_test_mode` scenario boots test mode
+let it through would get one byte written in the first MiB. A virtio
+disk whose DMA goes around the IOMMU stays off, and the kernel also answers
+`blocked_dma` as if no IOMMU served such a device, so none is ever sent
+there. The `proves_nvme_dma_blocked_in_test_mode` scenario boots test mode
 with an NVMe disk behind an Intel IOMMU and expects `blocked-dma=yes`, the
 report's `dma` naming `nvme 1/1`, and the disk image unchanged;
 `sends_no_stray_nvme_dma_without_an_iommu_in_test_mode` boots it without an
@@ -296,7 +297,7 @@ IOMMU and expects `blocked-dma=untested` and the disk unchanged;
 `proves_ahci_dma_blocked_in_test_mode` and
 `sends_no_stray_ahci_dma_without_an_iommu_in_test_mode` do the same with a
 SATA disk, and `proves_virtio_dma_blocked_in_test_mode` and
-`sends_no_stray_virtio_dma_around_the_iommu_in_test_mode` with virtio disks
+`leaves_virtio_disks_around_the_iommu_off_in_test_mode` with virtio disks
 whose DMA goes through the IOMMU (`block 2/2`, the ESP and the scratch disk)
 and around it.
 

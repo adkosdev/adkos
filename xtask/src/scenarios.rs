@@ -172,6 +172,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("lacks_memory_cleanly_below_the_least", |esp| {
         lacks_memory_cleanly_below_the_least(esp)
     }),
+    (
+        "leaves_virtio_disks_around_the_iommu_off_in_test_mode",
+        leaves_virtio_disks_around_the_iommu_off_in_test_mode,
+    ),
     ("moves_programs_on_every_boot", moves_programs_on_every_boot),
     ("null_dereference_faults", |esp| {
         faults(
@@ -283,10 +287,6 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "sends_no_stray_nvme_dma_without_an_iommu_in_test_mode",
         sends_no_stray_nvme_dma_without_an_iommu_in_test_mode,
-    ),
-    (
-        "sends_no_stray_virtio_dma_around_the_iommu_in_test_mode",
-        sends_no_stray_virtio_dma_around_the_iommu_in_test_mode,
     ),
     (
         "shows_every_check_in_selftest",
@@ -3267,7 +3267,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     ))?;
     session.sees("adkos: process 17 says xhci found no reports zone")?;
     session.sees("adkos: process 26 says xhci iommu blocked-dma=yes")?;
-    session.sees("says block iommu blocked-dma=untested")?;
+    session.reject("says block ")?;
     session.expect("adkos: process 19 says report saved")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::BEGIN))?;
     session.expect("adkos: process 19 says arch=x86_64")?;
@@ -3299,9 +3299,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 /// Whether `report` is in the report format, names the build and the
 /// machine, has every check passed, lists the devices with their drivers
 /// (the stick's controller isolated and its stray DMA blocked, the virtio
-/// disk and network card whose DMA goes around the IOMMU not isolated and so
-/// given DMA only in test mode, the disk without its stray DMA), the USB hub
-/// and stick,
+/// disk whose DMA goes around the IOMMU off, the virtio network card whose
+/// DMA goes around it not isolated and so given DMA only in test mode), the
+/// USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
 /// protections, how long the drivers took to start, its timings each split
 /// into ten repetitions, the kernel entries of a round trip, the heap
@@ -3331,12 +3331,10 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("totals", "failed") == Some("0")
         && field("devices", "00:04.0")
             == Some("1b36:000d class=0c03 kind=usb driver=xhci isolated=yes")
-        && field("devices", "00:02.0")
-            .is_some_and(|disk| disk.ends_with("driver=block isolated=no dma=test-only"))
+        && field("devices", "00:02.0").is_some_and(|disk| disk.ends_with("driver=block off"))
         && field("devices", "00:03.0")
             .is_some_and(|card| card.ends_with("driver=net isolated=no dma=test-only"))
-        && field("verdict", "dma-refused")
-            == Some("00:02.0,00:03.0: DMA only in test mode, not isolated")
+        && field("verdict", "dma-refused") == Some("00:03.0: DMA only in test mode, not isolated")
         && field("missing", "00:01.0").is_some_and(|display| display.starts_with("display: "))
         && field("missing", "00:03.0").is_none()
         && field("usb", "00:05.0").is_some_and(|usb| {
@@ -3465,16 +3463,37 @@ fn proves_virtio_dma_blocked_in_test_mode(esp: &Path) -> Result {
     })
 }
 
-/// A virtio disk whose DMA goes around the IOMMU is never sent to stray
-/// memory in test mode, though test mode gives it DMA: its proof says it
-/// was not made.
-fn sends_no_stray_virtio_dma_around_the_iommu_in_test_mode(esp: &Path) -> Result {
+/// In test mode a virtio disk whose DMA goes around the IOMMU, where no
+/// stray DMA could be shown blocked, stays off like any disk of a closed
+/// boot: no driver starts for it and it is unchanged.
+fn leaves_virtio_disks_around_the_iommu_off_in_test_mode(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let machine = Machine::new(esp.to_path_buf())
         .bypassing_virtio()
-        .virtio_disk();
-    disk_in_test_mode(machine, "block iommu blocked-dma=untested", |session| {
-        session.reject("blocked for block")
-    })
+        .virtio_disk()
+        .kept_disk();
+    let disk: Vec<u8> = (0..=u8::MAX)
+        .cycle()
+        .take(qemu::SCRATCH_SECTORS * 512)
+        .collect();
+    let path = machine.disk();
+    fs::write(&path, &disk)?;
+    let mut session = machine.boot()?;
+    session.expect("adkos: test mode, not secure: for diagnosis only")?;
+    for _ in 0..2 {
+        let line = session.expect("adkos: driver block for ")?;
+        if !line.ends_with(" off") {
+            return Err(format!("a disk around the IOMMU was driven: {line:?}").into());
+        }
+    }
+    session.expect("shell ready, type help")?;
+    session.reject("says block ")?;
+    session.reject("panic")?;
+    drop(session);
+    if fs::read(&path)? != disk {
+        return Err("test mode changed the disk".into());
+    }
+    Ok(())
 }
 
 /// Boots `machine`, with a disk of known bytes, in test mode, and checks

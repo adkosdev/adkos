@@ -8,7 +8,9 @@
 use adkos_user::{
     Dma, Error, Patience,
     block::{self, Bus, Identity, SERIAL},
-    blocked_dma, driver, pause,
+    blocked_dma,
+    driver::{self, Step},
+    pause,
     virtio::{DEVICE_WRITES, Device, NEXT, Queue},
 };
 
@@ -191,16 +193,22 @@ impl driver::StrayDma for Stray {
 /// Test mode: says whether the IOMMU blocked the device's stray DMA, and
 /// leaves the device reset; it reads no sector.
 fn prove_blocked_dma() -> u64 {
-    let opened = Device::open(DEVICE, CONFIG).and_then(|device| {
-        let buffer = Dma::allocate(MEMORY, 2)?;
-        Ok(Stray {
-            device,
-            buffer,
-            queue: None,
-        })
-    });
-    let Ok(mut stray) = opened else {
-        return 1;
+    let opened = Device::open(DEVICE, CONFIG)
+        .step("device")
+        .and_then(|device| {
+            let buffer = Dma::allocate(MEMORY, 2).step("memory")?;
+            Ok(Stray {
+                device,
+                buffer,
+                queue: None,
+            })
+        });
+    let mut stray = match opened {
+        Ok(stray) => stray,
+        Err(failure) => {
+            driver::report(CONSOLE, "block", failure);
+            return 1;
+        }
     };
     let blocked = driver::prove_blocked_dma(&mut stray);
     driver::say_blocked(CONSOLE, "block", blocked);

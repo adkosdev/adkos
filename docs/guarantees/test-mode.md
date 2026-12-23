@@ -36,7 +36,7 @@ Part of the [guarantees](../guarantees.md).
   `scenario proves_ahci_dma_blocked_in_test_mode`,
   `scenario sends_no_stray_ahci_dma_without_an_iommu_in_test_mode`,
   `scenario proves_virtio_dma_blocked_in_test_mode`,
-  `scenario sends_no_stray_virtio_dma_around_the_iommu_in_test_mode`.
+  `scenario leaves_virtio_disks_around_the_iommu_off_in_test_mode`.
 - Apart from the `no-iommu` install mode ([Install modes](install-modes.md)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its
