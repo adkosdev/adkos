@@ -141,6 +141,48 @@ fn size_memory_rejects_odd_sizes_and_bars_out_of_range() {
     assert_eq!(last.config[&at(&pci, 0x04)], 0);
 }
 
+/// Every size a BAR and an expansion ROM can report, from the smallest the
+/// register allows to the largest.
+#[test]
+fn every_bar_size_is_read_back() {
+    let pci = function(0, 4, 0);
+    let sized = |registers: &[(u32, u32, u32)]| {
+        let empty = [0x04, 0x0c, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x24, 0x30];
+        let registers: Vec<_> = empty
+            .map(|offset| (offset, 0, 0))
+            .iter()
+            .chain(registers)
+            .map(|&(offset, value, mask)| (pci, offset, value, mask))
+            .collect();
+        pci::ranges(&mut config_space(&registers), &pci)
+    };
+    for bit in 2..16 {
+        let (base, size) = (0x8000, 1_u64 << bit);
+        for upper in [0, 0xffff_0000] {
+            let mask = (0xffff << bit & 0xffff) | upper | 1;
+            let found = sized(&[(0x10, base | 1, mask)]);
+            assert_eq!(found, [(pci::Space::Io, base.into(), size)], "{size:#x}");
+        }
+    }
+    for bit in 4..32 {
+        let found = sized(&[(0x24, 0x8000_0000, u32::MAX << bit)]);
+        let expected = (pci::Space::Memory, 0x8000_0000, 1_u64 << bit);
+        assert_eq!(found, [expected], "narrow, bit {bit}");
+    }
+    for bit in 4..64 {
+        let low = u32::MAX.checked_shl(bit).unwrap_or(0);
+        let high = u32::MAX << bit.saturating_sub(32);
+        let found = sized(&[(0x10, 4, low | 4), (0x14, 0x8000_0000, high)]);
+        let expected = (pci::Space::Memory, 1_u64 << 63, 1_u64 << bit);
+        assert_eq!(found, [expected], "wide, bit {bit}");
+    }
+    for bit in 11..32 {
+        let found = sized(&[(0x30, 0x8000_0001, u32::MAX << bit | 1)]);
+        let expected = (pci::Space::Memory, 0x8000_0000, 1_u64 << bit);
+        assert_eq!(found, [expected], "expansion ROM, bit {bit}");
+    }
+}
+
 #[test]
 fn message_capability_walks_the_list_and_gives_up() {
     let pci = function(0, 5, 0);

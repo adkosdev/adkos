@@ -11,6 +11,8 @@ use crate::process::Pci;
 
 mod fields;
 
+use fields::Bar;
+
 const ENABLE: u32 = 1 << 31;
 const ID: u8 = 0x00;
 const COMMAND: u8 = 0x04;
@@ -113,33 +115,6 @@ fn read_command(platform: &mut impl Config, pci: &Pci) -> u32 {
 /// zero, which clears none of its write-one-to-clear bits.
 fn write_command(platform: &mut impl Config, pci: &Pci, command: u32) {
     platform.pci_write(address(pci, COMMAND), command);
-}
-
-/// The low dword of a base address register (PCI Local Bus Specification,
-/// "Base Address Registers"). Bit 0 is set for an I/O BAR, whose bits 31:2
-/// hold the port. A memory BAR has its type in bits 2:1 (`10` for a 64-bit
-/// BAR, whose high dword is the next register) and its address in bits 31:4.
-#[derive(Debug, Clone, Copy)]
-struct Bar(u32);
-
-impl Bar {
-    const fn is_io(self) -> bool {
-        self.0 & 1 != 0
-    }
-
-    const fn port(self) -> u32 {
-        self.0 & !0b11
-    }
-
-    const fn is_wide(self) -> bool {
-        self.0 & 0b110 == 0b100
-    }
-
-    /// The memory address, with `high` the next register's value for a
-    /// 64-bit BAR.
-    fn memory(self, high: u32) -> u64 {
-        u64::from(high) << 32 | u64::from(self.0 & !0xf)
-    }
 }
 
 /// Lists every function on segment 0; with `past_gaps` also a multi-function

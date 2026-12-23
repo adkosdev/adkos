@@ -15,6 +15,61 @@ fn every_reported_queue_maximum_fits() {
     assert_eq!(queue_depth(0xffff, 1), None);
 }
 
+/// Every value of each field of `CAP`, with every bit outside it set and
+/// then clear, except those of the NVM command set and the smallest page.
+#[test]
+fn every_capability_field_is_read_from_its_own_bits() {
+    let others = !(0xf << 48);
+    let read = |field: u64, at: u32, value: u64| {
+        let placed = value << at;
+        let full = Capabilities::read(others & !(field << at) | placed, u16::MAX);
+        (full, Capabilities::read(NVM | 1 | placed, u16::MAX))
+    };
+    for value in 0..=0xff {
+        let (full, alone) = read(0xff, 24, value);
+        let timeout = (value * 500).max(500);
+        assert_eq!(full.unwrap().timeout, timeout, "CAP.TO {value}");
+        assert_eq!(alone.unwrap().timeout, timeout, "CAP.TO {value}");
+    }
+    for value in 0..=0xf {
+        let (full, alone) = read(0xf, 32, value);
+        assert_eq!(full.unwrap().stride, 4 << value, "CAP.DSTRD {value}");
+        assert_eq!(alone.unwrap().stride, 4 << value, "CAP.DSTRD {value}");
+        let (full, alone) = read(0xf, 48, value);
+        assert_eq!(full.is_some(), value == 0, "CAP.MPSMIN {value}");
+        assert_eq!(alone.is_some(), value == 0, "CAP.MPSMIN {value}");
+    }
+    for value in 0..=0xffff {
+        let depth = (1..=0xffff)
+            .contains(&value)
+            .then(|| u16::try_from(value + 1).unwrap_or(u16::MAX));
+        assert_eq!(queue_depth(value, u16::MAX), depth, "CAP.MQES {value}");
+        let full = queue_depth(!0xffff | value, u16::MAX);
+        assert_eq!(full, depth, "CAP.MQES {value}");
+    }
+}
+
+/// Every `FLBAS` picks the format its bits name, and every sector size but
+/// 512 bytes is refused in it.
+#[test]
+fn every_flbas_names_its_own_format() {
+    for flbas in 0..=u8::MAX {
+        for formats in [15, 63] {
+            let mut identify = namespace(100, formats, flbas, 9);
+            assert_eq!(namespace_sectors(&identify), Some(100), "FLBAS {flbas:#x}");
+            let nibble = flbas & 0xf;
+            let high = if formats == 63 { flbas >> 5 & 3 } else { 0 };
+            let chosen = usize::from(nibble | high << 4);
+            identify[128 + 4 * chosen + 2] = 0;
+            assert_eq!(namespace_sectors(&identify), None, "FLBAS {flbas:#x}");
+        }
+    }
+    for shift in 0..=u8::MAX {
+        let expected = (shift == 9).then_some(100);
+        assert_eq!(namespace_sectors(&namespace(100, 0, 0, shift)), expected);
+    }
+}
+
 #[test]
 fn capabilities_need_the_nvm_set_and_4_kib_pages() {
     let read = |capabilities| Capabilities::read(capabilities, 16);
