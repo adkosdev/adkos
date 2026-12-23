@@ -39,6 +39,16 @@ const EXTRA_PERMISSIONS: &[(&str, &str, &str)] = &[
         "checks: read",
         "reads the warnings the timing job left",
     ),
+    (
+        "scorecard.yml",
+        "security-events: write",
+        "shows Scorecard's findings in code scanning",
+    ),
+    (
+        "scorecard.yml",
+        "id-token: write",
+        "proves to the Scorecard API which repository publishes the score",
+    ),
 ];
 
 /// Commands that download from a server outside the runner. A network

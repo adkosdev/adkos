@@ -325,6 +325,19 @@ impl AddressSpace {
         }
     }
 
+    /// Makes the page at `address` read only; false if this space maps no
+    /// 4 KiB page of its own there. No other CPU may have run the space yet.
+    pub fn protect(&mut self, address: u64) -> bool {
+        let own = address < USER_END && !large_at(self.root, address);
+        let mapped = translate(self.root, address)
+            .filter(|entry| own && entry & (PRESENT | USER) == PRESENT | USER);
+        if let Some(entry) = mapped {
+            let end = address.saturating_add(PAGE);
+            self.set_leaves(address, end, entry & !WRITABLE);
+        }
+        mapped.is_some()
+    }
+
     /// Maps the frames at `physical`, aligned to `LARGE` and handed to this space, as one writable large page.
     pub fn map_large(
         &mut self,
@@ -516,12 +529,12 @@ impl AddressSpace {
         (root_table() == self.root && leaves).then_some(end)
     }
 
-    /// Sets the entries from `address` to `end`, which `borrowed_range`
-    /// checked, to `value`.
+    /// Sets the entries from `address` to `end`, which `borrowed_range` or
+    /// `protect` checked, to `value`.
     fn set_leaves(&mut self, address: u64, end: u64, value: u64) {
         for page in (address..end).step_by(PAGE as usize) {
             if let Some(entry) = leaf(self.root, page, false, || None) {
-                // SAFETY: the entry belongs to this space and maps a borrowed frame this space never releases, or none; the space is loaded only on this CPU, whose stale translation `invlpg` drops, and every other CPU reloads its root before running it.
+                // SAFETY: the entry belongs to this space and maps a borrowed frame this space never releases, or none, or `value` only takes rights from it; the space is loaded only on this CPU, if at all, whose stale translation `invlpg` drops, and every other CPU reloads its root before running it.
                 unsafe {
                     *entry = value;
                     core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack, preserves_flags));
