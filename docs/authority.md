@@ -28,9 +28,14 @@ active owner can make a new phrase.
 
 Erasing follows Apple and Android: removing an account or resetting the
 machine destroys a key held in the TPM, rather than overwriting data, which
-flash storage cannot do reliably. What that key protected stays unreadable
-whatever else is kept, the phrase included, so the phrase recovers a machine
-whose TPM changed but never one that was reset.
+flash storage cannot do reliably. A reset also overwrites both copies of the
+disk's header and asks the disk to discard its blocks, since the phrase and
+the users' recovery keys work without the TPM: they recover a machine whose
+board or TPM broke, and would open the old data too if the header were still
+there. So after a reset nothing opens what is left on the disk, the phrase
+included. One case stays out of reach: someone who copied the disk before the
+reset can open that copy with the phrase and then try users' passwords on it
+without a limit, or open an account with its recovery key.
 
 ## The phrase
 

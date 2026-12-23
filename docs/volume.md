@@ -419,6 +419,17 @@ prompt clears it too). Today `users` sets a random one and forgets it
 - When `M` is replaced the value is lost with it, and that TPM keeps its limits
   without resets until the firmware clears it. The phrase's slot keeps `M`.
 
+## Resetting the machine
+
+A reset of the machine overwrites both copies of the header with zeros and
+flushes, removes the revocation index from the TPM, and asks the disk to discard every block and, where it offers it, to
+sanitize itself. The volume key and `M` then exist nowhere on the machine, so
+neither the phrase nor a recovery key opens what the disk may still hold. A
+flash disk may keep an old copy of a block it was told to overwrite; reading
+it takes the disk's own chips, and the sanitize command is what removes it. A
+copy of the header taken before the reset still opens with a factor that works
+without the TPM ([device authority](authority.md)).
+
 ## Escrow for an organization
 
 An escrow slot wraps the volume key and never an account key, and no account
