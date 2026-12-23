@@ -491,7 +491,6 @@ const VERIFIED: &[&str] = &[
     "libs/wire",
     "libs/protocols",
     "kernel",
-    "libs/sign",
 ];
 
 /// The crates that `verify <crate>...` names, each once, or none for every

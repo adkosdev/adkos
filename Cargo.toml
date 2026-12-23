@@ -57,6 +57,7 @@ rustls-pki-types = { version = "=1.16.0", default-features = false, features = [
 untrusted = { version = "=0.9.0", default-features = false }
 libcrux-secrets = { version = "=0.0.9", default-features = false }
 subtle = { version = "=2.6.1", default-features = false }
+slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"] }
 argon2 = { version = "=0.6.0", default-features = false, features = ["zeroize"] }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 aes = { version = "=0.8.4", default-features = false, features = ["zeroize"] }
@@ -94,6 +95,15 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.libcrux-sha3]
+opt-level = 3
+
+[profile.dev.package.slh-dsa]
+opt-level = 3
+
+[profile.dev.package.shake]
+opt-level = 3
+
+[profile.dev.package.keccak]
 opt-level = 3
 
 [profile.dev.package.libcrux-sha2]
