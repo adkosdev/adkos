@@ -16,7 +16,7 @@ compile_error!("the kernel saves no vector state: build with --cfg chacha20_back
 
 pub const MAX_REQUEST: usize = 256;
 /// More words of stack than a draw takes, which `tests/wiped_stack.rs` checks:
-/// a debug build inlines nothing and takes over ten times as many.
+/// a debug build on the host, which runs the vector code, takes the most.
 const DRAWING_STACK: usize = if cfg!(debug_assertions) { 2048 } else { 512 };
 /// Jitter samples that pass the stuck test, each credited with 1/16 bit,
 /// that stand for 256 bits; under Miri, which hashes slowly, 16 bits.

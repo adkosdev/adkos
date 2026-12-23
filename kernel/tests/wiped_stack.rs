@@ -1,5 +1,5 @@
 //! `Pool::fill` wipes the stack where it drew random bytes, which may become
-//! keys: a thread with a fresh stack, all zeros, looks at the memory below it
+//! keys: a thread clears the stack below it, draws, and looks at that stack
 //! once the call returned.
 #![cfg(target_os = "linux")]
 
@@ -14,9 +14,9 @@ use adkos_kernel::random::{Pool, Sources};
 const LOOKED_AT: usize = 128 * 1024;
 /// Stack between the call and the look, more than the look itself uses.
 const APART: usize = 16 * 1024;
-/// The bytes that the wipe's own calls, below the stack it wipes, may leave
-/// in debug builds and in those that count coverage or watch for races.
-const WIPES_OWN: usize = 512;
+/// The bytes that the wipe's own calls may leave: more in debug builds, which
+/// call a function for each word.
+const WIPES_OWN: usize = if cfg!(debug_assertions) { 512 } else { 64 };
 
 struct Processor;
 
@@ -45,6 +45,16 @@ fn stack_below() -> io::Result<Vec<u8>> {
     Ok(stack)
 }
 
+/// Fills `levels` times [`APART`] bytes of the stack below with zeros.
+#[inline(never)]
+fn clear_below(levels: usize) {
+    let zeros = black_box([0_u8; APART]);
+    if let Some(left) = levels.checked_sub(1) {
+        clear_below(left);
+    }
+    black_box(&zeros);
+}
+
 /// Does `work` below [`APART`] bytes of stack that hold only zeros.
 #[inline(never)]
 fn apart<T>(work: impl FnOnce() -> T) -> T {
@@ -54,9 +64,10 @@ fn apart<T>(work: impl FnOnce() -> T) -> T {
     done
 }
 
-/// How many bytes `work` left on a stack that nothing used before.
+/// How many bytes `work` left on a stack that held only zeros.
 fn left_by(work: impl FnOnce() + Send + 'static) -> io::Result<usize> {
     let looks = move || {
+        clear_below(2 * LOOKED_AT / APART);
         apart(work);
         stack_below()
     };
@@ -85,7 +96,7 @@ fn a_draw_leaves_nothing_on_the_stack() {
 #[cfg_attr(miri, ignore = "reads its own memory through /proc")]
 fn what_is_not_wiped_is_seen() {
     let left = left_by(|| {
-        black_box([0xa7_u8; 2 * WIPES_OWN]);
+        black_box([0xa7_u8; 4096]);
     });
     assert!(left.expect("the stack can be read") > WIPES_OWN);
 }
