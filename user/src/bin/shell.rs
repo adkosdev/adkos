@@ -63,13 +63,13 @@ const SECTOR: u64 = adkos_protocols::block::SECTOR as u64;
 
 /// A buffer for a line typed at a secret prompt, wiped when dropped.
 fn secret_line() -> Secret<[u8; LINE]> {
-    Secret::new([0; LINE])
+    Secret::unfilled()
 }
 
 /// A buffer for a reply that may carry a secret (a recovery key, a code or
 /// an item's text), wiped when dropped.
 fn wiped_reply() -> Secret<[u8; MAX_MESSAGE]> {
-    Secret::new([0; MAX_MESSAGE])
+    Secret::unfilled()
 }
 
 struct Console {

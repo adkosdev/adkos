@@ -3043,7 +3043,7 @@ fn random<const N: usize>(tpm: &mut Option<Tpm>) -> Result<[u8; N], Failure> {
 
 /// A random secret, filled in place.
 fn random_secret<const N: usize>(tpm: &mut Option<Tpm>) -> Result<Secret<[u8; N]>, Failure> {
-    let mut secret = Secret::new([0; N]);
+    let mut secret = Secret::unfilled();
     fill_random(tpm, secret.expose_mut())?;
     Ok(secret)
 }
