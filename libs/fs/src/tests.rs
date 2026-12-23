@@ -941,35 +941,33 @@ fn a_replayed_mount_takes_its_name_key_from_the_genuine_superblock() {
     assert_eq!(fs.key, genuine);
 }
 
+/// Changes the journal of `disk`, its descriptor and the slots behind it,
+/// and signs it again with the checksum a commit would write.
+fn rewrite_journal(
+    disk: &mut Disk,
+    change: impl FnOnce(&mut [u8; super::DESCRIPTOR], &mut [[u8; BLOCK]]),
+) {
+    let (parts, slots) =
+        disk.blocks[1..].split_at_mut(usize::try_from(super::DESCRIPTORS).unwrap());
+    let mut descriptor: [u8; super::DESCRIPTOR] = parts.concat().try_into().unwrap();
+    change(&mut descriptor, slots);
+    descriptor[20..24].fill(0);
+    let count = super::word::<16, _>(&descriptor) as usize;
+    let sum = super::journal::checksum(&descriptor, slots[..count].iter());
+    descriptor[20..24].copy_from_slice(&sum.to_le_bytes());
+    parts.copy_from_slice(descriptor.as_chunks().0);
+}
+
 #[test]
 fn a_journal_with_a_second_superblock_is_not_replayed() {
     let mut disk = uncleared_journal();
-    let mut descriptor = [0; super::DESCRIPTOR];
-    for (part, block) in descriptor
-        .as_chunks_mut::<BLOCK>()
-        .0
-        .iter_mut()
-        .zip(&disk.blocks[1..])
-    {
-        part.copy_from_slice(block);
-    }
-    let count = super::word::<16, _>(&descriptor) as usize;
-    let at = super::DESCRIPTOR_HEADER + 8 * count;
-    descriptor[at..at + 8].fill(0);
-    descriptor[16..20].copy_from_slice(&u32::try_from(count + 1).unwrap().to_le_bytes());
-    let data = 1 + usize::try_from(super::DESCRIPTORS).unwrap();
-    disk.blocks[data + count] = [0x77; BLOCK];
-    descriptor[20..24].fill(0);
-    let sum = super::journal::checksum(&descriptor, disk.blocks[data..=data + count].iter());
-    descriptor[20..24].copy_from_slice(&sum.to_le_bytes());
-    for (part, block) in descriptor
-        .as_chunks::<BLOCK>()
-        .0
-        .iter()
-        .zip(&mut disk.blocks[1..])
-    {
-        block.copy_from_slice(part);
-    }
+    rewrite_journal(&mut disk, |descriptor, slots| {
+        let count = super::word::<16, _>(descriptor) as usize;
+        let at = super::DESCRIPTOR_HEADER + 8 * count;
+        descriptor[at..at + 8].fill(0);
+        descriptor[16..20].copy_from_slice(&u32::try_from(count + 1).unwrap().to_le_bytes());
+        slots[count] = [0x77; BLOCK];
+    });
     let fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
     assert!(!fs.recovered());
     drop(fs);
@@ -1755,42 +1753,119 @@ fn a_disk_that_refuses_writes_during_a_removal_leaves_the_volume_read_only() {
     }
 }
 
-/// The removal of a file of many extents leaves an orphan first; when the
-/// disk cannot be read as the next change removes it, the one after does.
-#[test]
-fn an_orphan_that_could_not_be_removed_is_by_the_next_change() {
+/// A disk that stopped taking writes just as the removal of `/f` landed in
+/// the journal, so that the volume owes the removal of its orphan too: a
+/// file of many extents is unlinked first and freed by later commits.
+fn owing_an_orphan(sealed: bool) -> Refusing {
     let mut base = disk(1024);
-    let mut fs = Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap();
+    let mut fs = if sealed {
+        Fs::format_sealed(&mut base, 1024, [1; 16], SEAL).unwrap()
+    } else {
+        Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap()
+    };
     let file = fs.create("/f", Kind::File).unwrap();
     for at in 0..=super::INLINE as u64 {
-        fs.write_at(file, at.strict_mul(2 * BLOCK as u64), b"x")
+        fs.write_at(file, at.strict_mul(BLOCK as u64).strict_mul(2), b"x")
             .unwrap();
     }
     drop(fs);
-    let mut orphans_left = 0_usize;
-    for takes in (0..40).step_by(scaled(1, 3)) {
-        let mut refusing = Refusing {
+    (0..40)
+        .map(|takes| Refusing {
             disk: base.clone(),
             takes,
             refused: 0,
             unreadable: false,
-        };
-        let mut fs = mount_as(&mut refusing, false).unwrap();
-        if fs.remove("/f").is_ok() {
-            break;
+        })
+        .find(|refusing| {
+            let mut tried = Refusing {
+                disk: base.clone(),
+                ..*refusing
+            };
+            let mut fs = mount_as(&mut tried, sealed).unwrap();
+            fs.remove("/f").is_err() && fs.lookup("/f").is_err() && fs.orphans() != Ok(0)
+        })
+        .expect("a removal that leaves an orphan")
+}
+
+/// When the disk cannot be read as a change removes the orphan, the next
+/// change does.
+#[test]
+fn an_orphan_that_could_not_be_removed_is_by_the_next_change() {
+    let mut refusing = owing_an_orphan(false);
+    let mut fs = mount_as(&mut refusing, false).unwrap();
+    assert_eq!(fs.remove("/f"), Err(Error::Device));
+    assert_eq!(fs.lookup("/f").err(), Some(Error::NotFound));
+    fs.device_mut().takes = usize::MAX;
+    fs.device_mut().unreadable = true;
+    assert_eq!(fs.create("/g", Kind::File), Err(Error::Device));
+    fs.device_mut().unreadable = false;
+    fs.create("/g", Kind::File).unwrap();
+    assert_eq!(fs.orphans(), Ok(0));
+}
+
+/// When the disk refuses writes again at any step of the change that
+/// removes the orphan, the volume recovers again before it changes.
+#[test]
+fn a_removal_of_an_orphan_that_fails_is_recovered() {
+    for &sealed in KINDS {
+        let owing = owing_an_orphan(sealed);
+        for takes in (0..).step_by(scaled(1, 7)) {
+            let mut refusing = Refusing {
+                disk: owing.disk.clone(),
+                ..owing
+            };
+            let mut fs = mount_as(&mut refusing, sealed).unwrap();
+            assert_eq!(fs.remove("/f"), Err(Error::Device));
+            assert_eq!(fs.lookup("/f").err(), Some(Error::NotFound));
+            fs.device_mut().takes = takes;
+            let made = fs.create("/g", Kind::File).is_ok();
+            fs.device_mut().takes = usize::MAX;
+            fs.create("/h", Kind::File).unwrap();
+            assert_eq!(fs.orphans(), Ok(0), "sealed={sealed} takes={takes}");
+            drop(fs);
+            let mut fs = mount_as(&mut refusing, sealed).unwrap();
+            assert!(fs.lookup("/h").is_ok(), "sealed={sealed} takes={takes}");
+            if made {
+                break;
+            }
         }
-        if fs.lookup("/f").is_ok() || fs.orphans() == Ok(0) {
-            continue;
-        }
-        orphans_left += 1;
-        fs.device_mut().takes = usize::MAX;
-        fs.device_mut().unreadable = true;
-        assert_eq!(fs.create("/g", Kind::File), Err(Error::Device));
-        fs.device_mut().unreadable = false;
-        fs.create("/g", Kind::File).unwrap();
-        assert_eq!(fs.orphans(), Ok(0), "takes={takes}");
     }
-    assert!(orphans_left > 0, "no removal left an orphan");
+}
+
+/// A plain journal that no commit wrote, as its blocks are out of order or
+/// one is there twice, is not replayed.
+#[test]
+fn a_plain_journal_out_of_order_is_not_replayed() {
+    let mut base = disk(1024);
+    drop(Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap());
+    let mut device = LastWrite {
+        disk: &mut base,
+        before: None,
+    };
+    let mut fs = Fs::mount(&mut device).unwrap();
+    fs.create("/f", Kind::File).unwrap();
+    drop(fs);
+    let (block, before) = device.before.unwrap();
+    base.blocks[block] = before;
+    let replays = |change: fn(&mut [[u8; 8]], &mut [[u8; BLOCK]])| {
+        let mut disk = base.clone();
+        rewrite_journal(&mut disk, |descriptor, slots| {
+            change(
+                descriptor[super::DESCRIPTOR_HEADER..].as_chunks_mut().0,
+                slots,
+            );
+        });
+        Fs::mount(&mut disk).unwrap().recovered()
+    };
+    assert!(replays(|_, _| {}));
+    assert!(!replays(|homes, slots| {
+        homes.swap(0, 1);
+        slots.swap(0, 1);
+    }));
+    assert!(!replays(|homes, slots| {
+        homes[1] = homes[0];
+        slots[1] = slots[0];
+    }));
 }
 
 /// A volume whose journal holds a commit the disk will not take home does

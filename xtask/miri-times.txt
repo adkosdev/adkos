@@ -34,7 +34,6 @@
 169 adkos-fs tests::a_crash_while_replacing_a_large_file_keeps_one_version
 390 adkos-fs tests::a_damaged_geometry_stops_replay_before_it_writes
 351 adkos-fs tests::a_damaged_superblock_and_journal_stop_the_mount_before_it_writes
-494 adkos-fs tests::a_disk_that_keeps_failing_keeps_the_volume_failed
 320 adkos-fs tests::a_disk_that_refuses_the_replay_does_not_mount
 400 adkos-fs tests::a_failed_write_cannot_replay_an_older_journal_into_force
 266 adkos-fs tests::a_failed_write_cannot_roll_a_sealed_volume_back

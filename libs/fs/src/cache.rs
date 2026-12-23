@@ -5,7 +5,7 @@
 //!
 //! Attack: `fuzz fs_image`, `fuzz serve_file`
 
-use super::{BLOCK, BLOCK_BYTES, Device, Error, Fs, Health, PAGE_BLOCKS, PAGES, Page, Result};
+use super::{BLOCK, BLOCK_BYTES, Device, Error, Fs, PAGE_BLOCKS, PAGES, Page, Result};
 
 const PAGE_SPAN: u64 = PAGE_BLOCKS as u64;
 
@@ -96,7 +96,6 @@ impl<D: Device> Fs<D> {
         if self.device.flush() {
             Ok(())
         } else {
-            self.health = Health::Failed;
             Err(Error::Device)
         }
     }
