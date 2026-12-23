@@ -119,7 +119,9 @@ which replaces `adkos-crypt4` and `adkos-slots-1`.
   epoch and its header generation, `users` changes nothing in the TPM but the
   tries it counts (no revocation bit set, no count reset), seals nothing,
   writes no header and lends the machine secret to no account, except in
-  memory to read [an older disk](#an-older-disk).
+  memory to read [an older disk](#an-older-disk). The only exceptions are the
+  first setup and [a new TPM](#sealing-to-the-tpm), which must define the boot
+  counter first.
 - **Bounds.** A reader refuses a header whose copy length, file system start,
   block size or length differ from the values above or do not fit the
   partition, before it uses them. What it reads before the MAC checks is used
@@ -291,7 +293,18 @@ records.
 **A new or cleared TPM.** With a slot of kind 14 the phrase gives `M` back, so
 `users` seals every slot to the new TPM and nobody else has to do anything.
 Without one the recovery code makes a new `M` with one slot, and the other
-users prove themselves with their own recovery key, as today.
+users prove themselves with their own recovery key, as today. The TPM is new
+when its primary is not the one record 12 names; then:
+
+- Its boot counter, if it has one, says nothing about this disk. Once the
+  phrase or the recovery code has opened the volume, `users` defines the
+  counter again, `files` checks the header generation, records the counter's
+  value as the epoch and flushes, and only then are the slots sealed and the
+  header written. A power loss before that header repeats all of it. The
+  person is told that an older copy of the disk cannot be noticed this once.
+- Record 6 is not compared, since another board measures another boot, but
+  written again; the boot options and the mode are still checked.
+- Record 11 is dropped, as it holds the other TPM's value.
 
 **The release this volume has seen.** Record 13 holds the key list version and
 the security floor (`u64` each) of the highest release that opened the volume,
@@ -348,7 +361,11 @@ also needs one bit of a set-only TPM index (`TPM_NT_BITS`) to be clear.
   give whoever knows `M` every slot. The other slots are dropped, and each
   person or server adds theirs again once somebody has opened the disk. With a
   new `M`, an account is bound to it when its user next proves themselves with
-  their recovery key.
+  their recovery key. The Secure Boot key is made again too (records 7 and 9
+  and the TPM's object), since its auth value comes from the volume key and an
+  old blob would still write the indexes; the release and revocation indexes
+  are defined again for it, every slot is sealed to them, and the machine's
+  [enrolment](secure-boot.md#enrolment) is done again.
 
 ## An older disk
 
@@ -421,7 +438,10 @@ prompt clears it too). Today `users` sets a random one and forgets it
 
 ## Resetting the machine
 
-A reset of the machine overwrites both copies of the header with zeros and
+A reset of the machine first sets the TPM's lockout auth back to empty, when
+`M` is at hand to open record 11, so the next setup can keep a new one; a setup
+over a volume it cannot open says that only clearing the TPM from the firmware
+gives that back. It then overwrites both copies of the header with zeros and
 flushes, removes the revocation index from the TPM, and asks the disk to discard every block and, where it offers it, to
 sanitize itself. The volume key and `M` then exist nowhere on the machine, so
 neither the phrase nor a recovery key opens what the disk may still hold. A

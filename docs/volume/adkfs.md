@@ -287,7 +287,7 @@ its own number, like any other.
   transaction, and the free blocks its replay needs exist. A block the replay
   will have to choose itself (a directory's leaf, further extents, the inode
   file growing) counts as if it fell in a group of its own, with its whole
-  tree path, because another release may choose differently. Otherwise, or when the log is full, a block commit comes first.
+  tree path, that group's bitmap and the bitmap's leaf, because another release may choose differently. Otherwise, or when the log is full, a block commit comes first.
   So the change from the log to the tree is always a single commit, and a power
   loss in it leaves the log or its result, never part of it. A change that does
   not fit in one log block is a block commit.

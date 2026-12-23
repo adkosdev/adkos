@@ -26,10 +26,14 @@ Authority over a machine is not an account. It has three parts:
 Losing the phrase costs no data: users keep their accounts and files, and an
 active owner can make a new phrase.
 
-Erasing follows Apple and Android: removing an account or resetting the
-machine destroys a key held in the TPM, rather than overwriting data, which
-flash storage cannot do reliably. A reset also overwrites both copies of the
-disk's header and asks the disk to discard its blocks, since the phrase and
+Erasing follows Apple and Android: it destroys keys rather than overwriting
+data, which flash storage cannot do reliably. Removing an account revokes its
+disk slot, if it has one, and frees and discards its wrapped keys; a copy of
+the disk made before still opens with the phrase and that account's recovery
+key or password. A reset removes the TPM index that every seal needs,
+overwrites both copies of the disk's header
+([the final volume](volume.md#resetting-the-machine)) and asks the disk to
+discard its blocks, since the phrase and
 the users' recovery keys work without the TPM: they recover a machine whose
 board or TPM broke, and would open the old data too if the header were still
 there. So after a reset nothing opens what is left on the disk, the phrase
@@ -49,8 +53,7 @@ without a limit, or open an account with its recovery key.
   later step accepts part of it, since a few words carry too few bits and
   checking them would mean storing hints.
 - Its 256 bits are the disk's recovery code written as words: the `Recovery`
-  slot takes them as it takes today's hexadecimal code, so the disk format
-  does not change, and disks set up before keep their hexadecimal code.
+  slot takes them as it takes today's hexadecimal code.
   HKDF-SHA-512 derives the rest, each under its own domain string:
   1. the **device key**, ML-DSA-65 + Ed25519 + SLH-DSA-SHAKE-192s generated
      from seeds (FIPS 204 and 205), of which the machine keeps only the public
