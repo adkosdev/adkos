@@ -18,7 +18,7 @@ const THIS_CHECK: &str = "xtask/src/secrets.rs";
 const GROUP_CHECK: &str = "xtask/src/raw_bytes.rs";
 
 /// Files still holding a secret in `Zeroizing`, each allowing the lint once.
-const NOT_YET_MOVED: &[&str] = &["user/src/bin/shell.rs", "user/src/bin/users.rs"];
+const NOT_YET_MOVED: &[&str] = &["user/src/bin/shell.rs"];
 
 /// Files that keep `Zeroizing` for good, each allowing the lint once: the
 /// kernel's message copies, which it wipes but never reads as secrets.
@@ -105,14 +105,14 @@ mod tests {
     #[test]
     fn the_lint_may_be_named_only_where_it_is_allowed() {
         let allowing = format!("#![allow(clippy::{LINT}s, reason = \"moving\")]");
-        assert!(keeps_the_rule("user/src/bin/users.rs", &allowing));
+        assert!(keeps_the_rule("user/src/bin/shell.rs", &allowing));
         assert!(!keeps_the_rule("libs/vault/src/lib.rs", &allowing));
         assert!(!keeps_the_rule(
-            "user/src/bin/users.rs",
+            "user/src/bin/shell.rs",
             &format!("{allowing}\n{allowing}")
         ));
         assert!(!keeps_the_rule(
-            "user/src/bin/users.rs",
+            "user/src/bin/shell.rs",
             &format!("{allowing}\n#[allow({group})]", group = "warnings")
         ));
     }

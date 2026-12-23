@@ -156,7 +156,8 @@ commands:
   limits-mutants
              double each tested limit of docs/limits.md in turn; fails if its
              tests still pass, fail without the mutant, run no test, or if a
-             mutant does not build
+             mutant does not build; `limits-mutants --since <rev>` doubles
+             only the limits that the changes since the merge base touch
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -312,6 +313,7 @@ fn check_options(command: Option<&str>, options: &[String]) -> Result {
                 | "report"
                 | "age"
                 | "limits"
+                | "limits-mutants"
                 | "chaos"
                 | "bench"
                 | "miri-times"
@@ -367,7 +369,10 @@ fn execute(args: &[String]) -> Result {
         Some("limits") if options.is_empty() => limits::check(&build::workspace()),
         Some("limits") => limits::check_since(&build::workspace(), since(options, "limits")?),
         Some("limits-long") => limits_long(),
-        Some("limits-mutants") => limit_mutants::run(&build::workspace()),
+        Some("limits-mutants") if options.is_empty() => limit_mutants::run(&build::workspace()),
+        Some("limits-mutants") => {
+            limit_mutants::run_since(&build::workspace(), since(options, "limits-mutants")?)
+        }
         Some("attack-map") if options.iter().any(|option| option == "--report") => {
             attack_map::report(&build::workspace())
         }
