@@ -5,7 +5,10 @@
 //! for each target beside its history, and fails when the edges reached and
 //! their share of the whole both fall clearly below the night before. Edges
 //! alone also fall when code is removed, and the share alone when code the
-//! target does not reach is added. The corpus only grows, so a fall of both
+//! target does not reach is added. Removing much of the code a target covers
+//! best can still trip both; and a target that no longer calls part of its
+//! code, which then leaves the program, can lose edges and keep its share, so
+//! that loss is left to the review of the change. The corpus only grows, so a fall of both
 //! means the target or the code it attacks changed; the night after compares
 //! with the new numbers.
 
@@ -131,6 +134,7 @@ mod tests {
         assert_eq!(load(&file).unwrap(), kept);
         fs::remove_file(&file).unwrap();
         assert!(load(&file).unwrap().is_empty());
+        assert!(parse("fs_image\t1755\n").is_empty());
     }
 
     #[test]

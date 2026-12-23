@@ -189,8 +189,10 @@ under KASAN, the long property tests, the long limit tests and the limit
 mutants of [limits](limits.md), then runs cargo mutants over the files listed
 in `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer or KASAN
 report, an undetected mutant (of the code or of a limit) or a timeout. It also goes red when a fuzz
-target reaches a tenth fewer code edges than the night before, and a tenth
-less of the edges it has, so that removing code is no fall: libFuzzer
+target reaches a tenth fewer code edges than the night before and its
+share of the edges it has also drops by a tenth, since removing code lowers
+the edges alone. A target that stops calling part of its code can lose edges
+and keep its share; only the review sees that. libFuzzer
 reports both for each run, and the night keeps them in
 `target/nightly/fuzz-coverage.tsv`, cached from night to night, also after a night that failed. The
 corpus only grows, so a fall means the target or the code it attacks

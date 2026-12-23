@@ -1088,7 +1088,9 @@ impl FuzzJob<'_> {
                 .arg(format!("-timeout={FUZZ_INPUT_SECONDS}"));
             let edges = run_reading_edges(&mut fuzz)
                 .map_err(|error| with_fuzz_hint(error.as_ref(), self.toolchain))?;
-            let edges = edges.ok_or_else(|| format!("{target} reported no code edges"))?;
+            let edges = edges.ok_or_else(|| {
+                format!("{target} did not report the code edges it reached and has")
+            })?;
             self.coverage
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
