@@ -138,6 +138,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             "adkos: protections nx=on smep=on smap=on umip=on",
         )
     }),
+    (
+        "keeps_no_registers_in_the_entry_pages",
+        keeps_no_registers_in_the_entry_pages,
+    ),
     ("keeps_smt_siblings_offline", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -1124,6 +1128,88 @@ fn isolates_on_meltdown(speculation: &str, meltdown: bool) -> Result {
         );
     }
     Ok(())
+}
+
+/// How often the machine is stopped to look at its entry stack, and how many
+/// of those looks must find the CPU as expected.
+const ENTRY_LOOKS: usize = 200;
+const ENTRY_LOOKS_EXPECTED: usize = 3;
+
+/// The entry stack, which every process on a CPU open to Meltdown can read,
+/// is empty while the CPU idles in the kernel, and holds only the frame of
+/// its last return while a program runs.
+fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-cpu", MELTDOWN_CPU)
+        .boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.expect("says shell ready")?;
+    finds_no_registers(&session, false)?;
+    session.type_serial("run fault 5\r")?;
+    finds_no_registers(&session, true)
+}
+
+/// Looks at the entry stack until enough looks found the CPU in user mode or
+/// idle in the kernel, as asked. A look that finds the kernel with a frame
+/// there may have stopped a stub halfway, so it counts for neither.
+fn finds_no_registers(session: &Session, user_mode: bool) -> Result {
+    let mut found = 0;
+    for _ in 0..ENTRY_LOOKS {
+        let (in_user_mode, words) = entry_stack(session)?;
+        let (below, frame) = words.split_at(words.len().saturating_sub(FRAME_WORDS));
+        let halfway = !in_user_mode && frame.iter().any(|&word| word != 0);
+        if !halfway && let Some(place) = below.iter().rposition(|&word| word != 0) {
+            return Err(format!("entry stack word {place} is left, user={in_user_mode}").into());
+        }
+        found += usize::from(!halfway && in_user_mode == user_mode);
+        if found == ENTRY_LOOKS_EXPECTED {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(37));
+    }
+    Err(format!("{found} looks of {ENTRY_LOOKS} were as expected, user={user_mode}").into())
+}
+
+/// The words of the frame that `iretq` reads.
+const FRAME_WORDS: usize = 5;
+
+/// Whether the stopped CPU was in user mode, and its entry stack up to the
+/// address where the task state starts it.
+fn entry_stack(session: &Session) -> Result<(bool, Vec<u64>)> {
+    session.monitor("stop")?;
+    let registers = session.monitor("info registers")?;
+    let task_state = registers
+        .split("TR =")
+        .nth(1)
+        .and_then(|rest| u64::from_str_radix(rest.split_whitespace().nth(1)?, 16).ok())
+        .ok_or("info registers shows no task state")?;
+    let top = *guest_words(session, task_state + 4, 1)?
+        .first()
+        .ok_or("the task state has no entry stack")?;
+    let bottom = top & !4095;
+    let words = guest_words(session, bottom, (top - bottom) / 8)?;
+    session.monitor("cont")?;
+    Ok((registers.contains("CPL=3"), words))
+}
+
+/// The `count` words of the guest from the virtual `address`.
+fn guest_words(session: &Session, address: u64, count: u64) -> Result<Vec<u64>> {
+    let shown = session.monitor(&format!("x /{count}gx {address:#x}"))?;
+    let words: Vec<_> = shown
+        .lines()
+        .filter_map(|line| line.split_once(": 0x"))
+        .flat_map(|(_, words)| words.split_whitespace())
+        .filter_map(|word| u64::from_str_radix(word.trim_start_matches("0x"), 16).ok())
+        .collect();
+    if words.len() as u64 == count {
+        Ok(words)
+    } else {
+        Err(format!(
+            "the monitor shows {} of {count} words: {shown}",
+            words.len()
+        )
+        .into())
+    }
 }
 
 /// Every IOMMU unit the kernel found was already translating through the loader's tables.
