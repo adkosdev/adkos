@@ -9,6 +9,7 @@
 use adkos_sign::Sha512;
 use chacha20::ChaCha20Rng;
 use chacha20::rand_core::{Rng, SeedableRng};
+use zeroize::Zeroize;
 
 #[cfg(all(target_os = "none", not(chacha20_backend = "soft")))]
 compile_error!("the kernel saves no vector state: build with --cfg chacha20_backend=\"soft\"");
@@ -43,6 +44,7 @@ enum Source {
     Seed = 1,
     Random = 2,
     Jitter = 3,
+    Other = 4,
 }
 
 /// Inputs are hashed into two SHA-512 pools, as in Fortuna. CPU words rekey
@@ -100,6 +102,24 @@ impl Pool {
         for _ in 0..samples {
             self.add_jitter(sources.jitter());
         }
+    }
+
+    /// Hashes in `bytes` from elsewhere, as the TPM's, with the jitter. The
+    /// first rekey takes them, so whoever knows the CPU's words cannot follow
+    /// it, but they earn no credit: a TPM sends its bytes over a bus that can
+    /// be watched.
+    pub fn mix(&mut self, bytes: &[u8; 32]) {
+        self.jitter.update(&[Source::Other as u8]);
+        self.jitter.update(bytes);
+    }
+
+    /// Mixes in 32 bytes drawn from `other`, once that pool is seeded.
+    pub fn mix_from(&mut self, other: &mut Self) {
+        let mut bytes = [0; 32];
+        if other.fill(&mut bytes) {
+            self.mix(&bytes);
+        }
+        bytes.zeroize();
     }
 
     /// Fills `out`, or returns false without touching it while no strong
@@ -301,6 +321,39 @@ mod tests {
             assert_eq!(draw(&mut pool, &mut sources), None);
         }
         assert!((0..2).any(|_| draw(&mut pool, &mut sources).is_some()));
+    }
+
+    #[test]
+    fn mixed_bytes_change_the_first_output_but_never_seed() {
+        let first = |bytes: Option<[u8; 32]>| {
+            let mut pool = Pool::new();
+            if let Some(bytes) = bytes {
+                pool.mix(&bytes);
+            }
+            assert!(!pool.fill(&mut [0; 8]));
+            draw(&mut pool, &mut cpu(Some(1), Some(2))).unwrap()
+        };
+        let outputs = [first(None), first(Some([1; 32])), first(Some([2; 32]))];
+        assert_ne!(outputs[0], outputs[1]);
+        assert_ne!(outputs[0], outputs[2]);
+        assert_ne!(outputs[1], outputs[2]);
+    }
+
+    #[test]
+    fn a_pool_passes_on_what_was_mixed_into_it_once_seeded() {
+        let first = |bytes: [u8; 32], seeded: bool| {
+            let mut layout = Pool::new();
+            layout.mix(&bytes);
+            if seeded {
+                layout.harvest(&mut cpu(Some(1), Some(2)));
+            }
+            let mut pool = Pool::new();
+            pool.mix_from(&mut layout);
+            draw(&mut pool, &mut cpu(Some(1), Some(2))).unwrap()
+        };
+        let alone = draw(&mut Pool::new(), &mut cpu(Some(1), Some(2))).unwrap();
+        assert_ne!(first([1; 32], true), first([2; 32], true));
+        assert_eq!(first([1; 32], false), alone);
     }
 
     #[test]

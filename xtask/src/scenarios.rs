@@ -4128,6 +4128,20 @@ fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String>
         .ok_or_else(|| format!("no code in {line:?}").into())
 }
 
+/// The loader measures into the TPM and draws random bytes from it, which
+/// reach the kernel.
+fn uses_the_tpm_at_boot(session: &mut Session) -> Result {
+    for line in [
+        "adkos-boot: release index measured into pcr 14",
+        "adkos-boot: signing key measured into pcr 12",
+        "adkos-boot: random bytes for the kernel tpm=yes",
+        "adkos: random bytes from the loader=yes",
+    ] {
+        session.sees(line)?;
+    }
+    Ok(())
+}
+
 fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -4135,8 +4149,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     let machine = Machine::new(esp.to_path_buf()).tpm();
     let disk = machine.disk();
     let mut session = machine.boot()?;
-    session.sees("adkos-boot: release index measured into pcr 14")?;
-    session.sees("adkos-boot: signing key measured into pcr 12")?;
+    uses_the_tpm_at_boot(&mut session)?;
     let (_, code) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users sealed bank=sha384 aes=256")?;
     session.reject("users tpm unverified")?;
