@@ -7,7 +7,8 @@ encrypted volume: its header, cipher suite, key slots and what it keeps for
 the TPM. [The file system](volume/adkfs.md) fixes the `adkfs` blocks inside it
 and their journal.
 
-Nothing here is built yet; today's format 6 is described in
+Only the [header](#the-header), without the body of its slots, is built, in
+`libs/vault`, and no service uses it yet; today's format 6 is described in
 [boot](boot/services.md#file-system), its header in
 [boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) and their limits in
 [Known debt](debt.md#known-debt). One change of format brings everything
