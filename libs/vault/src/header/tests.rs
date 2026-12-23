@@ -236,6 +236,15 @@ fn an_older_copy_never_replaces_a_newer_one_this_release_refuses() {
 
 #[test]
 fn a_value_against_the_format_is_refused() {
+    let bytes = stored(&header());
+    let refused_at = |at: usize, value| {
+        let mut changed = bytes.clone();
+        changed[at] = value;
+        let hashed = changed.len() - CHECKSUM;
+        let checksum = sha384(&changed[..hashed]);
+        changed[hashed..].copy_from_slice(&checksum);
+        refused(&changed)
+    };
     for (at, value) in [
         (30, 2),
         (31, 1),
@@ -258,11 +267,13 @@ fn a_value_against_the_format_is_refused() {
         (140, 0),
         (140, 2),
     ] {
-        let bytes = forged(&header(), |bytes| bytes[at] = value);
-        assert_eq!(refused(&bytes), Refused::Invalid, "byte {at} at {value}");
+        assert_eq!(
+            refused_at(at, value),
+            Refused::Invalid,
+            "byte {at} at {value}"
+        );
     }
-    let suite = forged(&header(), |bytes| bytes[28] = 0);
-    assert_eq!(refused(&suite), Refused::Unsupported);
+    assert_eq!(refused_at(28, 0), Refused::Unsupported);
 }
 
 #[test]
