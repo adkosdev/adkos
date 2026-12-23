@@ -1,6 +1,8 @@
 //! The workflows under `.github/workflows/` hold no secret and ask for no
 //! permission beyond reading the code, so a key cannot be slipped into CI
-//! unseen. The only extra permissions are those in `EXTRA_PERMISSIONS`.
+//! unseen. The only extra permissions are those in `EXTRA_PERMISSIONS`, and
+//! a permission to write is granted to the job that writes, never to the
+//! whole workflow.
 //! Every download they or their scripts start goes through
 //! `.github/scripts/retry.sh`, so a reset connection fails no job. No test
 //! runs again when it fails: a test that passes on a second run is
@@ -337,6 +339,30 @@ fn sets_top_permissions(text: &str) -> bool {
     text.lines().any(|line| line.starts_with("permissions:"))
 }
 
+/// The permissions `text` grants to the whole workflow, one `scope: level`
+/// each; a whole-token grant such as `read-all` comes as it is.
+fn top_permissions(text: &str) -> Vec<String> {
+    let mut granted = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let content = line.split('#').next().unwrap_or_default().trim_end();
+        if content.trim().is_empty() {
+            continue;
+        }
+        if !content.starts_with(' ') {
+            inside = false;
+            match content.strip_prefix("permissions:").map(str::trim) {
+                Some("") => inside = true,
+                Some(whole) => granted.push(whole.to_owned()),
+                None => {}
+            }
+        } else if inside {
+            granted.push(content.trim().to_owned());
+        }
+    }
+    granted
+}
+
 /// Whether `text` names the `secrets` context in any spelling: GitHub reads
 /// `Secrets.X`, `secrets['X']`, `toJSON(secrets)` and `secrets: inherit` alike.
 fn names_secrets(text: &str) -> bool {
@@ -462,6 +488,28 @@ fn every_workflow_only_reads_the_code_unless_listed() {
             "{name} no longer asks for `{permission}`; drop it from EXTRA_PERMISSIONS"
         );
     }
+}
+
+#[test]
+fn only_jobs_ask_to_write() {
+    for (name, text) in workflows() {
+        for permission in top_permissions(&text) {
+            assert!(
+                !permission.ends_with("write") && permission != "write-all",
+                "{name} grants `{permission}` to the whole workflow; grant it to the job that writes"
+            );
+        }
+    }
+}
+
+#[test]
+fn top_permissions_leave_out_those_of_jobs() {
+    let text = "permissions:\n  contents: read # why\n\njobs:\n  a:\n    permissions:\n      id-token: write\n";
+    assert_eq!(top_permissions(text), ["contents: read"]);
+    assert_eq!(
+        top_permissions("permissions: write-all\njobs: {}\n"),
+        ["write-all"]
+    );
 }
 
 #[test]

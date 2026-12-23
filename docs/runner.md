@@ -227,8 +227,9 @@ request could run its own code on that machine.
   no credentials in the checkout and use no secrets. `ci-fast` may also read
   issues, to see the merge freeze. A host test (`xtask/src/workflows.rs`) fails
   if a workflow names `secrets` in any form, sets no top-level permissions,
-  writes `permissions` in a form it cannot read, or asks for a permission not
-  listed there with its reason.
+  writes `permissions` in a form it cannot read, asks for a permission not
+  listed there with its reason, or grants a permission to write to the whole
+  workflow instead of to the job that writes.
 - `sources` may write releases: on each change of a lock file in `main` it
   uploads every crates.io package that a lock file of `main` has named and
   that is not kept yet, as the `.crate` checked against the lock's SHA-256,
