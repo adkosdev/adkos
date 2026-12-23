@@ -25,7 +25,7 @@ pub fn p256_public(secret: &[u8; 32]) -> Option<[u8; 64]> {
 /// range or `peer` (`x || y`, big-endian) is not a point on the curve.
 #[must_use]
 pub fn p256_shared(secret: &[u8; 32], peer: &[u8; 64]) -> Option<[u8; 32]> {
-    let mut point = Secret::new([0; 64]);
+    let mut point = Secret::unfilled();
     P256::derive_ecdh(point.expose_mut(), peer, secret).ok()?;
     point.expose().first_chunk().copied()
 }

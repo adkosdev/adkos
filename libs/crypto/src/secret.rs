@@ -57,6 +57,17 @@ impl<T: Zeroize> Secret<T> {
     }
 }
 
+impl<const N: usize> Secret<[u8; N]> {
+    /// Zeros for the code that fills them in place before any use, such as
+    /// a key about to be derived or drawn. The code scanner takes what this
+    /// returns for no constant (`.github/codeql/extensions`), so a secret
+    /// meant to stay a constant is made with [`Secret::new`] instead.
+    #[must_use]
+    pub const fn unfilled() -> Self {
+        Self([0; N])
+    }
+}
+
 impl<T: Zeroize> Drop for Secret<T> {
     fn drop(&mut self) {
         self.0.zeroize();

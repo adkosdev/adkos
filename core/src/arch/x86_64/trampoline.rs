@@ -107,8 +107,9 @@ pub unsafe fn set_thread_top(cpu: usize, stack_top: u64) {
 /// header names one (moving to CR3 serializes, so nothing runs ahead with
 /// the user root), then copies every word between `rsp` and the header to
 /// the thread's kernel stack, 16 bytes below its aligned top (where
-/// `set_thread_top` keeps the header address for `return_to_user!`), and
-/// switches to it. Keeps every register and changes only the flags.
+/// `set_thread_top` keeps the header address for `return_to_user!`), zeroes
+/// them, since Meltdown can read the entry stack of every CPU, and switches
+/// to it. Keeps every register and changes only the flags.
 macro_rules! enter_from_user {
     ($cs:literal) => {
         concat!(
@@ -133,6 +134,7 @@ macro_rules! enter_from_user {
             $cs,
             " + 48) / 8\n",
             "mov rcx, [rsp + adkos_copied]\n",
+            "mov qword ptr [rsp + adkos_copied], 0\n",
             "mov [rax - 16 - (",
             $cs,
             " + 48) + adkos_copied], rcx\n",
@@ -151,9 +153,9 @@ pub(super) use enter_from_user;
 
 /// Returns from the interrupt frame at `rsp`. To user mode it first copies
 /// the frame back to the entry stack whose header address sits right above
-/// it, switches to that stack and loads the user root if the header names
-/// one. Then it runs `exit_barrier!`, last, so no
-/// kernel stack is read after the buffer clear.
+/// it, switches to that stack, loads the user root if the header names one and
+/// zeroes the two registers it kept there. Then it runs `exit_barrier!`, last,
+/// so no kernel stack is read after the buffer clear.
 macro_rules! return_to_user {
     () => {
         concat!(
@@ -180,6 +182,8 @@ macro_rules! return_to_user {
             "16:\n",
             "pop rcx\n",
             "pop rax\n",
+            "mov qword ptr [rsp - 8], 0\n",
+            "mov qword ptr [rsp - 16], 0\n",
             "17:\n",
             super::speculation::exit_barrier!(),
             "\niretq",

@@ -771,11 +771,11 @@ const REPORTS_COUNT: u32 = 16;
 const SELFTEST_TPM: u32 = 32;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
-/// Set in the argument of `xhci`, `net`, `display`, `nvme` and `ahci`, above
-/// their interrupt count, in test mode: `xhci` is then handed a channel to
-/// serve the reports zone of a USB stick on, `net` asks for an address at
-/// once, to check the network, `display` times its drawing, and `nvme` and
-/// `ahci` only show the IOMMU blocking their DMA.
+/// Set in the argument of `xhci`, `net`, `display`, `nvme`, `ahci` and
+/// `block`, above their interrupt count, in test mode: `xhci` is then handed
+/// a channel to serve the reports zone of a USB stick on, `net` asks for an
+/// address at once, to check the network, `display` times its drawing, and
+/// the disk drivers only show the IOMMU blocking their DMA.
 const TEST_MODE: u64 = 1 << 8;
 const MAX_BLOCKS: usize = 4;
 const VIRTIO: u16 = 0x1af4;
@@ -796,8 +796,9 @@ const AHCI_BAR: u8 = 0x24;
 /// The devices to drive, the number of disks and whether there is a network
 /// card. Test mode relaxes the DMA rules; it and a closed boot serve no
 /// disk, and turn the decoding and bus mastering of each one off, but for
-/// `NVMe` and AHCI disks, whose driver in test mode only shows the IOMMU
-/// blocking its DMA and never reads the disk.
+/// the disks whose driver in test mode only shows the IOMMU blocking its
+/// DMA and never reads the disk ([`proves_its_dma_blocked`]), unless their
+/// DMA goes around the IOMMU, so that the proof could not be made.
 fn drivable(
     platform: &mut impl Platform,
     functions: &[process::Pci],
@@ -807,21 +808,29 @@ fn drivable(
     if mode == Mode::SelfTest {
         platform.relax_dma();
     }
-    let (mut hardware, blocks, net) = hardware(platform, functions, claims);
+    let (hardware, blocks, net) = hardware(platform, functions, claims);
     if !matches!(mode, Mode::SelfTest | Mode::Closed) {
         return (hardware, blocks, net);
     }
-    let stays_off = |entry: &Driven| {
+    let (off, kept): (Vec<Driven>, Vec<Driven>) = hardware.into_iter().partition(|entry| {
         is_disk(entry.0)
-            && !(mode == Mode::SelfTest && [NVME_CLASS, AHCI_CLASS].contains(&entry.2.class))
-    };
-    for (id, _, pci) in hardware.iter().filter(|entry| stays_off(entry)) {
+            && !(mode == Mode::SelfTest
+                && proves_its_dma_blocked(&entry.2)
+                && !platform.bypasses_iommu(&entry.2))
+    });
+    for (id, _, pci) in &off {
         pci::allow_dma(platform, pci, false);
         let (name, address) = (driver(*id, pci), Address(pci));
         let _ = writeln!(platform, "adkos: driver {name} for {address} off");
     }
-    hardware.retain(|entry| !stays_off(entry));
-    (hardware, 0, net)
+    (kept, 0, net)
+}
+
+/// Whether the driver of disk `pci` knows test mode's flag: `nvme`, `ahci`
+/// and the virtio `block` driver.
+fn proves_its_dma_blocked(pci: &process::Pci) -> bool {
+    [NVME_CLASS, AHCI_CLASS].contains(&pci.class)
+        || pci.vendor == VIRTIO && VIRTIO_BLOCK.contains(&pci.id)
 }
 
 /// The process ids of the `xhci` drivers, one per USB controller.
@@ -2387,21 +2396,24 @@ mod tests {
     }
 
     #[test]
-    fn test_mode_leaves_every_disk_off() {
+    fn a_closed_boot_leaves_every_disk_off_and_test_mode_serves_none() {
         let command = 0x8000_1004;
-        for (mode, decoding) in [(Mode::Normal, 2), (Mode::SelfTest, 0), (Mode::Closed, 0)] {
-            let mut platform = FakePlatform::new();
-            let disk = virtio_disk(&mut platform, 2, 0xfeb0_0000, true);
-            let claims = &mut pci::Claims::new(&[], Vec::new());
-            let (driven, blocks, _) = drivable(&mut platform, &[disk], claims, mode);
-            let disks = usize::from(mode == Mode::Normal);
-            assert_eq!((driven.len(), blocks), (disks, disks));
-            assert_eq!(platform.config[&command], decoding);
-            assert_eq!(platform.dma == DmaRules::Relaxed, mode == Mode::SelfTest);
-            let off = platform
-                .console
-                .contains("adkos: driver block for 00:02.0 off");
-            assert_eq!(off, mode != Mode::Normal);
+        for offers in [true, false] {
+            for mode in [Mode::Normal, Mode::SelfTest, Mode::Closed] {
+                let mut platform = FakePlatform::new();
+                let disk = virtio_disk(&mut platform, 2, 0xfeb0_0000, offers);
+                let claims = &mut pci::Claims::new(&[], Vec::new());
+                let (driven, blocks, _) = drivable(&mut platform, &[disk], claims, mode);
+                let on = mode == Mode::Normal || mode == Mode::SelfTest && offers;
+                assert_eq!(driven.len(), usize::from(on), "{mode:?} {offers}");
+                assert_eq!(blocks, usize::from(mode == Mode::Normal));
+                assert_eq!(platform.config[&command], if on { 2 } else { 0 });
+                assert_eq!(platform.dma == DmaRules::Relaxed, mode == Mode::SelfTest);
+                let off = platform
+                    .console
+                    .contains("adkos: driver block for 00:02.0 off");
+                assert_eq!(off, !on);
+            }
         }
     }
 
@@ -2438,6 +2450,32 @@ mod tests {
                 assert_eq!(platform.console.contains(&off), !driven);
             }
         }
+        let other = process::Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: 0x8086,
+            id: 0x7010,
+            class: 0x0101,
+        };
+        assert!(
+            !proves_its_dma_blocked(&other),
+            "a disk without the test flag"
+        );
+        let same_id = process::Pci {
+            id: VIRTIO_BLOCK[1],
+            ..other
+        };
+        let virtio_net = process::Pci {
+            vendor: VIRTIO,
+            id: VIRTIO_NET[1],
+            ..other
+        };
+        assert!(!proves_its_dma_blocked(&same_id), "another vendor's device");
+        assert!(
+            !proves_its_dma_blocked(&virtio_net),
+            "a virtio network card"
+        );
     }
 
     #[test]

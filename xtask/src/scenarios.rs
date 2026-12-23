@@ -138,6 +138,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             "adkos: protections nx=on smep=on smap=on umip=on",
         )
     }),
+    (
+        "keeps_no_registers_in_the_entry_pages",
+        keeps_no_registers_in_the_entry_pages,
+    ),
     ("keeps_smt_siblings_offline", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -172,6 +176,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("lacks_memory_cleanly_below_the_least", |esp| {
         lacks_memory_cleanly_below_the_least(esp)
     }),
+    (
+        "leaves_virtio_disks_around_the_iommu_off_in_test_mode",
+        leaves_virtio_disks_around_the_iommu_off_in_test_mode,
+    ),
     ("moves_programs_on_every_boot", moves_programs_on_every_boot),
     ("null_dereference_faults", |esp| {
         faults(
@@ -190,6 +198,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "proves_nvme_dma_blocked_in_test_mode",
         proves_nvme_dma_blocked_in_test_mode,
+    ),
+    (
+        "proves_virtio_dma_blocked_in_test_mode",
+        proves_virtio_dma_blocked_in_test_mode,
     ),
     (
         "raises_the_release_index_with_the_persistent_tpm_key",
@@ -1116,6 +1128,88 @@ fn isolates_on_meltdown(speculation: &str, meltdown: bool) -> Result {
         );
     }
     Ok(())
+}
+
+/// How often the machine is stopped to look at its entry stack, and how many
+/// of those looks must find the CPU as expected.
+const ENTRY_LOOKS: usize = 200;
+const ENTRY_LOOKS_EXPECTED: usize = 3;
+
+/// The entry stack, which every process on a CPU open to Meltdown can read,
+/// is empty while the CPU idles in the kernel, and holds only the frame of
+/// its last return while a program runs.
+fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-cpu", MELTDOWN_CPU)
+        .boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.expect("says shell ready")?;
+    finds_no_registers(&session, false)?;
+    session.type_serial("run fault 5\r")?;
+    finds_no_registers(&session, true)
+}
+
+/// Looks at the entry stack until enough looks found the CPU in user mode or
+/// idle in the kernel, as asked. A look that finds the kernel with a frame
+/// there may have stopped a stub halfway, so it counts for neither.
+fn finds_no_registers(session: &Session, user_mode: bool) -> Result {
+    let mut found = 0;
+    for _ in 0..ENTRY_LOOKS {
+        let (in_user_mode, words) = entry_stack(session)?;
+        let (below, frame) = words.split_at(words.len().saturating_sub(FRAME_WORDS));
+        let halfway = !in_user_mode && frame.iter().any(|&word| word != 0);
+        if !halfway && let Some(place) = below.iter().rposition(|&word| word != 0) {
+            return Err(format!("entry stack word {place} is left, user={in_user_mode}").into());
+        }
+        found += usize::from(!halfway && in_user_mode == user_mode);
+        if found == ENTRY_LOOKS_EXPECTED {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(37));
+    }
+    Err(format!("{found} looks of {ENTRY_LOOKS} were as expected, user={user_mode}").into())
+}
+
+/// The words of the frame that `iretq` reads.
+const FRAME_WORDS: usize = 5;
+
+/// Whether the stopped CPU was in user mode, and its entry stack up to the
+/// address where the task state starts it.
+fn entry_stack(session: &Session) -> Result<(bool, Vec<u64>)> {
+    session.monitor("stop")?;
+    let registers = session.monitor("info registers")?;
+    let task_state = registers
+        .split("TR =")
+        .nth(1)
+        .and_then(|rest| u64::from_str_radix(rest.split_whitespace().nth(1)?, 16).ok())
+        .ok_or("info registers shows no task state")?;
+    let top = *guest_words(session, task_state + 4, 1)?
+        .first()
+        .ok_or("the task state has no entry stack")?;
+    let bottom = top & !4095;
+    let words = guest_words(session, bottom, (top - bottom) / 8)?;
+    session.monitor("cont")?;
+    Ok((registers.contains("CPL=3"), words))
+}
+
+/// The `count` words of the guest from the virtual `address`.
+fn guest_words(session: &Session, address: u64, count: u64) -> Result<Vec<u64>> {
+    let shown = session.monitor(&format!("x /{count}gx {address:#x}"))?;
+    let words: Vec<_> = shown
+        .lines()
+        .filter_map(|line| line.split_once(": 0x"))
+        .flat_map(|(_, words)| words.split_whitespace())
+        .filter_map(|word| u64::from_str_radix(word.trim_start_matches("0x"), 16).ok())
+        .collect();
+    if words.len() as u64 == count {
+        Ok(words)
+    } else {
+        Err(format!(
+            "the monitor shows {} of {count} words: {shown}",
+            words.len()
+        )
+        .into())
+    }
 }
 
 /// Every IOMMU unit the kernel found was already translating through the loader's tables.
@@ -3294,6 +3388,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     ))?;
     session.sees("adkos: process 17 says xhci found no reports zone")?;
     session.sees("adkos: process 26 says xhci iommu blocked-dma=yes")?;
+    session.reject("says block ")?;
     session.expect("adkos: process 19 says report saved")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::BEGIN))?;
     session.expect("adkos: process 19 says arch=x86_64")?;
@@ -3324,9 +3419,10 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 
 /// Whether `report` is in the report format, names the build and the
 /// machine, has every check passed, lists the devices with their drivers
-/// (the stick's controller isolated and its stray DMA blocked, the disk off, the
-/// virtio network card whose DMA goes around the IOMMU not isolated and so
-/// given DMA only in test mode), the USB hub and stick,
+/// (the stick's controller isolated and its stray DMA blocked, the virtio
+/// disk whose DMA goes around the IOMMU off, the virtio network card whose
+/// DMA goes around it not isolated and so given DMA only in test mode), the
+/// USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
 /// protections, how long the drivers took to start, its timings each split
 /// into ten repetitions, the kernel entries of a round trip, the heap
@@ -3471,6 +3567,56 @@ fn sends_no_stray_ahci_dma_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     })
 }
 
+/// In test mode the virtio `block` drivers of the ESP and the scratch disk
+/// only show the IOMMU blocking their device's DMA: each sends one
+/// `GET_ID`, which moves no disk data, with its status byte at an address no
+/// domain maps, then resets the device; nothing serves either disk.
+fn proves_virtio_dma_blocked_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf())
+        .modern_virtio()
+        .virtio_disk();
+    disk_in_test_mode(machine, "block iommu blocked-dma=yes", |session| {
+        let shown = session.sees("dma=attack: blocked for ")?;
+        if !shown.contains("block 2/2") {
+            return Err(format!("not every virtio disk showed it: {shown:?}").into());
+        }
+        Ok(())
+    })
+}
+
+/// In test mode a virtio disk whose DMA goes around the IOMMU, where no
+/// stray DMA could be shown blocked, stays off like any disk of a closed
+/// boot: no driver starts for it and it is unchanged.
+fn leaves_virtio_disks_around_the_iommu_off_in_test_mode(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let machine = Machine::new(esp.to_path_buf())
+        .bypassing_virtio()
+        .virtio_disk()
+        .kept_disk();
+    let disk: Vec<u8> = (0..=u8::MAX)
+        .cycle()
+        .take(qemu::SCRATCH_SECTORS * 512)
+        .collect();
+    let path = machine.disk();
+    fs::write(&path, &disk)?;
+    let mut session = machine.boot()?;
+    session.expect("adkos: test mode, not secure: for diagnosis only")?;
+    for _ in 0..2 {
+        let line = session.expect("adkos: driver block for ")?;
+        if !line.ends_with(" off") {
+            return Err(format!("a disk around the IOMMU was driven: {line:?}").into());
+        }
+    }
+    session.expect("shell ready, type help")?;
+    session.reject("says block ")?;
+    session.reject("panic")?;
+    drop(session);
+    if fs::read(&path)? != disk {
+        return Err("test mode changed the disk".into());
+    }
+    Ok(())
+}
+
 /// Boots `machine`, with a disk of known bytes, in test mode, and checks
 /// that its driver says `said`, then `check`, that nothing serves the disk
 /// and that the disk is unchanged.
@@ -3497,7 +3643,7 @@ fn disk_in_test_mode(
     session.reject("adkos: process 14 says files")?;
     drop(session);
     if fs::read(&path)? != disk {
-        return Err("test mode changed the NVMe disk".into());
+        return Err("test mode changed the disk".into());
     }
     Ok(())
 }
@@ -3978,6 +4124,20 @@ fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String>
         .ok_or_else(|| format!("no code in {line:?}").into())
 }
 
+/// The loader measures into the TPM and draws random bytes from it, which
+/// reach the kernel.
+fn uses_the_tpm_at_boot(session: &mut Session) -> Result {
+    for line in [
+        "adkos-boot: release index measured into pcr 14",
+        "adkos-boot: signing key measured into pcr 12",
+        "adkos-boot: random bytes for the kernel tpm=yes",
+        "adkos: random bytes from the loader=yes",
+    ] {
+        session.sees(line)?;
+    }
+    Ok(())
+}
+
 fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -3985,8 +4145,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     let machine = Machine::new(esp.to_path_buf()).tpm();
     let disk = machine.disk();
     let mut session = machine.boot()?;
-    session.sees("adkos-boot: release index measured into pcr 14")?;
-    session.sees("adkos-boot: signing key measured into pcr 12")?;
+    uses_the_tpm_at_boot(&mut session)?;
     let (_, code) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users sealed bank=sha384 aes=256")?;
     session.reject("users tpm unverified")?;

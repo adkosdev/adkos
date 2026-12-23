@@ -7,9 +7,10 @@ code falls short is part of the point of the project.
 
 ## Reporting a vulnerability
 
-Report it privately through GitHub: open the **Security** tab of this
-repository and choose **Report a vulnerability**. Please do not open a public
-issue for something that could be exploited.
+Report it privately through GitHub's
+[private vulnerability reporting](https://github.com/adkosdev/adkos/security/advisories/new)
+(the **Security** tab of this repository, **Report a vulnerability**). Please
+do not open a public issue for something that could be exploited.
 
 Useful details are the commit you tested, how to reproduce it (a shell
 command, a boot scenario or a test case) and what an attacker gains.
