@@ -115,12 +115,25 @@ pub fn make_credential(
     credential: &[u8],
 ) -> Option<(Vec<u8>, Vec<u8>)> {
     let (share, seed) = kdfe(EK_HASH, b"IDENTITY\0", ephemeral, ek_point)?;
-    let key = kdfa(EK_HASH, &seed, b"STORAGE", object_name, &[], KEY_BYTES);
-    let key: [u8; KEY_BYTES] = key.try_into().ok()?;
+    let key = kdfa(
+        EK_HASH,
+        seed.expose(),
+        b"STORAGE",
+        object_name,
+        &[],
+        KEY_BYTES,
+    );
     let mut encrypted = Command(Vec::new()).sized(credential).0;
-    adkos_crypto::aes128_cfb_encrypt(&key, &mut encrypted);
-    let hmac_key = kdfa(EK_HASH, &seed, b"INTEGRITY", &[], &[], EK_HASH.size());
-    let outer = hmac(EK_HASH, &hmac_key, &[&encrypted, object_name]);
+    adkos_crypto::aes128_cfb_encrypt(key.expose().first_chunk()?, &mut encrypted);
+    let hmac_key = kdfa(
+        EK_HASH,
+        seed.expose(),
+        b"INTEGRITY",
+        &[],
+        &[],
+        EK_HASH.size(),
+    );
+    let outer = hmac(EK_HASH, hmac_key.expose(), &[&encrypted, object_name]);
     let id_object = Command(Vec::new()).sized(&outer).bytes(&encrypted).0;
     let secret = Command(Vec::new())
         .sized(&share[..32])

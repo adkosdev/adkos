@@ -951,7 +951,7 @@ impl Tpm {
         let secret =
             answer.and_then(
                 |answer| match adkos_tpm::unsealed(&answer, &session, fresh) {
-                    Ok(secret) => machine_secret(&Secret::new(secret)),
+                    Ok(secret) => machine_secret(&secret),
                     Err(adkos_tpm::MALFORMED) => Err("tampered"),
                     Err(code) if adkos_tpm::policy_failed(code) => Err("locked"),
                     Err(code) if adkos_tpm::wrong_auth(code) => Err("wrong password"),
@@ -1016,7 +1016,7 @@ impl Tpm {
         Ok(adkos_tpm::Session {
             handle,
             hash,
-            key: adkos_tpm::session_key(hash, &salt, theirs, &nonce),
+            key: adkos_tpm::session_key(hash, salt.expose(), theirs, &nonce),
             nonce: Vec::from(theirs),
         })
     }
@@ -1073,7 +1073,7 @@ impl Tpm {
     /// An ephemeral ECDH share and its salt, drawing again in the rare case
     /// that the random secret is not below the group order; a point off the
     /// curve fails every draw.
-    fn share(hash: Hash, point: &[u8; 64]) -> Result<([u8; 64], Vec<u8>), Failure> {
+    fn share(hash: Hash, point: &[u8; 64]) -> Result<([u8; 64], Secret<Vec<u8>>), Failure> {
         for _ in 0..4 {
             if let Some(share) = adkos_tpm::salt(hash, Self::fresh_secret::<32>()?.expose(), point)
             {

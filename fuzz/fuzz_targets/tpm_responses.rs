@@ -31,7 +31,7 @@ const PROFILES: [Profile; 2] = [
 static SESSION: LazyLock<Session> = LazyLock::new(|| Session {
     handle: 0x0300_0000,
     hash: Hash::Sha256,
-    key: vec![0x5a; 32],
+    key: adkos_crypto::Secret::new(vec![0x5a; 32]),
     nonce: NONCE.to_vec(),
 });
 
@@ -55,7 +55,7 @@ static UNSEAL_ANSWER: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let parameters = sized(SECRET);
     let rp_hash = Hash::Sha256
         .digest(&[&0u32.to_be_bytes()[..], &UNSEAL.to_be_bytes(), &parameters].concat());
-    let proof = hmac(&SESSION.key, &[&rp_hash, &fresh, NONCE, &[ENCRYPT]]);
+    let proof = hmac(SESSION.key.expose(), &[&rp_hash, &fresh, NONCE, &[ENCRYPT]]);
     let parameter_size = u32::try_from(parameters.len()).unwrap().to_be_bytes();
     let tail = [
         &parameter_size[..],
