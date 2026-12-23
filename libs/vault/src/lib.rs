@@ -61,7 +61,7 @@ fn wrapping(
     salt: &[u8],
     cost: Cost,
 ) -> Result<Secret<Key>, Refused> {
-    let mut stretched = Secret::new([0; 32]);
+    let mut stretched = Secret::<Key>::unfilled();
     argon2id(password, salt, cost, stretched.expose_mut()).map_err(|refused| match refused {
         Argon2Refused::NoMemory => Refused::NoMemory,
         Argon2Refused::BadCost => Refused::Wrong,
