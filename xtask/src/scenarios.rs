@@ -138,6 +138,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             "adkos: protections nx=on smep=on smap=on umip=on",
         )
     }),
+    (
+        "keeps_no_registers_in_the_entry_pages",
+        keeps_no_registers_in_the_entry_pages,
+    ),
     ("keeps_smt_siblings_offline", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -172,6 +176,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("lacks_memory_cleanly_below_the_least", |esp| {
         lacks_memory_cleanly_below_the_least(esp)
     }),
+    (
+        "leaves_virtio_disks_around_the_iommu_off_in_test_mode",
+        leaves_virtio_disks_around_the_iommu_off_in_test_mode,
+    ),
     ("moves_programs_on_every_boot", moves_programs_on_every_boot),
     ("null_dereference_faults", |esp| {
         faults(
@@ -190,6 +198,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "proves_nvme_dma_blocked_in_test_mode",
         proves_nvme_dma_blocked_in_test_mode,
+    ),
+    (
+        "proves_virtio_dma_blocked_in_test_mode",
+        proves_virtio_dma_blocked_in_test_mode,
     ),
     (
         "raises_the_release_index_with_the_persistent_tpm_key",
@@ -455,7 +467,7 @@ pub fn run_all(profile: Profile) -> Result {
                 while let Some((name, check)) = SCENARIOS.get(next.fetch_add(1, Ordering::Relaxed))
                 {
                     let index = SCENARIOS.iter().position(|entry| entry.0 == *name);
-                    let result = prepare(&esp, name).and_then(|copy| check(&copy));
+                    let result = run_and_forget(&esp, name, *check);
                     if let (Some(index), Ok(mut finished)) = (index, finished.lock()) {
                         finished[index] = Some(result);
                     }
@@ -487,7 +499,7 @@ fn run_shipped(shipped: &Path) -> Vec<(&'static str, Result)> {
         let running: Vec<_> = SHIPPED_SCENARIOS
             .iter()
             .map(|(name, check)| {
-                let run = move || prepare(shipped, name).and_then(|copy| check(&copy));
+                let run = move || run_and_forget(shipped, name, *check);
                 (*name, scope.spawn(run))
             })
             .collect();
@@ -619,6 +631,41 @@ fn runs_no_dma_probe(esp: &Path) -> Result {
     session.expect("adkos: drivers started")?;
     session.reject("adkos: iommu mapped dma")?;
     session.reject("adkos: iommu probe")
+}
+
+/// Runs scenario `name` on a copy of `esp`, and removes the copy and the
+/// disks and firmware state beside it once it passes, so that a run of
+/// every scenario needs room for the failed ones only.
+fn run_and_forget(esp: &Path, name: &str, check: Check) -> Result {
+    let copy = prepare(esp, name)?;
+    let result = check(&copy);
+    if result.is_ok() {
+        forget(&copy, name).map_err(|error| format!("removing {}: {error}", copy.display()))?;
+    }
+    result
+}
+
+/// Removes the copy of a scenario's ESP and every file named after it in
+/// the same directory (`<name>.scratch.img`, `<name>.tpm` and the like).
+fn forget(copy: &Path, name: &str) -> Result {
+    let directory = copy.parent().ok_or("a scenario copy has no directory")?;
+    let prefix = format!("{name}.");
+    fs::remove_dir_all(copy)?;
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        let beside = path
+            .file_name()
+            .is_some_and(|file| file.to_string_lossy().starts_with(&prefix));
+        if !beside {
+            continue;
+        }
+        if path.is_dir() {
+            fs::remove_dir_all(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
@@ -1081,6 +1128,88 @@ fn isolates_on_meltdown(speculation: &str, meltdown: bool) -> Result {
         );
     }
     Ok(())
+}
+
+/// How often the machine is stopped to look at its entry stack, and how many
+/// of those looks must find the CPU as expected.
+const ENTRY_LOOKS: usize = 200;
+const ENTRY_LOOKS_EXPECTED: usize = 3;
+
+/// The entry stack, which every process on a CPU open to Meltdown can read,
+/// is empty while the CPU idles in the kernel, and holds only the frame of
+/// its last return while a program runs.
+fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-cpu", MELTDOWN_CPU)
+        .boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.expect("says shell ready")?;
+    finds_no_registers(&session, false)?;
+    session.type_serial("run fault 5\r")?;
+    finds_no_registers(&session, true)
+}
+
+/// Looks at the entry stack until enough looks found the CPU in user mode or
+/// idle in the kernel, as asked. A look that finds the kernel with a frame
+/// there may have stopped a stub halfway, so it counts for neither.
+fn finds_no_registers(session: &Session, user_mode: bool) -> Result {
+    let mut found = 0;
+    for _ in 0..ENTRY_LOOKS {
+        let (in_user_mode, words) = entry_stack(session)?;
+        let (below, frame) = words.split_at(words.len().saturating_sub(FRAME_WORDS));
+        let halfway = !in_user_mode && frame.iter().any(|&word| word != 0);
+        if !halfway && let Some(place) = below.iter().rposition(|&word| word != 0) {
+            return Err(format!("entry stack word {place} is left, user={in_user_mode}").into());
+        }
+        found += usize::from(!halfway && in_user_mode == user_mode);
+        if found == ENTRY_LOOKS_EXPECTED {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(37));
+    }
+    Err(format!("{found} looks of {ENTRY_LOOKS} were as expected, user={user_mode}").into())
+}
+
+/// The words of the frame that `iretq` reads.
+const FRAME_WORDS: usize = 5;
+
+/// Whether the stopped CPU was in user mode, and its entry stack up to the
+/// address where the task state starts it.
+fn entry_stack(session: &Session) -> Result<(bool, Vec<u64>)> {
+    session.monitor("stop")?;
+    let registers = session.monitor("info registers")?;
+    let task_state = registers
+        .split("TR =")
+        .nth(1)
+        .and_then(|rest| u64::from_str_radix(rest.split_whitespace().nth(1)?, 16).ok())
+        .ok_or("info registers shows no task state")?;
+    let top = *guest_words(session, task_state + 4, 1)?
+        .first()
+        .ok_or("the task state has no entry stack")?;
+    let bottom = top & !4095;
+    let words = guest_words(session, bottom, (top - bottom) / 8)?;
+    session.monitor("cont")?;
+    Ok((registers.contains("CPL=3"), words))
+}
+
+/// The `count` words of the guest from the virtual `address`.
+fn guest_words(session: &Session, address: u64, count: u64) -> Result<Vec<u64>> {
+    let shown = session.monitor(&format!("x /{count}gx {address:#x}"))?;
+    let words: Vec<_> = shown
+        .lines()
+        .filter_map(|line| line.split_once(": 0x"))
+        .flat_map(|(_, words)| words.split_whitespace())
+        .filter_map(|word| u64::from_str_radix(word.trim_start_matches("0x"), 16).ok())
+        .collect();
+    if words.len() as u64 == count {
+        Ok(words)
+    } else {
+        Err(format!(
+            "the monitor shows {} of {count} words: {shown}",
+            words.len()
+        )
+        .into())
+    }
 }
 
 /// Every IOMMU unit the kernel found was already translating through the loader's tables.
@@ -3259,6 +3388,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     ))?;
     session.sees("adkos: process 17 says xhci found no reports zone")?;
     session.sees("adkos: process 26 says xhci iommu blocked-dma=yes")?;
+    session.reject("says block ")?;
     session.expect("adkos: process 19 says report saved")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::BEGIN))?;
     session.expect("adkos: process 19 says arch=x86_64")?;
@@ -3289,9 +3419,10 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 
 /// Whether `report` is in the report format, names the build and the
 /// machine, has every check passed, lists the devices with their drivers
-/// (the stick's controller isolated and its stray DMA blocked, the disk off, the
-/// virtio network card whose DMA goes around the IOMMU not isolated and so
-/// given DMA only in test mode), the USB hub and stick,
+/// (the stick's controller isolated and its stray DMA blocked, the virtio
+/// disk whose DMA goes around the IOMMU off, the virtio network card whose
+/// DMA goes around it not isolated and so given DMA only in test mode), the
+/// USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
 /// protections, how long the drivers took to start, its timings each split
 /// into ten repetitions, the kernel entries of a round trip, the heap
@@ -3436,6 +3567,56 @@ fn sends_no_stray_ahci_dma_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     })
 }
 
+/// In test mode the virtio `block` drivers of the ESP and the scratch disk
+/// only show the IOMMU blocking their device's DMA: each sends one
+/// `GET_ID`, which moves no disk data, with its status byte at an address no
+/// domain maps, then resets the device; nothing serves either disk.
+fn proves_virtio_dma_blocked_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf())
+        .modern_virtio()
+        .virtio_disk();
+    disk_in_test_mode(machine, "block iommu blocked-dma=yes", |session| {
+        let shown = session.sees("dma=attack: blocked for ")?;
+        if !shown.contains("block 2/2") {
+            return Err(format!("not every virtio disk showed it: {shown:?}").into());
+        }
+        Ok(())
+    })
+}
+
+/// In test mode a virtio disk whose DMA goes around the IOMMU, where no
+/// stray DMA could be shown blocked, stays off like any disk of a closed
+/// boot: no driver starts for it and it is unchanged.
+fn leaves_virtio_disks_around_the_iommu_off_in_test_mode(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let machine = Machine::new(esp.to_path_buf())
+        .bypassing_virtio()
+        .virtio_disk()
+        .kept_disk();
+    let disk: Vec<u8> = (0..=u8::MAX)
+        .cycle()
+        .take(qemu::SCRATCH_SECTORS * 512)
+        .collect();
+    let path = machine.disk();
+    fs::write(&path, &disk)?;
+    let mut session = machine.boot()?;
+    session.expect("adkos: test mode, not secure: for diagnosis only")?;
+    for _ in 0..2 {
+        let line = session.expect("adkos: driver block for ")?;
+        if !line.ends_with(" off") {
+            return Err(format!("a disk around the IOMMU was driven: {line:?}").into());
+        }
+    }
+    session.expect("shell ready, type help")?;
+    session.reject("says block ")?;
+    session.reject("panic")?;
+    drop(session);
+    if fs::read(&path)? != disk {
+        return Err("test mode changed the disk".into());
+    }
+    Ok(())
+}
+
 /// Boots `machine`, with a disk of known bytes, in test mode, and checks
 /// that its driver says `said`, then `check`, that nothing serves the disk
 /// and that the disk is unchanged.
@@ -3462,7 +3643,7 @@ fn disk_in_test_mode(
     session.reject("adkos: process 14 says files")?;
     drop(session);
     if fs::read(&path)? != disk {
-        return Err("test mode changed the NVMe disk".into());
+        return Err("test mode changed the disk".into());
     }
     Ok(())
 }
@@ -3664,8 +3845,14 @@ fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
     use adkos_vault::volume::{self, Factor};
     let (sealer, blob, slot_header) = volume::unpack(header).ok_or("bad volume header")?;
     let code = volume::parse_code(code.as_bytes()).ok_or("bad recovery code")?;
-    let key = volume::open(slot_header, Factor::Recovery, &code, &[], adkos_vault::COST)
-        .map_err(|_| "the recovery code does not open the volume")?;
+    let key = volume::open(
+        slot_header,
+        Factor::Recovery,
+        code.expose(),
+        &[],
+        adkos_vault::COST,
+    )
+    .map_err(|_| "the recovery code does not open the volume")?;
     let writer_key = volume::recorded_writer_key(slot_header).ok_or("no writer key")?;
     let mut records = slot_records(slot_header)?;
     let record = records
@@ -5303,6 +5490,30 @@ mod tests {
         assert_eq!(cpu_wait(pressure), Some(Duration::from_millis(1500)));
         assert_eq!(cpu_wait(""), None);
         assert_eq!(cpu_wait("some avg10=0.00 total=soon\n"), None);
+    }
+
+    #[test]
+    fn a_passed_scenario_leaves_only_other_scenarios_files() {
+        let directory = std::env::temp_dir().join(format!("forget-{}", std::process::id()));
+        let copy = directory.join("boots");
+        fs::create_dir_all(copy.join("EFI")).unwrap();
+        fs::create_dir_all(directory.join("boots.tpm")).unwrap();
+        for file in [
+            "EFI/kernel",
+            "../boots.scratch.img",
+            "../boots_twice.esp.img",
+            "../booting",
+        ] {
+            fs::write(copy.join(file), b"x").unwrap();
+        }
+        forget(&copy, "boots").unwrap();
+        let mut left: Vec<String> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(left, ["booting", "boots_twice.esp.img"]);
     }
 
     #[test]

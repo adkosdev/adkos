@@ -423,7 +423,7 @@ jobs:
       matrix:
         crates:
           - libs/ring libs/wire libs/initrd libs/bytes libs/protocols
-          - kernel libs/fs libs/hid libs/tpm libs/sign
+          - kernel libs/fs libs/hid libs/tpm
           - libs/acpi libs/net libs/bootinfo libs/keys libs/gpt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -1,9 +1,6 @@
 //! Secrets are held in `adkos_crypto::Secret`, which cannot be printed:
 //! `clippy.toml` refuses `zeroize::Zeroizing`, which can, and this check
-//! refuses any way around that refusal except once in each file of
-//! `NOT_YET_MOVED`. That list only shrinks: a file leaves it when its
-//! secrets move to `Secret`, an entry whose file no longer uses `Zeroizing`
-//! fails, and none joins it.
+//! refuses any way around that refusal except once in each file of `KEPT`.
 
 use std::fs;
 use std::path::Path;
@@ -17,9 +14,6 @@ use crate::size::rust_files;
 const THIS_CHECK: &str = "xtask/src/secrets.rs";
 const GROUP_CHECK: &str = "xtask/src/raw_bytes.rs";
 
-/// Files still holding a secret in `Zeroizing`, each allowing the lint once.
-const NOT_YET_MOVED: &[&str] = &["user/src/bin/shell.rs"];
-
 /// Files that keep `Zeroizing` for good, each allowing the lint once: the
 /// kernel's message copies, which it wipes but never reads as secrets.
 const KEPT: &[&str] = &["kernel/src/process.rs"];
@@ -30,8 +24,6 @@ const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "xtask
 /// The lint's name, old and new; any text naming it outside the allowed
 /// files is refused, wherever it stands.
 const LINT: &str = "disallowed_type";
-
-const OLD_WAY: &str = "Zeroizing";
 
 pub fn check(workspace: &Path) -> Result {
     let mut wrong = Vec::new();
@@ -48,17 +40,12 @@ pub fn check(workspace: &Path) -> Result {
             wrong.push(format!("{file} (turns the lint off for a whole crate)"));
         }
     }
-    for file in NOT_YET_MOVED {
-        if !fs::read_to_string(workspace.join(file))?.contains(OLD_WAY) {
-            wrong.push(format!("{file} (moved: drop it from NOT_YET_MOVED)"));
-        }
-    }
     if wrong.is_empty() {
         return Ok(());
     }
     Err(format!(
-        "secrets outside Secret: {}; only each file of NOT_YET_MOVED in {THIS_CHECK} \
-         may name clippy::{LINT}s, once, and that list only shrinks",
+        "secrets outside Secret: {}; only each file of KEPT in {THIS_CHECK} may name \
+         clippy::{LINT}s, once",
         wrong.join(", ")
     )
     .into())
@@ -68,7 +55,7 @@ fn keeps_the_rule(path: &str, source: &str) -> bool {
     if path == THIS_CHECK || path == GROUP_CHECK {
         return true;
     }
-    let allowed = usize::from(NOT_YET_MOVED.contains(&path) || KEPT.contains(&path));
+    let allowed = usize::from(KEPT.contains(&path));
     source.matches(LINT).count() == allowed && !allows_a_group(source)
 }
 
@@ -104,15 +91,15 @@ mod tests {
 
     #[test]
     fn the_lint_may_be_named_only_where_it_is_allowed() {
-        let allowing = format!("#![allow(clippy::{LINT}s, reason = \"moving\")]");
-        assert!(keeps_the_rule("user/src/bin/shell.rs", &allowing));
+        let allowing = format!("#![allow(clippy::{LINT}s, reason = \"kept\")]");
+        assert!(keeps_the_rule("kernel/src/process.rs", &allowing));
         assert!(!keeps_the_rule("libs/vault/src/lib.rs", &allowing));
         assert!(!keeps_the_rule(
-            "user/src/bin/shell.rs",
+            "kernel/src/process.rs",
             &format!("{allowing}\n{allowing}")
         ));
         assert!(!keeps_the_rule(
-            "user/src/bin/shell.rs",
+            "kernel/src/process.rs",
             &format!("{allowing}\n#[allow({group})]", group = "warnings")
         ));
     }

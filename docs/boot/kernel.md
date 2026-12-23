@@ -81,7 +81,8 @@ Each CPU also has a 4 KiB entry stack, where the task state sends every
 interrupt and system call from user mode. The stub copies the frame to the
 kernel stack of the running thread and continues there; on the way back to
 user mode it copies the frame to the entry stack of the CPU it is on and
-returns from there. The scheduler records that CPU's entry stack just above
+returns from there. What passes through is zeroed at once, except the frame
+`iretq` reads. The scheduler records that CPU's entry stack just above
 the thread's kernel stack whenever it switches to the thread, so a thread that
 moved to another CPU leaves through the right one. Only the entry stacks, the
 stubs and the descriptor tables have to stay mapped while user code runs,
@@ -209,7 +210,10 @@ kernel stack of the next thread on every switch.
   two segments may share a page, and the `R_X86_64_RELATIVE` relocations are
   applied for the chosen base; any other relocation, a relocation outside
   writable data, or a table of relocations the loaders do not apply (`DT_REL`,
-  `DT_JMPREL`, `DT_RELR` or relocations of code) is refused.
+  `DT_JMPREL`, `DT_RELR` or relocations of code) is refused. The data they
+  change is then made read only where the image asks for it
+  (`PT_GNU_RELRO`), so neither the program nor a system call it makes can
+  write it.
 - **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), drawn from the kernel's `ChaCha20` pool,
   which `RDSEED`, `RDRAND` and credited TSC jitter seed and each process start
@@ -433,5 +437,4 @@ not a longer check. Nothing counts the CPUs each process ran on: the
 migrations follow from the shared queue, not from a measurement.
 
 Not done yet: user processes do not save FPU or SSE state (nothing uses it
-yet), a process that never exits keeps its thread, and a program's read-only
-data after relocation stays writable.
+yet), and a process that never exits keeps its thread.

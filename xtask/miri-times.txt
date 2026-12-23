@@ -89,6 +89,7 @@
 128 adkos-kernel process::tests::quotas::ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room
 36 adkos-kernel random::tests::a_counter_without_jitter_gives_no_layout_word
 63 adkos-kernel random::tests::layout_words_never_repeat_with_or_without_cpu_generators
+154 adkos-kernel tests::a_closed_boot_leaves_every_disk_off_and_test_mode_serves_none
 56 adkos-kernel tests::a_message_table_on_another_device_registers_is_not_written
 40 adkos-kernel tests::controllers_past_the_last_usb_id_are_left_undriven
 87 adkos-kernel tests::each_xhci_serves_its_own_reports_channel
@@ -115,6 +116,7 @@
 107 adkos-kernel tests::too_little_memory_for_the_services_stops_the_machine
 102 adkos-kernel tests::unknown_boot_options_are_reported_and_ignored
 48 adkos-kernel tests::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts
+102 adkos-kernel tests::users_gets_the_tpm_outside_test_mode
 59 adkos-kernel tests::without_a_ps2_controller_input_gets_no_keyboard_ports_or_line
 465 adkos-secure-boot tests::a_damaged_secure_boot_log_never_panics
 55 adkos-secure-boot tests::a_log_the_tpm_does_not_vouch_for_gives_no_key

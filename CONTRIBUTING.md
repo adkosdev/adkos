@@ -25,7 +25,7 @@ most useful contributions are the ones that test how well that works:
 ## Before opening a pull request
 
 ```sh
-cargo xtask ci-fast   # check of the generated protocol code, size budget, lint and documentation, dependency checks and host unit tests
+cargo xtask ci-fast   # check of the generated protocol code, size budget, lint and documentation, host unit tests and, last, the dependency checks (they need cargo-deny, cargo-machete and cargo-vet, and fail without them)
 cargo xtask test      # also boots the scenarios in QEMU
 cargo xtask size --since origin/main   # what the change adds to the kernel's and the programs' lines and the unsafe sites
 ```
