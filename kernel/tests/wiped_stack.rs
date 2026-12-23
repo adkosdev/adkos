@@ -45,14 +45,14 @@ fn stack_below() -> io::Result<Vec<u8>> {
     Ok(stack)
 }
 
-/// Fills `levels` times [`APART`] bytes of the stack below with zeros.
+/// Fills the stack below with zeros.
 #[inline(never)]
-fn clear_below(levels: usize) {
-    let zeros = black_box([0_u8; APART]);
-    if let Some(left) = levels.checked_sub(1) {
-        clear_below(left);
-    }
-    black_box(&zeros);
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "smaller arrays would leave return addresses between them"
+)]
+fn clear_below() {
+    black_box([0_u8; 2 * LOOKED_AT]);
 }
 
 /// Does `work` below [`APART`] bytes of stack that hold only zeros.
@@ -67,7 +67,7 @@ fn apart<T>(work: impl FnOnce() -> T) -> T {
 /// How many bytes `work` left on a stack that held only zeros.
 fn left_by(work: impl FnOnce() + Send + 'static) -> io::Result<usize> {
     let looks = move || {
-        clear_below(2 * LOOKED_AT / APART);
+        clear_below();
         apart(work);
         stack_below()
     };
