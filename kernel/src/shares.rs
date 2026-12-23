@@ -43,7 +43,7 @@ pub(crate) fn service(free: FreeFrames, ids: &[u32], id: u32) -> (process::Quota
     let quota = |id| process::Quota {
         programs: match id {
             SHELL => SERVICE.programs,
-            HELLO => 2,
+            HELLO => 1,
             _ => 0,
         },
         ..SERVICE

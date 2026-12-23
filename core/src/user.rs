@@ -681,10 +681,10 @@ pub extern "sysv64" fn dispatch(
 }
 
 /// Runs one call that process `id` submitted, under [`SYSTEM`] unless the
-/// call needs nothing from it and no process is to be stopped or to lose
-/// memory, which the calls made under it take care of. The call is answered
-/// before that check, so `clock` never gives a time past a deadline that has
-/// not been applied.
+/// call needs nothing from it, no process is to be stopped and nothing that
+/// expires is due or left to unmap: the calls made under it take care of
+/// those. The call is answered before that check, so `clock` never gives a
+/// time past a deadline that has not been applied.
 fn run_call(id: u32, access: &mut Access<'_>, number: u64, arguments: [u64; 4]) -> Outcome {
     if let Some(outcome) = answer_alone(access, number, &arguments)
         && !KILLING.load(Ordering::Relaxed)

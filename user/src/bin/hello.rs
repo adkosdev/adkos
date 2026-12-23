@@ -60,6 +60,7 @@ fn main(start: u64) -> u64 {
         duplicate(one, rights::ALL) == Err(Error::AccessDenied),
         duplicate(two, rights::ALL) == Err(Error::AccessDenied),
         raw(call::WRITE, [CONSOLE, KERNEL, 8, 0]) == Err(Error::BadAddress),
+        raw(call::WRITE, [CONSOLE, KERNEL, 0, 0]) == Err(Error::BadAddress),
         close(one) == Ok(0),
         write(one, MESSAGE) == Err(Error::BadHandle),
         raw(99, [0; 4]) == Err(Error::BadCall),
@@ -89,7 +90,8 @@ fn raw(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
 /// share a word: the copy says there that it runs, and spins until it reads
 /// that `kill` returned. This side never sleeps before that, so that the two
 /// run at once where there is more than one CPU: a program that is not running
-/// when it is killed never gets to exit.
+/// when it is killed never gets to exit, and the check passes without having
+/// tried anything.
 fn killed_before_it_exits() -> bool {
     let Ok((memory, shared)) = Shared::create(1) else {
         return false;

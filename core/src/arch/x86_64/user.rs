@@ -380,16 +380,8 @@ impl AddressSpace {
     pub fn read(&self, address: u64, len: usize) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(len).ok()?;
-        while bytes.len() < len {
-            let start = bytes.len();
-            let end = start.saturating_add(PAGE as usize).min(len);
-            bytes.resize(end, 0);
-            let from = address.checked_add(start as u64)?;
-            if !self.read_into(from, bytes.get_mut(start..)?) {
-                return None;
-            }
-        }
-        Some(bytes)
+        bytes.resize(len, 0);
+        self.read_into(address, &mut bytes).then_some(bytes)
     }
 
     /// Fills `buffer` from user memory at `address`, without allocating;
@@ -419,7 +411,7 @@ impl AddressSpace {
                 KernelSide::Fill(buffer) => (part.cast_const(), buffer[range].as_mut_ptr()),
                 KernelSide::Take(bytes) => (bytes[range].as_ptr(), part),
             };
-            // SAFETY: `part` starts `len` bytes of a user page with the needed rights, mapped through the physical window, and the kernel's side has `len` more; no reference to the user's bytes is made, so another CPU that uses them only sees them change.
+            // SAFETY: `part` starts `len` bytes of a user page with the needed rights, mapped through the physical window, and the kernel's side has `len` more; no reference to the user's bytes is made, so another CPU that uses them at once, as a program may at any time, only makes the bytes copied a mix of old and new.
             unsafe { core::ptr::copy_nonoverlapping(from, to, len) };
         })
         .is_some()
