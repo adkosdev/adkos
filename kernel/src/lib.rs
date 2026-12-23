@@ -39,7 +39,7 @@ use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 use adkos_report::records;
 use lock::Locks;
 pub use lock_times::{LockCycles, LockTimes};
-pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
+pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary, wipe_stack};
 use terminal::KEYBOARD_LINE;
 pub use zones::{FreeFrames, Plan, Use, ZONE_MAPS, Zones};
 

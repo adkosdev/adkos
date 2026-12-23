@@ -319,15 +319,15 @@ fn random_page(start: u64) -> Option<u64> {
     Some(start.saturating_add(page.saturating_mul(PAGE)))
 }
 
-/// How much of a thread's stack is wiped once its program ended: more than
-/// the program's system calls and interrupts use of it.
-const RUN_STACK: usize = 32 * 1024;
+/// How many words of a thread's stack are wiped once its program ended: more
+/// than the program's system calls and interrupts use of it.
+const RUN_STACK: usize = 4 * 1024 * crate::STACK_SCALE;
 
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
     scheduler::spawn(Box::new(move |_| {
         loop {
             let (run, cleared) = run(id, image.bytes(), argument);
-            crate::wipe_stack::<RUN_STACK>();
+            adkos_kernel::wipe_stack::<RUN_STACK>();
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
             let mut events = Events::borrow();
             let (restart, testing) = {

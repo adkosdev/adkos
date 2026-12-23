@@ -109,14 +109,6 @@ fn allocate_large() -> Option<u64> {
     Some(handed_out(address, arch::LARGE))
 }
 
-/// Overwrites the `BYTES` of stack below its caller, where the functions the
-/// caller called before left what they worked with.
-#[inline(never)]
-fn wipe_stack<const BYTES: usize>() {
-    let mut below = [0_u8; BYTES];
-    zeroize::Zeroize::zeroize(&mut below);
-}
-
 /// Takes back the frame at `address`, wiped, so that no memory of a program
 /// that ended or gave it back outlives its use.
 fn free_frame(address: u64) {

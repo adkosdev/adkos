@@ -14,9 +14,9 @@ use crate::{Secret, then_wiped};
 /// The shortest salt RFC 9106 takes.
 const MIN_SALT: usize = 8;
 
-/// More stack than Argon2id takes in any build; `tests/wiped_stack.rs`
+/// More words of stack than Argon2id takes in any build; `tests/wiped_stack.rs`
 /// fails if it ever takes more.
-const STACK: usize = 16 * 1024;
+const STACK: usize = 2 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cost {

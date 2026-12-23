@@ -217,7 +217,7 @@ pub fn take(vector: u32) -> bool {
 /// the program it interrupted, which may hold parts of a key. The stub wipes
 /// those it pushed itself.
 extern "sysv64" fn wipe_handler_stack() {
-    crate::wipe_stack::<{ 4 * 1024 }>();
+    adkos_kernel::wipe_stack::<{ 512 * crate::STACK_SCALE }>();
 }
 
 extern "sysv64" fn device(vector: u32) {

@@ -80,7 +80,7 @@ fn works_deep(byte: u8, levels: u8) -> u8 {
 fn work_that_is_then_wiped_leaves_nothing_on_the_stack() {
     let byte = black_box(0xa7);
     let (done, stack) = on_a_fresh_stack(move || {
-        let done = then_wiped::<{ 96 * 1024 }, _>(|| works_deep(byte, 1));
+        let done = then_wiped::<{ 12 * 1024 }, _>(|| works_deep(byte, 1));
         (done, stack_below())
     })
     .expect("the thread ends");

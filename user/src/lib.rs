@@ -26,7 +26,7 @@ pub mod virtio;
 /// program has, which leaves room for the buffers of its own loop: for each
 /// request of a service that holds secrets.
 pub fn then_wiped<T>(work: impl FnOnce() -> T) -> T {
-    adkos_crypto::then_wiped::<{ 96 * 1024 }, _>(work)
+    adkos_crypto::then_wiped::<{ 12 * 1024 }, _>(work)
 }
 
 #[cfg(test)]

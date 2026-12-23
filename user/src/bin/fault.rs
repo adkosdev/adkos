@@ -35,7 +35,8 @@ fn main(start: u64) -> u64 {
             core::hint::spin_loop();
         },
         FILL => {
-            let [freed, kept] = [(); 2].map(|()| vec![number.wrapping_mul(FILLED); WORDS]);
+            let word = core::hint::black_box(number).wrapping_mul(FILLED);
+            let [freed, kept] = [(); 2].map(|()| vec![word; WORDS]);
             drop(core::hint::black_box(freed));
             core::mem::forget(core::hint::black_box(kept));
             return 0;
