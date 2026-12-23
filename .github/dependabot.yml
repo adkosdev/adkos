@@ -18,9 +18,9 @@ updates:
       - dependency-name: sha2
         versions: [">=0.11"]
       # Held on 0.8, the last line on cipher 0.4, which the rest of the
-      # tree uses: 0.9 moves to cipher 0.5 and has no audit `cargo vet`
-      # accepts. Lifted once the tree moves to cipher 0.5 with such an audit,
-      # or at once if a security advisory names 0.8.
+      # tree uses: 0.9 moves to cipher 0.5, and `cargo vet` has no audits or
+      # stated exemption for it as it has for 0.8. Its docs/dependencies.md
+      # row says what lifts the hold.
       - dependency-name: aes
         versions: [">=0.9"]
       - dependency-name: cfb-mode
