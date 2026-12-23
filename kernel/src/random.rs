@@ -9,7 +9,7 @@
 use adkos_sign::Sha512;
 use chacha20::ChaCha20Rng;
 use chacha20::rand_core::{Rng, SeedableRng};
-use zeroize::Zeroizing;
+use zeroize::Zeroize;
 
 #[cfg(all(target_os = "none", not(chacha20_backend = "soft")))]
 compile_error!("the kernel saves no vector state: build with --cfg chacha20_backend=\"soft\"");
@@ -113,10 +113,11 @@ impl Pool {
 
     /// Mixes in 32 bytes drawn from `other`, once that pool is seeded.
     pub fn mix_from(&mut self, other: &mut Self) {
-        let mut bytes = Zeroizing::new([0; 32]);
-        if other.fill(&mut *bytes) {
+        let mut bytes = [0; 32];
+        if other.fill(&mut bytes) {
             self.mix(&bytes);
         }
+        bytes.zeroize();
     }
 
     /// Fills `out`, or returns false without touching it while no strong
