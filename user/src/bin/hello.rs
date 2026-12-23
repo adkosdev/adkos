@@ -19,6 +19,8 @@ const LASTING: u64 = 3_600_000;
 /// How many times a mapping is tried through a handle that expires soon.
 const BRIEF_TRIES: u32 = 3;
 const KERNEL: u64 = 0xffff_ffff_8000_0000;
+/// Holds an address, so the kernel relocates it before the program starts.
+static RELOCATED: &[u8] = MESSAGE;
 
 fn main(_: u64) -> u64 {
     let (mut first, mut second) = ([0; 32], [0; 32]);
@@ -30,6 +32,7 @@ fn main(_: u64) -> u64 {
         entropy(&mut first) == Ok(32) && entropy(&mut second) == Ok(32) && first != second,
         entropy(&mut [0; 257]) == Err(Error::BadAddress),
         raw(call::ENTROPY, [KERNEL, 8, 0, 0]) == Err(Error::BadAddress),
+        raw(call::ENTROPY, [relocated(), 8, 0, 0]) == Err(Error::BadAddress),
         clock() >= start,
         slept(),
         wait_any(&[], 0) == Err(Error::TimedOut),
@@ -56,10 +59,14 @@ fn main(_: u64) -> u64 {
         .map_or(0, |failed| (failed as u64).saturating_add(1))
 }
 
+fn relocated() -> u64 {
+    (&raw const RELOCATED).addr() as u64
+}
+
 /// Makes a system call as it is, to see how the kernel answers calls the
 /// runtime's safe functions never make.
 fn raw(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
-    // SAFETY: the calls here write only to the kernel half (refused), to a stack word or a heap `Vec` that nothing borrows while the kernel writes it, or to mappings no Rust value wraps; a dropped `Vec`'s address is only read, by WAIT.
+    // SAFETY: the calls here write only to the kernel half or relocated data (both refused), to a stack word or a heap `Vec` that nothing borrows while the kernel writes it, or to mappings no Rust value wraps; a dropped `Vec`'s address is only read, by WAIT.
     unsafe { raw_call(number, arguments) }
 }
 
