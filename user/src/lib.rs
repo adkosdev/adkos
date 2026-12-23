@@ -22,5 +22,10 @@ pub mod report;
 pub mod tpm;
 pub mod virtio;
 
+/// How much of its stack a service that holds secrets wipes after each
+/// request: three quarters of the 128 KiB it has, which leaves room for the
+/// buffers of its own loop.
+pub const WORKED_STACK: usize = 96 * 1024;
+
 #[cfg(test)]
 mod tests;

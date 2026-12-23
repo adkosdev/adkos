@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_console::{Editor, MAX_LINE, printable};
-use adkos_crypto::Secret;
+use adkos_crypto::{Secret, wipe_stack};
 use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
@@ -32,9 +32,9 @@ use adkos_shell::{
     account, checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
 };
 use adkos_user::{
-    Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
-    clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen, send,
-    sleep, socket, spawn, wait, wait_any, write,
+    Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, WORKED_STACK,
+    account as accounts, channel, clock, close, duplicate, file, input, load, protocol, query,
+    receive, rights, screen, send, sleep, socket, spawn, wait, wait_any, write,
 };
 use zeroize::Zeroize;
 
@@ -1763,6 +1763,7 @@ fn wait_for_selftest(console: &mut Console) -> fmt::Result {
 
 /// Asks `users` what the encrypted disk needs, and has the person set it up
 /// or open it, until it is open or cannot be.
+#[inline(never)]
 fn open_disk(console: &mut Console) -> fmt::Result {
     let mut reply = [0; MAX_MESSAGE];
     let closed = loop {
@@ -1926,6 +1927,7 @@ fn help_of(line: &str) -> Option<Result<help::Help, help::Refused>> {
     }
 }
 
+#[inline(never)]
 fn execute(
     line: &str,
     here: &mut Place,
@@ -2099,6 +2101,7 @@ fn main(mode: u64) -> u64 {
     {
         return 1;
     }
+    wipe_stack::<WORKED_STACK>();
     let mut reply = [0; MAX_MESSAGE];
     let mut session = Unlocked::default();
     let mut here = Place::root();
@@ -2124,6 +2127,7 @@ fn main(mode: u64) -> u64 {
                 .is_ok();
         line.zeroize();
         reply.zeroize();
+        wipe_stack::<WORKED_STACK>();
         if !executed {
             return 3;
         }

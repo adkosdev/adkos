@@ -11,8 +11,7 @@ Part of the [guarantees](../guarantees.md).
   password at an unlock, typed in the shell, never reach the serial port,
   and once the users are locked no copy of their text is left in the
   guest's memory, as text or as the display's glyphs, nor of a recovery
-  key, a disk recovery code or a first unlock code, shown or typed (copies
-  kept in other forms are a row of [Known debt](../debt.md#known-debt)):
+  key, a disk recovery code or a first unlock code, shown or typed:
   `scenario forgets_what_was_typed_as_a_secret`. Ending an account's
   session clears the screen and the display's grid.
   The shell wipes a line, its replies and what it printed once they are
@@ -34,6 +33,12 @@ Part of the [guarantees](../guarantees.md).
   Argon2id's stack, which holds the stretched password, is wiped when it
   returns:
   `libs/crypto/tests/argon2_stack.rs::the_stack_argon2id_used_is_wiped_when_it_returns`.
+  `users` and the shell wipe the stack they worked on after each request and
+  each line in the same way, so no key they moved, shared with the TPM or
+  hashed stays there. What a program held is wiped when it ends
+  ([isolation](process-and-device-isolation.md)). The keys of the open disk
+  stay in `files` until the machine stops, and the "after first unlock" key
+  of an account in `users`.
   A line with a user's text is kept out of the log and the history:
   `libs/shell/src/tests.rs::an_items_text_is_neither_echoed_nor_remembered`,
   `libs/shell/src/tests.rs::echo_never_shows_what_follows_a_user_action`.

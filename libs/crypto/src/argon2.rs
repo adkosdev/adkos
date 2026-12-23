@@ -48,7 +48,7 @@ pub enum Refused {
 /// a caller can tell a secret it never checked from a wrong one.
 pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> Result<(), Refused> {
     let stretched = stretch(password, salt, cost, out);
-    wipe_stack();
+    wipe_stack::<STACK>();
     stretched
 }
 
@@ -72,10 +72,12 @@ fn stretch(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> Result<(
         .map_err(|_| Refused::BadCost)
 }
 
-/// Overwrites the stack that the function called before it from the same
-/// caller used, up to [`STACK`] bytes.
+/// Overwrites the `BYTES` of stack below its caller, where the functions the
+/// caller called before left what they worked with. It reaches nothing of a
+/// function the compiler put inside the caller, so mark those that hold
+/// secrets `#[inline(never)]`.
 #[inline(never)]
-fn wipe_stack() {
-    let mut below = [0_u8; STACK];
+pub fn wipe_stack<const BYTES: usize>() {
+    let mut below = [0_u8; BYTES];
     below.zeroize();
 }

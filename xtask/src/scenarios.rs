@@ -334,6 +334,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "wipes_the_memory_of_a_program_that_ended",
+        wipes_the_memory_of_a_program_that_ended,
+    ),
+    (
         "writes_through_a_stop_with_a_write_in_flight",
         writes_through_a_stop_with_a_write_in_flight,
     ),
@@ -4981,6 +4985,27 @@ fn leaves_out_the_framebuffer(tlb: &str, window: u64, pci: &str) -> Result {
             Err(format!("the window maps the framebuffer at {address:#x}").into())
         }
         None => Ok(()),
+    }
+}
+
+/// The word `fault 6` fills its memory with before it ends.
+const FILLED: u64 = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(6);
+
+/// Once a program ended, nothing it held is left in the guest's memory.
+fn wipes_the_memory_of_a_program_that_ended(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.type_serial("run fault 6\r")?;
+    session.expect("process 9 says exited code=0")?;
+    let left = session
+        .memory()?
+        .windows(8)
+        .filter(|window| *window == FILLED.to_le_bytes())
+        .count();
+    if left == 0 {
+        Ok(())
+    } else {
+        Err(format!("the program ended and {left} of its words are left").into())
     }
 }
 

@@ -11,15 +11,15 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use adkos_crypto::Secret;
+use adkos_crypto::{Secret, wipe_stack};
 use adkos_gpt::installed::Mode;
 use adkos_protocols::account::Request;
 use adkos_secure_boot::{enrol, measured, staging};
 use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement, genuine, manufacturers};
 use adkos_user::tpm::{self, PATIENCE};
 use adkos_user::{
-    FOREVER, MAX_MESSAGE, Text, account, block, channel, clock, close, entropy, file, protocol,
-    volume, wait_any, write,
+    FOREVER, MAX_MESSAGE, Text, WORKED_STACK, account, block, channel, clock, close, entropy, file,
+    protocol, volume, wait_any, write,
 };
 use adkos_vault::account::{
     self as records, Attempt, DiskAttempts, NO_MEMORY, Record, Store, machine_tag, path,
@@ -1397,6 +1397,7 @@ impl Service {
     /// Starts the TPM and takes the one `volume` request of `files`: `new`
     /// and `open` wait for the shell. When `files` finds no volume it ends,
     /// and the disk stays closed.
+    #[inline(never)]
     fn begin(&mut self) {
         let mut buffer = [0; MAX_MESSAGE];
         let received = self.startup().and_then(|()| receive(&mut buffer));
@@ -3348,6 +3349,7 @@ fn main(tpm: u64) -> u64 {
         Ok(tpm) => {
             service.tpm = tpm;
             service.begin();
+            wipe_stack::<WORKED_STACK>();
         }
         Err(failure) => service.finish(Disk::Failed, Err(failure)),
     }
@@ -3357,7 +3359,8 @@ fn main(tpm: u64) -> u64 {
 /// Serves the shell's channel and every open session until the shell's
 /// channel fails. A session whose peer closed it ends, which locks its account.
 /// The buffer is wiped after each message, which may carry a password or
-/// an item's text.
+/// an item's text, and so is the stack that answering it used, where keys
+/// were moved and hashed.
 fn serve(service: &mut Service) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let mut shell = protocol::Session::default();
@@ -3371,6 +3374,7 @@ fn serve(service: &mut Service) -> u64 {
         let Some(index) = ready.checked_sub(1) else {
             let served = serve_one(service, SHELL, &mut shell, None, &mut buffer);
             buffer.zeroize();
+            wipe_stack::<WORKED_STACK>();
             if served.is_err() {
                 return 0;
             }
@@ -3382,6 +3386,7 @@ fn serve(service: &mut Service) -> u64 {
         let (channel, name, mut wire) = (session.channel, session.name.clone(), session.wire);
         let served = serve_one(service, channel, &mut wire, Some(&name), &mut buffer);
         buffer.zeroize();
+        wipe_stack::<WORKED_STACK>();
         if served.is_err() {
             service.end_session(channel);
         } else if let Some(session) = service.sessions.iter_mut().find(|s| s.channel == channel) {
@@ -3392,6 +3397,7 @@ fn serve(service: &mut Service) -> u64 {
 
 /// Answers one message on `channel`: the shell's when `account` is `None`, or
 /// the session of that account; an error means the channel failed.
+#[inline(never)]
 fn serve_one(
     service: &mut Service,
     channel: u64,
