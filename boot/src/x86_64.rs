@@ -10,6 +10,14 @@ use crate::uefi::{PAGE_SIZE, Status};
 /// Where the firmware finds the loader on x86-64: the removable-media path.
 pub const LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 
+/// The pages where OVMF, the firmware of virtual machines, looks at every
+/// start for the parameters of an IGVM file (`PcdOvmfIgvmParamBase` and
+/// `PcdOvmfIgvmHobBase`): its memory map and CPU count, and the programs to
+/// boot. edk2-stable202511 gives both pages to the system as free memory, and
+/// a reset keeps memory, so whatever the system left there would steer the
+/// next boot. Later releases reserve them.
+pub const FIRMWARE_PARAMETERS: [u64; 2] = [0x81_2000, 0x81_3000];
+
 const PM_FREQUENCY: u64 = 3_579_545;
 const PM_NARROW_MASK: u64 = 0x00ff_ffff;
 /// Reads of a PM timer that must show it moved: far more than one tick takes.
