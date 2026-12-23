@@ -9,6 +9,9 @@ use adkos_protocols::socket::{
 };
 use adkos_wire::{self as wire, Bytes, Header, Kind, Wire, message};
 
+/// The wire format fills a message the kernel carries whole, never more.
+const _: () = assert!(wire::MAX_MESSAGE == adkos_abi::MAX_MESSAGE);
+
 /// What a call answers, before it is encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome<'a> {

@@ -6,7 +6,7 @@
 //! constant, and one of them a type's `MAX` or a count in millions. Limits
 //! without such tests yet are marked `Not tested yet`, and a change may not
 //! add one: with `--since`, every such row was already there and already so
-//! marked at the merge base.
+//! marked at the merge base, or in the file it was renamed from.
 
 use std::fs;
 use std::path::Path;
@@ -59,10 +59,9 @@ pub fn check(workspace: &Path) -> Result {
 /// already so at the merge base of HEAD and `since`.
 pub fn check_since(workspace: &Path, since: &str) -> Result {
     check(workspace)?;
-    let base = age::merge_base(since)?;
-    let before = age::git(&["show", &format!("{base}:{TABLE}")])?;
+    let before = rows_at(&age::merge_base(since)?)?;
     let now = fs::read_to_string(workspace.join(TABLE))?;
-    let added = newly_untested(&parse(&before).0, &parse(&now).0);
+    let added = newly_untested(&before, &parse(&now).0);
     if added.is_empty() {
         return Ok(());
     }
@@ -71,6 +70,39 @@ pub fn check_since(workspace: &Path, since: &str) -> Result {
         added.join("\n  ")
     )
     .into())
+}
+
+/// The rows of the table at commit `base`, each constant of a file renamed
+/// since under the file's new path.
+pub(crate) fn rows_at(base: &str) -> Result<Vec<Row>> {
+    let before = age::git(&["show", &format!("{base}:{TABLE}")])?;
+    let renames = age::git(&[
+        "diff",
+        "--name-status",
+        "-M",
+        "--diff-filter=R",
+        base,
+        "HEAD",
+    ])?;
+    Ok(moved(parse(&before).0, &renames))
+}
+
+/// `rows` with each constant of a renamed file under the file's new path;
+/// `renames` is the output of `git diff --name-status -M --diff-filter=R`.
+fn moved(mut rows: Vec<Row>, renames: &str) -> Vec<Row> {
+    for line in renames.lines() {
+        let mut fields = line.split('\t').skip(1);
+        let (Some(from), Some(to)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let prefix = format!("{from}::");
+        for row in &mut rows {
+            if let Some(name) = row.constant.strip_prefix(&prefix) {
+                row.constant = format!("{to}::{name}");
+            }
+        }
+    }
+    rows
 }
 
 /// The constants without tests in `now` that `before` does not list
@@ -345,6 +377,22 @@ mod tests {
             ["a.rs::MAX_DONE", "a.rs::MAX_NEW"]
         );
         assert!(newly_untested(&now, &before).is_empty());
+    }
+
+    #[test]
+    fn an_untested_limit_keeps_its_place_when_its_file_moves() {
+        let untested = |constant: &str| Row {
+            constant: constant.to_owned(),
+            tests: None,
+        };
+        let before = vec![untested("a/x.rs::MAX_A"), untested("a/xy.rs::MAX_B")];
+        let moved = moved(before, "R098\ta/x.rs\tb/x.rs\n");
+        let now = [untested("b/x.rs::MAX_A"), untested("a/xy.rs::MAX_B")];
+        assert!(newly_untested(&moved, &now).is_empty());
+        assert_eq!(
+            newly_untested(&moved, &[untested("c/x.rs::MAX_A")]),
+            ["c/x.rs::MAX_A"]
+        );
     }
 
     #[test]

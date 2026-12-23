@@ -39,6 +39,7 @@
 266 adkos-fs tests::a_failed_write_cannot_roll_a_sealed_volume_back
 365 adkos-fs tests::a_journal_with_a_second_superblock_is_not_replayed
 67 adkos-fs tests::a_keyed_volume_finds_its_names_after_a_remount
+238 adkos-fs tests::a_long_created_file_is_whole_or_absent_after_any_failed_step
 137 adkos-fs tests::a_moved_block_fails_to_read
 322 adkos-fs tests::a_replayed_mount_takes_its_name_key_from_the_genuine_superblock
 158 adkos-fs tests::a_sealed_volume_keeps_its_files_and_needs_its_key
@@ -52,6 +53,7 @@
 583 adkos-fs tests::an_older_journal_put_back_is_not_replayed
 173 adkos-fs tests::checking_a_block_keeps_the_cache_true_to_the_disk
 88 adkos-fs tests::every_crash_point_leaves_the_old_or_the_new_state
+147 adkos-fs tests::every_crash_point_of_a_creation_leaves_the_file_whole_or_absent
 568 adkos-fs tests::every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file_0
 570 adkos-fs tests::every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file_1
 400 adkos-fs tests::every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file_2
@@ -110,6 +112,7 @@
 79 adkos-kernel tests::the_kernel_writes_a_message_table_only_on_the_device_own_pages
 154 adkos-kernel tests::the_keyboard_and_serial_lines_go_to_input_through_the_io_apic
 273 adkos-kernel tests::the_users_service_learns_whether_a_tpm_was_found
+107 adkos-kernel tests::too_little_memory_for_the_services_stops_the_machine
 102 adkos-kernel tests::unknown_boot_options_are_reported_and_ignored
 48 adkos-kernel tests::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts
 59 adkos-kernel tests::without_a_ps2_controller_input_gets_no_keyboard_ports_or_line
@@ -173,6 +176,7 @@
 567 adkos-vault volume::tests::a_servers_disk_secret_does_not_prove_the_owner
 277 adkos-vault volume::tests::a_typo_in_any_group_is_caught
 99 adkos-vault volume::tests::an_unknown_sealer_is_refused
+137 adkos-vault volume::tests::each_factor_wraps_the_key_under_its_own_label
 148 adkos-vault volume::tests::headers_pack_the_sealer_and_its_blob_before_the_slots
 98 adkos-vault volume::tests::no_slot_opens_with_the_tpm_alone_or_a_weak_pin
 132 adkos-vault volume::tests::nothing_sealed_holds_no_blob

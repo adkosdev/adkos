@@ -10,10 +10,11 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use adkos_elf::{Executable, Machine};
 use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, UserAccess};
 use adkos_kernel::random::Pool;
-use adkos_kernel::{UserOutcome, UserRun};
+use adkos_kernel::{Use, UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
-use crate::arch::{self, AddressSpace, Arch, Caching, LARGE, MAX_CPUS, PAGE, Serial, Timer};
+use crate::arch::{self, AddressSpace, Arch, Caching, Cpu, LARGE, MAX_CPUS, PAGE, Timer};
+use crate::console::Serial;
 use crate::scheduler::{self, UserThread};
 use crate::sync::{SpinLock, SpinLocks};
 
@@ -51,7 +52,7 @@ pub fn count_wake(cycles: u64, same_cpu: bool) {
 /// allocations made there and the cycle counter. Interrupts stay off until
 /// [`count_call`], so the call stays on its CPU and only it allocates there.
 fn call_start() -> (usize, u64, u64) {
-    let cpu = arch::cpu();
+    let cpu = Arch::cpu();
     (cpu, crate::heap::allocations(cpu), Arch::timestamp())
 }
 
@@ -80,7 +81,7 @@ impl Access<'_> {
         };
         let mapped = self
             .space
-            .map_large(address, physical, crate::allocate_frame);
+            .map_large(address, physical, crate::allocate_table);
         if !mapped {
             for page in (0..LARGE).step_by(PAGE as usize) {
                 crate::free_frame(physical.saturating_add(page));
@@ -115,7 +116,7 @@ impl UserAccess for Access<'_> {
     fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool> {
         let physical = u32::try_from(pages)
             .ok()
-            .and_then(crate::allocate_contiguous)
+            .and_then(|pages| crate::allocate_contiguous(pages, Use::Program))
             .ok_or(false)?;
         let Some(address) = self.map_physical(
             physical,
@@ -150,7 +151,13 @@ impl UserAccess for Access<'_> {
                 address = address.saturating_add(LARGE);
             } else if self
                 .space
-                .map(address, true, false, crate::allocate_frame)
+                .map(
+                    address,
+                    true,
+                    false,
+                    crate::allocate_table,
+                    crate::allocate_frame,
+                )
                 .is_some()
             {
                 address = address.saturating_add(PAGE);
@@ -199,8 +206,10 @@ impl UserAccess for Access<'_> {
     }
 
     fn stats(&mut self) -> Stats {
+        let free = crate::free_frames();
         Stats {
-            free_kib: (crate::free_frames() as u64).saturating_mul(PAGE / 1024),
+            free_kib: free.kib(),
+            available: free.available(),
             ticks: Arch::ticks(),
             usage: Arch::usage(),
             cpus: Arch::ticking_cpus(),
@@ -237,7 +246,7 @@ impl UserAccess for Access<'_> {
             .filter_map(|_| random_page(CODE_START))
             .find(|&address| {
                 self.space
-                    .map_shared(address, frames, writable, crate::allocate_frame)
+                    .map_shared(address, frames, writable, crate::allocate_table)
             })
     }
 
@@ -258,8 +267,12 @@ impl UserAccess for Access<'_> {
     }
 
     fn held(&mut self) -> u64 {
+        self.space.held()
+    }
+
+    fn tables(&mut self) -> u64 {
         let tables = self.device.map_or(0, |pci| crate::iommu::tables(&pci));
-        self.space.held().saturating_add(tables)
+        self.space.tables().saturating_add(tables)
     }
 
     fn entropy(&mut self, pool: &mut Pool) {
@@ -277,7 +290,7 @@ impl Access<'_> {
             .filter_map(|_| random_page(CODE_START))
             .find(|&address| {
                 self.space
-                    .map_physical(address, physical, size, kind, crate::allocate_frame)
+                    .map_physical(address, physical, size, kind, crate::allocate_table)
             })
     }
 }
@@ -376,7 +389,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         frames: 0,
         released: 0,
     };
-    let Some(mut space) = AddressSpace::new(crate::allocate_frame, crate::free_frame) else {
+    let Some(mut space) = AddressSpace::new(crate::allocate_table, crate::free_frame) else {
         return (run, true);
     };
     let loaded = executable.is_some_and(|executable| load(&mut space, &executable, code))
@@ -386,12 +399,13 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
                     stack.saturating_add(page.saturating_mul(PAGE)),
                     true,
                     false,
+                    crate::allocate_table,
                     crate::allocate_frame,
                 )
                 .is_some()
         });
     let device = SYSTEM.lock().device(id);
-    let admitted = loaded && SYSTEM.lock().admit(id, space.held());
+    let admitted = loaded && SYSTEM.lock().admit(id, space.held(), space.tables());
     if let (true, Some(executable)) = (admitted, executable) {
         let roots = space.roots();
         let mut session = Session {
@@ -452,16 +466,22 @@ pub fn check_page_tables() -> bool {
     const TOP: u64 = 1 << 39;
     let pages = [TOP, 2 * TOP - PAGE];
     let before = crate::free_frames();
-    let Some(mut space) = AddressSpace::new(crate::allocate_frame, crate::free_frame) else {
+    let Some(mut space) = AddressSpace::new(crate::allocate_table, crate::free_frame) else {
         return false;
     };
     let mapped = pages.iter().all(|&page| {
         space
-            .map(page, true, false, crate::allocate_frame)
+            .map(
+                page,
+                true,
+                false,
+                crate::allocate_table,
+                crate::allocate_frame,
+            )
             .is_some()
     });
     let top = space.top_entries();
-    let interrupts = arch::disable_interrupts();
+    let interrupts = Arch::disable_interrupts();
     arch::set_root(Some(space.roots()));
     let tops = pages.map(|page| {
         let unmapped = space.unmap_heap(page, 1, crate::free_frame);
@@ -469,7 +489,7 @@ pub fn check_page_tables() -> bool {
     });
     let borrowed = crate::allocate_frame();
     let shared = borrowed.is_some_and(|frame| {
-        space.map_shared(TOP, &[frame], true, crate::allocate_frame)
+        space.map_shared(TOP, &[frame], true, crate::allocate_table)
             && space.write(TOP, &[0])
             && space.release_shared(TOP, 1, crate::free_frame)
             && space.map_physical(
@@ -477,18 +497,18 @@ pub fn check_page_tables() -> bool {
                 frame,
                 PAGE,
                 (false, Caching::Uncached),
-                crate::allocate_frame,
+                crate::allocate_table,
             )
             && !space.write(TOP, &[0])
             && space.release_shared(TOP, 1, crate::free_frame)
-            && space.map_shared(TOP, &[frame], true, crate::allocate_frame)
+            && space.map_shared(TOP, &[frame], true, crate::allocate_table)
             && space.reserve_shared(TOP, 1)
             && space.top_entries() == Some(1)
             && space.release_shared(TOP, 1, crate::free_frame)
             && space.top_entries() == Some(0)
     });
     arch::set_root(None);
-    arch::restore_interrupts(interrupts);
+    Arch::restore_interrupts(interrupts);
     if let Some(frame) = borrowed {
         crate::free_frame(frame);
     }
@@ -527,6 +547,7 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
                 page,
                 segment.writable,
                 segment.executable,
+                crate::allocate_table,
                 crate::allocate_frame,
             ) else {
                 return false;
@@ -555,7 +576,7 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
 /// here past the system call's frames, so under KASAN their redzones are
 /// forgotten.
 fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, argument: u64) {
-    let interrupts = arch::disable_interrupts();
+    let interrupts = Arch::disable_interrupts();
     scheduler::set_user(Some(UserThread {
         roots,
         kernel_stack: 0,
@@ -570,7 +591,7 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
     }
     scheduler::set_user(None);
     arch::set_root(None);
-    arch::restore_interrupts(interrupts);
+    Arch::restore_interrupts(interrupts);
 }
 
 fn leave(user: *mut UserThread, outcome: UserOutcome) -> ! {
@@ -589,7 +610,7 @@ pub extern "sysv64" fn dispatch(
     fourth: u64,
 ) -> u64 {
     let Some(user) = scheduler::user() else {
-        arch::halt()
+        Arch::halt()
     };
     // SAFETY: the session lives on the kernel stack of this thread until it leaves user mode.
     let session = unsafe { &mut *(*user).session.cast::<Session<'_>>() };
@@ -685,7 +706,7 @@ impl Events {
     /// lists, so a borrow that finds it taken, or a give-back on another
     /// CPU, only loses room, never an event.
     fn borrow() -> Self {
-        EVENTS.get(arch::cpu()).map_or(Self::EMPTY, |events| {
+        EVENTS.get(Arch::cpu()).map_or(Self::EMPTY, |events| {
             core::mem::replace(&mut *events.lock(), Self::EMPTY)
         })
     }
@@ -717,7 +738,7 @@ impl Events {
         self.wakes.shrink_to(KEPT_EVENTS);
         self.freed.shrink_to(KEPT_EVENTS);
         self.output.shrink_to(KEPT_EVENTS);
-        if let Some(events) = EVENTS.get(arch::cpu()) {
+        if let Some(events) = EVENTS.get(Arch::cpu()) {
             *events.lock() = core::mem::replace(self, Self::EMPTY);
         }
         woke

@@ -5,7 +5,7 @@ use core::ptr::{null_mut, with_exposed_provenance_mut};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::layout::{HEAP_END, HEAP_START};
-use crate::arch::{self, MAX_CPUS};
+use crate::arch::{self, Arch, Cpu, MAX_CPUS};
 use crate::sync::SpinLock;
 
 /// How far the heap start may slide: half the heap range.
@@ -44,7 +44,7 @@ pub fn allocations(cpu: usize) -> u64 {
 
 fn count_allocation() {
     if COUNTING.load(Ordering::Relaxed)
-        && let Some(count) = ALLOCATIONS.get(arch::cpu())
+        && let Some(count) = ALLOCATIONS.get(Arch::cpu())
     {
         count.fetch_add(1, Ordering::Relaxed);
     }
@@ -119,7 +119,7 @@ impl Heap {
         };
         let pages = span / PAGE;
         let tables = pages.div_ceil(512).saturating_add(3);
-        if crate::free_frames() < pages.saturating_add(tables) {
+        if !crate::room_for(pages as u64, tables as u64) {
             return false;
         }
         #[cfg(kasan)]
@@ -128,7 +128,7 @@ impl Heap {
         }
         if !(start..end)
             .step_by(PAGE)
-            .all(|page| arch::map_page(page, crate::allocate_frame))
+            .all(|page| arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
         {
             return false;
         }

@@ -11,13 +11,21 @@ use core::ptr::with_exposed_provenance_mut;
 use adkos_acpi::Topology;
 use adkos_acpi::io_apic::VERSION_REGISTER;
 
+use adkos_bootinfo::MemoryRegion;
+
 use super::PAGE;
+use crate::registers;
 use crate::sync::SpinLock;
 
 /// The top of the 32-bit space, which x86 chipsets keep for their own
 /// registers: I/O APICs, HPET, TPM, local APICs and interrupt messages, and
 /// the firmware's flash.
-const CHIPSET: (u64, u64) = (0xfec0_0000, 0x140_0000);
+pub const CHIPSET: (u64, u64) = (0xfec0_0000, 0x140_0000);
+/// The parts of [`CHIPSET`] that raise interrupts: where I/O APICs lie, those the firmware does not
+/// list or the kernel leaves out among them, and where a write is an interrupt message.
+const INTERRUPTS: [(u64, u64); 2] = [(0xfec0_0000, 0x10_0000), (0xfee0_0000, 0x10_0000)];
+/// Chipsets place I/O APICs at steps of 1 KiB, so the registers of one never cross a page.
+const ALIGNMENT: u64 = 0x400;
 const SELECT: usize = 0;
 const WINDOW: usize = 4;
 const LOW_ACTIVE: u32 = 1 << 13;
@@ -25,14 +33,30 @@ const LEVEL: u32 = 1 << 15;
 
 static ROUTING: SpinLock<Option<Topology>> = SpinLock::new(None);
 
-/// Keeps the I/O APICs and ISA routes the firmware lists for later routing.
-pub fn keep_routing(topology: Topology) {
+/// Keeps the I/O APICs and ISA routes the firmware lists for later routing. An I/O APIC whose
+/// registers may not lie where the table says is left out, so nothing writes there and no line
+/// it serves is routed.
+pub fn keep_routing(mut topology: Topology, memory: &[MemoryRegion]) {
+    for controller in &mut topology.controllers {
+        *controller = controller.filter(|apic| {
+            apic.address.is_multiple_of(ALIGNMENT)
+                && registers::allowed(memory, apic.address, ALIGNMENT)
+        });
+    }
     *ROUTING.lock() = Some(topology);
 }
 
-/// The ranges of the local APIC, the I/O APICs and the rest of the chipset.
-pub fn chipset_registers() -> Vec<(u64, u64)> {
-    let mut ranges = Vec::from([(super::local_apic(), PAGE), CHIPSET]);
+/// Every range where an access could raise an interrupt: [`INTERRUPTS`] and the
+/// [`driven_interrupt_controllers`], wherever else they lie.
+pub fn interrupt_controllers() -> Vec<(u64, u64)> {
+    let mut ranges = driven_interrupt_controllers();
+    ranges.extend(INTERRUPTS);
+    ranges
+}
+
+/// The registers of the local APIC and of the I/O APICs the kernel keeps.
+pub fn driven_interrupt_controllers() -> Vec<(u64, u64)> {
+    let mut ranges = Vec::from([(super::local_apic(), PAGE)]);
     if let Some(topology) = *ROUTING.lock() {
         let io_apics = topology.controllers.iter().flatten();
         ranges.extend(io_apics.map(|apic| (apic.address, PAGE)));

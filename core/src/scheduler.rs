@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use adkos_kernel::Work;
 
 use crate::arch::layout::{STACKS_END, STACKS_START};
-use crate::arch::{self, Arch, MAX_CPUS, PAGE, Timer};
+use crate::arch::{self, Arch, Cpu, MAX_CPUS, PAGE, Timer};
 use crate::sync::SpinLock;
 
 /// How far the stacks may slide: half their range.
@@ -96,7 +96,7 @@ enum After {
     Block(u32, u64),
 }
 
-struct Cpu {
+struct PerCpu {
     home: Thread,
     current: *mut Thread,
     previous: *mut Thread,
@@ -106,14 +106,14 @@ struct Cpu {
     returns_since_wake: u8,
 }
 
-struct Cpus([UnsafeCell<Cpu>; MAX_CPUS]);
+struct Cpus([UnsafeCell<PerCpu>; MAX_CPUS]);
 
 // SAFETY: each CPU only touches its own entry, with interrupts disabled.
 unsafe impl Sync for Cpus {}
 
 static CPUS: Cpus = Cpus(
     [const {
-        UnsafeCell::new(Cpu {
+        UnsafeCell::new(PerCpu {
             home: Thread {
                 rsp: 0,
                 stack: 0,
@@ -133,21 +133,21 @@ static CPUS: Cpus = Cpus(
 /// and reading it, while that CPU writes it.
 #[expect(
     clippy::indexing_slicing,
-    reason = "`arch::cpu` numbers CPUs below `MAX_CPUS`"
+    reason = "`Arch::cpu` numbers CPUs below `MAX_CPUS`"
 )]
-fn this_cpu() -> *mut Cpu {
+fn this_cpu() -> *mut PerCpu {
     debug_assert!(
         interrupts_are_off(),
         "a CPU's scheduler entry was read with interrupts on"
     );
-    CPUS.0[arch::cpu()].get()
+    CPUS.0[Arch::cpu()].get()
 }
 
 /// Whether interrupts are off, read by turning them off and back to how
 /// they were.
 fn interrupts_are_off() -> bool {
-    let were_on = arch::disable_interrupts();
-    arch::restore_interrupts(were_on);
+    let were_on = Arch::disable_interrupts();
+    Arch::restore_interrupts(were_on);
     !were_on
 }
 
@@ -191,18 +191,17 @@ fn allocate_stack() -> Option<u64> {
     }
     let base = stacks.next.saturating_add(PAGE);
     let top = base.saturating_add(STACK_PAGES * PAGE);
-    if top > STACKS_END || (crate::free_frames() as u64) < STACK_PAGES + TABLE_RESERVE {
+    if top > STACKS_END || !crate::room_for(STACK_PAGES, TABLE_RESERVE) {
         return None;
     }
     #[cfg(kasan)]
-    if !crate::kasan::stack_mapped(stacks.next, top)
-        || (crate::free_frames() as u64) < STACK_PAGES + TABLE_RESERVE
+    if !crate::kasan::stack_mapped(stacks.next, top) || !crate::room_for(STACK_PAGES, TABLE_RESERVE)
     {
         return None;
     }
     (base..top)
         .step_by(PAGE as usize)
-        .all(|page| arch::map_page(page, crate::allocate_frame))
+        .all(|page| arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
         .then(|| {
             stacks.next = top;
             fresh(top)
@@ -229,24 +228,24 @@ fn fresh(top: u64) -> u64 {
 }
 
 pub fn yield_now() {
-    let interrupts = arch::disable_interrupts();
+    let interrupts = Arch::disable_interrupts();
     if idle() {
         wait_for_work();
     } else {
         schedule(After::Requeue);
     }
-    arch::restore_interrupts(interrupts);
+    Arch::restore_interrupts(interrupts);
 }
 
 /// Runs a ready thread, or halts until an interrupt. The CPU is marked
 /// halted before it looks at the queue, so a thread made ready after the
 /// look finds the mark and `kick_halted` interrupts the halt.
 fn wait_for_work() {
-    halted::mark(&HALTED, arch::cpu());
+    halted::mark(&HALTED, Arch::cpu());
     let empty = QUEUE.lock().ready.is_empty();
     if empty {
-        arch::wait_for_interrupt();
-        halted::clear(&HALTED, arch::cpu());
+        Arch::wait_for_interrupt();
+        halted::clear(&HALTED, Arch::cpu());
     } else {
         schedule(After::Requeue);
     }
@@ -280,7 +279,7 @@ pub fn kick_halted() {
 
 /// Interrupts one halted CPU other than this one.
 fn kick_other() {
-    if let Some(cpu) = halted::claim_other(&HALTED, arch::cpu()) {
+    if let Some(cpu) = halted::claim_other(&HALTED, Arch::cpu()) {
         arch::kick(cpu);
     }
 }
@@ -290,11 +289,11 @@ pub fn preempt() {
 }
 
 pub fn block(id: u32, deadline: u64) {
-    let interrupts = arch::disable_interrupts();
+    let interrupts = Arch::disable_interrupts();
     if !QUEUE.lock().tokens.remove(&id) {
         schedule(After::Block(id, deadline));
     }
-    arch::restore_interrupts(interrupts);
+    Arch::restore_interrupts(interrupts);
 }
 
 pub fn wake(id: u32) {
@@ -303,7 +302,7 @@ pub fn wake(id: u32) {
         Some((thread, _)) => {
             let woken = TIMING
                 .load(Ordering::Relaxed)
-                .then(|| (Arch::timestamp(), arch::cpu()));
+                .then(|| (Arch::timestamp(), Arch::cpu()));
             queue.ready.push_back((thread, woken));
         }
         None => {
@@ -328,9 +327,9 @@ pub fn expire(now: u64) {
 
 /// Whether this CPU runs its idle thread. Callable with interrupts on.
 pub fn idle() -> bool {
-    let interrupts = arch::disable_interrupts();
+    let interrupts = Arch::disable_interrupts();
     let (current, home) = running(this_cpu());
-    arch::restore_interrupts(interrupts);
+    Arch::restore_interrupts(interrupts);
     current == home
 }
 
@@ -340,7 +339,7 @@ pub fn run_if_idle() {
     }
 }
 
-fn running(cpu: *mut Cpu) -> (*mut Thread, *mut Thread) {
+fn running(cpu: *mut PerCpu) -> (*mut Thread, *mut Thread) {
     // SAFETY: interrupts are disabled and only this CPU touches its entry.
     unsafe {
         let home = &raw mut (*cpu).home;
@@ -375,7 +374,7 @@ fn schedule(after: After) {
         Some((next, woken)) => {
             if let Some((woken_at, woken_on)) = woken {
                 let cycles = Arch::timestamp().saturating_sub(woken_at);
-                crate::user::count_wake(cycles, woken_on == arch::cpu());
+                crate::user::count_wake(cycles, woken_on == Arch::cpu());
             }
             next
         }
@@ -383,7 +382,7 @@ fn schedule(after: After) {
         None => return,
     };
     if current == home {
-        halted::clear(&HALTED, arch::cpu());
+        halted::clear(&HALTED, Arch::cpu());
     }
     // SAFETY: interrupts are disabled, `current` is running here and `next` was taken off the queue, so no other CPU uses either, and `next` keeps the kernel stack top its `enter_user` saved, or zero.
     unsafe {
@@ -394,7 +393,7 @@ fn schedule(after: After) {
         let user = (*next).user;
         arch::set_root(user.map(|user| user.roots));
         if let Some(user) = user {
-            arch::set_kernel_stack(arch::cpu(), user.kernel_stack);
+            arch::set_kernel_stack(Arch::cpu(), user.kernel_stack);
         }
         arch::switch(&raw mut (*current).rsp, (*next).rsp);
     }
@@ -441,11 +440,11 @@ pub extern "sysv64" fn thread_main(thread: *mut Thread) -> ! {
     finish();
     // SAFETY: the thread was just started on this CPU and only it reads its work.
     let work = unsafe { (*thread).work.take() };
-    arch::enable_interrupts();
+    Arch::enable_interrupts();
     if let Some(work) = work {
-        work(arch::cpu());
+        work(Arch::cpu());
     }
-    arch::disable_interrupts();
+    Arch::disable_interrupts();
     schedule(After::Exit);
-    arch::halt()
+    Arch::halt()
 }

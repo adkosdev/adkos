@@ -23,6 +23,7 @@ mod terminal;
 pub mod topology;
 pub mod tpm;
 mod warnings;
+mod zones;
 
 use warnings::{NO_IOMMU_WARNING, TEST_MODE_WARNING, UNKNOWN_MODE_WARNING, UNPROVEN_TPM_WARNING};
 
@@ -40,6 +41,7 @@ use lock::Locks;
 pub use lock_times::{LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
 use terminal::KEYBOARD_LINE;
+pub use zones::{FreeFrames, Plan, Use, ZONE_MAPS, Zones};
 
 /// QEMU's `edu` device, which the DMA probe drives.
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
@@ -132,7 +134,7 @@ pub trait Platform: Write + pci::Config {
     fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE];
     fn allocate_frame(&mut self) -> Option<Frame>;
     fn free_frame(&mut self, frame: Frame);
-    fn free_frames(&self) -> usize;
+    fn free_frames(&self) -> FreeFrames;
     fn heap_mapped(&self) -> usize;
     fn inject(&mut self, fault: Fault) -> !;
     fn ticks(&self) -> u64;
@@ -179,6 +181,10 @@ pub trait Platform: Write + pci::Config {
     fn distrust_iommu(&mut self);
     /// The physical ranges of the registers the kernel itself drives.
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
+
+    /// The space the chipset keeps for its own registers, some of them not
+    /// known one by one; a TPM may lie there.
+    fn chipset_space(&mut self) -> Vec<(u64, u64)>;
     /// The chipset's own I/O ports above `0x1000` that no device may claim.
     fn chipset_ports(&mut self) -> Vec<(u16, u16)>;
     /// Whether the firmware says the machine has a PS/2 keyboard controller;
@@ -275,7 +281,11 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         summary.reclaimable / 1024,
         summary.regions
     )?;
-    writeln!(platform, "adkos: frames free={}", platform.free_frames())?;
+    writeln!(
+        platform,
+        "adkos: frames free={}",
+        platform.free_frames().total()
+    )?;
     let frames = check_frames(platform).map(|()| format!("frames={CHECKED_FRAMES}"));
     report(platform, "memory", frames)?;
     let heap = check_heap(platform).map(|mapped| format!("mapped={} KiB", mapped / 1024));
@@ -929,7 +939,7 @@ fn start_drivers(
         let both = Rights::READ.with(Rights::WRITE);
         let ids = drivers.iter().map(|&(id, _)| id).collect::<Vec<_>>();
         for &id in &ids {
-            system.create(id, shares::service(free, &ids, id));
+            shares::create(system, free, &ids, id);
         }
         system.set_testing(testing(mode));
         terminal::grant(system, keys, reader, keyboard, serial);
@@ -980,7 +990,7 @@ fn start_drivers(
     ]);
     arguments.extend(hardware.iter().map(|entry| (entry.0, driver(entry.0))));
     arguments.push((SELFTEST, selftest_argument(usb.len(), tpm.ok())));
-    let free = platform.free_frames().saturating_mul(FRAME_SIZE / 1024);
+    let free = platform.free_frames().kib();
     let _ = writeln!(platform, "adkos: memory free={free} KiB before drivers");
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     if display.is_some() {
@@ -1130,7 +1140,7 @@ fn grant_selftest<L: Locks>(
             zone
         })
         .collect();
-    for pages in tpm.iter().flat_map(tpm_pages) {
+    for pages in tpm.iter().flat_map(tpm::Tpm::registers) {
         system.grant(SELFTEST, pages, Rights::MAP);
     }
     system.grant(SELFTEST, Object::Record(Record::EventLog), Rights::READ);
@@ -1181,7 +1191,7 @@ fn users<L: Locks>(
     system.grant(USERS, accounts, both);
     system.grant(USERS, vault, both);
     if let Some(tpm) = tpm.filter(|_| mode == Mode::Normal) {
-        let mut pages = tpm_pages(&tpm).into_iter();
+        let mut pages = tpm.registers().into_iter();
         if let Some(registers) = pages.next() {
             system.grant(USERS, registers, Rights::MAP);
         }
@@ -1196,19 +1206,9 @@ fn users<L: Locks>(
     (mode == Mode::Normal).then_some([storage, staging])
 }
 
-/// The TPM's register page, then the pages of a CRB's command and response
-/// buffers.
-fn tpm_pages(tpm: &tpm::Tpm) -> Vec<process::Object> {
-    let registers = |(base, size)| process::Object::Registers { base, size };
-    let buffers = tpm.buffers.into_iter().flatten().map(registers);
-    core::iter::once(registers((tpm.page(), TPM_SIZE)))
-        .chain(buffers)
-        .collect()
-}
-
 /// What device registers must stay clear of: the memory map, the kernel's
 /// registers, the TPM and the boot framebuffer; and the TPM, unless its
-/// buffers reach the kernel's registers or the framebuffer.
+/// registers or buffers reach the kernel's registers or the framebuffer.
 fn claims(
     platform: &mut impl Platform,
     memory: &[MemoryRegion],
@@ -1217,15 +1217,17 @@ fn claims(
 ) -> (pci::Claims, Result<tpm::Tpm, tpm::Missing>) {
     let mut reserved = platform.kernel_registers();
     reserved.extend(display.map(|shown| (shown.base, shown.size)));
+    let chipset = platform.chipset_space();
     let tpm = hardware.map_or(Err(tpm::Missing::NoTable), |hardware| hardware.tpm);
     let clear = tpm.and_then(|tpm| {
-        tpm.clear_of(&reserved)
+        tpm.clear_of(&reserved, &chipset)
             .then_some(tpm)
             .ok_or(tpm::Missing::Refused("registers"))
     });
     if clear != tpm {
         let _ = writeln!(platform, "{}", tpm::Line(&clear));
     }
+    reserved.extend(chipset);
     if let Ok(tpm) = clear {
         reserved.push((tpm.page(), TPM_SIZE));
         reserved.extend(tpm.buffers.into_iter().flatten());
@@ -1623,12 +1625,12 @@ fn check_user(
     let _ = writeln!(platform);
     let images = images(initrd, PROCESSES)?;
     let ids: Vec<u32> = PROCESSES.iter().map(|&(id, ..)| id).collect();
-    let free = platform.free_frames() as u64;
+    let free = platform.free_frames();
     platform.system(&mut |system| {
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
         for &id in &ids {
-            system.create(id, shares::service(free, &ids, id));
+            shares::create(system, free, &ids, id);
             system.watch(id);
             if id != PONG {
                 system.grant(id, process::Object::Console, process::Rights::ALL);
@@ -1670,10 +1672,10 @@ fn check_stress(
 ) -> Result<usize, UserCheckError> {
     let images = images(initrd, STRESS)?;
     let ids: Vec<u32> = STRESS.iter().map(|&(id, ..)| id).collect();
-    let free = platform.free_frames() as u64;
+    let free = platform.free_frames();
     platform.system(&mut |system| {
         for &id in &ids {
-            system.create(id, shares::service(free, &ids, id));
+            shares::create(system, free, &ids, id);
             system.watch(id);
         }
     });
@@ -2060,8 +2062,12 @@ mod tests {
             self.frames().free(frame);
         }
 
-        fn free_frames(&self) -> usize {
-            self.frames.0.as_ref().unwrap().free_frames()
+        fn free_frames(&self) -> FreeFrames {
+            FreeFrames {
+                program: self.frames.0.as_ref().unwrap().free_frames() as u64,
+                guard: 0,
+                tables: 4096,
+            }
         }
 
         fn heap_mapped(&self) -> usize {
@@ -2186,6 +2192,10 @@ mod tests {
 
         fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
             self.kernel_registers.clone()
+        }
+
+        fn chipset_space(&mut self) -> Vec<(u64, u64)> {
+            Vec::from([(0xfec0_0000, 0x140_0000)])
         }
 
         fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
@@ -2574,7 +2584,7 @@ mod tests {
              adkos: secure-boot off\n\
              adkos: test mode, not secure: for diagnosis only; disks and accounts stay closed\n\
              adkos: memory usable=65536 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n\
-             adkos: frames free=16383\n\
+             adkos: frames free=20479\n\
              adkos: check memory ok frames=8\n\
              adkos: check heap ok mapped=0 KiB\n\
              adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
@@ -2600,7 +2610,7 @@ mod tests {
              adkos: process 25 code=0xe00000000 stack=0xe0000000000 exited code=0\n\
              adkos: check stress ok processes=6\n\
              adkos: time stress ms=\n\
-             adkos: memory free=65532 KiB before drivers\n\
+             adkos: memory free=81916 KiB before drivers\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: time drivers ms=\n\
              adkos: idle\n"
@@ -2732,6 +2742,26 @@ mod tests {
     }
 
     #[test]
+    fn users_gets_the_tpm_outside_test_mode() {
+        let tpm = tpm::Tpm {
+            control: 0xfed4_0040,
+            interface: tpm::Interface::Crb,
+            buffers: Some([(0xfed4_0000, 0x1000), (0xdd85_8000, 0x1000)]),
+        };
+        let hardware = Hardware {
+            tpm: Ok(tpm),
+            ..HARDWARE
+        };
+        let mut platform = FakePlatform::new();
+        platform.user_flaw = Some(UserFlaw::Running);
+        boot_with(&mut platform, "", Some(hardware)).unwrap();
+        platform.system(&mut |system| {
+            let held = system.held(USERS);
+            assert!(tpm.registers().iter().all(|page| held.contains(page)));
+        });
+    }
+
+    #[test]
     fn refuses_a_tpm_whose_buffers_reach_the_kernel_s_registers() {
         let mut platform = FakePlatform {
             kernel_registers: Vec::from([(0xfee0_0000, 0x1000)]),
@@ -2817,8 +2847,8 @@ mod tests {
         boot(&mut platform, "").unwrap();
         assert!(platform.stopped);
         assert!(platform.console.contains(
-            "adkos: stopped: not enough memory: input needs 188 KiB to start, \
-             its share of the 1020 KiB free is 0 KiB\n"
+            "adkos: stopped: not enough memory: input needs 132 KiB to start, \
+             its share of the 17404 KiB free is 0 KiB\n"
         ));
         assert!(!platform.console.contains("drivers started"));
         assert!(!platform.console.contains("adkos: idle"));

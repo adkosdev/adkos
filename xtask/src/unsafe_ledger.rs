@@ -17,7 +17,7 @@ const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user"];
 
 /// The crates allowed `unsafe`, by directory; every other workspace crate
 /// must forbid it.
-const UNSAFE_CRATES: &[&str] = &["boot", "core", "libs/heap", "user"];
+const UNSAFE_CRATES: &[&str] = &["boot", "core", "libs/adkos", "libs/heap", "user"];
 
 /// Each file with `unsafe` sites outside tests, its count, and a test (in
 /// the syntax of `docs/guarantees.md`) that runs that code: a boot
@@ -37,7 +37,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         1,
         "scenario boots_the_base_from_ab_slots",
     ),
-    ("boot/src/uefi.rs", 53, BOOTS),
+    ("boot/src/uefi.rs", 52, BOOTS),
     ("boot/src/usb.rs", 2, "scenario types_on_a_usb_keyboard"),
     ("boot/src/x86_64.rs", 7, BOOTS),
     ("boot/src/x86_64/port.rs", 1, BOOTS),
@@ -114,17 +114,17 @@ const LEDGER: &[(&str, usize, &str)] = &[
         22,
         "scenario isolates_user_mode_with_smep_smap_and_umip",
     ),
+    ("libs/adkos/src/arch/x86_64.rs", 3, PROGRAMS),
+    (
+        "libs/adkos/src/lib.rs",
+        21,
+        "libs/adkos/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
+    ),
     (
         "libs/heap/src/lib.rs",
         10,
         "libs/heap/src/tests.rs::runs_freed_out_of_order_merge_into_one",
     ),
-    (
-        "user/src/lib.rs",
-        21,
-        "user/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
-    ),
-    ("user/src/arch/x86_64.rs", 3, PROGRAMS),
     ("user/src/bin/hello.rs", 1, PROGRAMS),
 ];
 

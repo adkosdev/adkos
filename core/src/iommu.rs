@@ -10,12 +10,16 @@ use core::ptr::with_exposed_provenance_mut;
 
 use alloc::vec::Vec;
 
+use adkos_acpi::registers::stands_apart;
+use adkos_bootinfo::{Buses, MemoryRegion};
 use adkos_iommu::faults::Faults;
 use adkos_iommu::{DmaRules, Hardware};
+use adkos_kernel::Use;
 use adkos_kernel::process::{Error, Pci};
 use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 
-use crate::arch::{self, Arch, IommuEngine as Engine, Timer};
+use crate::arch::{self, Arch, Cpu, IommuEngine as Engine, Timer};
+use crate::registers;
 use crate::sync::SpinLock;
 
 const PROBE_SOURCE: u64 = 0x80;
@@ -58,6 +62,8 @@ pub struct Serves {
 pub struct Remapper {
     pub engine: Engine,
     pub unit: Unit,
+    /// The bytes of registers at the unit's base.
+    size: u64,
     serves: Serves,
     /// Whether the unit already translated when the kernel took it.
     found_translating: bool,
@@ -108,9 +114,10 @@ pub(crate) fn bridge(source: u16) -> Option<Bridge> {
     Bridge::read(source, |offset| config(source, offset))
 }
 
-/// Reads every bridge and function of segment 0, turning on the ACS isolation each offers.
-fn topology() -> Topology {
-    let mut found = Topology::default();
+/// Reads every bridge and function of segment 0, whose root buses are `roots`, turning on the ACS
+/// isolation each offers.
+fn topology(roots: Option<Buses>) -> Topology {
+    let (mut bridges, mut functions) = (Vec::new(), Vec::new());
     for bus in 0..=u16::from(u8::MAX) {
         for device in 0..32 {
             let first = bus << 8 | device << 3;
@@ -126,16 +133,16 @@ fn topology() -> Topology {
                 if config(source, 0) & 0xffff == 0xffff {
                     continue;
                 }
-                found.bridges.extend(bridge(source));
+                bridges.extend(bridge(source));
                 let acs = topology::enable_acs(
                     |offset| crate::pci::read(source, offset),
                     |offset, value| crate::pci::write(source, offset, value),
                 );
-                found.functions.push(Function { source, acs });
+                functions.push(Function { source, acs });
             }
         }
     }
-    found
+    Topology::new(roots, bridges, functions)
 }
 
 fn owner<'a>(units: &'a mut [Remapper], lost: &Lost, source: u16) -> Option<&'a mut Remapper> {
@@ -176,14 +183,14 @@ impl Hardware for Unit {
     }
 
     fn allocate(&mut self) -> Option<u64> {
-        let frame = crate::allocate_frame()?;
+        let frame = crate::allocate_table()?;
         arch::clear_frame(frame);
         self.taken = self.taken.saturating_add(1);
         Some(frame)
     }
 
     fn allocate_run(&mut self, pages: u32) -> Option<u64> {
-        let first = crate::allocate_contiguous(pages)?;
+        let first = crate::allocate_contiguous(pages, Use::Table)?;
         (0..u64::from(pages))
             .for_each(|page| arch::clear_frame(first.saturating_add(page.saturating_mul(PAGE))));
         Some(first)
@@ -208,19 +215,36 @@ impl Hardware for Unit {
     }
 }
 
-/// Whether a unit at `base` can be driven: on segment 0, inside the
-/// physical window and not already started.
-fn usable(units: &[Remapper], segment: u16, base: u64, size: u64) -> bool {
+/// Whether a unit at `base` can be driven: on segment 0, on a whole page, where
+/// [`registers::allowed`] lets registers lie, and apart from the started units, the interrupt
+/// controllers and the PCI configuration space, so that no register is driven as two things.
+fn usable(
+    units: &[Remapper],
+    memory: &[MemoryRegion],
+    (segment, base, size): (u16, u64, u64),
+) -> bool {
     segment == 0
-        && base.saturating_add(size) <= adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
-        && units.iter().all(|remapper| remapper.unit.base != base)
+        && base.is_multiple_of(PAGE)
+        && registers::allowed(memory, base, size)
+        && stands_apart(
+            (base, size),
+            units
+                .iter()
+                .map(|remapper| (remapper.unit.base, remapper.size))
+                .chain(arch::driven_interrupt_controllers())
+                .chain(crate::pci::regions()),
+        )
 }
 
 /// The bytes of registers `measure` reads from the unit at `base`, or one
 /// page when the unit cannot be driven and its registers are not read.
-pub fn register_bytes(segment: u16, base: u64, measure: impl FnOnce(&mut Unit) -> u64) -> u64 {
+pub fn register_bytes(
+    memory: &[MemoryRegion],
+    (segment, base): (u16, u64),
+    measure: impl FnOnce(&mut Unit) -> u64,
+) -> u64 {
     let units = &IOMMU.lock().units;
-    if !usable(units, segment, base, PAGE) {
+    if !usable(units, memory, (segment, base, PAGE)) {
         return PAGE;
     }
     measure(&mut Unit { base, taken: 0 })
@@ -231,6 +255,7 @@ pub fn register_bytes(segment: u16, base: u64, measure: impl FnOnce(&mut Unit) -
 /// returns the unit's engine and whether the unit already translated. A unit
 /// that does not start gives back what it serves.
 pub fn add_unit(
+    memory: &[MemoryRegion],
     (segment, base, size): (u16, u64, u64),
     serves: Serves,
     start: impl FnOnce(&mut Unit) -> Option<(Engine, bool)>,
@@ -238,7 +263,7 @@ pub fn add_unit(
     let state = &mut *IOMMU.lock();
     state.present = true;
     state.registers.push((base, size));
-    if !usable(&state.units, segment, base, size) {
+    if !usable(&state.units, memory, (segment, base, size)) {
         return Err(serves);
     }
     let mut unit = Unit { base, taken: 0 };
@@ -248,6 +273,7 @@ pub fn add_unit(
     state.units.push(Remapper {
         engine,
         unit,
+        size,
         serves,
         found_translating,
     });
@@ -325,7 +351,9 @@ pub fn isolate(pci: &Pci) -> bool {
         return false;
     };
     let bypasses = adkos_kernel::bypasses_iommu(pci);
-    let topology = topology.get_or_insert_with(self::topology);
+    let Some(topology) = topology else {
+        return false;
+    };
     if bypasses || !topology.alone(source, isolated) {
         if *rules != DmaRules::Relaxed {
             return false;
@@ -335,7 +363,7 @@ pub fn isolate(pci: &Pci) -> bool {
         }
     }
     let aliases = if engine.takes_aliases() {
-        topology::aliases(source, &topology.bridges)
+        topology.aliases(source)
     } else {
         Some(Vec::new())
     };
@@ -353,21 +381,13 @@ pub fn isolate(pci: &Pci) -> bool {
 }
 
 /// Reads the bridges and functions of segment 0, turning on ACS where they offer it, and returns
-/// how many functions isolate with it.
-pub fn read_topology() -> usize {
+/// how many functions isolate with it and how many groups the devices fall into (see
+/// [`Topology::groups`]). `roots` are the root buses the firmware lists, if it does. No device is
+/// isolated before this has run.
+pub fn read_topology(roots: Option<Buses>) -> (usize, usize) {
     let mut state = IOMMU.lock();
-    let topology = state.topology.get_or_insert_with(topology);
-    topology
-        .functions
-        .iter()
-        .filter(|function| function.acs)
-        .count()
-}
-
-/// How many groups the devices of segment 0 fall into; see
-/// [`Topology::groups`].
-pub fn groups() -> usize {
-    IOMMU.lock().topology.get_or_insert_with(topology).groups()
+    let topology = state.topology.insert(topology(roots));
+    (topology.isolating(), topology.groups())
 }
 
 /// The register ranges of every IOMMU unit the firmware lists, started or not.
@@ -550,7 +570,7 @@ pub fn probe(
             if finished() || Arch::ticks() >= deadline {
                 break;
             }
-            arch::wait_for_interrupt();
+            Arch::wait_for_interrupt();
         }
         finished()
     };

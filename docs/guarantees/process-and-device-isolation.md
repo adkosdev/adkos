@@ -65,14 +65,16 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/lib.rs::the_kernel_writes_a_message_table_only_on_the_device_own_pages`,
   `kernel/src/lib.rs::a_message_table_on_another_device_registers_is_not_written`,
   `kernel/src/lib.rs::a_refused_message_table_leaves_memory_decoding_and_msix_off`.
-- Every IOMMU unit blocks DMA from the loader on, and a device reaches only
+- Every IOMMU unit that starts blocks DMA from the loader on (except one that
+  serves only the display, if the boot framebuffer is shown), and a device reaches only
   the pages mapped for it:
   `xtask/src/scenarios.rs::isolation_holds`,
   `libs/iommu/src/tests.rs::an_enabled_unit_blocks_devices_until_they_are_attached`,
   `libs/iommu/src/tests.rs::devices_reach_only_the_pages_mapped_for_them`,
   `libs/iommu/src/amd/tests.rs::devices_are_blocked_until_attached_and_reach_only_their_pages`,
+  `libs/iommu/src/amd/tests.rs::an_exclusion_range_the_firmware_left_on_opens_no_memory`,
   `libs/iommu/src/amd/tests.rs::an_adopted_unit_that_stops_answering_keeps_blocking`,
-  `user/src/tests.rs::dma_stays_inside_its_pages`,
+  `libs/adkos/src/tests.rs::dma_stays_inside_its_pages`,
   `scenario isolates_device_dma_with_an_iommu`,
   `scenario isolates_device_dma_with_an_amd_iommu`.
 - DMA runs are whole frames that overlap neither each other, the kernel
@@ -118,16 +120,36 @@ Part of the [guarantees](../guarantees.md).
   `libs/iommu/src/amd/tests.rs::device_entries_leave_ats_off`.
 - ACS is turned on wherever it is offered, devices that can reach each other
   without the IOMMU share a group, and only one device of a group gets DMA:
-  `kernel/src/topology/tests.rs::acs_isolation_is_turned_on_where_a_function_offers_it`,
+  `kernel/src/topology/tests.rs::acs_isolation_is_turned_on_and_its_bypasses_off_whatever_the_firmware_left`,
+  `kernel/src/topology/tests.rs::a_function_whose_redirect_bypass_stays_on_does_not_isolate`,
   `kernel/src/topology/tests.rs::without_acs_devices_behind_one_root_slot_share_a_group`,
   `kernel/src/topology/tests.rs::a_root_port_without_acs_reaches_what_is_below_the_other_ports_of_its_slot`,
   `kernel/src/topology/tests.rs::a_function_without_acs_beside_an_upstream_port_reaches_what_is_below_it`,
   `kernel/src/topology/tests.rs::only_one_device_of_a_group_is_alone`,
   `kernel/src/topology/tests.rs::requests_through_bridges_take_the_ids_linux_would_alias`.
+- A device behind a port that poses as a PCI bridge takes no DMA from a
+  device behind another root port, and splits no group and drops no alias of
+  devices that are not behind it:
+  `kernel/src/topology/tests.rs::a_device_posing_as_a_bridge_cannot_deny_dma_to_another_port`,
+  `kernel/src/topology/tests.rs::a_forged_bridge_to_a_second_root_bus_drops_no_alias`,
+  `kernel/src/topology/tests.rs::no_forged_bridge_splits_a_group_or_drops_an_alias`,
+  `kernel/src/topology/tests.rs::two_forged_bridges_cannot_make_a_true_one_look_out_of_place`.
+- A switch that shows as many functions as PCI can address does not stall the
+  boot while its groups are worked out:
+  `kernel/src/topology/tests.rs::a_switch_that_fills_every_bus_is_grouped_without_walking_it_for_each_function`.
 
 - Planned: with hot plug, a device plugged in while the session is locked
   stays in a blocked domain with no driver until the session is unlocked, a
   row of [Known debt](../debt.md#known-debt).
-- Planned: page tables and IOMMU tables in a physical zone of their own,
-  with guard rows against user memory, and memory encryption where the
-  firmware offers it, a row of [Known debt](../debt.md#known-debt).
+- Page tables and IOMMU tables lie in a physical zone of their own, and no
+  frame a program or a device can write lies within the guard distance of
+  that zone, of the maps of free memory or of the memory the loader leaves
+  the kernel, the initrd included. One program cannot use up the tables of
+  the rest. What the guard assumes about the DRAM is in [the kernel](../boot/kernel.md#physical-memory-zones):
+  `kernel/src/zones.rs::no_program_frame_is_ever_within_the_guard_of_a_table`,
+  `fuzz boot_handoff`,
+  `kernel/src/zones.rs::freed_frames_go_back_to_the_zone_they_came_from`,
+  `kernel/src/zones.rs::an_empty_table_zone_refuses_tables_and_takes_nothing_else`,
+  `kernel/src/process/tests/quotas.rs::a_program_at_its_table_share_is_refused_and_the_others_are_not`.
+- Planned: memory encryption where the firmware offers it, a row of
+  [Known debt](../debt.md#known-debt).

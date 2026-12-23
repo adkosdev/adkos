@@ -10,6 +10,8 @@
 //! Attack: none, declares the traits each architecture implements, with no
 //! logic
 
+use adkos_acpi::spcr::Uart;
+
 /// The CPU's own sources of randomness, which feed the kernel's pools.
 pub trait Entropy {
     /// A word from the CPU's random number generator, or `None` when it has
@@ -46,4 +48,50 @@ pub trait Timer {
     /// The milliseconds all CPUs were busy and idle, in that order, leaving
     /// out time a hypervisor took from them where the layer can tell.
     fn usage() -> (u64, u64);
+}
+
+/// The CPU itself: starting the boot CPU, which CPU runs the code, masking
+/// its interrupts and stopping it.
+pub trait Cpu {
+    /// Sets up the boot CPU before the kernel uses memory or interrupts:
+    /// its descriptor and interrupt tables, its number, the kernel's page
+    /// tables and attributes, and the CPU's protections and mitigations.
+    /// `physical_offset` is where the loader mapped all physical memory.
+    fn start_boot_cpu(physical_offset: u64);
+
+    /// The number of the CPU running the call, from 0 to `MAX_CPUS - 1`.
+    fn cpu() -> usize;
+
+    /// Masks this CPU's interrupts and says whether they were unmasked.
+    fn disable_interrupts() -> bool;
+
+    /// Unmasks this CPU's interrupts if `enabled`, undoing the matching
+    /// [`Cpu::disable_interrupts`].
+    fn restore_interrupts(enabled: bool);
+
+    /// Unmasks this CPU's interrupts, once its handlers are in place.
+    fn enable_interrupts();
+
+    /// Sleeps until an interrupt arrives, called and returning with
+    /// interrupts masked: an interrupt that arrives after the call wakes it
+    /// and is never lost, and its handler runs before the call returns.
+    fn wait_for_interrupt();
+
+    /// Stops this CPU for good, with its interrupts masked.
+    fn halt() -> !;
+}
+
+/// The console the kernel writes its log to from the first lines of boot,
+/// before any driver runs.
+pub trait EarlyConsole {
+    /// Uses `uart`, the firmware's console UART that the kernel accepted,
+    /// as the console from now on, or a fallback the layer may keep for
+    /// test images; returns the UART used, if it answers.
+    /// `physical_offset` is where the loader mapped all physical memory,
+    /// for a UART whose registers are memory.
+    fn start_console(uart: Option<Uart>, physical_offset: u64) -> Option<Uart>;
+
+    /// Sends `bytes` to the console, or nothing when none answered; never
+    /// waits for long on a console that stopped.
+    fn write_console(bytes: &[u8]);
 }
