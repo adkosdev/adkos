@@ -590,18 +590,13 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
     relocated && protect_relocated(space, executable, base)
 }
 
-/// Makes the data the image wants read only once it is relocated so: each
-/// page from the one it starts in to the last it fills. A page the image does
-/// not map refuses it.
+/// Makes the pages the image wants read only once it is relocated so. A page
+/// the image does not map refuses it.
 fn protect_relocated(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> bool {
-    let (start, end) = executable.read_only_after_relocation().unwrap_or_default();
-    let first = start.saturating_sub(start % PAGE);
-    (first..end.saturating_sub(end % PAGE))
-        .step_by(PAGE as usize)
-        .all(|page| {
-            base.checked_add(page)
-                .is_some_and(|page| space.protect(page))
-        })
+    executable.read_only_pages().all(|page| {
+        base.checked_add(page)
+            .is_some_and(|page| space.protect(page))
+    })
 }
 
 /// Runs the thread in user mode until it leaves. Leaving user mode returns

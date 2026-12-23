@@ -314,11 +314,27 @@ impl<'a> Executable<'a> {
 
     #[must_use]
     pub fn read_only_after_relocation(&self) -> Option<(u64, u64)> {
-        let header = (0..self.program_header_count)
-            .filter_map(|index| self.header(index).ok())
-            .find(|header| header.kind == SEGMENT_READ_ONLY_AFTER_RELOCATION)?;
+        let header = self.protected()?;
         let start = header.address;
         Some((start, start.checked_add(header.memory_size)?))
+    }
+
+    /// The start of each page to make read only after relocation: from the one
+    /// the data starts in to the last it fills. They can be pages the
+    /// image does not map; a range past the last address ends there.
+    pub fn read_only_pages(&self) -> impl Iterator<Item = u64> {
+        let size = self.machine.page_size();
+        let (start, end) = self.protected().map_or((0, 0), |header| {
+            let end = header.address.saturating_add(header.memory_size);
+            (header.address, end)
+        });
+        (start / size..end / size).map(move |page| page.saturating_mul(size.get()))
+    }
+
+    fn protected(&self) -> Option<ProgramHeader> {
+        (0..self.program_header_count)
+            .filter_map(|index| self.header(index).ok())
+            .find(|header| header.kind == SEGMENT_READ_ONLY_AFTER_RELOCATION)
     }
 
     #[must_use]
