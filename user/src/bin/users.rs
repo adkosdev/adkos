@@ -1192,7 +1192,8 @@ impl Files {
         }
     }
 
-    /// Removes everything in the directory `path`, which holds only files.
+    /// Removes everything in the directory `path`, which holds only files and
+    /// may be gone already, after a removal cut short.
     fn empty(&self, path: &str) -> Result<(), Failure> {
         let first = || {
             let mut names = Vec::new();
@@ -1202,10 +1203,10 @@ impl Files {
             Ok((names, more))
         };
         let remove = |name: &str| self.remove(&alloc::format!("{path}/{name}"));
-        if account::remove_all(first, remove)? {
-            Ok(())
-        } else {
-            Err("storage")
+        match account::remove_all(first, remove) {
+            Ok(true) | Err("not found") => Ok(()),
+            Ok(false) => Err("storage"),
+            Err(failure) => Err(failure),
         }
     }
 

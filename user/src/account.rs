@@ -1,4 +1,5 @@
-//! Calls to the users service over the `account` protocol, at its first level.
+//! Calls to the users service over the `account` protocol, at its first level,
+//! and how it empties the directory of an account.
 //!
 //! Attack: pending AUD-2, account logic moved to a library with host tests
 
@@ -65,9 +66,9 @@ pub const fn reason(failure: Failure) -> &'static str {
 pub const MAX_PAGES: u32 = 1 << 16;
 
 /// Empties a directory: `first` gives the names on its first page and says
-/// whether more follow, and `remove` removes one. It always ends, whatever
-/// the service that lists them answers: false says that a page without names
-/// promised more, or that more followed [`MAX_PAGES`] pages.
+/// whether more follow, and `remove` removes one. It asks for [`MAX_PAGES`]
+/// pages at most, whatever the service that lists them answers: false says
+/// that a page without names promised more, or that more followed the last.
 pub fn remove_all<E>(
     mut first: impl FnMut() -> Result<(Vec<String>, bool), E>,
     mut remove: impl FnMut(&str) -> Result<(), E>,
