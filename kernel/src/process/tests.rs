@@ -1748,6 +1748,28 @@ fn launcher() -> (System, User, u64) {
     (system, user, launcher)
 }
 
+#[test]
+fn hello_may_launch_one_test_program_in_the_user_mode_check() {
+    let (mut system, mut user) = system();
+    let free = crate::FreeFrames {
+        program: 1 << 20,
+        guard: 0,
+        tables: 1 << 12,
+    };
+    let hello = crate::shares::HELLO;
+    crate::shares::create(&mut system, free, &[hello], hello);
+    let archive = adkos_initrd::archive(&[("hello", b"xyz")]).unwrap();
+    crate::shares::let_hello_launch(&mut system, crate::tests::keep(archive));
+    system.set_testing(true);
+    user.memory.insert(0x2000, b"hello".to_vec());
+    let options = Launch::default().encode().to_vec();
+    user.memory.insert(0x2400, options);
+    let spawn = [0, 0x2000, 5, 0x2400];
+    let mut launch = || call(&mut system, &mut user, hello, call::SPAWN, spawn);
+    assert!(Error::decode(launch()).is_ok());
+    assert_eq!(launch(), Error::NoMemory.code());
+}
+
 /// The key list every launcher trusts, built once. Deriving a hybrid key takes
 /// minutes under Miri, where no test that runs checks a signature, so there the
 /// keys are stand-in bytes (as in `adkos-keys`' own tests).
