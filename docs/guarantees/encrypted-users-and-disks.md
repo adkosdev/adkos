@@ -36,7 +36,7 @@ Part of the [guarantees](../guarantees.md).
   moved, shared with the TPM or hashed stays there:
   `libs/crypto/tests/wiped_stack.rs::the_stack_argon2id_used_is_wiped_when_it_returns`,
   `libs/crypto/tests/wiped_stack.rs::work_that_is_then_wiped_leaves_nothing_on_the_stack`.
-  The memory of a program is wiped when it ends
+  The memory of a program is wiped before it is free
   ([isolation](process-and-device-isolation.md)). The keys that a running
   service keeps are a row of [Known debt](../debt.md#known-debt).
 - The machine secret is sealed to the loader, the Secure Boot state, the

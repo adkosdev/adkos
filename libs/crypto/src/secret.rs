@@ -4,8 +4,8 @@
 //! only through [`Secret::expose`], which names each place that reads it.
 //! It wipes the place it is dropped from: moving one by value, or copying
 //! out what `expose` gives, can leave bytes behind on the stack, so a
-//! secret is passed by reference where it can be, and a service does its work
-//! through [`then_wiped`], which wipes them.
+//! secret is passed by reference where it can be, and `users` and the shell do
+//! their work through [`then_wiped`], which wipes them.
 //!
 //! ```
 //! let key = adkos_crypto::Secret::new([7u8; 32]);
