@@ -305,6 +305,10 @@ when its primary is not the one record 12 names; then:
 - Record 6 is not compared, since another board measures another boot, but
   written again; the boot options and the mode are still checked.
 - Record 11 is dropped, as it holds the other TPM's value.
+- Records 7 and 9 are made again for a new Secure Boot key. For it the release
+  index is defined with the values the loader accepted and the revocation
+  index at a generation above the header's, and the machine's
+  [enrolment](secure-boot.md#enrolment) is done again.
 
 **The release this volume has seen.** Record 13 holds the key list version and
 the security floor (`u64` each) of the highest release that opened the volume,
@@ -363,9 +367,15 @@ also needs one bit of a set-only TPM index (`TPM_NT_BITS`) to be clear.
   new `M`, an account is bound to it when its user next proves themselves with
   their recovery key. The Secure Boot key is made again too (records 7 and 9
   and the TPM's object), since its auth value comes from the volume key and an
-  old blob would still write the indexes; the release and revocation indexes
-  are defined again for it, every slot is sealed to them, and the machine's
-  [enrolment](secure-boot.md#enrolment) is done again.
+  old blob would still write the indexes. The header for the new volume key,
+  with its new recovery slot shown to the person first and every slot sealed
+  to the names the new indexes will have, is flushed before the old release
+  index is deleted, since both take the same handle. The release index is then
+  defined with the values it held and the revocation index at a new
+  generation, and the machine's [enrolment](secure-boot.md#enrolment) is done
+  again, which needs the person at the firmware's setup. A power loss in
+  between, and the first boot after that enrolment, need the new recovery code
+  once.
 
 ## An older disk
 
