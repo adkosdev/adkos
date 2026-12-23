@@ -12,6 +12,7 @@
 //! `libs/vault/src/header/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one`
 
 mod records;
+pub mod release;
 
 #[cfg(test)]
 mod props;
