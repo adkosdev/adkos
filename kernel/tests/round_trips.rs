@@ -14,8 +14,8 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use adkos_abi::process::Launch;
 use adkos_kernel::lock::{Lock, Locks};
 use adkos_kernel::process::{
-    CONFIG_BYTES, Error, Image, NO_HANDLE, Object, Outcome, Pci, Quota, Rights, Stats, System,
-    UserAccess, call, queue,
+    CONFIG_BYTES, CallQueue, Error, Image, NO_HANDLE, Object, Outcome, Pci, Quota, Rights, Stats,
+    System, UserAccess, call, queue,
 };
 
 std::thread_local! {
@@ -144,7 +144,7 @@ const LEN: u64 = 64;
 /// User memory of three pages, read and written in place so that it
 /// allocates nothing itself. Both processes share it; each submits its
 /// calls one at a time.
-struct Memory(Vec<u8>);
+struct Memory(Vec<u8>, CallQueue);
 
 impl Memory {
     fn range(&self, address: u64, len: usize) -> Option<Range<usize>> {
@@ -169,6 +169,22 @@ impl Memory {
         assert!(self.write(Self::queue_word(index), &value.to_le_bytes()));
     }
 
+    /// Enters the kernel as process `id`.
+    fn enter(
+        &mut self,
+        system: &mut System<Host>,
+        id: u32,
+        number: u64,
+        arguments: [u64; 4],
+    ) -> Outcome {
+        let mut calls = self.1;
+        let outcome = calls.enter(self, number, arguments, |memory, number, arguments| {
+            system.run(id, memory, number, arguments)
+        });
+        self.1 = calls;
+        outcome
+    }
+
     /// Makes call `number` through the queue and answers its value.
     fn call(
         &mut self,
@@ -187,7 +203,7 @@ impl Memory {
         }
         self.set_word(0, submitted.wrapping_add(1));
         assert_eq!(
-            system.syscall(id, self, call::SUBMIT, [0; 4]),
+            self.enter(system, id, call::SUBMIT, [0; 4]),
             Outcome::Return(1)
         );
         let completed = self.word(3);
@@ -317,7 +333,7 @@ fn round_trips_reuse_the_senders_slots_and_allocate_nothing() {
         messages: 64,
         programs: 1,
     };
-    let mut memory = Memory(vec![b'x'; SIZE]);
+    let mut memory = Memory(vec![b'x'; SIZE], CallQueue::default());
     let [client, server] = system.channel();
     for (id, end) in [(CLIENT, client), (SERVER, server)] {
         assert!(system.create(id, quota));
@@ -326,7 +342,7 @@ fn round_trips_reuse_the_senders_slots_and_allocate_nothing() {
             Some(0)
         );
         assert_eq!(
-            system.syscall(id, &mut memory, call::QUEUE, [QUEUE_AT, 0, 0, 0]),
+            memory.enter(&mut system, id, call::QUEUE, [QUEUE_AT, 0, 0, 0]),
             Outcome::Return(0)
         );
     }
@@ -360,9 +376,9 @@ fn launch_arguments_leave_no_copy_in_freed_memory() {
         system.grant(CLIENT, Object::Launcher, Rights::WRITE),
         Some(0)
     );
-    let mut memory = Memory(vec![0; SIZE]);
+    let mut memory = Memory(vec![0; SIZE], CallQueue::default());
     assert_eq!(
-        system.syscall(CLIENT, &mut memory, call::QUEUE, [QUEUE_AT, 0, 0, 0]),
+        memory.enter(&mut system, CLIENT, call::QUEUE, [QUEUE_AT, 0, 0, 0]),
         Outcome::Return(0)
     );
     let (name, options, text) = (BODY, BODY + 0x100, RECEIVED);

@@ -11,42 +11,62 @@ use super::{
     VERSION, call, queue, speculation,
 };
 
-impl<L: Locks> System<L> {
-    pub fn syscall(
+/// The call queue a running program placed, used only by its own thread. Its
+/// entries are read and its results written outside the system's lock, so that
+/// copying them never makes another CPU wait.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CallQueue {
+    address: Option<u64>,
+}
+
+impl CallQueue {
+    /// Serves system call `number`. `run` runs each call the program
+    /// submitted, one at a time.
+    pub fn enter<U: UserAccess>(
         &mut self,
-        id: u32,
-        user: &mut impl UserAccess,
+        user: &mut U,
         number: u64,
         arguments: [u64; 4],
+        run: impl FnMut(&mut U, u64, [u64; 4]) -> Outcome,
     ) -> Outcome {
-        if self.doomed.contains(&id) || !self.unmap_revoked(&mut Call { id, user }) {
-            return Outcome::Killed;
-        }
         let number = speculation::below(number, CALLS).unwrap_or(u64::MAX);
         if !call::unused_are_zero(number, &arguments) {
             return Outcome::Return(Error::BadCall.code());
         }
         let result = match number {
             call::EXIT => return Outcome::Exit(arguments[0]),
-            call::SUBMIT => return self.submit(id, user),
-            call::QUEUE => self.place_queue(id, arguments[0]),
+            call::SUBMIT => return self.submit(user, run),
+            call::QUEUE => self.place(arguments[0]),
             _ => Err(Error::BadCall),
         };
         Outcome::Return(result.unwrap_or_else(Error::code))
     }
 
-    fn place_queue(&mut self, id: u32, address: u64) -> Result<u64, Error> {
+    fn place(&mut self, address: u64) -> Result<u64, Error> {
         if address == 0 || !address.is_multiple_of(PAGE_BYTES) || address >= USER_END {
             return Err(Error::BadAddress);
         }
-        let process = self.processes.get_mut(id).ok_or(Error::BadHandle)?;
-        process.queue = Some(address);
+        self.address = Some(address);
         Ok(0)
     }
 
-    fn submit(&mut self, id: u32, user: &mut impl UserAccess) -> Outcome {
+    /// Whether the call would free the page the queue is on, which stays the
+    /// program's until it ends.
+    fn freed_by(self, number: u64, [address, pages, ..]: [u64; 4]) -> bool {
+        let end = address.saturating_add(pages.saturating_mul(PAGE_BYTES));
+        number == call::FREE
+            && self
+                .address
+                .is_some_and(|queue| (address..end).contains(&queue))
+    }
+
+    fn submit<U: UserAccess>(
+        self,
+        user: &mut U,
+        mut run: impl FnMut(&mut U, u64, [u64; 4]) -> Outcome,
+    ) -> Outcome {
         let bad = Outcome::Return(Error::BadAddress.code());
-        let Some(base) = self.processes.get(id).and_then(|process| process.queue) else {
+        let Some(base) = self.address else {
             return Outcome::Return(Error::BadCall.code());
         };
         let Some(mut header) = read_words::<{ queue::HEADER_WORDS }>(user, base) else {
@@ -66,16 +86,23 @@ impl<L: Locks> System<L> {
                 outcome = Some(bad);
                 break;
             };
-            let value = match self.run(id, user, number, arguments) {
+            let ran =
+                if self.freed_by(number, arguments) && call::unused_are_zero(number, &arguments) {
+                    Outcome::Return(Error::BadAddress.code())
+                } else {
+                    run(user, number, arguments)
+                };
+            let value = match ran {
                 Outcome::Return(value) => value,
                 Outcome::Yield => {
                     outcome = Some(Outcome::Yield);
                     0
                 }
-                stop => {
-                    outcome = Some(stop);
+                Outcome::Block(until) => {
+                    outcome = Some(Outcome::Block(until));
                     break;
                 }
+                end => return end,
             };
             let slot = (header[2] % queue::SLOTS).saturating_mul(2);
             let completion = queue_word(base, queue::COMPLETIONS.saturating_add(slot));
@@ -95,32 +122,57 @@ impl<L: Locks> System<L> {
         }
         outcome.unwrap_or(Outcome::Return(done))
     }
+}
 
-    fn run(
+/// Answers a call that needs nothing from the system's records, so that it
+/// takes no lock; `None` for every other call, which [`System::run`] runs.
+pub fn answer_alone(
+    user: &mut impl UserAccess,
+    number: u64,
+    arguments: &[u64; 4],
+) -> Option<Outcome> {
+    let outcome = match number {
+        call::YIELD => Outcome::Yield,
+        call::VERSION => Outcome::Return(VERSION),
+        call::CLOCK => Outcome::Return(user.clock()),
+        _ => return None,
+    };
+    call::unused_are_zero(number, arguments).then_some(outcome)
+}
+
+impl<L: Locks> System<L> {
+    /// Runs one call that process `id` submitted. A process being killed is
+    /// stopped, and one with expired mappings loses them, before the call;
+    /// `clock` is read before the expiries due are applied, so it never gives
+    /// a time past one that is not.
+    pub fn run(
         &mut self,
         id: u32,
         user: &mut impl UserAccess,
         number: u64,
-        [first, second, third, fourth]: [u64; 4],
+        arguments: [u64; 4],
     ) -> Outcome {
-        if self.doomed.contains(&id) {
+        if self.doomed.contains(&id) || !self.unmap_revoked(&mut Call { id, user }) {
             return Outcome::Killed;
         }
-        if !call::unused_are_zero(number, &[first, second, third, fourth]) {
+        if !call::unused_are_zero(number, &arguments) {
             return Outcome::Return(Error::BadCall.code());
         }
         let mut call = Call { id, user };
+        let alone = answer_alone(call.user, number, &arguments);
         if self.expiry != FOREVER {
             let now = call.user.clock();
             if now >= self.expiry {
                 self.expire(&mut call, now);
             }
         }
+        if let Some(outcome) = alone {
+            return outcome;
+        }
+        let [first, second, third, fourth] = arguments;
         let number = speculation::below(number, CALLS).unwrap_or(u64::MAX);
         let result = match number {
             call::EXIT => return Outcome::Exit(first),
-            call::YIELD => return Outcome::Yield,
-            call::VERSION => Ok(VERSION),
             call::WRITE => self.write(&mut call, first, (second, third), None),
             call::FILL => self.write(&mut call, first, (second, third), Some(fourth)),
             call::DUPLICATE => self.duplicate(&mut call, first, Rights(second), third),
@@ -133,7 +185,6 @@ impl<L: Locks> System<L> {
             call::PORT_OUT => self.port(&mut call, first, second, fourth, Some(third)),
             call::QUERY => self.query(&mut call, first, second, third, fourth),
             call::READ => self.read_record(&mut call, first, second, (third, fourth)),
-            call::CLOCK => Ok(call.user.clock()),
             call::ENTROPY => match self.entropy(&mut call, first, second) {
                 Err(Error::WouldBlock) => {
                     return Outcome::Block(call.user.clock().saturating_add(1));

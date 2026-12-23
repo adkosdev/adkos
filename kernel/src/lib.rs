@@ -655,7 +655,7 @@ enum Expected {
 }
 
 const PROCESSES: &[(u32, &str, u64, Expected)] = &[
-    (1, "hello", 0, Expected::Exit),
+    (shares::HELLO, "hello", 0, Expected::Exit),
     (
         2,
         "fault",
@@ -1657,6 +1657,7 @@ fn check_user(
                 system.grant(id, process::Object::Console, process::Rights::ALL);
             }
         }
+        shares::let_hello_launch(system, initrd);
         system.grant(PING, left, both);
         system.grant(PONG, right, both);
         system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
@@ -1665,10 +1666,9 @@ fn check_user(
     let processes: Vec<_> = PROCESSES
         .iter()
         .map(|&(id, name, argument, expected)| {
-            let argument = if id == PING || id == PONG {
-                timed
-            } else {
-                argument
+            let argument = match id {
+                PING | PONG => timed,
+                _ => argument,
             };
             (id, name, argument, expected)
         })
