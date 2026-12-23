@@ -1774,6 +1774,7 @@ dependencies = [
  "proc-macro2",
  "semver",
  "serde_json",
+ "syn 3.0.10",
 ]
 
 [[package]]
