@@ -2462,6 +2462,20 @@ mod tests {
             !proves_its_dma_blocked(&other),
             "a disk without the test flag"
         );
+        let same_id = process::Pci {
+            id: VIRTIO_BLOCK[1],
+            ..other
+        };
+        let virtio_net = process::Pci {
+            vendor: VIRTIO,
+            id: VIRTIO_NET[1],
+            ..other
+        };
+        assert!(!proves_its_dma_blocked(&same_id), "another vendor's device");
+        assert!(
+            !proves_its_dma_blocked(&virtio_net),
+            "a virtio network card"
+        );
     }
 
     #[test]
