@@ -129,10 +129,6 @@ const SCENARIOS: &[(&str, Check)] = &[
             "adkos: protections nx=on smep=on smap=on",
         )
     }),
-    (
-        "keeps_no_registers_in_the_entry_pages",
-        keeps_no_registers_in_the_entry_pages,
-    ),
     ("isolates_user_mode_with_smep_smap_and_umip", |esp| {
         boots_with(
             Machine::new(esp.to_path_buf())
@@ -142,6 +138,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             "adkos: protections nx=on smep=on smap=on umip=on",
         )
     }),
+    (
+        "keeps_no_registers_in_the_entry_pages",
+        keeps_no_registers_in_the_entry_pages,
+    ),
     ("keeps_smt_siblings_offline", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
