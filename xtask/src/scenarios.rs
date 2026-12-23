@@ -1879,9 +1879,9 @@ fn boots_from(
     }
     for line in [
         "adkos: process 1 says hello from user mode",
-        "adkos: audit process 1 denied duplicate on handle 1",
-        "adkos: audit process 1 denied widening handle 2",
-        "adkos: audit process 1 used bad handle 1 to write",
+        "adkos: audit process 1 denied duplicate on handle 2",
+        "adkos: audit process 1 denied widening handle 3",
+        "adkos: audit process 1 used bad handle 2 to write",
         "adkos: process 6 says pong got a console handle",
         "adkos: audit process 5 used bad handle 2 to transfer",
         "adkos: audit process 5 denied transfer on handle 2",

@@ -98,10 +98,11 @@ impl CallQueue {
                     outcome = Some(Outcome::Yield);
                     0
                 }
-                stop => {
-                    outcome = Some(stop);
+                Outcome::Block(until) => {
+                    outcome = Some(Outcome::Block(until));
                     break;
                 }
+                end => return end,
             };
             let slot = (header[2] % queue::SLOTS).saturating_mul(2);
             let completion = queue_word(base, queue::COMPLETIONS.saturating_add(slot));
@@ -141,7 +142,9 @@ pub fn answer_alone(
 
 impl<L: Locks> System<L> {
     /// Runs one call that process `id` submitted. A process being killed is
-    /// stopped, and one with expired mappings loses them, before the call.
+    /// stopped, and one with expired mappings loses them, before the call;
+    /// `clock` is read before the expiries due are applied, so it never gives
+    /// a time past one that is not.
     pub fn run(
         &mut self,
         id: u32,
@@ -156,13 +159,14 @@ impl<L: Locks> System<L> {
             return Outcome::Return(Error::BadCall.code());
         }
         let mut call = Call { id, user };
+        let alone = answer_alone(call.user, number, &arguments);
         if self.expiry != FOREVER {
             let now = call.user.clock();
             if now >= self.expiry {
                 self.expire(&mut call, now);
             }
         }
-        if let Some(outcome) = answer_alone(call.user, number, &arguments) {
+        if let Some(outcome) = alone {
             return outcome;
         }
         let [first, second, third, fourth] = arguments;

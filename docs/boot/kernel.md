@@ -403,7 +403,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   All processes and channels live in one table behind one lock for now;
   the call queue is read and written outside it, and `yield`, `version` and
   `clock`, which need nothing from the table, are answered without it unless
-  a process is to be stopped or to lose expired memory;
+  a process is to be stopped or something that expires is due;
   each process's handles and each channel also sit behind a lock of their own, taken in a fixed order (the global lock, a process's handles, a channel, never two of one kind), which debug builds check.
   Messages start with the versioned header of the IDL's
   [wire format](../wire.md) and never carry pointers or local addresses, so a

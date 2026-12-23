@@ -24,7 +24,7 @@ const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user"];
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "user/src/bin/hello.rs",
-        "clock() >= start,",
+        "clock() >= began,",
         "checks that the clock does not run backwards",
     ),
     (
@@ -49,7 +49,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "core/src/user.rs",
-        "crate::clock() >= expiry",
+        "|| (expiry != u64::MAX && crate::clock() >= expiry)",
         "the expiry of a lend, a moment on the clock",
     ),
     (

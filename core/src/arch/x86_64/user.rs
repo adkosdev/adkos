@@ -181,6 +181,12 @@ pub struct AddressSpace {
     large: u64,
 }
 
+/// The kernel's side of a copy from or to user memory.
+enum KernelSide<'a> {
+    Fill(&'a mut [u8]),
+    Take(&'a [u8]),
+}
+
 impl AddressSpace {
     pub fn new(mut allocate: impl FnMut() -> Option<u64>, free: impl FnOnce(u64)) -> Option<Self> {
         let root = allocate()?;
@@ -374,49 +380,63 @@ impl AddressSpace {
     pub fn read(&self, address: u64, len: usize) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(len).ok()?;
-        self.pages(address, len as u64, PRESENT | USER, |part| {
-            bytes.extend_from_slice(part);
-        })?;
+        while bytes.len() < len {
+            let start = bytes.len();
+            let end = start.saturating_add(PAGE as usize).min(len);
+            bytes.resize(end, 0);
+            let from = address.checked_add(start as u64)?;
+            if !self.read_into(from, bytes.get_mut(start..)?) {
+                return None;
+            }
+        }
         Some(bytes)
     }
 
     /// Fills `buffer` from user memory at `address`, without allocating;
     /// false if any of it is not a user page.
     pub fn read_into(&self, address: u64, buffer: &mut [u8]) -> bool {
-        let mut rest = buffer;
-        self.pages(address, rest.len() as u64, PRESENT | USER, |part| {
-            let (now, later) = core::mem::take(&mut rest).split_at_mut(part.len());
-            now.copy_from_slice(part);
-            rest = later;
+        self.copy(address, KernelSide::Fill(buffer))
+    }
+
+    pub fn write(&self, address: u64, bytes: &[u8]) -> bool {
+        self.copy(address, KernelSide::Take(bytes))
+    }
+
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the parts add up to the length of the kernel's side"
+    )]
+    fn copy(&self, address: u64, mut side: KernelSide<'_>) -> bool {
+        let (len, needed) = match &side {
+            KernelSide::Fill(buffer) => (buffer.len(), PRESENT | USER),
+            KernelSide::Take(bytes) => (bytes.len(), PRESENT | USER | WRITABLE),
+        };
+        let mut done = 0_usize;
+        self.pages(address, len as u64, needed, |part, len| {
+            let range = done..done.saturating_add(len);
+            done = range.end;
+            let (from, to) = match &mut side {
+                KernelSide::Fill(buffer) => (part.cast_const(), buffer[range].as_mut_ptr()),
+                KernelSide::Take(bytes) => (bytes[range].as_ptr(), part),
+            };
+            // SAFETY: `part` starts `len` bytes of a user page with the needed rights, mapped through the physical window, and the kernel's side has `len` more; no reference to the user's bytes is made, so another CPU that uses them only sees them change.
+            unsafe { core::ptr::copy_nonoverlapping(from, to, len) };
         })
         .is_some()
     }
 
-    pub fn write(&self, address: u64, bytes: &[u8]) -> bool {
-        let mut rest = bytes;
-        self.pages(
-            address,
-            bytes.len() as u64,
-            PRESENT | USER | WRITABLE,
-            |part| {
-                let (now, later) = rest.split_at(part.len());
-                part.copy_from_slice(now);
-                rest = later;
-            },
-        )
-        .is_some()
-    }
-
-    #[expect(clippy::indexing_slicing, reason = "each range lies inside one page")]
+    /// Passes `visit` the start and length of each part of the range, one
+    /// page at a time, once every page is known to be one of this space's user
+    /// pages with the `needed` rights.
     fn pages(
         &self,
         address: u64,
         len: u64,
         needed: u64,
-        mut visit: impl FnMut(&mut [u8]),
+        mut visit: impl FnMut(*mut u8, usize),
     ) -> Option<()> {
         let end = address.checked_add(len).filter(|&end| end <= USER_END)?;
-        let walk = |visit: &mut dyn FnMut(u64, core::ops::Range<usize>)| {
+        let walk = |visit: &mut dyn FnMut(*mut u8, usize)| {
             let mut cursor = address;
             while cursor < end {
                 let entry = translate(self.root, cursor)?;
@@ -425,20 +445,14 @@ impl AddressSpace {
                 }
                 let offset = cursor % PAGE;
                 let chunk = PAGE.saturating_sub(offset).min(end.saturating_sub(cursor));
-                visit(
-                    entry & ADDRESS,
-                    offset as usize..offset.saturating_add(chunk) as usize,
-                );
+                let frame = table(entry & ADDRESS).cast::<u8>();
+                visit(frame.wrapping_add(offset as usize), chunk as usize);
                 cursor = cursor.saturating_add(chunk);
             }
             Some(())
         };
         walk(&mut |_, _| {})?;
-        walk(&mut |frame, range| {
-            // SAFETY: every page was checked to be a user page of this space with the needed rights, mapped through the physical window, and no other reference to it exists here.
-            let page = unsafe { &mut *table(frame).cast::<[u8; PAGE as usize]>() };
-            visit(&mut page[range]);
-        })
+        walk(&mut visit)
     }
 
     pub fn free(&self, address: u64, end: u64) -> bool {

@@ -764,7 +764,7 @@ impl Events {
     fn gather(&mut self, system: &mut System) {
         KILLING.store(system.killing(), Ordering::Relaxed);
         REVOKING.store(system.revoking(), Ordering::Relaxed);
-        EXPIRY.store(system.expiry(), Ordering::Relaxed);
+        EXPIRY.store(system.expiry(), Ordering::Release);
         system.move_events(&mut self.wakes, &mut self.freed);
     }
 
@@ -808,8 +808,10 @@ static EXPIRY: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Whether a process has expired mappings to close, or a handle or mapping
 /// has reached its expiry. The clock is read only when something expires.
+/// Whoever reads an expiry also sees the mappings that applying the one
+/// before it left to close.
 fn unmapping_due() -> bool {
-    let expiry = EXPIRY.load(Ordering::Relaxed);
+    let expiry = EXPIRY.load(Ordering::Acquire);
     REVOKING.load(Ordering::Relaxed) || (expiry != u64::MAX && crate::clock() >= expiry)
 }
 

@@ -135,7 +135,7 @@ form as `syscall-ns` below (`ibpb-cycles`, `none` on a CPU without IBPB;
 `verw-cycles`; `cr3-cycles`, reloading the current root, which empties
 the TLB but for global pages, without the misses that follow;
 `bhi-cycles`, the branch history clear; left out on an architecture other
-than x86-64), how many times system calls took the lock on the process
+than x86-64), how many times calls run for a program took the lock on the process
 table in the user-mode check (`user-mode-calls`; a call that blocks takes
 it again when it wakes) and how the cycles each time waited for it (from
 asking for it, after taking the CPU's event lists) and held it spread, in the same form, there and in the stress check

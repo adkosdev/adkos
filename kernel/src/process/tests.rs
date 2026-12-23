@@ -42,6 +42,9 @@ struct User {
     blocked: Vec<(Pci, u64)>,
     no_iommu: bool,
     unreadable_from: Option<u64>,
+    unwritable_from: Option<u64>,
+    /// How far each reading of the clock moves it.
+    clock_step: u64,
 }
 
 /// A CPU without generators when its counter is stuck, otherwise one with `RDRAND`.
@@ -77,7 +80,7 @@ impl UserAccess for User {
     }
 
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
-        if address < 0x1000 {
+        if address < 0x1000 || self.unwritable_from.is_some_and(|from| address >= from) {
             return false;
         }
         self.memory.insert(address, bytes.to_vec());
@@ -146,7 +149,9 @@ impl UserAccess for User {
     }
 
     fn clock(&mut self) -> u64 {
-        self.now.saturating_add(90)
+        let now = self.now.saturating_add(90);
+        self.now = self.now.saturating_add(self.clock_step);
+        now
     }
 
     fn share(&mut self, pages: u64) -> Option<Vec<u64>> {
@@ -599,6 +604,32 @@ fn only_calls_that_need_no_records_are_answered_alone() {
             "call {number}"
         );
         assert_eq!(answer_alone(&mut user, number, &[0, 0, 0, 1]), None);
+    }
+}
+
+#[test]
+fn clock_gives_no_time_past_an_expiry_not_applied() {
+    let (mut system, mut user) = system();
+    call(&mut system, &mut user, A, call::DUPLICATE, [1, 1, 100, 0]);
+    user.now = 9;
+    user.clock_step = 1;
+    let now = system.run(A, &mut user, call::CLOCK, [0; 4]);
+    assert_eq!((now, system.expiry()), (Outcome::Return(99), FOREVER));
+}
+
+#[test]
+fn a_queued_call_that_ends_the_program_does_so_when_its_queue_is_gone() {
+    for end in [Outcome::Exit(3), Outcome::Killed] {
+        let (mut system, mut user) = system();
+        let _ = submit(&mut system, &mut user, A, call::VERSION, [0; 4]);
+        let [head, _, completed, taken]: [u64; 4] = words(&user, QUEUE_AT);
+        store(&mut user, QUEUE_AT, &[head + 1, head, completed, taken]);
+        let mut queue = user.queue;
+        let outcome = queue.enter(&mut user, call::SUBMIT, [0; 4], |user, _, _| {
+            user.unwritable_from = Some(QUEUE_AT);
+            end
+        });
+        assert_eq!(outcome, end);
     }
 }
 
