@@ -495,7 +495,7 @@ fn only_jobs_ask_to_write() {
     for (name, text) in workflows() {
         for permission in top_permissions(&text) {
             assert!(
-                !permission.ends_with("write") && permission != "write-all",
+                !permission.contains("write"),
                 "{name} grants `{permission}` to the whole workflow; grant it to the job that writes"
             );
         }
@@ -509,6 +509,10 @@ fn top_permissions_leave_out_those_of_jobs() {
     assert_eq!(
         top_permissions("permissions: write-all\njobs: {}\n"),
         ["write-all"]
+    );
+    assert_eq!(
+        top_permissions("permissions: read-all\nconcurrency:\n  group: x\n"),
+        ["read-all"]
     );
 }
 
