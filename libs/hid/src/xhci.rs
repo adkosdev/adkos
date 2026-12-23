@@ -39,6 +39,12 @@ const LEGACY_SUPPORT: u32 = 1;
 const SUCCESS: u32 = 1;
 const SHORT: u32 = 13;
 
+/// The speed ID a port reports: bits 13:10 of its status and control register.
+#[must_use]
+pub const fn speed_id(port: u32) -> u32 {
+    port >> 10 & 0xf
+}
+
 /// A transfer request block (xHCI specification, "Transfer Request Block
 /// (TRB)"): a 64-bit parameter, a 32-bit status and a 32-bit control word.
 /// In the control word bit 0 is the cycle bit and bits 15:10 the TRB type.

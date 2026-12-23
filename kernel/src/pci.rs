@@ -9,7 +9,7 @@ pub use adkos_pci::Space;
 
 use crate::process::Pci;
 
-mod fields;
+pub(crate) mod fields;
 
 const ENABLE: u32 = 1 << 31;
 const ID: u8 = 0x00;
@@ -395,7 +395,7 @@ pub fn virtio_common(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64, 
         (VENDOR_SPECIFIC, VIRTIO_CAPABILITY_SIZE),
         wanted,
     )?;
-    let bar = (read(platform, pci, at.saturating_add(4)) & 0xff) as u8;
+    let bar = fields::structure_bar(read(platform, pci, at.saturating_add(4)));
     let offset = read(platform, pci, at.saturating_add(8));
     let length = read(platform, pci, at.saturating_add(12));
     let register = BAR0.saturating_add(bar.saturating_mul(4));

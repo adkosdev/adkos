@@ -1,6 +1,7 @@
 //! The fields of PCI configuration registers that place what the kernel
-//! writes to: the base address registers, the capability list and the MSI-X
-//! table (PCI Local Bus).
+//! writes to, and those that say how a bridge forwards: the base address
+//! registers, the capability lists, the MSI-X table (PCI Local Bus) and the
+//! port type (PCI Express Base).
 //!
 //! Attack: `fuzz pci_config`,
 //! `kernel/src/pci/fields.rs::capability_offsets_are_aligned_and_ids_are_their_byte`
@@ -60,9 +61,66 @@ impl Bar {
     }
 }
 
+/// The BAR a virtio capability's structure lies in: byte 4 of the capability.
+pub const fn structure_bar(word: u32) -> u8 {
+    (word & 0xff) as u8
+}
+
+/// Whether a function is a PCI-to-PCI bridge: the Header Type, bits 22:16 of
+/// its dword under the multi-function bit, is 1.
+pub const fn is_bridge(header_type: u32) -> bool {
+    header_type >> 16 & 0x7f == 1
+}
+
+/// The Device/Port Type, bits 23:20 of a PCI Express capability's header.
+pub const fn port_type(header: u32) -> u32 {
+    header >> 20 & 0xf
+}
+
+/// The ID of an extended capability, bits 15:0 of its header.
+pub const fn extended_id(header: u32) -> u32 {
+    header & 0xffff
+}
+
+/// The offset of the next extended capability, bits 31:20 of a header,
+/// without its two reserved low bits.
+pub const fn next_extended(header: u32) -> u16 {
+    (header >> 20 & 0xffc) as u16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The value of the field in bits `low..high` when only `bit` is set.
+    fn alone(bit: u32, low: u32, high: u32) -> u32 {
+        if (low..high).contains(&bit) {
+            1 << bit.saturating_sub(low)
+        } else {
+            0
+        }
+    }
+
+    #[test]
+    fn every_bit_of_a_capability_belongs_to_its_field() {
+        for bit in 0..32 {
+            let value = 1 << bit;
+            assert_eq!(u32::from(structure_bar(value)), alone(bit, 0, 8));
+            assert_eq!(port_type(value), alone(bit, 20, 24));
+            assert_eq!(extended_id(value), alone(bit, 0, 16));
+            let next = alone(bit, 20, 32) & !3;
+            assert_eq!(u32::from(next_extended(value)), next, "bit {bit}");
+        }
+    }
+
+    #[test]
+    fn only_header_type_1_is_a_bridge() {
+        for value in 0..=0xff {
+            let others = [value << 16, value << 16 | 0xff00_ffff];
+            let expected = value & 0x7f == 1;
+            assert_eq!(others.map(is_bridge), [expected; 2], "{value:#x}");
+        }
+    }
 
     #[test]
     fn every_bit_of_a_bar_belongs_to_its_kind_or_its_address() {

@@ -1,8 +1,8 @@
 //! The TPM the kernel hands to `users`: its register page and the pages of
 //! its CRB command and response buffers, checked against the memory map.
 //!
-//! Attack: pending LF-4, register fields in library functions tested over their
-//! whole range
+//! Attack: `kernel/src/tpm.rs::buffers_far_over_the_largest_are_refused`,
+//! `kernel/src/tpm.rs::refuses_buffers_in_memory_the_kernel_hands_out_or_too_large`
 
 use alloc::vec::Vec;
 use core::fmt;

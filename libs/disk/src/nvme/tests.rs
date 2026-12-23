@@ -1,5 +1,7 @@
 use super::{Capabilities, Completion, NAMESPACE_FIELDS, Position, namespace_sectors, queue_depth};
 
+extern crate std;
+
 const NVM: u64 = 1 << 37;
 
 #[test]
@@ -49,24 +51,40 @@ fn every_capability_field_is_read_from_its_own_bits() {
     }
 }
 
-/// Every `FLBAS` picks the format its bits name, and every sector size but
-/// 512 bytes is refused in it.
+/// Every `FLBAS` picks the format its bits name, whose bits 6:5 count from
+/// 17 formats on.
 #[test]
 fn every_flbas_names_its_own_format() {
     for flbas in 0..=u8::MAX {
-        for formats in [15, 63] {
+        for formats in [15, 16, 63] {
             let mut identify = namespace(100, formats, flbas, 9);
-            assert_eq!(namespace_sectors(&identify), Some(100), "FLBAS {flbas:#x}");
-            let nibble = flbas & 0xf;
-            let high = if formats == 63 { flbas >> 5 & 3 } else { 0 };
-            let chosen = usize::from(nibble | high << 4);
-            identify[128 + 4 * chosen + 2] = 0;
-            assert_eq!(namespace_sectors(&identify), None, "FLBAS {flbas:#x}");
+            let high = if formats > 15 { flbas >> 5 & 3 } else { 0 };
+            let chosen = flbas & 0xf | high << 4;
+            let expected = (chosen <= formats).then_some(100);
+            let what = std::format!("FLBAS {flbas:#x} of {formats}");
+            assert_eq!(namespace_sectors(&identify), expected, "{what}");
+            identify[128 + 4 * usize::from(chosen) + 2] = 0;
+            assert_eq!(namespace_sectors(&identify), None, "{what}");
         }
     }
-    for shift in 0..=u8::MAX {
+}
+
+/// Of an LBA format, only 512-byte sectors without metadata are taken, and
+/// the performance and reserved bits above them do not count.
+#[test]
+fn every_bit_of_an_lba_format_belongs_to_its_field() {
+    let sectors = |format: u32| {
+        let mut identify = namespace(100, 0, 0, 0);
+        identify[128..132].copy_from_slice(&format.to_le_bytes());
+        namespace_sectors(&identify)
+    };
+    for shift in 0..=0xff {
         let expected = (shift == 9).then_some(100);
-        assert_eq!(namespace_sectors(&namespace(100, 0, 0, shift)), expected);
+        assert_eq!(sectors(shift << 16), expected, "LBADS {shift}");
+        assert_eq!(sectors(shift << 16 | 0xff << 24), expected, "LBADS {shift}");
+    }
+    for bit in 0..16 {
+        assert_eq!(sectors(9 << 16 | 1 << bit), None, "MS bit {bit}");
     }
 }
 

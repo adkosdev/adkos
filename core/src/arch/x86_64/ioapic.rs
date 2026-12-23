@@ -2,8 +2,7 @@
 //! devices without message interrupts, and the chipset registers no device
 //! may claim.
 //!
-//! Attack: pending LF-4, register fields in library functions tested over their
-//! whole range
+//! Attack: `libs/acpi/src/io_apic.rs::no_reported_count_reaches_past_the_select_register`
 
 use alloc::vec::Vec;
 use core::ptr::with_exposed_provenance_mut;
