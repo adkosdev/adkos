@@ -38,6 +38,7 @@ fn the_stack_argon2id_used_is_wiped_when_it_returns() {
     let cost = Cost {
         memory_kib: 64,
         passes: 2,
+        lanes: 1,
     };
     let password = format!("a password of process {}", process::id()).into_bytes();
     let typed = password.clone();

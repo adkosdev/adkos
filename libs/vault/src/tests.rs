@@ -25,6 +25,7 @@ fn recovery_code_shown(random: &[u8; RECOVERY]) -> [u8; RECOVERY * 2 + RECOVERY 
 const CHEAP: Cost = Cost {
     memory_kib: if cfg!(miri) { 8 } else { 64 },
     passes: 1,
+    lanes: 1,
 };
 const MACHINE: [u8; 32] = [3; 32];
 

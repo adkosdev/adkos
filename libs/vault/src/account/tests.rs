@@ -21,6 +21,7 @@ fn check_shown(
 const CHEAP: Cost = Cost {
     memory_kib: if cfg!(miri) { 8 } else { 64 },
     passes: 1,
+    lanes: 1,
 };
 const MACHINE: [u8; 32] = [3; 32];
 const KEY_BYTES: Key = [7; KEY];
@@ -550,6 +551,7 @@ fn no_memory_to_check_a_password_counts_no_attempt() {
     let unaffordable = Cost {
         memory_kib: u32::MAX,
         passes: 1,
+        lanes: 1,
     };
     let store = account();
     let mut waits = Attempts::new(0);

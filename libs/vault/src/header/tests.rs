@@ -13,12 +13,19 @@ use super::*;
 const KEY: Key = [7; 64];
 const PARTITION: u64 = FILE_SYSTEM + (4 << 20);
 
+/// The body of a password slot with the TPM, whose wrap no key opens.
+fn tpm_slot(bit: u8) -> Vec<u8> {
+    let terms = [7, 0, 1, 3, 1, 0, 64, 0];
+    let sealed = [bit, 0, 3, 0, 1, 0, 0, 0];
+    [&terms[..], &[0; 144], &sealed, &[2; 32], &[1; 3]].concat()
+}
+
 fn header() -> Header {
     let mut header = Header::new(Suite::AesXts, [9; 32], 4 << 20);
     header.generation = 5;
     header.state = State::Ready;
-    header.add_slot(Kind::TpmPassword, vec![1; 40]).unwrap();
-    header.add_slot(Kind::Recovery, vec![3; 152]).unwrap();
+    header.add_slot(Kind::TpmPassword, tpm_slot(1)).unwrap();
+    header.add_slot(Kind::Recovery, vec![0; 152]).unwrap();
     assert!(header.set_record(Kind::SlotAuth, 1, vec![4; 80]));
     header
 }
@@ -70,7 +77,7 @@ fn the_bytes_are_where_the_document_says() {
     let bytes = stored(&header());
     assert_eq!(&bytes[..16], b"adkos-crypt5\0\0\0\0");
     assert_eq!(bytes[16..24], 5_u64.to_le_bytes());
-    let signed = 128 + (16 + 40) + (16 + 152) + (16 + 80) + 64;
+    let signed = 128 + (16 + 195) + (16 + 152) + (16 + 80) + 64;
     assert_eq!(bytes[24..28], u32::try_from(signed).unwrap().to_le_bytes());
     assert_eq!(bytes.len(), signed + 48);
     assert_eq!(bytes[28..32], [1, 0, 0, 0]);
@@ -85,7 +92,7 @@ fn the_bytes_are_where_the_document_says() {
     assert_eq!(bytes[104..128], [0; 24]);
     assert_eq!(
         bytes[128..144],
-        [1, 0, 1, 0, 0, 0, 0, 0, 40, 0, 0, 0, 1, 0, 0, 0]
+        [1, 0, 1, 0, 0, 0, 0, 0, 195, 0, 0, 0, 1, 0, 0, 0]
     );
     let info = [&b"adkos-crypt5 header\0\x01\0"[..], &[9; 32]].concat();
     let mac = hmac(&derive(&KEY, &[], &info), &[&bytes[..signed - 64]]);
@@ -100,7 +107,10 @@ fn a_header_is_read_back_and_proved_only_by_its_key() {
     assert_eq!(stored_len(&bytes[..28]), Some(bytes.len()));
     let copies = read([&bytes, &[]], PARTITION).unwrap();
     assert_eq!(copies.claims().state(), State::Ready);
-    assert_eq!(copies.claims().records(), &header.records);
+    let claims = copies.claims();
+    assert_eq!(claims.records(), &header.records);
+    assert_eq!(claims.slots(Kind::TpmPassword)[0].id(), 1);
+    assert_eq!(claims.password_slots(7)[0].id(), 1);
     assert_eq!(proved([&bytes, &[]], &KEY), Some((0, header.clone())));
     assert_eq!(proved([&bytes, &[]], &[8; 64]), None);
     assert_eq!(header.record(Kind::SlotAuth, 1), Some(&[4; 80][..]));
@@ -254,7 +264,7 @@ fn a_value_against_the_format_is_refused() {
         (132, 2),
         (134, 1),
         (135, 1),
-        (136, 41),
+        (136, 196),
         (140, 0),
         (140, 2),
     ] {
@@ -321,7 +331,7 @@ fn the_auth_value_of_a_slot_of_a_newer_release_is_accepted() {
     let mut header = header();
     let id = header.add_slot(Kind::TpmPassword, vec![1]).unwrap();
     header.records.last_mut().unwrap().version = 2;
-    assert!(header.set_record(Kind::SlotAuth, id, vec![2]));
+    assert!(header.set_record(Kind::SlotAuth, id, vec![2; 80]));
     assert_eq!(reread(&stored(&header)), header);
     let before = header.clone();
     assert!(!header.remove_slot(id));
@@ -346,9 +356,9 @@ fn a_required_record_stays_required_when_it_changes() {
     let mut header = header();
     header.records[0].flags = 1;
     header.records[2].flags = 1;
-    assert!(header.set_record(Kind::SlotAuth, 1, vec![9]));
+    assert!(header.set_record(Kind::SlotAuth, 1, vec![9; 80]));
     assert_eq!(header.records[2].flags, 1);
-    assert_eq!(header.record(Kind::SlotAuth, 1), Some(&[9][..]));
+    assert_eq!(header.record(Kind::SlotAuth, 1), Some(&[9; 80][..]));
     assert_eq!(reread(&stored(&header)), header);
 }
 
@@ -358,7 +368,7 @@ fn slot_ids_are_never_used_twice() {
     assert!(header.remove_slot(1));
     assert!(!header.remove_slot(1));
     assert_eq!(header.record(Kind::SlotAuth, 1), None);
-    assert_eq!(header.add_slot(Kind::TpmPassword, vec![]), Some(3));
+    assert_eq!(header.add_slot(Kind::TpmPassword, tpm_slot(1)), Some(3));
     assert_eq!(header.add_slot(Kind::Boot, vec![]), None);
     assert_eq!(header.next_slot, 4);
     assert_eq!(reread(&stored(&header)), header);
@@ -371,7 +381,7 @@ fn a_slot_has_an_id_of_its_own_below_the_next_one() {
     let with = |ids: &[u32], next_slot| {
         let mut header = Header::new(Suite::AesXts, [1; 32], 4096);
         for id in ids {
-            header.add_slot(Kind::Recovery, vec![]).unwrap();
+            header.add_slot(Kind::Recovery, vec![0; 152]).unwrap();
             header.records.last_mut().unwrap().id = *id;
         }
         header.next_slot = next_slot;
@@ -385,7 +395,7 @@ fn a_slot_has_an_id_of_its_own_below_the_next_one() {
     assert!(!with(&[1, 3, 1], 4));
     assert!(!with(&[2], 2));
     let mut unknown = Header::new(Suite::AesXts, [1; 32], 4096);
-    unknown.add_slot(Kind::Recovery, vec![]).unwrap();
+    unknown.add_slot(Kind::Recovery, vec![0; 152]).unwrap();
     unknown.records[0].kind = 900;
     assert!(unknown.encode(&KEY).is_some());
     unknown.records[0].id = 2;
@@ -396,14 +406,14 @@ fn a_slot_has_an_id_of_its_own_below_the_next_one() {
 fn a_record_belongs_to_a_slot_or_to_the_volume() {
     let with = |kind: Kind, id| {
         let mut header = header();
-        header.set_record(kind, id, vec![1]).then_some(header)
+        header.set_record(kind, id, vec![1; 80]).then_some(header)
     };
     assert!(with(Kind::SlotAuth, 2).unwrap().encode(&KEY).is_some());
     assert!(with(Kind::SlotAuth, 3).unwrap().encode(&KEY).is_none());
     assert!(with(Kind::SlotAuth, 0).unwrap().encode(&KEY).is_none());
     let mut without_slot = header();
     assert!(without_slot.remove_slot(1));
-    assert!(without_slot.set_record(Kind::SlotAuth, 1, vec![1]));
+    assert!(without_slot.set_record(Kind::SlotAuth, 1, vec![1; 80]));
     assert_eq!(without_slot.encode(&KEY), None);
     let mut about_nothing = with(Kind::SlotAuth, 0).unwrap();
     about_nothing.records[1].kind = 900;
@@ -413,7 +423,7 @@ fn a_record_belongs_to_a_slot_or_to_the_volume() {
     assert!(with(Kind::LockoutAuth, 1).unwrap().encode(&KEY).is_none());
     assert_eq!(with(Kind::Escrow, 0), None);
     let mut both = header();
-    assert!(both.set_record(Kind::SlotAuth, 2, vec![6]));
+    assert!(both.set_record(Kind::SlotAuth, 2, vec![6; 80]));
     assert_eq!(both.record(Kind::SlotAuth, 1), Some(&[4; 80][..]));
     let mut repeated = with(Kind::Mode, 0).unwrap();
     assert!(repeated.set_record(Kind::Mode, 0, vec![2]));
@@ -447,5 +457,65 @@ fn the_release_seen_is_kept_as_the_document_says() {
     for refused in [body, vec![0; 41], vec![0; 39]] {
         assert!(header.set_record(Kind::ReleaseSeen, 0, refused));
         assert_eq!(header.encode(&KEY), None);
+    }
+}
+
+#[test]
+fn a_slot_or_kept_value_of_another_shape_is_refused() {
+    for (at, value) in [(0, 0), (1, 1), (2, 0), (4, 3), (5, 1), (7, 1)] {
+        let mut header = Header::new(Suite::AesXts, [1; 32], 4096);
+        let mut body = tpm_slot(1);
+        assert_ne!(body[152 + at], value);
+        body[152 + at] = value;
+        header.add_slot(Kind::TpmPassword, body).unwrap();
+        assert_eq!(header.encode(&KEY).is_some(), at == 0, "byte {at}");
+    }
+    for (kind, len, accepted) in [
+        (Kind::TpmPassword, 152, false),
+        (Kind::Recovery, 151, false),
+        (Kind::Recovery, 152, true),
+        (Kind::Recovery, 153, false),
+        (Kind::Phrase, 152, true),
+        (Kind::Escrow, 152, false),
+        (Kind::Escrow, 1335, false),
+        (Kind::Escrow, 1336, true),
+        (Kind::Escrow, 1337, false),
+    ] {
+        let mut header = Header::new(Suite::AesXts, [1; 32], 4096);
+        header.add_slot(kind, vec![0; len]).unwrap();
+        assert_eq!(header.encode(&KEY).is_some(), accepted, "{kind:?} {len}");
+    }
+    for (kind, len) in [(Kind::SlotAuth, 79), (Kind::LockoutAuth, 81)] {
+        let mut header = header();
+        let id = u32::from(kind == Kind::SlotAuth);
+        assert!(header.set_record(kind, id, vec![0; len]));
+        assert_eq!(header.encode(&KEY), None);
+    }
+}
+
+#[test]
+fn a_network_slot_has_a_recipient_and_a_sealed_object() {
+    let sealed = &tpm_slot(5)[152..];
+    let body = [&vec![0; 1336][..], sealed].concat();
+    let mut header = header();
+    header.add_slot(Kind::TpmNetwork, body.clone()).unwrap();
+    assert_eq!(reread(&stored(&header)), header);
+    assert_eq!(header.slots(Kind::TpmNetwork)[0].sealed().unwrap().bit, 5);
+    header.records.last_mut().unwrap().body[0] = 1;
+    assert_eq!(header.encode(&KEY), None);
+}
+
+#[test]
+fn two_slots_never_share_a_revocation_bit() {
+    let with = |bit| {
+        let mut header = header();
+        header.add_slot(Kind::TpmPassword, tpm_slot(9)).unwrap();
+        header.add_slot(Kind::TpmPassword, tpm_slot(bit)).unwrap();
+        header.encode(&KEY).is_some()
+    };
+    assert!(with(0));
+    assert!(with(63));
+    for bit in [1, 9, 64, 255] {
+        assert!(!with(bit), "{bit}");
     }
 }
