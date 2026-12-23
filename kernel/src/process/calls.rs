@@ -11,9 +11,9 @@ use super::{
     VERSION, call, queue, speculation,
 };
 
-/// The call queue a running program placed, which only its own thread enters
-/// the kernel with. It is read and written outside the system's lock, so that
-/// copies of user memory never make another CPU wait.
+/// The call queue a running program placed, used only by its own thread. Its
+/// entries are read and its results written outside the system's lock, so that
+/// copying them never makes another CPU wait.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CallQueue {
     address: Option<u64>,
@@ -86,11 +86,12 @@ impl CallQueue {
                 outcome = Some(bad);
                 break;
             };
-            let ran = if self.freed_by(number, arguments) {
-                Outcome::Return(Error::BadAddress.code())
-            } else {
-                run(user, number, arguments)
-            };
+            let ran =
+                if self.freed_by(number, arguments) && call::unused_are_zero(number, &arguments) {
+                    Outcome::Return(Error::BadAddress.code())
+                } else {
+                    run(user, number, arguments)
+                };
             let value = match ran {
                 Outcome::Return(value) => value,
                 Outcome::Yield => {

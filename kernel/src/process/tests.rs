@@ -3389,6 +3389,10 @@ fn heap_pages_holding_the_system_call_queue_are_not_freed() {
     process.used += 2;
     process.owned += 2;
     assert_eq!(
+        call(&mut system, &mut user, A, call::FREE, [QUEUE_AT, 2, 1, 0]),
+        Error::BadCall.code()
+    );
+    assert_eq!(
         call(&mut system, &mut user, A, call::FREE, [QUEUE_AT, 2, 0, 0]),
         Error::BadAddress.code()
     );
