@@ -2443,6 +2443,15 @@ mod tests {
                 assert_eq!(platform.console.contains(&off), !driven);
             }
         }
+        let other = process::Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: 0x8086,
+            id: 0x7010,
+            class: 0x0101,
+        };
+        assert!(!proves_its_dma_blocked(&other), "a disk without the test flag");
     }
 
     #[test]
