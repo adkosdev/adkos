@@ -628,20 +628,16 @@ fn run_and_forget(esp: &Path, name: &str, check: Check) -> Result {
     let copy = prepare(esp, name)?;
     let result = check(&copy);
     if result.is_ok() {
-        forget(&copy)?;
+        forget(&copy, name).map_err(|error| format!("removing {}: {error}", copy.display()))?;
     }
     result
 }
 
 /// Removes the copy of a scenario's ESP and every file named after it in
 /// the same directory (`<name>.scratch.img`, `<name>.tpm` and the like).
-fn forget(copy: &Path) -> Result {
-    let (Some(directory), Some(name)) = (copy.parent(), copy.file_name()) else {
-        return Ok(());
-    };
-    let mut prefix = name.to_os_string();
-    prefix.push(".");
-    let prefix = prefix.to_string_lossy().into_owned();
+fn forget(copy: &Path, name: &str) -> Result {
+    let directory = copy.parent().ok_or("a scenario copy has no directory")?;
+    let prefix = format!("{name}.");
     fs::remove_dir_all(copy)?;
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();
@@ -5358,7 +5354,7 @@ mod tests {
         ] {
             fs::write(copy.join(file), b"x").unwrap();
         }
-        forget(&copy).unwrap();
+        forget(&copy, "boots").unwrap();
         let mut left: Vec<String> = fs::read_dir(&directory)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
