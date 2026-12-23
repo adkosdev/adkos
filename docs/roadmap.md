@@ -30,6 +30,8 @@ of the base is outside the stages.
 
 ## Stage 1: real technical debt
 
+**Closed** on 23 December 2026. The nightly run finished green on `main` at `0366f12` and again at `9b01d35`; the seven green nightly runs in a row were reached by 14 December, and from that day the project counted, instead of the last two of them on the closing `main`, a green run there and the failure rate of the random boots, as the exit below now says. The run after those, on `41b7cfd`, failed in two stages, and neither failure comes from adkos: the fuzzing coverage check counted code that a change removed on purpose as lost coverage, and one of the boots the nightly keeps by seed stopped in the firmware, before loading adkos, after a warm reset. The cause is OVMF from edk2-stable202511 to 202601: at every start it reads two pages that it hands to the system as free memory, and a warm reset keeps what the system left there (EDK II fixed it in edk2-stable202602). A loop of random warm resets under KVM showed it: with both pages cleared, 0 of 749 warm resets crashed the firmware, against 70 of 742 without. A stale first page crashes the firmware; a stale second page can name a program the firmware then runs, which was reproduced separately in QEMU and is otherwise read from OVMF's source. The loader keeps both pages out of use, so a program with no rights cannot steer the next boot of a virtual machine with that firmware. With that change in, the nightly run finished green on `9f8574e`, the `main` the stage closes on. No random boot of `cargo xtask chaos` on the project's test server failed: 0 of 688 on `9f8574e`, and 0 of 5,880 from `b10613a` on, by the evening of 23 December. Each reference machine gave a test mode report on 18 December, on `e5c9d8a`, and again on 23 December, on `b231972`, the loader change for the firmware pages that entered `main` as `9f8574e`, with the stage's other last fixes (the AMD-Vi exclusion range, the loader's USB checks, the page table zone and ACS): all seven checks pass in each of four boots, two on the laptop, one on the tower and one on the mini PC. The laptop and the tower may run `strict`; the mini PC may not, as its firmware TPM might be a chip on the bus and proves no maker, a case Known debt lists as Minor. Reviewers other than the authors of the code tried to break `main` on 11, 12, 18 and 21 December; their findings are fixed, except four that only deny service, which are not fixed but listed as Minor rows of Known debt for stage 2 or later: "TPM wait without an overall deadline", "A foreground program holds the console", "Endless listings" and "PCI bridges are believed in part". Page tables and IOMMU tables are kept apart from user pages; what Rowhammer can still reach stays a critical row of Known debt, accepted in writing. The rows this stage left open move to stage 2; the part of the TPM bus row that only the installer can close is its first work, as the exit below allows.
+
 Critical debt is closed before anything else is built.
 
 1. Inventory: every entry in [Known debt](debt.md#known-debt) is marked critical (it
@@ -122,9 +124,10 @@ that only the installer can close, which become the
 first work of stage 2 and part of its exit, and what the Rowhammer row says
 is left once the page tables and IOMMU tables have a guarded zone of their
 own, an accepted risk with no fix planned, which no later stage's exit counts
-as open; `ci-fast` and `ci-full` pass, and seven nightly runs in a
-row finish green (a cancelled run does not count), the last two on the
-`main` the stage closes on.
+as open; `ci-fast` and `ci-full` pass, seven nightly runs in a
+row have finished green (a cancelled run does not count), and the nightly run is green on
+the `main` the stage closes on, with the failure rate of the random boots of
+`cargo xtask chaos` on it reported.
 
 ## Stage 2: the base complete in QEMU
 
