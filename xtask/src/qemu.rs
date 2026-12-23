@@ -1032,6 +1032,19 @@ pub fn has_secure_boot_firmware() -> bool {
     Firmware::locate().is_ok_and(|firmware| firmware.secure_code().is_some())
 }
 
+/// Sends the signal `name`, as `kill` spells it, to process `id`.
+fn signal(name: &str, id: u32) -> Result {
+    if Command::new("kill")
+        .args([name, &id.to_string()])
+        .status()?
+        .success()
+    {
+        Ok(())
+    } else {
+        Err(format!("kill {name} {id} failed").into())
+    }
+}
+
 /// Whether swtpm and `swtpm_setup`, which allocates its PCR banks, can be
 /// run. Their exit code says nothing: `swtpm_setup --version` exits with 1
 /// in its 0.7 releases.
@@ -1409,19 +1422,11 @@ impl Session {
     /// Stops QEMU for `pause`, as a busy host does when it runs other work
     /// instead; the machine's counters keep counting the host's time.
     pub fn freeze(&self, pause: Duration) -> Result {
-        let id = self.child.id().to_string();
-        let signal = |name: &str| -> Result {
-            if Command::new("kill").args([name, &id]).status()?.success() {
-                Ok(())
-            } else {
-                Err(format!("kill {name} {id} failed").into())
-            }
-        };
-        let stopped = signal("-STOP");
+        let stopped = signal("-STOP", self.child.id());
         if stopped.is_ok() {
             thread::sleep(pause);
         }
-        let continued = signal("-CONT");
+        let continued = signal("-CONT", self.child.id());
         stopped.and(continued)
     }
 
@@ -1463,6 +1468,22 @@ impl Session {
         let tpm = self.tpm.as_mut().ok_or("the machine has no TPM")?;
         tpm.kill()?;
         tpm.wait()?;
+        Ok(())
+    }
+
+    /// Stops the machine's TPM from answering: swtpm is suspended, so QEMU
+    /// takes the next TPM command and never completes it. A command sent
+    /// after that one would hang QEMU, which asks swtpm to cancel it.
+    pub fn silence_the_tpm(&mut self) -> Result {
+        let tpm = self.tpm.as_ref().ok_or("the machine has no TPM")?;
+        let id = tpm.id().to_string();
+        if !Command::new("kill")
+            .args(["-STOP", &id])
+            .status()?
+            .success()
+        {
+            return Err("swtpm could not be suspended".into());
+        }
         Ok(())
     }
 

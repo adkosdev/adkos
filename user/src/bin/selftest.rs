@@ -249,8 +249,9 @@ fn show_verdict(screen: u64, verdict: &[(&'static str, String)]) {
 /// from handle `first`, answers to the report's questions, and whether the
 /// event log at handle `event_log` replays to its PCRs 0 to 7, with the
 /// values of those PCRs, kept only to mark the report; nothing without a
-/// TPM. When the TPM cannot be opened or answers no question,
-/// `unreachable` says at which step it failed.
+/// TPM. When the TPM cannot be opened or does not answer the first question,
+/// `unreachable` says at which step it failed, and nothing more is asked, as
+/// each question may wait [`tpm::PATIENCE`].
 fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPcrs>) {
     if tpm::handle_count(argument) == 0 {
         return (Vec::new(), None);
@@ -265,13 +266,14 @@ fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPc
         Ok(tpm) => tpm,
         Err(step) => return (unreachable(step, &log), None),
     };
-    let answers = probe::questions().map(|question| tpm.read(&question));
-    if let [Err(step), ..] = &answers
-        && answers.iter().all(Result::is_err)
-    {
-        return (unreachable(step, &log), None);
-    }
-    let mut fields = probe::describe(&answers.map(Result::ok));
+    let [first, others @ ..] = probe::questions();
+    let first = match tpm.read(&first) {
+        Ok(answer) => answer,
+        Err(step) => return (unreachable(step, &log), None),
+    };
+    let [second, third, fourth] = others.map(|question| tpm.read(&question).ok());
+    let answers = [Some(first), second, third, fourth];
+    let mut fields = probe::describe(&answers);
     let certificates = probe::certificate_questions().map(|question| tpm.read(&question).ok());
     fields.extend(probe::describe_certificates(&certificates));
     fields.extend(endorsement_chain(&mut tpm));
