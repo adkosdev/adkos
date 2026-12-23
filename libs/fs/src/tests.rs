@@ -2211,3 +2211,12 @@ fn a_refused_journal_is_never_written_home() {
     fs.create("/g", Kind::File).unwrap();
     assert_eq!(read_f_now(&mut fs).unwrap(), [9; 3000]);
 }
+
+/// A service moves its volume through several frames of a small stack, so the
+/// volume keeps lists of blocks on the heap. This bounds the volume alone, not
+/// the depth of the calls.
+#[test]
+fn a_volume_is_small_enough_to_move_on_a_service_stack() {
+    let size = size_of::<Fs<&mut Disk>>();
+    assert!(size <= 3 * BLOCK, "{size}");
+}

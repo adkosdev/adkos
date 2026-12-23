@@ -58,11 +58,12 @@ impl<D: Device> Fs<D> {
             return Ok(());
         }
         let held = core::mem::take(&mut self.held);
-        let descriptor = self.held_by;
+        let descriptor = core::mem::take(&mut self.held_by);
         if self.write_through(&descriptor, &held) {
             Ok(())
         } else {
             self.held = held;
+            self.held_by = descriptor;
             Err(Error::Device)
         }
     }
@@ -100,7 +101,7 @@ impl<D: Device> Fs<D> {
         }
         let sum = checksum(&descriptor, pending.values());
         descriptor[20..24].copy_from_slice(&sum.to_le_bytes());
-        if !self.write_through(&descriptor, &pending) {
+        if !self.write_through(descriptor.as_chunks().0, &pending) {
             self.health = Health::Failed;
             self.landing = pending.get(&0).copied();
             return Err(Error::Device);
@@ -113,12 +114,11 @@ impl<D: Device> Fs<D> {
     /// the order of [`steps`]; false once the device refuses one.
     fn write_through(
         &mut self,
-        descriptor: &[u8; DESCRIPTOR],
+        descriptor: &[[u8; BLOCK]],
         blocks: &BTreeMap<u64, [u8; BLOCK]>,
     ) -> bool {
         let blocks: Vec<(u64, &[u8; BLOCK])> =
             blocks.iter().map(|(&at, data)| (at, data)).collect();
-        let parts = descriptor.as_chunks::<BLOCK>().0;
         steps(blocks.len()).all(|step| {
             #[expect(
                 clippy::indexing_slicing,
@@ -128,7 +128,7 @@ impl<D: Device> Fs<D> {
             match step {
                 Step::Copy(index) => self.device_write(SLOTS + index as u64, blocks[index].1),
                 Step::Descriptor(index) => {
-                    self.device_write(JOURNAL_START + index as u64, &parts[index])
+                    self.device_write(JOURNAL_START + index as u64, &descriptor[index])
                 }
                 Step::Home(index) => self.device_write(blocks[index].0, blocks[index].1),
                 Step::Clear => self.device_write(JOURNAL_START, &[0; BLOCK]),
@@ -152,7 +152,7 @@ impl<D: Device> Fs<D> {
         for (data, slot) in blocks.iter_mut().zip(SLOTS..) {
             self.get(slot, data)?;
         }
-        let read = descriptor;
+        let read = descriptor.as_chunks().0.to_vec();
         descriptor[20..24].fill(0);
         if checksum(&descriptor, blocks.iter()) != stored {
             return Ok(());

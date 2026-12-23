@@ -232,8 +232,8 @@ pub struct Fs<D> {
     /// The blocks of a replayed transaction that the disk refused to take
     /// home: reads find them here, and nothing changes until they land.
     held: BTreeMap<u64, [u8; BLOCK]>,
-    /// The journal descriptor `held` was read under.
-    held_by: [u8; DESCRIPTOR],
+    /// The blocks of the journal descriptor `held` was read under.
+    held_by: Vec<[u8; BLOCK]>,
     cache: Vec<Page>,
     cursor: u64,
     inode_cursor: u32,
@@ -501,7 +501,7 @@ impl<D: Device> Fs<D> {
             key,
             pending: BTreeMap::new(),
             held: BTreeMap::new(),
-            held_by: [0; DESCRIPTOR],
+            held_by: Vec::new(),
             cache: (0..PAGES)
                 .map(|_| Page {
                     first: u64::MAX,
