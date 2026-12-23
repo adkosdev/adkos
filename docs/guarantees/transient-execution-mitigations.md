@@ -9,9 +9,10 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/speculation.rs::an_amd_cpu_open_to_tsa_clears_buffers_with_verw`,
   `kernel/src/speculation.rs::only_intel_cpus_without_rdcl_no_isolate_page_tables`,
   `scenario isolates_kernel_page_tables_on_intel`.
-- On those CPUs a program can read every CPU's entry stack, so the kernel leaves
-  no register of another program there: only the frame of the last return to
-  user mode: `scenario keeps_no_registers_in_the_entry_pages`.
+- On those CPUs a program can read every CPU's entry stack, so once a stub is
+  done no general register of a program stays there, only the frame of the last
+  return to user mode and the stack's header:
+  `scenario keeps_no_registers_in_the_entry_pages`.
 - System call numbers and handle indices are masked against Spectre v1:
   `kernel/src/speculation.rs::indexes_inside_the_bound_are_kept_and_the_rest_refused`.
 - The kernel's code never jumps through a compiler jump table, so a system
