@@ -30,7 +30,8 @@ The scenario `stays_idle_on_a_starved_host` needs `taskset` and `timeout`
 core of the runner busy for about ten seconds.
 
 The setup mounts `target/scenarios`, where the scenarios keep their machines'
-disks and TPM state, in memory, up to 6 GiB. `swtpm_setup` waits two seconds
+disks and TPM state, in memory, up to 6 GiB; a run of every scenario removes
+those of each scenario that passes. `swtpm_setup` waits two seconds
 for a new TPM's first answer; on a runner whose disk is slow to sync that
 fails with `Could not receive response to CMD_GET_INFO`, and a guest's writes
 to a disk time out.
@@ -205,6 +206,12 @@ image `.clusterfuzzlite/` describes (a pinned OSS-Fuzz image with a pinned
 nightly, each target starting from its seeds and saved regressions), and runs
 OSS-Fuzz's bad build checks, so those files are ready the day the project
 applies to OSS-Fuzz. The fuzzing itself is `ci-full`'s and the nightly's.
+
+`scorecard` runs [OpenSSF Scorecard](https://scorecard.dev) each week and
+after each push to `main`: it rates the supply-chain practices of the
+repository, shows what it finds in code scanning and publishes the score.
+Only that job may write security events and ask for an OIDC token, which the
+Scorecard API needs to know which repository publishes.
 
 Scheduled times sit off the hour because GitHub delays or drops scheduled runs
 at busy times; a run that never starts shows no entry at all, so check the

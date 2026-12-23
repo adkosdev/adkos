@@ -105,18 +105,18 @@ fn counter(key: &[u8; KEY], nonce: &[u8; 16], data: &mut [u8]) {
     }
 }
 
-fn keys(key: &[u8; 64]) -> ([u8; KEY], [u8; KEY]) {
-    let (mut cipher, mut mac) = ([0; KEY], [0; KEY]);
-    cipher.copy_from_slice(&key[..KEY]);
-    mac.copy_from_slice(&key[KEY..]);
+fn keys(key: &[u8; 64]) -> (Secret<[u8; KEY]>, Secret<[u8; KEY]>) {
+    let (mut cipher, mut mac) = (Secret::new([0; KEY]), Secret::new([0; KEY]));
+    cipher.expose_mut().copy_from_slice(&key[..KEY]);
+    mac.expose_mut().copy_from_slice(&key[KEY..]);
     (cipher, mac)
 }
 
 pub fn seal(key: &[u8; 64], nonce: &[u8; 16], data: &mut [u8]) -> [u8; TAG] {
     let (cipher, mac) = keys(key);
-    counter(&cipher, nonce, data);
+    counter(cipher.expose(), nonce, data);
     let mut tag = [0; TAG];
-    tag.copy_from_slice(&hmac(&mac, &[nonce, data])[..TAG]);
+    tag.copy_from_slice(&hmac(mac.expose(), &[nonce, data])[..TAG]);
     tag
 }
 
@@ -136,11 +136,11 @@ pub fn tags_match(computed: &[u8], stored: &[u8; TAG]) -> bool {
 #[must_use]
 pub fn open(key: &[u8; 64], nonce: &[u8; 16], data: &mut [u8], tag: &[u8; TAG]) -> bool {
     let (cipher, mac) = keys(key);
-    let expected = hmac(&mac, &[nonce, data]);
+    let expected = hmac(mac.expose(), &[nonce, data]);
     if !tags_match(&expected[..TAG], tag) {
         return false;
     }
-    counter(&cipher, nonce, data);
+    counter(cipher.expose(), nonce, data);
     true
 }
 

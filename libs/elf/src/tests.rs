@@ -371,6 +371,38 @@ fn rejects_other_relocations_and_targets_outside_writable_segments() {
 }
 
 #[test]
+fn the_read_only_pages_go_from_the_first_touched_to_the_last_filled() {
+    let pages = |address, memory_size| {
+        let protected = Fixture {
+            kind: super::SEGMENT_READ_ONLY_AFTER_RELOCATION,
+            flags: 4,
+            offset: 0x100,
+            address,
+            file_size: 0,
+            memory_size,
+        };
+        let code = load(CODE, 0x100, 0, 0x40, 0x40);
+        let mut bytes = image(0x10, &[code, protected], 0x60);
+        bytes[16] = 3;
+        let executable = Executable::parse(&bytes, Machine::X86_64).unwrap();
+        let pages = executable.read_only_pages();
+        pages.take(4).collect::<Vec<_>>()
+    };
+    assert_eq!(pages(0x2000, 0x3000), [0x2000, 0x3000, 0x4000]);
+    assert_eq!(pages(0x2ff8, 0x1008), [0x2000, 0x3000]);
+    assert_eq!(pages(0x2000, 0x1fff), [0x2000]);
+    assert_eq!(pages(0x2000, 0xfff), [0; 0]);
+    assert_eq!(pages(0x2000, 0), [0; 0]);
+    let last = u64::MAX - 0xfff;
+    assert_eq!(pages(last - 0x1000, u64::MAX), [last - 0x1000]);
+    assert_eq!(pages(0x2000, u64::MAX), [0x2000, 0x3000, 0x4000, 0x5000]);
+    let bytes = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
+    let executable = Executable::parse(&bytes, Machine::X86_64).unwrap();
+    let mut pages = executable.read_only_pages();
+    assert_eq!(pages.next(), None);
+}
+
+#[test]
 fn finds_the_range_made_read_only_after_relocation() {
     let bytes = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
     let executable = Executable::parse(&bytes, Machine::X86_64).unwrap();

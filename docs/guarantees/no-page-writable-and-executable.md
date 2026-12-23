@@ -14,6 +14,13 @@ Part of the [guarantees](../guarantees.md).
 - A program image with more than 64 program headers is refused, so checking
   its segments and relocations takes time linear in its size:
   `libs/elf/src/tests.rs::accepts_exactly_the_bound_of_program_headers`.
+- The pages an image marks with `PT_GNU_RELRO`, where the linker puts constants
+  that hold addresses such as tables of functions, are read only once the
+  kernel has relocated them, and an image that marks a page it does not map is
+  refused:
+  `libs/elf/src/tests.rs::the_read_only_pages_go_from_the_first_touched_to_the_last_filled`
+  and `user/src/bin/hello.rs`, which exits with an error if it can have one
+  written, in `xtask/src/scenarios.rs::boots_with`.
 - A program that writes to its own code is killed with a page fault:
   `xtask/src/scenarios.rs::boots_with`,
   `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`.

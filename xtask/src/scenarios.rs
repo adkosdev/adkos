@@ -455,7 +455,7 @@ pub fn run_all(profile: Profile) -> Result {
                 while let Some((name, check)) = SCENARIOS.get(next.fetch_add(1, Ordering::Relaxed))
                 {
                     let index = SCENARIOS.iter().position(|entry| entry.0 == *name);
-                    let result = prepare(&esp, name).and_then(|copy| check(&copy));
+                    let result = run_and_forget(&esp, name, *check);
                     if let (Some(index), Ok(mut finished)) = (index, finished.lock()) {
                         finished[index] = Some(result);
                     }
@@ -487,7 +487,7 @@ fn run_shipped(shipped: &Path) -> Vec<(&'static str, Result)> {
         let running: Vec<_> = SHIPPED_SCENARIOS
             .iter()
             .map(|(name, check)| {
-                let run = move || prepare(shipped, name).and_then(|copy| check(&copy));
+                let run = move || run_and_forget(shipped, name, *check);
                 (*name, scope.spawn(run))
             })
             .collect();
@@ -619,6 +619,41 @@ fn runs_no_dma_probe(esp: &Path) -> Result {
     session.expect("adkos: drivers started")?;
     session.reject("adkos: iommu mapped dma")?;
     session.reject("adkos: iommu probe")
+}
+
+/// Runs scenario `name` on a copy of `esp`, and removes the copy and the
+/// disks and firmware state beside it once it passes, so that a run of
+/// every scenario needs room for the failed ones only.
+fn run_and_forget(esp: &Path, name: &str, check: Check) -> Result {
+    let copy = prepare(esp, name)?;
+    let result = check(&copy);
+    if result.is_ok() {
+        forget(&copy, name).map_err(|error| format!("removing {}: {error}", copy.display()))?;
+    }
+    result
+}
+
+/// Removes the copy of a scenario's ESP and every file named after it in
+/// the same directory (`<name>.scratch.img`, `<name>.tpm` and the like).
+fn forget(copy: &Path, name: &str) -> Result {
+    let directory = copy.parent().ok_or("a scenario copy has no directory")?;
+    let prefix = format!("{name}.");
+    fs::remove_dir_all(copy)?;
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        let beside = path
+            .file_name()
+            .is_some_and(|file| file.to_string_lossy().starts_with(&prefix));
+        if !beside {
+            continue;
+        }
+        if path.is_dir() {
+            fs::remove_dir_all(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
@@ -3664,8 +3699,14 @@ fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
     use adkos_vault::volume::{self, Factor};
     let (sealer, blob, slot_header) = volume::unpack(header).ok_or("bad volume header")?;
     let code = volume::parse_code(code.as_bytes()).ok_or("bad recovery code")?;
-    let key = volume::open(slot_header, Factor::Recovery, &code, &[], adkos_vault::COST)
-        .map_err(|_| "the recovery code does not open the volume")?;
+    let key = volume::open(
+        slot_header,
+        Factor::Recovery,
+        code.expose(),
+        &[],
+        adkos_vault::COST,
+    )
+    .map_err(|_| "the recovery code does not open the volume")?;
     let writer_key = volume::recorded_writer_key(slot_header).ok_or("no writer key")?;
     let mut records = slot_records(slot_header)?;
     let record = records
@@ -5316,6 +5357,30 @@ mod tests {
         assert_eq!(cpu_wait(pressure), Some(Duration::from_millis(1500)));
         assert_eq!(cpu_wait(""), None);
         assert_eq!(cpu_wait("some avg10=0.00 total=soon\n"), None);
+    }
+
+    #[test]
+    fn a_passed_scenario_leaves_only_other_scenarios_files() {
+        let directory = std::env::temp_dir().join(format!("forget-{}", std::process::id()));
+        let copy = directory.join("boots");
+        fs::create_dir_all(copy.join("EFI")).unwrap();
+        fs::create_dir_all(directory.join("boots.tpm")).unwrap();
+        for file in [
+            "EFI/kernel",
+            "../boots.scratch.img",
+            "../boots_twice.esp.img",
+            "../booting",
+        ] {
+            fs::write(copy.join(file), b"x").unwrap();
+        }
+        forget(&copy, "boots").unwrap();
+        let mut left: Vec<String> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(left, ["booting", "boots_twice.esp.img"]);
     }
 
     #[test]
