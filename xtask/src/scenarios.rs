@@ -172,6 +172,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("lacks_memory_cleanly_below_the_least", |esp| {
         lacks_memory_cleanly_below_the_least(esp)
     }),
+    (
+        "leaves_virtio_disks_around_the_iommu_off_in_test_mode",
+        leaves_virtio_disks_around_the_iommu_off_in_test_mode,
+    ),
     ("moves_programs_on_every_boot", moves_programs_on_every_boot),
     ("null_dereference_faults", |esp| {
         faults(
@@ -190,6 +194,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "proves_nvme_dma_blocked_in_test_mode",
         proves_nvme_dma_blocked_in_test_mode,
+    ),
+    (
+        "proves_virtio_dma_blocked_in_test_mode",
+        proves_virtio_dma_blocked_in_test_mode,
     ),
     (
         "raises_the_release_index_with_the_persistent_tpm_key",
@@ -3294,6 +3302,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     ))?;
     session.sees("adkos: process 17 says xhci found no reports zone")?;
     session.sees("adkos: process 26 says xhci iommu blocked-dma=yes")?;
+    session.reject("says block ")?;
     session.expect("adkos: process 19 says report saved")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::BEGIN))?;
     session.expect("adkos: process 19 says arch=x86_64")?;
@@ -3324,9 +3333,10 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 
 /// Whether `report` is in the report format, names the build and the
 /// machine, has every check passed, lists the devices with their drivers
-/// (the stick's controller isolated and its stray DMA blocked, the disk off, the
-/// virtio network card whose DMA goes around the IOMMU not isolated and so
-/// given DMA only in test mode), the USB hub and stick,
+/// (the stick's controller isolated and its stray DMA blocked, the virtio
+/// disk whose DMA goes around the IOMMU off, the virtio network card whose
+/// DMA goes around it not isolated and so given DMA only in test mode), the
+/// USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
 /// protections, how long the drivers took to start, its timings each split
 /// into ten repetitions, the kernel entries of a round trip, the heap
@@ -3471,6 +3481,56 @@ fn sends_no_stray_ahci_dma_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     })
 }
 
+/// In test mode the virtio `block` drivers of the ESP and the scratch disk
+/// only show the IOMMU blocking their device's DMA: each sends one
+/// `GET_ID`, which moves no disk data, with its status byte at an address no
+/// domain maps, then resets the device; nothing serves either disk.
+fn proves_virtio_dma_blocked_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf())
+        .modern_virtio()
+        .virtio_disk();
+    disk_in_test_mode(machine, "block iommu blocked-dma=yes", |session| {
+        let shown = session.sees("dma=attack: blocked for ")?;
+        if !shown.contains("block 2/2") {
+            return Err(format!("not every virtio disk showed it: {shown:?}").into());
+        }
+        Ok(())
+    })
+}
+
+/// In test mode a virtio disk whose DMA goes around the IOMMU, where no
+/// stray DMA could be shown blocked, stays off like any disk of a closed
+/// boot: no driver starts for it and it is unchanged.
+fn leaves_virtio_disks_around_the_iommu_off_in_test_mode(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let machine = Machine::new(esp.to_path_buf())
+        .bypassing_virtio()
+        .virtio_disk()
+        .kept_disk();
+    let disk: Vec<u8> = (0..=u8::MAX)
+        .cycle()
+        .take(qemu::SCRATCH_SECTORS * 512)
+        .collect();
+    let path = machine.disk();
+    fs::write(&path, &disk)?;
+    let mut session = machine.boot()?;
+    session.expect("adkos: test mode, not secure: for diagnosis only")?;
+    for _ in 0..2 {
+        let line = session.expect("adkos: driver block for ")?;
+        if !line.ends_with(" off") {
+            return Err(format!("a disk around the IOMMU was driven: {line:?}").into());
+        }
+    }
+    session.expect("shell ready, type help")?;
+    session.reject("says block ")?;
+    session.reject("panic")?;
+    drop(session);
+    if fs::read(&path)? != disk {
+        return Err("test mode changed the disk".into());
+    }
+    Ok(())
+}
+
 /// Boots `machine`, with a disk of known bytes, in test mode, and checks
 /// that its driver says `said`, then `check`, that nothing serves the disk
 /// and that the disk is unchanged.
@@ -3497,7 +3557,7 @@ fn disk_in_test_mode(
     session.reject("adkos: process 14 says files")?;
     drop(session);
     if fs::read(&path)? != disk {
-        return Err("test mode changed the NVMe disk".into());
+        return Err("test mode changed the disk".into());
     }
     Ok(())
 }
