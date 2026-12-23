@@ -129,6 +129,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             "adkos: protections nx=on smep=on smap=on",
         )
     }),
+    (
+        "keeps_no_registers_in_the_entry_pages",
+        keeps_no_registers_in_the_entry_pages,
+    ),
     ("isolates_user_mode_with_smep_smap_and_umip", |esp| {
         boots_with(
             Machine::new(esp.to_path_buf())
@@ -1081,6 +1085,72 @@ fn isolates_on_meltdown(speculation: &str, meltdown: bool) -> Result {
         );
     }
     Ok(())
+}
+
+/// How often the machine is stopped to look at its entry stacks, and how many
+/// of those looks must find the CPU in user mode, and as many in the kernel.
+const ENTRY_LOOKS: usize = 200;
+const ENTRY_LOOKS_EACH: usize = 3;
+
+/// While `users` stretches the disk password, a CPU's entry stack, which every
+/// process on a CPU open to Meltdown can read, holds only the frame of its
+/// last return to user mode.
+fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-cpu", MELTDOWN_CPU)
+        .boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    let (mut user, mut kernel) = (0, 0);
+    for _ in 0..ENTRY_LOOKS {
+        session.monitor("stop")?;
+        let registers = session.monitor("info registers")?;
+        let in_user_mode = registers.contains("CPL=3");
+        let task_state = registers
+            .split("TR =")
+            .nth(1)
+            .and_then(|rest| u64::from_str_radix(rest.split_whitespace().nth(1)?, 16).ok())
+            .ok_or("info registers shows no task state")?;
+        let top = guest_words(&session, task_state + 4, 1)?;
+        let top = *top.first().ok_or("the task state has no entry stack")?;
+        let bottom = top & !4095;
+        let words = guest_words(&session, bottom, (top - bottom) / 8)?;
+        session.monitor("cont")?;
+        let (below, frame) = words.split_at(words.len() - 5);
+        if let Some(place) = below.iter().rposition(|&word| word != 0) {
+            let mode = if in_user_mode { "user" } else { "kernel" };
+            return Err(format!("in {mode} mode entry stack word {place} is not zero").into());
+        }
+        if in_user_mode {
+            user += 1;
+        } else if frame.iter().all(|&word| word == 0) {
+            kernel += 1;
+        }
+        if user.min(kernel) >= ENTRY_LOOKS_EACH {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(37));
+    }
+    Err(format!("only {user} looks in user mode and {kernel} in the kernel").into())
+}
+
+/// The `count` words of the guest from the virtual `address`.
+fn guest_words(session: &Session, address: u64, count: u64) -> Result<Vec<u64>> {
+    let shown = session.monitor(&format!("x /{count}gx {address:#x}"))?;
+    let words: Vec<_> = shown
+        .lines()
+        .filter_map(|line| line.split_once(": 0x"))
+        .flat_map(|(_, words)| words.split_whitespace())
+        .filter_map(|word| u64::from_str_radix(word.trim_start_matches("0x"), 16).ok())
+        .collect();
+    if words.len() as u64 == count {
+        Ok(words)
+    } else {
+        Err(format!(
+            "the monitor shows {} of {count} words: {shown}",
+            words.len()
+        )
+        .into())
+    }
 }
 
 /// Every IOMMU unit the kernel found was already translating through the loader's tables.

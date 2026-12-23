@@ -81,7 +81,8 @@ Each CPU also has a 4 KiB entry stack, where the task state sends every
 interrupt and system call from user mode. The stub copies the frame to the
 kernel stack of the running thread and continues there; on the way back to
 user mode it copies the frame to the entry stack of the CPU it is on and
-returns from there. The scheduler records that CPU's entry stack just above
+returns from there. What passes through is zeroed at once, except the frame
+`iretq` reads. The scheduler records that CPU's entry stack just above
 the thread's kernel stack whenever it switches to the thread, so a thread that
 moved to another CPU leaves through the right one. Only the entry stacks, the
 stubs and the descriptor tables have to stay mapped while user code runs,
