@@ -14,7 +14,7 @@ const KEY: Key = [7; 64];
 const PARTITION: u64 = FILE_SYSTEM + (4 << 20);
 
 fn header() -> Header {
-    let mut header = Header::new(Suite::Aes256Xts, [9; 32], 4 << 20);
+    let mut header = Header::new(Suite::AesXts, [9; 32], 4 << 20);
     header.generation = 5;
     header.state = State::Ready;
     header.add_slot(Kind::TpmPassword, vec![1; 40]).unwrap();
@@ -142,10 +142,14 @@ fn a_replacement_goes_over_the_other_copy_at_the_next_generation() {
     let mut changed = old.clone();
     changed.generation = 0;
     assert!(changed.remove_slot(1));
+    let mut reused = changed.clone();
+    reused.next_slot -= 1;
     let bytes = stored(&old);
     for (disk, target) in [([&bytes[..], &bytes[..]], 1), ([&[][..], &bytes[..]], 0)] {
         let copies = read(disk, PARTITION).unwrap();
-        let (place, written) = copies.prove(&KEY).unwrap().replace(&changed, &KEY).unwrap();
+        let genuine = copies.prove(&KEY).unwrap();
+        assert_eq!(genuine.replace(&reused, &KEY), None);
+        let (place, written) = genuine.replace(&changed, &KEY).unwrap();
         assert_eq!(place, target);
         let mut after = disk;
         after[place] = &written;
@@ -162,8 +166,39 @@ fn a_replacement_goes_over_the_other_copy_at_the_next_generation() {
 }
 
 #[test]
+fn a_repair_leaves_the_genuine_header_in_both_copies() {
+    let old = stored(&header());
+    let new = stored(&newer(&header()));
+    let forged = newer(&newer(&header())).encode(&[8; 64]).unwrap();
+    let other_suite = self::forged(&header(), |bytes| bytes[28] = 2);
+    for (disk, target) in [
+        ([&new[..], &old[..]], 1),
+        ([&old[..], &new[..]], 0),
+        ([&new[..], &[][..]], 1),
+        ([&forged[..], &new[..]], 0),
+        ([&new[..], &other_suite[..]], 1),
+    ] {
+        let copies = read(disk, PARTITION).unwrap();
+        let repair = copies.prove(&KEY).unwrap().repair();
+        assert_eq!(repair, Some((target, &new[..])));
+    }
+    let copies = read([&new, &new], PARTITION).unwrap();
+    assert_eq!(copies.prove(&KEY).unwrap().repair(), None);
+}
+
+#[test]
+fn a_first_header_is_at_generation_one() {
+    let first = header().encode_first(&KEY).unwrap();
+    let expected = Header {
+        generation: 1,
+        ..header()
+    };
+    assert_eq!(reread(&first), expected);
+}
+
+#[test]
 fn every_value_is_kept() {
-    let new = Header::new(Suite::Aes256Xts, [1; 32], 4096);
+    let new = Header::new(Suite::AesXts, [1; 32], 4096);
     assert_eq!((new.generation, new.next_slot), (1, 1));
     assert_eq!(new.state, State::BeingMade);
     let new = Header {
@@ -288,6 +323,22 @@ fn the_auth_value_of_a_slot_of_a_newer_release_is_accepted() {
     header.records.last_mut().unwrap().version = 2;
     assert!(header.set_record(Kind::SlotAuth, id, vec![2]));
     assert_eq!(reread(&stored(&header)), header);
+    let before = header.clone();
+    assert!(!header.remove_slot(id));
+    assert_eq!(header, before);
+}
+
+#[test]
+fn a_record_of_a_newer_release_is_neither_read_nor_changed() {
+    let mut header = header();
+    assert!(header.set_record(Kind::Mode, 0, vec![1]));
+    header.records.last_mut().unwrap().version = 2;
+    let kept = header.records.clone();
+    assert_eq!(header.record(Kind::Mode, 0), None);
+    assert!(header.set_record(Kind::Mode, 0, vec![2]));
+    assert_eq!(header.records[..kept.len()], kept);
+    assert_eq!(header.record(Kind::Mode, 0), Some(&[2][..]));
+    assert_eq!(reread(&stored(&header)), header);
 }
 
 #[test]
@@ -318,7 +369,7 @@ fn slot_ids_are_never_used_twice() {
 #[test]
 fn a_slot_has_an_id_of_its_own_below_the_next_one() {
     let with = |ids: &[u32], next_slot| {
-        let mut header = Header::new(Suite::Aes256Xts, [1; 32], 4096);
+        let mut header = Header::new(Suite::AesXts, [1; 32], 4096);
         for id in ids {
             header.add_slot(Kind::Recovery, vec![]).unwrap();
             header.records.last_mut().unwrap().id = *id;
@@ -333,7 +384,7 @@ fn a_slot_has_an_id_of_its_own_below_the_next_one() {
     assert!(!with(&[1, 1], 2));
     assert!(!with(&[1, 3, 1], 4));
     assert!(!with(&[2], 2));
-    let mut unknown = Header::new(Suite::Aes256Xts, [1; 32], 4096);
+    let mut unknown = Header::new(Suite::AesXts, [1; 32], 4096);
     unknown.add_slot(Kind::Recovery, vec![]).unwrap();
     unknown.records[0].kind = 900;
     assert!(unknown.encode(&KEY).is_some());

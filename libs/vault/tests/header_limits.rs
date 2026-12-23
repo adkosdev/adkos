@@ -12,7 +12,7 @@ const EMPTY: usize = 128 + 64 + 48;
 const HEAD: usize = 16;
 
 fn header() -> Header {
-    Header::new(Suite::Aes256Xts, [9; 32], 4096)
+    Header::new(Suite::AesXts, [9; 32], 4096)
 }
 
 /// Miri would take too long to hash headers of a megabyte.
@@ -22,7 +22,7 @@ fn a_header_stops_at_max_header() {
     let with = |len| {
         let mut header = header();
         header.add_slot(Kind::Recovery, vec![1; len]).unwrap();
-        header.encode(&KEY)
+        header.encode_first(&KEY)
     };
     assert_eq!(MAX_HEADER, (1 << 20) - 4096);
     let most = MAX_HEADER - EMPTY - HEAD;
@@ -52,13 +52,25 @@ fn a_header_holds_max_tpm_slots_and_no_more() {
             header.add_slot(kind, vec![]).unwrap();
         }
         header.add_slot(Kind::Recovery, vec![]).unwrap();
-        header.encode(&KEY)
+        header.encode_first(&KEY)
     };
     assert!(with(MAX_TPM_SLOTS).is_some());
     let absurd = if cfg!(miri) { 1_000 } else { 1_000_000 };
     for count in [MAX_TPM_SLOTS + 1, 10 * MAX_TPM_SLOTS, absurd] {
         assert_eq!(with(count), None, "{count}");
     }
+}
+
+#[test]
+fn tpm_slots_of_a_later_version_count_too() {
+    let mut header = header();
+    for _ in 0..=MAX_TPM_SLOTS {
+        header.add_slot(Kind::TpmPassword, vec![]).unwrap();
+    }
+    header.records[0].version = 2;
+    assert_eq!(header.encode_first(&KEY), None);
+    header.records.remove(0);
+    assert!(header.encode_first(&KEY).is_some());
 }
 
 /// As many empty slots as a header can hold are checked in time that grows
@@ -71,9 +83,9 @@ fn a_header_full_of_empty_slots_is_read() {
         header.add_slot(Kind::Recovery, vec![]).unwrap();
     }
     let start = std::time::Instant::now();
-    let bytes = header.encode(&KEY).unwrap();
+    let bytes = header.encode_first(&KEY).unwrap();
     assert!(read([&bytes, &[]], u64::MAX).is_ok());
     assert!(start.elapsed().as_secs() < 10);
     header.add_slot(Kind::Recovery, vec![]).unwrap();
-    assert_eq!(header.encode(&KEY), None);
+    assert_eq!(header.encode_first(&KEY), None);
 }

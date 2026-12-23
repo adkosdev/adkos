@@ -17,13 +17,13 @@ const FIXED: usize = 128;
 const MAC: usize = 64;
 
 static HEADER: LazyLock<Header> = LazyLock::new(|| {
-    let mut header = Header::new(Suite::Aes256Xts, [9; 32], 1 << 22);
+    let mut header = Header::new(Suite::AesXts, [9; 32], 1 << 22);
     header.add_slot(Kind::TpmPassword, vec![1; 60]).unwrap();
     header.set_record(Kind::SlotAuth, 1, vec![2; 80]);
     header.set_record(Kind::ReleaseSeen, 0, vec![0; 40]);
     header
 });
-static GENUINE: LazyLock<Vec<u8>> = LazyLock::new(|| HEADER.encode(&KEY).unwrap());
+static GENUINE: LazyLock<Vec<u8>> = LazyLock::new(|| HEADER.encode_first(&KEY).unwrap());
 
 /// Reads `copy` beside the genuine one, which is all that the key proves.
 fn check(copy: &[u8]) {

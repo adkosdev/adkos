@@ -8,6 +8,8 @@
 //! Nothing read from a copy is trusted before [`Copies::prove`]: until then
 //! it only helps to choose what to ask for.
 //!
+//! Crypto: wraps adkos-crypto
+//!
 //! Attack: `fuzz volume_header`, `mutants libs/vault/src/*.rs`,
 //! `libs/vault/src/header/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one`
 
@@ -49,7 +51,7 @@ const MAC_LABEL: &[u8] = b"adkos-crypt5 header\0";
 #[repr(u16)]
 pub enum Suite {
     /// AES-256-XTS with keyed BLAKE2b-256.
-    Aes256Xts = 1,
+    AesXts = 1,
 }
 
 /// Whether a volume is ready for use.
@@ -61,7 +63,9 @@ pub enum State {
     BeingMade = 1,
 }
 
-/// Why a disk's header is not used.
+/// Why a disk's header is not used. Nothing here is authenticated: whoever
+/// can write the disk chooses the reason, so it proves nothing, not even that
+/// a later release wrote the header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
     /// Neither copy is whole.
@@ -85,7 +89,7 @@ pub struct Header {
     pub file_system_len: u64,
     pub key_generation: u32,
     /// The id the next slot takes; ids are never used twice.
-    pub next_slot: u32,
+    next_slot: u32,
     pub records: Vec<Record>,
 }
 
@@ -95,6 +99,8 @@ struct Unproven<'a> {
     /// The copy's place on the disk: 0 or 1.
     index: usize,
     header: Header,
+    /// Its bytes on the disk, from the magic to the checksum.
+    stored: &'a [u8],
     signed: &'a [u8],
     mac: &'a [u8],
 }
@@ -121,6 +127,9 @@ impl<'a> Claims<'a> {
 pub struct Proved<'a> {
     place: usize,
     header: &'a Header,
+    stored: &'a [u8],
+    /// Whether the other copy holds the same bytes.
+    is_mirrored: bool,
 }
 
 impl<'a> Proved<'a> {
@@ -129,16 +138,32 @@ impl<'a> Proved<'a> {
         self.header
     }
 
+    /// The copy to write over, 0 or 1, and its bytes, so that both hold this
+    /// header and nothing it removed stays on the disk; `None` when they
+    /// already do.
+    #[must_use]
+    pub fn repair(&self) -> Option<(usize, &'a [u8])> {
+        (!self.is_mirrored).then_some((self.other_place(), self.stored))
+    }
+
     /// What replaces this header by `changed`: the copy to write over, 0 or
-    /// 1, and its bytes at the next generation; `None` at the last
-    /// generation or when [`Header::encode`] refuses it.
+    /// 1, and its bytes at the next generation. `None` at the last
+    /// generation, when `changed` could use a slot id twice, or when it
+    /// breaks a rule of the format or does not fit.
     #[must_use]
     pub fn replace(&self, changed: &Header, key: &Key) -> Option<(usize, Vec<u8>)> {
+        if changed.next_slot < self.header.next_slot {
+            return None;
+        }
         let next = Header {
             generation: self.header.generation.checked_add(1)?,
             ..changed.clone()
         };
-        Some((usize::from(self.place == 0), next.encode(key)?))
+        Some((self.other_place(), next.encode(key)?))
+    }
+
+    fn other_place(&self) -> usize {
+        usize::from(self.place == 0)
     }
 }
 
@@ -162,12 +187,12 @@ pub fn stored_len(start: &[u8]) -> Option<usize> {
     (signed >= FIXED + MAC && len <= MAX_HEADER).then_some(len)
 }
 
-/// The bytes the checksum covers and the generation of a whole copy.
+/// The stored bytes and the generation of a whole copy.
 fn whole(copy: &[u8]) -> Option<(&[u8], u64)> {
     let stored = copy.get(..stored_len(copy)?)?;
     let (body, checksum) = stored.split_last_chunk::<CHECKSUM>()?;
     let generation = Fields::new(body).u64_le(16)?;
-    (sha384(body) == *checksum).then_some((body, generation))
+    (sha384(body) == *checksum).then_some((stored, generation))
 }
 
 /// Reads the two copies, each from its first byte, of a partition of
@@ -179,8 +204,8 @@ fn whole(copy: &[u8]) -> Option<(&[u8], u64)> {
 /// Why the newest copy is refused, or that there is none.
 pub fn read(copies: [&[u8]; 2], partition: u64) -> Result<Copies<'_>, Refused> {
     let [first, second] = copies.map(whole);
-    let first = first.map(|(body, generation)| (0, body, generation));
-    let second = second.map(|(body, generation)| (1, body, generation));
+    let first = first.map(|(stored, generation)| (0, stored, generation));
+    let second = second.map(|(stored, generation)| (1, stored, generation));
     let (newest, other) = match (first, second) {
         (Some(one), Some(two)) if two.2 > one.2 => (two, Some(one)),
         (Some(one), two) => (one, two),
@@ -189,7 +214,7 @@ pub fn read(copies: [&[u8]; 2], partition: u64) -> Result<Copies<'_>, Refused> {
     };
     Ok(Copies {
         newest: Unproven::parse(newest.0, newest.1, partition)?,
-        other: other.and_then(|(index, body, _)| Unproven::parse(index, body, partition).ok()),
+        other: other.and_then(|(index, stored, _)| Unproven::parse(index, stored, partition).ok()),
     })
 }
 
@@ -203,23 +228,32 @@ impl Copies<'_> {
     /// The newest copy whose MAC checks under the volume `key`.
     #[must_use]
     pub fn prove(&self, key: &Key) -> Option<Proved<'_>> {
-        [Some(&self.newest), self.other.as_ref()]
-            .into_iter()
-            .flatten()
-            .find(|copy| copy.checks(key))
-            .map(|copy| Proved {
-                place: copy.index,
-                header: &copy.header,
-            })
+        let copies = || {
+            [Some(&self.newest), self.other.as_ref()]
+                .into_iter()
+                .flatten()
+        };
+        let genuine = copies().find(|copy| copy.checks(key))?;
+        Some(Proved {
+            place: genuine.index,
+            header: &genuine.header,
+            stored: genuine.stored,
+            is_mirrored: copies()
+                .any(|copy| copy.index != genuine.index && copy.stored == genuine.stored),
+        })
     }
 }
 
 impl<'a> Unproven<'a> {
-    fn parse(index: usize, body: &'a [u8], partition: u64) -> Result<Self, Refused> {
-        let (signed, mac) = body.split_last_chunk::<MAC>().ok_or(Refused::Invalid)?;
+    fn parse(index: usize, stored: &'a [u8], partition: u64) -> Result<Self, Refused> {
+        let (signed, mac) = stored
+            .split_last_chunk::<CHECKSUM>()
+            .and_then(|(body, _)| body.split_last_chunk::<MAC>())
+            .ok_or(Refused::Invalid)?;
         Ok(Self {
             index,
             header: Header::parse(signed, partition)?,
+            stored,
             signed,
             mac,
         })
@@ -254,12 +288,13 @@ impl Header {
     /// Reads the bytes the MAC covers.
     fn parse(signed: &[u8], partition: u64) -> Result<Self, Refused> {
         let fields = Fields::new(signed);
-        if fields.u16_le(28) != Some(Suite::Aes256Xts as u16) {
+        if fields.u16_le(28) != Some(Suite::AesXts as u16) {
             return Err(Refused::Unsupported);
         }
         let header = Self::values(&fields).ok_or(Refused::Invalid)?;
         let end = FILE_SYSTEM.checked_add(header.file_system_len);
-        if end.is_none_or(|end| end > partition) {
+        let fits = end.is_some_and(|end| end <= partition);
+        if !fits {
             return Err(Refused::Invalid);
         }
         records::check(&header.records, header.next_slot)?;
@@ -283,7 +318,7 @@ impl Header {
         }
         Some(Self {
             generation: fields.u64_le(16)?,
-            suite: Suite::Aes256Xts,
+            suite: Suite::AesXts,
             state: match fields.u8(30)? {
                 0 => State::Ready,
                 1 => State::BeingMade,
@@ -297,12 +332,22 @@ impl Header {
         })
     }
 
+    /// The first header of a new volume, at generation 1, to write once both
+    /// copies start with zeros; later ones come from [`Proved::replace`].
+    /// `None` when it breaks a rule of the format or does not fit.
+    #[must_use]
+    pub fn encode_first(&self, key: &Key) -> Option<Vec<u8>> {
+        let first = Self {
+            generation: 1,
+            ..self.clone()
+        };
+        first.encode(key)
+    }
+
     /// The bytes to store at the start of a copy, authenticated under the
     /// volume `key`. The writer fills the rest of the copy with zeros, so
-    /// nothing of a longer header stays behind. `None` when a value breaks a
-    /// rule of the format or the header does not fit.
-    #[must_use]
-    pub fn encode(&self, key: &Key) -> Option<Vec<u8>> {
+    /// nothing of a longer header stays behind.
+    fn encode(&self, key: &Key) -> Option<Vec<u8>> {
         let records = records::encode(&self.records)?;
         let signed = FIXED.checked_add(records.len())?;
         let len = signed.checked_add(MAC)?;
@@ -347,15 +392,18 @@ impl Header {
     }
 
     /// Removes slot `id` and the record of its auth value; returns whether
-    /// it was there.
+    /// it was there. A slot this release does not know stays, with its record.
     pub fn remove_slot(&mut self, id: u32) -> bool {
-        let before = self.records.len();
+        let is_the_slot =
+            |record: &Record| record.id == id && record.known().is_some_and(Kind::is_slot);
+        if !self.records.iter().any(is_the_slot) {
+            return false;
+        }
         self.records.retain(|record| {
-            record
-                .known()
-                .is_none_or(|kind| record.id != id || !(kind.is_slot() || kind == Kind::SlotAuth))
+            let is_its_auth = record.id == id && record.known() == Some(Kind::SlotAuth);
+            !is_the_slot(record) && !is_its_auth
         });
-        self.records.len() != before
+        true
     }
 
     /// The highest release that opened the volume, if it is recorded.

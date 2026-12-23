@@ -18,7 +18,7 @@ const SECTOR: usize = 512;
 const KEPT: usize = 16 * SECTOR;
 
 fn header(bodies: &[Vec<u8>]) -> Header {
-    let mut header = Header::new(Suite::Aes256Xts, [9; 32], 4 << 20);
+    let mut header = Header::new(Suite::AesXts, [9; 32], 4 << 20);
     for body in bodies {
         header.add_slot(Kind::Recovery, body.clone()).unwrap();
     }
@@ -67,6 +67,7 @@ proptest! {
         }
         for (bodies, cut, landed, torn) in writes {
             let mut next = header(&bodies);
+            next.next_slot = next.next_slot.max(committed.next_slot);
             let (place, bytes) = {
                 let copies = read([&disk[0], &disk[1]], u64::MAX).unwrap();
                 copies.prove(&KEY).unwrap().replace(&next, &KEY).unwrap()

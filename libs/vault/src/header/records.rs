@@ -80,10 +80,6 @@ impl Kind {
                 | Self::Phrase
         )
     }
-
-    const fn uses_tpm(self) -> bool {
-        matches!(self, Self::TpmPassword | Self::TpmNetwork)
-    }
 }
 
 /// A slot or record as stored, of a kind this release may not know.
@@ -111,6 +107,13 @@ impl Record {
         }
     }
 
+    /// Whether it is a slot with the TPM, in any version.
+    fn uses_tpm(&self) -> bool {
+        [Kind::TpmPassword, Kind::TpmNetwork]
+            .into_iter()
+            .any(|kind| kind as u16 == self.kind)
+    }
+
     /// Its kind, when this release knows it in this version.
     #[must_use]
     pub fn known(&self) -> Option<Kind> {
@@ -119,16 +122,15 @@ impl Record {
             .find(|kind| self.version == VERSION && *kind as u16 == self.kind)
     }
 
-    /// Whether a slot or record this release knows keeps the fields no
-    /// release uses yet at zero and holds what its kind says.
-    fn is_well_formed(&self) -> bool {
-        let Some(kind) = self.known() else {
-            return true;
-        };
-        self.flags & !REQUIRED == 0
-            && self.group == 0
-            && self.threshold == 0
-            && (kind != Kind::ReleaseSeen || ReleaseSeen::decode(&self.body).is_some())
+    /// Whether a slot or record this release knows sets a field no release
+    /// uses yet or does not hold what its kind says.
+    fn is_malformed(&self) -> bool {
+        self.known().is_some_and(|kind| {
+            self.flags & !REQUIRED != 0
+                || self.group != 0
+                || self.threshold != 0
+                || (kind == Kind::ReleaseSeen && ReleaseSeen::decode(&self.body).is_none())
+        })
     }
 }
 
@@ -174,15 +176,11 @@ pub(super) fn check(records: &[Record], next_slot: u32) -> Result<(), Refused> {
     let mut slots = Vec::new();
     let mut unknown = Vec::new();
     let mut others = Vec::new();
-    let mut with_tpm = 0_usize;
     for record in records {
         match record.known() {
             None if record.flags & REQUIRED != 0 => return Err(Refused::Unsupported),
             None => unknown.push(record.id),
-            Some(kind) if kind.is_slot() => {
-                slots.push(record.id);
-                with_tpm = with_tpm.saturating_add(usize::from(kind.uses_tpm()));
-            }
+            Some(kind) if kind.is_slot() => slots.push(record.id),
             Some(kind) => others.push((kind, record.id)),
         }
     }
@@ -192,8 +190,9 @@ pub(super) fn check(records: &[Record], next_slot: u32) -> Result<(), Refused> {
     let about_a_slot = |id: &u32| {
         *id != 0 && (slots.binary_search(id).is_ok() || unknown.binary_search(id).is_ok())
     };
+    let with_tpm = records.iter().filter(|record| record.uses_tpm()).count();
     let valid = records.iter().all(|record| record.id < next_slot)
-        && records.iter().all(Record::is_well_formed)
+        && !records.iter().any(Record::is_malformed)
         && next_slot != 0
         && slots.first() != Some(&0)
         && others.iter().all(|(kind, id)| match kind {
