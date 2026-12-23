@@ -57,6 +57,10 @@ const fn scaled(full: usize, miri: usize) -> usize {
     if cfg!(miri) { miri } else { full }
 }
 
+/// Whether the volume is sealed, in tests of both kinds; Miri takes minutes for
+/// each sealed volume and sees the same steps of the journal in a plain one.
+const KINDS: &[bool] = if cfg!(miri) { &[false] } else { &[false, true] };
+
 /// How many tests share each long sweep of cases, so that a test runner
 /// spreads one sweep over its cores; test `part` takes every `PARTS`th case
 /// from the `part`th.
@@ -1619,9 +1623,11 @@ fn a_failed_write_cannot_roll_a_sealed_volume_back() {
 }
 
 /// A disk that takes `takes` more writes and flushes and then refuses them
-/// all until it is told otherwise, and counts those it refused.
+/// all until it is told otherwise, and counts those it refused; it refuses
+/// reads while `unreadable`.
 struct Refusing {
     disk: Disk,
+    unreadable: bool,
     takes: usize,
     refused: usize,
 }
@@ -1639,7 +1645,7 @@ impl Refusing {
 
 impl Device for &mut Refusing {
     fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        (&mut self.disk).read(block, data)
+        !self.unreadable && (&mut self.disk).read(block, data)
     }
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
@@ -1699,6 +1705,7 @@ fn a_disk_that_refuses_writes_leaves_the_volume_read_only(
             disk: base.clone(),
             takes,
             refused: 0,
+            unreadable: false,
         };
         let mut fs = mount_as(&mut refusing, sealed).unwrap();
         if change(&mut fs).is_ok() {
@@ -1733,7 +1740,7 @@ fn a_disk_that_refuses_writes_leaves_the_volume_read_only(
 
 #[test]
 fn a_disk_that_refuses_writes_during_a_write_leaves_the_volume_read_only() {
-    for sealed in [false, true] {
+    for &sealed in KINDS {
         a_disk_that_refuses_writes_leaves_the_volume_read_only(sealed, Some(&[8; 3000]), |fs| {
             let (file, _, _) = fs.lookup("/f")?;
             fs.write_at(file, 0, &[8; 3000]).map(drop)
@@ -1743,9 +1750,47 @@ fn a_disk_that_refuses_writes_during_a_write_leaves_the_volume_read_only() {
 
 #[test]
 fn a_disk_that_refuses_writes_during_a_removal_leaves_the_volume_read_only() {
-    for sealed in [false, true] {
+    for &sealed in KINDS {
         a_disk_that_refuses_writes_leaves_the_volume_read_only(sealed, None, |fs| fs.remove("/f"));
     }
+}
+
+/// The removal of a file of many extents leaves an orphan first; when the
+/// disk cannot be read as the next change removes it, the one after does.
+#[test]
+fn an_orphan_that_could_not_be_removed_is_by_the_next_change() {
+    let mut base = disk(1024);
+    let mut fs = Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap();
+    let file = fs.create("/f", Kind::File).unwrap();
+    for at in 0..=super::INLINE as u64 {
+        fs.write_at(file, at.strict_mul(2 * BLOCK as u64), b"x")
+            .unwrap();
+    }
+    drop(fs);
+    let mut orphans_left = 0_usize;
+    for takes in (0..40).step_by(scaled(1, 3)) {
+        let mut refusing = Refusing {
+            disk: base.clone(),
+            takes,
+            refused: 0,
+            unreadable: false,
+        };
+        let mut fs = mount_as(&mut refusing, false).unwrap();
+        if fs.remove("/f").is_ok() {
+            break;
+        }
+        if fs.lookup("/f").is_ok() || fs.orphans() == Ok(0) {
+            continue;
+        }
+        orphans_left += 1;
+        fs.device_mut().takes = usize::MAX;
+        fs.device_mut().unreadable = true;
+        assert_eq!(fs.create("/g", Kind::File), Err(Error::Device));
+        fs.device_mut().unreadable = false;
+        fs.create("/g", Kind::File).unwrap();
+        assert_eq!(fs.orphans(), Ok(0), "takes={takes}");
+    }
+    assert!(orphans_left > 0, "no removal left an orphan");
 }
 
 /// A volume whose journal holds a commit the disk will not take home does
@@ -1756,6 +1801,7 @@ fn a_disk_that_refuses_the_replay_does_not_mount() {
         disk: uncleared_journal(),
         takes: 0,
         refused: 0,
+        unreadable: false,
     };
     let mounted = mount_as(&mut refusing, true).map(drop);
     assert_eq!(mounted, Err(Error::Device));
@@ -2033,6 +2079,7 @@ fn a_power_loss_never_tears_a_commit(sealed: bool, failing: usize, loses_cache: 
             disk: cached.after_the_loss(),
             takes: usize::MAX,
             refused: 0,
+            unreadable: false,
         };
         let mut fs = mount_as(&mut left_behind, sealed).unwrap();
         let seen = read_f_now(&mut fs).unwrap();
@@ -2046,15 +2093,17 @@ fn a_power_loss_never_tears_a_commit(sealed: bool, failing: usize, loses_cache: 
 /// The commit is in the journal only as far as the disk's cache.
 #[test]
 fn a_power_loss_after_a_failed_flush_never_tears_a_commit() {
-    a_power_loss_never_tears_a_commit(false, 1, false);
-    a_power_loss_never_tears_a_commit(true, 1, false);
+    for &sealed in KINDS {
+        a_power_loss_never_tears_a_commit(sealed, 1, false);
+    }
 }
 
 /// The commit is in memory alone, as the cache lost its journal.
 #[test]
 fn a_power_loss_after_a_flush_lost_the_journal_never_tears_a_commit() {
-    a_power_loss_never_tears_a_commit(false, 2, true);
-    a_power_loss_never_tears_a_commit(true, 2, true);
+    for &sealed in KINDS {
+        a_power_loss_never_tears_a_commit(sealed, 2, true);
+    }
 }
 
 /// A disk that, when a write fails, serves an older genuine journal and
@@ -2070,6 +2119,7 @@ fn a_refused_journal_is_never_written_home() {
         disk: current.clone(),
         takes: usize::MAX,
         refused: 0,
+        unreadable: false,
     };
     let mut fs = mount_as(&mut refusing, true).unwrap();
     let (file, _, _) = fs.lookup("/f").unwrap();
@@ -2077,6 +2127,7 @@ fn a_refused_journal_is_never_written_home() {
         disk: old,
         takes: 0,
         refused: 0,
+        unreadable: false,
     };
     assert_eq!(fs.write_at(file, 0, b"x"), Err(Error::Device));
     assert_eq!(fs.lookup("/f").err(), Some(Error::Corrupt));

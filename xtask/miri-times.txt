@@ -35,12 +35,14 @@
 390 adkos-fs tests::a_damaged_geometry_stops_replay_before_it_writes
 351 adkos-fs tests::a_damaged_superblock_and_journal_stop_the_mount_before_it_writes
 494 adkos-fs tests::a_disk_that_keeps_failing_keeps_the_volume_failed
+320 adkos-fs tests::a_disk_that_refuses_the_replay_does_not_mount
 400 adkos-fs tests::a_failed_write_cannot_replay_an_older_journal_into_force
 266 adkos-fs tests::a_failed_write_cannot_roll_a_sealed_volume_back
 365 adkos-fs tests::a_journal_with_a_second_superblock_is_not_replayed
 67 adkos-fs tests::a_keyed_volume_finds_its_names_after_a_remount
 238 adkos-fs tests::a_long_created_file_is_whole_or_absent_after_any_failed_step
 137 adkos-fs tests::a_moved_block_fails_to_read
+500 adkos-fs tests::a_refused_journal_is_never_written_home
 322 adkos-fs tests::a_replayed_mount_takes_its_name_key_from_the_genuine_superblock
 158 adkos-fs tests::a_sealed_volume_keeps_its_files_and_needs_its_key
 137 adkos-fs tests::a_whole_older_volume_mounts_until_the_epoch_catches_it
