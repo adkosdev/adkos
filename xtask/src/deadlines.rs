@@ -49,7 +49,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "core/src/user.rs",
-        "crate::clock() < EXPIRY.load(Ordering::Relaxed)",
+        "crate::clock() >= expiry",
         "the expiry of a lend, a moment on the clock",
     ),
     (
