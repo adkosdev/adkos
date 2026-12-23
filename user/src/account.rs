@@ -2,6 +2,9 @@
 //!
 //! Attack: pending AUD-2, account logic moved to a library with host tests
 
+use alloc::string::String;
+use alloc::vec::Vec;
+
 pub use adkos_protocols::account::*;
 use adkos_wire::MAX_MESSAGE;
 
@@ -56,4 +59,30 @@ pub const fn reason(failure: Failure) -> &'static str {
         Failure::FirstUnlock => "first unlock, set a password",
         _ => "unknown failure",
     }
+}
+
+/// The most pages of a directory [`remove_all`] empties.
+pub const MAX_PAGES: u32 = 1 << 16;
+
+/// Empties a directory: `first` gives the names on its first page and says
+/// whether more follow, and `remove` removes one. It always ends, whatever
+/// the service that lists them answers: false says that a page without names
+/// promised more, or that more followed [`MAX_PAGES`] pages.
+pub fn remove_all<E>(
+    mut first: impl FnMut() -> Result<(Vec<String>, bool), E>,
+    mut remove: impl FnMut(&str) -> Result<(), E>,
+) -> Result<bool, E> {
+    for _ in 0..MAX_PAGES {
+        let (names, more) = first()?;
+        for name in &names {
+            remove(name)?;
+        }
+        if !more {
+            return Ok(true);
+        }
+        if names.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(false)
 }
