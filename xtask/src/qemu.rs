@@ -1474,17 +1474,9 @@ impl Session {
     /// Stops the machine's TPM from answering: swtpm is suspended, so QEMU
     /// takes the next TPM command and never completes it. A command sent
     /// after that one would hang QEMU, which asks swtpm to cancel it.
-    pub fn silence_the_tpm(&mut self) -> Result {
+    pub fn silence_the_tpm(&self) -> Result {
         let tpm = self.tpm.as_ref().ok_or("the machine has no TPM")?;
-        let id = tpm.id().to_string();
-        if !Command::new("kill")
-            .args(["-STOP", &id])
-            .status()?
-            .success()
-        {
-            return Err("swtpm could not be suspended".into());
-        }
-        Ok(())
+        signal("-STOP", tpm.id())
     }
 
     /// The host port whose datagrams reach the guest's UDP port 7.

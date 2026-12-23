@@ -249,7 +249,7 @@ fn show_verdict(screen: u64, verdict: &[(&'static str, String)]) {
 /// from handle `first`, answers to the report's questions, and whether the
 /// event log at handle `event_log` replays to its PCRs 0 to 7, with the
 /// values of those PCRs, kept only to mark the report; nothing without a
-/// TPM. When the TPM cannot be opened or does not answer the first question,
+/// TPM. When the TPM cannot be opened or fails the first question,
 /// `unreachable` says at which step it failed, and nothing more is asked, as
 /// each question may wait [`tpm::PATIENCE`].
 fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPcrs>) {

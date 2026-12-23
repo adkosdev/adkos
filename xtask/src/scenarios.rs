@@ -3743,7 +3743,8 @@ fn reports_a_silent_tpm_in_test_mode(esp: &Path) -> Result {
     session.silence_the_tpm()?;
     for line in [
         "selftest done checks=7 failed=0",
-        "verdict strict=no ",
+        "verdict strict=no no-iommu=no unproven-tpm=no",
+        "  tpm: the TPM did not answer",
         "[tpm]",
         "interface=fifo",
         "unreachable=no answer",
