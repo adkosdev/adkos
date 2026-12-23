@@ -30,6 +30,14 @@ pub const fn next_capability(header: u32) -> u8 {
     (header >> 8 & 0xfc) as u8
 }
 
+/// The offset of an EHCI controller's first extended capability in its
+/// configuration space: EECP, bits 15:8 of HCCPARAMS (EHCI specification,
+/// section 2.2.4), without its two reserved low bits.
+#[must_use]
+pub const fn ehci_capability(parameters: u32) -> u8 {
+    (parameters >> 8 & 0xfc) as u8
+}
+
 /// The index of the BAR that holds the MSI-X table: the Table BIR, bits 2:0
 /// of the Table Offset/BIR register.
 #[must_use]
@@ -191,6 +199,7 @@ mod tests {
             assert_eq!(u32::from(first_capability(value)), pointer);
             assert_eq!(capability_id(value), low_byte);
             assert_eq!(u32::from(next_capability(value)), next);
+            assert_eq!(u32::from(ehci_capability(value)), next);
         }
     }
 

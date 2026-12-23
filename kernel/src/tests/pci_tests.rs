@@ -328,6 +328,7 @@ fn bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display() {
         function(0, 6, 0),
         function(0, 7, 0),
     );
+    let cardbus = function(0, 8, 0);
     let device = |pci, id: u32, class: u32, header: u32, command: u32| {
         [
             (pci, 0x00, id, 0),
@@ -340,6 +341,7 @@ fn bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display() {
     let registers = [
         device(disk, virtio, 0x0108, 0, 0x0006),
         device(bridge, virtio, 0x0604, 1, 0x0006),
+        device(cardbus, virtio, 0x0607, 2, 0x0006),
         device(iommu, virtio, 0x0806, 0, 0x0006),
         device(display, virtio, 0x0300, 0, 0x0007),
         device(idle, virtio, 0x0200, 0, 0x0001),
@@ -353,11 +355,22 @@ fn bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display() {
         let command = |pci| platform.config[&at(&pci, 0x04)];
         assert_eq!(command(disk), 0x0002);
         assert_eq!(command(bridge), 0x0010_0006);
+        assert_eq!(command(cardbus), 0x0010_0006);
         assert_eq!(command(iommu), 0x0010_0006);
         assert_eq!(command(display) & 4 != 0, framebuffer);
         assert_eq!(command(idle), 0x0010_0001);
         assert_eq!(command(usb), 0x0010_0006);
         assert_eq!(command(probe), 0x0002);
+    }
+}
+
+#[test]
+fn only_the_xhci_interface_of_a_usb_controller_is_one() {
+    let pci = function(0, 6, 0);
+    let is_xhci = |class| pci::is_xhci(&mut config_space(&[(pci, 0x08, class, 0)]), &pci);
+    assert!(is_xhci(0x0c03_30ff));
+    for other in [0x0c03_2000, 0x0c03_b000, 0x0c05_3000, 0x0106_3000] {
+        assert!(!is_xhci(other), "{other:#x}");
     }
 }
 

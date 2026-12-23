@@ -206,7 +206,9 @@ fn serves_only_display(pci: &Config, scopes: Scopes<'_>) -> bool {
             scope.kind == ScopeKind::Endpoint
                 && scope
                     .source(|bridge| secondary_bus(pci, bridge))
-                    .is_some_and(|source| pci.read(source, CLASS) >> 24 == DISPLAY_CLASS)
+                    .is_some_and(|source| {
+                        registers::class(pci.read(source, CLASS)) >> 16 == DISPLAY_CLASS
+                    })
         })
     });
     any && display

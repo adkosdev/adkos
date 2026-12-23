@@ -320,7 +320,7 @@ pub fn legacy_support(start: usize, mut read: impl FnMut(usize) -> u32) -> Optio
         if header & 0xff == LEGACY_SUPPORT {
             return Some(at);
         }
-        let next = ((header >> 8 & 0xff) as usize).saturating_mul(4);
+        let next = capabilities::next_extended_offset(header);
         if next == 0 {
             return None;
         }

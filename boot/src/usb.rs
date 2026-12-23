@@ -17,7 +17,10 @@
 )]
 
 use adkos_bootinfo::unlisted_register;
-use adkos_pci::registers::{Bar, multifunction};
+use adkos_hid::xhci::capabilities::{extended_capabilities_offset, next_extended_offset};
+use adkos_pci::registers::{
+    Bar, capability_id, class, ehci_capability, multifunction, next_capability,
+};
 use adkos_pci::{Placement, Space};
 
 use crate::pci::Config;
@@ -52,7 +55,7 @@ const EHCI_LAST_CAPABILITY: u8 = 0xf8;
 /// Takes every xHCI and EHCI controller on segment 0 whose registers the firmware left decoded.
 pub fn take_from_firmware(map: &MemoryMap, pci: &Config) {
     for source in (0..=u16::MAX).filter(|&source| present(pci, source)) {
-        let class = pci.read(source, CLASS) >> 8;
+        let class = class(pci.read(source, CLASS));
         if class != XHCI && class != EHCI {
             continue;
         }
@@ -142,7 +145,7 @@ fn take_xhci(registers: &Registers<'_>) {
     else {
         return;
     };
-    let mut next = u64::from(parameters >> 16) << 2;
+    let mut next = extended_capabilities_offset(parameters) as u64;
     let mut offset = 0_u64;
     for _ in 0..MAX_CAPABILITIES {
         if next == 0 {
@@ -154,12 +157,12 @@ fn take_xhci(registers: &Registers<'_>) {
             return;
         };
         let value = read(header);
-        if value & 0xff == LEGACY_SUPPORT {
+        if capability_id(value) == LEGACY_SUPPORT {
             take(|| read(header), |value| write(header, value));
             write(control, read(control) & XHCI_SMI_KEPT | XHCI_SMI_EVENTS);
             return;
         }
-        next = u64::from(value >> 8 & 0xff) << 2;
+        next = next_extended_offset(value) as u64;
     }
 }
 
@@ -169,13 +172,13 @@ fn take_ehci(pci: &Config, source: u16, registers: &Registers<'_>) {
     let Some(parameters) = registers.read(EHCI_PARAMETERS) else {
         return;
     };
-    let mut at = (parameters >> 8 & 0xfc) as u8;
+    let mut at = ehci_capability(parameters);
     for _ in 0..MAX_CAPABILITIES {
         if !(EHCI_FIRST_CAPABILITY..=EHCI_LAST_CAPABILITY).contains(&at) {
             return;
         }
         let header = pci.read(source, at);
-        if header & 0xff == LEGACY_SUPPORT {
+        if capability_id(header) == LEGACY_SUPPORT {
             take(
                 || pci.read(source, at),
                 |value| pci.write(source, at, value),
@@ -183,7 +186,7 @@ fn take_ehci(pci: &Config, source: u16, registers: &Registers<'_>) {
             pci.write(source, at.saturating_add(4), 0);
             return;
         }
-        at = (header >> 8 & 0xfc) as u8;
+        at = next_capability(header);
     }
 }
 
