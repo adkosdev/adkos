@@ -1665,7 +1665,7 @@ fn read_f_now(fs: &mut Fs<&mut Refusing>) -> Option<Vec<u8>> {
     Some(data)
 }
 
-fn mount_refusing(disk: &mut Refusing, sealed: bool) -> Result<Fs<&mut Refusing>, Error> {
+fn mount_as<D: Device>(disk: D, sealed: bool) -> Result<Fs<D>, Error> {
     if sealed {
         Fs::mount_sealed(disk, SEAL)
     } else {
@@ -1700,7 +1700,7 @@ fn a_disk_that_refuses_writes_leaves_the_volume_read_only(
             takes,
             refused: 0,
         };
-        let mut fs = mount_refusing(&mut refusing, sealed).unwrap();
+        let mut fs = mount_as(&mut refusing, sealed).unwrap();
         if change(&mut fs).is_ok() {
             break;
         }
@@ -1723,7 +1723,7 @@ fn a_disk_that_refuses_writes_leaves_the_volume_read_only(
         assert_eq!(read_f_now(&mut fs), seen);
         assert_eq!(fs.orphans(), Ok(0));
         drop(fs);
-        let mut fs = mount_refusing(&mut refusing, sealed).unwrap();
+        let mut fs = mount_as(&mut refusing, sealed).unwrap();
         assert!(!fs.recovered(), "the journal was left behind");
         assert_eq!(read_f_now(&mut fs), seen);
         assert!(fs.lookup("/g").is_ok());
@@ -1757,16 +1757,16 @@ fn a_disk_that_refuses_the_replay_does_not_mount() {
         takes: 0,
         refused: 0,
     };
-    let mounted = mount_refusing(&mut refusing, true).map(drop);
+    let mounted = mount_as(&mut refusing, true).map(drop);
     assert_eq!(mounted, Err(Error::Device));
     refusing.takes = usize::MAX;
-    assert!(mount_refusing(&mut refusing, true).unwrap().recovered());
+    assert!(mount_as(&mut refusing, true).unwrap().recovered());
 }
 
 /// A device that, after a failed write, serves an older image of a sealed
 /// volume whose superblock is damaged but whose journal still holds an
 /// older genuine commit: the replay would install that older superblock,
-/// and the recovery refuses it.
+/// and the recovery refuses it and writes none of it home.
 #[test]
 fn a_failed_write_cannot_replay_an_older_journal_into_force() {
     let mut current = uncleared_journal();
@@ -1775,7 +1775,7 @@ fn a_failed_write_cannot_replay_an_older_journal_into_force() {
     write_f(&mut current, 9);
     let mut device = Rollback {
         disk: current,
-        old: Some(old),
+        old: Some(old.clone()),
         fail_next: false,
     };
     let mut fs = Fs::mount_sealed(&mut device, SEAL).unwrap();
@@ -1783,6 +1783,7 @@ fn a_failed_write_cannot_replay_an_older_journal_into_force() {
     fs.device_mut().fail_next = true;
     assert_eq!(fs.write_at(file, 0, b"x"), Err(Error::Device));
     assert_eq!(fs.lookup("/f").err(), Some(Error::Corrupt));
+    assert!(device.disk.blocks == old.blocks, "the older journal landed");
 }
 
 /// A device that, after a failed write, serves a plain volume of another
@@ -1924,15 +1925,16 @@ fn every_crash_point_of_creating(data: &[u8], miri_stride: usize) {
     }
 }
 
-/// A disk with a write cache that a power loss can take. It fails one
-/// flush, which leaves the cache as it was, and then takes `left` more
-/// writes and flushes before the power goes.
+/// A disk with a write cache that a power loss can take. It fails the next
+/// `failing` flushes, the last of which may lose the cache, and then takes
+/// `left` more writes and flushes before the power goes.
 struct Cached {
     durable: Disk,
     cache: Vec<(u64, [u8; BLOCK])>,
     /// The writes in the cache when the flush failed.
     unflushed: usize,
-    fail_flush: bool,
+    failing: usize,
+    loses_cache: bool,
     left: Option<usize>,
 }
 
@@ -1979,7 +1981,11 @@ impl Device for &mut Cached {
         if self.out_of_power() {
             return false;
         }
-        if core::mem::take(&mut self.fail_flush) {
+        if let Some(more) = self.failing.checked_sub(1) {
+            self.failing = more;
+            if more == 0 && self.loses_cache {
+                self.cache.clear();
+            }
             self.unflushed = self.cache.len();
             return false;
         }
@@ -1990,52 +1996,65 @@ impl Device for &mut Cached {
     }
 }
 
-/// A commit whose first flush fails is in the journal only as far as the
-/// disk's cache: a power loss at any step of the next change leaves the
-/// file as before that commit or as after it, never half of each.
+/// Fails `failing` flushes, the first in a commit that writes `/f` and the
+/// next in the recovery that a read starts: a power loss at any step of the
+/// next change leaves the file as before that commit or as after it, never
+/// half of each.
+fn a_power_loss_never_tears_a_commit(sealed: bool, failing: usize, loses_cache: bool) {
+    let mut base = disk(1024);
+    let mut fs = if sealed {
+        Fs::format_sealed(&mut base, 1024, [1; 16], SEAL).unwrap()
+    } else {
+        Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap()
+    };
+    let file = fs.create("/f", Kind::File).unwrap();
+    fs.write(file, &[1; 3000]).unwrap();
+    drop(fs);
+    for left in (0..60).step_by(scaled(1, 13)) {
+        let mut cached = Cached {
+            durable: base.clone(),
+            cache: Vec::new(),
+            unflushed: 0,
+            failing,
+            loses_cache,
+            left: None,
+        };
+        let mut fs = mount_as(&mut cached, sealed).unwrap();
+        assert_eq!(fs.write_at(file, 0, &[8; 3000]), Err(Error::Device));
+        if failing > 1 {
+            fs.lookup("/f").unwrap();
+        }
+        assert_eq!(fs.device_mut().failing, 0);
+        fs.device_mut().left = Some(left);
+        let made = fs.create("/g", Kind::File);
+        assert!(made.is_ok() || made == Err(Error::Device), "{made:?}");
+        drop(fs);
+        let mut left_behind = Refusing {
+            disk: cached.after_the_loss(),
+            takes: usize::MAX,
+            refused: 0,
+        };
+        let mut fs = mount_as(&mut left_behind, sealed).unwrap();
+        let seen = read_f_now(&mut fs).unwrap();
+        assert!(
+            seen == [1; 3000] || seen == [8; 3000],
+            "sealed={sealed} left={left}: /f is torn"
+        );
+    }
+}
+
+/// The commit is in the journal only as far as the disk's cache.
 #[test]
 fn a_power_loss_after_a_failed_flush_never_tears_a_commit() {
-    for sealed in [false, true] {
-        let mut base = disk(1024);
-        let mut fs = if sealed {
-            Fs::format_sealed(&mut base, 1024, [1; 16], SEAL).unwrap()
-        } else {
-            Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap()
-        };
-        let file = fs.create("/f", Kind::File).unwrap();
-        fs.write(file, &[1; 3000]).unwrap();
-        drop(fs);
-        for left in (0..40).step_by(scaled(1, 9)) {
-            let mut cached = Cached {
-                durable: base.clone(),
-                cache: Vec::new(),
-                unflushed: 0,
-                fail_flush: true,
-                left: None,
-            };
-            let mut fs = if sealed {
-                Fs::mount_sealed(&mut cached, SEAL).unwrap()
-            } else {
-                Fs::mount(&mut cached).unwrap()
-            };
-            assert_eq!(fs.write_at(file, 0, &[8; 3000]), Err(Error::Device));
-            fs.device_mut().left = Some(left);
-            let made = fs.create("/g", Kind::File);
-            assert!(made.is_ok() || made == Err(Error::Device), "{made:?}");
-            drop(fs);
-            let mut left_behind = Refusing {
-                disk: cached.after_the_loss(),
-                takes: usize::MAX,
-                refused: 0,
-            };
-            let mut fs = mount_refusing(&mut left_behind, sealed).unwrap();
-            let seen = read_f_now(&mut fs).unwrap();
-            assert!(
-                seen == [1; 3000] || seen == [8; 3000],
-                "sealed={sealed} left={left}: /f is torn"
-            );
-        }
-    }
+    a_power_loss_never_tears_a_commit(false, 1, false);
+    a_power_loss_never_tears_a_commit(true, 1, false);
+}
+
+/// The commit is in memory alone, as the cache lost its journal.
+#[test]
+fn a_power_loss_after_a_flush_lost_the_journal_never_tears_a_commit() {
+    a_power_loss_never_tears_a_commit(false, 2, true);
+    a_power_loss_never_tears_a_commit(true, 2, true);
 }
 
 /// A disk that, when a write fails, serves an older genuine journal and
@@ -2052,7 +2071,7 @@ fn a_refused_journal_is_never_written_home() {
         takes: usize::MAX,
         refused: 0,
     };
-    let mut fs = mount_refusing(&mut refusing, true).unwrap();
+    let mut fs = mount_as(&mut refusing, true).unwrap();
     let (file, _, _) = fs.lookup("/f").unwrap();
     **fs.device_mut() = Refusing {
         disk: old,
