@@ -64,7 +64,7 @@ fn add_tpm_slot(header: &mut Header, bit: u8, hint: u16) -> Option<u32> {
         machine: &Secret::new([1; 32]),
         sealed: Sealed {
             bit,
-            branches: vec![[2; 32]],
+            branches: vec![vec![2; 32]],
             object: vec![3],
         },
         auth_nonce: [4; 16],

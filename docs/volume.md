@@ -211,9 +211,9 @@ Then, in kinds 4 and 5, the id of the server's or organization's key (64
 bytes, a SHA-512), the X25519 share (32) and the ML-KEM-768 ciphertext
 (1088). Then, in kinds 1 and 4, the slot's bit in the revocation index (`u8`),
 the number of that index (`u8`, 0 while there is one), the length of the
-sealed object (`u16`), the number of policy branches (`u8`, 1 or 2), three
-reserved bytes, the policy digest of each branch (32 bytes each) and the
-object, the `TPM2B_PRIVATE` and `TPM2B_PUBLIC` the TPM gave. A boot can compute
+sealed object (`u16`), the number of policy branches (`u8`, 1 or 2), the bytes
+of a policy digest (`u8`: 32, 48 or 64, as the TPM's hash gives), two reserved
+bytes, the policy digest of each branch and the object, the `TPM2B_PRIVATE` and `TPM2B_PUBLIC` the TPM gave. A boot can compute
 only its own branch, so it needs the other's digest to satisfy `PolicyOR`. The
 first eight bytes are zero where they do not apply. A body of any other length
 is refused.

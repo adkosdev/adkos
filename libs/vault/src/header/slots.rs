@@ -32,7 +32,9 @@ const COMMON: usize = TERMS + SLOT_RANDOM + WRAPPED + TAG;
 /// ML-KEM-768 ciphertext.
 const RECIPIENT: usize = 64 + 32 + 1088;
 const TPM_HEAD: usize = 8;
-const DIGEST: usize = 32;
+/// The bytes of a policy digest: the size of the TPM's hash, SHA-256,
+/// SHA-384 or SHA-512.
+const DIGESTS: [usize; 3] = [32, 48, 64];
 /// The bits of one revocation index.
 const REVOCATION_BITS: u8 = 64;
 /// The most password slots one unlock tries, so a forged header cannot keep
@@ -72,9 +74,9 @@ pub struct Password {
 pub struct Sealed {
     /// The slot's bit in the revocation index.
     pub bit: u8,
-    /// The policy digest of each branch the object opens under: one, or two
-    /// while an update is in progress.
-    pub branches: Vec<[u8; DIGEST]>,
+    /// The policy digest of each branch the object opens under, all of one
+    /// size: one, or two while an update is in progress.
+    pub branches: Vec<Vec<u8>>,
     /// The `TPM2B_PRIVATE` and `TPM2B_PUBLIC` the TPM gave.
     pub object: Vec<u8>,
 }
@@ -299,21 +301,29 @@ impl Password {
 
 impl Sealed {
     fn encode(&self) -> Option<Vec<u8>> {
-        let len = u16::try_from(self.object.len()).ok()?;
+        let [low, high] = u16::try_from(self.object.len()).ok()?.to_le_bytes();
         let branches = u8::try_from(self.branches.len()).ok()?;
-        if self.bit >= REVOCATION_BITS || !matches!(branches, 1 | 2) || len == 0 {
+        let digest = self.branches.first()?.len();
+        let follows = self.bit < REVOCATION_BITS
+            && matches!(branches, 1 | 2)
+            && DIGESTS.contains(&digest)
+            && self.branches.iter().all(|branch| branch.len() == digest)
+            && !self.object.is_empty();
+        if !follows {
             return None;
         }
-        let [low, high] = len.to_le_bytes();
-        let head = [self.bit, 0, low, high, branches, 0, 0, 0];
-        Some([&head, self.branches.as_flattened(), &self.object].concat())
+        let digest = u8::try_from(digest).ok()?;
+        let head = [self.bit, 0, low, high, branches, digest, 0, 0];
+        Some([&head, &self.branches.concat()[..], &self.object].concat())
     }
 
     fn decode(bytes: &Fields<'_>) -> Option<Self> {
-        let digests = usize::from(bytes.u8(4)?).checked_mul(DIGEST)?;
+        let digest = usize::from(bytes.u8(5)?);
+        let digests = usize::from(bytes.u8(4)?).checked_mul(digest)?;
+        let branches = bytes.bytes(TPM_HEAD, digests)?;
         let sealed = Self {
             bit: bytes.u8(0)?,
-            branches: bytes.bytes(TPM_HEAD, digests)?.as_chunks().0.to_vec(),
+            branches: branches.chunks(digest.max(1)).map(Vec::from).collect(),
             object: Vec::from(
                 bytes.bytes(TPM_HEAD.checked_add(digests)?, bytes.u16_le(2)?.into())?,
             ),

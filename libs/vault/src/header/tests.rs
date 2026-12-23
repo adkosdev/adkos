@@ -16,7 +16,7 @@ const PARTITION: u64 = FILE_SYSTEM + (4 << 20);
 /// The body of a password slot with the TPM, whose wrap no key opens.
 fn tpm_slot(bit: u8) -> Vec<u8> {
     let terms = [7, 0, 1, 3, 1, 0, 64, 0];
-    let sealed = [bit, 0, 3, 0, 1, 0, 0, 0];
+    let sealed = [bit, 0, 3, 0, 1, 32, 0, 0];
     [&terms[..], &[0; 144], &sealed, &[2; 32], &[1; 3]].concat()
 }
 

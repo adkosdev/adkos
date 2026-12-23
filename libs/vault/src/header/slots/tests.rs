@@ -42,7 +42,7 @@ fn wrong() -> Factor {
 fn sealed(bit: u8) -> Sealed {
     Sealed {
         bit,
-        branches: vec![[8; 32]],
+        branches: vec![vec![8; 32]],
         object: vec![1, 2, 3],
     }
 }
@@ -193,7 +193,7 @@ fn the_body_is_what_the_document_says() {
         &[3; 16],
         &wrapped,
         &tag,
-        &[1, 0, 3, 0, 1, 0, 0, 0],
+        &[1, 0, 3, 0, 1, 32, 0, 0],
         &[8; 32],
         &[1, 2, 3],
     ]
@@ -230,7 +230,7 @@ fn a_slot_is_sealed_again_without_its_password() {
     assert_eq!(auth.expose(), factor().auth().expose());
     let again = Sealed {
         bit: 2,
-        branches: vec![[1; 32], [2; 32]],
+        branches: vec![vec![1; 48], vec![2; 48]],
         object: vec![9; 700],
     };
     assert_eq!(header.seal_again(1, again.clone()), Some(()));
@@ -240,13 +240,38 @@ fn a_slot_is_sealed_again_without_its_password() {
     assert!(gives_the_key(&slot, &factor(), Some(&machine)));
     assert_eq!(header.seal_again(2, again.clone()), None);
     let three = Sealed {
-        branches: vec![[1; 32]; 3],
+        branches: vec![vec![1; 32]; 3],
         ..again.clone()
     };
     assert_eq!(header.seal_again(1, three), None);
     assert_eq!(only(&header, Kind::TpmPassword).sealed(), Some(&again));
     let mut without_tpm = with(&NewSlot::Recovery);
     assert_eq!(without_tpm.seal_again(1, again), None);
+}
+
+#[test]
+fn a_policy_digest_has_the_size_of_a_hash_and_both_branches_have_one() {
+    let with = |sizes: &[usize]| {
+        let sealed = Sealed {
+            bit: 0,
+            branches: sizes.iter().map(|size| vec![1; *size]).collect(),
+            object: vec![2],
+        };
+        let bytes = sealed.encode()?;
+        assert_eq!(Sealed::decode(&Fields::new(&bytes)), Some(sealed));
+        Some(bytes)
+    };
+    for sizes in [&[32][..], &[48], &[64], &[48, 48]] {
+        assert!(with(sizes).is_some(), "{sizes:?}");
+    }
+    for sizes in [&[][..], &[0], &[31], &[256], &[32, 48], &[32; 3]] {
+        assert_eq!(with(sizes), None, "{sizes:?}");
+    }
+    let mut bytes = with(&[32]).unwrap();
+    for size in [0, 16, 33, 48, 255] {
+        bytes[5] = size;
+        assert_eq!(Sealed::decode(&Fields::new(&bytes)), None, "{size}");
+    }
 }
 
 #[test]

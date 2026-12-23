@@ -35,7 +35,7 @@ static HEADER: LazyLock<Header> = LazyLock::new(|| {
         machine: &MACHINE,
         sealed: Sealed {
             bit: 1,
-            branches: vec![[1; 32]],
+            branches: vec![vec![1; 32]],
             object: vec![2; 9],
         },
         auth_nonce: [3; 16],
