@@ -11,8 +11,6 @@ use crate::process::Pci;
 
 mod fields;
 
-use fields::Bar;
-
 const ENABLE: u32 = 1 << 31;
 const ID: u8 = 0x00;
 const COMMAND: u8 = 0x04;
@@ -213,7 +211,7 @@ fn each_function_on<P: Config>(
 /// not a memory BAR, or has no size that is a power of two, leaves the
 /// command register as it was.
 pub fn size_memory(platform: &mut impl Config, pci: &Pci, bar: u8) -> Option<(u64, u64)> {
-    if Bar(read(platform, pci, bar)).is_io() || !(BAR0..=LAST_BAR).contains(&bar) {
+    if fields::Bar(read(platform, pci, bar)).is_io() || !(BAR0..=LAST_BAR).contains(&bar) {
         return None;
     }
     let command = read_command(platform, pci);
@@ -275,7 +273,7 @@ fn size_bar(platform: &mut impl Config, pci: &Pci, bar: u8) -> (Option<(Space, u
         (value, mask)
     };
     let (low, low_mask) = size(bar);
-    let (low, low_mask) = (Bar(low), Bar(low_mask));
+    let (low, low_mask) = (fields::Bar(low), fields::Bar(low_mask));
     if low.is_io() {
         let count = u64::from(low_mask.port().wrapping_neg() & 0xffff);
         let base = u64::from(low.port());
@@ -413,7 +411,7 @@ pub fn message_table(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64)>
     if bar > LAST_BAR || !starts_a_bar(platform, pci, bar) {
         return None;
     }
-    let low = Bar(read(platform, pci, bar));
+    let low = fields::Bar(read(platform, pci, bar));
     if low.is_io() || low.is_wide() && bar == LAST_BAR {
         return None;
     }
@@ -432,7 +430,7 @@ pub fn message_table(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64)>
 fn starts_a_bar(platform: &mut impl Config, pci: &Pci, bar: u8) -> bool {
     let mut at = BAR0;
     while at < bar {
-        let current = Bar(read(platform, pci, at));
+        let current = fields::Bar(read(platform, pci, at));
         let size = if !current.is_io() && current.is_wide() {
             8
         } else {
