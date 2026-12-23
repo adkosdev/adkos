@@ -225,6 +225,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "volume_header"
+path = "fuzz_targets/volume_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "wire_echo"
 path = "fuzz_targets/wire_echo.rs"
 test = false
