@@ -276,7 +276,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn entropy(&mut self, pool: &mut Pool) {
-        pool.harvest(&mut crate::entropy::Cpu);
+        crate::entropy::feed(pool);
     }
 
     fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error> {
