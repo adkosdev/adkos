@@ -36,6 +36,11 @@ fn desktop() -> Vec<u8> {
     encode(&KEY, &[pin, code]).unwrap()
 }
 
+/// What [`parse_code`] reads, to compare.
+fn parsed(text: &[u8]) -> Option<[u8; super::CODE]> {
+    super::parse_code(text).map(|code| *code.expose())
+}
+
 #[test]
 fn the_pin_slot_needs_both_the_pin_and_the_tpm() {
     let header = desktop();
@@ -146,20 +151,20 @@ fn codes_show_checked_groups_and_parse_back() {
     assert_eq!(groups.len(), 8);
     assert!(groups.iter().all(|group| group.len() == 9));
     assert_eq!(&groups[0][..8], b"00254a6f");
-    assert_eq!(parse_code(&text), Some(code));
-    assert_eq!(parse_code(&text.to_ascii_uppercase()), Some(code));
+    assert_eq!(parsed(&text), Some(code));
+    assert_eq!(parsed(&text.to_ascii_uppercase()), Some(code));
     assert_eq!(
-        parse_code(&code_text_shown(&[0; super::CODE])),
+        parsed(&code_text_shown(&[0; super::CODE])),
         Some([0; super::CODE])
     );
-    assert_eq!(parse_code(&text[..78]), None);
-    assert_eq!(parse_code(&[&text[..], b"0"].concat()), None);
+    assert_eq!(parsed(&text[..78]), None);
+    assert_eq!(parsed(&[&text[..], b"0"].concat()), None);
     let mut moved = text;
     moved.swap(8, 9);
-    assert_eq!(parse_code(&moved), None);
+    assert_eq!(parsed(&moved), None);
     let mut wrong = text;
     wrong[0] = b'g';
-    assert_eq!(parse_code(&wrong), None);
+    assert_eq!(parsed(&wrong), None);
 }
 
 #[test]
@@ -172,7 +177,7 @@ fn a_typo_in_any_group_is_caught() {
         {
             let mut typo = text;
             typo[at] = *digit;
-            assert_eq!(parse_code(&typo), None, "{at} {digit}");
+            assert_eq!(parsed(&typo), None, "{at} {digit}");
         }
         let next = at + 1;
         if next < text.len() && text[next] != b'-' && text[next] != text[at] {
@@ -180,7 +185,7 @@ fn a_typo_in_any_group_is_caught() {
             swapped.swap(at, next);
             let pair = [text[at], text[next]];
             if pair != *b"0f" && pair != *b"f0" {
-                assert_eq!(parse_code(&swapped), None, "swap at {at}");
+                assert_eq!(parsed(&swapped), None, "swap at {at}");
             }
         }
     }
@@ -480,5 +485,5 @@ fn a_swap_of_two_neighbouring_digits_is_caught() {
     let text = code_text_shown(&sample_code());
     let mut swapped = text;
     swapped.swap(3, 4);
-    assert_eq!(parse_code(&swapped), None);
+    assert_eq!(parsed(&swapped), None);
 }

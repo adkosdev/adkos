@@ -466,7 +466,7 @@ pub fn proves_owner(
     cost: Cost,
 ) -> Result<(), Refused> {
     let key = match (parse_code(typed), machine) {
-        (Some(code), _) => open(header, Factor::Recovery, &code, &[], cost),
+        (Some(code), _) => open(header, Factor::Recovery, code.expose(), &[], cost),
         (None, None) => open(header, Factor::Pin, typed, &[], cost),
         (None, Some(machine)) => open(header, Factor::TpmPin, typed, machine, cost),
     };
@@ -514,21 +514,21 @@ pub fn code_text(code: &[u8; CODE]) -> Secret<[u8; CODE_TEXT]> {
 /// The bytes of a code typed as [`code_text`] shows it, in either case, or
 /// `None` when its shape is wrong or a group fails its check digit.
 #[must_use]
-pub fn parse_code(text: &[u8]) -> Option<[u8; CODE]> {
+pub fn parse_code(text: &[u8]) -> Option<Secret<[u8; CODE]>> {
     if text.len() != CODE_TEXT {
         return None;
     }
-    let mut code = [0; CODE];
+    let mut code = Secret::new([0; CODE]);
     let mut groups = text.split(|&byte| byte == b'-');
-    for bytes in code.as_chunks_mut::<{ CODE / GROUPS }>().0 {
+    for bytes in code.expose_mut().as_chunks_mut::<{ CODE / GROUPS }>().0 {
         let group = groups
             .next()
             .filter(|group| group.len() == GROUP_DIGITS + 1)?;
-        let digits = group
-            .iter()
-            .map(|&byte| hex_digit(byte))
-            .collect::<Option<Vec<u8>>>()?;
-        let (check, digits) = digits.split_last()?;
+        let mut held = Secret::new([0; GROUP_DIGITS + 1]);
+        for (digit, &byte) in held.expose_mut().iter_mut().zip(group) {
+            *digit = hex_digit(byte)?;
+        }
+        let (check, digits) = held.expose().split_last()?;
         if check_digit(digits) != *check {
             return None;
         }
