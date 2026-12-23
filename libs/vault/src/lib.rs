@@ -14,6 +14,7 @@ extern crate alloc;
 pub mod account;
 pub mod area;
 pub mod attempts;
+pub mod header;
 pub mod items;
 pub mod keyring;
 pub mod volume;

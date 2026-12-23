@@ -104,7 +104,8 @@ which replaces `adkos-crypt4` and `adkos-slots-1`.
   checked under the same key and used if its MAC holds; the typed secret is
   never tried a second time for this, since the TPM counts tries.
 - **Changing it.** The new header is written over the older copy with the next
-  generation and flushed, and only then used. The reader then rewrites the
+  generation, with zeros after it up to the reserved end, and flushed, and
+  only then used. The reader then rewrites the
   other copy from it, so a removed slot does not stay on the disk. A power
   loss leaves the older copy or the newer one, whole. A writer refuses a
   generation it cannot raise.
