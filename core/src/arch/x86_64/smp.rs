@@ -5,11 +5,11 @@ use core::ptr::with_exposed_provenance_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryKind, MemoryRegion};
-use adkos_kernel::cores::one_thread_per_core;
+use adkos_kernel::cores::to_start;
 
-pub use super::gdt::MAX_CPUS;
 use super::{
-    CPU_INDEX, NO_EXECUTE_ENABLE, PAGE, apic, gdt, interrupts, root_table, unmap_page, write_msr,
+    CPU_INDEX, MAX_CPUS, NO_EXECUTE_ENABLE, PAGE, apic, gdt, interrupts, root_table, unmap_page,
+    write_msr,
 };
 
 const LOW_MEMORY: u64 = 0x10_0000;
@@ -143,11 +143,8 @@ pub fn start_processors(
     processors: &[u32],
 ) -> Result<usize, &'static str> {
     let me = apic::id();
-    let mut others = one_thread_per_core(me, processors, apic::smt_bits())
-        .into_iter()
-        .filter(|&id| apic::addressable(id))
-        .peekable();
-    if others.peek().is_none() {
+    let others = to_start(me, processors, apic::smt_bits(), apic::addressable);
+    if others.is_empty() {
         return Ok(1);
     }
     let base = low_pages(memory).ok_or("no free memory below 1 MiB")?;
@@ -159,7 +156,7 @@ pub fn start_processors(
     let code = unsafe { &mut *page(0).cast::<[u8; PAGE as usize]>() };
     prepare(code, base, physical_offset, [page(1), page(2), page(3)])?;
     let mut arrived = 0_usize;
-    for (cpu, id) in (1..MAX_CPUS).zip(others) {
+    for (cpu, id) in (1..).zip(others) {
         let slot = super::element(&raw mut STACKS, cpu).addr() as u64;
         if !unmap_page(slot) {
             return Err("kernel stacks are not mapped with 4 KiB pages");

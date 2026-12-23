@@ -14,8 +14,8 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use adkos_abi::process::Launch;
 use adkos_kernel::lock::{Lock, Locks};
 use adkos_kernel::process::{
-    Error, Image, NO_HANDLE, Object, Outcome, Pci, Quota, Rights, Stats, System, UserAccess, call,
-    queue,
+    CONFIG_BYTES, Error, Image, NO_HANDLE, Object, Outcome, Pci, Quota, Rights, Stats, System,
+    UserAccess, call, queue,
 };
 
 std::thread_local! {
@@ -218,6 +218,9 @@ impl UserAccess for Memory {
     }
 
     fn write_frame(&mut self, _: u64, _: u64, _: &[u8]) {}
+    fn device_config(&mut self, _: Pci) -> [u8; CONFIG_BYTES] {
+        [0; CONFIG_BYTES]
+    }
     fn console(&mut self, _: u32, _: &[u8]) {}
     fn log(&mut self, _: u64, _: usize) -> Vec<u8> {
         Vec::new()

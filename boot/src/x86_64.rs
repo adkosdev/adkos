@@ -5,7 +5,7 @@ mod port;
 use adkos_acpi::PmTimer;
 use adkos_bootinfo::rate;
 
-use crate::uefi::Status;
+use crate::uefi::{PAGE_SIZE, Status};
 
 /// Where the firmware finds the loader on x86-64: the removable-media path.
 pub const LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
@@ -76,8 +76,28 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// Takes the pages from `virtual_address` for `size` bytes, both on whole
+    /// pages, out of the address space.
+    pub fn unmap(&mut self, virtual_address: u64, size: u64) -> Result<(), Status> {
+        let end = virtual_address.saturating_add(size);
+        let mut address = virtual_address;
+        while address < end {
+            let large =
+                address.is_multiple_of(LARGE_PAGE) && address.saturating_add(LARGE_PAGE) <= end;
+            let (depth, step) = if large {
+                (2, LARGE_PAGE)
+            } else {
+                (3, TABLE_SIZE)
+            };
+            *self.leaf(address, depth)? = 0;
+            address = address.saturating_add(step);
+        }
+        Ok(())
+    }
+
     /// The entry that maps `virtual_address` in the table `depth` levels
-    /// below the root, making the tables on the way.
+    /// below the root, making the tables on the way and splitting a 2 MiB page
+    /// it meets; no caller maps anything inside a 1 GiB page.
     fn leaf(&mut self, virtual_address: u64, depth: usize) -> Result<&mut u64, Status> {
         let mut levels = SHIFTS.iter().map(|&shift| index(virtual_address, shift));
         let table = levels
@@ -88,10 +108,12 @@ impl AddressSpace {
         self.entry(table, slot)
     }
 
+    /// The table under entry `slot` of `table`. A new one maps nothing, or
+    /// what the 2 MiB page it takes the place of did.
     fn child(&mut self, table: usize, slot: usize) -> Result<usize, Status> {
         let root = self.root();
         let entry = *self.entry(table, slot)?;
-        if entry & PRESENT != 0 {
+        if entry & PRESENT != 0 && entry & HUGE == 0 {
             return (entry & ADDRESS)
                 .checked_sub(root)
                 .map(|offset| offset / TABLE_SIZE)
@@ -101,6 +123,12 @@ impl AddressSpace {
         let child = self.used;
         let address = self.physical(child).ok_or(Status::OUT_OF_RESOURCES)?;
         self.used = child.saturating_add(1);
+        if entry & PRESENT != 0 {
+            let pages = ((entry & !HUGE)..).step_by(PAGE_SIZE);
+            for (small, page) in self.tables.get_mut(child).into_iter().flatten().zip(pages) {
+                *small = page;
+            }
+        }
         *self.entry(table, slot)? = address | PRESENT | WRITABLE;
         Ok(child)
     }

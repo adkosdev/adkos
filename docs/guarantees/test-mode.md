@@ -6,7 +6,7 @@ Part of the [guarantees](../guarantees.md).
   disk off but NVMe and AHCI ones, and its shell waits for the report; a normal boot
   starts them:
   `kernel/src/lib.rs::test_mode_starts_no_files_or_users`,
-  `kernel/src/lib.rs::test_mode_leaves_every_virtio_disk_off`,
+  `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
   `scenario shows_every_check_in_selftest`.
 - Test mode sends the TPM only commands that read, the reads of the EK
   certificate included, and reports whether that certificate chains to

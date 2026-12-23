@@ -32,7 +32,7 @@ mod user;
 use alloc::vec::Vec;
 
 use core::fmt::{self, Write};
-use core::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
+use core::ptr::with_exposed_provenance_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
@@ -301,14 +301,23 @@ impl Platform for Machine {
         ranges
     }
 
-    fn chipset_space(&mut self) -> Vec<(u64, u64)> {
-        Vec::from([arch::CHIPSET])
+    fn read_indexed_register(&mut self, select: u64, index: u32) -> Option<u32> {
+        let select = map_register_page(select)?;
+        select.register(4)?;
+        select.write(0, index);
+        Some(select.read(4))
     }
 
-    fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
-        let mut ports = fadt::chipset_ports();
-        ports.extend(console::ports());
-        ports
+    fn bypass_iommu(&mut self, pci: &adkos_kernel::process::Pci) {
+        iommu::bypass(pci);
+    }
+
+    fn bypasses_iommu(&mut self, pci: &adkos_kernel::process::Pci) -> bool {
+        iommu::bypasses(pci)
+    }
+
+    fn chipset_space(&mut self) -> Vec<(u64, u64)> {
+        Vec::from([arch::CHIPSET])
     }
 
     fn keyboard_controller(&mut self) -> bool {
@@ -329,13 +338,12 @@ impl Platform for Machine {
         pci: &adkos_kernel::process::Pci,
         owner: u32,
     ) -> Option<u32> {
-        let entry = with_exposed_provenance_mut::<u32>(map_register_page(table)? as usize);
+        let entry = map_register_page(table)?;
         let message = arch::claim_message(pci, owner)?;
         let (address, data) = (message.address, message.data);
         let words = [address as u32, (address >> 32) as u32, data, 0];
-        for (index, word) in words.into_iter().enumerate() {
-            // SAFETY: the kernel checked that the entry is aligned and lies on the device's own registers, which hold no memory.
-            unsafe { entry.add(index).write_volatile(word) };
+        for (offset, word) in (0..).step_by(4).zip(words) {
+            entry.write(offset, word);
         }
         Some(message.interrupt)
     }
@@ -371,15 +379,52 @@ fn place_registers(random: Option<u64>) {
     REGISTERS_NEXT.store(start, Ordering::Relaxed);
 }
 
-/// Maps the page of device registers at `physical` and returns the address
+/// Maps the page of device registers at `physical` and returns the place
 /// of `physical` in it.
-fn map_register_page(physical: u64) -> Option<u64> {
+fn map_register_page(physical: u64) -> Option<RegisterPage> {
     let page = REGISTERS_NEXT.fetch_add(PAGE, Ordering::Relaxed);
     let end = REGISTERS
         .load(Ordering::Relaxed)
         .saturating_add(REGISTERS_SIZE);
     (page < end && arch::map_registers(page, physical & !(PAGE - 1), allocate_table))
-        .then_some(page.saturating_add(physical % PAGE))
+        .then_some(RegisterPage(page.saturating_add(physical % PAGE)))
+}
+
+/// A place in a page of device registers that `map_register_page` mapped
+/// uncached for the rest of the boot; it reaches only the 32-bit registers
+/// that lie after it in that page.
+#[derive(Clone, Copy)]
+struct RegisterPage(u64);
+
+impl RegisterPage {
+    /// Where the place lies in the kernel's address space.
+    const fn address(self) -> u64 {
+        self.0
+    }
+
+    fn register(self, offset: u64) -> Option<*mut u32> {
+        let at = self.0.checked_add(offset)?;
+        let in_page = at / PAGE == self.0 / PAGE && at % PAGE <= PAGE - 4;
+        (in_page && at.is_multiple_of(4)).then(|| with_exposed_provenance_mut(at as usize))
+    }
+
+    /// The little-endian register `offset` bytes on, or all ones outside
+    /// the page.
+    fn read(self, offset: u64) -> u32 {
+        self.register(offset).map_or(u32::MAX, |register| {
+            // SAFETY: `register` is an aligned register inside a page `map_register_page` mapped uncached and never unmaps.
+            u32::from_le(unsafe { register.read_volatile() })
+        })
+    }
+
+    /// Writes the little-endian register `offset` bytes on, if it lies in
+    /// the page.
+    fn write(self, offset: u64, value: u32) {
+        if let Some(register) = self.register(offset) {
+            // SAFETY: `register` is an aligned register inside a page `map_register_page` mapped uncached and never unmaps.
+            unsafe { register.write_volatile(value.to_le()) };
+        }
+    }
 }
 
 struct Firmware<'a> {
@@ -549,11 +594,7 @@ fn start_tpm(found: adkos_acpi::Tpm, memory: &[MemoryRegion]) -> Result<Tpm, &'s
     let mut page = None;
     Tpm::new(found.control, interface, memory, |offset| {
         let control = *page.get_or_insert_with(|| map_register_page(found.control));
-        control.map_or(u32::MAX, |control| {
-            let register = with_exposed_provenance::<u32>(control.saturating_add(offset) as usize);
-            // SAFETY: Tpm::new reads only inside the control area, which it checked lies in one page, mapped uncached.
-            u32::from_le(unsafe { register.read_volatile() })
-        })
+        control.map_or(u32::MAX, |control| control.read(offset))
     })
 }
 
@@ -777,12 +818,12 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     Arch::halt()
 }
 
-/// Logs the kernel's checks of its own page tables, of the data KASLR
-/// relocated and of its locks.
+/// Logs the kernel's checks of its own page tables, of its image and of its
+/// locks.
 fn log_self_checks(machine: &mut Machine) {
     let checks = [
         ("page-tables", user::check_page_tables as fn() -> bool),
-        ("relocations read-only", relocations_read_only),
+        ("image read-only", image_read_only),
         ("locks", sync::exclusive),
     ];
     for (name, check) in checks {
@@ -791,15 +832,15 @@ fn log_self_checks(machine: &mut Machine) {
     }
 }
 
-/// Whether the data the loader relocated, from `__relro_start` to
-/// `__relro_end`, is now mapped read only, as KASLR promises.
-fn relocations_read_only() -> bool {
+/// Whether the kernel's code, its constants and the data the loader
+/// relocated, from `__image_start` to `__relro_end`, are mapped read only.
+fn image_read_only() -> bool {
     unsafe extern "C" {
-        static __relro_start: u8;
+        static __image_start: u8;
         static __relro_end: u8;
     }
     arch::read_only(
-        &raw const __relro_start as usize as u64,
+        &raw const __image_start as usize as u64,
         &raw const __relro_end as usize as u64,
     )
 }

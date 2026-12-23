@@ -1,0 +1,29 @@
+# Builds the fuzz targets each week the way OSS-Fuzz and ClusterFuzzLite
+# do, in the image .clusterfuzzlite/ describes, and runs their bad build
+# checks, so those files are ready the day the project applies to OSS-Fuzz.
+# The fuzzing itself is ci-full's and the nightly's. See docs/runner.md.
+name: cflite
+
+on:
+  schedule:
+    # Off the hour: GitHub delays or drops scheduled runs at busy times.
+    - cron: "53 5 * * 2"
+  pull_request:
+    paths:
+      - ".clusterfuzzlite/**"
+      - ".github/workflows/cflite.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: rust
+          sanitizer: address
+          github-token: ${{ github.token }}

@@ -4,6 +4,9 @@ Part of the [guarantees](../guarantees.md).
 
 - The kernel's code is read only and its data never runs:
   `scenario kernel_code_is_read_only`, `scenario kernel_data_is_not_executable`.
+- No other mapping lets the kernel write its code or constants: the physical
+  window, which maps all RAM, holds them read only:
+  `adkos: check image read-only ok` in `xtask/src/scenarios.rs::boots_with`.
 - A CPU without the no-execute bit does not boot:
   `scenario refuses_a_cpu_without_no_execute`.
 - A program image with a segment both writable and executable is refused:

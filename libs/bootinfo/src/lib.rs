@@ -464,11 +464,28 @@ impl Display {
             && self.width > 0
             && self.height > 0
             && self.stride >= self.width
-            && u64::from(self.stride)
-                .checked_mul(u64::from(self.height))
-                .and_then(|pixels| pixels.checked_mul(4))
-                .is_some_and(|bytes| bytes <= self.size)
+            && self.shown().is_some_and(|bytes| bytes <= self.size)
             && self.base.is_multiple_of(PAGE_SIZE)
+    }
+
+    /// This display without the memory past the pages its picture takes: a
+    /// firmware's size may reach other devices' registers.
+    #[must_use]
+    pub fn trimmed(self) -> Self {
+        let pages = self
+            .shown()
+            .and_then(|bytes| bytes.checked_next_multiple_of(PAGE_SIZE));
+        Self {
+            size: pages.map_or(self.size, |pages| self.size.min(pages)),
+            ..self
+        }
+    }
+
+    /// The bytes the picture takes, at 4 per pixel.
+    fn shown(&self) -> Option<u64> {
+        u64::from(self.stride)
+            .checked_mul(u64::from(self.height))?
+            .checked_mul(4)
     }
 }
 
@@ -867,6 +884,55 @@ mod tests {
 
     const fn region(start: u64, pages: u64, kind: MemoryKind) -> MemoryRegion {
         MemoryRegion { start, pages, kind }
+    }
+
+    #[test]
+    fn a_trimmed_display_ends_with_its_picture_and_stays_as_usable() {
+        let shown = Display {
+            base: 0xc000_0000,
+            size: 1280 * 800 * 4,
+            width: 1280,
+            height: 800,
+            stride: 1280,
+            format: DisplayFormat::Bgr as u32,
+        };
+        for (size, trimmed, usable) in [
+            (1280 * 800 * 4, 0x3e_8000, true),
+            (1 << 30, 0x3e_8000, true),
+            (u64::MAX, 0x3e_8000, true),
+            (4096, 4096, false),
+        ] {
+            let display = Display { size, ..shown };
+            assert_eq!(display.trimmed().size, trimmed);
+            assert_eq!(display.is_usable(), usable);
+            assert_eq!(display.trimmed().is_usable(), usable);
+        }
+        let (width, height) = (1366, 3);
+        let uneven = Display {
+            size: 1 << 30,
+            width,
+            height,
+            stride: 1366,
+            ..shown
+        };
+        assert_eq!(uneven.trimmed().size, 5 * PAGE_SIZE);
+        assert_eq!(Display::NONE.trimmed(), Display::NONE);
+        let absurd = Display {
+            stride: u32::MAX,
+            height: u32::MAX,
+            ..shown
+        };
+        assert_eq!(absurd.trimmed(), absurd);
+        assert!(!absurd.is_usable());
+        for (width, height, stride) in [(1280, 800, 1279), (0, 800, 1280), (1280, 0, 1280)] {
+            let broken = Display {
+                width,
+                height,
+                stride,
+                ..shown
+            };
+            assert!(!broken.is_usable(), "{width}x{height} {stride}");
+        }
     }
 
     #[test]

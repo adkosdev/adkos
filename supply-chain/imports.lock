@@ -43,18 +43,18 @@ user-login = "ctz"
 user-name = "Joe Birr-Pixton"
 
 [[publisher.rustls-pki-types]]
-version = "1.15.1"
-when = "2026-07-23"
-user-id = 4556
-user-login = "djc"
-user-name = "Dirkjan Ochtman"
-
-[[publisher.rustls-webpki]]
-version = "0.103.16"
-when = "2026-10-20"
+version = "1.16.0"
+when = "2026-11-10"
 user-id = 2751
 user-login = "ctz"
 user-name = "Joe Birr-Pixton"
+
+[[publisher.rustls-webpki]]
+version = "0.103.17"
+when = "2026-11-12"
+user-id = 209038
+user-login = "cpu"
+user-name = "Daniel McCarney"
 
 [[publisher.serde]]
 version = "1.0.230"

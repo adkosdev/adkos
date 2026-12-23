@@ -141,13 +141,15 @@ request answers `Denied`.
 
 ## Network
 
-For the first legacy virtio network device (`1af4:1000`) the kernel claims
-its I/O BAR and starts a `net` process with the ports, a DMA handle and the
-console; behind an IOMMU it gets DMA only in test mode (see [bus
-mastering](drivers.md#drivers-in-user-space)), where `uses_the_network_in_test_mode`
-runs the network checks below. `net` reads the MAC address from the device, posts 16 receive
-buffers of 2 KiB and sends one frame at a time; both queues are polled. The
-virtqueue code (`adkos_user::virtio`) is shared with `block`.
+For the first virtio network device the kernel starts a `net` process with
+its registers, its configuration space record, a DMA handle and the console,
+as for a [virtio disk](drivers.md#drivers-in-user-space);
+`uses_the_network_in_test_mode` runs the network checks below through one
+isolated by the IOMMU. `net` reads the MAC address from the device, posts 16
+receive buffers of 2 KiB and sends one frame at a time, each with the
+12-byte `virtio_net_hdr` of the modern transport; both queues are polled.
+The transport and virtqueue code (`adkos_user::virtio`) is shared with
+`block`.
 
 `libs/net` is our own stack, tested on the host. It checks every length and
 checksum before it trusts a byte, and drops IPv4 fragments.

@@ -90,7 +90,7 @@ this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, sinc
 installer refuses that mode on one that does, so a machine fits one mode
 at most. When the IOMMU misses nothing, `dma-refused` then names the
 devices that only test mode gave DMA, as the IOMMU cannot hold them
-apart (a group the hardware cannot split, or a legacy virtio device that
+apart (a group the hardware cannot split, or a virtio device whose DMA
 bypasses it): `strict` keeps the machine safe by leaving them without
 DMA, so their drivers cannot start (the kernel's `adkos: dma only in test
 mode for` lines, the first ones within 23 bytes, then a count of the rest;

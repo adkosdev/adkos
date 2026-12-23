@@ -13,7 +13,11 @@ requires it. Retrying hides no fault in the code: what is fetched is checked
 by a lock file's checksum, apt's signatures or a pinned SHA-256. Kani is pinned
 to one release, its bundle checked against its SHA-256 before setup unpacks it,
 and its cache is keyed by that release alone, so a new Rust toolchain does not
-send every merge queue run back to the download.
+send every merge queue run back to the download. A server that answers
+slowly fails nothing, so the fetch of the QEMU packages, the largest from apt,
+is stopped after three minutes a try and resumed by the next one, and
+`apt-get update` after two; a slow
+mirror once took 25 of a job's 30 minutes.
 
 Some runners give their VM no IBRS or IBPB, so a KVM guest there cannot be
 kept from reading its kernel and adkos stops before its first program. On
@@ -195,6 +199,12 @@ green; editing one of those lines turns it red until its entry is checked. The
 report is kept as an artifact of the run. One run goes at a time: a scheduled
 or hand-started run waits for the one in progress, and of several waiting only
 the newest is kept (the others show as cancelled without having started).
+
+`cflite` builds the fuzz targets each week the way OSS-Fuzz does, in the
+image `.clusterfuzzlite/` describes (a pinned OSS-Fuzz image with a pinned
+nightly, each target starting from its seeds and saved regressions), and runs
+OSS-Fuzz's bad build checks, so those files are ready the day the project
+applies to OSS-Fuzz. The fuzzing itself is `ci-full`'s and the nightly's.
 
 Scheduled times sit off the hour because GitHub delays or drops scheduled runs
 at busy times; a run that never starts shows no entry at all, so check the

@@ -16,7 +16,11 @@ the nightly pass.
 `cargo xtask limits-mutants`, also nightly, checks that a row's tests see
 the limit being broken: it makes the code (not the tests) use twice each
 tested limit in turn, and fails unless the row's host tests then fail or a
-compile-time check refuses the build.
+compile-time check refuses the build. A pull request runs it too
+(`limits-mutants --since`), for the rows it adds or changes and the rows
+whose constant or tests are in a file it touches, or whose constant a
+source file it touches names, so a limit whose tests do not see it is found
+before the change merges.
 
 `cargo xtask limits`, part of `ci-fast`, fails when:
 
@@ -66,8 +70,8 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of a user program's image in its address space | `core/src/user.rs::MAX_IMAGE` | Not tested yet |
 | Bytes of entropy in one request | `kernel/src/random.rs::MAX_REQUEST` | `kernel/src/process/tests/entropy.rs::entropy_requests_far_over_the_largest_are_refused_and_the_largest_still_works` |
 | Pages of the TPM's command buffer | `kernel/src/tpm.rs::MAX_BUFFER_PAGES` | `kernel/src/tpm.rs::buffers_far_over_the_largest_are_refused` |
-| Processors the kernel brings up | `core/src/arch/x86_64/gdt.rs::MAX_CPUS` | Not tested yet |
-| Block devices the kernel hands to drivers | `kernel/src/lib.rs::MAX_BLOCKS` | Not tested yet |
+| Processors the kernel brings up, the boot processor included; the rest the firmware lists stay off | `kernel/src/cores.rs::MAX_CPUS` | `kernel/src/cores.rs::processors_up_to_max_cpus_all_start`, `kernel/src/cores.rs::processors_past_max_cpus_stay_off`, `kernel/src/cores.rs::millions_of_processors_start_only_max_cpus`, `kernel/src/cores.rs::processors_the_kernel_cannot_wake_leave_room_for_others` |
+| Block devices the kernel hands to drivers; the rest are left undriven | `kernel/src/lib.rs::MAX_BLOCKS` | `kernel/src/lib.rs::disks_up_to_max_blocks_are_all_driven`, `kernel/src/lib.rs::disks_past_max_blocks_are_left_undriven`, `kernel/src/lib.rs::millions_of_listed_disks_drive_only_max_blocks` |
 | PCI capabilities walked in one device's list | `kernel/src/pci.rs::MAX_CAPABILITIES` | `kernel/src/pci.rs::a_capability_list_that_loops_is_walked_at_most_its_limit` |
 | PCI capabilities walked to read a switch's topology | `kernel/src/topology.rs::MAX_CAPABILITIES` | `kernel/src/topology/tests.rs::a_capability_list_that_loops_is_walked_at_most_its_limit` |
 | Resource descriptors read from one PCI root bridge | `libs/acpi/src/resources.rs::MAX_DESCRIPTORS` | `libs/acpi/src/resources.rs::a_list_of_max_descriptors_is_read_and_a_longer_one_is_not` |
@@ -140,6 +144,8 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Milliseconds a block transfer may take | `user/src/bin/block.rs::LIMIT` | Not tested yet |
 | Milliseconds a block cache flush may take | `user/src/bin/block.rs::FLUSH_LIMIT` | Not tested yet |
+| Milliseconds a virtio device may take to reset | `user/src/virtio.rs::RESET_LIMIT` | `user/src/virtio/tests.rs::a_reset_wait_ends_at_its_limit_and_counts_a_clock_jump_as_one_step` |
+| Capabilities a virtio driver walks in its device's configuration | `user/src/virtio.rs::MAX_CAPABILITIES` | `user/src/virtio/tests.rs::a_list_that_loops_is_walked_at_most_its_limit`, `user/src/virtio/tests.rs::every_list_without_a_loop_fits_in_the_walk`, `user/src/virtio/tests.rs::a_list_that_loops_or_points_past_the_end_finds_nothing` |
 | Milliseconds an NVMe command may take | `user/src/bin/nvme.rs::LIMIT` | Not tested yet |
 | Milliseconds an NVMe cache flush may take | `user/src/bin/nvme.rs::FLUSH_LIMIT` | Not tested yet |
 | Milliseconds an AHCI command may take | `user/src/bin/ahci.rs::LIMIT` | Not tested yet |
@@ -229,5 +235,6 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
 - `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
+- `user/src/bin/block.rs::CAPACITY`: the offset of the disk's size in its virtio configuration.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.
 - `libs/wire/src/lib.rs::MAX_BODY`: `MAX_MESSAGE` less the header; the code holds a message to `MAX_MESSAGE`, whose row covers it.
