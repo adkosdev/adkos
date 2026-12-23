@@ -497,7 +497,7 @@ pub fn code_text(code: &[u8; CODE]) -> Secret<[u8; CODE_TEXT]> {
     let mut text = Secret::new([b'-'; CODE_TEXT]);
     let groups = text.expose_mut().chunks_mut(GROUP_DIGITS + 2);
     for (places, bytes) in groups.zip(code.as_chunks::<{ CODE / GROUPS }>().0) {
-        let mut held = Secret::new([0; GROUP_DIGITS]);
+        let mut held = Secret::<[u8; GROUP_DIGITS]>::unfilled();
         let nibbles = bytes.iter().flat_map(|byte| [byte >> 4, byte & 0xf]);
         for (digit, nibble) in held.expose_mut().iter_mut().zip(nibbles) {
             *digit = nibble;
@@ -518,13 +518,13 @@ pub fn parse_code(text: &[u8]) -> Option<Secret<[u8; CODE]>> {
     if text.len() != CODE_TEXT {
         return None;
     }
-    let mut code = Secret::new([0; CODE]);
+    let mut code = Secret::<[u8; CODE]>::unfilled();
     let mut groups = text.split(|&byte| byte == b'-');
     for bytes in code.expose_mut().as_chunks_mut::<{ CODE / GROUPS }>().0 {
         let group = groups
             .next()
             .filter(|group| group.len() == GROUP_DIGITS + 1)?;
-        let mut held = Secret::new([0; GROUP_DIGITS + 1]);
+        let mut held = Secret::<[u8; GROUP_DIGITS + 1]>::unfilled();
         for (digit, &byte) in held.expose_mut().iter_mut().zip(group) {
             *digit = hex_digit(byte)?;
         }
@@ -578,7 +578,7 @@ pub fn unpack(header: &[u8]) -> Option<(Sealer, &[u8], &[u8])> {
 #[must_use]
 pub fn block_seal_key(key: &Key) -> Secret<[u8; BLOCK_SEAL_KEY]> {
     let derived = Secret::new(derive(key, BLOCK_SEAL_LABEL, b""));
-    let mut seal = Secret::new([0; BLOCK_SEAL_KEY]);
+    let mut seal = Secret::unfilled();
     seal.expose_mut()
         .copy_from_slice(&derived.expose()[..BLOCK_SEAL_KEY]);
     seal
