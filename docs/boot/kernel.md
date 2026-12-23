@@ -381,9 +381,9 @@ a code the program does not know reads as `Unknown`, never as a value.
   counter alone, and on a counter that does not move it blocks for good.
   The random bytes the loader got from the TPM and the firmware go into the
   first reseed of the kernel's layout pool, and 32 bytes of that pool into the
-  one behind `entropy` on each call, so whoever knows the CPU's words cannot
-  follow either. They earn no credit, since a TPM of its own sends them over a
-  bus that can be watched.
+  one behind `entropy` on each call, so when there are any, whoever knows only
+  the CPU's words cannot follow either pool. They earn no credit, since a TPM of
+  its own sends them over a bus that can be watched.
   `users` also mixes the TPM's `GetRandom` into every secret it draws.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB,
   refusing more as a bad address (larger data goes through shared memory),

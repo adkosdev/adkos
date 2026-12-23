@@ -9,6 +9,7 @@
 use adkos_sign::Sha512;
 use chacha20::ChaCha20Rng;
 use chacha20::rand_core::{Rng, SeedableRng};
+use zeroize::Zeroizing;
 
 #[cfg(all(target_os = "none", not(chacha20_backend = "soft")))]
 compile_error!("the kernel saves no vector state: build with --cfg chacha20_backend=\"soft\"");
@@ -108,6 +109,14 @@ impl Pool {
     pub fn mix(&mut self, bytes: &[u8; 32]) {
         self.jitter.update(&[Source::Other as u8]);
         self.jitter.update(bytes);
+    }
+
+    /// Mixes in 32 bytes drawn from `other`, once that pool is seeded.
+    pub fn mix_from(&mut self, other: &mut Self) {
+        let mut bytes = Zeroizing::new([0; 32]);
+        if other.fill(&mut *bytes) {
+            self.mix(&bytes);
+        }
     }
 
     /// Fills `out`, or returns false without touching it while no strong
@@ -317,6 +326,23 @@ mod tests {
         assert_ne!(outputs[0], outputs[1]);
         assert_ne!(outputs[0], outputs[2]);
         assert_ne!(outputs[1], outputs[2]);
+    }
+
+    #[test]
+    fn a_pool_passes_on_what_was_mixed_into_it_once_seeded() {
+        let first = |bytes: [u8; 32], seeded: bool| {
+            let mut layout = Pool::new();
+            layout.mix(&bytes);
+            if seeded {
+                layout.harvest(&mut cpu(Some(1), Some(2)));
+            }
+            let mut pool = Pool::new();
+            pool.mix_from(&mut layout);
+            draw(&mut pool, &mut cpu(Some(1), Some(2))).unwrap()
+        };
+        let alone = draw(&mut Pool::new(), &mut cpu(Some(1), Some(2))).unwrap();
+        assert_ne!(first([1; 32], true), first([2; 32], true));
+        assert_eq!(first([1; 32], false), alone);
     }
 
     #[test]

@@ -5,7 +5,6 @@
 //! jitter and the loader's bytes
 
 use adkos_kernel::random::{Pool, Sources};
-use zeroize::Zeroizing;
 
 use crate::arch::{Arch, Entropy};
 use crate::sync::SpinLock;
@@ -43,13 +42,10 @@ pub fn start(boot: &[u8; 32]) {
     LAYOUT.lock().mix(boot);
 }
 
-/// Feeds `pool`, which hands randomness to programs, from the CPU and, once
-/// it is seeded, from the layout pool, which holds what the loader passed.
+/// Feeds `pool`, which hands randomness to programs, from the CPU and from
+/// the layout pool, which holds what the loader passed.
 pub fn feed(pool: &mut Pool) {
-    let mut bytes = Zeroizing::new([0; 32]);
-    if LAYOUT.lock().fill(&mut *bytes) {
-        pool.mix(&bytes);
-    }
+    pool.mix_from(&mut LAYOUT.lock());
     pool.harvest(&mut Cpu);
 }
 
