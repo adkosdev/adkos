@@ -1,34 +1,24 @@
 //! Fail closed on missing evidence: production code that turns an absent
-//! value into `true` (`is_none_or`, `map_or(true, ..)`, `unwrap_or(true)`,
-//! `None => true`, `Err(_) => true`, or a `let Some(..)` or `let Ok(..)`
-//! whose `else` returns `true`) is where "no data" can quietly become
-//! "trusted" or "fine". Each such site is listed below with why `true` is
+//! value into `true`, in the forms `syntax` lists, is where "no data" can
+//! quietly become "trusted" or "fine". Each such site is listed below with why `true` is
 //! right there; a new one fails until it is listed, and an entry whose site
 //! is gone fails too, so the list only ever matches the code.
+
+mod syntax;
 
 use std::fs;
 use std::path::Path;
 
 use crate::Result;
-use crate::size::{is_test_file, production_lines, rust_files};
+use crate::size::{is_test_file, rust_files};
 
 const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user"];
 
 /// Files compiled only for tests, through a `#[cfg(test)] mod` line.
-const TEST_ONLY: &[&str] = &["libs/gpt/src/power_cuts.rs"];
-
-/// The forms that turn an absent value into `true` on one line.
-const FORMS: &[&str] = &[
-    "is_none_or(",
-    "map_or(true",
-    "map_or_else(|| true",
-    "unwrap_or(true)",
-    "unwrap_or_else(|| true)",
-    "unwrap_or_else(|_| true)",
-];
+const TEST_ONLY: &[&str] = &["libs/fs/src/props.rs", "libs/gpt/src/power_cuts.rs"];
 
 /// The sites allowed to turn an absent value into `true`: the file, a part
-/// of the line (for a `let ... else`, of the `let` line), and why.
+/// of the site (see [`fail_open_sites`]), and why.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "kernel/src/topology.rs",
@@ -91,6 +81,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "no probe device, or an image not built for the scenarios: nothing to probe, and the report counts DMA isolation as untested",
     ),
     (
+        "kernel/src/lib.rs",
+        "let Some((allowed, blocked)) = platform.probe_isolation(pci, base)",
+        "with an IOMMU a probe that could not run distrusts it; without one there is nothing to trust",
+    ),
+    (
         "kernel/src/process/ipc.rs",
         ".unwrap_or(true),",
         "a channel already gone wakes its waiter, which then sees it closed",
@@ -119,6 +114,21 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "libs/iommu/src/amd.rs",
         "checked_add(bytes).is_none_or(|end| end > LIMIT)",
         "an end that overflows is out of range: refused",
+    ),
+    (
+        "libs/acpi/src/lib.rs",
+        "_ => true,",
+        "a region whose end overflows counts as shared with every other, so it is not used",
+    ),
+    (
+        "libs/gpt/src/lib.rs",
+        "[Some(_), Some(_)] | [None, None] => return true",
+        "with both copies, or neither, there is no missing copy to write from the other",
+    ),
+    (
+        "libs/serve/src/block.rs",
+        "(true, None) if inline.len() == data.len()",
+        "a write without a page brings its data in the message, checked to be whole",
     ),
     (
         "libs/secure-boot/src/staging.rs",
@@ -191,6 +201,16 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "an end that overflows is out of range: refused",
     ),
     (
+        "user/src/block.rs",
+        "( Ok(ReadResponse { data: Bytes(read), .. }), None, ) if read.len() == data.len()",
+        "a read without a page brings its data in the answer, checked to be whole",
+    ),
+    (
+        "user/src/bin/shout.rs",
+        "!after.is_some_and(|after| holds(&after, &text))",
+        "no copy after the write fails the test, as a wrong one does",
+    ),
+    (
         "user/src/bin/ping.rs",
         "let Some(rate) = measure::cycles_per_microsecond()",
         "without a cycle counter there is nothing to time",
@@ -224,8 +244,9 @@ pub fn check(workspace: &Path) -> Result {
             let source = fs::read_to_string(&file)?;
             sites.extend(
                 fail_open_sites(&source)
+                    .map_err(|error| format!("{name}: {error}"))?
                     .into_iter()
-                    .map(|line| (name.clone(), line.to_owned())),
+                    .map(|line| (name.clone(), line)),
             );
         }
     }
@@ -275,100 +296,126 @@ fn allows((file, part, _): &(&str, &str, &str), site_file: &str, line: &str) -> 
     *file == site_file && line.contains(part)
 }
 
-/// The production lines of `source` that turn a missing value into `true`;
-/// for a `let ... else` whose block returns `true`, its `let` line.
-fn fail_open_sites(source: &str) -> Vec<&str> {
-    let lines: Vec<&str> = production_lines(source)
+/// The places of `source` outside its tests that turn a missing value into
+/// `true`, each by its lines, trimmed and joined with spaces.
+fn fail_open_sites(source: &str) -> syn::Result<Vec<String>> {
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let sites = syntax::fail_open_lines(source)?;
+    Ok(sites
         .into_iter()
-        .filter(|line| !line.is_empty() && !line.starts_with("//"))
-        .collect();
-    let mut sites = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        let previous = index.checked_sub(1).map_or("", |before| lines[before]);
-        if FORMS.iter().any(|form| line.contains(form))
-            || line.contains("else { return true")
-            || (line.contains("=> true") && (line.contains("None") || line.contains("Err(")))
-            || (*line == "true," && previous.ends_with("map_or("))
-        {
-            sites.push(*line);
-        } else if line.ends_with("else {") && returns_true(&lines[index + 1..]) {
-            sites.extend(let_line(&lines[..=index]));
-        }
-    }
-    sites
-}
-
-/// The `let` line of the `let Some(..)` or `let Ok(..) ... else {` that
-/// `lines` end with, whose `else` is the missing value or the error, or
-/// `None` when it is not one, such as `} else {`.
-fn let_line<'a>(lines: &[&'a str]) -> Option<&'a str> {
-    let (&last, before) = lines.split_last()?;
-    let missing = |line: &&str| line.starts_with("let Some(") || line.starts_with("let Ok(");
-    if last.starts_with("let ") {
-        return Some(last).filter(missing);
-    }
-    if last != "else {" {
-        return None;
-    }
-    let statement = before
-        .iter()
-        .rev()
-        .take_while(|line| !line.ends_with([';', '{', '}']));
-    statement
-        .last()
-        .filter(|line| line.starts_with("let "))
-        .copied()
-}
-
-/// Whether the block that `lines` start inside has a `return true;` of its own.
-fn returns_true(lines: &[&str]) -> bool {
-    let mut depth = 0_usize;
-    for line in lines {
-        if depth == 0 && *line == "return true;" {
-            return true;
-        }
-        let opened = line.matches('{').count();
-        let closed = line.matches('}').count();
-        if closed > depth + opened {
-            return false;
-        }
-        depth = depth + opened - closed;
-    }
-    false
+        .map(|(first, last)| lines[first - 1..last].join(" "))
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn each_form_that_turns_a_missing_value_into_true_is_a_site() {
-        let source = "fn a(x: Option<u8>) -> bool {\n    x.is_none_or(|x| x > 1)\n}\nlet y = z.map_or(true, f);\nlet w = v.unwrap_or(true);\nmatch q {\n    None => true,\n}\n";
-        assert_eq!(fail_open_sites(source).len(), 4);
+    fn sites(body: &str) -> Vec<String> {
+        fail_open_sites(&format!("fn f() -> bool {{\n{body}\n}}")).unwrap()
     }
 
     #[test]
-    fn closures_split_lines_and_other_arms_that_give_true_are_sites() {
-        let source = "x.unwrap_or_else(|| true)\ny.map_or(\ntrue,\nf)\nErr(_error) => true,\nNone | Some(0) => true,\nSome(_) => true,\n";
-        assert_eq!(fail_open_sites(source).len(), 4);
+    fn a_default_of_true_is_a_site_however_it_is_written() {
+        for source in [
+            "x.is_none_or(|x| x > 1)",
+            "!x.is_some_and(f)",
+            "!(x.is_ok_and(f))",
+            "x.map_or(true, f)",
+            "x.map_or(\n(true),\nf)",
+            "x.map_or_else(|| true, f)",
+            "x.unwrap_or(true)",
+            "x.unwrap_or_else(|| true)",
+            "x.unwrap_or_else(|_| { log(); true })",
+            "assert!(x.unwrap_or(true), \"text\")",
+            "certain!(let y = 1; x.unwrap_or(true))",
+        ] {
+            assert_eq!(sites(source).len(), 1, "{source}");
+        }
     }
 
     #[test]
-    fn a_let_else_that_returns_true_is_named_by_its_let_line() {
-        let source = "let Some((allowed, blocked)) = platform.probe_isolation(probe) else {\n    let _ = writeln!(platform, \"unavailable\");\n    return true;\n};\nlet Some(probe) = functions\n    .iter()\n    .find(f)\nelse {\n    return true;\n};\n";
+    fn an_arm_that_gives_true_for_a_missing_value_is_a_site() {
+        for arms in [
+            "None => true, Some(x) => x",
+            "Some(x) => x, None => return true",
+            "Err(_error) => Ok(true), Ok(x) => x",
+            "(Some(1), None) => { log(); true } _ => false",
+            "None | Some(0) => if y { true } else { false }, Some(x) => x",
+            "Some(1) => false, _ => true",
+            "Some(1) => false, other => unsafe { true }",
+            "Some(1) => false, _ if y => true, None => false",
+            "Err(Gone) => false, _ => match y { 1 => true, _ => false }",
+        ] {
+            assert_eq!(sites(&format!("match q {{ {arms} }}")).len(), 1, "{arms}");
+        }
+    }
+
+    #[test]
+    fn an_else_that_gives_true_is_a_site_named_by_its_first_line() {
+        assert_eq!(sites("if let Some(x) = y { x } else { true }").len(), 1);
         assert_eq!(
-            fail_open_sites(source),
-            [
-                "let Some((allowed, blocked)) = platform.probe_isolation(probe) else {",
-                "let Some(probe) = functions"
-            ]
+            sites("if a && let Ok(x) = y { x } else if b { true } else { false }").len(),
+            1
         );
+        let source = "let Some(probe) = functions\n    .iter()\n    .find(f)\nelse {\n    if f {\n        return Ok(true);\n    }\n    return Ok(false);\n};";
+        assert_eq!(sites(source), ["let Some(probe) = functions"]);
     }
 
     #[test]
-    fn tests_comments_and_failing_closed_are_not_sites() {
-        let source = "// x.is_none_or(f)\nlet a = x.is_some_and(f);\nlet Some(b) = c else {\n    return false;\n};\nif a {\n    b();\n} else {\n    return true;\n}\nlet Some(d) = e else {\n    if f {\n        return true;\n    }\n    return false;\n};\n#[cfg(test)]\nmod tests {\n    fn t() { x.is_none_or(f); }\n}\n";
-        assert!(fail_open_sites(source).is_empty());
+    fn a_pattern_over_several_lines_is_joined() {
+        let source =
+            "match q {\n    (\n        None,\n        1,\n    ) => true,\n    _ => false,\n}";
+        assert_eq!(sites(source), ["( None, 1, ) => true,"]);
+    }
+
+    #[test]
+    fn failing_closed_is_not_a_site() {
+        for source in [
+            "x.is_some_and(f)",
+            "!x.is_empty()",
+            "x.map_or(false, |x| true)",
+            "x.unwrap_or(1)",
+            "match q { Some(_) => true, None => false }",
+            "match q { Some(1) => true, _ => false }",
+            "match q { Some(1) => false, None => false, _ => true }",
+            "match q { 1 => false, _ => true }",
+            "if let Some(x) = y { true } else { false }",
+            "if a { false } else { true }",
+            "let Some(x) = y else { return false; };",
+            "let Some(x) = y else { z.retain(|z| { return true; }); return false; };",
+            "let Shape(x) = y else { return true; };",
+        ] {
+            assert_eq!(sites(source), [""; 0], "{source}");
+        }
+    }
+
+    #[test]
+    fn only_code_built_for_tests_is_left_out() {
+        for (gate, count) in [
+            ("#[cfg(test)]", 0),
+            ("#[cfg(kani)]", 0),
+            ("#[cfg(any(test, kani))]", 0),
+            ("#[test]", 0),
+            ("#[cfg(not(test))]", 1),
+            ("#[cfg(feature = \"test\")]", 1),
+            ("#[inline]", 1),
+        ] {
+            let method = "fn f() { x.is_none_or(g); }";
+            for source in [
+                format!("{gate}\n{method}"),
+                format!("{gate}\nmod m {{ {method} }}"),
+                format!("{gate}\nimpl T {{ {method} }}"),
+                format!("impl T {{\n{gate}\n{method} }}"),
+            ] {
+                assert_eq!(fail_open_sites(&source).unwrap().len(), count, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_an_error() {
+        assert!(fail_open_sites("fn f( {").is_err());
     }
 
     #[test]
