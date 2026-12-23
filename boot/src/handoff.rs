@@ -2,7 +2,8 @@
 
 use adkos_bootinfo::{
     BootInfo, Buses, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion,
-    PHYSICAL_OFFSET, PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, covers, kernel_map, slide,
+    PHYSICAL_OFFSET, PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, TPM_RANDOM, covers,
+    kernel_map, slide, tpm_random,
 };
 use adkos_gpt::installed::Mode;
 
@@ -50,6 +51,7 @@ pub struct Handoff {
     mode: Mode,
     counter_hz: u64,
     root_buses: Buses,
+    random: [u8; 32],
     takeover: Takeover,
     pci: Config,
     kept: &'static [Kept],
@@ -159,10 +161,32 @@ pub fn prepare(
         mode: verified.mode,
         counter_hz: crate::clock::counter_hz(firmware),
         root_buses: firmware.root_buses().unwrap_or(Buses::EMPTY),
+        random: random(firmware),
         takeover,
         pci,
         kept,
     })
+}
+
+/// Random bytes of the TPM and of the firmware's generator hashed together,
+/// so that no one of them decides the result, or zeros without either.
+fn random(firmware: &Firmware) -> [u8; 32] {
+    let mut buffer = [0; 64];
+    let tpm = firmware.tpm(&TPM_RANDOM, &mut buffer).and_then(tpm_random);
+    let rng = firmware.random();
+    say!(
+        firmware,
+        "adkos-boot: random bytes for the kernel tpm={} firmware={}",
+        if tpm.is_some() { "yes" } else { "no" },
+        if rng.is_some() { "yes" } else { "no" }
+    );
+    let mut bytes = [0; 32];
+    if tpm.is_some() || rng.is_some() {
+        let sources = [tpm.unwrap_or_default(), rng.unwrap_or_default()];
+        let digest = adkos_sign::sha512(sources.as_flattened());
+        bytes.copy_from_slice(&digest[..32]);
+    }
+    bytes
 }
 
 /// Memory for the boot information, which [`Handoff`] fills in at the end.
@@ -370,6 +394,7 @@ impl Handoff {
             mode,
             counter_hz,
             root_buses,
+            random,
             takeover,
             pci,
             kept,
@@ -407,6 +432,7 @@ impl Handoff {
         info.mode = u32::from(mode.value());
         info.counter_hz = counter_hz;
         info.root_buses = root_buses;
+        info.random = random;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }
