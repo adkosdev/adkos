@@ -453,10 +453,9 @@ fn ci_fast() -> Result {
 /// cargo-vet), last and all three, so that a machine without one still runs
 /// everything else and then fails, naming each tool it lacks.
 fn dependency_checks() -> Result {
-    let checks: [fn() -> Result; 3] = [deny, unused_dependencies, || vet(false)];
-    let failed: Vec<String> = checks
-        .iter()
-        .filter_map(|check| check().err())
+    let failed: Vec<String> = [deny(), unused_dependencies(), vet(false)]
+        .into_iter()
+        .filter_map(Result::err)
         .map(|error| error.to_string())
         .collect();
     if failed.is_empty() {
