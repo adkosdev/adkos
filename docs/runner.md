@@ -30,7 +30,8 @@ The scenario `stays_idle_on_a_starved_host` needs `taskset` and `timeout`
 core of the runner busy for about ten seconds.
 
 The setup mounts `target/scenarios`, where the scenarios keep their machines'
-disks and TPM state, in memory, up to 6 GiB. `swtpm_setup` waits two seconds
+disks and TPM state, in memory, up to 6 GiB; a run of every scenario removes
+those of each scenario that passes, so only the failed ones are kept. `swtpm_setup` waits two seconds
 for a new TPM's first answer; on a runner whose disk is slow to sync that
 fails with `Could not receive response to CMD_GET_INFO`, and a guest's writes
 to a disk time out.
