@@ -808,7 +808,7 @@ fn drivable(
     if mode == Mode::SelfTest {
         platform.relax_dma();
     }
-    let (mut hardware, blocks, net) = hardware(platform, functions, claims);
+    let (hardware, blocks, net) = hardware(platform, functions, claims);
     if !matches!(mode, Mode::SelfTest | Mode::Closed) {
         return (hardware, blocks, net);
     }
