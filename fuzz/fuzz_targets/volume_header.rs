@@ -8,7 +8,10 @@ use std::sync::LazyLock;
 
 use adkos_crypto::sha384;
 use adkos_vault::Key;
-use adkos_vault::header::{Header, Kind, Suite, read, stored_len};
+use adkos_vault::header::{
+    COST_FLOOR, Claims, Factor, Header, Kind, MAX_TRIES, NewSlot, Password, SLOT_RANDOM, Sealed,
+    Secret32, Suite, read, stored_len,
+};
 use libfuzzer_sys::fuzz_target;
 
 const KEY: Key = [7; adkos_vault::KEY];
@@ -16,21 +19,65 @@ const CHECKSUM: usize = 48;
 const FIXED: usize = 128;
 const MAC: usize = 64;
 
+static MACHINE: Secret32 = Secret32::new([5; 32]);
+
+static FACTOR: LazyLock<Factor> =
+    LazyLock::new(|| Factor::password(b"a password", &[4; 32], COST_FLOOR).unwrap());
+
 static HEADER: LazyLock<Header> = LazyLock::new(|| {
     let mut header = Header::new(Suite::Aes256Xts, [9; 32], 1 << 22);
-    header.add_slot(Kind::TpmPassword, vec![1; 60]).unwrap();
-    header.set_record(Kind::SlotAuth, 1, vec![2; 80]);
+    let new = NewSlot::TpmPassword {
+        password: Password {
+            hint: 1,
+            policy: 1,
+            cost: COST_FLOOR,
+        },
+        machine: &MACHINE,
+        sealed: Sealed {
+            bit: 1,
+            branches: vec![[1; 32]],
+            object: vec![2; 9],
+        },
+        auth_nonce: [3; 16],
+    };
+    header
+        .wrap_slot(&new, &FACTOR, &KEY, &[4; SLOT_RANDOM])
+        .unwrap();
     header.set_record(Kind::ReleaseSeen, 0, vec![0; 40]);
     header
 });
 static GENUINE: LazyLock<Vec<u8>> = LazyLock::new(|| HEADER.encode(&KEY).unwrap());
+
+/// Tries the genuine secrets on every slot `claims` lists: no changed slot
+/// gives another volume key than the genuine one.
+fn open_slots(claims: Claims<'_>) {
+    for kind in [
+        Kind::TpmPassword,
+        Kind::Password,
+        Kind::Recovery,
+        Kind::TpmNetwork,
+        Kind::Escrow,
+    ] {
+        for slot in claims.slots(kind) {
+            for machine in [None, Some(&MACHINE)] {
+                if let Some(key) = slot.volume_key(&FACTOR, machine) {
+                    assert_eq!(*key.expose(), KEY);
+                }
+            }
+        }
+    }
+    assert!(claims.password_slots(1).len() <= MAX_TRIES);
+    for slot in claims.slots(Kind::Phrase) {
+        assert!(slot.machine_secret(&FACTOR).is_none());
+    }
+}
 
 /// Reads `copy` beside the genuine one, which is all that the key proves.
 fn check(copy: &[u8]) {
     let Ok(copies) = read([copy, &GENUINE], u64::MAX) else {
         return;
     };
-    let _ = copies.claims().records();
+    open_slots(copies.claims());
     let proved = copies.prove(&KEY).unwrap().header();
     assert_eq!(proved, &*HEADER, "a changed header passed its MAC");
 }

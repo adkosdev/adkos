@@ -5,8 +5,8 @@ use std::vec::Vec;
 use aes::cipher::{BlockEncrypt, KeyInit};
 
 use super::{
-    Aes256, Cost, Secret, Sha256, Xts, argon2id, blake2b, derive, hmac, hmac_sha256, hmac_sha384,
-    open, same_bytes, seal, sha256,
+    Aes256, Cost, Secret, Sha256, Xts, argon2id, blake2b, blake2b_keyed, derive, hmac, hmac_sha256,
+    hmac_sha384, open, same_bytes, seal, sha256,
 };
 
 fn hex(text: &str) -> Vec<u8> {
@@ -80,6 +80,16 @@ fn hashes_match_reference_values() {
         short.to_vec(),
         hex("9a97131c560a404cbad6a92913a61c36c7ca18bcfbd9f5f6c91d07f612a0bf64")
     );
+    let mut keyed = [0; 32];
+    blake2b_keyed(
+        &mut keyed,
+        &core::array::from_fn(|at| at as u8),
+        &[b"a", b"bc"],
+    );
+    assert_eq!(
+        keyed.to_vec(),
+        hex("d63a32d3e44738d7907f964316c241adaba0abfeabc32349677578a15a203f7f")
+    );
     assert_eq!(
         hmac(
             b"key",
@@ -94,20 +104,32 @@ fn hashes_match_reference_values() {
 
 #[test]
 fn argon2id_matches_the_reference_implementation() {
-    for (memory_kib, passes, expected) in [
+    for (memory_kib, passes, lanes, expected) in [
         (
             8,
+            1,
             1,
             "40bb66e173860c9f5b177b53b6132e374f89f1b72e429216706908b3ef1c592b",
         ),
         (
             64,
             3,
+            1,
             "bf7ad7469cd5eefee7cae06c8166c1fd805dd32295d5f4e7fc3cee83cb41ee82",
+        ),
+        (
+            64,
+            2,
+            4,
+            "c60d64c6cd0f7c58f8656fb0ee730a04f4dc16960adf470208c148990b1c956e",
         ),
     ] {
         let mut out = [0; 32];
-        let cost = Cost { memory_kib, passes };
+        let cost = Cost {
+            memory_kib,
+            passes,
+            lanes,
+        };
         assert_eq!(
             argon2id(b"password", b"saltsaltsalt", cost, &mut out),
             Ok(())
@@ -118,6 +140,7 @@ fn argon2id_matches_the_reference_implementation() {
     let cost = Cost {
         memory_kib: 32,
         passes: 2,
+        lanes: 1,
     };
     assert_eq!(
         argon2id(b"password", b"saltsaltsalt", cost, &mut long),
@@ -132,6 +155,7 @@ fn argon2id_matches_the_reference_implementation() {
     let none = Cost {
         memory_kib: 8,
         passes: 0,
+        lanes: 1,
     };
     assert_eq!(
         argon2id(b"password", b"saltsalt", none, &mut [0; 32]),
@@ -140,6 +164,7 @@ fn argon2id_matches_the_reference_implementation() {
     let one_pass = Cost {
         memory_kib: 8,
         passes: 1,
+        lanes: 1,
     };
     assert_eq!(
         argon2id(b"password", b"saltsalt", one_pass, &mut [0; 3]),
@@ -156,6 +181,7 @@ fn argon2id_matches_the_reference_implementation() {
     let too_little = Cost {
         memory_kib: 7,
         passes: 1,
+        lanes: 1,
     };
     assert_eq!(
         argon2id(b"password", b"saltsalt", too_little, &mut [0; 32]),
@@ -286,6 +312,7 @@ fn argon2id_without_its_memory_says_so() {
     let too_much = Cost {
         memory_kib: u32::MAX,
         passes: 1,
+        lanes: 1,
     };
     assert_eq!(
         argon2id(b"password", b"saltsalt", too_much, &mut [0; 32]),

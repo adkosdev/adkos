@@ -12,6 +12,7 @@
 //! `libs/vault/src/header/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one`
 
 mod records;
+mod slots;
 
 #[cfg(test)]
 mod props;
@@ -25,6 +26,10 @@ use adkos_crypto::{Secret, derive, hmac, same_bytes, sha384};
 
 use crate::Key;
 pub use records::{Kind, MAX_TPM_SLOTS, Record, ReleaseSeen};
+pub use slots::{
+    COST_CEILING, COST_FLOOR, Factor, MAX_TRIES, NewSlot, Password, SECRET, SLOT_RANDOM, Sealed,
+    Secret32, Slot, hint, phrase_secret,
+};
 
 const MAGIC: &[u8; 16] = b"adkos-crypt5\0\0\0\0";
 /// The bytes of one copy of the header; the second follows the first.
@@ -113,6 +118,19 @@ impl<'a> Claims<'a> {
     #[must_use]
     pub fn records(&self) -> &'a [Record] {
         &self.0.records
+    }
+
+    /// [`Header::slots`], to open one: only the key it gives proves the
+    /// header.
+    #[must_use]
+    pub fn slots(&self, kind: Kind) -> Vec<Slot> {
+        self.0.slots(kind)
+    }
+
+    /// [`Header::password_slots`], to open one.
+    #[must_use]
+    pub fn password_slots(&self, hint: u16) -> Vec<Slot> {
+        self.0.password_slots(hint)
     }
 }
 
@@ -335,7 +353,7 @@ impl Header {
 
     /// Adds a slot of `kind` holding `body` under an id never used before,
     /// which it answers; `None` when `kind` is no slot or the ids ran out.
-    pub fn add_slot(&mut self, kind: Kind, body: Vec<u8>) -> Option<u32> {
+    fn add_slot(&mut self, kind: Kind, body: Vec<u8>) -> Option<u32> {
         let id = self.next_slot;
         let next = id.checked_add(1)?;
         if !kind.is_slot() {

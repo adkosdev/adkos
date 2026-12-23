@@ -16,6 +16,7 @@ use adkos_vault::{FILE_RANDOM, KEY, Secret, UNLOCKED, seal_file, unlock, wrap};
 const COST: Cost = Cost {
     memory_kib: 64,
     passes: 1,
+    lanes: 1,
 };
 const MACHINE: [u8; 32] = [3; 32];
 

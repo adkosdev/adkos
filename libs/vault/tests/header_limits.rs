@@ -1,10 +1,21 @@
 //! The limits of the final volume's header at the limit, past it and at
 //! absurd sizes ([docs/limits.md](../../../docs/limits.md#secrets-and-users)).
+//! Miri would take too long over headers of a megabyte and Argon2id.
+#![cfg(not(miri))]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    reason = "sizes and values the test sets itself"
+)]
 
-#![allow(clippy::arithmetic_side_effects, reason = "sizes the test sets itself")]
+use std::sync::LazyLock;
 
+use adkos_crypto::Secret;
 use adkos_vault::Key;
-use adkos_vault::header::{Header, Kind, MAX_HEADER, MAX_TPM_SLOTS, Suite, read, stored_len};
+use adkos_vault::header::{
+    COST_FLOOR, Factor, Header, Kind, MAX_HEADER, MAX_TPM_SLOTS, MAX_TRIES, NewSlot, Password,
+    Record, Sealed, Suite, read, stored_len,
+};
 
 const KEY: Key = [7; 64];
 /// A header with no slots: its fixed part, MAC and checksum.
@@ -15,13 +26,11 @@ fn header() -> Header {
     Header::new(Suite::Aes256Xts, [9; 32], 4096)
 }
 
-/// Miri would take too long to hash headers of a megabyte.
-#[cfg(not(miri))]
 #[test]
 fn a_header_stops_at_max_header() {
     let with = |len| {
         let mut header = header();
-        header.add_slot(Kind::Recovery, vec![1; len]).unwrap();
+        assert!(header.set_record(Kind::Boot, 0, vec![1; len]));
         header.encode(&KEY)
     };
     assert_eq!(MAX_HEADER, (1 << 20) - 4096);
@@ -39,41 +48,96 @@ fn a_header_stops_at_max_header() {
     }
 }
 
+/// Stretched once, since each run takes 64 MiB.
+static FACTOR: LazyLock<Factor> =
+    LazyLock::new(|| Factor::password(b"a password", &[6; 32], COST_FLOOR).unwrap());
+
+/// Adds a password slot with the TPM for the account `hint` stands for.
+fn add_tpm_slot(header: &mut Header, bit: u8, hint: u16) -> Option<u32> {
+    let password = Password {
+        hint,
+        policy: 1,
+        cost: COST_FLOOR,
+    };
+    let new = NewSlot::TpmPassword {
+        password,
+        machine: &Secret::new([1; 32]),
+        sealed: Sealed {
+            bit,
+            branches: vec![[2; 32]],
+            object: vec![3],
+        },
+        auth_nonce: [4; 16],
+    };
+    header.wrap_slot(
+        &new,
+        &FACTOR,
+        &KEY,
+        &core::array::from_fn(|at| if at < 32 { 6 } else { 7 }),
+    )
+}
+
 #[test]
 fn a_header_holds_max_tpm_slots_and_no_more() {
     let with = |count: usize| {
         let mut header = header();
         for at in 0..count {
-            let kind = if at % 2 == 0 {
-                Kind::TpmPassword
-            } else {
-                Kind::TpmNetwork
-            };
-            header.add_slot(kind, vec![]).unwrap();
+            let bit = u8::try_from(at).ok()?;
+            add_tpm_slot(&mut header, bit, bit.into())?;
         }
-        header.add_slot(Kind::Recovery, vec![]).unwrap();
         header.encode(&KEY)
     };
     assert!(with(MAX_TPM_SLOTS).is_some());
-    let absurd = if cfg!(miri) { 1_000 } else { 1_000_000 };
-    for count in [MAX_TPM_SLOTS + 1, 10 * MAX_TPM_SLOTS, absurd] {
+    for count in [MAX_TPM_SLOTS + 1, 10 * MAX_TPM_SLOTS, 1_000_000] {
         assert_eq!(with(count), None, "{count}");
     }
 }
 
-/// As many empty slots as a header can hold are checked in time that grows
-/// with their number, not with its square.
-#[cfg(not(miri))]
 #[test]
-fn a_header_full_of_empty_slots_is_read() {
+fn an_unlock_tries_max_tries_slots_and_no_more() {
     let mut header = header();
-    for _ in 0..(MAX_HEADER - EMPTY) / HEAD {
-        header.add_slot(Kind::Recovery, vec![]).unwrap();
+    for bit in 0..u8::try_from(MAX_TRIES).unwrap() {
+        assert!(add_tpm_slot(&mut header, bit, u16::MAX).is_some());
     }
+    assert_eq!(add_tpm_slot(&mut header, 40, u16::MAX), None);
+    assert!(add_tpm_slot(&mut header, 41, 0).is_some());
+    let forged = header.records[0].clone();
+    for _ in 0..10 * MAX_TRIES {
+        header.records.push(Record {
+            id: header.next_slot,
+            ..forged.clone()
+        });
+        header.next_slot += 1;
+    }
+    let tried = header.password_slots(u16::MAX);
+    let ids: Vec<u32> = tried.iter().map(adkos_vault::header::Slot::id).collect();
+    assert_eq!(ids, (1..=8).collect::<Vec<u32>>());
+}
+
+/// As many records as a header can hold are checked in time that grows
+/// with their number, not with its square.
+#[test]
+fn a_header_full_of_records_is_read() {
+    let mut header = header();
+    let count = u32::try_from((MAX_HEADER - EMPTY) / HEAD).unwrap();
+    header.next_slot = count + 2;
+    header.records = (1..=count).map(unknown).collect();
     let start = std::time::Instant::now();
     let bytes = header.encode(&KEY).unwrap();
     assert!(read([&bytes, &[]], u64::MAX).is_ok());
     assert!(start.elapsed().as_secs() < 10);
-    header.add_slot(Kind::Recovery, vec![]).unwrap();
+    header.records.push(unknown(count + 1));
     assert_eq!(header.encode(&KEY), None);
+}
+
+fn unknown(id: u32) -> Record {
+    Record {
+        kind: 900,
+        version: 1,
+        flags: 0,
+        group: 0,
+        threshold: 0,
+        id,
+        body: Vec::new(),
+    }
 }

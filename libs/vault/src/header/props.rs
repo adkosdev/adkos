@@ -17,10 +17,24 @@ const SECTOR: usize = 512;
 /// What the test keeps of a copy: more than its longest header takes.
 const KEPT: usize = 16 * SECTOR;
 
+/// A slot or record this release does not know, so any body will do.
+fn unknown(id: u32, body: Vec<u8>) -> Record {
+    Record {
+        kind: 900,
+        version: 1,
+        flags: 0,
+        group: 0,
+        threshold: 0,
+        id,
+        body,
+    }
+}
+
 fn header(bodies: &[Vec<u8>]) -> Header {
     let mut header = Header::new(Suite::Aes256Xts, [9; 32], 4 << 20);
     for body in bodies {
-        header.add_slot(Kind::Recovery, body.clone()).unwrap();
+        header.records.push(unknown(header.next_slot, body.clone()));
+        header.next_slot = header.next_slot.checked_add(1).unwrap();
     }
     header
 }
@@ -89,19 +103,20 @@ proptest! {
             0..12,
         ),
     ) {
-        let mut header = header(&[vec![1]]);
+        let mut header = header(&[]);
+        header.add_slot(Kind::Recovery, vec![0; 152]).unwrap();
         for (number, version, body) in records {
             let id = header.next_slot;
             let stored = Record {
                 kind: number, version, flags: 0, group: 0, threshold: 0, id, body,
             };
             match stored.known() {
-                Some(Kind::ReleaseSeen) => {}
+                Some(Kind::ReleaseSeen | Kind::LockoutAuth) => {}
                 Some(kind) if kind.is_slot() => {
-                    prop_assert_eq!(header.add_slot(kind, stored.body), Some(id));
+                    prop_assert_eq!(header.add_slot(Kind::Phrase, vec![0; 152]), Some(id));
                 }
                 Some(Kind::SlotAuth) => {
-                    prop_assert!(header.set_record(Kind::SlotAuth, 1, stored.body));
+                    prop_assert!(header.set_record(Kind::SlotAuth, 1, vec![1; 80]));
                 }
                 Some(kind) => prop_assert!(header.set_record(kind, 0, stored.body)),
                 None => {

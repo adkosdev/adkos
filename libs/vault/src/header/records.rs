@@ -9,10 +9,10 @@ use alloc::vec::Vec;
 
 use adkos_bytes::Fields;
 
-use super::Refused;
+use super::{Refused, slots};
 
 const HEAD: usize = 16;
-const VERSION: u16 = 1;
+pub(super) const VERSION: u16 = 1;
 /// The flag of a slot or record a release that does not know it must not
 /// skip.
 const REQUIRED: u16 = 1;
@@ -81,7 +81,16 @@ impl Kind {
         )
     }
 
-    const fn uses_tpm(self) -> bool {
+    pub(super) const fn uses_password(self) -> bool {
+        matches!(self, Self::TpmPassword | Self::Password)
+    }
+
+    /// Whether the slot names a server's or an organization's key.
+    pub(super) const fn has_recipient(self) -> bool {
+        matches!(self, Self::TpmNetwork | Self::Escrow)
+    }
+
+    pub(super) const fn uses_tpm(self) -> bool {
         matches!(self, Self::TpmPassword | Self::TpmNetwork)
     }
 }
@@ -128,7 +137,12 @@ impl Record {
         self.flags & !REQUIRED == 0
             && self.group == 0
             && self.threshold == 0
-            && (kind != Kind::ReleaseSeen || ReleaseSeen::decode(&self.body).is_some())
+            && match kind {
+                Kind::ReleaseSeen => ReleaseSeen::decode(&self.body).is_some(),
+                Kind::SlotAuth | Kind::LockoutAuth => slots::is_kept(&self.body),
+                Kind::Boot | Kind::Writer | Kind::Mode | Kind::WriterKey | Kind::TpmProfile => true,
+                slot => slots::Body::decode(slot, &self.body).is_some(),
+            }
     }
 }
 
@@ -171,38 +185,40 @@ pub(super) fn encode(records: &[Record]) -> Option<Vec<u8>> {
 /// Checks what the slots and records say against each other. The auth value of
 /// a slot may be about one of a kind this release does not know.
 pub(super) fn check(records: &[Record], next_slot: u32) -> Result<(), Refused> {
-    let mut slots = Vec::new();
+    let mut ids = Vec::new();
     let mut unknown = Vec::new();
     let mut others = Vec::new();
-    let mut with_tpm = 0_usize;
+    let mut bits = Vec::new();
     for record in records {
         match record.known() {
             None if record.flags & REQUIRED != 0 => return Err(Refused::Unsupported),
             None => unknown.push(record.id),
             Some(kind) if kind.is_slot() => {
-                slots.push(record.id);
-                with_tpm = with_tpm.saturating_add(usize::from(kind.uses_tpm()));
+                ids.push(record.id);
+                let body = slots::Body::decode(kind, &record.body);
+                bits.extend(body.and_then(|body| body.revocation_bit()));
             }
             Some(kind) => others.push((kind, record.id)),
         }
     }
-    slots.sort_unstable();
+    ids.sort_unstable();
     unknown.sort_unstable();
     others.sort_unstable();
-    let about_a_slot = |id: &u32| {
-        *id != 0 && (slots.binary_search(id).is_ok() || unknown.binary_search(id).is_ok())
-    };
+    bits.sort_unstable();
+    let about_a_slot =
+        |id: &u32| *id != 0 && (ids.binary_search(id).is_ok() || unknown.binary_search(id).is_ok());
     let valid = records.iter().all(|record| record.id < next_slot)
         && records.iter().all(Record::is_well_formed)
         && next_slot != 0
-        && slots.first() != Some(&0)
+        && ids.first() != Some(&0)
         && others.iter().all(|(kind, id)| match kind {
             Kind::SlotAuth => about_a_slot(id),
             _ => *id == 0,
         })
-        && !has_repeats(&slots)
+        && !has_repeats(&ids)
         && !has_repeats(&others)
-        && with_tpm <= MAX_TPM_SLOTS;
+        && !has_repeats(&bits)
+        && bits.len() <= MAX_TPM_SLOTS;
     if valid { Ok(()) } else { Err(Refused::Invalid) }
 }
 

@@ -164,7 +164,9 @@ the header must protect. Both start with the same 16 bytes:
 - A slot or record of an unknown kind or version is skipped, and kept byte
   for byte when the header is written again, so a later kind needs no new
   format and returning to the previous release loses nothing. One with the
-  required flag is refused instead, and the volume with it.
+  required flag is refused instead, and the volume with it. A later kind or
+  version of slot with a bit in the revocation index sets that flag, since a
+  release that skips the slot could give its bit to another.
 - At most 48 slots with the TPM (kinds 1 and 4) exist at once, so that all of
   them always fit in one [revocation index](#revoking-a-slot) with room for
   changes. Other slots are limited only by the size of the area.
@@ -329,7 +331,8 @@ rewrite it, so the guarantee is the TPM's index once it has risen.
 
 An attacker who kept a copy of an older header could bring back a slot that
 was removed or a password that was changed. Each TPM slot's object therefore
-also needs one bit of a set-only TPM index (`TPM_NT_BITS`) to be clear.
+also needs one bit of a set-only TPM index (`TPM_NT_BITS`) to be clear. No two
+slots of a header have the same bit; a header where they do is refused.
 
 - Removing or replacing a slot writes the header without it and with its bit
   added to the bits of record 12, flushes, and then sets the bit in the TPM.
