@@ -209,7 +209,10 @@ kernel stack of the next thread on every switch.
   two segments may share a page, and the `R_X86_64_RELATIVE` relocations are
   applied for the chosen base; any other relocation, a relocation outside
   writable data, or a table of relocations the loaders do not apply (`DT_REL`,
-  `DT_JMPREL`, `DT_RELR` or relocations of code) is refused.
+  `DT_JMPREL`, `DT_RELR` or relocations of code) is refused. The data they
+  change is then made read only where the image asks for it
+  (`PT_GNU_RELRO`), so neither the program nor a system call it makes can
+  write it.
 - **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), drawn from the kernel's `ChaCha20` pool,
   which `RDSEED`, `RDRAND` and credited TSC jitter seed and each process start
@@ -433,5 +436,4 @@ not a longer check. Nothing counts the CPUs each process ran on: the
 migrations follow from the shared queue, not from a measurement.
 
 Not done yet: user processes do not save FPU or SSE state (nothing uses it
-yet), a process that never exits keeps its thread, and a program's read-only
-data after relocation stays writable.
+yet), and a process that never exits keeps its thread.

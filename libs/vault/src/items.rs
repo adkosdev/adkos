@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use crate::account::{BAD_NAME, Failure, ROOT, Store, TAMPERED, valid};
 use crate::keyring::Keyring;
-use crate::{FILE_RANDOM, open_file, seal_file};
+use crate::{FILE_RANDOM, Secret, open_file, seal_file};
 
 /// The longest text an item holds, small enough that one reply carries it.
 pub const MAX_ITEM: usize = 256;
@@ -38,7 +38,7 @@ pub fn store(
     keys: &Keyring,
     (name, item): (&str, &str),
     (text, class): (&[u8], u8),
-    random: impl FnOnce() -> Result<[u8; FILE_RANDOM], Failure>,
+    random: impl FnOnce() -> Result<Secret<[u8; FILE_RANDOM]>, Failure>,
 ) -> Result<usize, Failure> {
     let path = path(name, item)?;
     if text.len() > MAX_ITEM {
@@ -47,7 +47,7 @@ pub fn store(
     let key = keys.class_key(name, class)?;
     let sealed = [
         &[class][..],
-        &seal_file(key.expose(), item, &random()?, text),
+        &seal_file(key.expose(), item, random()?.expose(), text),
     ]
     .concat();
     files.write(&path, &sealed)?;
@@ -61,12 +61,12 @@ pub fn load(
     files: &impl Store,
     keys: &Keyring,
     (name, item): (&str, &str),
-) -> Result<(u8, Vec<u8>), Failure> {
+) -> Result<(u8, Secret<Vec<u8>>), Failure> {
     let sealed = files.read(&path(name, item)?)?;
     let (&class, sealed) = sealed.split_first().ok_or(TAMPERED)?;
     let key = keys.class_key(name, class)?;
-    let text = open_file(key.expose(), item, sealed).ok_or(TAMPERED)?;
-    if text.len() > MAX_ITEM {
+    let text = Secret::new(open_file(key.expose(), item, sealed).ok_or(TAMPERED)?);
+    if text.expose().len() > MAX_ITEM {
         return Err(TOO_LARGE);
     }
     Ok((class, text))
@@ -79,21 +79,25 @@ pub fn write_at(
     keys: &Keyring,
     (name, item): (&str, &str),
     (offset, bytes): (usize, &[u8]),
-    random: impl FnOnce() -> Result<[u8; FILE_RANDOM], Failure>,
+    random: impl FnOnce() -> Result<Secret<[u8; FILE_RANDOM]>, Failure>,
 ) -> Result<usize, Failure> {
-    let (class, mut text) = load(files, keys, (name, item))?;
-    if offset > text.len() {
+    let (class, old) = load(files, keys, (name, item))?;
+    if offset > old.expose().len() {
         return Err(PAST_THE_END);
     }
     let end = offset.checked_add(bytes.len()).ok_or(TOO_LARGE)?;
     if end > MAX_ITEM {
         return Err(TOO_LARGE);
     }
-    text.resize(text.len().max(end), 0);
-    text.get_mut(offset..end)
+    let mut text = Secret::new(alloc::vec![0; old.expose().len().max(end)]);
+    for (byte, kept) in text.expose_mut().iter_mut().zip(old.expose()) {
+        *byte = *kept;
+    }
+    text.expose_mut()
+        .get_mut(offset..end)
         .ok_or(TOO_LARGE)?
         .copy_from_slice(bytes);
-    store(files, keys, (name, item), (&text, class), random)
+    store(files, keys, (name, item), (text.expose(), class), random)
 }
 
 #[cfg(test)]

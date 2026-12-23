@@ -37,7 +37,7 @@ enum Keys {
 
 /// A line of at most [`MAX_LINE`] bytes. Every byte past `len` is zero, so
 /// that copying or wiping a line never keeps text that was deleted.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 struct Line {
     bytes: [u8; MAX_LINE],
     len: usize,
@@ -86,7 +86,6 @@ impl Line {
 }
 
 /// The lines typed before, newest first.
-#[derive(Debug)]
 struct History {
     lines: [Line; HISTORY],
     kept: usize,
@@ -114,7 +113,10 @@ impl History {
 }
 
 /// A line being typed, with the cursor inside it.
-#[derive(Debug)]
+#[expect(
+    missing_debug_implementations,
+    reason = "it holds typed passwords, which are never printed"
+)]
 pub struct Editor {
     line: Line,
     cursor: usize,
