@@ -3,6 +3,7 @@ use Space::{Io, Memory};
 
 use super::*;
 
+const MULTIFUNCTION: u32 = 0x80 << 16;
 const PORT: u16 = 0x00e0;
 const CARD: u16 = 0x0100;
 const CARD_REGISTERS: u64 = 0xfe00_0000;

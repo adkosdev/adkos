@@ -17,6 +17,7 @@
 )]
 
 use adkos_bootinfo::unlisted_register;
+use adkos_pci::registers::{Bar, multifunction};
 use adkos_pci::{Placement, Space};
 
 use crate::pci::Config;
@@ -28,10 +29,7 @@ const CLASS: u8 = 0x08;
 const HEADER_TYPE: u8 = 0x0c;
 const BAR: u8 = 0x10;
 const ABSENT: u32 = 0xffff;
-const MULTIFUNCTION: u32 = 0x80 << 16;
 const MEMORY_SPACE: u32 = 1 << 1;
-const IO_BAR: u32 = 1;
-const BAR_64: u32 = 0b100;
 const XHCI: u32 = 0x0c_03_30;
 const EHCI: u32 = 0x0c_03_20;
 const XHCI_PARAMETERS: u64 = 0x10;
@@ -116,21 +114,21 @@ impl Registers<'_> {
 fn present(pci: &Config, source: u16) -> bool {
     let first = source & !0x7;
     pci.read(source, 0) & 0xffff != ABSENT
-        && (first == source || pci.read(first, HEADER_TYPE) & MULTIFUNCTION != 0)
+        && (first == source || multifunction(pci.read(first, HEADER_TYPE)))
 }
 
 /// The address of a function's registers in its first memory BAR, if it decodes memory.
 fn first_memory_bar(pci: &Config, source: u16) -> Option<u64> {
-    let low = pci.read(source, BAR);
-    if pci.read(source, COMMAND) & MEMORY_SPACE == 0 || low & IO_BAR != 0 {
+    let low = Bar(pci.read(source, BAR));
+    if pci.read(source, COMMAND) & MEMORY_SPACE == 0 || low.is_io() {
         return None;
     }
-    let high = if low & 0b110 == BAR_64 {
+    let high = if low.is_wide() {
         pci.read(source, BAR.saturating_add(4))
     } else {
         0
     };
-    let base = u64::from(high) << 32 | u64::from(low & !0xf);
+    let base = low.memory(high);
     (base != 0).then_some(base)
 }
 

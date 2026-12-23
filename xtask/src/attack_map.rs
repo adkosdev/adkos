@@ -202,6 +202,7 @@ const STARTING_PENDING: &[&str] = &[
     "core/src/screen.rs",
     "core/src/user.rs",
     "kernel/src/lib.rs",
+    "kernel/src/topology.rs",
     "libs/adkos/src/app.rs",
     "libs/adkos/src/file.rs",
     "libs/adkos/src/input.rs",

@@ -214,11 +214,11 @@ fn only_one_device_of_a_group_is_alone() {
     assert!(!devices(&clash, &[0x0100], &[]).alone(0x0100, &[]));
 }
 
-/// Extended configuration space with a capability of ID 1 at 0x100 and ACS at 0x140 offering
+/// Extended configuration space with a capability of ID 0x10d at 0x100 and ACS at 0x140 offering
 /// `offered`, whose control word starts at `control`.
 fn acs_space(offered: u32, control: u32) -> std::collections::HashMap<u16, u32> {
     std::collections::HashMap::from([
-        (0x100, 0x140 << 20 | 1),
+        (0x100, 0x140 << 20 | 0x010d),
         (0x140, 0x0d),
         (0x144, control << 16 | offered),
     ])
