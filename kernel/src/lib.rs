@@ -796,8 +796,8 @@ const AHCI_BAR: u8 = 0x24;
 /// The devices to drive, the number of disks and whether there is a network
 /// card. Test mode relaxes the DMA rules; it and a closed boot serve no
 /// disk, and turn the decoding and bus mastering of each one off, but for
-/// `NVMe` and AHCI disks, whose driver in test mode only shows the IOMMU
-/// blocking its DMA and never reads the disk.
+/// the disks whose driver in test mode only shows the IOMMU blocking its
+/// DMA and never reads the disk ([`proves_its_dma_blocked`]).
 fn drivable(
     platform: &mut impl Platform,
     functions: &[process::Pci],
@@ -812,8 +812,7 @@ fn drivable(
         return (hardware, blocks, net);
     }
     let stays_off = |entry: &Driven| {
-        is_disk(entry.0)
-            && !(mode == Mode::SelfTest && [NVME_CLASS, AHCI_CLASS].contains(&entry.2.class))
+        is_disk(entry.0) && !(mode == Mode::SelfTest && proves_its_dma_blocked(&entry.2))
     };
     for (id, _, pci) in hardware.iter().filter(|entry| stays_off(entry)) {
         pci::allow_dma(platform, pci, false);
@@ -822,6 +821,12 @@ fn drivable(
     }
     hardware.retain(|entry| !stays_off(entry));
     (hardware, 0, net)
+}
+
+/// Whether the driver of disk `pci` knows test mode's flag: `nvme`, `ahci`
+/// and the virtio `block` driver.
+fn proves_its_dma_blocked(pci: &process::Pci) -> bool {
+    [NVME_CLASS, AHCI_CLASS].contains(&pci.class) || pci.vendor == VIRTIO
 }
 
 /// The process ids of the `xhci` drivers, one per USB controller.
@@ -2387,21 +2392,21 @@ mod tests {
     }
 
     #[test]
-    fn test_mode_leaves_every_disk_off() {
+    fn a_closed_boot_leaves_every_disk_off_and_test_mode_serves_none() {
         let command = 0x8000_1004;
-        for (mode, decoding) in [(Mode::Normal, 2), (Mode::SelfTest, 0), (Mode::Closed, 0)] {
+        for (mode, decoding) in [(Mode::Normal, 2), (Mode::SelfTest, 2), (Mode::Closed, 0)] {
             let mut platform = FakePlatform::new();
             let disk = virtio_disk(&mut platform, 2, 0xfeb0_0000, true);
             let claims = &mut pci::Claims::new(&[], Vec::new());
             let (driven, blocks, _) = drivable(&mut platform, &[disk], claims, mode);
-            let disks = usize::from(mode == Mode::Normal);
-            assert_eq!((driven.len(), blocks), (disks, disks));
+            assert_eq!(driven.len(), usize::from(mode != Mode::Closed));
+            assert_eq!(blocks, usize::from(mode == Mode::Normal));
             assert_eq!(platform.config[&command], decoding);
             assert_eq!(platform.dma == DmaRules::Relaxed, mode == Mode::SelfTest);
             let off = platform
                 .console
                 .contains("adkos: driver block for 00:02.0 off");
-            assert_eq!(off, mode != Mode::Normal);
+            assert_eq!(off, mode == Mode::Closed);
         }
     }
 

@@ -8,7 +8,7 @@
 use adkos_user::{
     Dma, Error, Patience,
     block::{self, Bus, Identity, SERIAL},
-    pause,
+    blocked_dma, driver, pause,
     virtio::{DEVICE_WRITES, Device, NEXT, Queue},
 };
 
@@ -132,7 +132,85 @@ impl Disk {
     }
 }
 
+/// Test mode's device: one `GET_ID` request, which moves no disk data, its
+/// header and serial in the driver's memory and its status byte at
+/// [`driver::STRAY`]. The stray DMA is that byte, so even an IOMMU that let
+/// it through would get one byte written in the first MiB.
+struct Stray {
+    device: Device,
+    buffer: Dma,
+    queue: Option<Queue>,
+}
+
+impl driver::StrayDma for Stray {
+    /// Resets the device and sets up its first queue with the request,
+    /// in a ring of its own each time, without offering it yet.
+    fn reset(&mut self) -> Result<(), Error> {
+        self.queue = None;
+        self.device.begin(0)?;
+        let mut queue = Queue::open(&mut self.device, MEMORY, 0, false)?;
+        let mut header = [0; 16];
+        header[..4].copy_from_slice(&GET_ID.to_le_bytes());
+        let (header_at, data_at) = (self.buffer.bus(HEADER)?, self.buffer.bus(DATA)?);
+        let ready = self.buffer.write(HEADER, &header)
+            && queue.describe(0, header_at, 16, NEXT)
+            && queue.describe(1, data_at, 20, NEXT | DEVICE_WRITES)
+            && queue.describe(2, driver::STRAY, 1, DEVICE_WRITES);
+        if !ready {
+            return Err(Error::BadAddress);
+        }
+        self.device.ready();
+        self.queue = Some(queue);
+        Ok(())
+    }
+
+    fn stray(&mut self) {
+        if let Some(queue) = &mut self.queue {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a request not offered shows as no blocked DMA"
+            )]
+            let _ = queue.offer(&mut self.device, 0);
+        }
+    }
+
+    fn stop(&mut self) {
+        self.queue = None;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the device is given up whether or not it resets in time"
+        )]
+        let _ = self.device.reset();
+    }
+
+    fn blocked(&mut self) -> Result<Option<u64>, Error> {
+        blocked_dma(MEMORY)
+    }
+}
+
+/// Test mode: says whether the IOMMU blocked the device's stray DMA, and
+/// leaves the device reset; it reads no sector.
+fn prove_blocked_dma() -> u64 {
+    let opened = Device::open(DEVICE, CONFIG).and_then(|device| {
+        let buffer = Dma::allocate(MEMORY, 2)?;
+        Ok(Stray {
+            device,
+            buffer,
+            queue: None,
+        })
+    });
+    let Ok(mut stray) = opened else {
+        return 1;
+    };
+    let blocked = driver::prove_blocked_dma(&mut stray);
+    driver::say_blocked(CONSOLE, "block", blocked);
+    0
+}
+
 fn main(argument: u64) -> u64 {
+    if argument & driver::TEST_MODE != 0 {
+        return prove_blocked_dma();
+    }
     let Ok(mut disk) = Disk::open(argument == 1) else {
         return 1;
     };

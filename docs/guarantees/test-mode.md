@@ -2,11 +2,11 @@
 
 Part of the [guarantees](../guarantees.md).
 
-- Test mode starts no `files` or `users` and serves no disk, turns every
-  disk off but NVMe and AHCI ones, and its shell waits for the report; a normal boot
-  starts them:
+- Test mode starts no `files` or `users` and serves no disk, and its shell
+  waits for the report; a normal boot starts them, and a closed boot turns
+  every disk off:
   `kernel/src/lib.rs::test_mode_starts_no_files_or_users`,
-  `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
+  `kernel/src/lib.rs::a_closed_boot_leaves_every_disk_off_and_test_mode_serves_none`,
   `scenario shows_every_check_in_selftest`.
 - Test mode sends the TPM only commands that read, the reads of the EK
   certificate included, and reports whether that certificate chains to
@@ -15,13 +15,14 @@ Part of the [guarantees](../guarantees.md).
   `libs/tpm/src/tests.rs::a_report_asks_only_questions_that_read`,
   `libs/tpm/src/genuine/tests.rs::a_certificate_tells_its_point_and_its_issuer`,
   `scenario reads_the_tpm_in_test_mode`.
-- In test mode `xhci`, `nvme` and `ahci` show the IOMMU blocking a DMA of
-  their controller at an address no domain maps; `nvme` and `ahci` start
-  only for that, and make it with what the controller writes back for one
-  command that moves no data (`GET FEATURES`, `CHECK POWER MODE`), so
-  nothing touches the disk, which stays unchanged; a controller
-  no IOMMU serves, or whose IOMMU the kernel's probe saw let a stray DMA
-  through, is never even reset;
+- In test mode `xhci`, `nvme`, `ahci` and the virtio `block` show the
+  IOMMU blocking a DMA of their device at an address no domain maps; the
+  disk drivers start only for that, and make it with what the device writes
+  back for one command that moves no disk data (`GET FEATURES`,
+  `CHECK POWER MODE`, `VIRTIO_BLK_T_GET_ID`), so nothing touches the disk,
+  which stays unchanged; a device no IOMMU serves, whose DMA goes around
+  it, or whose IOMMU the kernel's probe saw let a stray DMA through, is
+  never even reset;
   the report counts, for each kind of driver that tries, those that showed
   it:
   `user/src/driver.rs::a_device_that_keeps_faulting_is_never_sent`,
@@ -33,7 +34,9 @@ Part of the [guarantees](../guarantees.md).
   `scenario proves_nvme_dma_blocked_in_test_mode`,
   `scenario sends_no_stray_nvme_dma_without_an_iommu_in_test_mode`,
   `scenario proves_ahci_dma_blocked_in_test_mode`,
-  `scenario sends_no_stray_ahci_dma_without_an_iommu_in_test_mode`.
+  `scenario sends_no_stray_ahci_dma_without_an_iommu_in_test_mode`,
+  `scenario proves_virtio_dma_blocked_in_test_mode`,
+  `scenario sends_no_stray_virtio_dma_around_the_iommu_in_test_mode`.
 - Apart from the `no-iommu` install mode ([Install modes](install-modes.md)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its

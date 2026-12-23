@@ -106,8 +106,8 @@ counter, and its
 counts, for each kind of driver that tries the proof (one of its drivers
 says `iommu blocked-dma=`), how many of those the kernel started saw the
 IOMMU block the DMA they were told to make outside their memory, as
-`xhci 1/2`, and names the kinds none of which said `yes` (only `xhci`,
-`nvme` and `ahci` try one yet);
+`xhci 1/2`, and names the kinds none of which said `yes` (`xhci`,
+`nvme`, `ahci` and the virtio `block` try one);
 `boot-log` is computed when the TPM event log replays to the PCRs, and
 otherwise gives the `replay` or `event-log` value that stopped it;
 `interrupts` and `cpu` are only read, since no forged interrupt is sent and
@@ -280,15 +280,25 @@ starts the FIS receive engine and, once the disk is idle, the port and the
 command, so the stray DMA is the FIS the controller writes there (QEMU's
 controller already tries when the receive engine starts); even an IOMMU
 that let it through would get at most 256 bytes written in the first MiB.
-It says `untested` when no port has a disk. virtio disks stay off in test
-mode. The `proves_nvme_dma_blocked_in_test_mode` scenario boots test mode
+It says `untested` when no port has a disk. The virtio `block` driver does
+the same with one `VIRTIO_BLK_T_GET_ID` request, which moves no disk data:
+it resets the device, sets up its first queue in its own memory with the
+request's header and serial number there and its status byte at that
+address, and offers it, so the stray DMA is that byte; even an IOMMU that
+let it through would get one byte written in the first MiB. The kernel
+answers `blocked_dma` as if no IOMMU served a virtio device whose DMA goes
+around it, so that one is never sent there and says `untested`, though
+test mode gives it DMA. The `proves_nvme_dma_blocked_in_test_mode` scenario boots test mode
 with an NVMe disk behind an Intel IOMMU and expects `blocked-dma=yes`, the
 report's `dma` naming `nvme 1/1`, and the disk image unchanged;
 `sends_no_stray_nvme_dma_without_an_iommu_in_test_mode` boots it without an
 IOMMU and expects `blocked-dma=untested` and the disk unchanged;
 `proves_ahci_dma_blocked_in_test_mode` and
 `sends_no_stray_ahci_dma_without_an_iommu_in_test_mode` do the same with a
-SATA disk.
+SATA disk, and `proves_virtio_dma_blocked_in_test_mode` and
+`sends_no_stray_virtio_dma_around_the_iommu_in_test_mode` with virtio disks
+whose DMA goes through the IOMMU (`block 2/2`, the ESP and the scratch disk)
+and around it.
 
 The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`
