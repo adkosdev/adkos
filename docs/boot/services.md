@@ -51,9 +51,11 @@ the superblock. An operation refused before it writes changes nothing on
 disk. After a failed write or flush, the next read or change of the volume
 first recovers it as a mount would: it drops what it holds in memory and
 replays the journal, so the operation that failed (and answered `Device`)
-lands whole or not at all, and the volume serves again once the disk does.
-While the disk keeps failing, every read and change answers `Device` (see
-Known debt). A sealed volume recovers only to the superblock in force before
+lands whole or not at all. While the disk refuses writes the volume is read
+only: a commit that reached the journal but not its place is held in memory,
+where reads find it, and every change answers `Device` until one gets the held
+blocks written. While the disk refuses reads, they answer `Device` too, and a
+volume whose journal cannot be replayed does not mount. A sealed volume recovers only to the superblock in force before
 that commit or the one it wrote: a disk that serves an older genuine volume
 after a failed write is refused as corrupt until the next mount, so a write
 error cannot roll the volume back.

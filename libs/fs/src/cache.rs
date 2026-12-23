@@ -5,7 +5,7 @@
 //!
 //! Attack: `fuzz fs_image`, `fuzz serve_file`
 
-use super::{BLOCK, BLOCK_BYTES, Device, Error, Fs, PAGE_BLOCKS, PAGES, Page, Result};
+use super::{BLOCK, BLOCK_BYTES, Device, Error, Fs, Health, PAGE_BLOCKS, PAGES, Page, Result};
 
 const PAGE_SPAN: u64 = PAGE_BLOCKS as u64;
 
@@ -42,11 +42,15 @@ impl<D: Device> Fs<D> {
         Ok(())
     }
 
-    /// Reads `block` through the page cache, unchecked; true when the block
-    /// is in the cache.
+    /// Reads `block` through the page cache, unchecked, or from the blocks
+    /// held until the disk takes them; true when the block is in the cache.
     pub(crate) fn raw_get(&mut self, block: u64, data: &mut [u8; BLOCK]) -> Result<bool> {
         if block >= self.blocks {
             return Err(Error::Device);
+        }
+        if let Some(held) = self.held.get(&block) {
+            *data = *held;
+            return Ok(false);
         }
         let first = page_start(block);
         let slot = page(&mut self.cache, block);
@@ -92,7 +96,7 @@ impl<D: Device> Fs<D> {
         if self.device.flush() {
             Ok(())
         } else {
-            self.failed = true;
+            self.health = Health::Failed;
             Err(Error::Device)
         }
     }

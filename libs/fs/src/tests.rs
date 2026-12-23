@@ -1618,28 +1618,149 @@ fn a_failed_write_cannot_roll_a_sealed_volume_back() {
     assert_eq!(fs.epoch(), Some(7));
 }
 
-/// While the disk keeps failing its writes, every change answers `Device`
-/// and no read finds damage, and the volume serves again once the disk
-/// does.
-#[test]
-fn a_disk_that_keeps_failing_keeps_the_volume_failed() {
+/// A disk that takes `takes` more writes and flushes and then refuses them
+/// all until it is told otherwise, and counts those it refused.
+struct Refusing {
+    disk: Disk,
+    takes: usize,
+    refused: usize,
+}
+
+impl Refusing {
+    fn refuses(&mut self) -> bool {
+        let Some(left) = self.takes.checked_sub(1) else {
+            self.refused = self.refused.checked_add(1).unwrap();
+            return true;
+        };
+        self.takes = left;
+        false
+    }
+}
+
+impl Device for &mut Refusing {
+    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
+        (&mut self.disk).read(block, data)
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        !self.refuses() && (&mut self.disk).write(block, data)
+    }
+
+    fn flush(&mut self) -> bool {
+        !self.refuses() && (&mut self.disk).flush()
+    }
+}
+
+/// What `/f` holds, or `None` when there is no such file.
+fn read_f_now(fs: &mut Fs<&mut Refusing>) -> Option<Vec<u8>> {
+    let (file, _, size) = match fs.lookup("/f") {
+        Ok(found) => found,
+        Err(error) => {
+            assert_eq!(error, Error::NotFound);
+            return None;
+        }
+    };
+    let mut data = std::vec![0; usize::try_from(size).unwrap()];
+    fs.read(file, 0, &mut data).unwrap();
+    Some(data)
+}
+
+fn mount_refusing(disk: &mut Refusing, sealed: bool) -> Result<Fs<&mut Refusing>, Error> {
+    if sealed {
+        Fs::mount_sealed(disk, SEAL)
+    } else {
+        Fs::mount(disk)
+    }
+}
+
+/// A disk that from any step of `change` on refuses writes and flushes
+/// leaves the volume read only: `/f` reads as before the change or as
+/// after it, reads write nothing, and every change answers `Device`. Once
+/// the disk takes writes again so does the volume, and it mounts as the
+/// session left it.
+fn a_disk_that_refuses_writes_leaves_the_volume_read_only(
+    sealed: bool,
+    after: Option<&[u8]>,
+    change: fn(&mut Fs<&mut Refusing>) -> Result<(), Error>,
+) {
     let mut base = disk(1024);
-    let mut fs = Fs::format_sealed(&mut base, 1024, [1; 16], SEAL).unwrap();
+    let mut fs = if sealed {
+        Fs::format_sealed(&mut base, 1024, [1; 16], SEAL).unwrap()
+    } else {
+        Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap()
+    };
     let file = fs.create("/f", Kind::File).unwrap();
     fs.write(file, &counting()).unwrap();
     drop(fs);
-    let mut fs = Fs::mount_sealed(&mut base, SEAL).unwrap();
-    fs.device_mut().writes_left = Some(6);
-    assert_eq!(fs.write_at(file, 0, &[8; 3000]), Err(Error::Device));
-    for _ in 0..3 {
-        assert_ne!(fs.lookup("/f").err(), Some(Error::Corrupt));
-        assert_eq!(fs.write_at(file, 0, &[9; 3000]), Err(Error::Device));
+    let (mut old, mut new) = (false, false);
+    for takes in (0..).step_by(scaled(1, 7)) {
+        assert!(takes < 1000, "sealed={sealed}: the change never ends");
+        let mut refusing = Refusing {
+            disk: base.clone(),
+            takes,
+            refused: 0,
+        };
+        let mut fs = mount_refusing(&mut refusing, sealed).unwrap();
+        if change(&mut fs).is_ok() {
+            break;
+        }
+        let seen = read_f_now(&mut fs);
+        if seen.as_deref() == Some(&counting()[..]) {
+            old = true;
+        } else {
+            assert_eq!(seen.as_deref(), after, "sealed={sealed} takes={takes}");
+            new = true;
+        }
+        let refused = fs.device_mut().refused;
+        assert_eq!(read_f_now(&mut fs), seen);
+        assert_eq!(fs.device_mut().refused, refused, "a read wrote");
+        for _ in 0..2 {
+            assert_eq!(fs.create("/g", Kind::File), Err(Error::Device));
+            assert_eq!(read_f_now(&mut fs), seen);
+        }
+        fs.device_mut().takes = usize::MAX;
+        fs.create("/g", Kind::File).unwrap();
+        assert_eq!(read_f_now(&mut fs), seen);
+        assert_eq!(fs.orphans(), Ok(0));
+        drop(fs);
+        let mut fs = mount_refusing(&mut refusing, sealed).unwrap();
+        assert!(!fs.recovered(), "the journal was left behind");
+        assert_eq!(read_f_now(&mut fs), seen);
+        assert!(fs.lookup("/g").is_ok());
     }
-    fs.device_mut().writes_left = None;
-    fs.write_at(file, 0, &[9; 3000]).unwrap();
-    let mut data = std::vec![0; 3000];
-    fs.read(file, 0, &mut data).unwrap();
-    assert_eq!(data, [9; 3000]);
+    assert!(old && new, "sealed={sealed}: old={old} new={new}");
+}
+
+#[test]
+fn a_disk_that_refuses_writes_during_a_write_leaves_the_volume_read_only() {
+    for sealed in [false, true] {
+        a_disk_that_refuses_writes_leaves_the_volume_read_only(sealed, Some(&[8; 3000]), |fs| {
+            let (file, _, _) = fs.lookup("/f")?;
+            fs.write_at(file, 0, &[8; 3000]).map(drop)
+        });
+    }
+}
+
+#[test]
+fn a_disk_that_refuses_writes_during_a_removal_leaves_the_volume_read_only() {
+    for sealed in [false, true] {
+        a_disk_that_refuses_writes_leaves_the_volume_read_only(sealed, None, |fs| fs.remove("/f"));
+    }
+}
+
+/// A volume whose journal holds a commit the disk will not take home does
+/// not mount.
+#[test]
+fn a_disk_that_refuses_the_replay_does_not_mount() {
+    let mut refusing = Refusing {
+        disk: uncleared_journal(),
+        takes: 0,
+        refused: 0,
+    };
+    let mounted = mount_refusing(&mut refusing, true).map(drop);
+    assert_eq!(mounted, Err(Error::Device));
+    refusing.takes = usize::MAX;
+    assert!(mount_refusing(&mut refusing, true).unwrap().recovered());
 }
 
 /// A device that, after a failed write, serves an older image of a sealed

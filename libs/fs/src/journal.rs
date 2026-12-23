@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 
 use super::{
-    BLOCK, DESCRIPTOR, DESCRIPTOR_HEADER, DESCRIPTORS, Device, Error, Fs, JOURNAL_START,
+    BLOCK, DESCRIPTOR, DESCRIPTOR_HEADER, DESCRIPTORS, Device, Error, Fs, Health, JOURNAL_START,
     MAX_TRANSACTION, Result, word,
 };
 
@@ -20,6 +20,7 @@ impl<D: Device> Fs<D> {
         work: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
         self.recover_if_failed()?;
+        self.settle_debts()?;
         let result = work(self);
         if result.is_err() {
             self.pending.clear();
@@ -32,6 +33,38 @@ impl<D: Device> Fs<D> {
         result
     }
 
+    /// Finishes what the last recovery left undone because the disk refused
+    /// writes, before the volume changes again.
+    fn settle_debts(&mut self) -> Result<()> {
+        if !self.held.is_empty() {
+            self.land()?;
+        }
+        if self.health != Health::Unreaped {
+            return Ok(());
+        }
+        self.health = Health::Sound;
+        let reaped = self.reap();
+        if reaped.is_err() && self.health == Health::Sound {
+            self.health = Health::Unreaped;
+        }
+        reaped
+    }
+
+    /// Writes the held blocks home and then clears the journal that carries
+    /// them. While the disk refuses, they stay held.
+    fn land(&mut self) -> Result<()> {
+        let held = core::mem::take(&mut self.held);
+        let landed = held.iter().all(|(&at, data)| self.device_write(at, data))
+            && self.device.flush()
+            && self.device_write(JOURNAL_START, &[0; BLOCK]);
+        if landed {
+            Ok(())
+        } else {
+            self.held = held;
+            Err(Error::Device)
+        }
+    }
+
     /// Drops changes that never reached the device, so that reads do not see
     /// them, and marks the volume failed.
     fn discard_pending(&mut self) {
@@ -39,7 +72,7 @@ impl<D: Device> Fs<D> {
         if let Some(seal) = self.seal.as_mut() {
             seal.dirty.clear();
         }
-        self.failed = true;
+        self.health = Health::Failed;
     }
 
     /// Writes the pending blocks through the journal. When sealing them
@@ -84,7 +117,7 @@ impl<D: Device> Fs<D> {
                 Step::Flush => self.device.flush(),
             };
             if !written {
-                self.failed = true;
+                self.health = Health::Failed;
                 self.landing = pending.get(&0).copied();
                 return Err(Error::Device);
             }
@@ -94,6 +127,9 @@ impl<D: Device> Fs<D> {
         Ok(())
     }
 
+    /// Takes the transaction in the journal, if it holds a whole one, and
+    /// writes it home. While the disk refuses those writes the blocks stay
+    /// held, and reads find them there.
     pub(crate) fn replay(&mut self, current: bool) -> Result<()> {
         let mut descriptor = [0; DESCRIPTOR];
         for (part, slot) in descriptor.as_chunks_mut().0.iter_mut().zip(JOURNAL_START..) {
@@ -119,11 +155,6 @@ impl<D: Device> Fs<D> {
         if !self.replayable(&targets, current) {
             return Ok(());
         }
-        for (at, data) in &targets {
-            self.raw_put(*at, data)?;
-        }
-        self.barrier()?;
-        self.raw_put(JOURNAL_START, &[0; BLOCK])?;
         for page in &mut self.cache {
             page.checked.fill(false);
         }
@@ -134,7 +165,8 @@ impl<D: Device> Fs<D> {
             }
         }
         self.recovered = true;
-        Ok(())
+        self.held = targets.into_iter().collect();
+        self.land().or(Ok(()))
     }
 }
 
