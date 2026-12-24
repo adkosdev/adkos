@@ -4,7 +4,17 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
 
 ## Flow
 
-1. The firmware starts `\EFI\BOOT\BOOTX64.EFI` (crate `boot`).
+1. The firmware starts `\EFI\BOOT\BOOTX64.EFI` (crate `boot`). The loader
+   first reserves and clears two pages, at `0x812000` and `0x813000`. OVMF,
+   the firmware of virtual machines, reads from them at every start the
+   memory map, CPU count and images to boot of an IGVM file (its
+   `PcdOvmfIgvmParamBase` and `PcdOvmfIgvmHobBase`), whether or not one is in
+   use; from edk2-stable202511 to 202601 it leaves them to the OS as free
+   memory, and a warm reset keeps RAM, so whatever the OS wrote there would
+   steer or crash the next boot in the firmware (edk2-stable202602 reserves
+   them, as this does). A page the firmware does not hand over as free is
+   left untouched, so a real machine whose RAM there is in use never fails for
+   it; the reservation costs 8 KiB.
 2. The loader reads `\adkos\kernel`, `\adkos\initrd` and
    `\adkos\signature` and refuses to go on unless the signature verifies (see
    "Signed images" below). It then checks the kernel with `libs/elf` (W^X: no

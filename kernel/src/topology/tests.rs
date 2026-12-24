@@ -60,6 +60,15 @@ fn bridges_are_read_with_their_link_and_bad_bus_numbers_are_rejected() {
         "subordinate below secondary"
     );
     assert_eq!(Bridge::read(0x0008, |_| u32::MAX), None);
+    let mut present = config(1, 0x0002_0200, None);
+    let absent = |offset| {
+        if offset == 0 {
+            0x1234_ffff
+        } else {
+            present(offset)
+        }
+    };
+    assert_eq!(Bridge::read(0x0008, absent), None, "no vendor");
     assert_eq!(bridge(0, 3, 4, Link::Express).sources(), 0x0300..=0x04ff);
 }
 

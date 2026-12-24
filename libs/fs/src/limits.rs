@@ -194,7 +194,7 @@ fn journaled(count: usize) -> Sparse {
         .as_chunks_mut()
         .0
         .iter_mut()
-        .zip((1..VOLUME).rev())
+        .zip(VOLUME.strict_sub((DESCRIPTOR / 8) as u64)..VOLUME)
     {
         *home = block.to_le_bytes();
     }

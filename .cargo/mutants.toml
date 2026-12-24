@@ -79,6 +79,8 @@ exclude_re = [
     # disk: the low and high bits of FLBAS's format index share no bit, so
     # joining them with | or ^ gives the same index.
     "^libs/disk/src/nvme\\.rs:\\d+:\\d+: replace \\| with \\^ in namespace_sectors$",
+    # pci: a base address's low half never reaches the bits of its high half.
+    "^libs/pci/src/registers\\.rs:\\d+:29: replace \\| with \\^ in Bar::memory$",
     # vault: a recovery code's two hex digits share no bit.
     "^libs/vault/src/volume\\.rs:\\d+:31: replace \\| with \\^ in parse_code$",
     # secure-boot: a DER tag's class bits and its number, at most 30 in a

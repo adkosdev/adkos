@@ -141,6 +141,25 @@ fn size_memory_rejects_odd_sizes_and_bars_out_of_range() {
     assert_eq!(last.config[&at(&pci, 0x04)], 0);
 }
 
+#[test]
+fn a_bridge_an_iommu_and_a_host_bridge_give_no_ranges() {
+    let pci = function(0, 4, 0);
+    let ranges = |class, header: u32| {
+        let empty = [0x04, 0x14, 0x18, 0x1c, 0x20, 0x24, 0x30].map(|offset| (pci, offset, 0, 0));
+        let filled = [
+            (pci, 0x0c, header << 16, 0),
+            (pci, 0x10, 0xfebd_0000, 0xffff_f000),
+        ];
+        let mut config = config_space(&[&empty[..], &filled[..]].concat());
+        pci::ranges(&mut config, &process::Pci { class, ..pci })
+    };
+    let decoded = [(pci::Space::Memory, 0xfebd_0000, 0x1000)];
+    assert_eq!(ranges(0x0200, 0x80), decoded);
+    for (class, header) in [(0x0604, 1), (0x0806, 0), (0x0600, 0)] {
+        assert_eq!(ranges(class, header), [], "{class:04x}");
+    }
+}
+
 /// Every size a BAR and an expansion ROM can report, from the smallest the
 /// register allows to the largest.
 #[test]

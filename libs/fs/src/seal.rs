@@ -420,21 +420,22 @@ impl<D: Device> Fs<D> {
         }
     }
 
-    /// Whether a journaled transaction may be replayed on a sealed volume:
-    /// it carries a genuine superblock that follows the one in force, or is
-    /// the one in force when its own homes already landed, and the digest
-    /// in it matches every other block.
+    /// Whether a journaled transaction may be replayed. A commit journals its
+    /// blocks in order, each once; anything else did not come from a commit.
     ///
-    /// A commit journals its blocks in order, each once, the superblock first;
-    /// anything else did not come from a commit. The geometry in the journaled
-    /// superblock must match the one read at mount, which may come from a
-    /// damaged block 0, before anything is written back.
+    /// On a sealed volume the first is a genuine superblock that follows the
+    /// one in force, or is the one in force when its own homes already landed,
+    /// and the digest in it matches every other block. Its geometry must match
+    /// the one read at mount, which may come from a damaged block 0, before
+    /// anything is written back.
     pub(crate) fn replayable(&self, blocks: &[(u64, [u8; BLOCK])], current: bool) -> bool {
+        if !blocks.is_sorted_by(|before, after| before.0 < after.0) {
+            return false;
+        }
         let Some(seal) = &self.seal else {
             return true;
         };
-        let ordered = blocks.is_sorted_by(|before, after| before.0 < after.0);
-        let Some((0, first)) = blocks.first().filter(|_| ordered) else {
+        let Some((0, first)) = blocks.first() else {
             return false;
         };
         let same = first[superblock::GEOMETRY] == seal.first[superblock::GEOMETRY];

@@ -152,6 +152,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "keeps_the_firmware_parameters_from_the_system",
+        keeps_the_firmware_parameters_from_the_system,
+    ),
+    (
         "keeps_users_encrypted_with_a_tpm",
         keeps_users_encrypted_with_a_tpm,
     ),
@@ -1012,6 +1016,44 @@ pub fn boots_after_a_reset(machine: Machine, hardware: &str, after: Duration) ->
             session.reset()
         },
     )
+}
+
+/// The two pages OVMF (edk2-stable202511 to 202601) reads at every start for
+/// the memory map, CPU count and images to boot of an IGVM file, whether or
+/// not one is in use, and hands to the system as free RAM. A warm reset keeps
+/// RAM, so bytes the system left there steer or crash the next boot in the
+/// firmware. The number of 64-bit words the two pages hold.
+const FIRMWARE_PARAMETERS: (u64, usize) = (0x81_2000, 2 * 4096 / 8);
+
+/// A pattern some OVMF debug builds (without the IGVM feature, such as
+/// edk2-stable202402 on Ubuntu 24.04) write over all free memory at every
+/// start. It is not a map OVMF would act on, so it stands for a page the
+/// kernel did not touch, beside all zeros.
+const FREE_MEMORY_FILL: u64 = 0x5aa5_5aa5_5aa5_5aa5;
+
+/// The loader reserves and clears [`FIRMWARE_PARAMETERS`] at every start, as
+/// OVMF does from edk2-stable202602, so the kernel never hands those pages to
+/// a program and nothing the system does reaches the next firmware through
+/// them. Boots, resets, and reads them back once the second boot's loader has
+/// run: each page is either zero (the loader cleared it) or the firmware's own
+/// free-memory fill, never the kernel's data. Without the fix, on OVMF that
+/// gives these pages as free RAM (edk2-stable202511 to 202601, which the CI's
+/// nightly runs), the kernel fills them and the check fails; on older OVMF the
+/// firmware's fill masks the difference and the check passes.
+fn keeps_the_firmware_parameters_from_the_system(esp: &Path) -> Result {
+    let (address, words) = FIRMWARE_PARAMETERS;
+    let mut session = Machine::new(esp.to_path_buf())
+        .memory(128)
+        .restarts()
+        .boot()?;
+    session.expect("adkos: hello from the kernel")?;
+    session.reset()?;
+    session.expect("disk locked: type its password or recovery code")?;
+    let untouched = |&word: &u64| word == 0 || word == FREE_MEMORY_FILL;
+    if session.words(address, words)?.iter().all(untouched) {
+        return Ok(());
+    }
+    Err("the kernel used the firmware's parameter pages as free memory".into())
 }
 
 const LOADING_KERNEL: &str = "adkos-boot: loading \\adkos\\kernel";

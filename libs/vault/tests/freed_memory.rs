@@ -132,7 +132,8 @@ fn an_item_frees_no_text_unwiped() {
     assert_eq!(freed.0, 0);
 
     let key = keys.class_key(at.0, UNLOCKED).expect("unlocked");
-    let sealed = seal_file(key.expose(), at.1, &RANDOM, &TEXT.repeat(MAX_ITEM));
+    let too_long = TEXT.repeat(MAX_ITEM / TEXT.len() + 1);
+    let sealed = seal_file(key.expose(), at.1, &RANDOM, &too_long);
     let place = path(at.0, at.1).expect("valid names");
     let stored = [&[UNLOCKED][..], &sealed].concat();
     files.write(&place, &stored).expect("stored");
