@@ -67,7 +67,12 @@ impl Device<'_> {
             return None;
         }
         let (name, support) = self.kind();
-        Some(format!("{name}: {}", support.text()?))
+        let text = support.text()?;
+        Some(if support == Support::Unknown {
+            format!("{name}: {text} ({:06x})", self.class)
+        } else {
+            format!("{name}: {text}")
+        })
     }
 
     /// Its kind, by its class, and what the base offers for it: for a
@@ -137,8 +142,11 @@ pub const fn kind(class: u32) -> (&'static str, Support) {
         0x0104 => ("raid", Support::Capsule),
         0x0107 => ("sas", Support::Capsule),
         0x0106 => ("sata", sata(interface)),
-        0x0108 => ("nvme", nvme(interface)),
-        0x0200 => ("ethernet", ethernet(interface)),
+        0x0108 if interface == 0x02 => ("nvme", Support::Base),
+        0x0108 => ("nvme", Support::Unknown),
+        0x0109 => ("ufs", ufs(interface)),
+        0x0200 if interface == 0x00 => ("ethernet", Support::Capsule),
+        0x0200 => ("ethernet", Support::Unknown),
         0x0280 => ("wireless", Support::Capsule),
         0x0300 => ("display", Support::Framebuffer),
         0x0302 | 0x0380 => ("gpu", Support::Capsule),
@@ -158,15 +166,6 @@ pub const fn kind(class: u32) -> (&'static str, Support) {
     }
 }
 
-/// What the base offers for an Ethernet card: nothing without a standard
-/// interface, which only the value 0 says.
-const fn ethernet(interface: u32) -> Support {
-    match interface {
-        0x00 => Support::Capsule,
-        _ => Support::Unknown,
-    }
-}
-
 /// What the base offers for a SATA controller: AHCI, or a vendor's own.
 const fn sata(interface: u32) -> Support {
     match interface {
@@ -176,10 +175,11 @@ const fn sata(interface: u32) -> Support {
     }
 }
 
-/// What the base offers for a non-volatile memory controller: `NVMe`.
-const fn nvme(interface: u32) -> Support {
+/// What the base offers for a UFS controller: UFSHCI, or a vendor's own.
+const fn ufs(interface: u32) -> Support {
     match interface {
-        0x02 => Support::Base,
+        0x00 => Support::Capsule,
+        0x01 => Support::Planned,
         _ => Support::Unknown,
     }
 }
@@ -197,17 +197,16 @@ const fn usb(interface: u32) -> Support {
 }
 
 /// What the base offers for the hypervisor's device of the PCI ids `ids`, or
-/// `None` for any other: the virtio devices the roadmap names, `VMware`'s network card
-/// and disk controller, and the network cards of AWS, Azure and Google Cloud.
+/// `None` for any other: the virtio devices the roadmap plans, `VMware`'s
+/// network card and disk controller, and the network cards of AWS, Azure and
+/// Google Cloud.
 fn hypervisor(ids: &str) -> Option<Support> {
     let (vendor, device) = ids.split_once(':')?;
     let device = u16::from_str_radix(device, 16).ok()?;
     match (vendor, device) {
         ("1af4", 0x1000 | 0x1001 | 0x1041 | 0x1042) => Some(Support::Virtio),
-        (
-            "1af4",
-            0x1002 | 0x1003 | 0x1005 | 0x1043..=0x1045 | 0x1050 | 0x1052 | 0x1053 | 0x1057,
-        )
+        ("1af4", 0x1003 | 0x1043 | 0x1052) => Some(Support::Planned),
+        ("1af4", 0x1002 | 0x1005 | 0x1044 | 0x1045 | 0x1050 | 0x1053 | 0x1057)
         | ("15ad", 0x07b0 | 0x07c0)
         | ("1d0f", 0x0ec2 | 0x1ec2 | 0xec20 | 0xec21)
         | ("1414", 0x00ba)

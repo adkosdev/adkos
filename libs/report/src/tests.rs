@@ -287,6 +287,7 @@ fn names_each_kind_and_its_support_by_its_pci_class_and_subclass() {
         (0x0106, "sata", Support::Capsule),
         (0x0107, "sas", Support::Capsule),
         (0x0108, "nvme", Support::Unknown),
+        (0x0109, "ufs", Support::Capsule),
         (0x0200, "ethernet", Support::Capsule),
         (0x0280, "wireless", Support::Capsule),
         (0x0300, "display", Support::Framebuffer),
@@ -332,6 +333,8 @@ fn offers_a_base_driver_only_for_the_interface_it_speaks() {
     for (class, support) in [
         (0x0001_0600, Support::Capsule),
         (0x0001_0803, Support::Unknown),
+        (0x0001_0901, Support::Planned),
+        (0x0001_0902, Support::Unknown),
         (0x000c_0300, Support::Legacy),
         (0x000c_0310, Support::Legacy),
         (0x000c_0320, Support::Legacy),
@@ -345,36 +348,56 @@ fn offers_a_base_driver_only_for_the_interface_it_speaks() {
 
 #[test]
 fn tells_the_devices_of_a_hypervisor_by_their_ids() {
-    let planned = "hypervisor device, base driver planned (roadmap item 16)";
+    let hypervisor = "hypervisor device, base driver planned (roadmap item 16)";
+    let planned = "open standard, base driver planned (roadmap item 20)";
     let modern = "a base driver serves its modern virtio interface but was not started for it";
     let unknown = "class or interface unknown to the report";
     let capsule = "no open standard, needs a vendor or community capsule";
-    for (function, missing) in [
-        ("1af4:1000 class=020000", format!("ethernet: {modern}")),
-        ("1af4:1001 class=010000", format!("other: {modern}")),
-        ("1af4:1041 class=020000", format!("ethernet: {modern}")),
-        ("1af4:1042 class=010000", format!("other: {modern}")),
-        ("1af4:1002 class=00ff00", format!("other: {planned}")),
-        ("1af4:1050 class=038000", format!("gpu: {planned}")),
-        ("1af4:1057 class=00ff00", format!("other: {planned}")),
-        ("1af4:1004 class=010000", format!("other: {unknown}")),
-        ("1af4:1048 class=010000", format!("other: {unknown}")),
-        ("1af4:105a class=018000", format!("other: {unknown}")),
-        ("15ad:07b0 class=020000", format!("ethernet: {planned}")),
-        ("15ad:07c0 class=010700", format!("sas: {planned}")),
-        ("1d0f:0ec2 class=020000", format!("ethernet: {planned}")),
-        ("1d0f:1ec2 class=020000", format!("ethernet: {planned}")),
-        ("1d0f:ec20 class=020000", format!("ethernet: {planned}")),
-        ("1d0f:ec21 class=020000", format!("ethernet: {planned}")),
-        ("1414:00ba class=020000", format!("ethernet: {planned}")),
-        ("1ae0:0042 class=020000", format!("ethernet: {planned}")),
-        ("8086:1452 class=020001", format!("ethernet: {unknown}")),
-        ("1af4:1080 class=020000", format!("ethernet: {capsule}")),
-        ("8086:1000 class=020000", format!("ethernet: {capsule}")),
+    for (all, class, missing) in [
+        (
+            "1af4:1000 1af4:1041",
+            "020000",
+            format!("ethernet: {modern}"),
+        ),
+        ("1af4:1001 1af4:1042", "010000", format!("other: {modern}")),
+        (
+            "1af4:1002 1af4:1005 1af4:1044 1af4:1045 1af4:1053 1af4:1057",
+            "00ff00",
+            format!("other: {hypervisor}"),
+        ),
+        ("1af4:1050", "038000", format!("gpu: {hypervisor}")),
+        (
+            "1af4:1003 1af4:1043 1af4:1052",
+            "078000",
+            format!("platform: {planned}"),
+        ),
+        (
+            "1af4:1004 1af4:1048 1af4:105a",
+            "010000",
+            format!("other: {unknown} (010000)"),
+        ),
+        (
+            "15ad:07b0 1d0f:0ec2 1d0f:1ec2 1d0f:ec20 1d0f:ec21 1414:00ba 1ae0:0042",
+            "020000",
+            format!("ethernet: {hypervisor}"),
+        ),
+        ("15ad:07c0", "010700", format!("sas: {hypervisor}")),
+        (
+            "8086:1452",
+            "020001",
+            format!("ethernet: {unknown} (020001)"),
+        ),
+        (
+            "1af4:1080 8086:1000",
+            "020000",
+            format!("ethernet: {capsule}"),
+        ),
     ] {
-        let log = format!("adkos: pci 00:03.0 {function}");
-        let found: Vec<Option<String>> = devices(&log).iter().map(Device::missing).collect();
-        assert_eq!(found, vec![Some(missing)], "{function}");
+        for ids in all.split(' ') {
+            let log = format!("adkos: pci 00:03.0 {ids} class={class}");
+            let found: Vec<Option<String>> = devices(&log).iter().map(Device::missing).collect();
+            assert_eq!(found, vec![Some(missing.clone())], "{ids}");
+        }
     }
 }
 

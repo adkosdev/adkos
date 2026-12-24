@@ -223,7 +223,7 @@ programming interface or, for a hypervisor's device, its ids: a base driver for
 its interface that was not started for it, a hypervisor's device whose base driver is planned (roadmap item 16), an open standard whose base driver is planned
 (roadmap item 20), a display shown through the firmware framebuffer, no
 open standard (a vendor's or the community's capsule), a legacy interface
-the base leaves out, or a class or interface the report does not know. A section takes only the keys it allows (`Section::allows`: a
+the base leaves out, or a class or interface the report does not know, given in hex. A section takes only the keys it allows (`Section::allows`: a
 fixed list for the header, the totals and the verdict, a check's name for the checks, a
 PCI address for the devices, the address and a port for the USB devices,
 a fixed list for the processor, the timing, the memory, the screen and the TPM), and a value only printable ASCII,
