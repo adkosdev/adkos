@@ -888,12 +888,14 @@ const SANITIZERS: &[&str] = &["thread", "address"];
 /// asks for an impossible block on purpose and expects it to fail, not to
 /// abort the process, and kernel tests leak their fixtures to get `'static`
 /// data, so leaks are not checked. `xtask` is left out: it is build tooling
-/// that runs rustfmt and QEMU, not adkos code. So is the test of the stack
-/// Argon2id uses, which instrumented code takes more of than is wiped.
+/// that runs rustfmt and QEMU, not adkos code. So are, by
+/// `cfg(adkos_sanitized)`, the tests that look at the stack a call left:
+/// instrumented code takes more of it than the build that ships, so more than
+/// is wiped.
 fn sanitize() -> Result {
     let toolchain = nightly_toolchain();
     for sanitizer in SANITIZERS {
-        let flags = format!("-Zsanitizer={sanitizer}");
+        let flags = format!("-Zsanitizer={sanitizer} --cfg adkos_sanitized");
         let mut test = nightly_cargo(&toolchain);
         test.env("RUSTFLAGS", &flags)
             .env("RUSTDOCFLAGS", &flags)
@@ -914,8 +916,7 @@ fn sanitize() -> Result {
                     .iter()
                     .filter(|package| **package != "xtask")
                     .flat_map(|package| ["--package", package]),
-            )
-            .args(["--", "--skip", "the_stack_argon2id_used"]);
+            );
         run(&mut test).map_err(|error| {
             format!(
                 "{error}\nif a tool is missing, sanitize needs: rustup toolchain install {toolchain} --component rust-src"
@@ -1403,6 +1404,10 @@ mod tests {
             "clippy of the secret-flow check under `--cfg adkos_msan` (`secret_flow_lint`)",
         ),
         (
+            "adkos_sanitized",
+            "every pass reads it unset, and it only takes whole test files out",
+        ),
+        (
             "kani",
             "`cargo xtask verify` compiles it; clippy cannot, as the `kani` crate exists only under Kani",
         ),
@@ -1440,6 +1445,29 @@ mod tests {
                 "CFG_PASSES names cfg({cfg}), which is not declared"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_test_that_looks_at_its_stack_is_left_out_under_a_sanitizer() -> Result {
+        let looks = concat!("/proc/self", "/mem");
+        let mut looking = 0;
+        for root in ["boot", "core", "kernel", "libs", "user", "xtask"] {
+            for file in size::rust_files(&build::workspace().join(root))? {
+                let text = std::fs::read_to_string(&file)?;
+                if text.contains(looks) {
+                    looking += 1;
+                    assert!(
+                        text.contains(
+                            "\n#![cfg(all(target_os = \"linux\", not(adkos_sanitized)))]\n"
+                        ),
+                        "{} runs under the sanitizers",
+                        file.display()
+                    );
+                }
+            }
+        }
+        assert!(looking >= 2);
         Ok(())
     }
 

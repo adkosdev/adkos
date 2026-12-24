@@ -1,7 +1,8 @@
 //! `then_wiped` wipes the stack that work used, and so does Argon2id, whose
 //! stack holds what the password became: a thread with a fresh stack, all
-//! zeros, looks at the memory below it once the call returned.
-#![cfg(target_os = "linux")]
+//! zeros, looks at the memory below it once the call returned. Not under a
+//! sanitizer, whose code takes more stack than the wipe covers.
+#![cfg(all(target_os = "linux", not(adkos_sanitized)))]
 
 use std::fs::File;
 use std::hint::black_box;
