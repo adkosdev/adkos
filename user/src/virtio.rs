@@ -109,10 +109,15 @@ fn capability(config: &[u8; CONFIG_BYTES], kind: u8) -> Option<(usize, Region)> 
     if config[STATUS_REGISTER] & HAS_CAPABILITIES == 0 {
         return None;
     }
-    let first = usize::from(config[CAPABILITY_POINTER] & 0xfc);
+    let first = aligned(config[CAPABILITY_POINTER]);
     walk(first, kind, |at| {
         config.get(at..at.checked_add(16)?).filter(|_| at >= 0x40)
     })
+}
+
+/// The offset a capability pointer gives, without its two reserved low bits.
+const fn aligned(pointer: u8) -> usize {
+    (pointer & 0xfc) as usize
 }
 
 /// Follows the capability list from `at`, reading each 16-byte header with
@@ -133,7 +138,7 @@ fn walk<'a>(
             };
             return Some((at, region));
         }
-        at = usize::from(header.get(1)? & 0xfc);
+        at = aligned(*header.get(1)?);
     }
     None
 }

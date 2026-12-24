@@ -33,6 +33,7 @@ dependencies = [
  "adkos-bootinfo",
  "adkos-elf",
  "adkos-gpt",
+ "adkos-hid",
  "adkos-iommu",
  "adkos-keys",
  "adkos-pci",
@@ -65,6 +66,7 @@ dependencies = [
  "adkos-elf",
  "adkos-iommu",
  "adkos-kernel",
+ "adkos-pci",
  "adkos-report",
  "zeroize",
 ]

@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use core::ops::{Range, RangeInclusive};
 
 use adkos_bootinfo::Buses;
+use adkos_pci::registers;
 
 const ABSENT: u32 = 0xffff;
 const STATUS: u8 = 0x04;
@@ -59,7 +60,9 @@ impl Bridge {
     /// Reads a function's configuration space through `config(offset)` and returns it when it is a
     /// PCI-to-PCI bridge whose buses lie below its own, so that walking upstream always ends.
     pub fn read(source: u16, mut config: impl FnMut(u8) -> u32) -> Option<Self> {
-        if config(0) & 0xffff == ABSENT || config(HEADER_TYPE) >> 16 & 0x7f != 1 {
+        if config(0) & 0xffff == ABSENT
+            || registers::layout(config(HEADER_TYPE)) != registers::BRIDGE
+        {
             return None;
         }
         let [_, secondary, subordinate, _] = config(BUSES).to_le_bytes();
@@ -68,14 +71,14 @@ impl Bridge {
         }
         let mut link = Link::Conventional;
         if config(STATUS) & CAPABILITIES != 0 {
-            let mut at = (config(CAPABILITY_POINTER) & 0xfc) as u8;
+            let mut at = registers::first_capability(config(CAPABILITY_POINTER));
             for _ in 0..MAX_CAPABILITIES {
                 if at < 0x40 {
                     break;
                 }
                 let header = config(at);
-                if header & 0xff == EXPRESS {
-                    link = match header >> 20 & 0xf {
+                if registers::capability_id(header) == EXPRESS {
+                    link = match registers::port_type(header) {
                         UPSTREAM => Link::Upstream,
                         TO_PCI => Link::ToPci,
                         TO_EXPRESS => Link::ToExpress,
@@ -83,7 +86,7 @@ impl Bridge {
                     };
                     break;
                 }
-                at = (header >> 8 & 0xfc) as u8;
+                at = registers::next_capability(header);
             }
         }
         Some(Self {
@@ -141,7 +144,7 @@ pub fn enable_acs(mut config: impl FnMut(u16) -> u32, mut write: impl FnMut(u16,
         if header == 0 || header == u32::MAX {
             return false;
         }
-        if header & 0xffff == ACS && at.saturating_add(8) <= EXTENDED_END {
+        if registers::extended_id(header) == ACS && at.saturating_add(8) <= EXTENDED_END {
             let at = at.saturating_add(4);
             let word = config(at);
             if word == u32::MAX {
@@ -153,7 +156,7 @@ pub fn enable_acs(mut config: impl FnMut(u16) -> u32, mut write: impl FnMut(u16,
             let control = config(at) >> 16;
             return control & offered == offered && control & ACS_BYPASS == 0;
         }
-        at = (header >> 20 & 0xffc) as u16;
+        at = registers::next_extended(header);
         if at < EXTENDED {
             return false;
         }

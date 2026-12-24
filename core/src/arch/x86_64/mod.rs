@@ -260,7 +260,7 @@ pub fn flush_frame(frame: *mut u8) {
 }
 
 pub fn clear_frame(physical: u64) {
-    // SAFETY: the frame was just allocated, so nothing else uses it, and it is mapped through the physical window.
+    // SAFETY: the caller just allocated the frame or is about to free it, so nothing else uses it, and it is mapped through the physical window.
     unsafe { (*table(physical)).fill(0) };
 }
 
@@ -503,7 +503,10 @@ fn map_device_page(
     true
 }
 
-fn unmap_page(virtual_address: u64) -> bool {
+/// Unmaps a page of the kernel's half that nothing uses any more, and says
+/// whether its table was there. Another CPU may keep the translation until
+/// it next loads a root table.
+pub fn unmap_page(virtual_address: u64) -> bool {
     let Some(entry) = leaf(root_table(), virtual_address, false, || None) else {
         return false;
     };

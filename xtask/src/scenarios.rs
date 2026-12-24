@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
@@ -11,8 +12,10 @@ use std::{env, fmt, fs};
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::ek::Issuer;
+use crate::firmware_keys;
 use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
+use adkos_console::BootLog;
 use adkos_gpt::Slot;
 use adkos_vault::header::{Copies, Kind};
 
@@ -270,6 +273,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("rejects_tampered_initrd", rejects_tampered_initrd),
     ("rejects_truncated_kernel", rejects_truncated_kernel),
+    (
+        "reports_a_silent_tpm_in_test_mode",
+        reports_a_silent_tpm_in_test_mode,
+    ),
     ("reports_missing_kernel", reports_missing_kernel),
     (
         "rotates_and_revokes_signing_keys",
@@ -300,6 +307,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "shows_every_check_in_selftest",
         shows_every_check_in_selftest,
+    ),
+    (
+        "shows_the_boot_log_until_the_kernel_stops",
+        shows_the_boot_log_until_the_kernel_stops,
     ),
     ("stack_overflow_hits_the_guard_page", |esp| {
         faults(esp, "stack-overflow", &["exception double-fault"])
@@ -338,6 +349,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
+    (
+        "wipes_the_memory_of_a_program_that_ended",
+        wipes_the_memory_of_a_program_that_ended,
+    ),
     (
         "writes_through_a_stop_with_a_write_in_flight",
         writes_through_a_stop_with_a_write_in_flight,
@@ -1883,9 +1898,9 @@ fn boots_from(
     }
     for line in [
         "adkos: process 1 says hello from user mode",
-        "adkos: audit process 1 denied duplicate on handle 1",
-        "adkos: audit process 1 denied widening handle 2",
-        "adkos: audit process 1 used bad handle 1 to write",
+        "adkos: audit process 1 denied duplicate on handle 2",
+        "adkos: audit process 1 denied widening handle 3",
+        "adkos: audit process 1 used bad handle 2 to write",
         "adkos: process 6 says pong got a console handle",
         "adkos: audit process 5 used bad handle 2 to transfer",
         "adkos: audit process 5 denied transfer on handle 2",
@@ -2132,6 +2147,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, &display, &lines)?;
+    leaves_the_framebuffer_to_display(session)?;
     runs_programs(session)
 }
 
@@ -3176,6 +3192,38 @@ fn shows(session: &Session, display: &Display, lines: &[&str]) -> Result {
     Err(format!("the screen does not show {lines:?}").into())
 }
 
+/// A kernel that stops before it starts any program leaves on the screen,
+/// pixel by pixel, what it wrote to the serial port since the boot screen
+/// started.
+fn shows_the_boot_log_until_the_kernel_stops(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-cpu", UNPROTECTED_CPU)
+        .boot()?;
+    session.expect("adkos: stopped: programs could read the kernel through")?;
+    let (width, height) = session.screen()?.size();
+    let mut expected = BTreeMap::new();
+    let mut pixel = |x, y, color| {
+        expected.insert((x, y), color);
+    };
+    let mut log = BootLog::new(width, height).ok_or("the screen is too small")?;
+    log.clear(&mut pixel);
+    for line in session.after("adkos: table zone=") {
+        log.write(line.as_bytes(), &mut pixel);
+        log.write(b"\n", &mut pixel);
+    }
+    for _ in 0..SCREEN_ATTEMPTS {
+        let screen = session.screen()?;
+        if expected
+            .iter()
+            .all(|(&(x, y), &color)| screen.rgb(x, y) == Some(color))
+        {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    Err("the screen does not show the boot log".into())
+}
+
 /// Two USB controllers are each driven, and keys typed on a keyboard on the
 /// second reach the shell.
 fn types_on_a_usb_keyboard(esp: &Path) -> Result {
@@ -3242,8 +3290,8 @@ fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
         .option("-device", "pci-testdev,addr=0x11.0,multifunction=on")
         .option("-device", "qemu-xhci,id=alone,addr=0x11.2")
         .boot()?;
-    session.sees("adkos: pci 00:10.2 1b36:000d class=0c03")?;
-    session.sees("adkos: pci 00:11.2 1b36:000d class=0c03")?;
+    session.sees("adkos: pci 00:10.2 1b36:000d class=0c0330")?;
+    session.sees("adkos: pci 00:11.2 1b36:000d class=0c0330")?;
     session.sees("adkos: driver xhci for 00:11.2 ")?;
     for id in USB_DRIVERS {
         session.sees(&format!("adkos: process {id} says xhci ok ports=8"))?;
@@ -3412,7 +3460,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: pci groups=")?;
     session.expect("adkos: secure-boot off")?;
     session.sees("adkos: test mode, not secure: for diagnosis only")?;
-    session.expect("adkos: pci 00:00.0 8086:29c0 class=0600")?;
+    session.expect("adkos: pci 00:00.0 8086:29c0 class=060000")?;
     let checks = [
         "page-tables",
         "memory",
@@ -3770,6 +3818,33 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     ] {
         session.expect(&format!("adkos: process 19 says {line}"))?;
     }
+    Ok(())
+}
+
+/// A TPM that stops answering once the kernel has found it leaves the report
+/// with the step at which it failed, and the rest of the report whole.
+fn reports_a_silent_tpm_in_test_mode(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
+    session.expect("adkos: tpm interface=fifo")?;
+    session.silence_the_tpm()?;
+    for line in [
+        "selftest done checks=7 failed=0",
+        "verdict strict=no no-iommu=no unproven-tpm=no",
+        "  tpm: the TPM did not answer",
+        "[tpm]",
+        "interface=fifo",
+        "unreachable=no answer",
+        "event-log=yes",
+        "replay=unchecked",
+        "--- adkos report end ---",
+    ] {
+        session.expect(&format!("adkos: process 19 says {line}"))?;
+    }
+    session.sees("shell ready, type help")?;
     Ok(())
 }
 
@@ -4259,12 +4334,19 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     reboots_with_the_same_and_a_new_tpm(esp, &code, &key)
 }
 
+/// Files of an account that do not fit on one page of `files`, which holds
+/// 12, so that removing the account takes several.
+const MORE_THAN_A_PAGE: usize = 13;
+
 /// Creating an account takes the disk password or the disk recovery code,
 /// and removing one also its own password; anything else is refused and
 /// logged by `users`. The owner gets only a one-use code: the user sets
 /// their own password at the first unlock, and the code opens nothing after.
 fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) -> Result {
     let says = |line: &str| format!("adkos: process 9 says {line}");
+    for item in 0..MORE_THAN_A_PAGE {
+        session.type_serial(&format!("set /user/ana/plan{item} secret plans\r"))?;
+    }
     session.type_serial("set /user/ana/plans secret plans\r")?;
     session.type_serial(&format!("new user bob\rswordfish\rnew user bob\r{code}\r"))?;
     for line in [
@@ -4435,8 +4517,8 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 /// On OVMF's Secure Boot firmware in setup mode, the first boot stages the
 /// machine's key and says how to turn Secure Boot on, the second enrols it,
 /// the third runs the signed loader with Secure Boot on and gives no warning,
-/// nor does any later boot, and the loader without its signature is
-/// refused.
+/// nor does any later boot until the owner's keys are replaced, and the
+/// loader without its signature is refused.
 fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -4468,6 +4550,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     }
     runs_under_own_key(&mut fourth)?;
     drop(fourth);
+    warns_of_other_secure_boot_keys(machine().kept_disk(), &code)?;
     let disk = machine().disk();
     slots::refresh_esp(&disk, esp)?;
     let mut unsigned = machine().kept_disk().boot()?;
@@ -4480,6 +4563,26 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
 fn runs_under_own_key(session: &mut Session) -> Result {
     session.sees("adkos: process 18 says users secure boot on own key")?;
     session.reject("not safe from another loader")
+}
+
+/// With Secure Boot on under a `PK` and a `KEK` that are not the machine's,
+/// the signed loader still runs, but the TPM keeps the machine secret, the
+/// disk is not sealed to the new keys, and once the recovery `code` opens
+/// it `users` says so.
+fn warns_of_other_secure_boot_keys(machine: Machine, code: &str) -> Result {
+    firmware_keys::replace_owner_keys(&machine.variables())?;
+    let mut session = machine.boot()?;
+    session.expect("adkos: secure-boot on")?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.expect("adkos: process 9 says error: tpm changed, type the recovery code")?;
+    session.reject(RESEAL_PROMPT)?;
+    opens_the_disk(&mut session, code)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees(
+        "adkos: process 18 says secure boot on with keys other than adkos staged, \
+         not safe from another loader",
+    )?;
+    session.reject("users secure boot on own key")
 }
 
 /// On the first boot after enrolment, Secure Boot changed PCR 7, so the
@@ -4943,7 +5046,7 @@ fn shared_by_all(boots: &[[String; 3]]) -> Option<&String> {
 
 /// The code and stack of process 1 as the kernel reports them, keeping
 /// their `code=` and `stack=` prefixes, and the kernel's physical window as
-/// the QEMU monitor shows it, without the framebuffer, after checking that each of the three runs of
+/// the QEMU monitor shows it, after checking that each of the three runs of
 /// process 4, which the kernel restarts twice, had its own stack. The CPU
 /// must not need page table isolation, as the monitor reads the tables of
 /// whatever runs, and a user root then has no physical window.
@@ -4965,7 +5068,6 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
     let line = session.sees("adkos: process 1 code=")?;
     let tlb = session.monitor("info tlb")?;
     let window = physical_window(&tlb)?;
-    leaves_out_the_framebuffer(&tlb, window, &session.monitor("info pci")?)?;
     let window = format!("window={window:#x}");
     Ok([field(&line, "code=")?, field(&line, "stack=")?, window])
 }
@@ -4990,29 +5092,50 @@ fn physical_window(tlb: &str) -> Result<u64> {
         .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
 }
 
-/// The kernel maps the framebuffer, the first BAR of the display `info pci`
-/// lists, for its boot screen but none of those pages in the physical window
-/// at `window`.
-fn leaves_out_the_framebuffer(tlb: &str, window: u64, pci: &str) -> Result {
-    let hex = |text: &str| u64::from_str_radix(text.trim_start_matches("[0x"), 16).ok();
-    let bar = pci
+/// Once `display` drew on the framebuffer, the kernel maps none of the
+/// picture, which starts the first BAR of the display `info pci` lists: not
+/// in the physical window, nor for its boot screen any more.
+fn leaves_the_framebuffer_to_display(session: &Session) -> Result {
+    let pci = session.monitor("info pci")?;
+    let start = pci
         .split_once("VGA controller")
         .and_then(|(_, display)| display.split_once("BAR0: 32 bit prefetchable memory at 0x"))
-        .and_then(|(_, bar)| {
-            let (start, rest) = bar.split_once(' ')?;
-            Some(hex(start)?..=hex(rest.split_once(']')?.0)?)
-        })
+        .and_then(|(_, bar)| u64::from_str_radix(bar.split_once(' ')?.0, 16).ok())
         .ok_or("info pci lists no framebuffer")?;
-    let (windowed, shown): (Vec<_>, Vec<_>) = kernel_mappings(tlb)
-        .filter(|(_, physical)| bar.contains(physical))
-        .partition(|(address, physical)| *address == window + physical);
-    let last = shown.iter().map(|&(_, physical)| physical).max();
-    let last = last.ok_or("the boot screen maps no framebuffer")?;
-    match windowed.iter().find(|&&(_, physical)| physical <= last) {
+    let (width, height) = session.screen()?.size();
+    let picture = start..start + (width * height * 4) as u64;
+    let tlb = (0..SCREEN_ATTEMPTS)
+        .find_map(|_| {
+            let tlb = session.monitor("info tlb").ok()?;
+            physical_window(&tlb).is_ok().then_some(tlb)
+        })
+        .ok_or("info tlb never showed the kernel's page tables")?;
+    match kernel_mappings(&tlb).find(|(_, physical)| picture.contains(physical)) {
         Some((address, _)) => {
-            Err(format!("the window maps the framebuffer at {address:#x}").into())
+            Err(format!("the kernel maps the framebuffer at {address:#x}").into())
         }
         None => Ok(()),
+    }
+}
+
+/// The word `fault 6` fills its memory with before it ends.
+const FILLED: u64 = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(6);
+
+/// Once a program ended, nothing it held is left in the guest's memory.
+fn wipes_the_memory_of_a_program_that_ended(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.type_serial("run fault 6\r")?;
+    session.expect("process 9 says exited code=0")?;
+    let left = session
+        .memory()?
+        .windows(8)
+        .filter(|window| *window == FILLED.to_le_bytes())
+        .count();
+    if left == 0 {
+        Ok(())
+    } else {
+        Err(format!("the program ended and {left} of its words are left").into())
     }
 }
 
@@ -5034,7 +5157,8 @@ fn kernel_mappings(tlb: &str) -> impl Iterator<Item = (u64, u64)> {
 /// shell, `users` or the kernel. Nor is the disk password typed at setup
 /// and as the old password, which `users` derives the seal's auth from, nor
 /// any recovery key, disk recovery code or first unlock code, shown or
-/// typed ([`types_every_recovery_secret`]).
+/// typed ([`types_every_recovery_secret`]), as text or as the bytes `users`
+/// takes it for.
 fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -5070,7 +5194,7 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     typed.extend(codes.iter().map(String::as_str));
     session.reject("CANARY-")?;
     screen_settles(&session)?;
-    let left = parts_left(&session.memory()?, &typed);
+    let left = parts_left(&session.memory()?, &typed, &keys_of(&codes));
     if left.is_empty() {
         Ok(())
     } else {
@@ -5131,10 +5255,27 @@ fn screen_settles(session: &Session) -> Result {
     Err("the screen kept changing".into())
 }
 
+/// The bytes that the codes among `codes` show in hexadecimal, which
+/// `users` works with as keys.
+fn keys_of(codes: &[String]) -> Vec<Vec<u8>> {
+    let bytes = |code: &String| {
+        if let Some(code) = adkos_vault::disk_secret::parse_code(code.as_bytes()) {
+            return Some(code.expose().to_vec());
+        }
+        let digits: String = code.chars().filter(|&digit| digit != '-').collect();
+        digits
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok())
+            .collect()
+    };
+    codes.iter().filter_map(bytes).collect()
+}
+
 /// Every 8 bytes of each of `secrets` that are still in `memory`, as text
-/// or as the display's glyphs, so that a copy cut anywhere, or split across
+/// or as the display's glyphs, and of each of `keys`, so that a copy cut anywhere, or split across
 /// two pages, is still found.
-fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
+fn parts_left(memory: &[u8], secrets: &[&str], keys: &[Vec<u8>]) -> Vec<String> {
     let mut forms = Vec::new();
     for secret in secrets {
         let glyphs = secret.chars().map(adkos_console::glyph).collect();
@@ -5146,6 +5287,11 @@ fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
         for (at, part) in bytes.windows(8).enumerate() {
             let text = secret.get(at..at + 8).unwrap_or(secret);
             parts.insert(part, format!("{text} as {kind}"));
+        }
+    }
+    for (index, key) in keys.iter().enumerate() {
+        for part in key.windows(8) {
+            parts.insert(part, format!("part of the bytes of code {index}"));
         }
     }
     let left: std::collections::BTreeSet<&String> = memory

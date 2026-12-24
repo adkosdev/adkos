@@ -8,7 +8,9 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
-use adkos_kernel::process::{CONFIG_BYTES, Error, Image, Outcome, Pci, Stats, UserAccess};
+use adkos_kernel::process::{
+    CONFIG_BYTES, CallQueue, Error, Image, Outcome, Pci, Stats, UserAccess, answer_alone,
+};
 use adkos_kernel::random::Pool;
 use adkos_kernel::{Use, UserOutcome, UserRun};
 
@@ -71,6 +73,7 @@ struct Access<'a> {
     space: &'a mut AddressSpace,
     device: Option<Pci>,
     events: Events,
+    woke: bool,
 }
 
 impl Access<'_> {
@@ -105,7 +108,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
-        crate::screen::release(physical, size);
+        crate::screen::release(physical, size, crate::arch::unmap_page);
         self.map_physical(physical, size, (false, Caching::WriteCombining))
     }
 
@@ -255,7 +258,9 @@ impl UserAccess for Access<'_> {
     }
 
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool {
-        self.space.unmap_heap(address, pages, crate::free_frame)
+        let freed = &mut self.events.freed;
+        self.space
+            .unmap_heap(address, pages, |frame| freed.push(frame))
     }
 
     fn reserve_shared(&mut self, address: u64, pages: u64) -> bool {
@@ -312,6 +317,7 @@ struct Session<'a> {
     id: u32,
     space: &'a mut AddressSpace,
     device: Option<Pci>,
+    queue: CallQueue,
     outcome: Option<UserOutcome>,
 }
 
@@ -321,10 +327,15 @@ fn random_page(start: u64) -> Option<u64> {
     Some(start.saturating_add(page.saturating_mul(PAGE)))
 }
 
+/// How many words of a thread's stack are wiped once its program ended: more
+/// than the program's system calls and interrupts use of it.
+const RUN_STACK: usize = 4 * 1024 * crate::STACK_SCALE;
+
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
     scheduler::spawn(Box::new(move |_| {
         loop {
             let (run, cleared) = run(id, image.bytes(), argument);
+            adkos_kernel::wipe_stack::<RUN_STACK>();
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
             let mut events = Events::borrow();
             let (restart, testing) = {
@@ -379,6 +390,7 @@ fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
     );
 }
 
+#[inline(never)]
 fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let executable = Executable::parse(image, Machine::X86_64)
         .ok()
@@ -425,6 +437,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
             id,
             space: &mut space,
             device,
+            queue: CallQueue::default(),
             outcome: None,
         };
         let top = stack.saturating_add(STACK_PAGES * PAGE).saturating_sub(8);
@@ -643,41 +656,26 @@ pub extern "sysv64" fn dispatch(
     let Some(user) = scheduler::user() else {
         Arch::halt()
     };
+    stop_if_killed();
     // SAFETY: the session lives on the kernel stack of this thread until it leaves user mode.
     let session = unsafe { &mut *(*user).session.cast::<Session<'_>>() };
     let mut access = Access {
         space: session.space,
         device: session.device,
         events: Events::EMPTY,
+        woke: false,
     };
-    let mut woke = false;
+    let id = session.id;
     loop {
-        access.events = Events::borrow();
-        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
-        let (outcome, got) = {
-            let mut system = SYSTEM.lock();
-            let got = if start.is_some() {
-                Arch::timestamp()
-            } else {
-                0
-            };
-            let outcome = system.syscall(
-                session.id,
-                &mut access,
-                number,
-                [first, second, third, fourth],
-            );
-            access.events.gather(&mut system);
-            (outcome, got)
-        };
-        let released = Arch::timestamp();
-        woke |= access.events.apply();
-        if let Some(start) = start {
-            count_call(start, got, released);
-        }
+        let outcome = session.queue.enter(
+            &mut access,
+            number,
+            [first, second, third, fourth],
+            |access, number, arguments| run_call(id, access, number, arguments),
+        );
         return match outcome {
             Outcome::Return(value) => {
-                scheduler::returning(woke);
+                scheduler::returning(access.woke);
                 value
             }
             Outcome::Yield => {
@@ -685,13 +683,46 @@ pub extern "sysv64" fn dispatch(
                 0
             }
             Outcome::Block(deadline) => {
-                scheduler::block(session.id, deadline);
+                scheduler::block(id, deadline);
                 continue;
             }
             Outcome::Exit(code) => leave(user, UserOutcome::Exited(code)),
             Outcome::Killed => leave(user, KILLED),
         };
     }
+}
+
+/// Runs one call that process `id` submitted, under [`SYSTEM`] unless the
+/// call needs nothing from it, no process is to be stopped and nothing that
+/// expires is due or left to unmap: the calls made under it take care of
+/// those. The call is answered before that check, so `clock` never gives a
+/// time past a deadline that has not been applied.
+fn run_call(id: u32, access: &mut Access<'_>, number: u64, arguments: [u64; 4]) -> Outcome {
+    if let Some(outcome) = answer_alone(access, number, &arguments)
+        && !KILLING.load(Ordering::Relaxed)
+        && !unmapping_due()
+    {
+        return outcome;
+    }
+    access.events = Events::borrow();
+    let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
+    let (outcome, got) = {
+        let mut system = SYSTEM.lock();
+        let got = if start.is_some() {
+            Arch::timestamp()
+        } else {
+            0
+        };
+        let outcome = system.run(id, access, number, arguments);
+        access.events.gather(&mut system);
+        (outcome, got)
+    };
+    let released = Arch::timestamp();
+    access.woke |= access.events.apply();
+    if let Some(start) = start {
+        count_call(start, got, released);
+    }
+    outcome
 }
 
 /// What a call leaves to do once [`SYSTEM`] is let go: processes to wake,
@@ -745,7 +776,7 @@ impl Events {
     fn gather(&mut self, system: &mut System) {
         KILLING.store(system.killing(), Ordering::Relaxed);
         REVOKING.store(system.revoking(), Ordering::Relaxed);
-        EXPIRY.store(system.expiry(), Ordering::Relaxed);
+        EXPIRY.store(system.expiry(), Ordering::Release);
         system.move_events(&mut self.wakes, &mut self.freed);
     }
 
@@ -787,8 +818,17 @@ static KILLING: AtomicBool = AtomicBool::new(false);
 static REVOKING: AtomicBool = AtomicBool::new(false);
 static EXPIRY: AtomicU64 = AtomicU64::new(u64::MAX);
 
+/// Whether a process has expired mappings to close, or a handle or mapping
+/// has reached its expiry. The clock is read only when something expires.
+/// Whoever reads an expiry also sees the mappings that applying the one
+/// before it left to close.
+fn unmapping_due() -> bool {
+    let expiry = EXPIRY.load(Ordering::Acquire);
+    REVOKING.load(Ordering::Relaxed) || (expiry != u64::MAX && crate::clock() >= expiry)
+}
+
 pub fn unmap_expired() {
-    if !REVOKING.load(Ordering::Relaxed) && crate::clock() < EXPIRY.load(Ordering::Relaxed) {
+    if !unmapping_due() {
         return;
     }
     if let Some(user) = scheduler::user() {
@@ -798,6 +838,7 @@ pub fn unmap_expired() {
             space: session.space,
             device: session.device,
             events: Events::borrow(),
+            woke: false,
         };
         {
             let mut system = SYSTEM.lock();

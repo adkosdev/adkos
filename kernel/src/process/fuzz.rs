@@ -43,11 +43,22 @@ impl crate::random::Sources for Cpu {
 }
 
 struct Machine {
+    calls: CallQueue,
     queue: Vec<u8>,
     now: u64,
 }
 
 impl Machine {
+    /// Enters the kernel as process `id`.
+    fn enter(&mut self, system: &mut System, id: u32, number: u64, arguments: [u64; 4]) -> Outcome {
+        let mut calls = self.calls;
+        let outcome = calls.enter(self, number, arguments, |machine, number, arguments| {
+            system.run(id, machine, number, arguments)
+        });
+        self.calls = calls;
+        outcome
+    }
+
     fn page(&mut self, address: u64, len: usize) -> Option<&mut [u8]> {
         let start = usize::try_from(address.checked_sub(QUEUE_AT)?).ok()?;
         self.queue.get_mut(start..start.checked_add(len)?)
@@ -332,11 +343,12 @@ fn random_system_calls_never_panic_or_leak() {
         system.supervise(a, Some(device), 0);
         let mut random = Random(0x9e37_79b9_7f4a_7c15);
         let mut machine = Machine {
+            calls: CallQueue::default(),
             queue: vec![0; QUEUE_BYTES],
             now: 0,
         };
         for id in [a, b] {
-            let placed = system.syscall(id, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+            let placed = machine.enter(&mut system, id, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
             assert_eq!(placed, Outcome::Return(0));
         }
         for _ in 0..ROUNDS {
@@ -355,11 +367,11 @@ fn random_system_calls_never_panic_or_leak() {
                     let number = random.next() % CALLS;
                     let arguments = mostly_spare_zero(&mut random, number, arguments);
                     if let Outcome::Return(result) =
-                        system.syscall(caller, &mut machine, number, arguments)
+                        machine.enter(&mut system, caller, number, arguments)
                     {
                         assert_ne!(Error::decode(result), Err(Error::Unknown), "call {number}");
                     }
-                    let _ = system.syscall(caller, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+                    let _ = machine.enter(&mut system, caller, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
                 }
                 1 => machine.store(random.next() % 4, random.pick(&VALUES)),
                 _ => {
@@ -377,7 +389,7 @@ fn random_system_calls_never_panic_or_leak() {
                         }
                         machine.store(0, head.wrapping_add(step + 1));
                     }
-                    let _ = system.syscall(caller, &mut machine, call::SUBMIT, [0; 4]);
+                    let _ = machine.enter(&mut system, caller, call::SUBMIT, [0; 4]);
                     let given = machine.load(2);
                     machine.store(3, given);
                 }

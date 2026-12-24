@@ -39,7 +39,7 @@ use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 use adkos_report::records;
 use lock::Locks;
 pub use lock_times::{LockCycles, LockTimes};
-pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
+pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary, wipe_stack};
 use terminal::KEYBOARD_LINE;
 pub use zones::{FreeFrames, Plan, Use, ZONE_MAPS, Zones};
 
@@ -655,7 +655,7 @@ enum Expected {
 }
 
 const PROCESSES: &[(u32, &str, u64, Expected)] = &[
-    (1, "hello", 0, Expected::Exit),
+    (shares::HELLO, "hello", 0, Expected::Exit),
     (
         2,
         "fault",
@@ -1092,15 +1092,15 @@ fn grant_hardware<L: Locks>(
 }
 
 /// One line per PCI function, with its address, vendor and device ids and
-/// class, so a boot log says which devices the machine has: those past a gap
+/// class with its programming interface, so a boot log says which devices the machine has: those past a gap
 /// in a device's functions too, though no disk or network driver is offered
 /// them yet.
 fn log_functions(platform: &mut impl Platform, functions: &[process::Pci]) {
     for pci in functions {
-        let (address, vendor, id, class) = (Address(pci), pci.vendor, pci.id, pci.class);
+        let (at, vendor, id, class) = (Address(pci), pci.vendor, pci.id, pci::class(platform, pci));
         let _ = writeln!(
             platform,
-            "adkos: pci {address} {vendor:04x}:{id:04x} class={class:04x}"
+            "adkos: pci {at} {vendor:04x}:{id:04x} class={class:06x}"
         );
     }
 }
@@ -1657,6 +1657,7 @@ fn check_user(
                 system.grant(id, process::Object::Console, process::Rights::ALL);
             }
         }
+        shares::let_hello_launch(system, initrd);
         system.grant(PING, left, both);
         system.grant(PONG, right, both);
         system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
@@ -1665,10 +1666,9 @@ fn check_user(
     let processes: Vec<_> = PROCESSES
         .iter()
         .map(|&(id, name, argument, expected)| {
-            let argument = if id == PING || id == PONG {
-                timed
-            } else {
-                argument
+            let argument = match id {
+                PING | PONG => timed,
+                _ => argument,
             };
             (id, name, argument, expected)
         })
@@ -3584,6 +3584,9 @@ mod tests {
         platform
             .config
             .insert(0x8000_0000 | 3 << 11 | 3 << 8, 0x15e0_1022);
+        platform
+            .config
+            .insert(0x8000_0008 | 3 << 11 | 3 << 8, 0x0c03_3001);
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
@@ -3604,7 +3607,11 @@ mod tests {
         };
         let _ = start_drivers(&mut platform, &boot, Mode::SelfTest);
         assert!(platform.console.contains("adkos: pci 00:03.0 1022:1485"));
-        assert!(platform.console.contains("adkos: pci 00:03.3 1022:15e0"));
+        assert!(
+            platform
+                .console
+                .contains("adkos: pci 00:03.3 1022:15e0 class=0c0330\n")
+        );
     }
 
     #[test]

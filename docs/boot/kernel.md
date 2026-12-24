@@ -407,6 +407,9 @@ a code the program does not know reads as `Unknown`, never as a value.
   and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
   All processes and channels live in one table behind one lock for now;
+  the call queue is read and written outside it, and `yield`, `version` and
+  `clock`, which need nothing from the table, are answered without it unless
+  a process is to be stopped or something that expires is due or still to be unmapped;
   each process's handles and each channel also sit behind a lock of their own, taken in a fixed order (the global lock, a process's handles, a channel, never two of one kind), which debug builds check.
   Messages start with the versioned header of the IDL's
   [wire format](../wire.md) and never carry pointers or local addresses, so a
@@ -418,7 +421,8 @@ a code the program does not know reads as `Unknown`, never as a value.
   which user code cannot change.
 
 The kernel checks it at boot by starting seven processes from the initrd at the
-same time: `hello` exercises every handle rule and must exit with 0; four
+same time: `hello` exercises every handle rule, launches a copy of itself,
+kills it and checks that it ends as killed, and must exit with 0; four
 `fault` runs read kernel memory, run a privileged instruction, write their
 own code and read a performance counter, and must each be killed with the
 right fault (the kernel clears `CR4.PCE`, which firmware may leave set, so

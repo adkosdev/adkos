@@ -209,6 +209,18 @@ impl Inode {
     }
 }
 
+/// What a volume owes since a write or flush of its device last failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Health {
+    /// Nothing.
+    Sound,
+    /// A recovery, before anything reads or changes it.
+    Failed,
+    /// It recovered and can be read; the orphans the failed commit may have
+    /// left are removed before the next change.
+    Unreaped,
+}
+
 #[derive(Debug)]
 pub struct Fs<D> {
     device: D,
@@ -217,11 +229,16 @@ pub struct Fs<D> {
     journal: u64,
     key: Option<[u64; 2]>,
     pending: BTreeMap<u64, [u8; BLOCK]>,
+    /// The blocks of a replayed transaction that the disk refused to take
+    /// home: reads find them here, and nothing changes until they land.
+    held: BTreeMap<u64, [u8; BLOCK]>,
+    /// The blocks of the journal descriptor `held` was read under.
+    held_by: Vec<[u8; BLOCK]>,
     cache: Vec<Page>,
     cursor: u64,
     inode_cursor: u32,
     journaling: bool,
-    failed: bool,
+    health: Health,
     /// The superblock of a sealed commit that failed, which a recovery may
     /// find in force once the journal replays.
     landing: Option<[u8; BLOCK]>,
@@ -365,6 +382,7 @@ impl<D: Device> Fs<D> {
             return Err(Error::Corrupt);
         }
         fs.settle(&first)?;
+        fs.land()?;
         fs.reap()?;
         Ok(fs)
     }
@@ -400,23 +418,30 @@ impl<D: Device> Fs<D> {
     /// Recovers the volume, when a write or flush of the device failed,
     /// before anything else reads or changes it.
     pub(crate) fn recover_if_failed(&mut self) -> Result<()> {
-        if self.failed { self.recover() } else { Ok(()) }
+        if self.health == Health::Failed {
+            self.recover()
+        } else {
+            Ok(())
+        }
     }
 
     /// Brings a volume whose last commit failed back in step with the
     /// device, as a mount after a power cut would: drops what is held in
     /// memory and replays the journal, so the failed commit lands whole or
-    /// not at all, then removes the orphans it may leave. An error the disk
-    /// does not repeat so costs that commit alone; while the disk keeps
-    /// failing, this fails too, and so does every read.
+    /// not at all. An error the disk does not repeat so costs that commit
+    /// alone. While the disk refuses writes, the volume is read only: a
+    /// commit that landed in the journal alone is held in memory, and the
+    /// next change writes it home, and removes the orphans it may leave,
+    /// before anything else. While the disk refuses reads, this fails too.
     ///
     /// A sealed volume comes back only to the superblock in force before
     /// the commit or the one that commit wrote: a device that serves an
     /// older genuine volume, or a journal of one, after a failed write is
     /// refused as corrupt, so a write error cannot roll the volume back.
     fn recover(&mut self) -> Result<()> {
-        self.failed = false;
+        self.health = Health::Sound;
         self.pending.clear();
+        self.held.clear();
         for page in &mut self.cache {
             page.first = u64::MAX;
             page.checked.fill(false);
@@ -430,10 +455,14 @@ impl<D: Device> Fs<D> {
         if let (Err(_), Some(seal), Some(before)) = (&recovered, self.seal.as_mut(), before) {
             seal.first = before;
         }
-        self.failed = recovered.is_err();
+        self.health = if recovered.is_ok() {
+            Health::Unreaped
+        } else {
+            Health::Failed
+        };
         recovered?;
         self.landing = None;
-        self.reap()
+        self.land().or(Ok(()))
     }
 
     /// Reads the superblock again and replays the journal behind it; on a
@@ -471,6 +500,8 @@ impl<D: Device> Fs<D> {
             journal,
             key,
             pending: BTreeMap::new(),
+            held: BTreeMap::new(),
+            held_by: Vec::new(),
             cache: (0..PAGES)
                 .map(|_| Page {
                     first: u64::MAX,
@@ -481,7 +512,7 @@ impl<D: Device> Fs<D> {
             cursor: 0,
             inode_cursor: 1,
             journaling: true,
-            failed: false,
+            health: Health::Sound,
             landing: None,
             sequence: 0,
             recovered: false,

@@ -24,6 +24,7 @@ mod doc_lines;
 mod ek;
 mod fail_open;
 mod fat;
+mod firmware_keys;
 mod fuzz_coverage;
 mod guarantees;
 #[cfg(test)]

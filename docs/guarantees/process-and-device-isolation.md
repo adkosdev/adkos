@@ -124,6 +124,9 @@ Part of the [guarantees](../guarantees.md).
   `libs/iommu/src/tests.rs::a_domain_that_cannot_be_cleared_keeps_its_tables`,
   `libs/iommu/src/amd/tests.rs::a_domain_that_cannot_be_cleared_keeps_its_tables`,
   `libs/iommu/src/tests.rs::clearing_a_domain_cuts_its_device_off_and_frees_its_tables`.
+- A frame a program gives back, or leaves when it ends, is wiped before it is
+  free, and again before another program gets it:
+  `scenario wipes_the_memory_of_a_program_that_ended`.
 - No device gets address translation services:
   `libs/iommu/src/tests.rs::context_entries_accept_untranslated_requests_only`,
   `libs/iommu/src/amd/tests.rs::device_entries_leave_ats_off`.

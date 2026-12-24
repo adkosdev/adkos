@@ -17,6 +17,10 @@
 )]
 
 use adkos_bootinfo::unlisted_register;
+use adkos_hid::xhci::capabilities::{extended_capabilities_offset, next_extended_offset};
+use adkos_pci::registers::{
+    Bar, capability_id, class, ehci_capability, multifunction, next_capability,
+};
 use adkos_pci::{Placement, Space};
 
 use crate::pci::Config;
@@ -28,10 +32,7 @@ const CLASS: u8 = 0x08;
 const HEADER_TYPE: u8 = 0x0c;
 const BAR: u8 = 0x10;
 const ABSENT: u32 = 0xffff;
-const MULTIFUNCTION: u32 = 0x80 << 16;
 const MEMORY_SPACE: u32 = 1 << 1;
-const IO_BAR: u32 = 1;
-const BAR_64: u32 = 0b100;
 const XHCI: u32 = 0x0c_03_30;
 const EHCI: u32 = 0x0c_03_20;
 const XHCI_PARAMETERS: u64 = 0x10;
@@ -54,7 +55,7 @@ const EHCI_LAST_CAPABILITY: u8 = 0xf8;
 /// Takes every xHCI and EHCI controller on segment 0 whose registers the firmware left decoded.
 pub fn take_from_firmware(map: &MemoryMap, pci: &Config) {
     for source in (0..=u16::MAX).filter(|&source| present(pci, source)) {
-        let class = pci.read(source, CLASS) >> 8;
+        let class = class(pci.read(source, CLASS));
         if class != XHCI && class != EHCI {
             continue;
         }
@@ -116,21 +117,21 @@ impl Registers<'_> {
 fn present(pci: &Config, source: u16) -> bool {
     let first = source & !0x7;
     pci.read(source, 0) & 0xffff != ABSENT
-        && (first == source || pci.read(first, HEADER_TYPE) & MULTIFUNCTION != 0)
+        && (first == source || multifunction(pci.read(first, HEADER_TYPE)))
 }
 
 /// The address of a function's registers in its first memory BAR, if it decodes memory.
 fn first_memory_bar(pci: &Config, source: u16) -> Option<u64> {
-    let low = pci.read(source, BAR);
-    if pci.read(source, COMMAND) & MEMORY_SPACE == 0 || low & IO_BAR != 0 {
+    let low = Bar(pci.read(source, BAR));
+    if pci.read(source, COMMAND) & MEMORY_SPACE == 0 || low.is_io() {
         return None;
     }
-    let high = if low & 0b110 == BAR_64 {
+    let high = if low.is_wide() {
         pci.read(source, BAR.saturating_add(4))
     } else {
         0
     };
-    let base = u64::from(high) << 32 | u64::from(low & !0xf);
+    let base = low.memory(high);
     (base != 0).then_some(base)
 }
 
@@ -144,7 +145,7 @@ fn take_xhci(registers: &Registers<'_>) {
     else {
         return;
     };
-    let mut next = u64::from(parameters >> 16) << 2;
+    let mut next = extended_capabilities_offset(parameters) as u64;
     let mut offset = 0_u64;
     for _ in 0..MAX_CAPABILITIES {
         if next == 0 {
@@ -156,12 +157,12 @@ fn take_xhci(registers: &Registers<'_>) {
             return;
         };
         let value = read(header);
-        if value & 0xff == LEGACY_SUPPORT {
+        if capability_id(value) == LEGACY_SUPPORT {
             take(|| read(header), |value| write(header, value));
             write(control, read(control) & XHCI_SMI_KEPT | XHCI_SMI_EVENTS);
             return;
         }
-        next = u64::from(value >> 8 & 0xff) << 2;
+        next = next_extended_offset(value) as u64;
     }
 }
 
@@ -171,13 +172,13 @@ fn take_ehci(pci: &Config, source: u16, registers: &Registers<'_>) {
     let Some(parameters) = registers.read(EHCI_PARAMETERS) else {
         return;
     };
-    let mut at = (parameters >> 8 & 0xfc) as u8;
+    let mut at = ehci_capability(parameters);
     for _ in 0..MAX_CAPABILITIES {
         if !(EHCI_FIRST_CAPABILITY..=EHCI_LAST_CAPABILITY).contains(&at) {
             return;
         }
         let header = pci.read(source, at);
-        if header & 0xff == LEGACY_SUPPORT {
+        if capability_id(header) == LEGACY_SUPPORT {
             take(
                 || pci.read(source, at),
                 |value| pci.write(source, at, value),
@@ -185,7 +186,7 @@ fn take_ehci(pci: &Config, source: u16, registers: &Registers<'_>) {
             pci.write(source, at.saturating_add(4), 0);
             return;
         }
-        at = (header >> 8 & 0xfc) as u8;
+        at = next_capability(header);
     }
 }
 

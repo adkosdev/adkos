@@ -29,6 +29,7 @@ mod processes;
 mod query;
 
 use audit::Quiet;
+pub use calls::{CallQueue, answer_alone};
 use handles::Table;
 
 use crate::lock::{Locks, Rank, Ranked};
@@ -484,7 +485,6 @@ struct Process<L: Locks> {
     /// Expired mappings unmapped but left reserved: (address, pages).
     reserved: Vec<(u64, u64)>,
     heap: BTreeMap<u64, u64>,
-    queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
     quiet: Quiet,
 }
@@ -668,7 +668,6 @@ impl<L: Locks> System<L> {
                 revoked: Vec::new(),
                 reserved: Vec::new(),
                 heap: BTreeMap::new(),
-                queue: None,
                 seen: BTreeMap::new(),
                 quiet: Quiet::new(),
             },

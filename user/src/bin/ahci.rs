@@ -60,7 +60,6 @@ const BUSY: u32 = 1 << 7;
 const REQUEST: u32 = 1 << 3;
 const FAILED: u32 = 1;
 const TASK_FILE_ERROR: u32 = 1 << 30;
-const LINK_UP: u32 = 3;
 const ATA_DISK: u32 = 0x0000_0101;
 /// The signature of a port whose device has sent no register FIS since a
 /// reset: some controllers, QEMU's among them, take it only once FIS
@@ -295,7 +294,7 @@ fn linked_ports(registers: &Registers) -> u32 {
     let implemented = registers.read(IMPLEMENTED);
     (0..32)
         .filter(|port| implemented & 1 << port != 0)
-        .filter(|&port| registers.read(port_register(port, STATUS)) & 0xf == LINK_UP)
+        .filter(|&port| ahci::link_up(registers.read(port_register(port, STATUS))))
         .fold(0, |linked, port| linked | 1 << port)
 }
 

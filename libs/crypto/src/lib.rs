@@ -35,7 +35,7 @@ pub use aes::{Aes256, Xts, aes128_cfb_encrypt};
 pub use argon2::{Cost, Refused as Argon2Refused, argon2id};
 pub use blake2b::{blake2b, blake2b_keyed};
 pub use p256::{p256_public, p256_shared};
-pub use secret::Secret;
+pub use secret::{Secret, then_wiped};
 pub use sha256::{Sha256, sha256};
 
 pub const KEY: usize = 32;

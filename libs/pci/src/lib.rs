@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod fields;
+pub mod registers;
 
 const ID: u8 = 0x00;
 const COMMAND: u8 = 0x04;
@@ -23,9 +24,6 @@ const PREFETCH_LIMIT_HIGH: u8 = 0x2c;
 const IO_WINDOW_HIGH: u8 = 0x30;
 const BRIDGE_CONTROL: u8 = 0x3c;
 const ABSENT: u32 = 0xffff;
-const MULTIFUNCTION: u32 = 0x80 << 16;
-const HEADER_LAYOUT: u32 = 0x7f << 16;
-const BRIDGE_LAYOUT: u32 = 1 << 16;
 const IO_SPACE: u32 = 1;
 const MEMORY_SPACE: u32 = 1 << 1;
 const WIDE_PREFETCH: u32 = 1;
@@ -97,11 +95,11 @@ fn downstream(config: &mut impl FnMut(u16, u8) -> u32, bus: u8, target: u8) -> O
         if config(first, ID) & 0xffff == ABSENT {
             continue;
         }
-        let multifunction = config(first, HEADER) & MULTIFUNCTION != 0;
+        let multifunction = registers::multifunction(config(first, HEADER));
         for function in 0..if multifunction { 8 } else { 1 } {
             let source = first | function;
             if config(source, ID) & 0xffff == ABSENT
-                || config(source, HEADER) & HEADER_LAYOUT != BRIDGE_LAYOUT
+                || registers::layout(config(source, HEADER)) != registers::BRIDGE
             {
                 continue;
             }

@@ -1,6 +1,10 @@
-//! Calls to the users service over the `account` protocol, at its first level.
+//! Calls to the users service over the `account` protocol, at its first level,
+//! and how it empties the directory of an account.
 //!
 //! Attack: pending AUD-2, account logic moved to a library with host tests
+
+use alloc::string::String;
+use alloc::vec::Vec;
 
 pub use adkos_protocols::account::*;
 use adkos_wire::MAX_MESSAGE;
@@ -71,6 +75,32 @@ pub fn name_of<'r>(request: &Request<'r>) -> &'r str {
         | Request::RenewRecovery(RenewRecoveryRequest { name, .. }) => name.0,
         _ => "",
     }
+}
+
+/// The most pages of a directory [`remove_all`] empties, fewer under Miri.
+pub const MAX_PAGES: u32 = if cfg!(miri) { 1 << 8 } else { 1 << 16 };
+
+/// Empties a directory: `first` gives the names on its first page and says
+/// whether more follow, and `remove` removes one. It asks for [`MAX_PAGES`]
+/// pages at most, whatever the service that lists them answers: false says
+/// that a page without names promised more, or that more followed the last.
+pub fn remove_all<E>(
+    mut first: impl FnMut() -> Result<(Vec<String>, bool), E>,
+    mut remove: impl FnMut(&str) -> Result<(), E>,
+) -> Result<bool, E> {
+    for _ in 0..MAX_PAGES {
+        let (names, more) = first()?;
+        for name in &names {
+            remove(name)?;
+        }
+        if !more {
+            return Ok(true);
+        }
+        if names.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

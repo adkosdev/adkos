@@ -1,4 +1,4 @@
-use super::{IDENTIFY, MAX_SECTORS, ata_string, sectors};
+use super::{IDENTIFY, MAX_SECTORS, ata_string, link_up, sectors};
 
 #[expect(clippy::arithmetic_side_effects, reason = "word indices below 256")]
 fn identify(words: &[(usize, u16)]) -> [u8; IDENTIFY] {
@@ -86,4 +86,13 @@ fn ata_strings_swap_each_pair() {
 #[test]
 fn short_data_reads_as_zero_words() {
     assert_eq!(sectors(&[0x10, 0]), None);
+}
+
+#[test]
+fn a_link_is_up_in_one_state_only() {
+    for status in 0..=0xff {
+        let expected = status & 0xf == 3;
+        assert_eq!(link_up(status), expected, "{status:#x}");
+        assert_eq!(link_up(status | 0xffff_ff00), expected, "{status:#x}");
+    }
 }

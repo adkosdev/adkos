@@ -15,6 +15,14 @@ fn put(config: &mut [u8; CONFIG_BYTES], at: usize, kind: u8, next: u8) {
 }
 
 #[test]
+fn every_capability_pointer_is_aligned() {
+    for pointer in 0..=u8::MAX {
+        let offset = usize::from(pointer) / 4 * 4;
+        assert_eq!(aligned(pointer), offset);
+    }
+}
+
+#[test]
 fn every_list_without_a_loop_fits_in_the_walk() {
     let headers = (CONFIG_BYTES - 0x40) / 16;
     assert!(MAX_CAPABILITIES >= headers);
