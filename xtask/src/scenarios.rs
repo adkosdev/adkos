@@ -152,6 +152,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "keeps_the_firmware_parameters_from_the_system",
+        keeps_the_firmware_parameters_from_the_system,
+    ),
+    (
         "keeps_users_encrypted_with_a_tpm",
         keeps_users_encrypted_with_a_tpm,
     ),
@@ -337,6 +341,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
+    (
+        "wipes_the_memory_of_a_program_that_ended",
+        wipes_the_memory_of_a_program_that_ended,
+    ),
     (
         "writes_through_a_stop_with_a_write_in_flight",
         writes_through_a_stop_with_a_write_in_flight,
@@ -1016,6 +1024,44 @@ pub fn boots_after_a_reset(machine: Machine, hardware: &str, after: Duration) ->
             session.reset()
         },
     )
+}
+
+/// The two pages OVMF (edk2-stable202511 to 202601) reads at every start for
+/// the memory map, CPU count and images to boot of an IGVM file, whether or
+/// not one is in use, and hands to the system as free RAM. A warm reset keeps
+/// RAM, so bytes the system left there steer or crash the next boot in the
+/// firmware. The number of 64-bit words the two pages hold.
+const FIRMWARE_PARAMETERS: (u64, usize) = (0x81_2000, 2 * 4096 / 8);
+
+/// A pattern some OVMF debug builds (without the IGVM feature, such as
+/// edk2-stable202402 on Ubuntu 24.04) write over all free memory at every
+/// start. It is not a map OVMF would act on, so it stands for a page the
+/// kernel did not touch, beside all zeros.
+const FREE_MEMORY_FILL: u64 = 0x5aa5_5aa5_5aa5_5aa5;
+
+/// The loader reserves and clears [`FIRMWARE_PARAMETERS`] at every start, as
+/// OVMF does from edk2-stable202602, so the kernel never hands those pages to
+/// a program and nothing the system does reaches the next firmware through
+/// them. Boots, resets, and reads them back once the second boot's loader has
+/// run: each page is either zero (the loader cleared it) or the firmware's own
+/// free-memory fill, never the kernel's data. Without the fix, on OVMF that
+/// gives these pages as free RAM (edk2-stable202511 to 202601, which the CI's
+/// nightly runs), the kernel fills them and the check fails; on older OVMF the
+/// firmware's fill masks the difference and the check passes.
+fn keeps_the_firmware_parameters_from_the_system(esp: &Path) -> Result {
+    let (address, words) = FIRMWARE_PARAMETERS;
+    let mut session = Machine::new(esp.to_path_buf())
+        .memory(128)
+        .restarts()
+        .boot()?;
+    session.expect("adkos: hello from the kernel")?;
+    session.reset()?;
+    session.expect("disk locked: type its password or recovery code")?;
+    let untouched = |&word: &u64| word == 0 || word == FREE_MEMORY_FILL;
+    if session.words(address, words)?.iter().all(untouched) {
+        return Ok(());
+    }
+    Err("the kernel used the firmware's parameter pages as free memory".into())
 }
 
 const LOADING_KERNEL: &str = "adkos-boot: loading \\adkos\\kernel";
@@ -1841,9 +1887,9 @@ fn boots_from(
     }
     for line in [
         "adkos: process 1 says hello from user mode",
-        "adkos: audit process 1 denied duplicate on handle 1",
-        "adkos: audit process 1 denied widening handle 2",
-        "adkos: audit process 1 used bad handle 1 to write",
+        "adkos: audit process 1 denied duplicate on handle 2",
+        "adkos: audit process 1 denied widening handle 3",
+        "adkos: audit process 1 used bad handle 2 to write",
         "adkos: process 6 says pong got a console handle",
         "adkos: audit process 5 used bad handle 2 to transfer",
         "adkos: audit process 5 denied transfer on handle 2",
@@ -4271,12 +4317,19 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     reboots_with_the_same_and_a_new_tpm(esp, &code, &key)
 }
 
+/// Files of an account that do not fit on one page of `files`, which holds
+/// 12, so that removing the account takes several.
+const MORE_THAN_A_PAGE: usize = 13;
+
 /// Creating an account takes the disk password or the disk recovery code,
 /// and removing one also its own password; anything else is refused and
 /// logged by `users`. The owner gets only a one-use code: the user sets
 /// their own password at the first unlock, and the code opens nothing after.
 fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) -> Result {
     let says = |line: &str| format!("adkos: process 9 says {line}");
+    for item in 0..MORE_THAN_A_PAGE {
+        session.type_serial(&format!("set /user/ana/plan{item} secret plans\r"))?;
+    }
     session.type_serial("set /user/ana/plans secret plans\r")?;
     session.type_serial(&format!("new user bob\rswordfish\rnew user bob\r{code}\r"))?;
     for line in [
@@ -5028,6 +5081,27 @@ fn leaves_out_the_framebuffer(tlb: &str, window: u64, pci: &str) -> Result {
     }
 }
 
+/// The word `fault 6` fills its memory with before it ends.
+const FILLED: u64 = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(6);
+
+/// Once a program ended, nothing it held is left in the guest's memory.
+fn wipes_the_memory_of_a_program_that_ended(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.type_serial("run fault 6\r")?;
+    session.expect("process 9 says exited code=0")?;
+    let left = session
+        .memory()?
+        .windows(8)
+        .filter(|window| *window == FILLED.to_le_bytes())
+        .count();
+    if left == 0 {
+        Ok(())
+    } else {
+        Err(format!("the program ended and {left} of its words are left").into())
+    }
+}
+
 /// The kernel addresses `info tlb` lists, each with the physical address it
 /// maps.
 fn kernel_mappings(tlb: &str) -> impl Iterator<Item = (u64, u64)> {
@@ -5046,7 +5120,8 @@ fn kernel_mappings(tlb: &str) -> impl Iterator<Item = (u64, u64)> {
 /// shell, `users` or the kernel. Nor is the disk password typed at setup
 /// and as the old password, which `users` derives the seal's auth from, nor
 /// any recovery key, disk recovery code or first unlock code, shown or
-/// typed ([`types_every_recovery_secret`]).
+/// typed ([`types_every_recovery_secret`]), as text or as the bytes `users`
+/// takes it for.
 fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -5082,7 +5157,7 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     typed.extend(codes.iter().map(String::as_str));
     session.reject("CANARY-")?;
     screen_settles(&session)?;
-    let left = parts_left(&session.memory()?, &typed);
+    let left = parts_left(&session.memory()?, &typed, &keys_of(&codes));
     if left.is_empty() {
         Ok(())
     } else {
@@ -5143,10 +5218,27 @@ fn screen_settles(session: &Session) -> Result {
     Err("the screen kept changing".into())
 }
 
+/// The bytes that the codes among `codes` show in hexadecimal, which
+/// `users` works with as keys.
+fn keys_of(codes: &[String]) -> Vec<Vec<u8>> {
+    let bytes = |code: &String| {
+        if let Some(code) = adkos_vault::volume::parse_code(code.as_bytes()) {
+            return Some(code.expose().to_vec());
+        }
+        let digits: String = code.chars().filter(|&digit| digit != '-').collect();
+        digits
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok())
+            .collect()
+    };
+    codes.iter().filter_map(bytes).collect()
+}
+
 /// Every 8 bytes of each of `secrets` that are still in `memory`, as text
-/// or as the display's glyphs, so that a copy cut anywhere, or split across
+/// or as the display's glyphs, and of each of `keys`, so that a copy cut anywhere, or split across
 /// two pages, is still found.
-fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
+fn parts_left(memory: &[u8], secrets: &[&str], keys: &[Vec<u8>]) -> Vec<String> {
     let mut forms = Vec::new();
     for secret in secrets {
         let glyphs = secret.chars().map(adkos_console::glyph).collect();
@@ -5158,6 +5250,11 @@ fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
         for (at, part) in bytes.windows(8).enumerate() {
             let text = secret.get(at..at + 8).unwrap_or(secret);
             parts.insert(part, format!("{text} as {kind}"));
+        }
+    }
+    for (index, key) in keys.iter().enumerate() {
+        for part in key.windows(8) {
+            parts.insert(part, format!("part of the bytes of code {index}"));
         }
     }
     let left: std::collections::BTreeSet<&String> = memory

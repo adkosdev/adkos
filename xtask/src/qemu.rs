@@ -1506,6 +1506,21 @@ impl Session {
         memory.map_err(|error| format!("no memory dump ({error}): {reply}").into())
     }
 
+    /// The 64-bit words of the guest's physical memory at `address`.
+    pub fn words(&self, address: u64, count: usize) -> Result<Vec<u64>> {
+        let reply = self.monitor(&format!("xp /{count}gx {address:#x}"))?;
+        let words: Vec<u64> = reply
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix("0x"))
+            .filter_map(|word| u64::from_str_radix(word, 16).ok())
+            .collect();
+        if words.len() == count {
+            Ok(words)
+        } else {
+            Err(format!("the monitor did not show {count} words: {reply}").into())
+        }
+    }
+
     pub fn screen(&self) -> Result<Screen> {
         let path = self.monitor.with_extension("ppm");
         let _ = fs::remove_file(&path);

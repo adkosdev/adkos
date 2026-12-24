@@ -260,7 +260,7 @@ pub fn flush_frame(frame: *mut u8) {
 }
 
 pub fn clear_frame(physical: u64) {
-    // SAFETY: the frame was just allocated, so nothing else uses it, and it is mapped through the physical window.
+    // SAFETY: the caller just allocated the frame or is about to free it, so nothing else uses it, and it is mapped through the physical window.
     unsafe { (*table(physical)).fill(0) };
 }
 

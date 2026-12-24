@@ -19,7 +19,7 @@ use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement, genuine, manufactur
 use adkos_user::tpm::{self, PATIENCE};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, account, block, channel, clock, close, entropy, file, protocol,
-    volume, wait_any, write,
+    then_wiped, volume, wait_any, write,
 };
 use adkos_vault::account::{
     self as records, Attempt, DiskAttempts, NO_MEMORY, Record, Store, machine_tag, path,
@@ -1192,16 +1192,21 @@ impl Files {
         }
     }
 
-    fn names(&self, path: &str) -> Result<Vec<String>, Failure> {
-        let mut names = Vec::new();
-        loop {
-            let start = u32::try_from(names.len()).map_err(|_| "too large")?;
-            let more = Self::check(file::list(self.0, path, start, |entry| {
+    /// Removes everything in the directory `path`, which holds only files and
+    /// may be gone already, after a removal cut short.
+    fn empty(&self, path: &str) -> Result<(), Failure> {
+        let first = || {
+            let mut names = Vec::new();
+            let more = Self::check(file::list(self.0, path, 0, |entry| {
                 names.push(String::from(entry.name.0));
             }))?;
-            if !more {
-                return Ok(names);
-            }
+            Ok((names, more))
+        };
+        let remove = |name: &str| self.remove(&alloc::format!("{path}/{name}"));
+        match account::remove_all(first, remove) {
+            Ok(true) | Err("not found") => Ok(()),
+            Ok(false) => Err("storage"),
+            Err(failure) => Err(failure),
         }
     }
 
@@ -2728,9 +2733,7 @@ impl Service {
                 let proved = self.prove_self_or_owner(name, remove.proof.0, machine);
                 record("remove", name, proved)?;
                 self.forget(name);
-                for item in self.files.names(&alloc::format!("{home}/files"))? {
-                    self.files.remove(&alloc::format!("{home}/files/{item}"))?;
-                }
+                self.files.empty(&alloc::format!("{home}/files"))?;
                 self.files.remove(&alloc::format!("{home}/files"))?;
                 for part in ["key", "recovery", "pending", "failures", "machine"] {
                     match self.files.remove(&alloc::format!("{home}/{part}")) {
@@ -3043,7 +3046,7 @@ fn random<const N: usize>(tpm: &mut Option<Tpm>) -> Result<[u8; N], Failure> {
 
 /// A random secret, filled in place.
 fn random_secret<const N: usize>(tpm: &mut Option<Tpm>) -> Result<Secret<[u8; N]>, Failure> {
-    let mut secret = Secret::new([0; N]);
+    let mut secret = Secret::unfilled();
     fill_random(tpm, secret.expose_mut())?;
     Ok(secret)
 }
@@ -3347,7 +3350,7 @@ fn main(tpm: u64) -> u64 {
     match tpm {
         Ok(tpm) => {
             service.tpm = tpm;
-            service.begin();
+            then_wiped(|| service.begin());
         }
         Err(failure) => service.finish(Disk::Failed, Err(failure)),
     }
@@ -3357,7 +3360,8 @@ fn main(tpm: u64) -> u64 {
 /// Serves the shell's channel and every open session until the shell's
 /// channel fails. A session whose peer closed it ends, which locks its account.
 /// The buffer is wiped after each message, which may carry a password or
-/// an item's text.
+/// an item's text, and so is the stack that answering it used, where keys
+/// were moved and hashed.
 fn serve(service: &mut Service) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let mut shell = protocol::Session::default();
@@ -3369,7 +3373,7 @@ fn serve(service: &mut Service) -> u64 {
             return 0;
         };
         let Some(index) = ready.checked_sub(1) else {
-            let served = serve_one(service, SHELL, &mut shell, None, &mut buffer);
+            let served = then_wiped(|| serve_one(service, SHELL, &mut shell, None, &mut buffer));
             buffer.zeroize();
             if served.is_err() {
                 return 0;
@@ -3380,7 +3384,8 @@ fn serve(service: &mut Service) -> u64 {
             continue;
         };
         let (channel, name, mut wire) = (session.channel, session.name.clone(), session.wire);
-        let served = serve_one(service, channel, &mut wire, Some(&name), &mut buffer);
+        let served =
+            then_wiped(|| serve_one(service, channel, &mut wire, Some(&name), &mut buffer));
         buffer.zeroize();
         if served.is_err() {
             service.end_session(channel);

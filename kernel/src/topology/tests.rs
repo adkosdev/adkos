@@ -60,6 +60,15 @@ fn bridges_are_read_with_their_link_and_bad_bus_numbers_are_rejected() {
         "subordinate below secondary"
     );
     assert_eq!(Bridge::read(0x0008, |_| u32::MAX), None);
+    let mut present = config(1, 0x0002_0200, None);
+    let absent = |offset| {
+        if offset == 0 {
+            0x1234_ffff
+        } else {
+            present(offset)
+        }
+    };
+    assert_eq!(Bridge::read(0x0008, absent), None, "no vendor");
     assert_eq!(bridge(0, 3, 4, Link::Express).sources(), 0x0300..=0x04ff);
 }
 
@@ -214,11 +223,11 @@ fn only_one_device_of_a_group_is_alone() {
     assert!(!devices(&clash, &[0x0100], &[]).alone(0x0100, &[]));
 }
 
-/// Extended configuration space with a capability of ID 1 at 0x100 and ACS at 0x140 offering
+/// Extended configuration space with a capability of ID 0x10d at 0x100 and ACS at 0x140 offering
 /// `offered`, whose control word starts at `control`.
 fn acs_space(offered: u32, control: u32) -> std::collections::HashMap<u16, u32> {
     std::collections::HashMap::from([
-        (0x100, 0x140 << 20 | 1),
+        (0x100, 0x140 << 20 | 0x010d),
         (0x140, 0x0d),
         (0x144, control << 16 | offered),
     ])

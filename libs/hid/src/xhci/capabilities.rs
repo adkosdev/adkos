@@ -45,6 +45,13 @@ pub const fn extended_capabilities_offset(features: u32) -> usize {
     ((features >> 16) as usize).saturating_mul(4)
 }
 
+/// How far the next extended capability is from one, in bytes: bits 15:8 of
+/// its first register, in dwords; 0 for none.
+#[must_use]
+pub const fn next_extended_offset(capability: u32) -> usize {
+    ((capability >> 8 & 0xff) as usize).saturating_mul(4)
+}
+
 /// HCCPARAMS1.CSZ (bit 2): the bytes of each context, 32 or 64.
 #[must_use]
 pub const fn context_size(features: u32) -> usize {
@@ -74,6 +81,8 @@ mod tests {
             assert_eq!(operational_offset(value | others), value as usize);
             assert_eq!(device_slots(value | others), value);
             assert_eq!(root_ports(value << 24 | !(0xff << 24)), value as usize);
+            let next = next_extended_offset(value << 8 | !(0xff << 8));
+            assert_eq!(next, value as usize * 4);
         }
     }
 

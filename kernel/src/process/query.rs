@@ -7,6 +7,8 @@
 use alloc::string::String;
 use core::fmt::Write;
 
+use zeroize::Zeroize;
+
 use crate::lock::Locks;
 
 use super::{
@@ -26,14 +28,14 @@ impl<L: Locks> System<L> {
             .ok_or(Error::BadAddress)?;
         let mut bytes = [0; crate::random::MAX_REQUEST];
         call.user.entropy(&mut self.random);
-        let bytes = bytes.split_at_mut(len).0;
-        if !self.random.fill(bytes) {
-            return Err(Error::WouldBlock);
-        }
-        if call.user.write(address, bytes) {
-            Ok(len as u64)
-        } else {
-            Err(Error::BadAddress)
+        let drawn = bytes.split_at_mut(len).0;
+        let filled = self.random.fill(drawn);
+        let written = filled && call.user.write(address, drawn);
+        bytes.zeroize();
+        match (filled, written) {
+            (false, _) => Err(Error::WouldBlock),
+            (true, false) => Err(Error::BadAddress),
+            (true, true) => Ok(len as u64),
         }
     }
 

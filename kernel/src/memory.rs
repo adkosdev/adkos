@@ -326,6 +326,14 @@ mod proofs {
     }
 }
 
+/// Overwrites the `WORDS` words of stack below its caller, where the
+/// functions the caller called before left what they worked with.
+#[inline(never)]
+pub fn wipe_stack<const WORDS: usize>() {
+    let mut below = [0_u64; WORDS];
+    zeroize::Zeroize::zeroize(&mut below);
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;

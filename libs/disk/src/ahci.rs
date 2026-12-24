@@ -21,6 +21,13 @@ const WIDE: u16 = 1 << 10;
 /// Word 106 bit 12: words 117 and 118 give the logical sector size.
 const SIZED_SECTORS: u16 = 1 << 12;
 
+/// Whether a port's link is up, from its `PxSSTS`: `DET`, bits 3:0, is 3 once
+/// a device is there and communication with it is established.
+#[must_use]
+pub const fn link_up(status: u32) -> bool {
+    status & 0xf == 3
+}
+
 /// Word `index` of `identify`, 0 past its end.
 fn word(identify: &[u8], index: usize) -> u16 {
     Fields::new(identify)

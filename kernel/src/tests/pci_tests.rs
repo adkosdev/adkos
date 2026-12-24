@@ -142,6 +142,67 @@ fn size_memory_rejects_odd_sizes_and_bars_out_of_range() {
 }
 
 #[test]
+fn a_bridge_an_iommu_and_a_host_bridge_give_no_ranges() {
+    let pci = function(0, 4, 0);
+    let ranges = |class, header: u32| {
+        let empty = [0x04, 0x14, 0x18, 0x1c, 0x20, 0x24, 0x30].map(|offset| (pci, offset, 0, 0));
+        let filled = [
+            (pci, 0x0c, header << 16, 0),
+            (pci, 0x10, 0xfebd_0000, 0xffff_f000),
+        ];
+        let mut config = config_space(&[&empty[..], &filled[..]].concat());
+        pci::ranges(&mut config, &process::Pci { class, ..pci })
+    };
+    let decoded = [(pci::Space::Memory, 0xfebd_0000, 0x1000)];
+    assert_eq!(ranges(0x0200, 0x80), decoded);
+    for (class, header) in [(0x0604, 1), (0x0806, 0), (0x0600, 0)] {
+        assert_eq!(ranges(class, header), [], "{class:04x}");
+    }
+}
+
+/// Every size a BAR and an expansion ROM can report, from the smallest the
+/// register allows to the largest.
+#[test]
+fn every_bar_size_is_read_back() {
+    let pci = function(0, 4, 0);
+    let sized = |registers: &[(u32, u32, u32)]| {
+        let empty = [0x04, 0x0c, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x24, 0x30];
+        let registers: Vec<_> = empty
+            .map(|offset| (offset, 0, 0))
+            .iter()
+            .chain(registers)
+            .map(|&(offset, value, mask)| (pci, offset, value, mask))
+            .collect();
+        pci::ranges(&mut config_space(&registers), &pci)
+    };
+    for bit in 2..16 {
+        let (base, size) = (0x8000, 1_u64 << bit);
+        for upper in [0, 0xffff_0000] {
+            let mask = (0xffff << bit & 0xffff) | upper | 1;
+            let found = sized(&[(0x10, base | 1, mask)]);
+            assert_eq!(found, [(pci::Space::Io, base.into(), size)], "{size:#x}");
+        }
+    }
+    for bit in 4..32 {
+        let found = sized(&[(0x24, 0x8000_0000, u32::MAX << bit)]);
+        let expected = (pci::Space::Memory, 0x8000_0000, 1_u64 << bit);
+        assert_eq!(found, [expected], "narrow, bit {bit}");
+    }
+    for bit in 4..64 {
+        let low = u32::MAX.checked_shl(bit).unwrap_or(0);
+        let high = u32::MAX << bit.saturating_sub(32);
+        let found = sized(&[(0x10, 4, low | 4), (0x14, 0x8000_0000, high)]);
+        let expected = (pci::Space::Memory, 1_u64 << 63, 1_u64 << bit);
+        assert_eq!(found, [expected], "wide, bit {bit}");
+    }
+    for bit in 11..32 {
+        let found = sized(&[(0x30, 0x8000_0001, u32::MAX << bit | 1)]);
+        let expected = (pci::Space::Memory, 0x8000_0000, 1_u64 << bit);
+        assert_eq!(found, [expected], "expansion ROM, bit {bit}");
+    }
+}
+
+#[test]
 fn message_capability_walks_the_list_and_gives_up() {
     let pci = function(0, 5, 0);
     let walk = |registers: &[(u32, u32)]| {
@@ -286,6 +347,7 @@ fn bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display() {
         function(0, 6, 0),
         function(0, 7, 0),
     );
+    let cardbus = function(0, 8, 0);
     let device = |pci, id: u32, class: u32, header: u32, command: u32| {
         [
             (pci, 0x00, id, 0),
@@ -298,6 +360,7 @@ fn bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display() {
     let registers = [
         device(disk, virtio, 0x0108, 0, 0x0006),
         device(bridge, virtio, 0x0604, 1, 0x0006),
+        device(cardbus, virtio, 0x0607, 2, 0x0006),
         device(iommu, virtio, 0x0806, 0, 0x0006),
         device(display, virtio, 0x0300, 0, 0x0007),
         device(idle, virtio, 0x0200, 0, 0x0001),
@@ -311,11 +374,22 @@ fn bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display() {
         let command = |pci| platform.config[&at(&pci, 0x04)];
         assert_eq!(command(disk), 0x0002);
         assert_eq!(command(bridge), 0x0010_0006);
+        assert_eq!(command(cardbus), 0x0010_0006);
         assert_eq!(command(iommu), 0x0010_0006);
         assert_eq!(command(display) & 4 != 0, framebuffer);
         assert_eq!(command(idle), 0x0010_0001);
         assert_eq!(command(usb), 0x0010_0006);
         assert_eq!(command(probe), 0x0002);
+    }
+}
+
+#[test]
+fn only_the_xhci_interface_of_a_usb_controller_is_one() {
+    let pci = function(0, 6, 0);
+    let is_xhci = |class| pci::is_xhci(&mut config_space(&[(pci, 0x08, class, 0)]), &pci);
+    assert!(is_xhci(0x0c03_30ff));
+    for other in [0x0c03_2000, 0x0c03_b000, 0x0c05_3000, 0x0106_3000] {
+        assert!(!is_xhci(other), "{other:#x}");
     }
 }
 

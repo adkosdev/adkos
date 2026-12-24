@@ -14,6 +14,9 @@ use crate::lock::Locks;
 use crate::process;
 use crate::{FILES, FreeFrames, Platform, SERVICE, SHELL, USERS, UserCheckError};
 
+/// The process of the user-mode check that launches a copy of itself.
+pub(crate) const HELLO: u32 = 1;
+
 /// Spare pages are shared so that one in every `RECORDS_PER_PAGE + 1` holds
 /// the records of the others.
 const RECORD_PAGE_SHARE: u64 = process::RECORDS_PER_PAGE + 1;
@@ -38,7 +41,11 @@ pub(crate) fn service(free: FreeFrames, ids: &[u32], id: u32) -> (process::Quota
         _ => 1,
     };
     let quota = |id| process::Quota {
-        programs: if id == SHELL { SERVICE.programs } else { 0 },
+        programs: match id {
+            SHELL => SERVICE.programs,
+            HELLO => 1,
+            _ => 0,
+        },
         ..SERVICE
     };
     let weights =
@@ -75,6 +82,13 @@ pub(crate) fn create<L: Locks>(
     let (quota, tables) = service(free, ids, id);
     system.create(id, quota);
     system.limit_tables(id, tables);
+}
+
+/// Lets [`HELLO`] launch the test programs of `initrd`, so that it can kill
+/// one.
+pub(crate) fn let_hello_launch<L: Locks>(system: &mut process::System<L>, initrd: &'static [u8]) {
+    system.programs(initrd, None);
+    system.grant(HELLO, process::Object::Launcher, process::Rights::WRITE);
 }
 
 /// A service whose share of the free memory may not hold its image, stack
