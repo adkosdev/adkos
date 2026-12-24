@@ -74,10 +74,11 @@ long as the TPM, the loader and the option ROMs are the ones it was staged
 for; the boot cannot promise that, so it gives no advice. When the keys cannot
 be checked, because the machine has no TPM, the event log does not match it,
 or the staging partition is missing, damaged or not authentic under the
-volume's key, the boot says why (`secure boot unverified reason=...`). A boot
-under the machine's own key says only that (`users secure boot on own key`),
-which is worth as much as `files`: it holds the volume key and serves the
-header and the partition.
+volume's key, or when they are the staged ones but a new or cleared TPM made
+the machine another key since, the boot says why (`secure boot unverified
+reason=...`). A boot under the machine's own key says only that (`users secure
+boot on own key`), which is worth as much as `files`: it holds the volume key
+and serves the header and the partition.
 
 1. On every boot with Secure Boot off, `users` keeps ready, in a staging
    partition the loader can read: a signed copy of the loader, and signed

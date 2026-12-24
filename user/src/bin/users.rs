@@ -1523,7 +1523,7 @@ impl Service {
         if adkos_tpm::names_signing_key(&writer.name, &enrolled) {
             Ok(())
         } else {
-            Err(OTHER_KEYS)
+            Err("key of an earlier tpm")
         }
     }
 
