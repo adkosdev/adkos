@@ -878,11 +878,26 @@ impl Tpm {
     /// The modulus of the Secure Boot key whose certificate the event log
     /// shows as `PK`, with Secure Boot on under `staged`, once the log's
     /// PCR 7 entries replay to this TPM's SHA-256 PCR 7 (see
-    /// [`measured::enrolled_key`]).
-    fn enrolled_key(&mut self, staged: &measured::StagedKeys<'_>) -> Option<[u8; MODULUS]> {
-        let [_, secure, ..] = self.pcrs(Hash::Sha256).ok()?;
-        let log = read_whole(EVENT_LOG, adkos_bootinfo::MAX_EVENT_LOG).ok()?;
-        measured::enrolled_key(&log, &secure, staged).map(|key| *key.modulus())
+    /// [`measured::enrolled_key`]). [`OTHER_KEYS`] only when the log shows
+    /// others.
+    fn enrolled_key(
+        &mut self,
+        staged: &measured::StagedKeys<'_>,
+    ) -> Result<[u8; MODULUS], Failure> {
+        let [_, secure, ..] = self.pcrs(Hash::Sha256)?;
+        let log = read_whole(EVENT_LOG, adkos_bootinfo::MAX_EVENT_LOG)?;
+        match measured::enrolled_key(&log, &secure, staged) {
+            Ok(key) => Ok(*key.modulus()),
+            Err(measured::NotEnrolled::OtherKeys) => Err(OTHER_KEYS),
+            Err(measured::NotEnrolled::Unproven) => Err("event log unproven"),
+        }
+    }
+
+    /// Whether the firmware ran the loader (PCR 4) of the boot `recorded`.
+    fn ran_loader_of(&mut self, recorded: &[u8]) -> bool {
+        adkos_tpm::recorded_manager(recorded).is_some_and(|(hash, loader)| {
+            self.pcrs(hash).is_ok_and(|[manager, ..]| manager == loader)
+        })
     }
 
     fn banks(&mut self) -> Result<Vec<Hash>, Failure> {
@@ -1501,18 +1516,34 @@ impl Service {
     /// Checks that the event log, which the TPM's PCR 7 vouches for, shows
     /// the Secure Boot key the volume header names as `PK`, under the keys
     /// the staging partition holds. It needs no secret of the TPM, which
-    /// keeps the machine secret once other keys changed PCR 7.
+    /// keeps the machine secret once other keys changed PCR 7. The answer is
+    /// [`OTHER_KEYS`] only when clearing them would enrol the key staged:
+    /// it is the machine's, for the loader that runs.
     fn check_own_key(&mut self) -> Result<(), Failure> {
-        let writer = self.writer_key()?;
+        let Disk::Open(header) = &self.disk else {
+            return Err("disk closed");
+        };
+        let (_, _, slot_header) = slots::unpack(header).ok_or("tampered")?;
+        let writer = slots::recorded_writer(slot_header).ok_or("no writer")?;
         let staging_key = self.staging_key.as_ref().ok_or("no staging key")?;
         let (database, exchange_key) = staged_keys(Some(staging_key.expose()))?;
         let staged = measured::StagedKeys {
             database: &database,
             exchange_key: &exchange_key,
         };
-        match self.tpm.as_mut().and_then(|tpm| tpm.enrolled_key(&staged)) {
-            Some(enrolled) if adkos_tpm::names_signing_key(&writer.name, &enrolled) => Ok(()),
-            _ => Err(OTHER_KEYS),
+        let key = staged.key().ok_or("staging damaged")?;
+        if !adkos_tpm::names_signing_key(writer, key.modulus()) {
+            return Err("another key staged");
+        }
+        let tpm = self.tpm.as_mut().ok_or("no tpm")?;
+        match tpm.enrolled_key(&staged) {
+            Err(OTHER_KEYS)
+                if !slots::recorded_boot(slot_header)
+                    .is_some_and(|recorded| tpm.ran_loader_of(recorded)) =>
+            {
+                Err("loader changed")
+            }
+            checked => checked.map(drop),
         }
     }
 
@@ -1724,13 +1755,10 @@ impl Service {
         writer: &[u8],
         staging_key: Option<&[u8]>,
     ) -> bool {
-        let recorded = recorded.and_then(adkos_tpm::recorded_manager);
-        let (Some(tpm), Some((hash, loader))) = (self.tpm.as_mut(), recorded) else {
+        let (Some(tpm), Some(recorded)) = (self.tpm.as_mut(), recorded) else {
             return false;
         };
-        let same_loader = sys_field("sys/secureboot", "enabled") == Some(1)
-            && tpm.pcrs(hash).is_ok_and(|[manager, ..]| manager == loader);
-        if !same_loader {
+        if sys_field("sys/secureboot", "enabled") != Some(1) || !tpm.ran_loader_of(recorded) {
             return false;
         }
         let Ok((database, exchange_key)) = staged_keys(staging_key) else {
@@ -1741,7 +1769,7 @@ impl Service {
             exchange_key: &exchange_key,
         };
         tpm.enrolled_key(&staged)
-            .is_some_and(|modulus| adkos_tpm::names_signing_key(writer, &modulus))
+            .is_ok_and(|modulus| adkos_tpm::names_signing_key(writer, &modulus))
     }
 
     fn disk_state(&self) -> account::Disk {
