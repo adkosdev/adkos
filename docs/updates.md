@@ -107,8 +107,9 @@ list that already exists.
   pinned release's. Two checkouts of one commit at different paths
   build the same bytes. `cargo xtask reproduce`, run every night, builds it
   here and in a second checkout at another path and fails unless the bytes
-  match. Comparing with a second machine and signing outside CI are not done
-  yet; see the Release builds row of
+  match; a second machine, with another system image, then builds it again
+  and must get the same bytes. Signing outside CI is not done yet; see the
+  Release builds row of
   [Known debt](debt.md#known-debt).)
 - **Transparency log**: every base image and package manifest is published in
   an append-only public log, as Android does for Pixel images. A machine
