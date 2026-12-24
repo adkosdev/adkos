@@ -167,7 +167,8 @@ the header must protect. Both start with the same 16 bytes:
   format and returning to the previous release loses nothing. One with the
   required flag is refused instead, and the volume with it. A later kind or
   version of slot with a bit in the revocation index sets that flag, since a
-  release that skips the slot could give its bit to another.
+  release that skips the slot could give its bit to another. A later version
+  of kinds 1 and 4 without a bit needs no flag, and still counts below.
 - At most 48 slots with the TPM (kinds 1 and 4) exist at once, so that all of
   them always fit in one [revocation index](#revoking-a-slot) with room for
   changes. Other slots are limited only by the size of the area.
@@ -218,9 +219,10 @@ only its own branch, so it needs the other's digest to satisfy `PolicyOR`. The
 first eight bytes are zero where they do not apply. A body of any other length
 is refused.
 
-- **From the factor to the key.** `F` is 32 bytes: Argon2id of the password
-  under the salt and the slot's cost, or for a 256-bit secret (the recovery
-  code, the network's or the escrow's) HKDF-SHA512 of it under the salt with
+- **From the factor to the key.** `F` is 32 bytes: Argon2id (version 0x13, with
+  no secret and no associated data) of the password's bytes as typed, in UTF-8
+  and not normalized, under the salt and the slot's cost, or for a 256-bit secret (the recovery
+  code, the phrase's below, the network's or the escrow's) HKDF-SHA512 of it under the salt with
   the label `adkos-crypt5 factor`. The 256 bits of the
   [device phrase](authority.md#the-phrase) are the recovery code of kind 3; the
   secret of kind 14 is HKDF-SHA512 of them, no salt, with info
@@ -236,11 +238,14 @@ is refused.
 - **The wrap.** The wrapping key is HKDF-SHA512 of `F ‖ M` in kinds 1 and 4,
   and of `F` alone in the others, under the salt, with info `adkos-crypt5
   wrap ‖ volume id ‖ kind ‖ version ‖ id ‖ the first eight bytes of the body`.
-  It gives 32 bytes for AES-256 in counter mode from the nonce and 32 for
+  It gives 32 bytes for AES-256 in counter mode, whose first counter block is the nonce and counts as
+  one 128-bit big-endian number, and 32 for
   HMAC-SHA512 over the nonce and the ciphertext, cut to 32 bytes: encrypt,
   then MAC. What follows the tag about the TPM (the bit, the index, the
-  digests and the object) is outside the info, because sealing again changes them while the password is not at hand; the
-  header's MAC covers them.
+  digests and the object) is outside the info, because sealing again changes
+  them while the password is not at hand; so is the id of a server's or
+  organization's key, which only says whom to ask. The header's MAC covers
+  both.
 - **Who can search a password.** With the disk alone nobody can, since `M` is
   missing. Whoever learns `M` and has the header can search every password of
   the machine offline, through Argon2id and with no count of tries: a user
@@ -292,7 +297,9 @@ HKDF-SHA512 of `M`, no salt, and info `adkos-crypt5 reseal ‖ volume id ‖ id`
 Once any slot has released `M`, `users` can seal every slot again to the new
 values in one change of the header. An escrow, `files` and a recovery code
 without a slot of kind 14 hold only the volume key and cannot read these
-records.
+records. A record 10 about a slot that does not use the TPM is refused; a TPM
+slot without one still opens, but only its own password lets it be sealed
+again.
 
 **A new or cleared TPM.** With a slot of kind 14 the phrase gives `M` back, so
 `users` seals every slot to the new TPM and nobody else has to do anything.

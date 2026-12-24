@@ -14,7 +14,7 @@ const KEY: Key = [7; 64];
 const PARTITION: u64 = FILE_SYSTEM + (4 << 20);
 
 /// The body of a password slot with the TPM, whose wrap no key opens.
-fn tpm_slot(bit: u8) -> Vec<u8> {
+pub(super) fn tpm_slot(bit: u8) -> Vec<u8> {
     let terms = [7, 0, 1, 3, 1, 0, 64, 0];
     let sealed = [bit, 0, 3, 0, 1, 32, 0, 0];
     [&terms[..], &[0; 144], &sealed, &[2; 32], &[1; 3]].concat()
@@ -419,7 +419,8 @@ fn a_record_belongs_to_a_slot_or_to_the_volume() {
         let mut header = header();
         header.set_record(kind, id, vec![1; 80]).then_some(header)
     };
-    assert!(with(Kind::SlotAuth, 2).unwrap().encode(&KEY).is_some());
+    assert!(with(Kind::SlotAuth, 1).unwrap().encode(&KEY).is_some());
+    assert!(with(Kind::SlotAuth, 2).unwrap().encode(&KEY).is_none());
     assert!(with(Kind::SlotAuth, 3).unwrap().encode(&KEY).is_none());
     assert!(with(Kind::SlotAuth, 0).unwrap().encode(&KEY).is_none());
     let mut without_slot = header();

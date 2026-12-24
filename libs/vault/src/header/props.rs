@@ -105,7 +105,7 @@ proptest! {
         ),
     ) {
         let mut header = header(&[]);
-        header.add_slot(Kind::Recovery, vec![0; 152]).unwrap();
+        header.add_slot(Kind::TpmPassword, super::tests::tpm_slot(1)).unwrap();
         for (number, version, body) in records {
             let id = header.next_slot;
             let stored = Record {

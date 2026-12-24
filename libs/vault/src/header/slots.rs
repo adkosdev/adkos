@@ -603,7 +603,8 @@ impl Header {
 
     /// Replaces what slot `id` keeps of its object in the TPM, after sealing
     /// it again; `None` when it is no slot with the TPM or `sealed` breaks a
-    /// rule of the format.
+    /// rule of the format by itself. A bit another slot has is refused when the
+    /// header is encoded, so that several slots can move to a new index.
     pub fn seal_again(&mut self, id: u32, sealed: Sealed) -> Option<()> {
         let record = self
             .records
