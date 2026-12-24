@@ -159,9 +159,9 @@ sealed from now on, as far as the TPM allows:
    the auth value by an HMAC and never sends it. An attacker on the bus gets
    nothing without the disk secret, and each wrong guess counts towards the
    TPM's dictionary-attack lockout, so it cannot be guessed offline. When it
-   seals, `users` sets the lockout limits and gives the lockout hierarchy a
-   random auth value that it forgets, so that no one can reset the count
-   (until the final volume keeps it, item 7 below).
+   seals or releases, `users` sets the lockout limits while the lockout
+   hierarchy has no auth value, and the volume header then keeps the value
+   it gives the hierarchy (item 7 below).
    The recovery slot does not use the machine secret, so the recovery code
    still opens the disk, without releasing the secret that boot. A disk
    sealed before seals had an auth value is refused and installed again
@@ -291,11 +291,13 @@ closes in item 11 in two steps:
    nothing against a device that answers for the whole TPM. (done in
    `users`; the store of CAs is not yet confirmed on real TPMs, see
    [debt](debt.md))
-7. The lockout hierarchy's auth value kept in the final volume's header,
-   so `users` resets the count after a right disk secret and the owner can
-   clear the TPM from the shell
-   ([the final volume](volume.md#the-tpms-lockout-auth)); built with the
-   final volume.
+7. The lockout hierarchy's auth value kept in the final volume's header
+   ([the final volume](volume.md#the-tpms-lockout-auth)). *Done:* setup, or
+   any open that finds the hierarchy without a value, gives it a random one
+   through the salted session once the disk stored the header that keeps
+   it, and an open sets the header's value again when the TPM lost it
+   (`users lockout set`). Still to build: `users` resetting the count after
+   a right disk secret, and the owner clearing the TPM from the shell.
 
 ## The TPM in the test report
 

@@ -3956,6 +3956,7 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     let (code, _) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users sealed bank=sha256 aes=256")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
+    session.sees("adkos: process 18 says users lockout set")?;
     signing_key(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     hands_over_the_event_log(&mut session)?;
@@ -3989,7 +3990,8 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
 }
 
 /// A release that raises the security floor raises the TPM's release index
-/// once the disk opens, and the disk then opens with the TPM again.
+/// once the disk opens, and the disk then opens with the TPM again; the
+/// lockout auth that setup gave the TPM stays, so no open sets another.
 fn raises_the_release_index(esp: &Path) -> Result {
     build::sign_release(esp, &build::signing_seed()?, (1, 1))?;
     let disk = Machine::new(esp.to_path_buf()).disk();
@@ -4002,6 +4004,7 @@ fn raises_the_release_index(esp: &Path) -> Result {
         opens_the_disk(&mut session, DISK_PASSWORD)?;
         session.expect("adkos: process 9 says disk open")?;
         session.sees(&format!("adkos: process 18 says {expected}"))?;
+        session.reject("users lockout")?;
     }
     Ok(())
 }
