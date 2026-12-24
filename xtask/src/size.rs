@@ -59,10 +59,7 @@ const FILE_LINES: usize = 1_500;
 /// Files already past [`FILE_LINES`], each with the most code lines it may
 /// keep until it is split (`docs/debt.md`); a limit is lowered as its file
 /// shrinks, never raised.
-const OVERSIZED: &[(&str, usize)] = &[
-    ("user/src/bin/shell.rs", 1_900),
-    ("user/src/bin/users/main.rs", 2_800),
-];
+const OVERSIZED: &[(&str, usize)] = &[("user/src/bin/users/main.rs", 2_800)];
 
 /// Fails on a file past its line limit, then prints the kernel's and the
 /// programs' code lines and the `unsafe` sites; with `since`, fails when one
@@ -629,22 +626,25 @@ mod tests {
         for (file, text) in [
             ("fuzz/fuzz_targets/long.rs", long.as_str()),
             ("libs/a/src/tests.rs", long.as_str()),
-            ("user/src/bin/shell.rs", "fn a() {}\n"),
         ] {
             fs::create_dir_all(tree.join(file).parent().ok_or("no parent")?)?;
             fs::write(tree.join(file), text)?;
         }
         let problems = oversized(&tree);
+        let users = tree.join("user/src/bin/users/main.rs");
+        fs::create_dir_all(users.parent().ok_or("no parent")?)?;
+        fs::write(&users, "fn a() {}\n")?;
+        let shrunk = oversized(&tree);
         fs::remove_dir_all(&tree)?;
-        let problems = problems?.join("\n");
+        let (problems, shrunk) = (problems?.join("\n"), shrunk?.join("\n"));
         assert!(
             problems.contains("fuzz/fuzz_targets/long.rs: "),
             "{problems}"
         );
         assert!(!problems.contains("tests.rs"), "{problems}");
         assert!(
-            problems.contains("user/src/bin/shell.rs: back within"),
-            "{problems}"
+            shrunk.contains("user/src/bin/users/main.rs: back within"),
+            "{shrunk}"
         );
         assert!(
             problems.contains("user/src/bin/users/main.rs: gone"),
