@@ -11,6 +11,7 @@ use std::{env, fmt, fs};
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::ek::Issuer;
+use crate::firmware_keys;
 use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_gpt::Slot;
@@ -4469,8 +4470,8 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 /// On OVMF's Secure Boot firmware in setup mode, the first boot stages the
 /// machine's key and says how to turn Secure Boot on, the second enrols it,
 /// the third runs the signed loader with Secure Boot on and gives no warning,
-/// nor does any later boot, and the loader without its signature is
-/// refused.
+/// nor does any later boot until the owner's keys are replaced, and the
+/// loader without its signature is refused.
 fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -4502,6 +4503,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     }
     runs_under_own_key(&mut fourth)?;
     drop(fourth);
+    warns_of_other_secure_boot_keys(machine().kept_disk(), &code)?;
     let disk = machine().disk();
     slots::refresh_esp(&disk, esp)?;
     let mut unsigned = machine().kept_disk().boot()?;
@@ -4514,6 +4516,26 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
 fn runs_under_own_key(session: &mut Session) -> Result {
     session.sees("adkos: process 18 says users secure boot on own key")?;
     session.reject("not safe from another loader")
+}
+
+/// With Secure Boot on under a `PK` and a `KEK` that are not the machine's,
+/// the signed loader still runs, but the TPM keeps the machine secret, the
+/// disk is not sealed to the new keys, and once the recovery `code` opens
+/// it `users` says what to do.
+fn warns_of_other_secure_boot_keys(machine: Machine, code: &str) -> Result {
+    firmware_keys::replace_owner_keys(&machine.variables())?;
+    let mut session = machine.boot()?;
+    session.expect("adkos: secure-boot on")?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.expect("adkos: process 9 says error: tpm changed, type the recovery code")?;
+    session.reject(RESEAL_PROMPT)?;
+    opens_the_disk(&mut session, code)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees(
+        "adkos: process 18 says secure boot on with other keys, not safe from another loader: \
+         in the firmware setup, clear the secure boot keys; adkos then enrols its own key",
+    )?;
+    session.reject("users secure boot on own key")
 }
 
 /// On the first boot after enrolment, Secure Boot changed PCR 7, so the

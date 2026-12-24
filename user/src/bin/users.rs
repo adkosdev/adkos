@@ -1469,26 +1469,24 @@ impl Service {
             Err(failure) => write!(line, "users unavailable reason={failure}"),
         };
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
-        let key = self.prepare_signing_key();
-        if let Some(key) = &key {
-            self.stage_enrolment(key);
+        if let Some(key) = self.prepare_signing_key() {
+            self.stage_enrolment(&key);
         }
         if matches!(self.disk, Disk::Open(_)) {
-            self.warn_of_secure_boot(key.as_ref().map(|(_, modulus)| modulus));
+            self.warn_of_secure_boot();
         }
     }
 
     /// Tells the console how to finish Secure Boot when this boot does not
-    /// run under the machine's own key, the one with `modulus`: with Secure
-    /// Boot off, or on under other keys, anyone with the machine in hand
-    /// can start another loader and show a password prompt like ours. When
-    /// the key cannot be checked, it says why instead of giving advice, and
-    /// under the machine's own key it says only that.
-    fn warn_of_secure_boot(&mut self, modulus: Option<&[u8; MODULUS]>) {
-        let checked = match (sys_field("sys/secureboot", "enabled"), modulus) {
+    /// run under the machine's own key: with Secure Boot off, or on under
+    /// other keys, anyone with the machine in hand can start another loader
+    /// and show a password prompt like ours. When the key cannot be checked,
+    /// it says why instead of giving advice, and under the machine's own key
+    /// it says only that.
+    fn warn_of_secure_boot(&mut self) {
+        let checked = match sys_field("sys/secureboot", "enabled") {
             _ if self.tpm.is_none() => Err("no tpm"),
-            (Some(1), Some(modulus)) => self.check_own_key(modulus),
-            (Some(1), None) => Err("no signing key"),
+            Some(1) => self.check_own_key(),
             _ => return report(SECURE_BOOT_OFF_WARNING),
         };
         let mut line = Text::<96>::new();
@@ -1501,17 +1499,19 @@ impl Service {
     }
 
     /// Checks that the event log, which the TPM's PCR 7 vouches for, shows
-    /// the key with `modulus` as `PK`, under the keys the staging partition
-    /// holds.
-    fn check_own_key(&mut self, modulus: &[u8; MODULUS]) -> Result<(), Failure> {
-        let (database, exchange_key) =
-            staged_keys(self.staging_key.as_ref().map(|key| &key.expose()[..]))?;
+    /// the Secure Boot key the volume header names as `PK`, under the keys
+    /// the staging partition holds. It needs no secret of the TPM, which
+    /// keeps the machine secret once other keys changed PCR 7.
+    fn check_own_key(&mut self) -> Result<(), Failure> {
+        let writer = self.writer_key()?;
+        let staging_key = self.staging_key.as_ref().ok_or("no staging key")?;
+        let (database, exchange_key) = staged_keys(Some(staging_key.expose()))?;
         let staged = measured::StagedKeys {
             database: &database,
             exchange_key: &exchange_key,
         };
         match self.tpm.as_mut().and_then(|tpm| tpm.enrolled_key(&staged)) {
-            Some(enrolled) if enrolled == *modulus => Ok(()),
+            Some(enrolled) if adkos_tpm::names_signing_key(&writer.name, &enrolled) => Ok(()),
             _ => Err(OTHER_KEYS),
         }
     }

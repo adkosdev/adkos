@@ -68,10 +68,12 @@ disk tells the owner what to do in the firmware setup (`users`,
 on; with Secure Boot on under keys that are not this machine's own
 (`measured::enrolled_key` finds none, or another), to clear the keys. The
 advice holds once the line before it says the enrolment is staged
-(`users secure boot staged`). When the key cannot be checked, because the
-machine has no TPM, the TPM did not release the machine secret to this
-boot, or the staging
-partition does not authenticate, the boot says why (`secure boot
+(`users secure boot staged`), on this boot or on the last one with Secure
+Boot off. Other keys change PCR 7, so the TPM keeps the machine secret and
+the disk opens with its recovery code alone; the check needs no secret of the
+TPM and still gives the advice. When the key cannot be checked, because the
+machine has no TPM or the staging partition is missing or does not
+authenticate under the volume's key, the boot says why (`secure boot
 unverified reason=...`) and gives no advice, so a damaged staging partition
 cannot talk the owner into clearing the keys. A boot under the machine's
 own key says only that (`users secure boot on own key`).
