@@ -110,7 +110,10 @@ fn allocate_large() -> Option<u64> {
     Some(handed_out(address, arch::LARGE))
 }
 
+/// Takes back the frame at `address`, wiped, so that no memory of a program
+/// that ended or gave it back outlives its use.
 fn free_frame(address: u64) {
+    arch::clear_frame(address);
     if let Some(frames) = FRAMES.lock().as_mut() {
         frames.free(address);
         freed(address);
@@ -185,11 +188,7 @@ impl Platform for Machine {
     }
 
     fn free_frame(&mut self, frame: Frame) {
-        if let Some(frames) = FRAMES.lock().as_mut() {
-            let address = frame.address();
-            frames.free(address);
-            freed(address);
-        }
+        free_frame(frame.address());
     }
 
     fn free_frames(&self) -> FreeFrames {

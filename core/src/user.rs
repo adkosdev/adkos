@@ -254,7 +254,9 @@ impl UserAccess for Access<'_> {
     }
 
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool {
-        self.space.unmap_heap(address, pages, crate::free_frame)
+        let freed = &mut self.events.freed;
+        self.space
+            .unmap_heap(address, pages, |frame| freed.push(frame))
     }
 
     fn reserve_shared(&mut self, address: u64, pages: u64) -> bool {
@@ -321,10 +323,15 @@ fn random_page(start: u64) -> Option<u64> {
     Some(start.saturating_add(page.saturating_mul(PAGE)))
 }
 
+/// How many words of a thread's stack are wiped once its program ended: more
+/// than the program's system calls and interrupts use of it.
+const RUN_STACK: usize = 4 * 1024 * crate::STACK_SCALE;
+
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
     scheduler::spawn(Box::new(move |_| {
         loop {
             let (run, cleared) = run(id, image.bytes(), argument);
+            adkos_kernel::wipe_stack::<RUN_STACK>();
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
             let mut events = Events::borrow();
             let (restart, testing) = {
@@ -379,6 +386,7 @@ fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
     );
 }
 
+#[inline(never)]
 fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let executable = Executable::parse(image, Machine::X86_64)
         .ok()

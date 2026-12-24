@@ -338,6 +338,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "wipes_the_memory_of_a_program_that_ended",
+        wipes_the_memory_of_a_program_that_ended,
+    ),
+    (
         "writes_through_a_stop_with_a_write_in_flight",
         writes_through_a_stop_with_a_write_in_flight,
     ),
@@ -5039,6 +5043,27 @@ fn leaves_out_the_framebuffer(tlb: &str, window: u64, pci: &str) -> Result {
     }
 }
 
+/// The word `fault 6` fills its memory with before it ends.
+const FILLED: u64 = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(6);
+
+/// Once a program ended, nothing it held is left in the guest's memory.
+fn wipes_the_memory_of_a_program_that_ended(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.type_serial("run fault 6\r")?;
+    session.expect("process 9 says exited code=0")?;
+    let left = session
+        .memory()?
+        .windows(8)
+        .filter(|window| *window == FILLED.to_le_bytes())
+        .count();
+    if left == 0 {
+        Ok(())
+    } else {
+        Err(format!("the program ended and {left} of its words are left").into())
+    }
+}
+
 /// The kernel addresses `info tlb` lists, each with the physical address it
 /// maps.
 fn kernel_mappings(tlb: &str) -> impl Iterator<Item = (u64, u64)> {
@@ -5057,7 +5082,8 @@ fn kernel_mappings(tlb: &str) -> impl Iterator<Item = (u64, u64)> {
 /// shell, `users` or the kernel. Nor is the disk password typed at setup
 /// and as the old password, which `users` derives the seal's auth from, nor
 /// any recovery key, disk recovery code or first unlock code, shown or
-/// typed ([`types_every_recovery_secret`]).
+/// typed ([`types_every_recovery_secret`]), as text or as the bytes `users`
+/// takes it for.
 fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -5093,7 +5119,7 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     typed.extend(codes.iter().map(String::as_str));
     session.reject("CANARY-")?;
     screen_settles(&session)?;
-    let left = parts_left(&session.memory()?, &typed);
+    let left = parts_left(&session.memory()?, &typed, &keys_of(&codes));
     if left.is_empty() {
         Ok(())
     } else {
@@ -5154,10 +5180,27 @@ fn screen_settles(session: &Session) -> Result {
     Err("the screen kept changing".into())
 }
 
+/// The bytes that the codes among `codes` show in hexadecimal, which
+/// `users` works with as keys.
+fn keys_of(codes: &[String]) -> Vec<Vec<u8>> {
+    let bytes = |code: &String| {
+        if let Some(code) = adkos_vault::volume::parse_code(code.as_bytes()) {
+            return Some(code.expose().to_vec());
+        }
+        let digits: String = code.chars().filter(|&digit| digit != '-').collect();
+        digits
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok())
+            .collect()
+    };
+    codes.iter().filter_map(bytes).collect()
+}
+
 /// Every 8 bytes of each of `secrets` that are still in `memory`, as text
-/// or as the display's glyphs, so that a copy cut anywhere, or split across
+/// or as the display's glyphs, and of each of `keys`, so that a copy cut anywhere, or split across
 /// two pages, is still found.
-fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
+fn parts_left(memory: &[u8], secrets: &[&str], keys: &[Vec<u8>]) -> Vec<String> {
     let mut forms = Vec::new();
     for secret in secrets {
         let glyphs = secret.chars().map(adkos_console::glyph).collect();
@@ -5169,6 +5212,11 @@ fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
         for (at, part) in bytes.windows(8).enumerate() {
             let text = secret.get(at..at + 8).unwrap_or(secret);
             parts.insert(part, format!("{text} as {kind}"));
+        }
+    }
+    for (index, key) in keys.iter().enumerate() {
+        for part in key.windows(8) {
+            parts.insert(part, format!("part of the bytes of code {index}"));
         }
     }
     let left: std::collections::BTreeSet<&String> = memory
