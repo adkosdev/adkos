@@ -16,9 +16,11 @@ pub mod account;
 pub mod block;
 pub mod checks;
 pub mod driver;
+pub mod headers;
 pub mod install;
 pub mod measure;
 pub mod report;
+pub mod seal;
 pub mod tpm;
 pub mod virtio;
 

@@ -25,9 +25,25 @@ const SERVICE_TABLES: u64 = 64;
 /// Pages one page table maps.
 const PAGES_PER_TABLE: u64 = 512;
 
+/// Pages `users` gets before the rest are split by weight: what stretching a
+/// disk password takes at the least cost a volume may have, 64 MiB.
+const PASSWORD_PAGES: u64 = (64 << 20) / PAGE_SIZE;
+
+/// The part of the `spare` pages kept for `users` alone: [`PASSWORD_PAGES`],
+/// but never over half, so a machine too small to open its disk still starts
+/// the services that say so.
+fn for_passwords(spare: u64, ids: &[u32]) -> u64 {
+    if ids.contains(&USERS) {
+        PASSWORD_PAGES.min(spare / 2)
+    } else {
+        0
+    }
+}
+
 /// Splits the pages free at boot, less the kernel's reserve and the kernel
-/// heap their quotas and records can take, between the services in `ids` by
-/// weight, so their budgets never add up to more than was free.
+/// heap their quotas and records can take, between the services in `ids`:
+/// first what `users` needs for itself, then the rest by weight, so their
+/// budgets never add up to more than was free.
 ///
 /// The second answer is its share of the table zone, less the kernel's own
 /// reserve there and the tables of that heap, split the same way.
@@ -51,6 +67,8 @@ pub(crate) fn service(free: FreeFrames, ids: &[u32], id: u32) -> (process::Quota
     let spare = free.spare(kernel.saturating_add(process::RESERVE_PAGES));
     let records = spare.div_ceil(RECORD_PAGE_SHARE);
     let spare = spare.saturating_sub(records);
+    let passwords = for_passwords(spare, ids);
+    let own = if id == USERS { passwords } else { 0 };
     let heap = kernel.saturating_add(records) / PAGES_PER_TABLE;
     let tables = free
         .tables
@@ -59,7 +77,7 @@ pub(crate) fn service(free: FreeFrames, ids: &[u32], id: u32) -> (process::Quota
     let left = tables.saturating_sub(each.saturating_mul(services.get()));
     let weighed = |frames: u64| (frames / weights).saturating_mul(weight(id));
     let quota = process::Quota {
-        pages: weighed(spare),
+        pages: own.saturating_add(weighed(spare.saturating_sub(passwords))),
         ..quota(id)
     };
     (quota, each.saturating_add(weighed(left)))
@@ -177,7 +195,7 @@ mod tests {
         let free = frames(kernel + 2304 + records);
         let quota = |free, id| service(free, &ids, id).0;
         let pages = ids.map(|id| quota(free, id).pages);
-        assert_eq!(pages, [1024, 512, 512, 128, 128]);
+        assert_eq!(pages, [512, 256, 1408, 64, 64]);
         assert_eq!(pages.iter().sum::<u64>(), 2304);
         assert_eq!(quota(free, SHELL).handles, SERVICE.handles);
         assert_eq!(quota(free, SHELL).programs, SERVICE.programs);
@@ -194,6 +212,21 @@ mod tests {
             ..frames(2304 + records)
         };
         assert_eq!(ids.map(|id| quota(wide, id).pages), pages);
+    }
+
+    #[test]
+    fn users_can_stretch_a_password_before_the_rest_is_split() {
+        let ids = [SHELL, FILES, USERS, INPUT];
+        let pages = |free: u64| ids.map(|id| service(frames(free), &ids, id).0.pages);
+        let plenty = pages(1 << 20);
+        let shared = plenty[2] - PASSWORD_PAGES;
+        assert_eq!([shared, plenty[0]], [plenty[1], 2 * plenty[1]]);
+        let mut last = [0; 4];
+        for free in (0..200_000).step_by(997) {
+            let now = pages(free);
+            assert!(now.iter().zip(last).all(|(now, last)| *now >= last));
+            last = now;
+        }
     }
 
     #[test]

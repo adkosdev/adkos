@@ -114,14 +114,9 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Key slots of an encrypted volume | `libs/vault/src/volume.rs::MAX_SLOTS` | `libs/vault/tests/limits.rs::a_header_holds_max_slots_and_no_more` |
-| Bytes of an encrypted volume's header | `libs/vault/src/volume.rs::MAX_HEADER` | `libs/vault/tests/limits.rs::a_volume_header_stops_at_max_header` |
-| Bytes of a final volume's header | `libs/vault/src/header.rs::MAX_HEADER` | `libs/vault/tests/header_limits.rs::a_header_stops_at_max_header` |
-| Password slots one unlock of a final volume tries | `libs/vault/src/header/slots.rs::MAX_TRIES` | `libs/vault/tests/header_limits.rs::an_unlock_tries_max_tries_slots_and_no_more` |
-| TPM slots of a final volume | `libs/vault/src/header/records.rs::MAX_TPM_SLOTS` | `libs/vault/tests/header_limits.rs::a_header_holds_max_tpm_slots_and_no_more` |
-| Bytes of a volume's boot record | `libs/vault/src/volume.rs::MAX_BOOT` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
-| Bytes of a release writer's name | `libs/vault/src/volume.rs::MAX_WRITER` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
-| Bytes of a release writer's key blob | `libs/vault/src/volume.rs::MAX_WRITER_KEY` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
+| Bytes of a volume's header | `libs/vault/src/header.rs::MAX_HEADER` | `libs/vault/tests/header_limits.rs::a_header_stops_at_max_header` |
+| Password slots one unlock of a volume tries | `libs/vault/src/header/slots.rs::MAX_TRIES` | `libs/vault/tests/header_limits.rs::an_unlock_tries_max_tries_slots_and_no_more` |
+| TPM slots of a volume | `libs/vault/src/header/records.rs::MAX_TPM_SLOTS` | `libs/vault/tests/header_limits.rs::a_header_holds_max_tpm_slots_and_no_more` |
 | Longest wait after wrong passwords, in milliseconds | `libs/vault/src/attempts.rs::MAX_DELAY` | `libs/vault/src/attempts/limits.rs::the_wait_stops_at_max_delay_whatever_the_count`, `libs/vault/src/attempts/limits.rs::a_clock_near_its_end_waits_without_overflowing`, `libs/vault/src/attempts/limits.rs::a_million_failures_keep_only_kept_names_and_no_wait_ends_early` |
 | Wrong auth values the TPM takes before it refuses | `user/src/bin/users.rs::MAX_TRIES` | Not tested yet |
 | Users unlocked at once | `libs/vault/src/keyring.rs::MAX_UNLOCKED` | Not tested yet |
@@ -170,7 +165,7 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 2 MiB above what was measured; the scenarios `opens_the_disk_with_the_least_memory` and `lacks_memory_cleanly_below_the_least` boot at it and below it, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
+| Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 1 MiB above what was measured; the scenarios `opens_the_disk_with_the_least_memory` and `lacks_memory_cleanly_below_the_least` boot at it and below it, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
 | Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
 | Pending keys dropped in one call before a question | `libs/adkos/src/input.rs::MAX_DROPPED` | Not tested yet |
 | Entries of one directory the shell reads | `user/src/bin/shell.rs::MAX_LISTED` | Not tested yet |
@@ -208,7 +203,6 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of an echo label | `libs/protocols/src/echo.rs::MAX_LABEL` | Not tested yet |
 | Bytes of a program's arguments | `libs/protocols/src/process.rs::MAX_ARGUMENTS` | Not tested yet |
 | Bytes of a fault description | `libs/protocols/src/process.rs::MAX_FAULT` | Not tested yet |
-| Bytes of a volume header in a message | `libs/protocols/src/volume.rs::MAX_HEADER` | Not tested yet |
 | Bytes of an account name | `libs/protocols/src/account.rs::MAX_NAME` | Not tested yet |
 | Bytes of a secret | `libs/protocols/src/account.rs::MAX_SECRET` | Not tested yet |
 | Bytes of a recovery code | `libs/protocols/src/account.rs::MAX_CODE` | Not tested yet |

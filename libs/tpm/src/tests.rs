@@ -860,19 +860,6 @@ fn a_boot_record_keeps_the_loader_apart() {
     assert!(!names_signing_key(&[], &[0x5a; MODULUS]));
 }
 
-#[test]
-fn headers_of_the_formats_before_the_installer_are_older() {
-    let record = boot_record(Hash::Sha256, &[1; 32], &[2; 32]);
-    let digest_of_both = [&record[..2], &[3; 32]].concat();
-    let writer = Some(&[4; 34][..]);
-    assert!(!older_header(&[5], writer, Some(&record)));
-    assert!(!older_header(b"a damaged seal", writer, Some(&record)));
-    assert!(!older_header(&[], None, None), "a machine without a TPM");
-    assert!(older_header(&[5], None, Some(&record)));
-    assert!(older_header(&[5], writer, Some(&digest_of_both)));
-    assert!(older_header(&[], None, Some(&digest_of_both)));
-}
-
 /// `TPM2_Create` of a Secure Boot key through the session of
 /// [`test_session`], computed apart from this crate with Python's `hmac` and
 /// `hashlib` from TPM 2.0 part 1 (`KDFa`, XOR parameter encryption, cpHash).

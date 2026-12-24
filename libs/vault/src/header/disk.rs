@@ -11,13 +11,24 @@ mod power_cuts;
 
 use alloc::vec::Vec;
 
-use super::{COPY, MAX_HEADER, stored_len};
-use crate::area;
+use super::{COPY, FILE_SYSTEM, MAX_HEADER, State, read, stored_len};
 
 /// Offsets and lengths on a [`Disk`] are multiples of this many bytes.
 pub const UNIT: usize = 4096;
+const FILE_SYSTEM_BLOCK: u64 = UNIT as u64;
 /// What starts the first copy of a disk that waits for its first setup.
-pub const SCRATCH: &[u8] = area::SCRATCH;
+pub const SCRATCH: &[u8] = b"adkos-scratch";
+/// The magics of older formats, which are refused: `adkos-crypt4`, whose
+/// header took eight sectors, `adkos-crypt3`, whose header did not name what
+/// sealed its blob, `adkos-crypt2`, with one copy of the header, and the
+/// first, whose key came from the TPM alone. The NUL ends each magic, so none
+/// is a prefix of another.
+const OLDER: [&[u8]; 4] = [
+    b"adkos-crypt4\0",
+    b"adkos-crypt3\0",
+    b"adkos-crypt2\0",
+    b"adkos-crypt\0",
+];
 /// The zeros written at once after a header.
 const ZEROS: [u8; UNIT] = [0; UNIT];
 
@@ -43,6 +54,29 @@ pub enum Held {
     Unknown,
 }
 
+impl Held {
+    /// Whether these are the copies of a volume whose first setup a power
+    /// loss cut short, in a partition of `partition` bytes: it holds no data
+    /// yet and is set up again.
+    #[must_use]
+    pub fn is_unfinished(&self, partition: u64) -> bool {
+        let Self::Header([first, second]) = self else {
+            return false;
+        };
+        read([first, second], partition)
+            .is_ok_and(|copies| copies.claims().state() == State::BeingMade)
+    }
+}
+
+/// The length in bytes of the file system of a new volume in a partition of
+/// `partition` bytes; `None` when it has no room for one.
+#[must_use]
+pub fn file_system_len(partition: u64) -> Option<u64> {
+    let len = partition.checked_sub(FILE_SYSTEM)?;
+    let blocks = len / FILE_SYSTEM_BLOCK;
+    (blocks != 0).then(|| blocks.saturating_mul(FILE_SYSTEM_BLOCK))
+}
+
 /// What `disk` holds, or `None` when it could read neither copy.
 pub fn find(disk: &mut impl Disk) -> Option<Held> {
     let starts = [read_start(disk, 0), read_start(disk, 1)];
@@ -53,7 +87,7 @@ pub fn find(disk: &mut impl Disk) -> Option<Held> {
     if first.starts_with(SCRATCH) {
         return Some(Held::Scratch);
     }
-    if first.starts_with(area::MAGIC) || area::OLDER.iter().any(|magic| first.starts_with(magic)) {
+    if OLDER.iter().any(|magic| first.starts_with(magic)) {
         return Some(Held::Older);
     }
     let copies = [read_copy(disk, 0, first), read_copy(disk, 1, second)];

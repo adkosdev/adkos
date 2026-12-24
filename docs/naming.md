@@ -54,7 +54,7 @@ independent of the release: `adkfs` format 5 and its sealed variant, format 6, t
 envelope of capsule, profile, catalog and script records `adkos-signed-1`
 (planned, [capsules](capsules.md#encoding)), the
 USB stick's boot reports `adkos-report-1`, the
-encrypted disk `adkos-crypt4` and its key slots `adkos-slots-1`, and the
+encrypted disk `adkos-crypt5`, and the
 standard `GPT` that holds the base slots. A format is
 named by that number alone. A change that an older reader would misread takes
 a new number; a reader accepts the current and the previous format and does
@@ -63,8 +63,8 @@ by the previous release, which a rollback may return to (`adkfs` mounts format
 4 this way). A volume made in the new format is not readable there. The
 exceptions are a format that breaks a principle, such as the first encrypted
 disk, `adkos-crypt`, whose key came from the TPM alone, and the encrypted
-disks made before the installer writes real ones (`adkos-crypt2` and
-`adkos-crypt3`): all of them are refused, and such a disk is installed
+disks made before the final volume (`adkos-crypt2`, `adkos-crypt3` and
+`adkos-crypt4`, none of which held real data): all of them are refused, and such a disk is installed
 again.
 
 So are the account records made before they carried a version byte

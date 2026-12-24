@@ -3,6 +3,7 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use adkos_gpt::{BLOCK, Disk, ESP, Partition, Slot, TABLE_BUFFER, Table, installed};
+use adkos_vault::header::{COPY, Copies, read};
 
 use crate::Result;
 use crate::build::{INITRD_PATH, KERNEL_PATH, LOADER_PATH, RELEASE_PATH, SIGNATURE_PATH};
@@ -181,22 +182,28 @@ pub fn set_mode(path: &Path, mode: installed::Mode) -> Result {
 }
 
 /// Replaces the volume header of the installed disk at `path` with what
-/// `change` makes of it, as someone with the disk in hand could: the
-/// header area's older copy takes it at the next generation.
-pub fn change_volume_header(path: &Path, change: impl FnOnce(&[u8]) -> Result<Vec<u8>>) -> Result {
-    use adkos_vault::area;
+/// `change` makes of its copies, as someone with the disk in hand could:
+/// the copy to write over, 0 or 1, and its bytes.
+pub fn change_volume_header(
+    path: &Path,
+    change: impl FnOnce(&Copies<'_>) -> Result<(usize, Vec<u8>)>,
+) -> Result {
     let mut disk = Sparse::open(path)?;
     let mut buffer = vec![0; TABLE_BUFFER];
     let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
     let data = table.sole(adkos_gpt::DATA).ok_or("no data partition")?;
-    let mut start = vec![0; area::SECTORS * area::SECTOR];
-    if !disk.read(data.first, &mut start) {
+    let mut copies = vec![0; 2 * COPY];
+    if !disk.read(data.first, &mut copies) {
         return Err("cannot read the volume header".into());
     }
-    let newest = area::newest(&start).ok_or("no volume header")?;
-    let (sector, copy) = area::replace(&newest, &change(newest.header)?).ok_or("bad header")?;
-    let block = data.first + u64::try_from(sector * area::SECTOR / BLOCK)?;
-    if !disk.write(block, &copy) {
+    let (first, second) = copies.split_at(COPY);
+    let partition = (data.last - data.first + 1) * u64::try_from(BLOCK)?;
+    let copies = read([first, second], partition)
+        .map_err(|refused| format!("bad volume header: {refused:?}"))?;
+    let (place, mut bytes) = change(&copies)?;
+    bytes.resize(bytes.len().next_multiple_of(BLOCK), 0);
+    let block = data.first + u64::try_from(place * COPY / BLOCK)?;
+    if !disk.write(block, &bytes) {
         return Err("cannot write the volume header".into());
     }
     Ok(())

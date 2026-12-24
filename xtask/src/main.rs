@@ -1514,7 +1514,7 @@ mod tests {
                 .to_string()
                 .starts_with("unknown option boots_without_acpi")
         );
-        let two = options("boots_without_acpi boots_to_kernel_with_128_mib");
+        let two = options("boots_without_acpi boots_to_kernel_with_256_mib");
         let error = boot_scenarios(Profile::from_flag(false), &two).unwrap_err();
         assert_eq!(error.to_string(), "scenarios takes one name");
     }

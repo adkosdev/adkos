@@ -588,3 +588,21 @@ fn a_revoked_bit_is_never_given_again() {
     assert!(header.set_record(Kind::TpmProfile, 0, with(u64::MAX)));
     assert_eq!(header.free_bit(), None);
 }
+
+#[test]
+fn each_volume_key_gives_its_own_keys_for_each_use() {
+    let seal = |byte| *block_seal_key(&[byte; crate::KEY]).expose();
+    assert_eq!(seal(1), seal(1));
+    assert_ne!(seal(1), seal(2));
+    assert_ne!(seal(1), [1; BLOCK_SEAL_KEY]);
+    let header = |volume| Header::new(Suite::AesXts, [volume; 32], 4096);
+    let auth = |volume| *header(volume).secure_boot_auth(&KEY).expose();
+    let staging = |volume| *header(volume).staging_key(&KEY).expose();
+    assert_ne!(auth(1), auth(2));
+    assert_ne!(staging(1), staging(2));
+    assert_ne!(auth(1)[..], staging(1)[..32]);
+    let info = [&b"adkos-crypt5 secure boot\0\x01\0"[..], &[1; 32]].concat();
+    assert_eq!(auth(1)[..], derive(&KEY, &[], &info)[..32]);
+    let info = [&b"adkos-crypt5 staging\0\x01\0"[..], &[1; 32]].concat();
+    assert_eq!(staging(1), derive(&KEY, &[], &info));
+}

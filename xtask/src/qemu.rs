@@ -17,7 +17,7 @@ const SHIFT_HOLD_MS: u64 = 20;
 /// How long, in seconds, a busy loop of [`Session::crowd`] runs at most.
 const CROWD_LONGEST: &str = "300";
 const KEY_GAP_MS: u64 = 20;
-pub const SCRATCH_SECTORS: usize = 2048;
+pub const SCRATCH_SECTORS: usize = 6144;
 const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
 pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
@@ -1726,18 +1726,16 @@ fn plain_volume(esp: &Path) -> Result<Vec<u8>> {
 }
 
 /// An encrypted volume holding the signed programs of [`add_programs`], as
-/// `users` and `files` set one up on a machine without a TPM: a header area
-/// whose slots open the volume key with [`DISK_PASSWORD`] or a random
+/// `users` and `files` set one up on a machine without a TPM: two copies
+/// of a header whose slots open the volume key with [`DISK_PASSWORD`] or a random
 /// recovery code, then the volume, sealed and encrypted under that key, with
 /// boot epoch 0.
 fn encrypted_volume(esp: &Path) -> Result<Vec<u8>> {
+    use adkos_vault::header::{COPY, FILE_SYSTEM};
     let key = crate::build::random::<{ adkos_vault::KEY }>()?;
-    let area = adkos_vault::area::new(&volume_header(&key)?).ok_or("volume header too large")?;
+    let sectors = SCRATCH_SECTORS - usize::try_from(FILE_SYSTEM)? / adkos_fs::BLOCK;
     let device = Encrypted {
-        disk: Disk(vec![
-            [0; adkos_fs::BLOCK];
-            SCRATCH_SECTORS - adkos_vault::area::SECTORS
-        ]),
+        disk: Disk(vec![[0; adkos_fs::BLOCK]; sectors]),
         cipher: adkos_crypto::Xts::new(&key),
     };
     let blocks = u64::try_from(device.disk.0.len())?;
@@ -1746,30 +1744,45 @@ fn encrypted_volume(esp: &Path) -> Result<Vec<u8>> {
         device,
         blocks,
         directory_key,
-        *adkos_vault::volume::block_seal_key(&key).expose(),
+        *adkos_vault::header::block_seal_key(&key).expose(),
     )
     .map_err(fs_error)?;
     volume.set_epoch(0).map_err(fs_error)?;
     add_programs(&mut volume, esp)?;
-    Ok([&area[..], &volume.device_mut().disk.0.concat()].concat())
+    let mut copy = volume_header(&key, blocks * adkos_fs::BLOCK as u64)?;
+    copy.resize(COPY, 0);
+    Ok([&copy[..], &copy, &volume.device_mut().disk.0.concat()].concat())
 }
 
-/// The header of [`encrypted_volume`]: no seal, as without a TPM, and a
-/// slot for [`DISK_PASSWORD`] and one for a recovery code nobody keeps.
-fn volume_header(key: &adkos_vault::Key) -> Result<Vec<u8>> {
-    use adkos_vault::volume::{self, Factor, Sealer};
-    let code = crate::build::random::<{ volume::CODE }>()?;
-    let slot = |factor, secret: &[u8]| -> Result<Vec<u8>> {
-        let random = crate::build::random()?;
-        let slot = volume::slot(factor, secret, &[], &random, key, adkos_vault::COST);
-        Ok(slot.ok_or("cannot make a volume slot")?)
+/// The header of [`encrypted_volume`], whose file system takes `len` bytes:
+/// a slot without the TPM for [`DISK_PASSWORD`] and one for a recovery code
+/// nobody keeps.
+fn volume_header(key: &adkos_vault::Key, len: u64) -> Result<Vec<u8>> {
+    use adkos_vault::header::{
+        COST_FLOOR, Factor, Header, NO_ACCOUNT, NewSlot, Password, SECRET, SLOT_RANDOM, State,
+        Suite,
     };
-    let slots = [
-        slot(Factor::Pin, DISK_PASSWORD.as_bytes())?,
-        slot(Factor::Recovery, &code)?,
-    ];
-    let encoded = volume::encode(key, &slots).ok_or("cannot encode the volume slots")?;
-    Ok(volume::pack(Sealer::None, &[], &encoded).ok_or("volume header too large")?)
+    let mut header = Header::new(Suite::AesXts, crate::build::random()?, len);
+    header.state = State::Ready;
+    let password = Password {
+        hint: NO_ACCOUNT,
+        policy: 1,
+        cost: COST_FLOOR,
+    };
+    let random = crate::build::random::<SLOT_RANDOM>()?;
+    let salt = random.first_chunk().ok_or("no salt")?;
+    let typed = Factor::password(DISK_PASSWORD.as_bytes(), salt, COST_FLOOR)
+        .map_err(|_| "cannot stretch the disk password")?;
+    let code = Factor::random(&crate::build::random::<SECRET>()?, salt);
+    for (slot, factor) in [
+        (NewSlot::Password { password }, &typed),
+        (NewSlot::Recovery, &code),
+    ] {
+        header
+            .wrap_slot(&slot, factor, key, &random)
+            .ok_or("cannot make a volume slot")?;
+    }
+    Ok(header.encode_first(key).ok_or("volume header too large")?)
 }
 
 /// Adds `/bin/hello` signed, and `/bin/bad` whose signature does not match,

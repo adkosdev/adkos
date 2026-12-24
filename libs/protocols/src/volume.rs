@@ -6,6 +6,9 @@
 //! at the shell has typed a disk secret. An `epoch` is the value of the
 //! TPM's boot counter, or 0 when it is not checked.
 //!
+//! Headers are larger than a message, so they go in shared memory that the
+//! sender makes for them and gives away, one after another from its first byte.
+//!
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
 
@@ -23,8 +26,6 @@ pub const PROTOCOL: u32 = 9;
 pub const SINCE: u32 = 0;
 
 pub const KEY: usize = 64;
-
-pub const MAX_HEADER: usize = 3072;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -70,7 +71,9 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     }
 }
 
-/// A key for a new volume, and the header to store in it.
+/// A key for a new volume in a partition of `partition` bytes, and in
+/// `headers` the header of a volume being made, of `first` bytes, then
+/// the finished one, of `finished` bytes, which replaces it.
 ///
 /// Fails with [`Failure`].
 pub const NEW: u32 = 1;
@@ -78,22 +81,38 @@ pub const NEW: u32 = 1;
 /// The request of [`NEW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct NewRequest;
+pub struct NewRequest {
+    pub partition: u64,
+}
+
+impl NewRequest {
+    /// Sets `partition`.
+    #[must_use]
+    pub const fn with_partition(mut self, partition: u64) -> Self {
+        self.partition = partition;
+        self
+    }
+}
 
 impl wire::Wire<'_> for NewRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.partition, encoder)?;
         Ok(())
     }
 
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            partition: wire::Wire::decode(decoder)?,
+        })
     }
 }
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for NewRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            partition: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -102,8 +121,10 @@ impl wire::arbitrary::Arbitrary<'_> for NewRequest {
 #[non_exhaustive]
 pub struct NewResponse<'a> {
     pub key: wire::Bytes<'a, KEY>,
-    pub header: wire::Bytes<'a, MAX_HEADER>,
     pub epoch: u64,
+    pub headers: wire::Handle<wire::kind::Memory>,
+    pub first: u32,
+    pub finished: u32,
 }
 
 impl<'a> NewResponse<'a> {
@@ -114,17 +135,31 @@ impl<'a> NewResponse<'a> {
         self
     }
 
-    /// Sets `header`.
-    #[must_use]
-    pub const fn with_header(mut self, header: wire::Bytes<'a, MAX_HEADER>) -> Self {
-        self.header = header;
-        self
-    }
-
     /// Sets `epoch`.
     #[must_use]
     pub const fn with_epoch(mut self, epoch: u64) -> Self {
         self.epoch = epoch;
+        self
+    }
+
+    /// Sets `headers`.
+    #[must_use]
+    pub const fn with_headers(mut self, headers: wire::Handle<wire::kind::Memory>) -> Self {
+        self.headers = headers;
+        self
+    }
+
+    /// Sets `first`.
+    #[must_use]
+    pub const fn with_first(mut self, first: u32) -> Self {
+        self.first = first;
+        self
+    }
+
+    /// Sets `finished`.
+    #[must_use]
+    pub const fn with_finished(mut self, finished: u32) -> Self {
+        self.finished = finished;
         self
     }
 }
@@ -132,16 +167,20 @@ impl<'a> NewResponse<'a> {
 impl<'a> wire::Wire<'a> for NewResponse<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.key, encoder)?;
-        wire::Wire::encode(&self.header, encoder)?;
         wire::Wire::encode(&self.epoch, encoder)?;
+        wire::Wire::encode(&self.headers, encoder)?;
+        wire::Wire::encode(&self.first, encoder)?;
+        wire::Wire::encode(&self.finished, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             key: wire::Wire::decode(decoder)?,
-            header: wire::Wire::decode(decoder)?,
             epoch: wire::Wire::decode(decoder)?,
+            headers: wire::Wire::decode(decoder)?,
+            first: wire::Wire::decode(decoder)?,
+            finished: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -151,17 +190,21 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for NewResponse<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             key: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            header: wire::arbitrary::Arbitrary::arbitrary(source, level),
             epoch: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            headers: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            first: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            finished: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
 
-/// The key of a volume, from the header stored in it, and a new header
-/// for `files` to store, which `users` answers after sealing a new
-/// machine secret, or an empty one to keep the stored header. With
-/// `adopt` the TPM's boot counter is new and the volume takes `epoch` as
-/// its own.
+/// The key of a volume in a partition of `partition` bytes, from the
+/// copies of its header: `first` bytes and then `second` bytes of
+/// `copies`, either 0 for a copy the disk does not hold. With `header`,
+/// of `length` bytes, `files` stores that header in the copy at `place`,
+/// 0 or 1, and then in the other: `users` answers one after it changed
+/// the header, or when the copies differ. With `adopt` the TPM's boot
+/// counter is new and the volume takes `epoch` as its own.
 ///
 /// Fails with [`Failure`].
 pub const OPEN: u32 = 2;
@@ -169,37 +212,70 @@ pub const OPEN: u32 = 2;
 /// The request of [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct OpenRequest<'a> {
-    pub header: wire::Bytes<'a, MAX_HEADER>,
+pub struct OpenRequest {
+    pub partition: u64,
+    pub copies: wire::Handle<wire::kind::Memory>,
+    pub first: u32,
+    pub second: u32,
 }
 
-impl<'a> OpenRequest<'a> {
-    /// Sets `header`.
+impl OpenRequest {
+    /// Sets `partition`.
     #[must_use]
-    pub const fn with_header(mut self, header: wire::Bytes<'a, MAX_HEADER>) -> Self {
-        self.header = header;
+    pub const fn with_partition(mut self, partition: u64) -> Self {
+        self.partition = partition;
+        self
+    }
+
+    /// Sets `copies`.
+    #[must_use]
+    pub const fn with_copies(mut self, copies: wire::Handle<wire::kind::Memory>) -> Self {
+        self.copies = copies;
+        self
+    }
+
+    /// Sets `first`.
+    #[must_use]
+    pub const fn with_first(mut self, first: u32) -> Self {
+        self.first = first;
+        self
+    }
+
+    /// Sets `second`.
+    #[must_use]
+    pub const fn with_second(mut self, second: u32) -> Self {
+        self.second = second;
         self
     }
 }
 
-impl<'a> wire::Wire<'a> for OpenRequest<'a> {
+impl wire::Wire<'_> for OpenRequest {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.header, encoder)?;
+        wire::Wire::encode(&self.partition, encoder)?;
+        wire::Wire::encode(&self.copies, encoder)?;
+        wire::Wire::encode(&self.first, encoder)?;
+        wire::Wire::encode(&self.second, encoder)?;
         Ok(())
     }
 
-    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
-            header: wire::Wire::decode(decoder)?,
+            partition: wire::Wire::decode(decoder)?,
+            copies: wire::Wire::decode(decoder)?,
+            first: wire::Wire::decode(decoder)?,
+            second: wire::Wire::decode(decoder)?,
         })
     }
 }
 
 #[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for OpenRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
-            header: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            partition: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            copies: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            first: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            second: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -210,7 +286,9 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for OpenRequest<'a> {
 pub struct OpenResponse<'a> {
     pub key: wire::Bytes<'a, KEY>,
     pub epoch: u64,
-    pub header: wire::Bytes<'a, MAX_HEADER>,
+    pub header: Option<wire::Handle<wire::kind::Memory>>,
+    pub length: u32,
+    pub place: u8,
     pub adopt: bool,
 }
 
@@ -231,8 +309,22 @@ impl<'a> OpenResponse<'a> {
 
     /// Sets `header`.
     #[must_use]
-    pub const fn with_header(mut self, header: wire::Bytes<'a, MAX_HEADER>) -> Self {
+    pub const fn with_header(mut self, header: Option<wire::Handle<wire::kind::Memory>>) -> Self {
         self.header = header;
+        self
+    }
+
+    /// Sets `length`.
+    #[must_use]
+    pub const fn with_length(mut self, length: u32) -> Self {
+        self.length = length;
+        self
+    }
+
+    /// Sets `place`.
+    #[must_use]
+    pub const fn with_place(mut self, place: u8) -> Self {
+        self.place = place;
         self
     }
 
@@ -249,6 +341,8 @@ impl<'a> wire::Wire<'a> for OpenResponse<'a> {
         wire::Wire::encode(&self.key, encoder)?;
         wire::Wire::encode(&self.epoch, encoder)?;
         wire::Wire::encode(&self.header, encoder)?;
+        wire::Wire::encode(&self.length, encoder)?;
+        wire::Wire::encode(&self.place, encoder)?;
         wire::Wire::encode(&self.adopt, encoder)?;
         Ok(())
     }
@@ -258,6 +352,8 @@ impl<'a> wire::Wire<'a> for OpenResponse<'a> {
             key: wire::Wire::decode(decoder)?,
             epoch: wire::Wire::decode(decoder)?,
             header: wire::Wire::decode(decoder)?,
+            length: wire::Wire::decode(decoder)?,
+            place: wire::Wire::decode(decoder)?,
             adopt: wire::Wire::decode(decoder)?,
         })
     }
@@ -270,6 +366,8 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for OpenResponse<'a> {
             key: wire::arbitrary::Arbitrary::arbitrary(source, level),
             epoch: wire::arbitrary::Arbitrary::arbitrary(source, level),
             header: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            length: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            place: wire::arbitrary::Arbitrary::arbitrary(source, level),
             adopt: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
@@ -344,13 +442,13 @@ impl wire::arbitrary::Arbitrary<'_> for AdvanceResponse {
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub enum Request<'a> {
+pub enum Request {
     New(NewRequest),
-    Open(OpenRequest<'a>),
+    Open(OpenRequest),
     Advance(AdvanceRequest),
 }
 
-impl<'a> Request<'a> {
+impl Request {
     /// The ordinal in the header.
     #[must_use]
     pub const fn method(&self) -> u32 {
@@ -364,8 +462,8 @@ impl<'a> Request<'a> {
     /// Decodes a message of this protocol at the negotiated `level`.
     pub fn decode(
         header: &wire::Header,
-        body: &'a [u8],
-        handles: &'a [u64],
+        body: &[u8],
+        handles: &[u64],
         level: u32,
     ) -> Result<Self, wire::Error> {
         if header.protocol != PROTOCOL || header.kind != wire::Kind::Request {
@@ -402,8 +500,8 @@ impl<'a> Request<'a> {
 }
 
 #[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         match source.pick(&[true, true, true]) {
             1 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Advance(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -462,7 +560,7 @@ mod tests {
     fn every_value_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
             round_trip!(Failure::Refused, level);
-            round_trip!(NewRequest, level);
+            round_trip!(NewRequest::default(), level);
             round_trip!(NewResponse::default(), level);
             round_trip!(OpenRequest::default(), level);
             round_trip!(OpenResponse::default(), level);
@@ -483,7 +581,7 @@ mod tests {
     #[test]
     fn every_request_decodes_by_its_ordinal() {
         let messages = [
-            Request::New(NewRequest),
+            Request::New(NewRequest::default()),
             Request::Open(OpenRequest::default()),
             Request::Advance(AdvanceRequest),
         ];
@@ -517,21 +615,33 @@ mod tests {
     #[test]
     fn setters_build_values_0() {
         assert_eq!(
+            NewRequest::default().with_partition(<u64>::default()),
+            NewRequest::default()
+        );
+        assert_eq!(
             NewResponse::default()
                 .with_key(<wire::Bytes<'_, KEY>>::default())
-                .with_header(<wire::Bytes<'_, MAX_HEADER>>::default())
-                .with_epoch(<u64>::default()),
+                .with_epoch(<u64>::default())
+                .with_headers(<wire::Handle<wire::kind::Memory>>::default())
+                .with_first(<u32>::default())
+                .with_finished(<u32>::default()),
             NewResponse::default()
         );
         assert_eq!(
-            OpenRequest::default().with_header(<wire::Bytes<'_, MAX_HEADER>>::default()),
+            OpenRequest::default()
+                .with_partition(<u64>::default())
+                .with_copies(<wire::Handle<wire::kind::Memory>>::default())
+                .with_first(<u32>::default())
+                .with_second(<u32>::default()),
             OpenRequest::default()
         );
         assert_eq!(
             OpenResponse::default()
                 .with_key(<wire::Bytes<'_, KEY>>::default())
                 .with_epoch(<u64>::default())
-                .with_header(<wire::Bytes<'_, MAX_HEADER>>::default())
+                .with_header(<Option<wire::Handle<wire::kind::Memory>>>::default())
+                .with_length(<u32>::default())
+                .with_place(<u8>::default())
                 .with_adopt(<bool>::default()),
             OpenResponse::default()
         );

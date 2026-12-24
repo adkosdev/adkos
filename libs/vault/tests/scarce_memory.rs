@@ -6,20 +6,16 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use adkos_crypto::Cost;
-use adkos_vault::volume::{self, Factor};
-use adkos_vault::{Refused, WRAP_RANDOM};
-
-/// The least memory Argon2id takes, since every run is slow under Miri.
-const COST: Cost = Cost {
-    memory_kib: 8,
-    passes: 1,
-    lanes: 1,
+use adkos_vault::header::{
+    COST_FLOOR, Factor, Header, NO_ACCOUNT, NewSlot, Password, SLOT_RANDOM, Suite,
 };
+use adkos_vault::{Refused, Secret};
+
 const KEY: [u8; adkos_vault::KEY] = [7; adkos_vault::KEY];
 const PIN: &[u8] = b"pin4adkos";
+const RANDOM: [u8; SLOT_RANDOM] = [1; SLOT_RANDOM];
 /// A block this large or larger is one Argon2id run's memory.
-const LARGE: usize = 8 * 1024;
+const LARGE: usize = COST_FLOOR.memory_kib as usize * 1024;
 
 /// Grants [`LARGE_LEFT`] more large blocks, then refuses them.
 struct Scarce;
@@ -65,31 +61,36 @@ fn with_large_blocks<T>(large: usize, run: impl FnOnce() -> T) -> T {
     answer
 }
 
-fn open(header: &[u8], typed: &[u8]) -> Result<(), Refused> {
-    volume::open(header, Factor::Pin, typed, &[], COST).map(drop)
+fn header() -> Option<Header> {
+    let mut header = Header::new(Suite::AesXts, [9; 32], 4096);
+    let password = Password {
+        hint: NO_ACCOUNT,
+        policy: 1,
+        cost: COST_FLOOR,
+    };
+    let salt = RANDOM.first_chunk()?;
+    let factor = Factor::password(PIN, salt, COST_FLOOR).ok()?;
+    header.wrap_slot(&NewSlot::Password { password }, &factor, &KEY, &RANDOM)?;
+    Some(header)
 }
 
-/// A guess the first slot checked is wrong even when the second had no
-/// memory, so it is counted; only a guess no slot could check is
-/// unchecked; and the right secret still opens with memory for one run.
+/// A secret no slot could check for want of memory is told apart from a
+/// wrong one, right or wrong, so the caller counts no attempt; the right one
+/// still opens with memory for a single run.
 #[test]
-fn a_guess_checked_once_is_wrong_whatever_memory_is_left() {
-    let slots: Vec<Vec<u8>> = [[1; WRAP_RANDOM], [2; WRAP_RANDOM]]
-        .iter()
-        .map(|random| volume::slot(Factor::Pin, PIN, &[], random, &KEY, COST).expect("a PIN slot"))
-        .collect();
-    let header = volume::encode(&KEY, &slots).expect("a header of two PIN slots");
+#[cfg_attr(miri, ignore = "Argon2id takes too long at the least cost")]
+fn a_secret_no_memory_could_check_is_not_a_wrong_one() {
+    let header = with_large_blocks(usize::MAX, header).unwrap();
+    let opens = |typed| header.proves_owner(typed, &Secret::new([0; 32]));
+    for typed in [PIN, b"wrong4guess"] {
+        assert_eq!(
+            with_large_blocks(0, || opens(typed)),
+            Err(Refused::NoMemory)
+        );
+    }
+    assert_eq!(with_large_blocks(1, || opens(PIN)), Ok(()));
     assert_eq!(
-        with_large_blocks(1, || open(&header, b"wrong4guess")),
+        with_large_blocks(1, || opens(b"wrong4guess")),
         Err(Refused::Wrong)
     );
-    assert_eq!(
-        with_large_blocks(0, || open(&header, b"wrong4guess")),
-        Err(Refused::NoMemory)
-    );
-    assert_eq!(
-        with_large_blocks(0, || open(&header, PIN)),
-        Err(Refused::NoMemory)
-    );
-    assert_eq!(with_large_blocks(1, || open(&header, PIN)), Ok(()));
 }

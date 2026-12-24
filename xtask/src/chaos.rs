@@ -29,8 +29,8 @@
 //!   killed or restarted, and the next boot, with the TPM back, makes the
 //!   disk anew or opens the one it sealed, and uses the TPM again; a debug
 //!   build boots this kind with at least 256 MiB, which its line shows;
-//! - 64, 80, 96 or 112 MiB of memory, below the 128 MiB the system is
-//!   built for, which the line shows as its memory: the loader stops with
+//! - 64, 80, 112 or 160 MiB of memory, too little to open the disk in
+//!   every build, which the line shows as its memory: the loader stops with
 //!   an error, or the kernel stops and names the service the memory left
 //!   cannot start, or the right password, typed up to four times, opens the
 //!   disk and the shell answers, or each time `users` says it had no
@@ -92,7 +92,7 @@ const TOPOLOGIES: [Topology; 6] = [
     topology(4, Some("4,sockets=1,cores=2,threads=2"), 2),
 ];
 const MOST_CPUS: usize = 4;
-const MEMORY_MIB: [u32; 4] = [128, 256, 512, 1024];
+const MEMORY_MIB: [u32; 4] = [224, 256, 512, 1024];
 /// `qemu64` has no RDRAND, the others do: both sources of the address
 /// layout get their boots.
 const CPU_MODELS: &[&str] = &["qemu64", scenarios::PROTECTED_CPU, "max"];
@@ -113,9 +113,9 @@ const LATEST_RECOVERY_CUT_PERMILLE: u64 = 1500;
 const ROTTEN_BITS_POWERS: u64 = 12;
 /// The least memory a debug boot from an installed disk gets, in MiB.
 const DEBUG_INSTALLED_MIB: u32 = 256;
-/// The memories, in MiB, a machine short of the 128 MiB the system is
-/// built for may have.
-const LOW_MEMORY_MIB: [u32; 4] = [64, 80, 96, 112];
+/// The memories, in MiB, a machine too small to open its disk in
+/// every build may have.
+const LOW_MEMORY_MIB: [u32; 4] = [64, 80, 112, 160];
 /// The longest the network cable stays out, in seconds.
 const LONGEST_LINK_DOWN_SECONDS: u64 = 20;
 /// The longest a machine stops while it writes, in seconds.
@@ -154,7 +154,7 @@ enum Interruption {
     LinkDown(Duration),
     /// The TPM fails this long after the first user's passwords are typed.
     TpmLost(Duration),
-    /// The machine has this many MiB, less than the 128 MiB the system is
+    /// The machine has this many MiB, less than the [`MEMORY_MIB`] the system is
     /// built for, in place of the memory drawn for it.
     LowMemory(u32),
 }
@@ -243,8 +243,8 @@ impl Draw {
     /// starts from an installed disk's slot; a debug image, whose kernel
     /// keeps its debug information, is about 40 MiB, and the loader cannot
     /// read it into the memory the firmware leaves free on a machine of
-    /// 128 MiB, so a debug boot gets at least [`DEBUG_INSTALLED_MIB`], and
-    /// its line says so. A release image fits in 128 MiB.
+    /// 224 MiB, so a debug boot gets at least [`DEBUG_INSTALLED_MIB`], and
+    /// its line says so. A release image fits in 224 MiB.
     fn for_profile(mut self, profile: Profile) -> Self {
         let lost = matches!(self.interruption, Some(Interruption::TpmLost(_)));
         if lost && matches!(profile, Profile::Debug) {
@@ -715,11 +715,11 @@ mod tests {
             (3, "cpus=1 online=1 memory=512 cpu=qemu64"),
             (
                 18,
-                "cpus=2 online=1 memory=128 cpu=qemu64 reset-after=8000ms",
+                "cpus=2 online=1 memory=224 cpu=qemu64 reset-after=8000ms",
             ),
             (
                 2,
-                "cpus=2 online=1 memory=128 cpu=qemu64 power-cut=file-2+36ms recovery-cut=219permille-of-mount",
+                "cpus=2 online=1 memory=224 cpu=qemu64 power-cut=file-2+36ms recovery-cut=219permille-of-mount",
             ),
             (
                 16,
@@ -746,7 +746,7 @@ mod tests {
                 21,
                 "cpus=2 online=2 memory=256 cpu=max tpm-lost-after=3550ms",
             ),
-            (160, "cpus=2 online=1 memory=112 cpu=qemu64 low-memory"),
+            (160, "cpus=2 online=1 memory=160 cpu=qemu64 low-memory"),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
         }
@@ -773,11 +773,11 @@ mod tests {
         }
         for line in [
             "",
-            "cpus=4 online=3 memory=128 cpu=qemu64",
-            "cpus=4 online=2 memory=128 cpu=pentium",
-            "cpus=4 online=2 memory=128 cpu=qemu64 reset-after=9200",
-            "cpus=4 online=2 memory=128 cpu=qemu64 reset-after=9200ms extra",
-            "cpus=4 online=2 memory=128 cpu=qemu64 low-memory",
+            "cpus=4 online=3 memory=224 cpu=qemu64",
+            "cpus=4 online=2 memory=224 cpu=pentium",
+            "cpus=4 online=2 memory=224 cpu=qemu64 reset-after=9200",
+            "cpus=4 online=2 memory=224 cpu=qemu64 reset-after=9200ms extra",
+            "cpus=4 online=2 memory=224 cpu=qemu64 low-memory",
         ] {
             assert_eq!(Draw::parse(line), None, "{line}");
         }

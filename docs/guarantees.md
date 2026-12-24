@@ -23,7 +23,7 @@ to its row of Known debt. An entry needs at least one tested claim, unless
 every claim in it is planned. Where the tests run (`ci-fast`, `ci-full`,
 `nightly`) is in [what each tool covers](FOUNDATIONS.md#what-each-tool-covers).
 
-Every boot scenario that starts the base (`scenario boots_to_kernel_with_128_mib`
+Every boot scenario that starts the base (`scenario boots_to_kernel_with_256_mib`
 and the others that call `xtask/src/scenarios.rs::boots_with`) also runs the
 kernel's own checks of user mode and the shell's commands, so a claim names
 the shared check once instead of every scenario.

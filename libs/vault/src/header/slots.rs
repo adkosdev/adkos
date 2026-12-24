@@ -199,12 +199,15 @@ pub fn phrase_secret(code: &[u8; SECRET], volume: &[u8; 32]) -> Secret32 {
 /// The first 32 bytes of HKDF-SHA512 of `secret` under `salt` and the joined
 /// `info`.
 fn short(secret: &[u8], salt: &[u8], info: &[&[u8]]) -> Secret32 {
-    let long = Secret::new(derive(secret, salt, &info.concat()));
-    let mut short = Secret32::unfilled();
-    for (to, from) in short.expose_mut().iter_mut().zip(long.expose()) {
+    first_half(&Secret::new(derive(secret, salt, &info.concat())))
+}
+
+pub(super) fn first_half(long: &Secret<Key>) -> Secret32 {
+    let mut half = Secret32::unfilled();
+    for (to, from) in half.expose_mut().iter_mut().zip(long.expose()) {
         *to = *from;
     }
-    short
+    half
 }
 
 impl Factor {

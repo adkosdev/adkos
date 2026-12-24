@@ -41,6 +41,8 @@ examine_globs = [
     "libs/vault/src/header/disk.rs",
     "libs/vault/src/header/records.rs",
     "libs/vault/src/header/slots.rs",
+    "libs/vault/src/header/unlock.rs",
+    "user/src/seal.rs",
     "libs/wire/src/lib.rs",
     "kernel/src/pci/fields.rs",
     "kernel/src/process.rs",
@@ -84,7 +86,7 @@ exclude_re = [
     # joining them with | or ^ gives the same index.
     "^libs/disk/src/nvme\\.rs:\\d+:\\d+: replace \\| with \\^ in namespace_sectors$",
     # vault: a recovery code's two hex digits share no bit.
-    "^libs/vault/src/volume\\.rs:\\d+:31: replace \\| with \\^ in parse_code$",
+    "^libs/vault/src/disk_secret\\.rs:\\d+:31: replace \\| with \\^ in parse_code$",
     # secure-boot: a DER tag's class bits and its number, at most 30 in a
     # one-byte tag, share no bit.
     "^libs/secure-boot/src/der\\.rs:\\d+:10: replace \\| with \\^ in context(_primitive)?$",

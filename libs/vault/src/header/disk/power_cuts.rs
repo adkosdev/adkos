@@ -14,6 +14,7 @@ use crate::Key;
 
 const KEY: Key = [7; 64];
 const SECTOR: usize = 512;
+const PARTITION: u64 = FILE_SYSTEM + 4096;
 
 /// A disk that loses power after `writes_left` sectors, and fails to read
 /// the copy `bad`.
@@ -96,7 +97,11 @@ fn set_up(disk: &mut Cut) -> bool {
 /// What a disk asks for: a setup (`None`), or the volume it holds.
 fn asks(disk: &mut Cut) -> Option<Header> {
     let found = find(disk);
-    if found == Some(Held::Scratch) {
+    if found == Some(Held::Scratch)
+        || found
+            .as_ref()
+            .is_some_and(|held| held.is_unfinished(PARTITION))
+    {
         return None;
     }
     let Some(Held::Header([first, second])) = found else {
@@ -104,7 +109,8 @@ fn asks(disk: &mut Cut) -> Option<Header> {
     };
     let copies = read([&first, &second], u64::MAX).unwrap();
     let header = copies.prove(&KEY).unwrap().header().clone();
-    (header.state == State::Ready).then_some(header)
+    assert_eq!(header.state, State::Ready);
+    Some(header)
 }
 
 /// A volume of an earlier installation, at a generation above a new one's.
@@ -154,6 +160,32 @@ fn a_cut_setup_still_asks_for_a_setup() {
 }
 
 #[test]
+fn only_a_header_being_made_is_an_unfinished_setup() {
+    let being_made = header().encode_first(&KEY).unwrap();
+    let begun = read([&[], &being_made], PARTITION).unwrap();
+    let mut ready = header();
+    ready.state = State::Ready;
+    let (_, ready) = begun.prove(&KEY).unwrap().replace(&ready, &KEY).unwrap();
+    let held = |first: &[u8], second: &[u8]| Held::Header([first.to_vec(), second.to_vec()]);
+    assert!(held(&[], &being_made).is_unfinished(PARTITION));
+    assert!(!held(&ready, &being_made).is_unfinished(PARTITION));
+    assert!(!held(&[], &being_made).is_unfinished(FILE_SYSTEM));
+    assert!(!Held::Scratch.is_unfinished(PARTITION));
+}
+
+#[test]
+fn a_file_system_takes_the_whole_blocks_past_the_header() {
+    assert_eq!(file_system_len(FILE_SYSTEM + 4096 + 4095), Some(4096));
+    for none in [0, FILE_SYSTEM - 1, FILE_SYSTEM, FILE_SYSTEM + 4095] {
+        assert_eq!(file_system_len(none), None);
+    }
+    assert_eq!(
+        file_system_len(u64::MAX),
+        Some(u64::MAX - FILE_SYSTEM - 4095)
+    );
+}
+
+#[test]
 fn a_mark_cut_after_its_first_sector_hides_the_old_volume() {
     for writes in 1..=16 {
         let mut disk = Cut::new(earlier(), writes);
@@ -166,7 +198,7 @@ fn a_mark_cut_after_its_first_sector_hides_the_old_volume() {
 fn what_a_disk_holds_is_told_by_its_start() {
     let mut disk = Cut::whole();
     assert_eq!(find(&mut disk), Some(Held::Unknown));
-    for magic in [area::MAGIC, area::OLDER[0], area::OLDER[2]] {
+    for magic in OLDER {
         disk.bytes[..magic.len()].copy_from_slice(magic);
         assert_eq!(find(&mut disk), Some(Held::Older));
     }
