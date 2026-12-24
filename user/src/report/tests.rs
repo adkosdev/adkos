@@ -193,18 +193,23 @@ fn marks_of(disk: &mut Memory, machine: &[u8]) -> Option<([u8; MARK], Option<Mar
     found.map(|found| (found.salt, found.newest))
 }
 
+/// A salt that differs for each `seed`.
+fn salt_from(seed: u8) -> [u8; MARK] {
+    core::array::from_fn(|at| seed.wrapping_add(u8::try_from(at).unwrap()))
+}
+
 #[test]
 fn marks_keep_one_salt_and_find_the_machines_newest_report() {
     let mut disk = Memory(vec![0; 64 * SECTOR]);
     append(&mut disk, b"before marks").unwrap();
     assert_eq!(marks_of(&mut disk, b"laptop"), None);
 
-    let salt = [7; MARK];
+    let salt = salt_from(7);
     let laptop = Marks::new(salt, b"laptop", &pcrs(1, 1));
     append_marked(&mut disk, b"laptop", Some(&laptop)).unwrap();
     let tower = Marks::new(salt, b"tower", &pcrs(1, 1));
     append_marked(&mut disk, b"tower", Some(&tower)).unwrap();
-    let fresh = Marks::new([9; MARK], b"laptop", &pcrs(2, 1));
+    let fresh = Marks::new(salt_from(9), b"laptop", &pcrs(2, 1));
     append_marked(&mut disk, b"other salt", Some(&fresh)).unwrap();
 
     assert_eq!(marks_of(&mut disk, b"laptop"), Some((salt, Some(laptop))));
@@ -215,7 +220,7 @@ fn marks_keep_one_salt_and_find_the_machines_newest_report() {
 
 #[test]
 fn marks_compare_pcr_4_and_7_by_their_tags_alone() {
-    let salt = [3; MARK];
+    let salt = salt_from(3);
     let before = Marks::new(salt, b"laptop", &pcrs(1, 1));
     let updated = Marks::new(salt, b"laptop", &pcrs(2, 1));
     assert_eq!(compared(None, &before), ["first", "first"]);
@@ -230,7 +235,7 @@ fn marks_compare_pcr_4_and_7_by_their_tags_alone() {
     }
     assert_ne!(
         before.pcr4,
-        Marks::new([4; MARK], b"laptop", &pcrs(1, 1)).pcr4
+        Marks::new(salt_from(4), b"laptop", &pcrs(1, 1)).pcr4
     );
     assert!(
         !before.to_bytes()[MARK..]
