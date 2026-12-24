@@ -3,8 +3,8 @@ extern crate std;
 use std::vec::Vec;
 
 use super::{
-    BACKGROUND, BootLog, Cell, DEFAULT, Grid, HEIGHT, LEVELS, MARGIN, PALETTE, Screen, WIDTH,
-    coverage, font, glyph, mix, printable,
+    Ahead, BACKGROUND, BootLog, Cell, DEFAULT, Grid, HEIGHT, LEVELS, MARGIN, PALETTE, STOP, Screen,
+    WIDTH, coverage, font, glyph, mix, printable,
 };
 
 /// A screen of characters and colors, with the cursor's place.
@@ -555,4 +555,21 @@ fn a_boot_log_needs_two_rows_of_a_character() {
     for (width, height) in [(width - 1, height), (width, height - 1), (0, 0)] {
         assert!(BootLog::new(width, height).is_none(), "{width}x{height}");
     }
+}
+
+#[test]
+fn keys_typed_while_a_program_runs_come_first_and_ctrl_c_forgets_them() {
+    let mut ahead = Ahead::default();
+    assert!(!ahead.stops(b'a') && !ahead.stops(b'b'));
+    let next = |ahead: &mut Ahead| {
+        let mut later = Some(b'z');
+        ahead.next_key(|| later.take().ok_or("closed"))
+    };
+    assert_eq!(next(&mut ahead), Ok(b'a'));
+    assert!(!ahead.stops(b'c'));
+    let keys = [(); 3].map(|()| next(&mut ahead));
+    assert_eq!(keys, [Ok(b'b'), Ok(b'c'), Ok(b'z')]);
+    assert!(!ahead.stops(b'd') && ahead.stops(STOP));
+    assert_eq!(next(&mut ahead), Ok(b'z'));
+    assert_eq!(ahead.next_key(|| Err("closed")), Err("closed"));
 }

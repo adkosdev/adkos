@@ -559,6 +559,7 @@ pub struct System<L: Locks> {
     testing: bool,
     expiry: u64,
     release: Option<adkos_bootinfo::Release>,
+    boot_time: Option<adkos_bootinfo::Clock>,
     tpm: Option<Result<crate::tpm::Tpm, crate::tpm::Missing>>,
     secure_boot: Option<adkos_bootinfo::SecureBoot>,
     event_log: &'static [u8],
@@ -632,6 +633,7 @@ impl<L: Locks> System<L> {
             testing: false,
             expiry: FOREVER,
             release: None,
+            boot_time: None,
             tpm: None,
             secure_boot: None,
             event_log: &[],
@@ -829,10 +831,16 @@ impl<L: Locks> System<L> {
         self.program_keys = keys;
     }
 
-    /// Keeps the key list version and security floor the loader enforced,
-    /// which `sys/release` shows.
-    pub const fn keep_release(&mut self, release: Option<adkos_bootinfo::Release>) {
+    /// Keeps what the loader reported: the `release` it enforced, which
+    /// `sys/release` shows, and the firmware `clock` at boot, which `sys/time`
+    /// shows.
+    pub const fn keep_boot(
+        &mut self,
+        release: Option<adkos_bootinfo::Release>,
+        clock: Option<adkos_bootinfo::Clock>,
+    ) {
         self.release = release;
+        self.boot_time = clock;
     }
 
     /// Keeps what `sys/machine` shows.

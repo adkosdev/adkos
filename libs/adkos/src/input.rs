@@ -21,7 +21,7 @@ pub fn receive(channel: u64) -> Result<u8, Error> {
     let mut buffer = [0; MAX_MESSAGE];
     let (header, body, handle) = protocol::wait_message(channel, &mut buffer)?;
     if let Some(handle) = handle {
-        let _ = super::close(handle);
+        super::release(handle);
         return Err(Error::WrongObject);
     }
     match Event::decode(&header, body, &[], SINCE) {
@@ -42,7 +42,7 @@ pub fn drop_pending(channel: u64) -> Result<(), Error> {
     for _ in 0..MAX_DROPPED {
         match super::receive(channel, &mut buffer) {
             Ok((_, Some(handle))) => {
-                let _ = super::close(handle);
+                super::release(handle);
             }
             Ok(_) => {}
             Err(Error::WouldBlock) => return Ok(()),

@@ -5,6 +5,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+use adkos_console::STOP;
 use adkos_user::{FOREVER, Patience, deadline, input, port_in, port_out, sleep, wait_any};
 
 adkos_user::entry!(main);
@@ -27,6 +28,8 @@ const ROWS: [(u8, &[u8], &[u8]); 5] = [
 ];
 const ENTER: u8 = 0x1c;
 const SHIFTS: [u8; 2] = [0x2a, 0x36];
+const CONTROL: u8 = 0x1d;
+const C: u8 = 0x2e;
 const EXTENDED: u8 = 0xe0;
 const EDITING: [(u8, &[u8]); 8] = [
     (ENTER, b"\n"),
@@ -83,11 +86,12 @@ fn waiting() -> bool {
     !ready(KEYBOARD, STATUS) && !ready(SERIAL, LINE_STATUS)
 }
 
-/// The keyboard's state between scancodes: shift held, and an extended
-/// prefix waiting for its code.
+/// The keyboard's state between scancodes: shift, left or right Ctrl held,
+/// and an extended prefix waiting for its code.
 #[derive(Default)]
 struct Keyboard {
     shifted: bool,
+    controls: [bool; 2],
     extended: bool,
 }
 
@@ -128,8 +132,16 @@ fn keyboard(state: &mut Keyboard) -> Option<&'static [u8]> {
         state.shifted = !released;
         return None;
     }
+    if scancode & !RELEASED == CONTROL {
+        let [left, right] = &mut state.controls;
+        *(if extended { right } else { left }) = !released;
+        return None;
+    }
     if released {
         return None;
+    }
+    if state.controls != [false; 2] {
+        return (scancode == C && !extended).then_some(&[STOP]);
     }
     translate(scancode, state.shifted, extended)
 }

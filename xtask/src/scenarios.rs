@@ -323,6 +323,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("stack_overflow_hits_the_guard_page", |esp| {
         faults(esp, "stack-overflow", &["exception double-fault"])
     }),
+    (
+        "stages_its_secure_boot_key_again_on_a_later_day_with_a_tpm",
+        stages_its_secure_boot_key_again_on_a_later_day_with_a_tpm,
+    ),
     ("stays_idle_on_a_starved_host", stays_idle_on_a_starved_host),
     (
         "stops_on_a_pci_segment_other_than_0",
@@ -2195,7 +2199,25 @@ fn uses_the_console(session: &mut Session) -> Result {
     }
     shows(session, &display, &lines)?;
     leaves_the_framebuffer_to_display(session)?;
-    runs_programs(session)
+    runs_programs(session)?;
+    stops_a_program(session)
+}
+
+/// A program that never ends gives the console back when Ctrl+C is typed on
+/// either line. The keys typed before it are forgotten, and those after it
+/// make the next line.
+fn stops_a_program(session: &mut Session) -> Result {
+    session.type_serial("run fault 5\rget sys lost\r\x03get sys mem free\r")?;
+    session.expect("process 9 says > run fault 5")?;
+    session.expect("process 9 says stopped")?;
+    session.expect("process 9 says > get sys mem free")?;
+    session.type_serial("run fault 5\r")?;
+    session.expect("process 9 says > run fault 5")?;
+    session.press_keys("\x03")?;
+    session.expect("process 9 says stopped")?;
+    session.press_keys("get sys mem free\n")?;
+    session.expect("process 9 says > get sys mem free")?;
+    session.reject("> get sys lost")
 }
 
 fn runs_programs(session: &mut Session) -> Result {
@@ -3288,6 +3310,10 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.press_keys("get sys mem free\n")?;
     session.sees("adkos: process 26 says xhci first key")?;
     session.sees("adkos: process 9 says > get sys mem free")?;
+    session.press_keys("run fault 5\n")?;
+    session.sees("adkos: process 9 says > run fault 5")?;
+    session.press_keys("\x03")?;
+    session.sees("adkos: process 9 says stopped")?;
     session.reject("panic")
 }
 
@@ -4672,6 +4698,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let machine = || Machine::new(esp.to_path_buf()).tpm().secure_boot();
     let mut first = machine().boot()?;
     first.sees("adkos-boot: secure boot key not enrolled (nothing staged)")?;
+    let clock = first.sees("adkos: firmware clock ")?;
     first.sees("adkos: secure-boot off")?;
     let (_, code) = sets_up_the_disk(&mut first)?;
     let key = signing_key(&mut first)?;
@@ -4680,6 +4707,10 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let mut second = machine().kept_disk().boot()?;
     second.expect("adkos-boot: secure boot key enrolled")?;
     drop(second);
+    let stamp = firmware_keys::owner_key_time(&machine().variables())?;
+    if !clock.trim_end().ends_with(&stamp) {
+        return Err(format!("PK is stamped {stamp}, not with the clock: {clock}").into());
+    }
     let mut third = machine().kept_disk().boot()?;
     third.expect("adkos: secure-boot on")?;
     reseals_after_enrolment(&mut third, &code, &key)?;
@@ -4699,6 +4730,41 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let mut unsigned = machine().kept_disk().boot()?;
     unsigned.expect("Access Denied")?;
     unsigned.reject("adkos-boot:")
+}
+
+/// With Secure Boot off, what enrols the machine's key is staged once and
+/// kept on every boot of the same day and on one whose clock went back, and
+/// staged again on the first boot of a later day.
+fn stages_its_secure_boot_key_again_on_a_later_day_with_a_tpm(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let machine = |clock| Machine::new(esp.to_path_buf()).tpm().option("-rtc", clock);
+    let mut first = machine("base=2027-03-04T01:00:00").boot()?;
+    sets_up_the_disk(&mut first)?;
+    let staged = staged_generation(&mut first)?;
+    drop(first);
+    for (clock, restaged) in [
+        ("base=2027-03-04T20:00:00", 0),
+        ("base=2027-03-05T01:00:00", 1),
+        ("base=2026-05-06T01:00:00", 1),
+    ] {
+        let mut session = machine(clock).kept_disk().boot()?;
+        opens_the_disk(&mut session, DISK_PASSWORD)?;
+        let generation = staged_generation(&mut session)?;
+        if generation != staged + restaged {
+            return Err(format!("{clock}: generation {generation} after {staged}").into());
+        }
+    }
+    Ok(())
+}
+
+/// The generation of the staging header `users` reports.
+fn staged_generation(session: &mut Session) -> Result<u32> {
+    const STAGED: &str = "adkos: process 18 says users secure boot staged generation=";
+    let line = session.sees(STAGED)?;
+    let generation = line.trim_end().rsplit('=').next().unwrap_or_default();
+    Ok(generation.parse()?)
 }
 
 /// Checks that `users` found the machine's own Secure Boot key enrolled,
@@ -4755,7 +4821,7 @@ fn reseals_after_enrolment(session: &mut Session, code: &str, key: &str) -> Resu
 /// in the boot information is the one the firmware measured.
 fn signing_key(session: &mut Session) -> Result<String> {
     let fingerprint = certified_key(session)?;
-    session.sees("adkos: process 18 says users secure boot staged generation=")?;
+    staged_generation(session)?;
     Ok(fingerprint)
 }
 

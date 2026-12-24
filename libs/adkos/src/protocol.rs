@@ -11,7 +11,7 @@ use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, message};
 use zeroize::Zeroize;
 
 use super::lane::{self, Lane};
-use super::{Error, close, send, wait_past_arguments};
+use super::{Error, release, send, wait_past_arguments};
 
 /// The transaction of the calls a program makes one at a time.
 pub const CALL: u32 = 1;
@@ -99,7 +99,7 @@ fn call_beside<'b>(
     let (header, body, handle) = wait_message(channel, buffer)?;
     if header.transaction != CALL || !matches!(header.kind, Kind::Response | Kind::Error) {
         if let Some(handle) = handle {
-            let _ = close(handle);
+            release(handle);
         }
         return Err(Error::WrongObject);
     }
@@ -166,7 +166,7 @@ pub fn ask_beside<'b, T: Wire<'b>, F>(
     if !matches!(answer, Ok(Ok(_)))
         && let Some(handle) = handle
     {
-        let _ = close(handle);
+        release(handle);
     }
     outcome(answer, failure)
 }

@@ -213,10 +213,11 @@ impl<L: Locks> System<L> {
                     usage: (busy, idle),
                     cpus,
                 } = stats;
-                let _ = write!(
-                    out,
-                    "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle} cpus={cpus}\n"
-                );
+                let _ = write!(out, "name=mem free={free_kib}\nname=time ticks={ticks}");
+                if let Some(clock) = self.boot_time {
+                    let _ = write!(out, " boot={}", clock.digits());
+                }
+                let _ = writeln!(out, "\nname=cpu busy={busy} idle={idle} cpus={cpus}");
                 if let Some(release) = self.release {
                     let (keys, floor) = (release.keys, release.floor);
                     let _ = writeln!(out, "name=release keys={keys} floor={floor}");
