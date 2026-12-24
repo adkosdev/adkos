@@ -27,6 +27,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_crypto::Secret;
 use adkos_report::{Section, Summary};
 
 use adkos_secure_boot::replay;
@@ -456,8 +457,9 @@ fn mark(stick: &mut Stick, log: &[u8], values: &BootPcrs) -> Option<(Marks, [&'s
     let (salt, before) = if let Some(found) = found {
         (found.salt, found.newest)
     } else {
-        let mut salt = [0; report::MARK];
-        entropy(&mut salt).ok()?;
+        let mut fresh = Secret::unfilled();
+        entropy(fresh.expose_mut()).ok()?;
+        let salt = *fresh.expose();
         (salt != [0; report::MARK]).then_some((salt, None))?
     };
     let now = Marks::new(salt, machine.as_bytes(), values);
