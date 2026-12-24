@@ -2,6 +2,8 @@ extern crate std;
 
 use std::vec::Vec;
 
+use adkos_bytes::le;
+
 use super::ring::{DATA, HEAD, LOCK};
 use super::*;
 
@@ -94,7 +96,7 @@ fn several_producers_deliver_every_message_intact() {
                 std::thread::yield_now();
                 continue;
             };
-            let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap());
+            let word = |at: usize| le::u32(out[at..at + 4].try_into().unwrap());
             let (producer, count) = (word(0), word(4));
             assert_eq!(len, 8 + (count % 5) as usize);
             assert_eq!(seen[producer as usize], count);

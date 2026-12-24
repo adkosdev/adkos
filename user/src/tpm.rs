@@ -8,6 +8,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_bytes::le;
 use adkos_gpt::installed::Mode;
 use adkos_tpm::genuine::{self, Checks, Proof, Refusal};
 use adkos_tpm::{Hash, certificate, manufacturers};
@@ -151,7 +152,7 @@ impl Tpm {
     }
 
     fn burst(&self) -> usize {
-        usize::from(u16::from_le_bytes([
+        usize::from(le::u16([
             self.0.read_byte(BURST),
             self.0.read_byte(BURST + 1),
         ]))

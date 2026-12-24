@@ -192,13 +192,15 @@ impl<T: fmt::Display> fmt::Display for OrNone<T> {
 
 #[cfg(test)]
 mod tests {
+    use adkos_bytes::le;
+
     use super::*;
     use alloc::string::ToString;
 
     #[test]
     fn only_a_hypervisor_that_defines_the_timing_leaf_reports_through_it() {
         let words = |name: &[u8; 12]| {
-            let word = |i: usize| u32::from_le_bytes(name[i..i + 4].try_into().unwrap());
+            let word = |i: usize| le::u32(name[i..i + 4].try_into().unwrap());
             [word(0), word(4), word(8)]
         };
         let kvm = words(b"KVMKVMKVM\0\0\0");

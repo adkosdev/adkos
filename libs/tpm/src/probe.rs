@@ -14,6 +14,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_bytes::be;
+
 use super::{
     CAP_PCRS, CAP_PROPERTIES, Command, GET_CAPABILITY, Hash, INITIALIZE, NO_SESSIONS,
     NV_READ_PUBLIC, PCR_READ, Reader, body, pcr_banks, selection_of,
@@ -104,8 +106,8 @@ fn reads_the_certificate(command: &[u8]) -> bool {
     let [.., len_high, len_low, offset_high, offset_low] = *command else {
         return false;
     };
-    let len = u16::from_be_bytes([len_high, len_low]);
-    let offset = u16::from_be_bytes([offset_high, offset_low]);
+    let len = be::u16([len_high, len_low]);
+    let offset = be::u16([offset_high, offset_low]);
     command == crate::certificate::read_piece(offset, len).as_slice()
 }
 

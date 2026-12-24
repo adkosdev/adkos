@@ -122,6 +122,19 @@ fn finds_bulk_only_storage_and_its_two_endpoints() {
 }
 
 #[test]
+fn storage_ignores_endpoints_that_are_not_bulk() {
+    let config = [
+        9, 2, 39, 0, 1, 1, 0, 0x80, 50, //
+        9, 4, 0, 0, 3, 8, 6, 0x50, 0, //
+        7, 5, 0x81, 2, 64, 0, 0, //
+        7, 5, 0x02, 2, 0, 2, 0, //
+        7, 5, 0x83, 3, 8, 0, 10,
+    ];
+    let storage = find_storage(&config).unwrap();
+    assert_eq!((storage.input, storage.packet_in), (1, 64));
+}
+
+#[test]
 fn bulk_only_blocks_and_answers_round_trip() {
     let block = command_block(7, 512, true, &read_command(0x0102_0304, 1)).unwrap();
     assert_eq!(&block[..4], b"USBC");

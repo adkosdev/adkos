@@ -1,5 +1,7 @@
 extern crate std;
 
+use adkos_bytes::le;
+
 use super::{Dma, Framebuffer, Global, Patience, Registers, Shared, Text};
 use core::alloc::{GlobalAlloc, Layout};
 use core::fmt::Write;
@@ -24,7 +26,7 @@ fn dma_stays_inside_its_pages() {
     };
     assert!(dma.write(4092, &[1, 2, 3, 4]));
     assert_eq!(dma.read::<4>(4092), Some([1, 2, 3, 4]));
-    assert_eq!(dma.word(4092), Some(u32::from_le_bytes([1, 2, 3, 4])));
+    assert_eq!(dma.word(4092), Some(le::u32([1, 2, 3, 4])));
     let mut out = [0; 2];
     assert!(dma.read_into(4093, &mut out));
     assert_eq!(out, [2, 3]);

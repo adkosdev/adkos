@@ -5,6 +5,8 @@
 
 use alloc::vec::Vec;
 
+use adkos_bytes::Fields;
+
 use crate::staging::Kind;
 use crate::{RSA_SIZE, SecureBootKey, Time, Update, Variable, certificate_list, hash_list};
 
@@ -75,8 +77,7 @@ pub fn payloads<E>(
 /// is too short for them.
 #[must_use]
 pub fn written_value(write: &[u8]) -> Option<&[u8]> {
-    let length = write.get(TIME_SIZE..TIME_SIZE.checked_add(4)?)?;
-    let length = usize::try_from(u32::from_le_bytes(length.try_into().ok()?)).ok()?;
+    let length = usize::try_from(Fields::new(write).u32_le(TIME_SIZE)?).ok()?;
     write.get(TIME_SIZE.checked_add(length)?..)
 }
 
@@ -114,14 +115,13 @@ pub fn in_place<'a>(own: &[u8], signed: &'a [u8]) -> Option<InPlace<'a>> {
     let entry = layout.certificates;
     let entry_end = entry.checked_add(ENTRY_SIZE)?;
     let directory = signed.get(entry..entry_end)?;
-    let table_at =
-        usize::try_from(u32::from_le_bytes(directory.get(..4)?.try_into().ok()?)).ok()?;
+    let table_at = usize::try_from(Fields::new(directory).u32_le(0)?).ok()?;
     let table_size = directory.get(4..)?;
     let table = signed.get(table_at..)?;
     let well_formed = table.len() >= ENTRY_SIZE
         && table.get(..4)? == table_size
         && table.get(4..ENTRY_SIZE)? == TABLE_HEADER
-        && usize::try_from(u32::from_le_bytes(table_size.try_into().ok()?)).ok()? == table.len();
+        && usize::try_from(Fields::new(directory).u32_le(4)?).ok()? == table.len();
     let unchanged = table_at >= layout.image_end()?
         && table_at >= entry_end
         && own.len() >= table_at

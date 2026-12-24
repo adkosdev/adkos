@@ -2,6 +2,7 @@
 
 use core::ops::Range;
 
+use adkos_bytes::Fields;
 use adkos_gpt::installed::{self, Data};
 use adkos_gpt::{BLOCK, Disk, Slot, TABLE_BUFFER, Table};
 use adkos_keys::List;
@@ -206,10 +207,8 @@ fn layout(disk: &mut impl Disk, table: &Table<'_>, index: usize) -> Result<Layou
         return Err(BootError::SlotImage);
     }
     let length = |at: usize| {
-        first
-            .get(at..)
-            .and_then(<[u8]>::first_chunk)
-            .map(|bytes| u64::from_le_bytes(*bytes))
+        Fields::new(&first)
+            .u64_le(at)
             .and_then(|value| usize::try_from(value).ok())
     };
     let (kernel, initrd, loader) = (

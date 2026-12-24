@@ -9,6 +9,8 @@ extern crate std;
 
 use std::vec::Vec;
 
+use adkos_bytes::le;
+
 use super::{PUBLIC_KEY, SEED, SIGNATURE, public_key, sign, verify};
 
 const KEY_GENERATION: &[u8] = include_bytes!("../vectors/slhdsa_acvp_keygen.bin");
@@ -23,10 +25,10 @@ fn cases<const FIELDS: usize>(mut vectors: &[u8]) -> Vec<(u32, [&[u8]; FIELDS])>
         let mut fields = [&[][..]; FIELDS];
         for field in &mut fields {
             let (length, rest) = vectors.split_at(4);
-            let length = u32::from_le_bytes(length.try_into().unwrap()) as usize;
+            let length = le::u32(length.try_into().unwrap()) as usize;
             (*field, vectors) = rest.split_at(length);
         }
-        let number = u32::from_le_bytes(fields[0].try_into().unwrap());
+        let number = le::u32(fields[0].try_into().unwrap());
         cases.push((number, fields));
     }
     cases

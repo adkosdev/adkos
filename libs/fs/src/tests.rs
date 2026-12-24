@@ -3,6 +3,8 @@ extern crate std;
 use std::string::String;
 use std::vec::Vec;
 
+use adkos_bytes::le;
+
 use super::{BLOCK, Device, Entry, Error, Fs, Kind, MAX_FILE};
 
 #[derive(Default, Clone)]
@@ -492,7 +494,7 @@ impl Device for &mut Sparse {
     }
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        let word = u64::from_le_bytes(data[..8].try_into().unwrap());
+        let word = le::u64(data[..8].try_into().unwrap());
         let stored = if data.chunks(8).all(|chunk| chunk == word.to_le_bytes()) {
             Ok(word)
         } else {
@@ -1343,7 +1345,7 @@ fn an_older_journal_copied_home_by_hand_brings_back_its_epoch() {
         .iter()
         .enumerate()
     {
-        let home = u64::from_le_bytes(*home);
+        let home = le::u64(*home);
         disk.blocks[usize::try_from(home).unwrap()] = journal[copies + index];
     }
     assert_eq!(

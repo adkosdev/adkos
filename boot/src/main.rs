@@ -1,7 +1,6 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![no_main]
 
@@ -34,6 +33,7 @@ use x86_64 as arch;
 use core::fmt::{self, Write};
 
 use adkos_bootinfo::Release;
+use adkos_bytes::le;
 use adkos_elf::{Executable, Machine};
 use adkos_keys::{List, Verdict};
 use uefi::{Firmware, Handle, PAGE, PAGE_SIZE, Status, SystemTable};
@@ -475,8 +475,8 @@ fn check(
         return Err(BootError::SignatureInvalid);
     }
     let (version, floor) = image.release.split_at(8);
-    let version = u64::from_le_bytes(version.try_into().map_err(|_| BootError::ReleaseInvalid)?);
-    let floor = u64::from_le_bytes(floor.try_into().map_err(|_| BootError::ReleaseInvalid)?);
+    let version = le::u64(version.try_into().map_err(|_| BootError::ReleaseInvalid)?);
+    let floor = le::u64(floor.try_into().map_err(|_| BootError::ReleaseInvalid)?);
     if floor > version {
         return Err(BootError::ReleaseInvalid);
     }

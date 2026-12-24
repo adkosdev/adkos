@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
+use adkos_bytes::le;
 pub use adkos_pci::Space;
 use adkos_pci::{Placement, registers};
 
@@ -485,7 +486,7 @@ pub fn finish_message_interrupts(platform: &mut impl Config, pci: &Pci, at: u8, 
 
 fn split(word: u32) -> [u16; 2] {
     let [a, b, c, d] = word.to_le_bytes();
-    [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]
+    [le::u16([a, b]), le::u16([c, d])]
 }
 
 #[cfg(kani)]

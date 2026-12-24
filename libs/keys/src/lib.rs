@@ -1,12 +1,12 @@
 //! Attack: `libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun`,
 //! `mutants libs/keys/src/lib.rs`
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
 mod verdict;
 
+use adkos_bytes::le;
 use adkos_sign::{PUBLIC_KEY, ROOT_PUBLIC_KEY, ROOT_SIGNATURE, SIGNATURE};
 pub use verdict::{Tally, Verdict};
 
@@ -55,7 +55,7 @@ impl<'a> List<'a> {
         let (revoked, signature) = rest.split_at_checked(usize::from(count) * FINGERPRINT)?;
         let len = bytes.len().checked_sub(signature.len())?;
         let list = Self {
-            version: u32::from_le_bytes(*version),
+            version: le::u32(*version),
             entries,
             revoked,
         };

@@ -1,4 +1,3 @@
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! The wire format of every system protocol, as `docs/wire.md` specifies it.
 //!
 //! A message is a [`Header`] followed by a body. The body is the fields of the
@@ -18,7 +17,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use core::convert::identity;
 use core::marker::PhantomData;
+
+use adkos_bytes::le;
 
 /// Version of the header layout; it only changes if the header does.
 pub const VERSION: u16 = 2;
@@ -135,16 +137,14 @@ impl Header {
             t2,
             t3,
         ] = *head;
-        let kind = Kind::ALL
-            .get(usize::from(u16::from_le_bytes([k0, k1])))
-            .copied();
+        let kind = Kind::ALL.get(usize::from(le::u16([k0, k1]))).copied();
         match kind {
-            Some(kind) if u16::from_le_bytes([v0, v1]) == VERSION => Ok((
+            Some(kind) if le::u16([v0, v1]) == VERSION => Ok((
                 Self {
                     kind,
-                    protocol: u32::from_le_bytes([p0, p1, p2, p3]),
-                    method: u32::from_le_bytes([m0, m1, m2, m3]),
-                    transaction: u32::from_le_bytes([t0, t1, t2, t3]),
+                    protocol: le::u32([p0, p1, p2, p3]),
+                    method: le::u32([m0, m1, m2, m3]),
+                    transaction: le::u32([t0, t1, t2, t3]),
                 },
                 body,
             )),
@@ -465,19 +465,19 @@ impl<'a> Decoder<'a> {
     }
 
     pub fn u8(&mut self) -> Result<u8, Error> {
-        self.array().map(u8::from_le_bytes)
+        self.array().map(|[byte]| byte)
     }
 
     pub fn u16(&mut self) -> Result<u16, Error> {
-        self.array().map(u16::from_le_bytes)
+        self.array().map(le::u16)
     }
 
     pub fn u32(&mut self) -> Result<u32, Error> {
-        self.array().map(u32::from_le_bytes)
+        self.array().map(le::u32)
     }
 
     pub fn u64(&mut self) -> Result<u64, Error> {
-        self.array().map(u64::from_le_bytes)
+        self.array().map(le::u64)
     }
 
     pub fn bool(&mut self) -> Result<bool, Error> {
@@ -612,31 +612,33 @@ pub fn reply<'a, T: Wire<'a>>(
     }
 }
 
+/// Numbers as the unsigned one of their width, with how each becomes it and
+/// comes back.
 macro_rules! numbers {
-    ($($type:ty => $unsigned:ident as $wire:ty),* $(,)?) => {$(
+    ($($type:ty => $unsigned:ident($to:path, $from:path)),* $(,)?) => {$(
         impl Wire<'_> for $type {
             fn encode(&self, encoder: &mut Encoder<'_>) -> Result<(), Error> {
-                encoder.$unsigned(<$wire>::from_le_bytes(self.to_le_bytes()))
+                encoder.$unsigned($to(*self))
             }
 
             fn decode(decoder: &mut Decoder<'_>) -> Result<Self, Error> {
-                decoder.$unsigned().map(|value| Self::from_le_bytes(value.to_le_bytes()))
+                decoder.$unsigned().map($from)
             }
         }
     )*};
 }
 
 numbers! {
-    u8 => u8 as u8,
-    u16 => u16 as u16,
-    u32 => u32 as u32,
-    u64 => u64 as u64,
-    i8 => u8 as u8,
-    i16 => u16 as u16,
-    i32 => u32 as u32,
-    i64 => u64 as u64,
-    f32 => u32 as u32,
-    f64 => u64 as u64,
+    u8 => u8(identity, identity),
+    u16 => u16(identity, identity),
+    u32 => u32(identity, identity),
+    u64 => u64(identity, identity),
+    i8 => u8(i8::cast_unsigned, u8::cast_signed),
+    i16 => u16(i16::cast_unsigned, u16::cast_signed),
+    i32 => u32(i32::cast_unsigned, u32::cast_signed),
+    i64 => u64(i64::cast_unsigned, u64::cast_signed),
+    f32 => u32(f32::to_bits, f32::from_bits),
+    f64 => u64(f64::to_bits, f64::from_bits),
 }
 
 impl Wire<'_> for bool {

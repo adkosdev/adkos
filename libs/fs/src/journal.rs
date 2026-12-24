@@ -6,6 +6,8 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+use adkos_bytes::le;
+
 use super::{
     BLOCK, DESCRIPTOR, DESCRIPTOR_HEADER, DESCRIPTORS, Device, Error, Fs, Health, JOURNAL_START,
     MAX_TRANSACTION, Result, word,
@@ -224,7 +226,7 @@ pub(crate) fn target(
 ) -> Result<u64> {
     let target = homes(descriptor)
         .get(index)
-        .map(|target| u64::from_le_bytes(*target))
+        .map(|target| le::u64(*target))
         .ok_or(Error::Corrupt)?;
     if (1..journal_end).contains(&target) || target >= blocks {
         return Err(Error::Corrupt);

@@ -1,7 +1,6 @@
 //! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
 //! mutants
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
@@ -14,6 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
+use adkos_bytes::le;
 use adkos_console::{Ahead, Editor, MAX_LINE, STOP, printable};
 use adkos_crypto::Secret;
 use adkos_protocols::file::Request as FileRequest;
@@ -1349,7 +1349,7 @@ fn lookup(found: Names<'_>, console: &mut Console) -> fmt::Result {
         Names::Server(address, port) => {
             let request = socket::Request::Server(
                 socket::ServerRequest::default()
-                    .with_address(u32::from_le_bytes(address))
+                    .with_address(le::u32(address))
                     .with_port(port),
             );
             match net_call::<socket::ServerResponse>(&request) {
@@ -1368,7 +1368,7 @@ fn exchange((host, port): Peer<'_>, text: &str) -> Result<Vec<u8>, socket::Fault
     let deadline = adkos_user::deadline(u64::from(PATIENCE));
     let request = socket::Request::Connect(
         socket::ConnectRequest::default()
-            .with_address(u32::from_le_bytes(address))
+            .with_address(le::u32(address))
             .with_port(port)
             .with_patience(PATIENCE),
     );

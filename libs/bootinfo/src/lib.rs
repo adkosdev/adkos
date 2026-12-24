@@ -1,6 +1,5 @@
 //! Attack: `libs/bootinfo/src/proofs.rs::covered_bytes_lie_inside_a_range`
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -9,7 +8,9 @@ pub mod rate;
 use core::fmt;
 use core::ops::Range;
 
-pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
+use adkos_bytes::{Fields, be, le};
+
+pub const MAGIC: u64 = le::u64(*b"adkosBI\0");
 pub const VERSION: u32 = 15;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
@@ -253,22 +254,17 @@ pub fn event_size<'a>(
     read: impl Fn(usize, usize) -> Option<&'a [u8]>,
     first: bool,
 ) -> Option<usize> {
-    let le = |offset: usize, len: usize| -> Option<usize> {
-        let bytes = read(offset, len)?;
-        let mut value = [0; 8];
-        value.get_mut(..len)?.copy_from_slice(bytes.get(..len)?);
-        usize::try_from(u64::from_le_bytes(value)).ok()
-    };
+    let number = |at: usize| usize::try_from(Fields::new(read(at, 4)?).u32_le(0)?).ok();
     let digests_end = if first {
         8 + 20
     } else {
-        let count = le(8, 4).filter(|count| *count <= MAX_DIGESTS)?;
+        let count = number(8).filter(|count| *count <= MAX_DIGESTS)?;
         (0..count).try_fold(12usize, |at, _| {
-            let size = digest_size(u16::try_from(le(at, 2)?).ok()?)?;
+            let size = digest_size(Fields::new(read(at, 2)?).u16_le(0)?)?;
             at.checked_add(2)?.checked_add(size)
         })?
     };
-    let data = le(digests_end, 4)?;
+    let data = number(digests_end)?;
     let size = digests_end.checked_add(4)?.checked_add(data)?;
     if size > MAX_EVENT_LOG {
         return None;
@@ -380,8 +376,8 @@ impl Release {
         let (keys, rest) = values.split_first_chunk::<8>()?;
         let floor = rest.first_chunk::<8>()?;
         Some(Self {
-            keys: u64::from_be_bytes(*keys),
-            floor: u64::from_be_bytes(*floor),
+            keys: be::u64(*keys),
+            floor: be::u64(*floor),
         })
     }
 

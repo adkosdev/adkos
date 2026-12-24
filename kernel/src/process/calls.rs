@@ -4,6 +4,8 @@
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
+use adkos_bytes::le;
+
 use crate::lock::Locks;
 
 use super::{
@@ -238,7 +240,7 @@ fn read_words<const N: usize>(user: &mut impl UserAccess, address: u64) -> Optio
     }
     let mut words = [0; N];
     for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<8>().0) {
-        *word = u64::from_le_bytes(*chunk);
+        *word = le::u64(*chunk);
     }
     Some(words)
 }
