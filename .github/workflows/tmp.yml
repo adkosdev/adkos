@@ -1,0 +1,67 @@
+name: tmp
+on:
+  push:
+    branches: [claude/tmp-second-machine]
+permissions:
+  contents: read
+jobs:
+  # Builds the release payload here and in a second checkout at another
+  # path, and fails unless both give the same bytes; `second-machine` then
+  # builds it again. On a mismatch, diffoscope shows what differs. See
+  # docs/updates.md (Supply chain).
+  reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: reproduce
+          tools: ""
+      - run: cargo xtask reproduce
+      - if: failure() && hashFiles('target/reproduce/**') != ''
+        run: .github/scripts/payload-diff.sh target/payload target/reproduce
+      # The root public key is part of the loader, so both machines build
+      # with this one, made for this run.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: payload
+          path: |
+            target/payload/
+            target/payload.sha512
+            target/keys/boot.public
+          if-no-files-found: error
+      - if: failure() && hashFiles('payload-diff.html') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: reproduce-diff
+          path: payload-diff.html
+
+  # Builds the payload of `reproduce` again on another machine, with another
+  # system image and no cache, and fails unless the bytes are the same.
+  second-machine:
+    needs: reproduce
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || .github/scripts/retry.sh rustup toolchain install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: payload
+          path: first-machine
+      - run: cargo xtask release --root-public first-machine/keys/boot.public
+      - run: diff first-machine/payload.sha512 target/payload.sha512
+      - if: failure() && hashFiles('target/payload.sha512') != ''
+        run: .github/scripts/payload-diff.sh first-machine/payload target/payload
+      - if: failure() && hashFiles('payload-diff.html') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: second-machine-diff
+          path: payload-diff.html
