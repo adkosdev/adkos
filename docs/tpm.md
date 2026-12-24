@@ -132,9 +132,14 @@ the key list version, then the floor, each a big-endian `u64`.
   the index holds, so the next boot opens with the password and tries
   again. A device on the TPM bus that fails every raise can therefore keep
   the index at the held values, and with the UEFI variables cleared the
-  release before the update still opens, but the updated release never
-  runs an account while the index lags it, and says why on every boot (the
-  TPM bus row of [Known debt](debt.md#known-debt)).
+  release before the update still gets past the loader, but the updated
+  release never runs an account while the index lags it, and says why on
+  every boot. The header records the update's values before the raise
+  ([record 13](volume.md#sealing-to-the-tpm)), so the release before it
+  opens the disk but gets no machine secret either
+  (`users unavailable reason=newer release seen`), as long as it knows the
+  record; whoever holds the volume key can rewrite it (the TPM bus row of
+  [Known debt](debt.md#known-debt)).
 - **First boot.** When the index does not exist, the loader takes the UEFI
   variables, as today, and `users` defines the index with those values when
   it seals.

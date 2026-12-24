@@ -1,0 +1,128 @@
+//! Record 13 of the volume header, the highest release that opened the
+//! volume ([the final volume](../../../../docs/volume.md#sealing-to-the-tpm)),
+//! kept with the seal that the TPM's release index guards: a release below
+//! it gets no machine secret, so a raise of the index that a device on the
+//! TPM's bus keeps failing no longer lets the release before an update open
+//! accounts.
+//!
+//! Attack: `fuzz tpm_responses`
+
+#![forbid(unsafe_code)]
+
+use alloc::vec::Vec;
+
+use adkos_tpm::Format;
+use adkos_user::{refusal::NOT_HELD, seal as sealing};
+use adkos_vault::Key;
+use adkos_vault::header::release::{NOTHING_SEEN, Release, admits, on_open};
+use adkos_vault::header::{Header, Kind, Proved};
+
+use super::{
+    BELOW_INDEX, Failure, MachineSecret, Raise, RaisedHeader, Service, loader_release, report_kept,
+};
+
+/// A release below the highest one that opened the volume.
+const NEWER_SEEN: Failure = "newer release seen";
+
+impl Service {
+    /// The header `proved` with the volume `key`, with record 13 brought up
+    /// to the release running and the index read (see [`on_open`]), and with
+    /// every slot of the TPM
+    /// sealed again for `files` to store: to open under either the values the TPM's
+    /// release index holds or raised ones, when the loader enforced values
+    /// above those in the index (an update raised them), with the writer and
+    /// values to raise the index to once the volume is mounted; or to the
+    /// values the index holds alone, when a raise left a seal of both and
+    /// the index is raised, so the previous release reads the header again.
+    /// A power loss before the index is raised leaves a seal the next boot
+    /// still opens (see [TPM hardening](../../../../docs/tpm.md#rollback)).
+    /// Answers the failure when a raise may be needed and could not be
+    /// prepared, so the caller withholds the machine secret.
+    pub(super) fn raised_header(
+        &mut self,
+        proved: &Proved<'_>,
+        machine: &Result<MachineSecret, Failure>,
+        key: &Key,
+    ) -> Result<Option<RaisedHeader>, Failure> {
+        let (Ok(machine), Some(pinned), Some(tpm)) = (machine, &self.pinned, &mut self.tpm) else {
+            return Ok(None);
+        };
+        let header = proved.header();
+        let sealed = sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref());
+        let writer = header.record(Kind::Writer, 0).ok_or("tampered")?;
+        let format = adkos_tpm::unpin(&sealed).ok_or("tampered")?.format;
+        let read = tpm
+            .writer_release(&sealed, writer)
+            .or_else(|failure| match failure {
+                NOT_HELD => Err(failure),
+                _ => tpm.writer_release(&sealed, writer),
+            })
+            .and_then(|index| Ok((index, loader_release().ok_or("release unknown")?)));
+        let (index, loader) = read.inspect_err(|failure| report_kept(failure))?;
+        if loader.0 < index.0 || loader.1 < index.1 {
+            report_kept(BELOW_INDEX);
+            return Err(BELOW_INDEX);
+        }
+        let values = (index.0.max(loader.0), index.1.max(loader.1));
+        let raised = (values != index).then_some(values);
+        let seen = header.release_seen().unwrap_or(NOTHING_SEEN);
+        let next = on_open(&seen, release(index), release(loader));
+        let resealing = raised.is_some() || format != Format::Release;
+        if !resealing && next == seen {
+            return Ok(None);
+        }
+        let requirement = adkos_tpm::Requirement {
+            writer,
+            values: index,
+        };
+        let resealed = if resealing {
+            tpm.seal_slots(header, machine, (requirement, raised), pinned)
+        } else {
+            Ok(header.clone())
+        };
+        let resealed = resealed.and_then(|mut header| {
+            header.set_record(Kind::ReleaseSeen, 0, next.encode());
+            let stored = proved.replace(&header, key).ok_or("header too large")?;
+            Ok((header, stored))
+        });
+        let (header, stored) = match resealed {
+            Ok(resealed) => resealed,
+            Err(failure) => {
+                report_kept(failure);
+                return if raised.is_some() {
+                    Err(failure)
+                } else {
+                    Ok(None)
+                };
+            }
+        };
+        let raise = raised.map(|values| Raise {
+            writer: Vec::from(writer),
+            values,
+        });
+        Ok(Some(RaisedHeader {
+            header,
+            stored,
+            raise,
+        }))
+    }
+}
+
+/// Withholds the `machine` secret from a release whose values are below
+/// those of the highest release that opened the volume with `header`, or
+/// whose values are unknown; a return to the previous release with the same
+/// values opens as before.
+pub(super) fn withhold_from_older(header: &Header, machine: &mut Result<MachineSecret, Failure>) {
+    let older = match (header.release_seen(), loader_release()) {
+        (None, _) => false,
+        (Some(seen), Some(running)) => !admits(&seen, release(running)),
+        (Some(_), None) => true,
+    };
+    if older {
+        *machine = Err(NEWER_SEEN);
+    }
+}
+
+fn release((key_list, floor): (u64, u64)) -> Release {
+    Release { key_list, floor }
+}

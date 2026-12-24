@@ -61,7 +61,7 @@ const FILE_LINES: usize = 1_500;
 /// shrinks, never raised.
 const OVERSIZED: &[(&str, usize)] = &[
     ("user/src/bin/shell.rs", 1_900),
-    ("user/src/bin/users/main.rs", 2_800),
+    ("user/src/bin/users/main.rs", 2_750),
 ];
 
 /// Fails on a file past its line limit, then prints the kernel's and the

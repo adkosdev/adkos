@@ -31,7 +31,7 @@ use adkos_vault::attempts::Attempts;
 use adkos_vault::disk_secret::{CODE, as_shown, code_text, parse_code, strong_pin};
 use adkos_vault::header::{
     COST_FLOOR, Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password,
-    Proved, SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
+    SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
 };
 use adkos_vault::items;
 use adkos_vault::keyring::Keyring;
@@ -40,6 +40,7 @@ use adkos_wire::{self as wire, Kind, status};
 use zeroize::Zeroize;
 
 mod lockout;
+mod release;
 
 adkos_user::entry!(main);
 
@@ -2365,11 +2366,12 @@ impl Service {
     /// TPM does not release the secret, but cannot be sealed again (see
     /// [`Locked::resealable`]), is not checked against the counter, and its
     /// accounts stay unavailable.
-    fn open_volume(&mut self, locked: Locked, unlocked: &Unlocked) -> Result<Answer, Failure> {
+    fn open_volume(&mut self, mut locked: Locked, unlocked: &Unlocked) -> Result<Answer, Failure> {
         let key = unlocked.key.expose();
         let copies = locked.stored.read()?;
         let proved = copies.prove_ready(key).ok_or("tampered")?;
         self.derive_keys(proved.header(), key);
+        release::withhold_from_older(proved.header(), &mut locked.machine);
         let raised = self.raised_header(&proved, &locked.machine, key);
         self.release_lags = raised.is_err();
         let raised = raised.ok().flatten();
@@ -2426,79 +2428,6 @@ impl Service {
         self.raise = raise;
         self.finish(Disk::Open(header), machine);
         Ok(Answer::Done)
-    }
-
-    /// The header `proved` with the volume `key`, with every slot of the TPM
-    /// sealed again for `files` to store: to open under either the values the TPM's
-    /// release index holds or raised ones, when the loader enforced values
-    /// above those in the index (an update raised them), with the writer and
-    /// values to raise the index to once the volume is mounted; or to the
-    /// values the index holds alone, when a raise left a seal of both and
-    /// the index is raised, so the previous release reads the header again.
-    /// A power loss before the index is raised leaves a seal the next boot
-    /// still opens (see [TPM hardening](../../../../docs/tpm.md#rollback)).
-    /// Answers the failure when a raise may be needed and could not be
-    /// prepared, so the caller withholds the machine secret.
-    fn raised_header(
-        &mut self,
-        proved: &Proved<'_>,
-        machine: &Result<MachineSecret, Failure>,
-        key: &Key,
-    ) -> Result<Option<RaisedHeader>, Failure> {
-        let (Ok(machine), Some(pinned), Some(tpm)) = (machine, &self.pinned, &mut self.tpm) else {
-            return Ok(None);
-        };
-        let header = proved.header();
-        let sealed = sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref());
-        let writer = header.record(RecordKind::Writer, 0).ok_or("tampered")?;
-        let format = adkos_tpm::unpin(&sealed).ok_or("tampered")?.format;
-        let read = tpm
-            .writer_release(&sealed, writer)
-            .or_else(|failure| match failure {
-                NOT_HELD => Err(failure),
-                _ => tpm.writer_release(&sealed, writer),
-            })
-            .and_then(|index| Ok((index, loader_release().ok_or("release unknown")?)));
-        let (index, loader) = read.inspect_err(|failure| report_kept(failure))?;
-        if loader.0 < index.0 || loader.1 < index.1 {
-            report_kept(BELOW_INDEX);
-            return Err(BELOW_INDEX);
-        }
-        let values = (index.0.max(loader.0), index.1.max(loader.1));
-        let raised = (values != index).then_some(values);
-        if raised.is_none() && format == Format::Release {
-            return Ok(None);
-        }
-        let release = adkos_tpm::Requirement {
-            writer,
-            values: index,
-        };
-        let resealed = tpm
-            .seal_slots(header, machine, (release, raised), pinned)
-            .and_then(|header| {
-                let stored = proved.replace(&header, key).ok_or("header too large")?;
-                Ok((header, stored))
-            });
-        let (header, stored) = match resealed {
-            Ok(resealed) => resealed,
-            Err(failure) => {
-                report_kept(failure);
-                return if raised.is_some() {
-                    Err(failure)
-                } else {
-                    Ok(None)
-                };
-            }
-        };
-        let raise = raised.map(|values| Raise {
-            writer: Vec::from(writer),
-            values,
-        });
-        Ok(Some(RaisedHeader {
-            header,
-            stored,
-            raise,
-        }))
     }
 
     /// Leaves the disk closed for good after `failure`.
