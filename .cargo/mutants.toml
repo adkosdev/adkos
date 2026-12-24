@@ -39,6 +39,7 @@ examine_globs = [
     "libs/secure-boot/src/*.rs",
     "libs/vault/src/*.rs",
     "libs/wire/src/lib.rs",
+    "user/src/account_line.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
 ]
