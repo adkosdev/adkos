@@ -184,6 +184,7 @@ pub struct Machine {
     secure_boot: bool,
     /// A second disk the machine has besides the one it boots.
     other_disk: Option<PathBuf>,
+    other_is_stick: bool,
     /// An error the scratch disk returns, as QEMU's `blkdebug` serves it.
     disk_error: Option<DiskError>,
     /// The I/O port and PC-AT line of the UART the session reads, which the
@@ -222,6 +223,7 @@ impl Machine {
             kept: false,
             secure_boot: false,
             other_disk: None,
+            other_is_stick: false,
             disk_error: None,
             console: FIRST_UART,
         }
@@ -364,6 +366,15 @@ impl Machine {
         Self {
             other_disk: Some(path),
             ..self
+        }
+    }
+
+    /// Attaches the disk image at `path` as a USB stick, as well as the disk
+    /// the machine boots.
+    pub fn stick(self, path: PathBuf) -> Self {
+        Self {
+            other_is_stick: true,
+            ..self.other_disk(path)
         }
     }
 
@@ -560,17 +571,30 @@ impl Machine {
     }
 
     fn other_drive(&self) -> Vec<String> {
-        self.other_disk.as_ref().map_or(Vec::new(), |path| {
+        let Some(path) = &self.other_disk else {
+            return Vec::new();
+        };
+        let mut options = vec![
+            "-drive".to_owned(),
+            format!("if=none,id=other,format=raw,file={}", escape(path)),
+        ];
+        let devices = if self.other_is_stick {
             vec![
-                "-drive".to_owned(),
-                format!("if=none,id=other,format=raw,file={}", escape(path)),
-                "-device".to_owned(),
-                format!(
-                    "virtio-blk-pci,drive=other,serial=target01,{}",
-                    self.virtio.properties()
-                ),
+                "qemu-xhci,id=stick".to_owned(),
+                "usb-storage,drive=other,bus=stick.0".to_owned(),
             ]
-        })
+        } else {
+            let transport = self.virtio.properties();
+            vec![format!(
+                "virtio-blk-pci,drive=other,serial=target01,{transport}"
+            )]
+        };
+        options.extend(
+            devices
+                .into_iter()
+                .flat_map(|device| ["-device".to_owned(), device]),
+        );
+        options
     }
 
     /// The ESP drive the firmware boots from first, unless the installed
