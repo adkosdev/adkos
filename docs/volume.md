@@ -433,8 +433,8 @@ of each header copy leaves room for one that only reports.
 
 Of what the system can hold, only the TPM's lockout hierarchy auth value
 resets the dictionary-attack count or clears the TPM (the firmware's own
-prompt clears it too). Today `users` sets a random one and forgets it
-([TPM hardening](tpm.md)); the final header keeps it instead:
+prompt clears it too). The header keeps it (the reset of the count and the
+clear from the shell are not built yet, [TPM hardening](tpm.md)):
 
 - Record 11 holds the 32-byte value sealed under `M`, as record 10 is, with
   info `adkos-crypt5 lockout ‖ volume id`. There is at most one. The TPM

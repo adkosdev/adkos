@@ -32,7 +32,7 @@ const NOT_YET_REASONED: &[&str] = &[
     "user/src/bin/net.rs",
     "user/src/bin/selftest.rs",
     "user/src/bin/shell.rs",
-    "user/src/bin/users.rs",
+    "user/src/bin/users/main.rs",
     "user/src/bin/xhci.rs",
     "user/src/lib.rs",
     "xtask/src/main.rs",
