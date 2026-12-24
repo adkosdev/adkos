@@ -15,6 +15,9 @@ use zeroize::Zeroize;
 compile_error!("the kernel saves no vector state: build with --cfg chacha20_backend=\"soft\"");
 
 pub const MAX_REQUEST: usize = 256;
+/// More words of stack than a draw takes, which `tests/wiped_stack.rs` checks:
+/// a debug build on the host, which runs the vector code, takes the most.
+const DRAWING_STACK: usize = if cfg!(debug_assertions) { 2048 } else { 512 };
 /// Jitter samples that pass the stuck test, each credited with 1/16 bit,
 /// that stand for 256 bits; under Miri, which hashes slowly, 16 bits.
 const JITTER_SAMPLES: u32 = if cfg!(miri) { 16 * 16 } else { 256 * 16 };
@@ -122,7 +125,15 @@ impl Pool {
 
     /// Fills `out`, or returns false without touching it while no strong
     /// source has delivered and jitter is not yet credited with 256 bits.
+    /// Wipes the stack where it drew them.
     pub fn fill(&mut self, out: &mut [u8]) -> bool {
+        let filled = self.draw(out);
+        crate::wipe_stack::<DRAWING_STACK>();
+        filled
+    }
+
+    #[inline(never)]
+    fn draw(&mut self, out: &mut [u8]) -> bool {
         if self.credited >= JITTER_SAMPLES || (self.strong && !self.seeded) {
             self.credited = 0;
             let batch = core::mem::take(&mut self.jitter);

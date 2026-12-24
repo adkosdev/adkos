@@ -3,8 +3,9 @@
 //! `Display`, so no log, report or panic message can print it, and is read
 //! only through [`Secret::expose`], which names each place that reads it.
 //! It wipes the place it is dropped from: moving one by value, or copying
-//! out what `expose` gives, can leave bytes behind that nothing wipes, so a
-//! secret is passed by reference where it can be.
+//! out what `expose` gives, can leave bytes behind on the stack, so a
+//! secret is passed by reference where it can be, and `users` and the shell do
+//! their work through [`then_wiped`], which wipes them.
 //!
 //! ```
 //! let key = adkos_crypto::Secret::new([7u8; 32]);
@@ -72,4 +73,25 @@ impl<T: Zeroize> Drop for Secret<T> {
     fn drop(&mut self) {
         self.0.zeroize();
     }
+}
+
+/// Does `work` and then overwrites the `WORDS` words of stack below its caller,
+/// where `work` moved, copied and hashed what it worked with.
+#[inline(never)]
+pub fn then_wiped<const WORDS: usize, T>(work: impl FnOnce() -> T) -> T {
+    let done = apart(work);
+    wipe::<WORDS>();
+    done
+}
+
+/// Keeps `work` in a frame of its own, below the one that wipes it.
+#[inline(never)]
+fn apart<T>(work: impl FnOnce() -> T) -> T {
+    work()
+}
+
+#[inline(never)]
+fn wipe<const WORDS: usize>() {
+    let mut below = [0_u64; WORDS];
+    below.zeroize();
 }

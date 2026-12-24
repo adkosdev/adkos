@@ -3,10 +3,11 @@
 //!
 //! Attack: `fuzz fs_image`, `fuzz serve_file`
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::{
-    BLOCK, DESCRIPTOR, DESCRIPTOR_HEADER, DESCRIPTORS, Device, Error, Fs, JOURNAL_START,
+    BLOCK, DESCRIPTOR, DESCRIPTOR_HEADER, DESCRIPTORS, Device, Error, Fs, Health, JOURNAL_START,
     MAX_TRANSACTION, Result, word,
 };
 
@@ -20,6 +21,7 @@ impl<D: Device> Fs<D> {
         work: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
         self.recover_if_failed()?;
+        self.settle_debts()?;
         let result = work(self);
         if result.is_err() {
             self.pending.clear();
@@ -32,6 +34,40 @@ impl<D: Device> Fs<D> {
         result
     }
 
+    /// Finishes what the last recovery left undone because the disk refused
+    /// writes, before the volume changes again.
+    fn settle_debts(&mut self) -> Result<()> {
+        self.land()?;
+        if self.health != Health::Unreaped {
+            return Ok(());
+        }
+        self.health = Health::Sound;
+        let reaped = self.reap();
+        if reaped.is_err() && self.health == Health::Sound {
+            self.health = Health::Unreaped;
+        }
+        reaped
+    }
+
+    /// Writes the held blocks home, the journal that carries them first and
+    /// with the bytes it had: after a failed flush the disk may have lost it,
+    /// and a power loss must not find the homes half written without it.
+    /// While the disk refuses, they stay held.
+    pub(crate) fn land(&mut self) -> Result<()> {
+        if self.held.is_empty() {
+            return Ok(());
+        }
+        let held = core::mem::take(&mut self.held);
+        let descriptor = core::mem::take(&mut self.held_by);
+        if self.write_through(&descriptor, &held) {
+            Ok(())
+        } else {
+            self.held = held;
+            self.held_by = descriptor;
+            Err(Error::Device)
+        }
+    }
+
     /// Drops changes that never reached the device, so that reads do not see
     /// them, and marks the volume failed.
     fn discard_pending(&mut self) {
@@ -39,7 +75,7 @@ impl<D: Device> Fs<D> {
         if let Some(seal) = self.seal.as_mut() {
             seal.dirty.clear();
         }
-        self.failed = true;
+        self.health = Health::Failed;
     }
 
     /// Writes the pending blocks through the journal. When sealing them
@@ -65,35 +101,44 @@ impl<D: Device> Fs<D> {
         }
         let sum = checksum(&descriptor, pending.values());
         descriptor[20..24].copy_from_slice(&sum.to_le_bytes());
+        if !self.write_through(descriptor.as_chunks().0, &pending) {
+            self.health = Health::Failed;
+            self.landing = pending.get(&0).copied();
+            return Err(Error::Device);
+        }
+        self.sealed_written(&pending);
+        Ok(())
+    }
+
+    /// Writes `blocks` to the journal under `descriptor` and then home, in
+    /// the order of [`steps`]; false once the device refuses one.
+    fn write_through(
+        &mut self,
+        descriptor: &[[u8; BLOCK]],
+        blocks: &BTreeMap<u64, [u8; BLOCK]>,
+    ) -> bool {
         let blocks: Vec<(u64, &[u8; BLOCK])> =
-            pending.iter().map(|(&at, data)| (at, data)).collect();
-        let parts = descriptor.as_chunks::<BLOCK>().0;
-        for step in steps(blocks.len()) {
+            blocks.iter().map(|(&at, data)| (at, data)).collect();
+        steps(blocks.len()).all(|step| {
             #[expect(
                 clippy::indexing_slicing,
                 clippy::arithmetic_side_effects,
                 reason = "`steps(blocks.len())` yields indices below `blocks.len()` and `DESCRIPTORS`"
             )]
-            let written = match step {
+            match step {
                 Step::Copy(index) => self.device_write(SLOTS + index as u64, blocks[index].1),
                 Step::Descriptor(index) => {
-                    self.device_write(JOURNAL_START + index as u64, &parts[index])
+                    self.device_write(JOURNAL_START + index as u64, &descriptor[index])
                 }
                 Step::Home(index) => self.device_write(blocks[index].0, blocks[index].1),
                 Step::Clear => self.device_write(JOURNAL_START, &[0; BLOCK]),
                 Step::Flush => self.device.flush(),
-            };
-            if !written {
-                self.failed = true;
-                self.landing = pending.get(&0).copied();
-                return Err(Error::Device);
             }
-        }
-        drop(blocks);
-        self.sealed_written(&pending);
-        Ok(())
+        })
     }
 
+    /// Takes the transaction in the journal, if it holds a whole one: reads
+    /// find its blocks in memory until [`Fs::land`] writes them home.
     pub(crate) fn replay(&mut self, current: bool) -> Result<()> {
         let mut descriptor = [0; DESCRIPTOR];
         for (part, slot) in descriptor.as_chunks_mut().0.iter_mut().zip(JOURNAL_START..) {
@@ -107,6 +152,7 @@ impl<D: Device> Fs<D> {
         for (data, slot) in blocks.iter_mut().zip(SLOTS..) {
             self.get(slot, data)?;
         }
+        let read = descriptor.as_chunks().0.to_vec();
         descriptor[20..24].fill(0);
         if checksum(&descriptor, blocks.iter()) != stored {
             return Ok(());
@@ -119,11 +165,6 @@ impl<D: Device> Fs<D> {
         if !self.replayable(&targets, current) {
             return Ok(());
         }
-        for (at, data) in &targets {
-            self.raw_put(*at, data)?;
-        }
-        self.barrier()?;
-        self.raw_put(JOURNAL_START, &[0; BLOCK])?;
         for page in &mut self.cache {
             page.checked.fill(false);
         }
@@ -134,6 +175,8 @@ impl<D: Device> Fs<D> {
             }
         }
         self.recovered = true;
+        self.held = targets.into_iter().collect();
+        self.held_by = read;
         Ok(())
     }
 }

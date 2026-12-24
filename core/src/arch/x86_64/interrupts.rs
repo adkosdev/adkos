@@ -116,6 +116,10 @@ global_asm!(
 );
 
 global_asm!(
+    ".macro take register",
+    "pop \\register",
+    "mov qword ptr [rsp - 8], 0",
+    ".endm",
     ".section .text.user_entry, \"ax\"",
     ".global adkos_timer_stub",
     "adkos_timer_stub:",
@@ -128,8 +132,9 @@ global_asm!(
     "popfq",
     "mov rdi, rsp",
     "call {tick}",
-    "pop r11", "pop r10", "pop r9", "pop r8",
-    "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+    "call {wipe}",
+    "take r11", "take r10", "take r9", "take r8",
+    "take rdi", "take rsi", "take rdx", "take rcx", "take rax",
     super::trampoline::return_to_user!(),
     ".macro device_stub vector",
     ".p2align 4",
@@ -153,8 +158,9 @@ global_asm!(
     "popfq",
     "mov edi, eax",
     "call {device}",
-    "pop r11", "pop r10", "pop r9", "pop r8",
-    "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+    "call {wipe}",
+    "take r11", "take r10", "take r9", "take r8",
+    "take rdi", "take rsi", "take rdx", "take rcx", "take rax",
     super::trampoline::return_to_user!(),
     ".global adkos_spurious_stub",
     "adkos_spurious_stub:",
@@ -162,6 +168,7 @@ global_asm!(
     "iretq",
     tick = sym super::apic::tick,
     device = sym device,
+    wipe = sym wipe_handler_stack,
     clear = sym super::speculation::CLEAR_BUFFERS,
     entry = sym super::speculation::ENTRY_WORK,
     kernel_spec = sym super::speculation::KERNEL_SPEC_CTRL,
@@ -204,6 +211,13 @@ pub fn take(vector: u32) -> bool {
     PENDING
         .get(vector.wrapping_sub(u32::from(FIRST_DEVICE)) as usize)
         .is_some_and(|pending| pending.swap(false, Ordering::AcqRel))
+}
+
+/// Wipes the stack the interrupt's handler used, where it kept registers of
+/// the program it interrupted, which may hold parts of a key. The stub wipes
+/// those it pushed itself.
+extern "sysv64" fn wipe_handler_stack() {
+    adkos_kernel::wipe_stack::<{ 512 * crate::STACK_SCALE }>();
 }
 
 extern "sysv64" fn device(vector: u32) {

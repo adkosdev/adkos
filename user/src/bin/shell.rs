@@ -34,7 +34,7 @@ use adkos_shell::{
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
     clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen, send,
-    sleep, socket, spawn, wait, wait_any, write,
+    sleep, socket, spawn, then_wiped, wait, wait_any, write,
 };
 use zeroize::Zeroize;
 
@@ -63,13 +63,13 @@ const SECTOR: u64 = adkos_protocols::block::SECTOR as u64;
 
 /// A buffer for a line typed at a secret prompt, wiped when dropped.
 fn secret_line() -> Secret<[u8; LINE]> {
-    Secret::new([0; LINE])
+    Secret::unfilled()
 }
 
 /// A buffer for a reply that may carry a secret (a recovery key, a code or
 /// an item's text), wiped when dropped.
 fn wiped_reply() -> Secret<[u8; MAX_MESSAGE]> {
-    Secret::new([0; MAX_MESSAGE])
+    Secret::unfilled()
 }
 
 struct Console {
@@ -2089,7 +2089,7 @@ fn main(mode: u64) -> u64 {
         screen: true,
     };
     let start = match mode {
-        0 => open_disk(&mut console),
+        0 => then_wiped(|| open_disk(&mut console)),
         1 => wait_for_selftest(&mut console),
         _ => Ok(()),
     };
@@ -2118,15 +2118,15 @@ fn main(mode: u64) -> u64 {
         let text = core::str::from_utf8(copied).unwrap_or_default();
         let echo = format!("{}", Echo(text));
         editor.finish(echo.split_whitespace().eq(text.split_whitespace()));
-        let executed = text.trim().is_empty()
-            || log(format_args!("> {echo}"))
+        let run = || {
+            log(format_args!("> {echo}"))
                 .and_then(|()| execute(text, &mut here, &mut session, &mut reply, &mut console))
-                .is_ok();
-        line.zeroize();
-        reply.zeroize();
-        if !executed {
+        };
+        if !text.trim().is_empty() && then_wiped(run).is_err() {
             return 3;
         }
+        line.zeroize();
+        reply.zeroize();
     }
 }
 
