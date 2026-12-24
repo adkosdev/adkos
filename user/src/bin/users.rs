@@ -65,9 +65,11 @@ const SECURE_BOOT_OFF_WARNING: &str = "secure boot off, not safe from another lo
 in the firmware setup, clear the secure boot keys and turn secure boot on; adkos then enrols its own key";
 /// Why a boot with Secure Boot on does not run under the machine's own key.
 const OTHER_KEYS: Failure = "other keys";
-/// Shown on every boot with Secure Boot on under keys other than the machine's.
-const FOREIGN_KEYS_WARNING: &str = "secure boot on with other keys, not safe from another loader: \
-in the firmware setup, clear the secure boot keys; adkos then enrols its own key";
+/// Shown on every boot with Secure Boot on under keys other than the
+/// machine's. It gives no advice: clearing the keys enrols the machine's own
+/// only while the TPM, the loader and the staging are as they were.
+const OTHER_KEYS_WARNING: &str =
+    "secure boot on with keys other than adkos staged, not safe from another loader";
 /// The label the key that authenticates the staging header is derived
 /// with, from the volume key.
 const STAGING_KEY: &[u8] = b"adkos staging";
@@ -893,13 +895,6 @@ impl Tpm {
         }
     }
 
-    /// Whether the firmware ran the loader (PCR 4) of the boot `recorded`.
-    fn ran_loader_of(&mut self, recorded: &[u8]) -> Result<bool, Failure> {
-        let (hash, loader) = adkos_tpm::recorded_manager(recorded).ok_or("no boot record")?;
-        let [manager, ..] = self.pcrs(hash)?;
-        Ok(manager == loader)
-    }
-
     fn banks(&mut self) -> Result<Vec<Hash>, Failure> {
         adkos_tpm::banks(&self.call(&adkos_tpm::pcr_banks())?).map_err(|_| "pcr banks")
     }
@@ -1492,12 +1487,11 @@ impl Service {
         }
     }
 
-    /// Tells the console how to finish Secure Boot when this boot does not
-    /// run under the machine's own key: with Secure Boot off, or on under
-    /// other keys, anyone with the machine in hand can start another loader
-    /// and show a password prompt like ours. When the key cannot be checked,
-    /// it says why instead of giving advice, and under the machine's own key
-    /// it says only that.
+    /// Tells the console when this boot does not run under the machine's own
+    /// key: with Secure Boot off, or on under other keys, anyone with the
+    /// machine in hand can start another loader and show a password prompt
+    /// like ours. When the key cannot be checked, it says why, and under the
+    /// machine's own key it says only that.
     fn warn_of_secure_boot(&mut self) {
         let checked = match sys_field("sys/secureboot", "enabled") {
             _ if self.tpm.is_none() => Err("no tpm"),
@@ -1507,7 +1501,7 @@ impl Service {
         let mut line = Text::<96>::new();
         let _ = match checked {
             Ok(()) => return report("users secure boot on own key"),
-            Err(OTHER_KEYS) => return report(FOREIGN_KEYS_WARNING),
+            Err(OTHER_KEYS) => return report(OTHER_KEYS_WARNING),
             Err(failure) => write!(line, "secure boot unverified reason={failure}"),
         };
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
@@ -1516,38 +1510,20 @@ impl Service {
     /// Checks that the event log, which the TPM's PCR 7 vouches for, shows
     /// the Secure Boot key the volume header names as `PK`, under the keys
     /// the staging partition holds. It needs no secret of the TPM, which
-    /// keeps the machine secret once other keys changed PCR 7. The answer is
-    /// [`OTHER_KEYS`] only when clearing them would enrol the machine's:
-    /// this TPM still holds it, and all that the loader needs to enrol it is
-    /// staged, for the loader that runs.
+    /// keeps the machine secret once other keys changed PCR 7.
     fn check_own_key(&mut self) -> Result<(), Failure> {
-        let Disk::Open(header) = &self.disk else {
-            return Err("disk closed");
-        };
-        let (_, sealed, slot_header) = slots::unpack(header).ok_or("tampered")?;
-        let writer = slots::recorded_writer(slot_header).ok_or("no writer")?;
+        let writer = self.writer_key()?;
         let staging_key = self.staging_key.as_ref().ok_or("no staging key")?;
         let (database, exchange_key) = staged_keys(Some(staging_key.expose()))?;
         let staged = measured::StagedKeys {
             database: &database,
             exchange_key: &exchange_key,
         };
-        let key = staged.key().ok_or("staging damaged")?;
-        if !adkos_tpm::names_signing_key(writer, key.modulus()) {
-            return Err("another key staged");
-        }
-        let tpm = self.tpm.as_mut().ok_or("no tpm")?;
-        match tpm.enrolled_key(&staged) {
-            Err(OTHER_KEYS) => {
-                tpm.writer_release(sealed, writer)?;
-                let recorded = slots::recorded_boot(slot_header).ok_or("no boot record")?;
-                if !tpm.ran_loader_of(recorded)? {
-                    return Err("loader changed");
-                }
-                staging_holds()?;
-                Err(OTHER_KEYS)
-            }
-            checked => checked.map(drop),
+        let enrolled = self.tpm.as_mut().ok_or("no tpm")?.enrolled_key(&staged)?;
+        if adkos_tpm::names_signing_key(&writer.name, &enrolled) {
+            Ok(())
+        } else {
+            Err(OTHER_KEYS)
         }
     }
 
@@ -1759,12 +1735,13 @@ impl Service {
         writer: &[u8],
         staging_key: Option<&[u8]>,
     ) -> bool {
-        let (Some(tpm), Some(recorded)) = (self.tpm.as_mut(), recorded) else {
+        let recorded = recorded.and_then(adkos_tpm::recorded_manager);
+        let (Some(tpm), Some((hash, loader))) = (self.tpm.as_mut(), recorded) else {
             return false;
         };
-        if sys_field("sys/secureboot", "enabled") != Some(1)
-            || tpm.ran_loader_of(recorded) != Ok(true)
-        {
+        let same_loader = sys_field("sys/secureboot", "enabled") == Some(1)
+            && tpm.pcrs(hash).is_ok_and(|[manager, ..]| manager == loader);
+        if !same_loader {
             return false;
         }
         let Ok((database, exchange_key)) = staged_keys(staging_key) else {
@@ -3201,28 +3178,12 @@ fn staged_keys(key: Option<&[u8]>) -> Result<(Vec<u8>, Vec<u8>), Failure> {
     ))
 }
 
-/// Checks that every payload the newest staging header names is there and
-/// whole, as the loader does before it enrols them.
-fn staging_holds() -> Result<(), Failure> {
-    let (disk, len, [first, second]) = open_staging()?;
-    let header = staging::newest([&first, &second], len).ok_or("nothing staged")?;
-    for kind in [
-        staging::Kind::SignedLoader,
-        staging::Kind::Database,
-        staging::Kind::KeyExchangeKey,
-        staging::Kind::PlatformKey,
-    ] {
-        read_payload(&disk, header.entry(kind).ok_or("staging incomplete")?)?;
-    }
-    Ok(())
-}
-
 /// The payload `entry` names, read from the staging `disk`. A payload
-/// longer than the largest loader is refused unread: only the signed loader
-/// comes near it.
+/// longer than the event log is refused unread: the firmware measures the
+/// value it sets into the log, so such a one could never match.
 fn read_payload(disk: &block::Client, entry: &staging::Entry) -> Result<Vec<u8>, Failure> {
     let len = usize::try_from(entry.len).map_err(|_| "staging damaged")?;
-    if len > adkos_bootinfo::MAX_LOADER {
+    if len > adkos_bootinfo::MAX_EVENT_LOG {
         return Err("staging too large");
     }
     let mut bytes = alloc::vec![0; len.next_multiple_of(block::SECTOR)];

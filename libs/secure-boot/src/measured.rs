@@ -114,14 +114,6 @@ pub struct StagedKeys<'a> {
     pub exchange_key: &'a [u8],
 }
 
-impl StagedKeys<'_> {
-    /// The key whose certificate `KEK` lists alone, as enrolment stages it.
-    #[must_use]
-    pub fn key(&self) -> Option<SecureBootKey> {
-        SecureBootKey::from_certificate(listed_certificate(self.exchange_key)?)
-    }
-}
-
 /// Why [`enrolled_key`] gives no key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotEnrolled {
@@ -172,7 +164,7 @@ pub fn enrolled_key(
         && exchange_key == staged.exchange_key
         && database == staged.database;
     enrolled
-        .then(|| staged.key())
+        .then(|| SecureBootKey::from_certificate(listed_certificate(platform_key)?))
         .flatten()
         .ok_or(NotEnrolled::OtherKeys)
 }

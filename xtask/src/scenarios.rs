@@ -4521,7 +4521,7 @@ fn runs_under_own_key(session: &mut Session) -> Result {
 /// With Secure Boot on under a `PK` and a `KEK` that are not the machine's,
 /// the signed loader still runs, but the TPM keeps the machine secret, the
 /// disk is not sealed to the new keys, and once the recovery `code` opens
-/// it `users` says what to do.
+/// it `users` says so.
 fn warns_of_other_secure_boot_keys(machine: Machine, code: &str) -> Result {
     firmware_keys::replace_owner_keys(&machine.variables())?;
     let mut session = machine.boot()?;
@@ -4532,8 +4532,8 @@ fn warns_of_other_secure_boot_keys(machine: Machine, code: &str) -> Result {
     opens_the_disk(&mut session, code)?;
     session.expect("adkos: process 9 says disk open")?;
     session.sees(
-        "adkos: process 18 says secure boot on with other keys, not safe from another loader: \
-         in the firmware setup, clear the secure boot keys; adkos then enrols its own key",
+        "adkos: process 18 says secure boot on with keys other than adkos staged, \
+         not safe from another loader",
     )?;
     session.reject("users secure boot on own key")
 }
