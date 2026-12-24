@@ -9,7 +9,7 @@ use adkos_vault::account::NO_MEMORY;
 use adkos_vault::header::COPY;
 use adkos_wire::{Handle, Header, Wire};
 
-use crate::{MAX_SHARED_PAGES, Shared, close, protocol, volume};
+use crate::{MAX_SHARED_PAGES, Shared, protocol, release, volume};
 
 const PAGE: usize = 4096;
 
@@ -25,7 +25,7 @@ pub fn lend([first, second]: [&[u8]; 2]) -> Option<u64> {
     if written {
         return Some(handle);
     }
-    let _ = close(handle);
+    release(handle);
     None
 }
 
@@ -34,7 +34,7 @@ pub fn lend([first, second]: [&[u8]; 2]) -> Option<u64> {
 #[must_use]
 pub fn take(memory: u64, lens: [u32; 2]) -> Option<[Vec<u8>; 2]> {
     let taken = copy(memory, lens);
-    let _ = close(memory);
+    release(memory);
     taken
 }
 
@@ -129,6 +129,10 @@ pub fn answer_advance(
 /// Refuses the `request` of `files`.
 pub fn refuse(files: u64, request: &Header) {
     let refused = volume::Failure::Refused.value();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "`files` misses a refusal only once it stopped, or stopped draining its channel"
+    )]
     let _ = protocol::answer::<u32>(files, request, Err(refused), volume::SINCE);
 }
 
