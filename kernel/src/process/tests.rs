@@ -103,13 +103,13 @@ impl UserAccess for User {
         self.ports.push((port, value, width));
     }
 
-    fn map_heap(&mut self, pages: u64) -> Option<u64> {
+    fn map_heap(&mut self, pages: u64, place: Option<u64>) -> Option<u64> {
         if pages == 7 {
             self.tables = self.tables.saturating_add(self.stray);
             return None;
         }
         self.held = self.held.saturating_add(pages);
-        Some(0x9000_0000)
+        Some(place.unwrap_or(0x9000_0000))
     }
 
     fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
@@ -1390,6 +1390,37 @@ fn heap_allocations_are_bounded_by_the_free_memory_reserve() {
     assert_eq!(allocate(&mut system, &mut user, 10), 0x9000_0000);
     assert_eq!(allocate(&mut system, &mut user, 11), Error::NoMemory.code());
     assert_eq!(user.audit, ["process 7 exceeded its memory budget"]);
+}
+
+#[test]
+fn heap_memory_grows_only_at_the_end_of_the_callers_own() {
+    let (mut system, mut user) = connected();
+    let start = 0x9000_0000;
+    let mut allocate = |id, pages, end| {
+        let words = [pages, end, 0, 0];
+        call(&mut system, &mut user, id, call::ALLOCATE, words)
+    };
+    assert_eq!(allocate(A, 1, start), Error::BadAddress.code());
+    assert_eq!(allocate(A, 2, 0), start);
+    let end = start + 2 * PAGE_BYTES;
+    for wrong in [1, start, end - PAGE_BYTES, end + PAGE_BYTES, u64::MAX] {
+        assert_eq!(
+            allocate(A, 1, wrong),
+            Error::BadAddress.code(),
+            "{wrong:#x}"
+        );
+    }
+    assert_eq!(allocate(B, 1, end), Error::BadAddress.code());
+    let over = MAX_ALLOCATION_PAGES + 1;
+    assert_eq!(allocate(A, over, end), Error::BadAddress.code());
+    assert_eq!(allocate(A, 7, end), Error::NoMemory.code());
+    assert_eq!(allocate(A, 3, end), end);
+    assert_eq!(allocate(A, 1, end + 3 * PAGE_BYTES), end + 3 * PAGE_BYTES);
+    let free = |system: &mut System, user: &mut User, at, pages| {
+        call(system, user, A, call::FREE, [at, pages, 0, 0])
+    };
+    assert_eq!(free(&mut system, &mut user, end, 3), 0);
+    assert_eq!(system.processes[A].used, 3);
 }
 
 #[test]

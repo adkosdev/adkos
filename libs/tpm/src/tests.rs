@@ -814,11 +814,13 @@ fn a_raise_seals_to_either_the_held_or_the_raised_values() {
     let during = ReleasePolicy::new(Hash::Sha256, &measured, &[0; 32], RELEASED, Some((4, 6)));
     assert_eq!(during.digest, either_policy(Hash::Sha256, [&held, &raised]));
     assert_eq!(during.format(), Format::Either([&held[..], &raised[..]]));
+    assert_eq!(during.branches(), [held.clone(), raised.clone()]);
     assert_ne!(during.digest, held);
     assert_ne!(during.digest, raised);
     let without = ReleasePolicy::new(Hash::Sha256, &measured, &[0; 32], RELEASED, None);
     assert_eq!(without.digest, held);
     assert_eq!(without.format(), Format::Release);
+    assert_eq!(without.branches().concat(), held);
     let strong = ReleasePolicy::new(
         Hash::Sha384,
         &[vec![3; 48], vec![4; 48], vec![5; 48]],
@@ -858,19 +860,6 @@ fn a_boot_record_keeps_the_loader_apart() {
     assert_eq!(recorded_manager(&[0]), None);
     assert_eq!(recorded_manager(&[0, 1]), None);
     assert!(!names_signing_key(&[], &[0x5a; MODULUS]));
-}
-
-#[test]
-fn headers_of_the_formats_before_the_installer_are_older() {
-    let record = boot_record(Hash::Sha256, &[1; 32], &[2; 32]);
-    let digest_of_both = [&record[..2], &[3; 32]].concat();
-    let writer = Some(&[4; 34][..]);
-    assert!(!older_header(&[5], writer, Some(&record)));
-    assert!(!older_header(b"a damaged seal", writer, Some(&record)));
-    assert!(!older_header(&[], None, None), "a machine without a TPM");
-    assert!(older_header(&[5], None, Some(&record)));
-    assert!(older_header(&[5], writer, Some(&digest_of_both)));
-    assert!(older_header(&[], None, Some(&digest_of_both)));
 }
 
 /// `TPM2_Create` of a Secure Boot key through the session of

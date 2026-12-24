@@ -254,7 +254,7 @@ impl UserAccess for Memory {
     fn map_memory(&mut self, _: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
         Err(false)
     }
-    fn map_heap(&mut self, _: u64) -> Option<u64> {
+    fn map_heap(&mut self, _: u64, _: Option<u64>) -> Option<u64> {
         None
     }
     fn audit(&mut self, _: fmt::Arguments<'_>) {}

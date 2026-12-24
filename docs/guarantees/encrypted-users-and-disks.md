@@ -50,7 +50,7 @@ Part of the [guarantees](../guarantees.md).
 - A password can change, and the old one stops opening the account:
   `scenario keeps_users_encrypted_with_a_tpm`.
 - A server's generated secret opens its disk but does not prove the owner:
-  `libs/vault/src/volume/tests.rs::a_servers_disk_secret_does_not_prove_the_owner`.
+  `libs/vault/src/header/unlock.rs::a_servers_disk_secret_does_not_prove_the_owner`.
 - Planned: a disk slot held for an organization opens the volume and never
   an account, since no account key can be derived from the volume key or from
   any slot, and every user sees at login that such a slot exists
@@ -60,26 +60,21 @@ Part of the [guarantees](../guarantees.md).
   [Known debt](../debt.md#known-debt).
 - The disk opens only with the TPM and a typed secret, or the recovery code,
   never with the TPM alone or a weak secret:
-  `libs/vault/src/volume/tests.rs::the_pin_slot_needs_both_the_pin_and_the_tpm`,
-  `libs/vault/src/volume/tests.rs::no_slot_opens_with_the_tpm_alone_or_a_weak_pin`,
-  `libs/vault/src/volume/tests.rs::the_recovery_code_opens_without_the_tpm`,
-  `libs/vault/src/volume/tests.rs::a_changed_header_opens_nothing`,
+  `libs/vault/src/header/slots/tests.rs::a_tpm_slot_needs_its_factor_and_the_machine_secret`,
+  `libs/vault/src/header/slots/tests.rs::a_slot_without_the_tpm_needs_only_its_factor`,
+  `libs/vault/src/disk_secret/tests.rs::a_password_needs_its_length_a_letter_and_a_digit`,
+  `libs/vault/src/header/tests.rs::a_header_is_read_back_and_proved_only_by_its_key`,
   `xtask/src/scenarios.rs::reboots_with_the_same_and_a_new_tpm`.
-- A volume header names what sealed its blob, an unknown sealer, a blob
-  where nothing was sealed or a seal without a blob is refused, and disks
-  of older formats are refused to be installed again:
-  `libs/vault/src/volume/tests.rs::headers_pack_the_sealer_and_its_blob_before_the_slots`,
-  `libs/vault/src/volume/tests.rs::an_unknown_sealer_is_refused`,
-  `libs/vault/src/volume/tests.rs::nothing_sealed_holds_no_blob`,
-  `libs/vault/src/volume/tests.rs::a_seal_holds_a_blob`,
-  `libs/vault/src/area/tests.rs::older_formats_are_refused_as_older`.
-- A disk's header area, whatever is written to it, never panics its
-  readers, gives the newest copy whose checksum holds, and a replacement cut
-  by a power loss at any sector leaves the old header or the new one; a
-  changed slot header never passes its MAC (the sealer and the sealed blob
-  before it are outside the MAC):
-  `libs/vault/src/area/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one`,
-  `fuzz vault_header`.
+- A disk of an older format is refused, to be installed again:
+  `libs/vault/src/header/disk/power_cuts.rs::what_a_disk_holds_is_told_by_its_start`.
+- A volume's header, whatever is written to it, never panics its readers,
+  and nothing in it, its sealed objects included, is trusted before its MAC
+  holds under the volume key; a replacement cut by a power loss at any sector
+  leaves the old header or the new one, and a cut setup is started again:
+  `libs/vault/src/header/tests.rs::a_forged_newer_copy_gives_way_to_the_genuine_one`,
+  `libs/vault/src/header/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one`,
+  `libs/vault/src/header/disk/power_cuts.rs::a_cut_setup_still_asks_for_a_setup`,
+  `fuzz volume_header`.
 - The volume is encrypted with AES-256-XTS and its blocks are authenticated
   against changes, moves and older copies:
   `libs/crypto/src/tests.rs::xts_matches_openssl_and_round_trips`,
@@ -93,3 +88,9 @@ Part of the [guarantees](../guarantees.md).
   `xtask/src/scenarios.rs::refuses_a_plain_disk_in_place_of_the_encrypted_one`.
 - Planned: Adiantum on CPUs without AES instructions, a row of
   [Known debt](../debt.md#known-debt).
+- A disk that refuses to write a block of one header copy still opens with
+  the other, and never loses the copy that is whole:
+  `scenario opens_a_disk_with_a_worn_header_copy`,
+  `scenario raises_no_release_a_worn_header_copy_does_not_take`,
+  `libs/vault/src/header/disk/power_cuts.rs::a_worn_block_never_costs_the_header_the_other_copy_holds`,
+  `libs/vault/src/header/disk/power_cuts.rs::a_refused_first_copy_leaves_the_other_untouched`.

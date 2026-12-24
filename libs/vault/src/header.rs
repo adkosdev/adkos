@@ -1,9 +1,7 @@
 //! The header of the final volume, format `adkos-crypt5`, as
 //! [the final volume](../../../docs/volume.md#the-header) lays it out: two
 //! copies at the start of the partition, each with a generation, the slots
-//! and records, a MAC under the volume key and a checksum. `files` and
-//! `users` still use format `adkos-crypt4`, in [`crate::area`] and
-//! [`crate::volume`].
+//! and records, a MAC under the volume key and a checksum.
 //!
 //! Nothing read from a copy is trusted before [`Copies::prove`]: until then
 //! it only helps to choose what to ask for.
@@ -13,8 +11,10 @@
 //! Attack: `fuzz volume_header`, `mutants libs/vault/src/*.rs`,
 //! `libs/vault/src/header/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one`
 
+pub mod disk;
 mod records;
 mod slots;
+mod unlock;
 
 #[cfg(test)]
 mod props;
@@ -27,11 +27,12 @@ use adkos_bytes::Fields;
 use adkos_crypto::{Secret, derive, hmac, same_bytes, sha384};
 
 use crate::Key;
-pub use records::{Kind, MAX_TPM_SLOTS, Record, ReleaseSeen};
+pub use records::{Kind, MAX_TPM_SLOTS, Record, ReleaseSeen, TpmProfile};
 pub use slots::{
     COST_CEILING, COST_FLOOR, Factor, MAX_TRIES, NewSlot, Password, SECRET, SLOT_RANDOM, Sealed,
     Secret32, Slot, hint, phrase_secret,
 };
+pub use unlock::NO_ACCOUNT;
 
 const MAGIC: &[u8; 16] = b"adkos-crypt5\0\0\0\0";
 /// The bytes of one copy of the header; the second follows the first.
@@ -50,6 +51,11 @@ const FIXED: usize = 128;
 /// The reserved bytes of the fixed part, at these offsets.
 const RESERVED: [(usize, usize); 2] = [(31, 1), (104, 24)];
 const MAC_LABEL: &[u8] = b"adkos-crypt5 header\0";
+const SECURE_BOOT_LABEL: &[u8] = b"adkos-crypt5 secure boot\0";
+/// The length of [`block_seal_key`].
+pub const BLOCK_SEAL_KEY: usize = 32;
+const BLOCK_SEAL_LABEL: &[u8] = b"adkos volume seal";
+const STAGING_LABEL: &[u8] = b"adkos-crypt5 staging\0";
 
 /// The data cipher and tag MAC of a volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +132,18 @@ impl<'a> Claims<'a> {
         &self.0.records
     }
 
+    /// [`Header::record`], as the header claims it.
+    #[must_use]
+    pub fn record(&self, kind: Kind) -> Option<&'a [u8]> {
+        self.0.record(kind, 0)
+    }
+
+    /// [`Header::tpm_profile`], as the header claims it.
+    #[must_use]
+    pub fn tpm_profile(&self) -> Option<TpmProfile> {
+        self.0.tpm_profile()
+    }
+
     /// [`Header::slots`], to open one: only the key it gives proves the
     /// header.
     #[must_use]
@@ -192,6 +210,14 @@ pub struct Copies<'a> {
     other: Option<Unproven<'a>>,
 }
 
+/// The key that authenticates the blocks of a volume opened with `key`,
+/// kept apart from the key that encrypts them, until `adkfs` 7 takes keys of
+/// its own ([the cipher suite](../../../docs/volume.md#the-cipher-suite)).
+#[must_use]
+pub fn block_seal_key(key: &Key) -> Secret<[u8; BLOCK_SEAL_KEY]> {
+    slots::first_half(&Secret::new(derive(key, BLOCK_SEAL_LABEL, b"")))
+}
+
 /// The bytes to read of a copy that begins with `start`, at least its first
 /// 28 bytes, or `None` when it does not begin like a header.
 #[must_use]
@@ -241,6 +267,13 @@ impl Copies<'_> {
     #[must_use]
     pub const fn claims(&self) -> Claims<'_> {
         Claims(&self.newest.header)
+    }
+
+    /// [`Copies::prove`], for a volume whose setup has finished.
+    #[must_use]
+    pub fn prove_ready(&self, key: &Key) -> Option<Proved<'_>> {
+        self.prove(key)
+            .filter(|proved| proved.header.state == State::Ready)
     }
 
     /// The newest copy whose MAC checks under the volume `key`.
@@ -431,6 +464,14 @@ impl Header {
             .and_then(ReleaseSeen::decode)
     }
 
+    /// How the header's objects are sealed and which slots are revoked, once
+    /// a TPM seals any.
+    #[must_use]
+    pub fn tpm_profile(&self) -> Option<TpmProfile> {
+        self.record(Kind::TpmProfile, 0)
+            .and_then(TpmProfile::decode)
+    }
+
     /// The body of the record of `kind` about slot `id`, or 0 for the
     /// volume.
     #[must_use]
@@ -458,8 +499,36 @@ impl Header {
         true
     }
 
+    /// Removes the record of `kind` about the volume, if it holds one.
+    pub fn remove_record(&mut self, kind: Kind) {
+        self.records
+            .retain(|record| kind.is_slot() || record.known() != Some(kind) || record.id != 0);
+    }
+
     fn mac(&self, key: &Key, signed: &[u8]) -> [u8; MAC] {
         hmac(self.subkey(key, MAC_LABEL).expose(), &[signed])
+    }
+
+    /// The bytes of this finished header of a new volume, which replace the
+    /// `first` ones, of the volume while it was being made.
+    #[must_use]
+    pub fn finish(&self, first: &[u8], partition: u64, key: &Key) -> Option<Vec<u8>> {
+        let begun = read([&[], first], partition).ok()?;
+        begun.prove(key)?.replace(self, key).map(|(_, bytes)| bytes)
+    }
+
+    /// The auth value of the machine's Secure Boot key, from the volume `key`.
+    #[must_use]
+    pub fn secure_boot_auth(&self, key: &Key) -> Secret32 {
+        slots::first_half(&self.subkey(key, SECURE_BOOT_LABEL))
+    }
+
+    /// The key that authenticates the staging partition, from the volume
+    /// `key`: that partition lies outside the volume, so only whoever opened
+    /// the volume can stage what a later boot trusts.
+    #[must_use]
+    pub fn staging_key(&self, key: &Key) -> Secret<Key> {
+        self.subkey(key, STAGING_LABEL)
     }
 
     /// The key of the volume for one use: `label` ends in a NUL. The suite

@@ -556,10 +556,7 @@ fn discover(
         );
     }
     if arch::start_stolen_time(allocate_kernel_frame) {
-        let _ = writeln!(
-            machine,
-            "adkos: cpu time leaves out what the hypervisor steals"
-        );
+        let _ = writeln!(machine, "adkos: stolen time left out of the cpu time");
     }
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer, counter_hz)
         .inspect_err(|reason| {

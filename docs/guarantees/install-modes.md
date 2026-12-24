@@ -15,7 +15,7 @@ Part of the [guarantees](../guarantees.md).
   refuses to seal it again under another mode:
   `user/src/tpm.rs::a_tpm_cannot_name_another_mode_than_the_loader`,
   `libs/tpm/src/tests.rs::a_mode_mark_moves_pcr_13_as_one_extend_from_its_reset_value`,
-  `libs/vault/src/volume/tests.rs::the_mode_record_is_authenticated_and_strict_when_absent`,
+  `libs/vault/src/header/tests.rs::a_header_is_read_back_and_proved_only_by_its_key`,
   `scenario boots_the_install_image`.
 - A TPM that may be a chip of its own seals a new disk in `strict` only
   once its endorsement key's certificate chains to a manufacturer's CA,

@@ -531,3 +531,145 @@ fn two_slots_never_share_a_revocation_bit() {
         assert!(!with(bit), "{bit}");
     }
 }
+
+#[test]
+fn the_tpm_profile_is_kept_as_the_document_says() {
+    let profile = TpmProfile {
+        bank: 11,
+        aes: 256,
+        pcrs: 0x3010,
+        revocation_index: 0x0180_ad02,
+        revocation_generation: 5,
+        revoked: 6,
+        primary: vec![7; 34],
+    };
+    let mut body = vec![11, 0, 0, 1, 0x10, 0x30, 0, 0, 2, 0xad, 0x80, 1, 5, 0, 0, 0];
+    body.extend([6, 0, 0, 0, 0, 0, 0, 0, 34, 0]);
+    body.extend([7; 34]);
+    assert_eq!(profile.encode().unwrap(), body);
+    let mut header = header();
+    assert_eq!(header.tpm_profile(), None);
+    assert!(header.set_record(Kind::TpmProfile, 0, body.clone()));
+    assert_eq!(header.tpm_profile(), Some(profile.clone()));
+    let bytes = stored(&header);
+    let copies = read([&bytes, &[]], PARTITION).unwrap();
+    assert_eq!(copies.claims().tpm_profile(), Some(profile.clone()));
+    assert_eq!(reread(&bytes), header);
+    let unnamed = [&body[..24], &[0, 0]].concat();
+    for refused in [&body[..59], &body[..25], &[], &unnamed] {
+        assert!(header.set_record(Kind::TpmProfile, 0, refused.to_vec()));
+        assert_eq!(header.encode(&KEY), None);
+    }
+    for primary in [vec![], vec![7; 65_536]] {
+        let refused = TpmProfile {
+            primary,
+            ..profile.clone()
+        };
+        assert_eq!(refused.encode(), None);
+    }
+}
+
+#[test]
+fn a_revoked_bit_is_never_given_again() {
+    let mut header = header();
+    assert_eq!((header.free_bit(), header.revoke_slot(1)), (None, None));
+    let with = |revoked| {
+        let profile = TpmProfile {
+            bank: 11,
+            aes: 128,
+            pcrs: 0,
+            revocation_index: 0,
+            revocation_generation: 1,
+            revoked,
+            primary: vec![1],
+        };
+        profile.encode().unwrap()
+    };
+    assert!(header.set_record(Kind::TpmProfile, 0, with(0b101)));
+    assert_eq!(header.free_bit(), Some(3));
+    assert!(header.set_record(Kind::TpmProfile, 0, with(0b111)));
+    assert_eq!(header.free_bit(), Some(3));
+    assert!(header.set_record(Kind::TpmProfile, 0, with(0b101)));
+    let before = header.clone();
+    assert_eq!((header.revoke_slot(2), header.revoke_slot(9)), (None, None));
+    assert_eq!(header, before);
+    assert_eq!(header.revoke_slot(1), Some(()));
+    assert_eq!(header.tpm_profile().unwrap().revoked, 0b111);
+    assert_eq!(header.record(Kind::SlotAuth, 1), None);
+    assert_eq!((header.free_bit(), header.revoke_slot(1)), (Some(3), None));
+    assert_eq!(reread(&stored(&header)), header);
+    assert!(header.set_record(Kind::TpmProfile, 0, with(u64::MAX >> 1)));
+    assert_eq!(header.free_bit(), Some(63));
+    assert!(header.set_record(Kind::TpmProfile, 0, with(u64::MAX)));
+    assert_eq!(header.free_bit(), None);
+}
+
+#[test]
+fn each_volume_key_gives_its_own_keys_for_each_use() {
+    let seal = |byte| *block_seal_key(&[byte; crate::KEY]).expose();
+    assert_eq!(seal(1), seal(1));
+    assert_ne!(seal(1), seal(2));
+    assert_ne!(seal(1), [1; BLOCK_SEAL_KEY]);
+    let header = |volume| Header::new(Suite::AesXts, [volume; 32], 4096);
+    let auth = |volume| *header(volume).secure_boot_auth(&KEY).expose();
+    let staging = |volume| *header(volume).staging_key(&KEY).expose();
+    assert_ne!(auth(1), auth(2));
+    assert_ne!(staging(1), staging(2));
+    assert_ne!(auth(1)[..], staging(1)[..32]);
+    let info = [&b"adkos-crypt5 secure boot\0\x01\0"[..], &[1; 32]].concat();
+    assert_eq!(auth(1)[..], derive(&KEY, &[], &info)[..32]);
+    let info = [&b"adkos-crypt5 staging\0\x01\0"[..], &[1; 32]].concat();
+    assert_eq!(staging(1), derive(&KEY, &[], &info));
+}
+
+#[test]
+fn only_a_finished_header_is_ready() {
+    let mut making = header();
+    making.state = State::BeingMade;
+    let first = stored(&making);
+    let ready = |bytes: &[u8], key| {
+        let copies = read([bytes, &[]], PARTITION).unwrap();
+        copies.prove_ready(key).map(|proved| proved.header().state)
+    };
+    assert_eq!(ready(&first, &KEY), None);
+    let finished = header().finish(&first, PARTITION, &KEY).unwrap();
+    assert_eq!(ready(&finished, &KEY), Some(State::Ready));
+    assert_eq!(ready(&finished, &[8; 64]), None);
+    assert_eq!(reread(&finished).generation, making.generation + 1);
+    assert_eq!(header().finish(&first, PARTITION, &[8; 64]), None);
+}
+
+#[test]
+fn a_record_is_removed_alone_and_a_claim_reads_only_the_volumes_own() {
+    let mut header = header();
+    let mode = Record {
+        kind: Kind::Mode as u16,
+        version: 1,
+        flags: 0,
+        group: 0,
+        threshold: 0,
+        id: 0,
+        body: vec![2],
+    };
+    let newer = Record {
+        version: 2,
+        ..mode.clone()
+    };
+    assert!(header.set_record(Kind::Mode, 0, vec![2]));
+    assert!(header.set_record(Kind::Writer, 0, vec![5; 34]));
+    header.records.push(newer.clone());
+    let bytes = stored(&header);
+    let copies = read([&bytes, &[]], PARTITION).unwrap();
+    assert_eq!(copies.claims().record(Kind::Mode), Some(&[2][..]));
+    assert_eq!(copies.claims().record(Kind::Writer), Some(&[5; 34][..]));
+    assert_eq!(copies.claims().record(Kind::SlotAuth), None);
+    header.remove_record(Kind::Mode);
+    assert_eq!(header.record(Kind::Mode, 0), None);
+    assert!(header.records.contains(&newer));
+    assert_eq!(header.record(Kind::Writer, 0), Some(&[5; 34][..]));
+    let before = header.clone();
+    header.remove_record(Kind::SlotAuth);
+    header.remove_record(Kind::TpmPassword);
+    header.remove_record(Kind::Boot);
+    assert_eq!(header, before);
+}

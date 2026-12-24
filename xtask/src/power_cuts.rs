@@ -43,15 +43,10 @@ const FORMATS: &[(&str, Cover)] = &[
         ]),
     ),
     (
-        "adkos-crypt4",
+        "adkos-crypt5",
         Cover::Tested(&[
-            "libs/vault/src/area/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one",
-        ]),
-    ),
-    (
-        "adkos-slots-1",
-        Cover::Tested(&[
-            "libs/vault/src/area/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one",
+            "libs/vault/src/header/disk/power_cuts.rs::a_cut_setup_still_asks_for_a_setup",
+            "libs/vault/src/header/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one",
         ]),
     ),
     ("adkos-keys-2", SIGNED),
@@ -66,6 +61,7 @@ const FORMATS: &[(&str, Cover)] = &[
     ("adkos-crypt", REFUSED),
     ("adkos-crypt2", REFUSED),
     ("adkos-crypt3", REFUSED),
+    ("adkos-crypt4", REFUSED),
 ];
 
 pub fn check(workspace: &Path) -> Result {

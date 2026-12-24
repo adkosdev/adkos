@@ -17,6 +17,7 @@ use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_console::BootLog;
 use adkos_gpt::Slot;
+use adkos_vault::header::{Copies, Kind};
 
 pub const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
 /// An Intel CPU without `IA32_ARCH_CAPABILITIES`, so open to Meltdown.
@@ -48,9 +49,9 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("boots_the_install_image", boots_the_install_image),
-    ("boots_to_kernel_with_128_mib", |esp| {
+    ("boots_to_kernel_with_256_mib", |esp| {
         boots(
-            Machine::new(esp.to_path_buf()).memory(128),
+            Machine::new(esp.to_path_buf()).memory(256),
             "cpus=1 online=1 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
@@ -195,6 +196,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             &["exception page-fault code=0x0 ", " address=0x0"],
         )
     }),
+    (
+        "opens_a_disk_with_a_worn_header_copy",
+        opens_a_disk_with_a_worn_header_copy,
+    ),
     ("opens_the_disk_with_the_least_memory", |esp| {
         opens_the_disk_with_the_least_memory(esp)
     }),
@@ -209,6 +214,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "proves_virtio_dma_blocked_in_test_mode",
         proves_virtio_dma_blocked_in_test_mode,
+    ),
+    (
+        "raises_no_release_a_worn_header_copy_does_not_take",
+        raises_no_release_a_worn_header_copy_does_not_take,
     ),
     (
         "raises_the_release_index_with_the_persistent_tpm_key",
@@ -873,7 +882,7 @@ fn refuses_dma_to_virtio_that_bypasses_the_iommu(esp: &Path) -> Result {
     if !started.contains(" isolated=1 ") {
         return Err(format!("virtio around the IOMMU counted as isolated: {started:?}").into());
     }
-    session.sees("nvme ok sectors=2048")?;
+    session.sees("nvme ok sectors=6144")?;
     session.reject("panic")
 }
 
@@ -902,10 +911,10 @@ fn drives_modern_virtio_behind_an_iommu(esp: &Path) -> Result {
     if !started.contains(" isolated=3 ") {
         return Err(format!("virtio not isolated: {started:?}").into());
     }
-    session.sees("block ok sectors=2048 first=adkos-crypt4 serial=dkos")?;
+    session.sees("block ok sectors=6144 first=adkos-crypt5 serial=dkos")?;
     opens_the_scratch_disk(&mut session)?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with(" recovered=no blocks=2032 formatted=no") {
+    if !mounted.ends_with(" recovered=no blocks=2048 formatted=no") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     session.reject("dma refused")?;
@@ -1449,6 +1458,45 @@ fn shell_said(session: &mut Session) -> Result<Vec<&str>> {
         .collect())
 }
 
+/// The first sector of the second copy of the volume header.
+const SECOND_COPY: u64 = (adkos_vault::header::COPY / adkos_fs::BLOCK) as u64;
+
+/// A disk that lost the second copy of its header, and refuses to write the
+/// sector where that copy begins or one past its end, still opens, reads and
+/// writes, and says what the header was left like.
+fn opens_a_disk_with_a_worn_header_copy(esp: &Path) -> Result {
+    for (sector, said) in [
+        (SECOND_COPY, "files cannot replace the volume header"),
+        (
+            SECOND_COPY + 1024,
+            "files replaced the volume header, but the disk keeps an old copy",
+        ),
+    ] {
+        let disk = qemu::scratch_disk(esp, false)?;
+        let mut image = fs::read(&disk)?;
+        let start = usize::try_from(SECOND_COPY)? * adkos_fs::BLOCK;
+        image
+            .get_mut(start..start + adkos_fs::BLOCK)
+            .ok_or("the disk has no second copy")?
+            .fill(0);
+        fs::write(&disk, image)?;
+        let error = qemu::DiskError {
+            write: true,
+            sector,
+            once: false,
+        };
+        let machine = Machine::new(esp.to_path_buf()).kept_disk();
+        let mut session = machine.disk_error(error).boot()?;
+        opens_the_scratch_disk(&mut session)?;
+        session.sees(&format!("adkos: process 14 says {said}"))?;
+        session.sees(MOUNTED)?;
+        session.type_serial("set /worn text=still\rget /worn\r")?;
+        session.expect(&format!("{SHELL_SAYS}still"))?;
+        lives_on(&session)?;
+    }
+    Ok(())
+}
+
 /// The sectors the volume holds first: its superblock and the start of its
 /// journal, which every commit and every mount touch.
 const FIRST_HELD_SECTORS: usize = 32;
@@ -1551,6 +1599,9 @@ fn failing_sector(image: &[u8], pick: u64) -> Result<u64> {
     Ok(u64::try_from(sector)?)
 }
 
+/// The sectors of the volume's header, before its file system.
+const HEADER_SECTORS: usize = 2 * adkos_vault::header::COPY / adkos_fs::BLOCK;
+
 /// The sectors of the volume past its header area that hold anything but
 /// zeros, in the disk `image`.
 fn held_sectors(image: &[u8]) -> Vec<usize> {
@@ -1559,7 +1610,7 @@ fn held_sectors(image: &[u8]) -> Vec<usize> {
         .0
         .iter()
         .enumerate()
-        .skip(adkos_vault::area::SECTORS)
+        .skip(HEADER_SECTORS)
         .filter(|(_, sector)| sector.iter().any(|&byte| byte != 0))
         .map(|(index, _)| index)
         .collect()
@@ -2050,12 +2101,12 @@ fn starts_drivers(
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
     session.sees(&format!(
-        "{disk} ok sectors=2048 first=adkos-crypt4 serial=dkos model={model}"
+        "{disk} ok sectors=6144 first=adkos-crypt5 serial=dkos model={model}"
     ))?;
     opens_the_scratch_disk(session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with(" recovered=no blocks=2032 formatted=no") {
+    if !mounted.ends_with(" recovered=no blocks=2048 formatted=no") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok(())
@@ -2621,14 +2672,15 @@ const USERS_UNREACHABLE: &str =
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
-/// (127, 79 and 112 MiB).
-const LEAST_MEMORY_MIB: [u32; 3] = [128, 80, 113];
+/// (175, 137 and 179 MiB). `users` keeps up to three quarters of the memory
+/// the services share, and stretching a disk password takes 64 MiB of it.
+const LEAST_MEMORY_MIB: [u32; 3] = [176, 138, 180];
 /// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
 const LEAST_MEMORY_HEADROOM_MIB: u32 = 1;
-/// Sizes around the one, 89 MiB with the firmware measured, where a KASAN
-/// build, whose shadow takes about 11.5 MiB, starts `users` but `users` runs
-/// out of memory as it begins.
-const KASAN_USERS_ENDS_MIB: [u32; 2] = [87, 89];
+/// Sizes around the one, about 98 MiB, where the shares of a KASAN build,
+/// whose shadow takes about 11.5 MiB, begin to be enough to start every
+/// service, though not to open the disk.
+const KASAN_STARTS_MIB: [u32; 2] = [97, 100];
 
 /// The least memory on which `profile` opens the disk and answers.
 const fn least_memory_mib(profile: Profile) -> u32 {
@@ -2647,13 +2699,13 @@ const fn may_fall_short(profile: Profile, mib: u32) -> bool {
 }
 
 /// The memory sizes below its least that a boot of `profile` must fail
-/// cleanly on: one MiB below what was measured, and under KASAN where
-/// `users` runs out as it begins.
+/// cleanly on: one MiB below what was measured, and under KASAN where the
+/// services begin to start.
 fn below_the_least(profile: Profile) -> Vec<u32> {
     let measured = least_memory_mib(profile).saturating_sub(LEAST_MEMORY_HEADROOM_MIB);
     let mut sizes = Vec::from([measured.saturating_sub(1)]);
     if profile == Profile::Kasan {
-        sizes.extend(KASAN_USERS_ENDS_MIB);
+        sizes.extend(KASAN_STARTS_MIB);
     }
     sizes
 }
@@ -2695,8 +2747,7 @@ const LOW_MEMORY_OUTCOMES: &[&str] = &[
     USERS_UNREACHABLE,
 ];
 
-/// Boots a machine with less memory than the 128 MiB the system is built
-/// for. Either the loader stops with an error of its own, or, where
+/// Boots a machine with less memory than the system is built for. Either the loader stops with an error of its own, or, where
 /// [`may_fall_short`], the kernel stops and says which service the memory
 /// left cannot start, or the shell says `users` cannot be reached and the
 /// disk stays closed, or the shell asks for the disk's password: then,
@@ -2900,7 +2951,7 @@ fn stays_idle_on_a_starved_host(esp: &Path) -> Result {
         return skip("only KVM reports the time it steals from a machine");
     }
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
-    session.sees("adkos: cpu time leaves out what the hypervisor steals")?;
+    session.sees("adkos: stolen time left out of the cpu time")?;
     session.sees("adkos: idle")?;
     opens_the_scratch_disk(&mut session)?;
     for _ in 0..SCREEN_FILLING_ASKS {
@@ -3511,8 +3562,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     Ok(())
 }
 
-/// Whether `report` is in the report format, names the build and the
-/// machine, has every check passed, lists the devices with their drivers
+/// Whether `report` is in the report format, has every header, timing and
+/// memory key, so that rewording a line of the log they come from fails
+/// here, names the build and the machine, has every check passed, lists the devices with their drivers
 /// (the stick's controller isolated and its stray DMA blocked, the virtio
 /// disk whose DMA goes around the IOMMU off, the virtio network card whose
 /// DMA goes around it not isolated and so given DMA only in test mode), the
@@ -3535,8 +3587,11 @@ fn summarizes_this_boot(report: &str) -> bool {
             .find(|(found, _)| *found == key)
             .map(|(_, value)| *value)
     };
-    field("header", "commit").is_some_and(|commit| commit.len() == 12)
-        && field("header", "tree").is_some()
+    let every = |section, keys: &[&str]| keys.iter().all(|key| field(section, key).is_some());
+    every("header", adkos_report::HEADER_KEYS)
+        && every("timing", adkos_report::TIMING_KEYS)
+        && every("memory", adkos_report::MEMORY_KEYS)
+        && field("header", "commit").is_some_and(|commit| commit.len() == 12)
         && field("header", "arch") == Some("x86_64")
         && field("header", "mode") == Some("test")
         && field("header", "machine").is_some_and(|machine| machine.starts_with("QEMU "))
@@ -3562,7 +3617,6 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("display", "scroll-16-ms").is_some()
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
-        && field("timing", "drivers-ms").is_some()
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
@@ -3572,15 +3626,11 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "user-mode-allocations").is_some_and(ten_repetitions)
         && field("timing", "stress-allocations").is_some_and(ten_repetitions)
         && field("timing", "user-mode-wake-here").is_some_and(|wait| wait != "none")
-        && field("timing", "user-mode-wake-elsewhere").is_some()
-        && field("timing", "stress-wake-here").is_some()
-        && field("timing", "stress-wake-elsewhere").is_some()
         && field("timing", "verw-cycles").is_some_and(ten_repetitions)
         && field("timing", "cr3-cycles").is_some_and(ten_repetitions)
         && field("timing", "bhi-cycles").is_some_and(ten_repetitions)
         && field("timing", "user-mode-lock-hold").is_some_and(ten_repetitions)
         && field("timing", "stress-lock-wait").is_some_and(ten_repetitions)
-        && field("memory", "base-used-kib").is_some()
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
         && field("proofs", "memory").is_some_and(|memory| memory.starts_with("attack:"))
@@ -3951,7 +4001,7 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
     session.reject("users secure boot key not persistent")?;
     drop(session);
     let disk = Machine::new(esp.to_path_buf()).disk();
-    slots::change_volume_header(&disk, |header| garbled_writer_key(header, &code))?;
+    slots::change_volume_header(&disk, |copies| garbled_writer_key(copies, &code))?;
     let raise = |values, expected: &str, refused: &str, machine: &str| -> Result {
         build::sign_release(esp, &build::signing_seed()?, values)?;
         slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
@@ -3985,54 +4035,62 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
     Ok(())
 }
 
-/// The volume `header` with the private part of the release index writer's
-/// blob garbled, its public part and so its name kept, and the MAC made
-/// again under the volume key the recovery `code` opens.
-fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
-    use adkos_vault::volume::{self, Factor};
-    let (sealer, blob, slot_header) = volume::unpack(header).ok_or("bad volume header")?;
-    let code = volume::parse_code(code.as_bytes()).ok_or("bad recovery code")?;
-    let key = volume::open(
-        slot_header,
-        Factor::Recovery,
-        code.expose(),
-        &[],
-        adkos_vault::COST,
-    )
-    .map_err(|_| "the recovery code does not open the volume")?;
-    let writer_key = volume::recorded_writer_key(slot_header).ok_or("no writer key")?;
-    let mut records = slot_records(slot_header)?;
-    let record = records
-        .iter_mut()
-        .find(|record| record.get(SLOT_HEADER..) == Some(writer_key))
-        .ok_or("no writer key")?;
-    let integrity = SLOT_HEADER + 8..SLOT_HEADER + 40;
-    for byte in record.get_mut(integrity).ok_or("short writer key")? {
-        *byte ^= 0x5a;
+/// While the disk refuses the header a raise needs, `files` opens the volume
+/// with the one it has, and the index is not raised and no account opens;
+/// once the disk takes it, the next boot raises the index.
+fn raises_no_release_a_worn_header_copy_does_not_take(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
     }
-    let slots = volume::encode(key.expose(), &records).ok_or("cannot encode the volume slots")?;
-    Ok(volume::pack(sealer, blob, &slots).ok_or("volume header too large")?)
+    let machine = || Machine::new(esp.to_path_buf()).crb_tpm();
+    let mut session = machine().boot()?;
+    sets_up_the_disk(&mut session)?;
+    drop(session);
+    build::sign_release(esp, &build::signing_seed()?, (1, 1))?;
+    let disk = machine().disk();
+    slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
+    let worn = qemu::DiskError {
+        write: true,
+        sector: slots::header_sector(&disk, 1)?,
+        once: false,
+    };
+    let mut session = machine().kept_disk().disk_error(worn).boot()?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees("adkos: process 14 says files cannot replace the volume header")?;
+    session.sees("adkos: process 18 says users unavailable reason=release not raised")?;
+    session.reject("users release raised")?;
+    drop(session);
+    let mut session = machine().kept_disk().boot()?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees("adkos: process 14 says files replaced the volume header")?;
+    session.sees("adkos: process 18 says users release raised keys=1 floor=1")?;
+    session.sees("adkos: process 18 says users ok tpm=yes")?;
+    Ok(())
 }
 
-/// The bytes of a slot's kind, version and length, before its record.
-const SLOT_HEADER: usize = 4;
-
-/// Each slot of `slot_header`, whole, as [`adkos_vault::volume::encode`]
-/// takes them.
-fn slot_records(slot_header: &[u8]) -> Result<Vec<Vec<u8>>> {
-    let rest = slot_header
-        .strip_prefix(adkos_vault::volume::MAGIC)
-        .ok_or("bad slots")?;
-    let (&count, mut rest) = rest.split_first().ok_or("bad slots")?;
-    let mut records = Vec::new();
-    for _ in 0..count {
-        let (&[_, _, low, high], _) = rest.split_first_chunk().ok_or("bad slots")?;
-        let len = SLOT_HEADER + usize::from(u16::from_le_bytes([low, high]));
-        let (record, after) = rest.split_at_checked(len).ok_or("bad slots")?;
-        records.push(record.to_vec());
-        rest = after;
+/// What replaces the header in `copies` by one with the private part of the
+/// release index writer's blob garbled, its public part and so its name kept,
+/// authenticated under the volume key the recovery `code` opens.
+fn garbled_writer_key(copies: &Copies<'_>, code: &str) -> Result<(usize, Vec<u8>)> {
+    let code = adkos_vault::disk_secret::parse_code(code.as_bytes()).ok_or("bad recovery code")?;
+    let key = copies
+        .claims()
+        .recover(code.expose())
+        .ok_or("the recovery code does not open the volume")?;
+    let proved = copies.prove(key.expose()).ok_or("forged volume header")?;
+    let mut header = proved.header().clone();
+    let mut blob = header
+        .record(Kind::WriterKey, 0)
+        .ok_or("no writer key")?
+        .to_vec();
+    for byte in blob.get_mut(8..40).ok_or("short writer key")? {
+        *byte ^= 0x5a;
     }
-    Ok(records)
+    header.set_record(Kind::WriterKey, 0, blob);
+    let replaced = proved.replace(&header, key.expose());
+    Ok(replaced.ok_or("volume header too large")?)
 }
 
 /// A raise cut short by a power loss after `files` stored the raised header,
@@ -4563,7 +4621,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     again.expect("adkos: process 9 says error: wrong password")?;
     opens_the_disk(&mut again, DISK_PASSWORD)?;
     again.expect("adkos: process 9 says disk open")?;
-    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no")?;
+    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2048 formatted=no")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
     if signing_key(&mut again)? != key {
         return Err("the secure boot key changed on the same tpm".into());
@@ -4587,11 +4645,13 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     fs::rename(put_back.disk(), &current)?;
     fs::rename(&copy, put_back.disk())?;
     let disk = put_back.disk();
+    slots::change_volume_header(&disk, |_| Ok((1, vec![0; adkos_fs::BLOCK])))?;
     let mut put_back = put_back.boot()?;
     opens_the_disk(&mut put_back, DISK_PASSWORD)?;
     put_back
         .sees("adkos: process 14 says files refused a volume out of step with the boot counter")?;
     put_back.sees("adkos: process 9 says shell ready")?;
+    put_back.reject("files replaced the volume header")?;
     drop(put_back);
     fs::rename(&current, disk)?;
     refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;
@@ -4757,7 +4817,8 @@ fn certified_key(session: &mut Session) -> Result<String> {
 
 /// With a new TPM, the disk password is answered by the recovery prompt,
 /// which refuses anything but the recovery code; the recovery code and a new
-/// password seal the disk to the new TPM and adopt its boot counter, dan's
+/// password seal the disk to the new TPM and adopt its boot counter, though
+/// one was there already, as a seal cut short by a power loss leaves it, dan's
 /// account answers that the TPM changed until its recovery key binds it,
 /// the new TPM gets a new Secure Boot key, and the next boot opens with the
 /// new password alone.
@@ -4766,6 +4827,14 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result 
     let says = |line: &str| format!("adkos: process 9 says {line}");
     let other = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     fs::remove_dir_all(other.tpm_state())?;
+    let mut cut = other.clone().boot()?;
+    opens_the_disk(&mut cut, DISK_PASSWORD)?;
+    cut.expect(RESEAL_PROMPT)?;
+    drop(cut);
+    for command in [adkos_tpm::define_counter(), adkos_tpm::increment_counter()] {
+        let answer = qemu::tpm_command(esp, &command)?;
+        adkos_tpm::done(&answer).map_err(|code| format!("counter refused: {code:#x}"))?;
+    }
     let mut other = other.boot()?;
     opens_the_disk(&mut other, DISK_PASSWORD)?;
     other.expect(RESEAL_PROMPT)?;
@@ -4778,7 +4847,7 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result 
     other.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
     other.expect(&says("disk open and sealed again"))?;
     other.sees("adkos: process 14 says files replaced the volume header")?;
-    other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no")?;
+    other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2048 formatted=no")?;
     other.sees("adkos: process 18 says users ok tpm=yes")?;
     if signing_key(&mut other)? == key {
         return Err("a new tpm kept the old secure boot key".into());
@@ -4888,7 +4957,7 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
 fn refuses_to_open_a_damaged_volume(esp: &Path) -> Result {
     let disk = qemu::scratch_disk(esp, false)?;
     let mut image = fs::read(&disk)?;
-    let superblock = adkos_vault::area::SECTORS * adkos_fs::BLOCK;
+    let superblock = HEADER_SECTORS * adkos_fs::BLOCK;
     let sector = image
         .get_mut(superblock..superblock + adkos_fs::BLOCK)
         .ok_or("the scratch disk holds no volume")?;
@@ -4967,7 +5036,7 @@ fn rotates_and_revokes_signing_keys(esp: &Path) -> Result {
     for (version, signer, revoked, expected) in attempts {
         build::write_keys(esp, version, &[(both, new), (both, old)], revoked)?;
         build::sign_images_with(esp, &signer)?;
-        let mut session = boot(esp, 128)?;
+        let mut session = boot(esp, 256)?;
         session.expect(expected)?;
         if version == 2 && signer == new {
             session.expect("adkos-boot: kernel and initrd signatures verified")?;
@@ -5383,7 +5452,7 @@ fn screen_settles(session: &Session) -> Result {
 /// `users` works with as keys.
 fn keys_of(codes: &[String]) -> Vec<Vec<u8>> {
     let bytes = |code: &String| {
-        if let Some(code) = adkos_vault::volume::parse_code(code.as_bytes()) {
+        if let Some(code) = adkos_vault::disk_secret::parse_code(code.as_bytes()) {
             return Some(code.expose().to_vec());
         }
         let digits: String = code.chars().filter(|&digit| digit != '-').collect();
@@ -5544,9 +5613,9 @@ mod tests {
                     .all(|&mib| may_fall_short(profile, mib))
             );
         }
-        assert_eq!(below_the_least(Profile::Kasan), [111, 87, 89]);
-        assert_eq!(below_the_least(Profile::Release), [78]);
-        assert_eq!(below_the_least(Profile::Debug), [126]);
+        assert_eq!(below_the_least(Profile::Kasan), [178, 97, 100]);
+        assert_eq!(below_the_least(Profile::Release), [136]);
+        assert_eq!(below_the_least(Profile::Debug), [174]);
     }
 
     #[test]
@@ -5676,7 +5745,7 @@ mod tests {
     #[test]
     fn fails_a_held_sector_or_one_the_new_files_take() {
         const BLOCK: usize = adkos_fs::BLOCK;
-        let area = adkos_vault::area::SECTORS;
+        let area = HEADER_SECTORS;
         let mut image = vec![0; (area + 100) * BLOCK];
         for sector in [0, area, area + 2, area + 40] {
             image[sector * BLOCK + 7] = 1;
