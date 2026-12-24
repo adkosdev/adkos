@@ -1,7 +1,6 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 
-#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![cfg_attr(kasan, feature(sanitize))]
@@ -42,7 +41,7 @@ use adkos_kernel::pci::Config;
 use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{
     Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, FreeFrames, Hardware, Plan, Platform, Use,
-    Work, ZONE_MAPS, Zones,
+    Work, ZONE_MAPS, Zones, logged, say,
 };
 use adkos_report::records;
 use arch::layout::REGISTERS_START;
@@ -283,7 +282,7 @@ impl Platform for Machine {
             }
         })?;
         for (step, value) in [allowed, blocked].into_iter().filter_map(Result::err) {
-            let _ = writeln!(self, "adkos: iommu probe failed at {step} value={value:#x}");
+            say!(self, "adkos: iommu probe failed at {step} value={value:#x}");
         }
         Some((allowed.is_ok(), blocked.is_ok()))
     }
@@ -449,16 +448,20 @@ impl PhysicalMemory for Firmware<'_> {
 
 /// Logs the CPU protections and the speculation mitigations in force.
 fn log_protections(machine: &mut Machine) {
-    let _ = write!(machine, "adkos: protections");
+    logged(write!(machine, "adkos: protections"));
     for (name, enabled) in arch::protections() {
-        let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });
+        logged(write!(
+            machine,
+            " {name}={}",
+            if enabled { "on" } else { "off" }
+        ));
     }
-    let _ = writeln!(machine);
-    let _ = write!(machine, "adkos: speculation");
+    say!(machine);
+    logged(write!(machine, "adkos: speculation"));
     for (name, state) in arch::speculation() {
-        let _ = write!(machine, " {name}={state}");
+        logged(write!(machine, " {name}={state}"));
     }
-    let _ = writeln!(machine);
+    say!(machine);
 }
 
 /// Reaches PCI configuration through the MCFG table's ECAM region, before anything walks the
@@ -469,8 +472,12 @@ fn start_pci(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) {
         memory,
     };
     let mut ecam = false;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a table that is missing or broken gives no region, and the line below says `none`"
+    )]
     let _ = adkos_acpi::ecam(&firmware, rsdp, |region| ecam |= pci::start(region, memory));
-    let _ = writeln!(
+    say!(
         machine,
         "adkos: pci config={}",
         if ecam { "ecam" } else { "none" }
@@ -490,7 +497,7 @@ fn discover(
     };
     let segment = adkos_acpi::other_pci_segment(&firmware, rsdp);
     if segment != Ok(None) {
-        let _ = writeln!(
+        say!(
             machine,
             "adkos: stopped: devices on a PCI segment other than 0 could reach memory ({segment:?})"
         );
@@ -499,7 +506,7 @@ fn discover(
     let mut processors = Vec::new();
     let topology =
         adkos_acpi::topology(&firmware, rsdp, |id| processors.push(id)).unwrap_or_else(|error| {
-            let _ = writeln!(machine, "adkos: acpi error {error:?}, assuming one cpu");
+            say!(machine, "adkos: acpi error {error:?}, assuming one cpu");
             Topology {
                 processors: 1,
                 ..Topology::new()
@@ -518,7 +525,7 @@ fn discover(
         Ok(None) => Err(tpm::Missing::NoTable),
         Err(_) => Err(tpm::Missing::Unreadable),
     };
-    let _ = writeln!(machine, "{}", tpm::Line(&tpm));
+    say!(machine, "{}", tpm::Line(&tpm));
     let (units, started) = arch::start_iommus(&firmware, rsdp, memory);
     let remapped = started == units
         && arch::start_interrupt_remapping(
@@ -534,37 +541,37 @@ fn discover(
         pre_boot,
         translating,
     };
-    let _ = writeln!(machine, "{iommu}");
-    let _ = writeln!(machine, "{}", records::Remapping { on: remapped });
+    say!(machine, "{iommu}");
+    say!(machine, "{}", records::Remapping { on: remapped });
     let roots = info.root_buses();
     let (acs, groups) = iommu::read_topology(roots);
-    let _ = writeln!(
+    say!(
         machine,
         "adkos: pci roots={}",
         roots.unwrap_or(Buses::EMPTY)
     );
-    let _ = writeln!(machine, "adkos: pci acs={acs}");
-    let _ = writeln!(machine, "adkos: pci groups={groups}");
+    say!(machine, "adkos: pci acs={acs}");
+    say!(machine, "adkos: pci groups={groups}");
     let counter = arch::counter_rate(info.counter_hz());
-    let _ = writeln!(machine, "adkos: tsc {}", LogLine(counter));
+    say!(machine, "adkos: tsc {}", LogLine(counter));
     let counter_hz = counter.and_then(|rate| rate.chosen).map(|chosen| chosen.hz);
     if let Err(reason) = arch::start_clock(counter_hz) {
-        let _ = writeln!(
+        say!(
             machine,
             "adkos: clock counts timer ticks and loses time a cpu does not run: {reason}"
         );
     }
     if arch::start_stolen_time(allocate_kernel_frame) {
-        let _ = writeln!(machine, "adkos: stolen time left out of the cpu time");
+        say!(machine, "adkos: stolen time left out of the cpu time");
     }
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer, counter_hz)
         .inspect_err(|reason| {
-            let _ = writeln!(machine, "adkos: no timer: {reason}");
+            say!(machine, "adkos: no timer: {reason}");
         })
         .ok()?;
     let online = arch::start_processors(machine.physical_offset, memory, &processors)
         .unwrap_or_else(|reason| {
-            let _ = writeln!(machine, "adkos: cannot start other cpus: {reason}");
+            say!(machine, "adkos: cannot start other cpus: {reason}");
             1
         });
     Some(Hardware {
@@ -607,7 +614,7 @@ fn start_frames(machine: &mut Machine, memory: &[MemoryRegion]) -> bool {
     let mut maps = maps.chunks_mut(words.max(1));
     let maps = core::array::from_fn(|_| maps.next().unwrap_or_default());
     let zones = Zones::new(memory, maps, &plan);
-    let _ = writeln!(machine, "{plan}");
+    say!(machine, "{plan}");
     *FRAMES.lock() = Some(zones);
     true
 }
@@ -652,14 +659,14 @@ fn boot<'a>(
 /// takes on this CPU, `none` for one it lacks, so a test mode report shows
 /// what the protections cost.
 fn log_barrier_costs(machine: &mut impl Write) {
-    let _ = write!(machine, "adkos: barrier cycles");
+    logged(write!(machine, "adkos: barrier cycles"));
     for (name, cycles) in arch::barrier_costs() {
-        let _ = match cycles {
+        logged(match cycles {
             Some(cycles) => write!(machine, " {name}={cycles}"),
             None => write!(machine, " {name}=none"),
-        };
+        });
     }
-    let _ = writeln!(machine);
+    say!(machine);
 }
 
 /// Names the main board and the processor model, and says what the
@@ -676,18 +683,18 @@ fn log_hardware(machine: &mut Machine, memory: &[MemoryRegion], smbios: u64) {
         } else {
             name
         };
-        let _ = write!(machine, "adkos: {what} ");
+        logged(write!(machine, "adkos: {what} "));
         for &byte in name {
             let shown = if byte.is_ascii_graphic() || byte == b' ' {
                 byte
             } else {
                 b'?'
             };
-            let _ = write!(machine, "{}", char::from(shown));
+            logged(write!(machine, "{}", char::from(shown)));
         }
-        let _ = writeln!(machine);
+        say!(machine);
     }
-    let _ = writeln!(machine, "adkos: processor {}", arch::processor());
+    say!(machine, "adkos: processor {}", arch::processor());
 }
 
 impl Machine {
@@ -718,7 +725,7 @@ fn start_measuring(machine: &mut Machine) {
 extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     // SAFETY: the loader passes a valid pointer to the boot information, or null.
     let Some(info) = (unsafe { boot_info.as_mut() }).filter(|info| info.is_compatible()) else {
-        let _ = writeln!(Serial::console(), "adkos: incompatible boot information");
+        say!(Serial::console(), "adkos: incompatible boot information");
         Arch::halt()
     };
     Arch::start_boot_cpu(info.physical_offset);
@@ -735,25 +742,25 @@ extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
         physical_offset: info.physical_offset,
     };
     let given = if loader_random { "yes" } else { "no" };
-    let _ = writeln!(machine, "adkos: random bytes from the loader={given}");
+    say!(machine, "adkos: random bytes from the loader={given}");
     let framebuffer = info.display.is_usable();
     let memory = slice::<MemoryRegion>(info.memory_map);
     start_pci(&mut machine, memory, info.acpi_rsdp);
     let stopped = adkos_kernel::pci::stop_dma(&mut machine, framebuffer);
-    let _ = writeln!(machine, "adkos: bus mastering stopped functions={stopped}");
+    say!(machine, "adkos: bus mastering stopped functions={stopped}");
     let command_line = core::str::from_utf8(slice::<u8>(info.command_line)).unwrap_or_else(|_| {
-        let _ = writeln!(machine, "adkos: boot options are not UTF-8, ignoring them");
+        say!(machine, "adkos: boot options are not UTF-8, ignoring them");
         ""
     });
     if !start_frames(&mut machine, memory) {
-        let _ = writeln!(
+        say!(
             machine,
             "adkos: no run of free memory holds the page tables and their guards"
         );
         Arch::halt()
     }
     if !arch::share_kernel_half(allocate_table) {
-        let _ = writeln!(machine, "adkos: no memory for the kernel page tables");
+        say!(machine, "adkos: no memory for the kernel page tables");
         Arch::halt()
     }
     let window = REGISTERS
@@ -765,7 +772,7 @@ extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     #[cfg(kasan)]
     {
         if let Err(error) = kasan::init(info.physical_offset, memory) {
-            let _ = writeln!(machine, "adkos: kasan: {error}");
+            say!(machine, "adkos: kasan: {error}");
             Arch::halt()
         }
         if !kasan::self_test(&mut machine) {
@@ -774,13 +781,13 @@ extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     }
     log::start(command_line);
     console::log(&mut machine, console);
-    let _ = writeln!(machine, "{}", records::Version);
+    say!(machine, "{}", records::Version);
     log_protections(&mut machine);
     if adkos_kernel::selftest(command_line) {
         start_measuring(&mut machine);
     }
     if let Some(exposure) = arch::speculation_left_open() {
-        let _ = writeln!(
+        say!(
             machine,
             "adkos: stopped: programs could read the kernel through {} on this CPU; it needs newer microcode or a hypervisor that exposes its branch controls",
             exposure.name()
@@ -792,6 +799,10 @@ extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     log_hardware(&mut machine, memory, info.smbios());
     let name = machine.name(memory, info.smbios(), smbios::SYSTEM);
     let name = name.as_ref().map_or(&[][..], smbios::Name::as_bytes);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "it fails only when the console refuses text, which `Machine` never does"
+    )]
     let _ = adkos_kernel::start(&mut machine, boot(info, (command_line, name), hardware));
     if hardware.is_none() {
         Arch::halt()
@@ -815,7 +826,7 @@ fn slice<T>(span: Span) -> &'static [T] {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
-    let _ = writeln!(Serial::console(), "adkos: panic: {info}");
+    say!(Serial::console(), "adkos: panic: {info}");
     Arch::halt()
 }
 
@@ -829,7 +840,7 @@ fn log_self_checks(machine: &mut Machine) {
     ];
     for (name, check) in checks {
         let checked = if check() { "ok" } else { "failed" };
-        let _ = writeln!(machine, "adkos: check {name} {checked}");
+        say!(machine, "adkos: check {name} {checked}");
     }
 }
 

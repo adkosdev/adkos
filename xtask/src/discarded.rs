@@ -24,7 +24,7 @@ const RAW_BYTES_CHECK: &str = "xtask/src/raw_bytes.rs";
 /// Crate roots that still drop results without a reason for each. `xtask`
 /// stays: a host tool whose drops are writes to strings, best-effort
 /// cleanup and reads it checks at the next step.
-const NOT_YET_REASONED: &[&str] = &["core/src/main.rs", "kernel/src/lib.rs", "xtask/src/main.rs"];
+const NOT_YET_REASONED: &[&str] = &["xtask/src/main.rs"];
 
 /// Every directory clippy lints with the workspace's lints.
 const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "xtask"];
@@ -128,7 +128,7 @@ fn reasons_each_drop(code: &str) -> bool {
 mod tests {
     use super::*;
 
-    const LISTED: &str = "kernel/src/lib.rs";
+    const LISTED: &str = "xtask/src/main.rs";
     const OTHER: &str = "libs/wire/src/lib.rs";
 
     fn crate_wide(reason: &str) -> String {
