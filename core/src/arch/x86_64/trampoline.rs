@@ -154,7 +154,7 @@ pub(super) use enter_from_user;
 /// Returns from the interrupt frame at `rsp`. To user mode it first copies
 /// the frame back to the entry stack whose header address sits right above
 /// it, switches to that stack, loads the user root if the header names one and
-/// zeroes the two registers it kept there. Then it runs `exit_barrier!`, last,
+/// zeroes the two registers it kept on both stacks. Then it runs `exit_barrier!`, last,
 /// so no kernel stack is read after the buffer clear.
 macro_rules! return_to_user {
     () => {
@@ -175,6 +175,8 @@ macro_rules! return_to_user {
             "mov rcx, [rsp]\n",
             "mov [rax - 56], rcx\n",
             "mov rcx, [rax + 16]\n",
+            "mov qword ptr [rsp], 0\n",
+            "mov qword ptr [rsp + 8], 0\n",
             "lea rsp, [rax - 56]\n",
             "test rcx, rcx\n",
             "jz 16f\n",

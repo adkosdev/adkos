@@ -5,26 +5,40 @@
 
 extern crate alloc;
 
+use core::sync::atomic::Ordering;
+
 use adkos_user::{
-    Error, FOREVER, VERSION, call, clock, close, deadline, duplicate, duplicate_until, entropy,
-    pressure, pressure_level, raw_call, rights, share, sleep, version, wait_any, write,
+    Ended, Error, FOREVER, Options, Shared, VERSION, call, clock, close, deadline, duplicate,
+    duplicate_until, entropy, pressure, pressure_level, raw_call, rights, share, sleep, spawn,
+    version, wait_any, write,
 };
 
 adkos_user::entry!(main);
 
 const CONSOLE: u64 = 0;
+/// Given only to the copy the kernel starts itself, whose `start` is 0.
+const LAUNCHER: u64 = 1;
+/// The argument of the copy that [`killed_before_it_exits`] kills.
+const TO_BE_KILLED: &str = "1";
 const MESSAGE: &[u8] = b"hello from user mode";
 /// An hour, in the clock's milliseconds: longer than any run of this program.
 const LASTING: u64 = 3_600_000;
+/// What the word shared with the copy says.
+const RUNS: u32 = 1;
+const KILLED: u32 = 2;
 /// How many times a mapping is tried through a handle that expires soon.
 const BRIEF_TRIES: u32 = 3;
 const KERNEL: u64 = 0xffff_ffff_8000_0000;
 /// Holds an address, so the kernel relocates it before the program starts.
 static RELOCATED: &[u8] = MESSAGE;
 
-fn main(_: u64) -> u64 {
+fn main(start: u64) -> u64 {
+    let by_the_kernel = start == 0;
+    if !by_the_kernel && adkos_user::number(start) == Some(1) {
+        return exits_once_killed();
+    }
     let (mut first, mut second) = ([0; 32], [0; 32]);
-    let start = clock();
+    let began = clock();
     let copy = duplicate(CONSOLE, rights::WRITE);
     let limited = duplicate(CONSOLE, rights::DUPLICATE);
     let (one, two) = (copy.unwrap_or(u64::MAX), limited.unwrap_or(u64::MAX));
@@ -33,7 +47,7 @@ fn main(_: u64) -> u64 {
         entropy(&mut [0; 257]) == Err(Error::BadAddress),
         raw(call::ENTROPY, [KERNEL, 8, 0, 0]) == Err(Error::BadAddress),
         raw(call::ENTROPY, [relocated(), 8, 0, 0]) == Err(Error::BadAddress),
-        clock() >= start,
+        clock() >= began,
         slept(),
         wait_any(&[], 0) == Err(Error::TimedOut),
         wait_any(&[CONSOLE], FOREVER) == Err(Error::WrongObject),
@@ -46,12 +60,14 @@ fn main(_: u64) -> u64 {
         duplicate(one, rights::ALL) == Err(Error::AccessDenied),
         duplicate(two, rights::ALL) == Err(Error::AccessDenied),
         raw(call::WRITE, [CONSOLE, KERNEL, 8, 0]) == Err(Error::BadAddress),
+        raw(call::WRITE, [CONSOLE, KERNEL, 0, 0]) == Err(Error::BadAddress),
         close(one) == Ok(0),
         write(one, MESSAGE) == Err(Error::BadHandle),
         raw(99, [0; 4]) == Err(Error::BadCall),
         expires(),
         mapping_expires(),
         heap_returns(),
+        !by_the_kernel || killed_before_it_exits(),
     ];
     checks
         .iter()
@@ -68,6 +84,59 @@ fn relocated() -> u64 {
 fn raw(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
     // SAFETY: the calls here write only to the kernel half or relocated data (both refused), to a stack word or a heap `Vec` that nothing borrows while the kernel writes it, or to mappings no Rust value wraps; a dropped `Vec`'s address is only read, by WAIT.
     unsafe { raw_call(number, arguments) }
+}
+
+/// A program that exits right after another killed it ends as killed. The two
+/// share a word: the copy says there that it runs, and spins until it reads
+/// that `kill` returned. This side never sleeps before that, so that the two
+/// run at once where there is more than one CPU: a program that is not running
+/// when it is killed never gets to exit, and the check passes without having
+/// tried anything.
+fn killed_before_it_exits() -> bool {
+    let Ok((memory, shared)) = Shared::create(1) else {
+        return false;
+    };
+    let Ok(lent) = duplicate(memory, rights::MAP | rights::WRITE | rights::TRANSFER) else {
+        return false;
+    };
+    let options = Options {
+        arguments: TO_BE_KILLED,
+        handles: &[lent],
+        ..Options::default()
+    };
+    let (Ok(child), Some(state)) = (spawn(LAUNCHER, "hello", &options), shared.words().first())
+    else {
+        return false;
+    };
+    while state.load(Ordering::Acquire) != RUNS {
+        if wait_any(&[child.process], 0) != Err(Error::TimedOut) {
+            return false;
+        }
+    }
+    let killed = child.kill();
+    state.store(KILLED, Ordering::Release);
+    let ended = wait_any(&[child.process], FOREVER);
+    let mut buffer = [0; 256];
+    let as_killed = child.ended(&mut buffer) == Ok(Ended::Killed("killed"));
+    child.close();
+    killed == Ok(0) && ended == Ok(0) && as_killed && close(memory) == Ok(0)
+}
+
+/// What the copy of [`killed_before_it_exits`] does.
+fn exits_once_killed() -> u64 {
+    let shared = Shared::map(0);
+    let Some(state) = shared
+        .as_ref()
+        .ok()
+        .and_then(|shared| shared.words().first())
+    else {
+        return 1;
+    };
+    state.store(RUNS, Ordering::Release);
+    while state.load(Ordering::Acquire) != KILLED {
+        core::hint::spin_loop();
+    }
+    adkos_user::exit(0)
 }
 
 fn own_pressure() -> bool {

@@ -19,6 +19,7 @@ mod quotas;
 
 #[derive(Default)]
 struct User {
+    queue: CallQueue,
     console: Vec<u8>,
     audit: Vec<String>,
     memory: HashMap<u64, Vec<u8>>,
@@ -41,6 +42,9 @@ struct User {
     blocked: Vec<(Pci, u64)>,
     no_iommu: bool,
     unreadable_from: Option<u64>,
+    unwritable_from: Option<u64>,
+    /// How far each reading of the clock moves it.
+    clock_step: u64,
 }
 
 /// A CPU without generators when its counter is stuck, otherwise one with `RDRAND`.
@@ -76,7 +80,7 @@ impl UserAccess for User {
     }
 
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
-        if address < 0x1000 {
+        if address < 0x1000 || self.unwritable_from.is_some_and(|from| address >= from) {
             return false;
         }
         self.memory.insert(address, bytes.to_vec());
@@ -145,7 +149,9 @@ impl UserAccess for User {
     }
 
     fn clock(&mut self) -> u64 {
-        self.now.saturating_add(90)
+        let now = self.now.saturating_add(90);
+        self.now = self.now.saturating_add(self.clock_step);
+        now
     }
 
     fn share(&mut self, pages: u64) -> Option<Vec<u64>> {
@@ -264,6 +270,22 @@ fn store(user: &mut User, address: u64, words: &[u64]) {
     user.memory.insert(address, bytes);
 }
 
+/// Enters the kernel as the program of `user`, process `id`.
+fn enter(
+    system: &mut System,
+    user: &mut User,
+    id: u32,
+    number: u64,
+    arguments: [u64; 4],
+) -> Outcome {
+    let mut queue = user.queue;
+    let outcome = queue.enter(user, number, arguments, |user, number, arguments| {
+        system.run(id, user, number, arguments)
+    });
+    user.queue = queue;
+    outcome
+}
+
 fn submit(
     system: &mut System,
     user: &mut User,
@@ -271,7 +293,7 @@ fn submit(
     number: u64,
     arguments: [u64; 4],
 ) -> Outcome {
-    let _ = system.syscall(id, user, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+    let _ = enter(system, user, id, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
     let mut header: [u64; 4] = words(user, QUEUE_AT);
     let slot = (header[0] % queue::SLOTS).saturating_mul(queue::ENTRY_WORDS as u64);
     let [first, second, third, fourth] = arguments;
@@ -283,7 +305,7 @@ fn submit(
     );
     header[0] = header[0].wrapping_add(1);
     store(user, QUEUE_AT, &header);
-    let outcome = system.syscall(id, user, call::SUBMIT, [0; 4]);
+    let outcome = enter(system, user, id, call::SUBMIT, [0; 4]);
     let mut header: [u64; 4] = words(user, QUEUE_AT);
     if header[1] != header[0] {
         header[0] = header[0].wrapping_sub(1);
@@ -317,7 +339,7 @@ fn every_call_refuses_a_nonzero_argument_it_does_not_read() {
             let mut arguments = [0; 4];
             arguments[spare] = 1;
             let outcome = if matches!(number, call::QUEUE | call::SUBMIT) {
-                system.syscall(A, &mut user, number, arguments)
+                enter(&mut system, &mut user, A, number, arguments)
             } else {
                 submit(&mut system, &mut user, A, number, arguments)
             };
@@ -419,7 +441,7 @@ fn writes_through_a_handle_with_the_write_right() {
         VERSION
     );
     assert_eq!(
-        system.syscall(A, &mut user, call::EXIT, [5, 0, 0, 0]),
+        enter(&mut system, &mut user, A, call::EXIT, [5, 0, 0, 0]),
         Outcome::Exit(5)
     );
     assert_eq!(
@@ -536,10 +558,6 @@ fn bad_handles_addresses_calls_and_objects_are_errors() {
         call(&mut system, &mut user, A, call::CLOSE, [0; 4]),
         Error::BadHandle.code()
     );
-    assert_eq!(
-        call(&mut system, &mut user, B, call::VERSION, [0; 4]),
-        Error::BadCall.code()
-    );
 }
 
 #[test]
@@ -547,17 +565,17 @@ fn only_the_queue_calls_and_exit_enter_directly() {
     let (mut system, mut user) = system();
     for number in [call::VERSION, call::YIELD, call::WRITE, 99] {
         assert_eq!(
-            system.syscall(A, &mut user, number, [0; 4]),
+            enter(&mut system, &mut user, A, number, [0; 4]),
             Outcome::Return(Error::BadCall.code())
         );
     }
     assert_eq!(
-        system.syscall(A, &mut user, call::SUBMIT, [0; 4]),
+        enter(&mut system, &mut user, A, call::SUBMIT, [0; 4]),
         Outcome::Return(Error::BadCall.code())
     );
     for address in [0, 0x1001, 1 << 47] {
         assert_eq!(
-            system.syscall(A, &mut user, call::QUEUE, [address, 0, 0, 0]),
+            enter(&mut system, &mut user, A, call::QUEUE, [address, 0, 0, 0]),
             Outcome::Return(Error::BadAddress.code())
         );
     }
@@ -570,9 +588,55 @@ fn only_the_queue_calls_and_exit_enter_directly() {
 }
 
 #[test]
+fn only_calls_that_need_no_records_are_answered_alone() {
+    let mut user = User::default();
+    let now = user.clock();
+    for number in 0..CALLS {
+        let expected = match number {
+            call::YIELD => Some(Outcome::Yield),
+            call::VERSION => Some(Outcome::Return(VERSION)),
+            call::CLOCK => Some(Outcome::Return(now)),
+            _ => None,
+        };
+        assert_eq!(
+            answer_alone(&mut user, number, &[0; 4]),
+            expected,
+            "call {number}"
+        );
+        assert_eq!(answer_alone(&mut user, number, &[0, 0, 0, 1]), None);
+    }
+}
+
+#[test]
+fn clock_gives_no_time_past_an_expiry_not_applied() {
+    let (mut system, mut user) = system();
+    call(&mut system, &mut user, A, call::DUPLICATE, [1, 1, 100, 0]);
+    user.now = 9;
+    user.clock_step = 1;
+    let now = system.run(A, &mut user, call::CLOCK, [0; 4]);
+    assert_eq!((now, system.expiry()), (Outcome::Return(99), FOREVER));
+}
+
+#[test]
+fn a_queued_call_that_ends_the_program_does_so_when_its_queue_is_gone() {
+    for end in [Outcome::Exit(3), Outcome::Killed] {
+        let (mut system, mut user) = system();
+        let _ = submit(&mut system, &mut user, A, call::VERSION, [0; 4]);
+        let [head, _, completed, taken]: [u64; 4] = words(&user, QUEUE_AT);
+        store(&mut user, QUEUE_AT, &[head + 1, head, completed, taken]);
+        let mut queue = user.queue;
+        let outcome = queue.enter(&mut user, call::SUBMIT, [0; 4], |user, _, _| {
+            user.unwritable_from = Some(QUEUE_AT);
+            end
+        });
+        assert_eq!(outcome, end);
+    }
+}
+
+#[test]
 fn a_batch_runs_in_order_and_stops_at_a_full_completion_queue() {
     let (mut system, mut user) = system();
-    let _ = system.syscall(A, &mut user, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+    let _ = enter(&mut system, &mut user, A, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
     let total = queue::SLOTS + 3;
     for index in 0..queue::SLOTS {
         let entry = [index, call::VERSION, 0, 0, 0, 0];
@@ -584,7 +648,7 @@ fn a_batch_runs_in_order_and_stops_at_a_full_completion_queue() {
     }
     store(&mut user, QUEUE_AT, &[total, 0, 0, 0]);
     assert_eq!(
-        system.syscall(A, &mut user, call::SUBMIT, [0; 4]),
+        enter(&mut system, &mut user, A, call::SUBMIT, [0; 4]),
         Outcome::Return(queue::SLOTS)
     );
     assert_eq!(
@@ -596,12 +660,12 @@ fn a_batch_runs_in_order_and_stops_at_a_full_completion_queue() {
         assert_eq!(words::<2>(&user, completion), [index, VERSION]);
     }
     assert_eq!(
-        system.syscall(A, &mut user, call::SUBMIT, [0; 4]),
+        enter(&mut system, &mut user, A, call::SUBMIT, [0; 4]),
         Outcome::Return(0)
     );
     store(&mut user, QUEUE_AT, &[total, queue::SLOTS, queue::SLOTS, 2]);
     assert_eq!(
-        system.syscall(A, &mut user, call::SUBMIT, [0; 4]),
+        enter(&mut system, &mut user, A, call::SUBMIT, [0; 4]),
         Outcome::Return(2)
     );
 }
@@ -1682,6 +1746,28 @@ fn launcher() -> (System, User, u64) {
     user.memory.insert(0x2000, b"hello".to_vec());
     user.memory.insert(0x2100, b"net".to_vec());
     (system, user, launcher)
+}
+
+#[test]
+fn hello_may_launch_one_test_program_in_the_user_mode_check() {
+    let (mut system, mut user) = system();
+    let free = crate::FreeFrames {
+        program: 1 << 20,
+        guard: 0,
+        tables: 1 << 12,
+    };
+    let hello = crate::shares::HELLO;
+    crate::shares::create(&mut system, free, &[hello], hello);
+    let archive = adkos_initrd::archive(&[("hello", b"xyz")]).unwrap();
+    crate::shares::let_hello_launch(&mut system, crate::tests::keep(archive));
+    system.set_testing(true);
+    user.memory.insert(0x2000, b"hello".to_vec());
+    let options = Launch::default().encode().to_vec();
+    user.memory.insert(0x2400, options);
+    let spawn = [0, 0x2000, 5, 0x2400];
+    let mut launch = || call(&mut system, &mut user, hello, call::SPAWN, spawn);
+    assert!(Error::decode(launch()).is_ok());
+    assert_eq!(launch(), Error::NoMemory.code());
 }
 
 /// The key list every launcher trusts, built once. Deriving a hybrid key takes
@@ -3113,7 +3199,7 @@ fn a_process_whose_expired_mapping_cannot_close_is_killed() {
     user.refuse = true;
     call(&mut system, &mut user, A, call::VERSION, [0; 4]);
     assert_eq!(
-        system.syscall(A, &mut user, call::QUEUE, [QUEUE_AT, 0, 0, 0]),
+        submit(&mut system, &mut user, A, call::VERSION, [0; 4]),
         Outcome::Killed
     );
     assert!(system.doomed(A));
@@ -3355,6 +3441,10 @@ fn heap_pages_holding_the_system_call_queue_are_not_freed() {
     process.heap.insert(QUEUE_AT, QUEUE_AT + 0x2000);
     process.used += 2;
     process.owned += 2;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::FREE, [QUEUE_AT, 2, 1, 0]),
+        Error::BadCall.code()
+    );
     assert_eq!(
         call(&mut system, &mut user, A, call::FREE, [QUEUE_AT, 2, 0, 0]),
         Error::BadAddress.code()
