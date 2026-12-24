@@ -5,6 +5,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+use adkos_console::STOP;
 use adkos_user::{FOREVER, Patience, deadline, input, port_in, port_out, sleep, wait_any};
 
 adkos_user::entry!(main);
@@ -140,7 +141,7 @@ fn keyboard(state: &mut Keyboard) -> Option<&'static [u8]> {
         return None;
     }
     if state.controls != [false; 2] {
-        return (scancode == C && !extended).then_some(&[input::STOP]);
+        return (scancode == C && !extended).then_some(&[STOP]);
     }
     translate(scancode, state.shifted, extended)
 }

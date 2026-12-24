@@ -9,9 +9,6 @@ use adkos_wire::MAX_MESSAGE;
 
 use super::{Error, protocol};
 
-/// The key Ctrl+C sends, which stops the program that holds the console.
-pub const STOP: u8 = 3;
-
 /// Sends `key`, waiting while the channel is full.
 pub fn send(channel: u64, key: u8) -> Result<(), Error> {
     protocol::send_waiting(channel, |bytes, handles| {

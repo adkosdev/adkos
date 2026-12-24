@@ -32,7 +32,7 @@ mod boot_log;
 mod editor;
 mod font;
 
-pub use ahead::{Ahead, MAX_AHEAD};
+pub use ahead::{Ahead, MAX_AHEAD, STOP};
 pub use boot_log::BootLog;
 pub use editor::{Editor, HISTORY, MAX_LINE};
 

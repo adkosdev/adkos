@@ -9,6 +9,8 @@ extern crate std;
 
 use std::vec::Vec;
 
+use zeroize::Zeroize;
+
 use super::{
     Ahead, Cell, DEFAULT, Editor, Grid, MAX_AHEAD, MAX_COLUMNS, MAX_LINE, MAX_ROWS, MAX_VALUES,
     Screen,
@@ -137,30 +139,41 @@ fn an_edited_line_stops_at_max_line() {
     assert_eq!(editor.line(), b"c");
 }
 
-/// The keys `ahead` still holds, in order.
-fn taken(ahead: &mut Ahead) -> Vec<u8> {
-    core::iter::from_fn(|| ahead.take()).collect()
+/// The keys read from `ahead` until `later`, those typed once the program
+/// ended, runs out.
+fn read(ahead: &mut Ahead, later: &[u8]) -> Vec<u8> {
+    let mut later = later.iter().copied();
+    core::iter::from_fn(|| ahead.next_key(|| later.next().ok_or(())).ok())
+        .take(3 * MAX_AHEAD)
+        .collect()
+}
+
+fn keep(ahead: &mut Ahead, keys: &[u8]) {
+    assert!(!keys.iter().any(|&key| ahead.stops(key)));
 }
 
 #[test]
 fn keys_typed_ahead_stop_at_max_ahead() {
     let millions: usize = if cfg!(miri) { 10_000 } else { 1_000_000 };
     let mut ahead = Ahead::new();
-    let line = |key: u8| (1..MAX_AHEAD).map(move |_| key).chain(*b"\n");
-    line(b'a').for_each(|key| ahead.push(key));
-    assert!(taken(&mut ahead).into_iter().eq(line(b'a')));
+    let mut full = std::vec![b'a'; MAX_AHEAD];
+    full[MAX_AHEAD - 1] = b'\n';
+    keep(&mut ahead, &full);
+    assert_eq!(read(&mut ahead, b"ls"), [&full[..], b"ls"].concat());
     for count in [MAX_AHEAD, 10 * MAX_AHEAD, millions] {
-        b"one\n".iter().for_each(|&key| ahead.push(key));
-        (0..count).for_each(|_| ahead.push(b'x'));
-        assert!(ahead.skips(b'x'), "{count}");
-        b"\ntwo\n".iter().for_each(|&key| ahead.push(key));
-        assert_eq!(taken(&mut ahead), b"one\ntwo\n", "{count}");
-        assert!(!ahead.skips(b'x'), "{count}");
+        let long = std::vec![b'x'; count];
+        keep(&mut ahead, b"one\n");
+        keep(&mut ahead, &long);
+        assert_eq!(read(&mut ahead, b"xx\nls\n"), b"one\nls\n", "{count}");
+        keep(&mut ahead, b"one\n");
+        keep(&mut ahead, &long);
+        keep(&mut ahead, b"\ntwo\n");
+        assert_eq!(read(&mut ahead, b"ls\n"), b"one\ntwo\nls\n", "{count}");
     }
-    (0..MAX_AHEAD).for_each(|_| ahead.push(b'x'));
-    b"\nls\n".iter().for_each(|&key| ahead.push(key));
-    assert_eq!(taken(&mut ahead), b"ls\n");
-    (0..=MAX_AHEAD).for_each(|_| ahead.push(b'x'));
-    ahead.clear();
-    assert!(!ahead.skips(b'x'));
+    keep(&mut ahead, &[b'x'; MAX_AHEAD]);
+    keep(&mut ahead, b"\nls\n");
+    assert_eq!(read(&mut ahead, b""), b"ls\n");
+    keep(&mut ahead, &[b'x'; MAX_AHEAD + 1]);
+    ahead.zeroize();
+    assert_eq!(read(&mut ahead, b"ls"), b"ls");
 }

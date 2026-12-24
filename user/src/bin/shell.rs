@@ -14,7 +14,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_console::{Ahead, Editor, MAX_LINE, printable};
+use adkos_console::{Ahead, Editor, MAX_LINE, STOP, printable};
 use adkos_crypto::Secret;
 use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
@@ -74,7 +74,7 @@ fn wiped_reply() -> Secret<[u8; MAX_MESSAGE]> {
 }
 
 struct Console {
-    ahead: Ahead,
+    ahead: Secret<Ahead>,
     line: [u8; 2 * LINE],
     len: usize,
     cut: bool,
@@ -97,39 +97,10 @@ impl Write for Console {
 }
 
 impl Console {
-    /// The next key: one typed while a program ran, or the next one to come.
-    fn key(&mut self) -> Result<u8, Error> {
-        if let Some(key) = self.ahead.take() {
-            return Ok(key);
-        }
-        loop {
-            let key = input::receive(INPUT)?;
-            if !self.ahead.skips(key) {
-                return Ok(key);
-            }
-        }
-    }
-
-    /// Whether the key waiting stops the running program, which forgets the
-    /// keys typed before it; any other is kept for the next line. Without
-    /// the keys nothing else could stop the program, so losing them does.
-    fn stops(&mut self) -> bool {
-        match input::receive(INPUT) {
-            Ok(input::STOP) | Err(_) => {
-                self.ahead.clear();
-                true
-            }
-            Ok(key) => {
-                self.ahead.push(key);
-                false
-            }
-        }
-    }
-
     /// Drops the keys already typed, so that a confirmation reads only what
     /// is typed after it is asked.
     fn drop_pending(&mut self) -> Result<(), Error> {
-        self.ahead.clear();
+        self.ahead.expose_mut().zeroize();
         input::drop_pending(INPUT)
     }
 
@@ -1011,6 +982,7 @@ fn read(path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault> {
 }
 
 /// Runs a program in the foreground until it ends, or until Ctrl+C kills it.
+/// Without the keys nothing else could stop it, so losing them does.
 fn run(
     launched: &Launch<'_>,
     unlocked: &Unlocked,
@@ -1047,7 +1019,11 @@ fn run(
     let ended = loop {
         match wait_any(&[child.process, INPUT, child.channel], FOREVER) {
             Ok(0) => break child.ended(reply),
-            Ok(1) => stopped = (console.stops() && child.kill().is_ok()) || stopped,
+            Ok(1) => {
+                let key = input::receive(INPUT).unwrap_or(STOP);
+                stopped =
+                    (console.ahead.expose_mut().stops(key) && child.kill().is_ok()) || stopped;
+            }
             Ok(_) => serve_child(
                 child.channel,
                 (launched.grant, user_session),
@@ -2099,7 +2075,7 @@ fn not_followed(error: adkos_shell::Error, part: &str, console: &mut Console) ->
 /// the disk and the accounts stay closed.
 fn main(mode: u64) -> u64 {
     let mut console = Console {
-        ahead: Ahead::new(),
+        ahead: Secret::new(Ahead::new()),
         line: [0; 2 * LINE],
         len: 0,
         cut: false,
@@ -2163,7 +2139,11 @@ fn log(line: fmt::Arguments<'_>) -> fmt::Result {
 fn edit(console: &mut Console, editor: &mut Editor, shown: bool) -> Option<()> {
     let mut echo = Secret::new(Vec::with_capacity(4 * LINE));
     loop {
-        let key = console.key().ok()?;
+        let key = console
+            .ahead
+            .expose_mut()
+            .next_key(|| input::receive(INPUT))
+            .ok()?;
         echo.expose_mut().clear();
         let done = editor.key(key, &mut |bytes| {
             if shown {

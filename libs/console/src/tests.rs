@@ -3,7 +3,7 @@ extern crate std;
 use std::vec::Vec;
 
 use super::{
-    Ahead, BACKGROUND, BootLog, Cell, DEFAULT, Grid, HEIGHT, LEVELS, MARGIN, PALETTE, Screen,
+    Ahead, BACKGROUND, BootLog, Cell, DEFAULT, Grid, HEIGHT, LEVELS, MARGIN, PALETTE, STOP, Screen,
     WIDTH, coverage, font, glyph, mix, printable,
 };
 
@@ -558,14 +558,18 @@ fn a_boot_log_needs_two_rows_of_a_character() {
 }
 
 #[test]
-fn keys_typed_ahead_come_out_in_order_and_are_forgotten_when_cleared() {
+fn keys_typed_while_a_program_runs_come_first_and_ctrl_c_forgets_them() {
     let mut ahead = Ahead::default();
-    b"ab".iter().for_each(|&key| ahead.push(key));
-    assert_eq!(ahead.take(), Some(b'a'));
-    ahead.push(b'c');
-    assert_eq!([ahead.take(), ahead.take()], [Some(b'b'), Some(b'c')]);
-    assert_eq!(ahead.take(), None);
-    ahead.push(b'd');
-    ahead.clear();
-    assert_eq!(ahead.take(), None);
+    assert!(!ahead.stops(b'a') && !ahead.stops(b'b'));
+    let next = |ahead: &mut Ahead| {
+        let mut later = Some(b'z');
+        ahead.next_key(|| later.take().ok_or("closed"))
+    };
+    assert_eq!(next(&mut ahead), Ok(b'a'));
+    assert!(!ahead.stops(b'c'));
+    let keys = [(); 3].map(|()| next(&mut ahead));
+    assert_eq!(keys, [Ok(b'b'), Ok(b'c'), Ok(b'z')]);
+    assert!(!ahead.stops(b'd') && ahead.stops(STOP));
+    assert_eq!(next(&mut ahead), Ok(b'z'));
+    assert_eq!(ahead.next_key(|| Err("closed")), Err("closed"));
 }

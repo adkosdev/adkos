@@ -1,18 +1,19 @@
 //! Keys typed while a program holds the console.
 //!
-//! Attack: `limits.rs::keys_typed_ahead_stop_at_max_ahead`, more keys than
-//! it keeps
+//! Attack: `mutants libs/console/src/ahead.rs`
 
 use zeroize::Zeroize;
 
-use crate::MAX_LINE;
+/// The most keys [`Ahead`] keeps, enters included: three full
+/// lines fit.
+pub const MAX_AHEAD: usize = 640;
 
-/// The most keys [`Ahead`] keeps: four full lines.
-pub const MAX_AHEAD: usize = 4 * MAX_LINE;
+/// What Ctrl+C sends, which stops the program that holds the console.
+pub const STOP: u8 = 3;
 
 /// Keys kept in the order they were typed, for the lines read after the
-/// program ends. They may hold a password, so a key is wiped once taken and
-/// the rest when dropped.
+/// program ends. They may hold a password, so a key is wiped once taken, and
+/// a program keeps this in a `Secret`, which wipes the rest when dropped.
 #[expect(
     missing_debug_implementations,
     reason = "it holds typed passwords, which are never printed"
@@ -21,12 +22,6 @@ pub struct Ahead {
     keys: [u8; MAX_AHEAD],
     len: usize,
     cut: bool,
-}
-
-impl Drop for Ahead {
-    fn drop(&mut self) {
-        self.clear();
-    }
 }
 
 impl Default for Ahead {
@@ -45,9 +40,35 @@ impl Ahead {
         }
     }
 
+    /// Whether `key`, typed while a program runs, stops it, which forgets
+    /// the keys typed before; any other is kept for the next line.
+    pub fn stops(&mut self, key: u8) -> bool {
+        let stops = key == STOP;
+        if stops {
+            self.zeroize();
+        } else {
+            self.push(key);
+        }
+        stops
+    }
+
+    /// The next key: the first one kept, or else one that `receive` waits
+    /// for.
+    pub fn next_key<E>(&mut self, mut receive: impl FnMut() -> Result<u8, E>) -> Result<u8, E> {
+        if let Some(key) = self.take() {
+            return Ok(key);
+        }
+        loop {
+            let key = receive()?;
+            if !self.skips(key) {
+                return Ok(key);
+            }
+        }
+    }
+
     /// Keeps `key` after the others. When [`MAX_AHEAD`] wait, the line it
     /// belongs to is dropped whole, up to its enter.
-    pub fn push(&mut self, key: u8) {
+    fn push(&mut self, key: u8) {
         if self.skips(key) {
             return;
         }
@@ -65,24 +86,26 @@ impl Ahead {
         self.cut = key != b'\n';
     }
 
-    /// Whether `key` ends or continues a line already dropped, for the keys
-    /// that come once the kept ones are taken.
-    pub const fn skips(&mut self, key: u8) -> bool {
+    /// Whether `key` ends or continues a line already dropped.
+    const fn skips(&mut self, key: u8) -> bool {
         let skipped = self.cut;
         self.cut = skipped && key != b'\n';
         skipped
     }
 
     /// Takes the key typed first.
-    pub fn take(&mut self) -> Option<u8> {
+    fn take(&mut self) -> Option<u8> {
         self.len = self.len.checked_sub(1)?;
-        let key = core::mem::take(&mut self.keys[0]);
+        let [first, ..] = &mut self.keys;
+        let key = core::mem::take(first);
         self.keys.rotate_left(1);
         Some(key)
     }
+}
 
-    /// Forgets every key.
-    pub fn clear(&mut self) {
+/// Forgets every key.
+impl Zeroize for Ahead {
+    fn zeroize(&mut self) {
         self.keys.zeroize();
         self.len = 0;
         self.cut = false;
