@@ -54,8 +54,8 @@ impl Marks {
     /// The marks of `machine`, a name of the machine and its board, with
     /// the values of its PCRs 0 to 7, under `salt`.
     #[must_use]
-    pub fn new(salt: [u8; MARK], machine: &[u8], pcrs: &BootPcrs) -> Self {
-        let [_, _, _, _, pcr4, _, _, pcr7] = pcrs;
+    pub fn new(salt: [u8; MARK], machine: &[u8], values: &BootPcrs) -> Self {
+        let [_, _, _, _, pcr4, _, _, pcr7] = values;
         let tag = |label: &[u8], value: &[u8]| {
             let mut tag = [0; MARK];
             copy_into(&mut tag, &hmac(&salt, &[label, value]));
