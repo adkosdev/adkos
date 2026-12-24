@@ -71,16 +71,15 @@ off, the advice holds once the line before it says the enrolment is staged
 (`users secure boot staged`). Other keys change PCR 7, so the TPM keeps the
 machine secret and the disk opens with its recovery code alone; the check
 needs no secret of the TPM. It gives the advice only when following it enrols
-the machine's key: the staging partition authenticates under the volume's key
-and holds the key the volume header names, for the loader that runs.
-Otherwise, or when the TPM or the event log does not show which keys the
-firmware used, the boot says why (`secure boot unverified reason=...`) and
-gives no advice, so neither a damaged staging partition nor a failing TPM can
-talk the owner into clearing the keys. After `another key staged` (a new TPM
-made a new key) or `loader changed`, one boot with Secure Boot off, under the
-seal, stages the enrolment again. A boot under the machine's
-own key says only that (`users secure boot on own key`), which is worth as much
-as `files`: it holds the volume key and serves the header and the partition.
+the machine's key: this TPM still holds it, and the staging partition
+authenticates under the volume's key, is whole and holds the key the volume
+header names, for the loader that runs. Otherwise, or when the TPM or the
+event log does not show which keys the firmware used, the boot says why
+(`secure boot unverified reason=...`) and gives no advice, so neither a
+damaged staging partition nor a failing TPM can talk the owner into clearing
+the keys. A boot under the machine's own key says only that (`users secure
+boot on own key`), which is worth as much as `files`: it holds the volume key
+and serves the header and the partition.
 
 1. On every boot with Secure Boot off, `users` keeps ready, in a staging
    partition the loader can read: a signed copy of the loader, and signed
