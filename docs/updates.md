@@ -102,8 +102,8 @@ list that already exists.
   target directory, the paths of the checkout and of Cargo's home are
   rewritten to `/adkos` and `/cargo` and the toolchain's `rust-src` to
   `/rustc/<commit>`, and the loader is linked with no time stamp and no debug
-  file. It refuses a checkout with changes, a Cargo configuration from
-  outside the checkout, and a `rustc` built from another commit than the
+  file. It refuses a checkout with changes, a Cargo configuration that git
+  does not track, and a `rustc` built from another commit than the
   pinned release's. Two checkouts of one commit at different paths
   build the same bytes. `cargo xtask reproduce`, run every night, builds it
   here and in a second checkout at another path and fails unless the bytes

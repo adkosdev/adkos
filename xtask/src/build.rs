@@ -429,7 +429,7 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
 /// directory, the paths of the checkout and of Cargo's home are rewritten to
 /// `/adkos` and `/cargo`, and the loader is linked with no time stamp and no
 /// debug file. It refuses to build from a checkout with changes, outside
-/// git, under a Cargo configuration from outside the checkout, or with a
+/// git, under a Cargo configuration git does not track, or with a
 /// compiler other than the pinned one. Returns the paths of the payload's
 /// files, relative to it.
 pub fn payload(root_public: &Path, payload: &Path) -> Result<Vec<&'static str>> {
@@ -506,27 +506,45 @@ fn cargo_home() -> Result<PathBuf> {
     }
 }
 
-/// Fails if a Cargo configuration file that is not the checkout's own, in
-/// `cargo_home` or in a `.cargo/` above the checkout, could change the build.
+/// Fails if a Cargo configuration file that is not the checkout's own could
+/// change the build.
 fn outside_configs_absent(cargo_home: &Path) -> Result {
-    let workspace = workspace();
-    let above = workspace
-        .ancestors()
-        .skip(1)
-        .map(|directory| directory.join(".cargo"));
-    for directory in std::iter::once(cargo_home.to_path_buf()).chain(above) {
-        for name in ["config", "config.toml"] {
-            let file = directory.join(name);
-            if file.exists() {
-                return Err(format!(
-                    "{} could change a release build; move it away to build one",
-                    file.display()
-                )
-                .into());
-            }
-        }
+    match outside_configs(cargo_home, &workspace()).find(|file| file.exists()) {
+        Some(file) => Err(format!(
+            "{} could change a release build; move it away to build one",
+            file.display()
+        )
+        .into()),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// Every place where Cargo, run in `workspace`, reads a configuration file,
+/// other than the `.cargo/config.toml` git tracks: `cargo_home`, each
+/// `.cargo/` above the checkout, and the `.cargo/config` that Cargo prefers
+/// to the tracked file.
+fn outside_configs(cargo_home: &Path, workspace: &Path) -> impl Iterator<Item = PathBuf> {
+    let tracked = workspace.join(".cargo/config.toml");
+    let directories = workspace.ancestors().map(|above| above.join(".cargo"));
+    std::iter::once(cargo_home.to_path_buf())
+        .chain(directories)
+        .flat_map(|directory| ["config", "config.toml"].map(|name| directory.join(name)))
+        .filter(move |file| *file != tracked)
+}
+
+#[test]
+fn only_the_tracked_cargo_configuration_is_the_checkouts_own() {
+    let files: Vec<PathBuf> = outside_configs(Path::new("/home"), Path::new("/a/b")).collect();
+    let expected = [
+        "/home/config",
+        "/home/config.toml",
+        "/a/b/.cargo/config",
+        "/a/.cargo/config",
+        "/a/.cargo/config.toml",
+        "/.cargo/config",
+        "/.cargo/config.toml",
+    ];
+    assert_eq!(files, expected.map(PathBuf::from));
 }
 
 /// `--remap-path-prefix` for the paths that differ from one machine to the
