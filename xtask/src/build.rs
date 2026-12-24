@@ -76,6 +76,9 @@ fn an_image_that_ships_holds_no_program_only_the_scenarios_run() {
 
 /// Programs only the boot scenarios run, left out of an image that ships.
 const SCENARIO_PROGRAMS: &[&str] = &["shout", "fetch", "crowd", "echo"];
+/// The ciphers and hashes of an image: the kernel saves no vector state.
+pub const SOFTWARE_CIPHERS: &str =
+    "--cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg aes_force_soft";
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
     --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg aes_force_soft";
 

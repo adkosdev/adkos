@@ -465,8 +465,9 @@ fn dependency_checks() -> Result {
     Err(failed.join("\n").into())
 }
 
-/// Runs the host unit tests, and the kernel's again as built for the boot
-/// scenarios, so that what that build changes is tested too.
+/// Runs the host unit tests, the kernel's again as built for the boot
+/// scenarios, and those that look at the stack a call left again as built for
+/// an image, so that what those builds change is tested too.
 fn host_tests() -> Result {
     let mut host = build::cargo();
     host.arg("test").args(
@@ -483,7 +484,12 @@ fn host_tests() -> Result {
         "--features",
         "scenarios",
     ]);
-    run(&mut scenario_kernel)
+    run(&mut scenario_kernel)?;
+    run(build::cargo()
+        .env("RUSTFLAGS", build::SOFTWARE_CIPHERS)
+        .env("CARGO_TARGET_DIR", "target/wiped-stack")
+        .args(["test", "--release", "--test", "wiped_stack"])
+        .args(["--package", "adkos-kernel", "--package", "adkos-crypto"]))
 }
 
 fn test(profile: Profile) -> Result {
@@ -890,8 +896,7 @@ const SANITIZERS: &[&str] = &["thread", "address"];
 /// data, so leaks are not checked. `xtask` is left out: it is build tooling
 /// that runs rustfmt and QEMU, not adkos code. So are, by
 /// `cfg(adkos_sanitized)`, the tests that look at the stack a call left:
-/// instrumented code takes more of it than the build that ships, so more than
-/// is wiped.
+/// instrumented code leaves more on it than the build that ships.
 fn sanitize() -> Result {
     let toolchain = nightly_toolchain();
     for sanitizer in SANITIZERS {
