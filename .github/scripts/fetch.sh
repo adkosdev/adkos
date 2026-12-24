@@ -12,6 +12,11 @@ case $#:${1-} in
         exit 2
         ;;
 esac
+# `cargo deny fetch` keeps the index entries it finds, so with an index from
+# an older cache a version yanked since then would pass.
+if [ "${1-}" = advisories ]; then
+    rm -rf "${CARGO_HOME:-$HOME/.cargo}/registry/index"
+fi
 for workspace in . fuzz loom; do
     "$(dirname "$0")/retry.sh" cargo fetch --locked --manifest-path "$workspace/Cargo.toml"
     if [ "${1-}" = advisories ]; then

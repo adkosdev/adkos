@@ -1,4 +1,3 @@
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! TPM 2.0 commands and responses for sealing the machine secret to the
 //! measured boot. The secret is released through a policy session salted with
 //! an ECDH share against the storage primary key, so it crosses the bus
@@ -19,6 +18,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use adkos_bytes::be;
 use adkos_crypto::Secret;
 
 const NO_SESSIONS: u16 = 0x8001;
@@ -435,7 +435,7 @@ pub fn boot_record(hash: Hash, manager: &[u8], secure: &[u8]) -> Vec<u8> {
 #[must_use]
 pub fn recorded_manager(record: &[u8]) -> Option<(Hash, &[u8])> {
     let (id, values) = record.split_first_chunk::<2>()?;
-    let hash = Hash::from_id(u16::from_be_bytes(*id))?;
+    let hash = Hash::from_id(be::u16(*id))?;
     let (manager, secure) = values.split_at_checked(hash.size())?;
     (secure.len() == hash.size()).then_some((hash, manager))
 }
@@ -707,7 +707,7 @@ pub fn names_signing_key(key_name: &[u8], modulus: &[u8; MODULUS]) -> bool {
 fn name_hash(key_name: &[u8]) -> Option<Hash> {
     key_name
         .first_chunk()
-        .and_then(|id| Hash::from_id(u16::from_be_bytes(*id)))
+        .and_then(|id| Hash::from_id(be::u16(*id)))
 }
 
 /// `TPM2_EvictControl` with the owner hierarchy's empty password: makes the
@@ -1018,7 +1018,7 @@ pub fn release_name(writer: &[u8], written: bool) -> Vec<u8> {
 /// The name of the index `public` once written, with `TPMA_NV_WRITTEN` set.
 fn written_name(mut public: Vec<u8>) -> Vec<u8> {
     if let Some(attributes) = public.get_mut(6..).and_then(<[u8]>::first_chunk_mut) {
-        *attributes = (u32::from_be_bytes(*attributes) | WRITTEN).to_be_bytes();
+        *attributes = (be::u32(*attributes) | WRITTEN).to_be_bytes();
     }
     name(Hash::Sha256, &public)
 }
@@ -1221,15 +1221,15 @@ impl<'a> Reader<'a> {
     }
 
     fn u8(&mut self) -> Option<u8> {
-        self.array().map(u8::from_be_bytes)
+        self.array().map(|[byte]| byte)
     }
 
     fn u16(&mut self) -> Option<u16> {
-        self.array().map(u16::from_be_bytes)
+        self.array().map(be::u16)
     }
 
     fn u32(&mut self) -> Option<u32> {
-        self.array().map(u32::from_be_bytes)
+        self.array().map(be::u32)
     }
 
     fn sized(&mut self) -> Option<&'a [u8]> {
@@ -1727,14 +1727,14 @@ fn index_is(response: &[u8], expected: &[u8]) -> Result<bool, u32> {
     let Some(attributes) = public.get_mut(6..).and_then(<[u8]>::first_chunk_mut) else {
         return Ok(false);
     };
-    *attributes = (u32::from_be_bytes(*attributes) & !WRITTEN).to_be_bytes();
+    *attributes = (be::u32(*attributes) & !WRITTEN).to_be_bytes();
     Ok(public == expected)
 }
 
 /// The boot counter's value, once the response HMAC of `session` proves it
 /// came from the TPM.
 pub fn counter_value(response: &[u8], session: &Session, nonce: &[u8]) -> Result<u64, u32> {
-    nv_bytes(response, session, nonce).map(u64::from_be_bytes)
+    nv_bytes(response, session, nonce).map(be::u64)
 }
 
 /// The `N` bytes an `NV_Read` answered, once the response HMAC of `session`
@@ -1811,7 +1811,7 @@ fn split_release(values: [u8; 16]) -> Result<(u64, u64), u32> {
     let ([version, floor], []) = values.as_chunks::<8>() else {
         return Err(MALFORMED);
     };
-    Ok((u64::from_be_bytes(*version), u64::from_be_bytes(*floor)))
+    Ok((be::u64(*version), be::u64(*floor)))
 }
 
 pub mod certificate;

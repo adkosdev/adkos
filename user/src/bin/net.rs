@@ -1,7 +1,6 @@
 //! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
 //! card answers
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
@@ -12,6 +11,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::{self, Display, Write};
 
+use adkos_bytes::{Fields, le};
 use adkos_net::{
     Address, DATAGRAM, Event, FRAME, Limit, Mac, Owner, Stack,
     dns::{self, Answer, LONGEST},
@@ -19,11 +19,12 @@ use adkos_net::{
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Patience, Text, clock, close, deadline,
+    CHANNEL_DEPTH, Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Patience, SERVICE_MESSAGES, Text, clock,
+    close, deadline,
     driver::{self, Step},
     entropy,
     lane::{self, Bell, Lane},
-    pause, protocol, receive, send,
+    pause, protocol, receive, release, send,
     virtio::{DEVICE_WRITES, Device, Queue},
     wait_any, write, yield_now,
 };
@@ -38,9 +39,11 @@ const FIXED: [u64; 2] = [3, 4];
 const CONFIG: u64 = 5;
 /// Programs served at once besides the fixed clients; past it, a new one is
 /// refused. Each maps its lane, so it stays below the mappings a process may
-/// hold.
-const LENT_CLIENTS: usize = 16;
+/// hold, and all of them, reading none of their answers, leave the messages
+/// that answer the fixed clients.
+const LENT_CLIENTS: usize = 14;
 const _: () = assert!(LENT_CLIENTS < MAX_MAPPINGS);
+const _: () = assert!((LENT_CLIENTS + FIXED.len()) * CHANNEL_DEPTH <= SERVICE_MESSAGES);
 const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
@@ -243,9 +246,9 @@ struct Pool {
 impl Pool {
     fn next(&mut self) -> Result<u32, Error> {
         loop {
-            if let Some(word) = self.bytes.get(self.used..).and_then(<[u8]>::first_chunk) {
+            if let Some(word) = Fields::new(&self.bytes).u32_le(self.used) {
                 self.used = self.used.saturating_add(4);
-                return Ok(u32::from_le_bytes(*word));
+                return Ok(word);
             }
             entropy(&mut self.bytes)?;
             self.used = 0;
@@ -275,6 +278,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             pending: None,
             lane: None,
             session: protocol::Session::default(),
+            heard: false,
         })
         .collect();
     let mut issued = SHELL;
@@ -423,6 +427,23 @@ struct Client {
     pending: Option<Deferred>,
     lane: Option<Lane>,
     session: protocol::Session,
+    /// Whether it sent anything `net` took, which may have left it answers
+    /// to read.
+    heard: bool,
+}
+
+impl Client {
+    /// What a message `net` cannot take does. A lent client that was sent
+    /// nothing yet ends. One that may hold unread answers stays, and counts
+    /// against [`LENT_CLIENTS`], until it closes its end: those answers are
+    /// charged to `net` as long as it does not.
+    fn refused(&self) -> Served {
+        if usize::from(self.owner) < FIXED.len() || self.heard {
+            Served::Busy
+        } else {
+            Served::Ended
+        }
+    }
 }
 
 enum Served {
@@ -449,7 +470,8 @@ fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
 /// Adds a client on `channel` that `owner` lends `limit` to, or closes the
 /// channel and refuses when [`LENT_CLIENTS`] are served already. The main
 /// loop serves the newest clients first, so lent clients whose channel closed
-/// are gone before an `open` from the shell, served after them, counts them.
+/// with nothing queued are gone before an `open` from the shell, served after
+/// them, counts them; one that left questions queued goes after the last.
 fn open(
     clients: &mut Vec<Client>,
     net: &mut Net<'_>,
@@ -473,6 +495,7 @@ fn open(
         pending: None,
         lane: None,
         session: protocol::Session::default(),
+        heard: false,
     });
     Ok(Outcome::Done)
 }
@@ -499,10 +522,9 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         Ok(received) => received,
         Err(Error::WouldBlock) => return Served::Idle,
         Err(Error::PeerClosed | Error::BadHandle | Error::WrongObject) => return Served::Ended,
-        Err(_) if usize::from(owner) >= FIXED.len() => return Served::Ended,
         Err(_) => {
             clients[index].pending = None;
-            return Served::Busy;
+            return clients[index].refused();
         }
     };
     let mut taken = [0; lane::MESSAGE];
@@ -516,8 +538,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
                     clients[index].lane = Some(lane);
                     Served::Busy
                 }
-                Err(_) if usize::from(clients[index].owner) >= FIXED.len() => Served::Ended,
-                Err(_) => Served::Busy,
+                Err(_) => clients[index].refused(),
             };
         }
         Some(Bell::Kick) => match clients[index].lane.as_ref() {
@@ -527,6 +548,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         Some(Bell::Open(_)) => (None, false),
         None => (Some(message), false),
     };
+    clients[index].heard = true;
     let decoded = bytes
         .and_then(|bytes| Header::decode(bytes).ok())
         .filter(|(header, _)| header.protocol == socket::PROTOCOL && header.kind == Kind::Request);
@@ -568,7 +590,11 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     *net.wanted = *net.wanted || !matches!(request, Request::Open(_) | Request::Network(_));
     let mut data = [0; socket::MAX_DATA];
     let answer = match request {
-        Request::Open(asked) => open(clients, net, owner, &asked),
+        Request::Open(asked) if owner == SHELL => open(clients, net, owner, &asked),
+        Request::Open(asked) => {
+            release(asked.channel.raw());
+            Err(Failure::Refused)
+        }
         Request::Network(_) => Err(Failure::Refused),
         request if patience(&request) > 0 => {
             match Deferred::new(header, body, carried, patience(&request)) {
@@ -736,7 +762,7 @@ impl Resolver {
                 self.next
             });
         let [low, high, ..] = pool.next().ok()?.to_le_bytes();
-        let id = u16::from_le_bytes([low, high]);
+        let id = le::u16([low, high]);
         #[expect(
             clippy::indexing_slicing,
             reason = "a valid name is at most LONGEST bytes, and the index comes from names or \

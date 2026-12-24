@@ -1,7 +1,6 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]

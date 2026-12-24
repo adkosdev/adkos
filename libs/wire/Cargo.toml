@@ -5,6 +5,9 @@ edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
 
+[dependencies]
+adkos-bytes.workspace = true
+
 [features]
 # Values built from fuzzer input, for fuzzing guided by the IDL.
 arbitrary = []

@@ -1,9 +1,6 @@
 //! Numbers are read from bytes only through `adkos-bytes`: `clippy.toml`
 //! refuses the raw `from_*_bytes` conversions, and this check refuses any way
-//! around that refusal except in the reader itself and in the crates of
-//! `NOT_YET_MOVED`. That list only shrinks: a crate leaves it when its reads
-//! move to the reader, an entry whose crate no longer reads the old way
-//! fails, and none joins it.
+//! around that refusal except in the reader itself.
 
 use std::fs;
 use std::path::Path;
@@ -21,34 +18,6 @@ const READER_NAMES: usize = 2;
 /// This check, which names the lint it guards.
 const THIS_CHECK: &str = "xtask/src/raw_bytes.rs";
 
-/// Crate roots still reading the old way, each allowing the lint for its
-/// whole crate.
-const NOT_YET_MOVED: &[&str] = &[
-    "boot/src/main.rs",
-    "core/src/main.rs",
-    "kernel/src/lib.rs",
-    "libs/acpi/src/lib.rs",
-    "libs/adkos/src/lib.rs",
-    "libs/bootinfo/src/lib.rs",
-    "libs/elf/src/lib.rs",
-    "libs/fs/src/lib.rs",
-    "libs/hid/src/lib.rs",
-    "libs/keys/src/lib.rs",
-    "libs/ring/src/lib.rs",
-    "libs/secure-boot/src/lib.rs",
-    "libs/serve/src/lib.rs",
-    "libs/sign/src/lib.rs",
-    "libs/tpm/src/lib.rs",
-    "libs/vault/src/lib.rs",
-    "libs/wire/src/lib.rs",
-    "user/src/bin/net.rs",
-    "user/src/bin/shell.rs",
-    "user/src/bin/stress.rs",
-    "user/src/bin/xhci.rs",
-    "user/src/lib.rs",
-    "xtask/src/main.rs",
-];
-
 /// Every directory clippy lints with the workspace's `clippy.toml`.
 const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "xtask"];
 
@@ -58,8 +27,6 @@ const LINT: &str = "disallowed_method";
 
 /// Lints that are not the rule's but switch it off with them.
 const GROUPS: &[&str] = &["clippy::style", "clippy::all", "warnings"];
-
-const RAW_CONVERSIONS: &[&str] = &["from_le_bytes", "from_be_bytes", "from_ne_bytes"];
 
 pub fn check(workspace: &Path) -> Result {
     let mut wrong = Vec::new();
@@ -72,18 +39,12 @@ pub fn check(workspace: &Path) -> Result {
             }
         }
     }
-    for root in NOT_YET_MOVED {
-        if !crate_reads_the_old_way(&workspace.join(root))? {
-            wrong.push(format!("{root} (moved: drop it from NOT_YET_MOVED)"));
-        }
-    }
     if wrong.is_empty() {
         return Ok(());
     }
     Err(format!(
-        "raw byte reads: {}; numbers are read through adkos-bytes, only {READER} \
-         (twice) and each crate root of NOT_YET_MOVED in {THIS_CHECK} (once) may \
-         name clippy::{LINT}s, and that list only shrinks",
+        "raw byte reads: {}; numbers are read through adkos-bytes, and only {READER} \
+         may name clippy::{LINT}s, twice",
         wrong.join(", ")
     )
     .into())
@@ -111,11 +72,7 @@ fn keeps_the_rule(path: &str, source: &str) -> bool {
     if path == THIS_CHECK {
         return true;
     }
-    let allowed = if path == READER {
-        READER_NAMES
-    } else {
-        usize::from(NOT_YET_MOVED.contains(&path))
-    };
+    let allowed = if path == READER { READER_NAMES } else { 0 };
     source.matches(LINT).count() == allowed && !allows_a_group(source)
 }
 
@@ -156,38 +113,18 @@ pub fn without_comments(source: &str) -> String {
     code
 }
 
-/// Whether the crate whose root is `root` still calls a raw conversion: in
-/// the root's own file for a binary, in its directory for a library.
-fn crate_reads_the_old_way(root: &Path) -> Result<bool> {
-    let is_binary = root.parent().is_some_and(|parent| parent.ends_with("bin"));
-    let files = if is_binary {
-        vec![root.to_path_buf()]
-    } else {
-        rust_files(root.parent().ok_or("a crate root has a directory")?)?
-    };
-    for file in files {
-        let source = fs::read_to_string(&file)?;
-        if RAW_CONVERSIONS.iter().any(|raw| source.contains(raw)) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_lint_may_be_named_only_where_it_is_allowed() {
-        let allowing = format!("#![allow(clippy::{LINT}s, reason = \"moving\")]");
-        assert!(keeps_the_rule("libs/acpi/src/lib.rs", &allowing));
-        assert!(!keeps_the_rule("libs/acpi/src/other.rs", &allowing));
-        let twice =
-            format!("{allowing}\nmacro_rules! m {{ () => {{ #[allow(clippy::{LINT})] }} }}");
-        assert!(!keeps_the_rule("libs/acpi/src/lib.rs", &twice));
+        let once = format!("#![allow(clippy::{LINT}s, reason = \"moving\")]");
+        assert!(!keeps_the_rule("libs/acpi/src/lib.rs", &once));
+        let twice = format!("{once}\nmacro_rules! m {{ () => {{ #[allow(clippy::{LINT})] }} }}");
         assert!(keeps_the_rule(READER, &twice));
-        assert!(!keeps_the_rule(READER, &format!("{twice}\n{allowing}")));
+        assert!(!keeps_the_rule(READER, &once));
+        assert!(!keeps_the_rule(READER, &format!("{twice}\n{once}")));
     }
 
     #[test]

@@ -4,6 +4,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_bytes::le;
+
 use super::*;
 use crate::KEY;
 
@@ -53,7 +55,7 @@ impl Store for Memory {
 impl Memory {
     fn failures(&self) -> Option<u32> {
         let bytes = self.read(&path("ana", "failures")).ok()?;
-        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+        Some(le::u32(bytes.try_into().ok()?))
     }
 }
 

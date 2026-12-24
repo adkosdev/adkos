@@ -4,7 +4,6 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 
 #[macro_use]
@@ -27,9 +26,10 @@ use adkos_abi::MAX_ALLOCATION_PAGES;
 use adkos_abi::map;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call,
-    display, pressure, process, queue, rights,
+    CHANNEL_DEPTH, Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota,
+    SERVICE_MESSAGES, VERSION, call, display, pressure, process, queue, rights,
 };
+use adkos_bytes::le;
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
@@ -415,7 +415,7 @@ pub fn pressure() -> Result<u64, Error> {
 pub fn pressure_level(handle: u64) -> Result<u64, Error> {
     let mut level = [0; 8];
     receive(handle, &mut level)?;
-    Ok(u64::from_le_bytes(level))
+    Ok(le::u64(level))
 }
 
 /// Copies bytes of a record (the boot log, the TPM event log, the loader or
@@ -442,7 +442,7 @@ pub fn read_record(handle: u64, offset: u64, buffer: &mut [u8]) -> Result<usize,
 pub fn blocked_dma(handle: u64) -> Result<Option<u64>, Error> {
     let mut bytes = [0; 8];
     let read = read_record(handle, 0, &mut bytes)?;
-    Ok((read == bytes.len()).then(|| u64::from_le_bytes(bytes)))
+    Ok((read == bytes.len()).then(|| le::u64(bytes)))
 }
 
 pub fn wait_any(handles: &[u64], deadline: u64) -> Result<usize, Error> {
@@ -619,11 +619,19 @@ impl Shared {
     }
 
     pub fn map(handle: u64) -> Result<Self, Error> {
+        Self::map_as(handle, map::MEMORY)
+    }
+
+    /// Maps memory a peer lent, which the peer cannot then take away: one
+    /// lent to read only, or for a time, is [`Error::AccessDenied`], as
+    /// using it would sooner or later end this program.
+    pub fn map_lent(handle: u64) -> Result<Self, Error> {
+        Self::map_as(handle, map::LENT)
+    }
+
+    fn map_as(handle: u64, kind: u64) -> Result<Self, Error> {
         let mut pages = 0_u64;
-        let address = checked(
-            call::MAP,
-            [handle, 0, (&raw mut pages).addr() as u64, map::MEMORY],
-        )?;
+        let address = checked(call::MAP, [handle, 0, (&raw mut pages).addr() as u64, kind])?;
         Ok(Self {
             base: core::ptr::with_exposed_provenance(
                 usize::try_from(address).map_err(|_| Error::BadAddress)?,
@@ -673,10 +681,7 @@ impl Shared {
                 .load(core::sync::atomic::Ordering::Relaxed)
                 .to_le_bytes();
             value[at % 4] = byte;
-            word.store(
-                u32::from_le_bytes(value),
-                core::sync::atomic::Ordering::Relaxed,
-            );
+            word.store(le::u32(value), core::sync::atomic::Ordering::Relaxed);
             written = written.saturating_add(1);
         }
         written

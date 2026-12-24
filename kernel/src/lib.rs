@@ -1,6 +1,5 @@
 //! Attack: pending AUD-4, the boot split from the self-test, then host tests
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![forbid(unsafe_code)]
@@ -711,7 +710,7 @@ const fn restarts(id: u32) -> u8 {
 const SERVICE: process::Quota = process::Quota {
     pages: 0,
     handles: 1024,
-    messages: 256,
+    messages: adkos_abi::SERVICE_MESSAGES as u64,
     programs: 64,
 };
 const PING: u32 = 5;

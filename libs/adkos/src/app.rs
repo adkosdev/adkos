@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
+use adkos_bytes::le;
 use adkos_wire::{Bytes, Text, Wire};
 
 use crate::{
@@ -167,7 +168,7 @@ impl Network {
     pub fn connect(&self, address: Address, port: u16) -> Result<Stream<'_>, Error> {
         let request = socket::Request::Connect(
             socket::ConnectRequest::default()
-                .with_address(u32::from_le_bytes(address))
+                .with_address(le::u32(address))
                 .with_port(port)
                 .with_patience(PATIENCE_MS),
         );

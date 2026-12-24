@@ -4,6 +4,7 @@ mod port;
 
 use adkos_acpi::PmTimer;
 use adkos_bootinfo::rate;
+use adkos_bytes::le;
 
 use crate::uefi::{PAGE_SIZE, Status};
 
@@ -174,7 +175,7 @@ pub fn random(firmware: Option<[u8; 32]>) -> Option<u64> {
     words[16..].copy_from_slice(&firmware.unwrap_or_default());
     let mut word = [0; 8];
     word.copy_from_slice(&adkos_sign::sha512(&words)[..8]);
-    Some(u64::from_le_bytes(word))
+    Some(le::u64(word))
 }
 
 fn hardware_seed() -> Option<u64> {

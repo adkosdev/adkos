@@ -1,4 +1,3 @@
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![forbid(unsafe_code)]
 #![allow(
     clippy::indexing_slicing,

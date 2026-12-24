@@ -116,6 +116,7 @@ test = false
 bench = false
 
 [dependencies]
+adkos-bytes.workspace = true
 adkos.workspace = true
 adkos-abi.workspace = true
 adkos-bootinfo.workspace = true

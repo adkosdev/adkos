@@ -1,3 +1,5 @@
+use adkos_bytes::be;
+
 use super::{HEADER, body, expected_len};
 
 /// A response's declared size is used only once checked: a header passes
@@ -12,7 +14,7 @@ fn the_declared_size_is_checked_before_use() {
         assert!(expected >= HEADER);
     }
     if let Ok(reader) = body(response) {
-        let declared = u32::from_be_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]);
+        let declared = be::u32([bytes[2], bytes[3], bytes[4], bytes[5]]);
         assert_eq!(declared as usize, len);
         assert_eq!(reader.0.len(), len - HEADER);
     }

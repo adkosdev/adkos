@@ -23,6 +23,7 @@
 use alloc::format;
 use alloc::vec::Vec;
 
+use adkos_bytes::Fields;
 use adkos_crypto::hmac;
 use adkos_protocols::block::{MAX_SECTORS, SECTOR};
 use adkos_secure_boot::replay::BOOT_PCRS;
@@ -303,9 +304,8 @@ fn read_record(disk: &mut impl Disk, sector: u64) -> Result<Option<(usize, [u8; 
     disk.transfer(false, sector, &mut header)
         .map_err(|_| Fault::Disk)?;
     let (magic, length) = header.split_at(MAGIC.len());
-    let length = length
-        .first_chunk()
-        .map(|bytes| u64::from_le_bytes(*bytes))
+    let length = Fields::new(length)
+        .u64_le(0)
         .and_then(|length| usize::try_from(length).ok())
         .filter(|&length| length <= MAX_TEXT);
     let fits = |length: usize| {

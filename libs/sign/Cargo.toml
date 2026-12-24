@@ -17,6 +17,7 @@ libcrux-sha2.workspace = true
 slh-dsa.workspace = true
 
 [dev-dependencies]
+adkos-bytes.workspace = true
 libcrux-sha3.workspace = true
 
 [lints]
