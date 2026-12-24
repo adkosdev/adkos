@@ -443,6 +443,17 @@ impl Clock {
             && self.second < 60;
         if valid { self } else { Self::UNKNOWN }
     }
+
+    /// The clock as one decimal number, `20261206140209` for
+    /// 2026-12-06 14:02:09.
+    #[must_use]
+    pub fn digits(self) -> u64 {
+        [self.month, self.day, self.hour, self.minute, self.second]
+            .into_iter()
+            .fold(u64::from(self.year), |digits, field| {
+                digits.saturating_mul(100).saturating_add(field.into())
+            })
+    }
 }
 
 impl fmt::Display for Clock {
@@ -1645,6 +1656,7 @@ mod tests {
         ] {
             assert_eq!(wrong.checked(), Clock::UNKNOWN);
         }
+        assert_eq!(clock.digits(), 20_260_131_235_959);
     }
 
     #[test]

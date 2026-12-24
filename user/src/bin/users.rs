@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use adkos_crypto::Secret;
 use adkos_gpt::installed::Mode;
 use adkos_protocols::account::Request;
-use adkos_secure_boot::{enrol, measured, staging};
+use adkos_secure_boot::{Time, enrol, measured, staging};
 use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement, genuine, manufacturers};
 use adkos_user::tpm::{self, PATIENCE};
 use adkos_user::{
@@ -1704,11 +1704,7 @@ impl Service {
     /// Stages what enrols the Secure Boot key whose blob and modulus are
     /// `key`, while Secure Boot is off, and tells the console how it went.
     fn stage_enrolment(&mut self, key: &(WriterKey, [u8; MODULUS])) {
-        let staged = self.enrolment(key).and_then(|payloads| {
-            let staging_key = self.staging_key.as_ref().ok_or("no staging key")?;
-            write_staging(&payloads, staging_key.expose())
-        });
-        match staged {
+        match self.staged_enrolment(key) {
             Ok(generation) => say(format_args!(
                 "users secure boot staged generation={generation}"
             )),
@@ -1718,8 +1714,34 @@ impl Service {
         }
     }
 
-    /// The payloads that enrol `key`, signed by the TPM, once Secure Boot
-    /// is off and the loader is the one the firmware measured. The event
+    /// The generation of the staging header that enrols `key`. A header that
+    /// does already is kept until the day after its stamp. Then the writes are
+    /// staged again, stamped now, without waiting until they are needed:
+    /// clearing the firmware's keys changes PCR 7, and the TPM then signs
+    /// nothing more, while a `db` left in place may carry a recent stamp.
+    fn staged_enrolment(&mut self, key: &(WriterKey, [u8; MODULUS])) -> Result<u32, Failure> {
+        if sys_field("sys/secureboot", "enabled") != Some(0) {
+            return Err("secure boot not off");
+        }
+        let staged = self
+            .staging_key
+            .as_ref()
+            .and_then(|staging_key| staged_time(staging_key.expose()).ok());
+        let kept = staged.as_ref().map(|(_, time)| *time);
+        let now = Time::of_enrolment(sys_field("sys/time", "boot"), kept);
+        let time = kept.filter(|kept| kept.same_day(now)).unwrap_or(now);
+        let payloads = self.enrolment(key, time)?;
+        if let Some((header, _)) =
+            staged.filter(|(header, _)| header.holds_all(&planned(&payloads)))
+        {
+            return Ok(header.generation);
+        }
+        let staging_key = self.staging_key.as_ref().ok_or("no staging key")?;
+        write_staging(&planned(&payloads), staging_key.expose())
+    }
+
+    /// The payloads that enrol `key`, stamped `time` and signed by the TPM,
+    /// once the loader is the one the firmware measured. The event
     /// log is only the loader's copy, but the key signs only after the TPM
     /// released the machine secret to this boot's PCR 4, so a log that
     /// names another loader cannot get that one signed. The gate on the
@@ -1728,15 +1750,13 @@ impl Service {
     fn enrolment(
         &mut self,
         (writer, modulus): &(WriterKey, [u8; MODULUS]),
+        time: Time,
     ) -> Result<Vec<(staging::Kind, Vec<u8>)>, Failure> {
         let (Ok(_), Some(tpm), Some(auth)) =
             (&self.machine, &mut self.tpm, self.signing_auth.as_ref())
         else {
             return Err("no key");
         };
-        if sys_field("sys/secureboot", "enabled") != Some(0) {
-            return Err("secure boot not off");
-        }
         let (loader, log) = measured_loader()?;
         let key = adkos_secure_boot::SecureBootKey::new(*modulus);
         let certificate = self.files.read(SIGNING_CERTIFICATE)?;
@@ -1744,9 +1764,11 @@ impl Service {
             .certificate_signature(&certificate)
             .ok_or("no certificate")?;
         let sign = |digest: &[u8; 32]| tpm.sign(writer, auth.expose(), digest);
-        enrol::payloads(&key, &certified, (&loader, &log), sign).map_err(|refusal| match refusal {
-            enrol::Refusal::Sign(failure) => failure,
-            enrol::Refusal::Unsignable => "loader unsignable",
+        enrol::payloads(&key, &certified, (&loader, &log), time, sign).map_err(|refusal| {
+            match refusal {
+                enrol::Refusal::Sign(failure) => failure,
+                enrol::Refusal::Unsignable => "loader unsignable",
+            }
         })
     }
 
@@ -3175,32 +3197,44 @@ fn open_staging() -> Result<(block::Client, u64, [[u8; staging::SECTOR]; 2]), Fa
 
 /// Writes `payloads` to the staging partition as `staging::stage` plans
 /// it, under `key`, payloads first and the header last, each followed by a
-/// flush, and answers the generation that holds them: the newest header
-/// authentic under `key`, unchanged, when it already does, as on every
-/// boot after the first with the same key and loader. A forged copy is
+/// flush, and answers the generation that holds them. A forged copy is
 /// passed over, so its generation cannot stop staging.
-fn write_staging(payloads: &[(staging::Kind, Vec<u8>)], key: &[u8]) -> Result<u32, Failure> {
+fn write_staging(payloads: &[(staging::Kind, &[u8])], key: &[u8]) -> Result<u32, Failure> {
     let (disk, len, [first, second]) = open_staging()?;
     let newest = staging::newest_authentic([&first, &second], len, key);
-    let planned: Vec<_> = payloads
-        .iter()
-        .map(|(kind, bytes)| (*kind, bytes.as_slice()))
-        .collect();
-    if let Some(newest) = newest.as_ref().filter(|newest| newest.holds_all(&planned)) {
-        return Ok(newest.generation);
-    }
-    let staged = staging::stage(newest.as_ref(), len, &planned, key).ok_or("staging refused")?;
-    for (entry, (_, payload)) in staged.entries.iter().zip(&planned) {
-        write_sectors(&disk, entry.offset, payload)?;
+    let staged = staging::stage(newest.as_ref(), len, payloads, key).ok_or("staging refused")?;
+    for (entry, (_, payload)) in staged.entries.iter().zip(payloads) {
+        if !disk.write_run(entry.offset / SECTOR_BYTES, payload) {
+            return Err("staging unwritable");
+        }
     }
     if !disk.flush() {
         return Err("staging unwritable");
     }
-    write_sectors(&disk, staged.header_offset, &staged.header)?;
-    if !disk.flush() {
+    if !(disk.write_run(staged.header_offset / SECTOR_BYTES, &staged.header) && disk.flush()) {
         return Err("staging unwritable");
     }
     Ok(staged.generation)
+}
+
+/// `payloads` as [`staging`] takes them.
+fn planned(payloads: &[(staging::Kind, Vec<u8>)]) -> Vec<(staging::Kind, &[u8])> {
+    payloads
+        .iter()
+        .map(|(kind, bytes)| (*kind, bytes.as_slice()))
+        .collect()
+}
+
+/// The newest staging header authentic under `key`, and the time stamp of the
+/// `PK` write it names.
+fn staged_time(key: &[u8]) -> Result<(staging::Header, Time), Failure> {
+    let (disk, len, [first, second]) = open_staging()?;
+    let header = staging::newest_authentic([&first, &second], len, key).ok_or("nothing staged")?;
+    let entry = header
+        .entry(staging::Kind::PlatformKey)
+        .ok_or("staging incomplete")?;
+    let time = enrol::written_time(&read_payload(&disk, entry)?).ok_or("staging damaged")?;
+    Ok((header, time))
 }
 
 /// The values of `db` and `KEK` that the newest staging header's writes
@@ -3234,15 +3268,8 @@ fn read_payload(disk: &block::Client, entry: &staging::Entry) -> Result<Vec<u8>,
         return Err("staging too large");
     }
     let mut bytes = alloc::vec![0; len.next_multiple_of(block::SECTOR)];
-    let first = entry.offset / SECTOR_BYTES;
-    let sectors = (first..).step_by(block::MAX_SECTORS);
-    for (chunk, sector) in bytes
-        .chunks_mut(block::MAX_SECTORS * block::SECTOR)
-        .zip(sectors)
-    {
-        if !disk.transfer(false, sector, chunk) {
-            return Err("staging unreadable");
-        }
+    if !disk.read_run(entry.offset / SECTOR_BYTES, &mut bytes) {
+        return Err("staging unreadable");
     }
     bytes.truncate(len);
     if entry.holds(&bytes) {
@@ -3250,24 +3277,6 @@ fn read_payload(disk: &block::Client, entry: &staging::Entry) -> Result<Vec<u8>,
     } else {
         Err("staging damaged")
     }
-}
-
-/// Writes `bytes` from the sector at byte `offset`, the last sector padded
-/// with zeros.
-fn write_sectors(disk: &block::Client, offset: u64, bytes: &[u8]) -> Result<(), Failure> {
-    let mut chunk = [0; block::MAX_SECTORS * block::SECTOR];
-    let mut sector = offset / SECTOR_BYTES;
-    for piece in bytes.chunks(chunk.len()) {
-        let used = piece.len().next_multiple_of(block::SECTOR);
-        let (data, padding) = chunk.split_at_mut(piece.len());
-        data.copy_from_slice(piece);
-        padding.fill(0);
-        if !disk.transfer(true, sector, chunk.get_mut(..used).unwrap_or_default()) {
-            return Err("staging unwritable");
-        }
-        sector = sector.saturating_add(block::MAX_SECTORS as u64);
-    }
-    Ok(())
 }
 
 /// The whole boot record on `handle`, refused past `limit` bytes.

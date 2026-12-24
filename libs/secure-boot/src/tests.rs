@@ -277,6 +277,43 @@ fn a_time_stamp_is_a_real_date() {
 }
 
 #[test]
+fn an_enrolment_is_stamped_by_a_sane_clock_and_never_before_2026() {
+    let earliest = Time::new(2026, 1, 1, 0, 0, 0).unwrap();
+    let stamp = |clock| Time::of_enrolment(Some(clock), None);
+    assert_eq!(stamp(20_261_207_160_509), time());
+    assert_eq!(
+        stamp(20_260_101_000_001),
+        Time::new(2026, 1, 1, 0, 0, 1).unwrap()
+    );
+    assert_eq!(Time::of_enrolment(None, None), earliest);
+    assert_eq!(Time::of_enrolment(None, Some(time())), time());
+    for (clock, kept) in [(20_261_207_160_508, true), (20_261_207_160_510, false)] {
+        let stamp = Time::of_enrolment(Some(clock), Some(time()));
+        assert_eq!(stamp == time(), kept, "{clock}");
+        assert!(stamp >= time(), "{clock}");
+    }
+    for unusable in [
+        0,
+        20_251_231_235_959,
+        20_261_307_160_509,
+        20_260_229_000_000,
+        100_000_101_000_000,
+        u64::MAX,
+    ] {
+        assert_eq!(stamp(unusable), earliest, "{unusable}");
+    }
+}
+
+#[test]
+fn stamps_of_the_same_date_share_a_day() {
+    let noon = |year, month, day| Time::new(year, month, day, 12, 0, 0).unwrap();
+    assert!(time().same_day(noon(2026, 12, 7)));
+    for other in [noon(2025, 12, 7), noon(2026, 11, 7), noon(2026, 12, 8)] {
+        assert!(!time().same_day(other));
+    }
+}
+
+#[test]
 fn an_update_signs_name_vendor_attributes_time_and_value() {
     let cases = [
         (
@@ -800,10 +837,16 @@ fn enrolment_signs_the_loader_then_db_kek_and_pk_in_that_order() {
     let rom = image_load(&[PCI, ROM_OFFSET]);
     let log = event_log_with(&[((2, DRIVER, &[(SHA256, 6)]), &rom)]);
     let mut digests = Vec::new();
-    let payloads = enrol::payloads(&key(), &[0x5a; RSA_SIZE], (&loader, &log), |digest| {
-        digests.push(*digest);
-        Ok::<_, ()>([0xa5; RSA_SIZE])
-    })
+    let payloads = enrol::payloads(
+        &key(),
+        &[0x5a; RSA_SIZE],
+        (&loader, &log),
+        time(),
+        |digest| {
+            digests.push(*digest);
+            Ok::<_, ()>([0xa5; RSA_SIZE])
+        },
+    )
     .unwrap();
     let kinds: Vec<_> = payloads.iter().map(|(kind, _)| *kind).collect();
     assert_eq!(
@@ -827,10 +870,16 @@ fn enrolment_signs_the_loader_then_db_kek_and_pk_in_that_order() {
 #[test]
 fn enrolment_stops_at_a_signing_failure_or_an_unsignable_loader() {
     let sign = |_: &[u8; 32]| Err::<[u8; RSA_SIZE], _>("tpm");
-    let refused = enrol::payloads(&key(), &[0; RSA_SIZE], (&unsigned_image(), &[]), sign);
+    let refused = enrol::payloads(
+        &key(),
+        &[0; RSA_SIZE],
+        (&unsigned_image(), &[]),
+        time(),
+        sign,
+    );
     assert_eq!(refused, Err(Refusal::Sign("tpm")));
     let sign = |_: &[u8; 32]| Ok::<_, ()>([0; RSA_SIZE]);
-    let refused = enrol::payloads(&key(), &[0; RSA_SIZE], (&image(), &[]), sign);
+    let refused = enrol::payloads(&key(), &[0; RSA_SIZE], (&image(), &[]), time(), sign);
     assert_eq!(refused, Err(Refusal::Unsignable));
 }
 
@@ -901,13 +950,18 @@ fn a_staged_copy_that_changes_the_loader_is_refused() {
 fn the_written_value_follows_the_time_and_certificate() {
     let update = Update {
         variable: Variable::PlatformKey,
-        time: crate::ENROLMENT_TIME,
+        time: time(),
         value: std::vec![1, 2, 3],
     };
     let write = key()
         .authenticated_update(&update, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
         .unwrap();
     assert_eq!(enrol::written_value(&write), Some(&[1, 2, 3][..]));
+    assert_eq!(enrol::written_time(&write), Some(time()));
+    assert_eq!(enrol::written_time(&write[..15]), None);
+    let mut zoned = write.clone();
+    zoned[12] = 1;
+    assert_eq!(enrol::written_time(&zoned), None);
     assert_eq!(enrol::written_value(&write[..17]), None);
 }
 

@@ -6,9 +6,7 @@
 use alloc::vec::Vec;
 
 use crate::staging::Kind;
-use crate::{
-    ENROLMENT_TIME, RSA_SIZE, SecureBootKey, Update, Variable, certificate_list, hash_list,
-};
+use crate::{RSA_SIZE, SecureBootKey, Time, Update, Variable, certificate_list, hash_list};
 
 /// An `EFI_TIME`, which starts an authenticated write.
 const TIME_SIZE: usize = 16;
@@ -30,12 +28,13 @@ pub enum Refusal<E> {
 /// The staged payloads that enrol `key`, in the order the loader applies
 /// them: `loader` with its signature, then the writes of `db` (the key's
 /// certificate and the option ROMs `log` shows in PCR 2), `KEK` and `PK`
-/// (the certificate). `certificate_signature` is the key's signature over
+/// (the certificate), each stamped `time`. `certificate_signature` is the key's signature over
 /// its certificate, and `sign` signs each SHA-256 digest with the key.
 pub fn payloads<E>(
     key: &SecureBootKey,
     certificate_signature: &[u8; RSA_SIZE],
     (loader, log): (&[u8], &[u8]),
+    time: Time,
     mut sign: impl FnMut(&[u8; 32]) -> Result<[u8; RSA_SIZE], E>,
 ) -> Result<Vec<(Kind, Vec<u8>)>, Refusal<E>> {
     let mut sign = |digest: &[u8; 32]| sign(digest).map_err(Refusal::Sign);
@@ -59,7 +58,7 @@ pub fn payloads<E>(
     ] {
         let update = Update {
             variable,
-            time: ENROLMENT_TIME,
+            time,
             value,
         };
         let signature = sign(&update.digest())?;
@@ -79,6 +78,13 @@ pub fn written_value(write: &[u8]) -> Option<&[u8]> {
     let length = write.get(TIME_SIZE..TIME_SIZE.checked_add(4)?)?;
     let length = usize::try_from(u32::from_le_bytes(length.try_into().ok()?)).ok()?;
     write.get(TIME_SIZE.checked_add(length)?..)
+}
+
+/// The time stamp an authenticated write starts with, or `None` for one that
+/// no [`Update`] has.
+#[must_use]
+pub fn written_time(write: &[u8]) -> Option<Time> {
+    Time::from_bytes(*write.first_chunk()?)
 }
 
 /// How to make the loader file `own` the `signed` copy in place: write

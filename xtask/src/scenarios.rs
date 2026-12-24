@@ -323,6 +323,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("stack_overflow_hits_the_guard_page", |esp| {
         faults(esp, "stack-overflow", &["exception double-fault"])
     }),
+    (
+        "stages_its_secure_boot_key_again_on_a_later_day_with_a_tpm",
+        stages_its_secure_boot_key_again_on_a_later_day_with_a_tpm,
+    ),
     ("stays_idle_on_a_starved_host", stays_idle_on_a_starved_host),
     (
         "stops_on_a_pci_segment_other_than_0",
@@ -4695,6 +4699,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let machine = || Machine::new(esp.to_path_buf()).tpm().secure_boot();
     let mut first = machine().boot()?;
     first.sees("adkos-boot: secure boot key not enrolled (nothing staged)")?;
+    let clock = first.sees("adkos: firmware clock ")?;
     first.sees("adkos: secure-boot off")?;
     let (_, code) = sets_up_the_disk(&mut first)?;
     let key = signing_key(&mut first)?;
@@ -4703,6 +4708,10 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let mut second = machine().kept_disk().boot()?;
     second.expect("adkos-boot: secure boot key enrolled")?;
     drop(second);
+    let stamp = firmware_keys::owner_key_time(&machine().variables())?;
+    if !clock.trim_end().ends_with(&stamp) {
+        return Err(format!("PK is stamped {stamp}, not with the clock: {clock}").into());
+    }
     let mut third = machine().kept_disk().boot()?;
     third.expect("adkos: secure-boot on")?;
     reseals_after_enrolment(&mut third, &code, &key)?;
@@ -4722,6 +4731,41 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let mut unsigned = machine().kept_disk().boot()?;
     unsigned.expect("Access Denied")?;
     unsigned.reject("adkos-boot:")
+}
+
+/// With Secure Boot off, what enrols the machine's key is staged once and
+/// kept on every boot of the same day and on one whose clock went back, and
+/// staged again on the first boot of a later day.
+fn stages_its_secure_boot_key_again_on_a_later_day_with_a_tpm(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let machine = |clock| Machine::new(esp.to_path_buf()).tpm().option("-rtc", clock);
+    let mut first = machine("base=2027-03-04T01:00:00").boot()?;
+    sets_up_the_disk(&mut first)?;
+    let staged = staged_generation(&mut first)?;
+    drop(first);
+    for (clock, restaged) in [
+        ("base=2027-03-04T20:00:00", 0),
+        ("base=2027-03-05T01:00:00", 1),
+        ("base=2026-05-06T01:00:00", 1),
+    ] {
+        let mut session = machine(clock).kept_disk().boot()?;
+        opens_the_disk(&mut session, DISK_PASSWORD)?;
+        let generation = staged_generation(&mut session)?;
+        if generation != staged + restaged {
+            return Err(format!("{clock}: generation {generation} after {staged}").into());
+        }
+    }
+    Ok(())
+}
+
+/// The generation of the staging header `users` reports.
+fn staged_generation(session: &mut Session) -> Result<u32> {
+    const STAGED: &str = "adkos: process 18 says users secure boot staged generation=";
+    let line = session.sees(STAGED)?;
+    let generation = line.trim_end().rsplit('=').next().unwrap_or_default();
+    Ok(generation.parse()?)
 }
 
 /// Checks that `users` found the machine's own Secure Boot key enrolled,
@@ -4778,7 +4822,7 @@ fn reseals_after_enrolment(session: &mut Session, code: &str, key: &str) -> Resu
 /// in the boot information is the one the firmware measured.
 fn signing_key(session: &mut Session) -> Result<String> {
     let fingerprint = certified_key(session)?;
-    session.sees("adkos: process 18 says users secure boot staged generation=")?;
+    staged_generation(session)?;
     Ok(fingerprint)
 }
 
