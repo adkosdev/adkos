@@ -38,6 +38,7 @@ mod limit_mutants;
 mod limits;
 mod markers;
 mod miri;
+mod mutant_exclusions;
 #[cfg(test)]
 mod mutant_vec;
 mod nightly;
@@ -1296,8 +1297,9 @@ fn extreme_passed(report: &str) -> usize {
 /// `mutants` profile, which stops at the first test that fails. Which files are mutated is set in
 /// `.cargo/mutants.toml`. The lists of an earlier run are removed first, so
 /// that what is read afterwards is this run's. A failure names the mutants no
-/// test caught.
+/// test caught. A pattern that leaves out a mutant that is gone fails first.
 fn mutants(options: &[String]) -> Result {
+    mutant_exclusions::check()?;
     let output = mutants_output();
     if output.exists() {
         std::fs::remove_dir_all(&output)?;

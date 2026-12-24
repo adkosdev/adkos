@@ -60,6 +60,10 @@ impl CallQueue {
                 .is_some_and(|queue| (address..end).contains(&queue))
     }
 
+    /// Runs the calls submitted, in order, until none is left, the completion
+    /// queue is full or a call stops the program. Each call takes one of the
+    /// completion queue's slots, so no header can make it run more than
+    /// [`queue::SLOTS`].
     fn submit<U: UserAccess>(
         self,
         user: &mut U,
@@ -74,10 +78,7 @@ impl CallQueue {
         };
         let mut done = 0_u64;
         let mut outcome = None;
-        while done < queue::SLOTS
-            && header[0] != header[1]
-            && header[2].wrapping_sub(header[3]) < queue::SLOTS
-        {
+        while header[0] != header[1] && header[2].wrapping_sub(header[3]) < queue::SLOTS {
             let slot = (header[1] % queue::SLOTS).saturating_mul(queue::ENTRY_WORDS as u64);
             let entry = queue_word(base, queue::SUBMISSIONS.saturating_add(slot));
             let Some([tag, number, arguments @ ..]) =

@@ -147,12 +147,9 @@ exclude_re = [
     # mutants can only report as a timeout.
     "^libs/bootinfo/src/lib\\.rs:\\d+:24: replace <= with > in separate$",
     "^libs/bootinfo/src/lib\\.rs:\\d+:5: replace insert_sorted with \\(\\)$",
-    # The completion ring fills after SLOTS entries, so done never passes SLOTS.
-    "^kernel/src/process/calls\\.rs:\\d+:20: replace < with <= in System(<L>)?::submit$",
     # The free-id search then runs through four billion ids: a hang, not a
     # silent change, which cargo mutants can only report as a timeout.
     "^kernel/src/process/launch\\.rs:\\d+:24: delete ! in System(<L>)?::launch$",
-    "^kernel/src/process/launch\\.rs:\\d+:60: delete ! in System(<L>)?::launch$",
     # Loops that then never advance: the scopes never end, or a device entry
     # takes no bytes.
     "^libs/acpi/src/lib\\.rs:\\d+:9: replace <impl Iterator for Scopes<'a>>::next -> Option<Self::Item> with Some\\(Default::default\\(\\)\\)$",
