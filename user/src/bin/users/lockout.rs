@@ -13,7 +13,8 @@ use adkos_vault::header::lockout::{Lockout, on_open};
 use adkos_vault::header::{Header, Kind, Proved, SECRET, Secret32};
 use adkos_vault::{Key, NONCE};
 
-use super::{Failure, MachineSecret, Service, SessionKind, Tpm, say};
+use super::tpm::{SessionKind, Tpm};
+use super::{Failure, MachineSecret, Service, say};
 
 impl Tpm {
     /// Whether the lockout hierarchy has an auth value.
