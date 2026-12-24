@@ -108,7 +108,9 @@ const EARLIEST_ENROLMENT: Time = Time {
     second: 0,
 };
 
-/// An `EFI_TIME` in UTC, the only fields an authenticated write may set.
+/// The fields of an `EFI_TIME` that an authenticated write may set; its time
+/// zone stays zero, so a firmware clock on local time gives a stamp that is
+/// off by the zone's hours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Time {
     year: u16,
@@ -162,6 +164,12 @@ impl Time {
             field(100)?,
             field(1)?,
         )
+    }
+
+    /// Whether both have the same date.
+    #[must_use]
+    pub fn same_day(self, other: Self) -> bool {
+        (self.year, self.month, self.day) == (other.year, other.month, other.day)
     }
 
     /// The time stamp of the `EFI_TIME` in `bytes`, or `None` for one no

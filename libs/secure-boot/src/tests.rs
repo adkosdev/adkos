@@ -299,6 +299,15 @@ fn an_enrolment_is_stamped_by_a_sane_clock_and_never_before_2026() {
 }
 
 #[test]
+fn stamps_of_the_same_date_share_a_day() {
+    let noon = |year, month, day| Time::new(year, month, day, 12, 0, 0).unwrap();
+    assert!(time().same_day(noon(2026, 12, 7)));
+    for other in [noon(2025, 12, 7), noon(2026, 11, 7), noon(2026, 12, 8)] {
+        assert!(!time().same_day(other));
+    }
+}
+
+#[test]
 fn an_update_signs_name_vendor_attributes_time_and_value() {
     let cases = [
         (

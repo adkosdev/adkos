@@ -243,11 +243,12 @@ code.
    the staging partition, which `files` serves it alone, sharing no memory
    with it (`users secure boot staged generation=N`). Each write is stamped
    with the firmware clock at boot (`/sys/time` `boot=`), or 2026-01-01 when
-   that is unknown or earlier. A boot that finds them staged already writes
-   nothing, except in setup mode: the loader has then just failed to enrol
-   the key, as firmware may do when the owner cleared only `PK` and left a
-   `db` or `KEK` stamped later than the staged writes, so `users` stages
-   them again with the current clock for the next boot.
+   that is unknown or earlier. A boot that finds them staged already that
+   same day writes nothing; one on another day stages them again. So they
+   are later than a `db` or `KEK` signed before the last day adkos opened
+   the disk, which firmware may still hold, and compare, when the owner
+   clears only `PK`. That cannot wait until the keys are cleared, which
+   changes PCR 7, so the TPM signs nothing more.
 4. The loader swapping in the signed copy and setting the variables in
    setup mode. Done: a scenario boots OVMF's Secure Boot firmware in setup
    mode, checks that a later boot runs the signed loader with Secure Boot

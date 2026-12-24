@@ -1612,26 +1612,25 @@ impl Service {
     }
 
     /// The generation of the staging header that enrols `key`. A header that
-    /// does already is kept, with its time stamp, so most boots write nothing;
-    /// but not in setup mode, where the loader has just failed to apply it: the
-    /// firmware may hold a `db` or `KEK` stamped later, so the writes are
-    /// staged again, stamped now.
+    /// does already is kept if its writes are stamped with today's date.
+    /// Otherwise they are staged again, stamped now, on this boot and not when
+    /// they are needed: clearing the firmware's keys changes PCR 7, and the
+    /// TPM then signs nothing more, while a `db` left in place may carry a
+    /// recent stamp.
     fn staged_enrolment(&mut self, key: &(WriterKey, [u8; MODULUS])) -> Result<u32, Failure> {
-        let state = |field| sys_field("sys/secureboot", field);
-        if state("enabled") != Some(0) {
+        if sys_field("sys/secureboot", "enabled") != Some(0) {
             return Err("secure boot not off");
         }
+        let now = Time::of_enrolment(sys_field("sys/time", "boot"));
         let staged = self
             .staging_key
             .as_ref()
-            .filter(|_| state("setup") == Some(0))
             .and_then(|staging_key| staged_time(staging_key.expose()).ok());
-        if let Some((header, time)) = staged
+        if let Some((header, time)) = staged.filter(|(_, time)| time.same_day(now))
             && header.holds_all(&planned(&self.enrolment(key, time)?))
         {
             return Ok(header.generation);
         }
-        let now = Time::of_enrolment(sys_field("sys/time", "boot"));
         let payloads = self.enrolment(key, now)?;
         let staging_key = self.staging_key.as_ref().ok_or("no staging key")?;
         write_staging(&planned(&payloads), staging_key.expose())
