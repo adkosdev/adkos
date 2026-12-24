@@ -1172,6 +1172,14 @@ const POLICY_RELEASE: &str = concat!(
 );
 
 #[test]
+fn an_index_already_written_keeps_its_written_name() {
+    let mut public = release_public(&WRITER);
+    let attributes = RELEASE_ATTRIBUTES | WRITTEN;
+    public[6..10].copy_from_slice(&attributes.to_be_bytes());
+    assert_eq!(written_name(public), release_name(&WRITER, true));
+}
+
+#[test]
 fn the_release_index_is_written_only_with_the_writer_key() {
     let define = [
         &hex("80020000004d0000012a40000001000000094000000900000000000000002e")[..],
