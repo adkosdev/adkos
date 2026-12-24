@@ -114,6 +114,16 @@ pub struct StagedKeys<'a> {
     pub exchange_key: &'a [u8],
 }
 
+/// Why [`enrolled_key`] gives no key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotEnrolled {
+    /// The log does not show a boot with Secure Boot on that the TPM vouches
+    /// for, so nothing is known of its keys.
+    Unproven,
+    /// The firmware measured Secure Boot on under other keys.
+    OtherKeys,
+}
+
 /// The key whose certificate is `PK`, when `log` shows the firmware
 /// measured Secure Boot on under exactly the keys enrolment set: `PK` and
 /// `KEK` each the signature list that holds that certificate alone, `KEK`
@@ -131,20 +141,32 @@ pub struct StagedKeys<'a> {
 /// an image's certificate came from, may follow it. Before the separator,
 /// an entry that claims to be a variable, by its type or by the vendor its
 /// data starts with, must parse as one, so a layout this module does not
-/// read refuses rather than hides. `None` otherwise.
-#[must_use]
-pub fn enrolled_key(log: &[u8], pcr7: &[u8], staged: &StagedKeys<'_>) -> Option<SecureBootKey> {
-    let state = secure_boot_state(log, pcr7)?;
-    let platform_key = state.platform_key?;
-    let exchange_key = state.exchange_key?;
-    let enrolled = state.secure_boot? == [1]
-        && exchange_key == platform_key
+/// read refuses rather than hides.
+///
+/// # Errors
+///
+/// [`NotEnrolled`] says whether the keys are others or unknown.
+pub fn enrolled_key(
+    log: &[u8],
+    pcr7: &[u8],
+    staged: &StagedKeys<'_>,
+) -> Result<SecureBootKey, NotEnrolled> {
+    let state = secure_boot_state(log, pcr7).ok_or(NotEnrolled::Unproven)?;
+    let (Some([1]), Some(platform_key), Some(exchange_key), Some(database)) = (
+        state.secure_boot,
+        state.platform_key,
+        state.exchange_key,
+        state.database,
+    ) else {
+        return Err(NotEnrolled::Unproven);
+    };
+    let enrolled = platform_key == staged.exchange_key
         && exchange_key == staged.exchange_key
-        && state.database? == staged.database;
-    if !enrolled {
-        return None;
-    }
-    SecureBootKey::from_certificate(listed_certificate(platform_key)?)
+        && database == staged.database;
+    enrolled
+        .then(|| SecureBootKey::from_certificate(listed_certificate(platform_key)?))
+        .flatten()
+        .ok_or(NotEnrolled::OtherKeys)
 }
 
 /// The variables of the Secure Boot state that [`enrolled_key`] reads.

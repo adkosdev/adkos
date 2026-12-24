@@ -1129,6 +1129,12 @@ impl Screen {
         (depth == 255 && pixels.len() == width * height * 3).then_some(Self { width, pixels })
     }
 
+    /// The width and height in pixels.
+    pub fn size(&self) -> (usize, usize) {
+        let row = (self.width * 3).max(1);
+        (self.width, self.pixels.len() / row)
+    }
+
     /// The color of pixel `x`, `y` as `0xRRGGBB`, if the screen has it.
     pub fn rgb(&self, x: usize, y: usize) -> Option<u32> {
         let start = (y * self.width + x) * 3;
@@ -1562,6 +1568,15 @@ impl Session {
             thread::sleep(SCREEN_POLL);
         }
         Err(format!("no screen dump at {}", path.display()).into())
+    }
+
+    /// Every line seen so far after the first that contains `pattern`.
+    pub fn after(&self, pattern: &str) -> &[String] {
+        let first = self
+            .transcript
+            .iter()
+            .position(|line| line.contains(pattern));
+        first.map_or(&[], |first| &self.transcript[first + 1..])
     }
 
     pub fn saw(&self, pattern: &str) -> Option<&String> {

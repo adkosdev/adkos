@@ -5,6 +5,7 @@ use std::vec::Vec;
 use adkos_crypto::sha256;
 
 use super::enrol::{self, Refusal};
+use super::measured::NotEnrolled;
 use super::{
     RSA_SIZE, SecureBootKey, Time, Update, Variable, authenticode_sha256, certificate_list, der,
     hash_list, image_digest, measured, replay, sign, staging,
@@ -1034,7 +1035,7 @@ fn staged_db() -> Vec<u8> {
 }
 
 /// The enrolled key `log` shows against `pcr7` and what was staged.
-fn enrolled_key(log: &[u8], pcr7: &[u8]) -> Option<SecureBootKey> {
+fn enrolled_key(log: &[u8], pcr7: &[u8]) -> Result<SecureBootKey, NotEnrolled> {
     let (database, exchange_key) = (staged_db(), enrolled_pk());
     let staged = measured::StagedKeys {
         database: &database,
@@ -1043,7 +1044,7 @@ fn enrolled_key(log: &[u8], pcr7: &[u8]) -> Option<SecureBootKey> {
     measured::enrolled_key(log, pcr7, &staged)
 }
 
-fn enrolled(entries: &[Entry]) -> Option<[u8; RSA_SIZE]> {
+fn enrolled(entries: &[Entry]) -> Result<[u8; RSA_SIZE], NotEnrolled> {
     let (log, pcr7) = pcr7_log(entries);
     enrolled_key(&log, &pcr7).map(|key| *key.modulus())
 }
@@ -1051,35 +1052,53 @@ fn enrolled(entries: &[Entry]) -> Option<[u8; RSA_SIZE]> {
 #[test]
 fn secure_boot_on_with_our_keys_gives_the_enrolled_key() {
     let entries = secure_boot_entries(1, &enrolled_pk());
-    assert_eq!(enrolled(&entries), Some([0xab; RSA_SIZE]));
+    assert_eq!(enrolled(&entries), Ok([0xab; RSA_SIZE]));
     let (mut log, pcr7) = pcr7_log(&entries);
     let other = event_log(&[(4, APPLICATION, &[(SHA256, 2)])]);
     log.extend_from_slice(&other[34..]);
-    assert!(enrolled_key(&log, &pcr7).is_some());
+    assert!(enrolled_key(&log, &pcr7).is_ok());
     let mut action = entries.clone();
     action.insert(0, measured(EFI_ACTION, b"UEFI Debug Mode".to_vec()));
-    assert_eq!(enrolled(&action), Some([0xab; RSA_SIZE]));
+    assert_eq!(enrolled(&action), Ok([0xab; RSA_SIZE]));
 }
 
 #[test]
 fn secure_boot_off_or_another_pk_gives_no_key() {
-    assert_eq!(enrolled(&secure_boot_entries(0, &enrolled_pk())), None);
-    assert_eq!(enrolled(&secure_boot_entries(2, &enrolled_pk())), None);
-    assert_eq!(enrolled(&secure_boot_entries(1, &[])), None);
+    assert_eq!(
+        enrolled(&secure_boot_entries(0, &enrolled_pk())),
+        Err(NotEnrolled::Unproven)
+    );
+    assert_eq!(
+        enrolled(&secure_boot_entries(2, &enrolled_pk())),
+        Err(NotEnrolled::Unproven)
+    );
+    assert_eq!(
+        enrolled(&secure_boot_entries(1, &[])),
+        Err(NotEnrolled::OtherKeys)
+    );
     let mut other = SecureBootKey::new([0xcd; RSA_SIZE]).certificate(&[0x5a; RSA_SIZE]);
     let another_machine = certificate_list(&other).unwrap();
-    assert_eq!(enrolled(&secure_boot_entries(1, &another_machine)), None);
+    assert_eq!(
+        enrolled(&secure_boot_entries(1, &another_machine)),
+        Err(NotEnrolled::OtherKeys)
+    );
     other[20] ^= 1;
     let foreign = certificate_list(&other).unwrap();
-    assert_eq!(enrolled(&secure_boot_entries(1, &foreign)), None);
+    assert_eq!(
+        enrolled(&secure_boot_entries(1, &foreign)),
+        Err(NotEnrolled::OtherKeys)
+    );
     let two = [enrolled_pk(), enrolled_pk()].concat();
-    assert_eq!(enrolled(&secure_boot_entries(1, &two)), None);
+    assert_eq!(
+        enrolled(&secure_boot_entries(1, &two)),
+        Err(NotEnrolled::OtherKeys)
+    );
     let mut entries = secure_boot_entries(1, &enrolled_pk());
     entries.remove(0);
-    assert_eq!(enrolled(&entries), None);
+    assert_eq!(enrolled(&entries), Err(NotEnrolled::Unproven));
     let mut elsewhere = secure_boot_entries(1, &enrolled_pk());
     elsewhere[0] = measured(VARIABLE_CONFIG, variable_data(&[0; 16], "SecureBoot", &[1]));
-    assert_eq!(enrolled(&elsewhere), None);
+    assert_eq!(enrolled(&elsewhere), Err(NotEnrolled::Unproven));
 }
 
 /// The audit's first reproducer: someone in setup mode writes their own
@@ -1090,21 +1109,33 @@ fn our_pk_under_another_kek_or_db_gives_no_key() {
         certificate_list(&SecureBootKey::new([0xcd; RSA_SIZE]).certificate(&[0x5a; RSA_SIZE]))
             .unwrap();
     let ours = enrolled_pk();
-    assert_eq!(enrolled(&keys_entries(1, &ours, &another, &another)), None);
-    assert_eq!(enrolled(&keys_entries(1, &ours, &ours, &another)), None);
+    assert_eq!(
+        enrolled(&keys_entries(1, &ours, &another, &another)),
+        Err(NotEnrolled::OtherKeys)
+    );
+    assert_eq!(
+        enrolled(&keys_entries(1, &ours, &ours, &another)),
+        Err(NotEnrolled::OtherKeys)
+    );
     assert_eq!(
         enrolled(&keys_entries(1, &ours, &another, &staged_db())),
-        None
+        Err(NotEnrolled::OtherKeys)
     );
     let more = [staged_db(), another].concat();
-    assert_eq!(enrolled(&keys_entries(1, &ours, &ours, &more)), None);
-    assert_eq!(enrolled(&keys_entries(1, &ours, &ours, &ours)), None);
+    assert_eq!(
+        enrolled(&keys_entries(1, &ours, &ours, &more)),
+        Err(NotEnrolled::OtherKeys)
+    );
+    assert_eq!(
+        enrolled(&keys_entries(1, &ours, &ours, &ours)),
+        Err(NotEnrolled::OtherKeys)
+    );
     let mut no_db = secure_boot_entries(1, &ours);
     no_db.remove(3);
-    assert_eq!(enrolled(&no_db), None);
+    assert_eq!(enrolled(&no_db), Err(NotEnrolled::Unproven));
     let mut no_kek = secure_boot_entries(1, &ours);
     no_kek.remove(2);
-    assert_eq!(enrolled(&no_kek), None);
+    assert_eq!(enrolled(&no_kek), Err(NotEnrolled::Unproven));
 }
 
 /// The audit's second reproducer: a program the firmware ran relabels or
@@ -1135,12 +1166,12 @@ fn genuine_entries_cannot_be_hidden_behind_forged_ones() {
         }
         for hidden in [relabelled, garbled] {
             let before = [&forged[..], &hidden].concat();
-            assert_eq!(enrolled(&before), None);
+            assert_eq!(enrolled(&before), Err(NotEnrolled::Unproven));
             let after = [&hidden[..], &forged].concat();
-            assert_eq!(enrolled(&after), None);
+            assert_eq!(enrolled(&after), Err(NotEnrolled::Unproven));
             let mut within = hidden.clone();
             within.splice(4..4, forged.iter().cloned());
-            assert_eq!(enrolled(&within), None);
+            assert_eq!(enrolled(&within), Err(NotEnrolled::Unproven));
         }
     }
 }
@@ -1163,11 +1194,11 @@ fn an_unparsed_variable_before_the_separator_is_refused() {
             .map(|data| measured(kind, data.clone()))
             .collect();
         entries.extend(forged.iter().cloned());
-        assert_eq!(enrolled(&entries), None);
+        assert_eq!(enrolled(&entries), Err(NotEnrolled::Unproven));
     }
     let dbx = variable_data(&db_vendor, "dbx", b"revoked hashes");
     forged.insert(4, measured(VARIABLE_CONFIG, dbx));
-    assert_eq!(enrolled(&forged), Some([0xab; RSA_SIZE]));
+    assert_eq!(enrolled(&forged), Ok([0xab; RSA_SIZE]));
 }
 
 #[test]
@@ -1175,21 +1206,21 @@ fn the_configuration_must_end_with_the_separator_and_never_follow_it() {
     let ours = secure_boot_entries(1, &enrolled_pk());
     let mut unseparated = ours.clone();
     unseparated.remove(5);
-    assert_eq!(enrolled(&unseparated), None);
+    assert_eq!(enrolled(&unseparated), Err(NotEnrolled::Unproven));
     let mut error = ours.clone();
     error[5] = measured(SEPARATOR, std::vec![1, 0, 0, 0]);
-    assert_eq!(enrolled(&error), None);
+    assert_eq!(enrolled(&error), Err(NotEnrolled::Unproven));
     let mut late = ours.clone();
     let kek = late.remove(2);
     late.push(kek);
-    assert_eq!(enrolled(&late), None);
+    assert_eq!(enrolled(&late), Err(NotEnrolled::Unproven));
     let mut db_late = ours.clone();
     let db = db_late.remove(3);
     db_late.push(db);
-    assert_eq!(enrolled(&db_late), None);
+    assert_eq!(enrolled(&db_late), Err(NotEnrolled::Unproven));
     let mut early_authority = ours;
     early_authority.insert(4, measured(VARIABLE_AUTHORITY, database(b"certificate")));
-    assert_eq!(enrolled(&early_authority), None);
+    assert_eq!(enrolled(&early_authority), Err(NotEnrolled::Unproven));
 }
 
 #[test]
@@ -1198,41 +1229,62 @@ fn a_log_the_tpm_does_not_vouch_for_gives_no_key() {
     let (log, pcr7) = pcr7_log(&entries);
     let mut other_pcr7 = pcr7;
     other_pcr7[0] ^= 1;
-    assert!(enrolled_key(&log, &other_pcr7).is_none());
-    assert!(enrolled_key(&log, &pcr7[..31]).is_none());
+    assert_eq!(
+        enrolled_key(&log, &other_pcr7).map(|_| ()),
+        Err(NotEnrolled::Unproven)
+    );
+    assert_eq!(
+        enrolled_key(&log, &pcr7[..31]).map(|_| ()),
+        Err(NotEnrolled::Unproven)
+    );
     let mut lying = entries.clone();
     lying[0].1 = global("SecureBoot", &[1]);
     lying[0].2 = sha256(&global("SecureBoot", &[0]));
-    assert_eq!(enrolled(&lying), None);
+    assert_eq!(enrolled(&lying), Err(NotEnrolled::Unproven));
     let mut twice = entries.clone();
     twice.push(measured(VARIABLE_CONFIG, global("SecureBoot", &[1])));
-    assert_eq!(enrolled(&twice), None);
+    assert_eq!(enrolled(&twice), Err(NotEnrolled::Unproven));
     let mut twice_before = entries.clone();
     twice_before.insert(1, measured(VARIABLE_CONFIG, global("SecureBoot", &[1])));
-    assert_eq!(enrolled(&twice_before), None);
+    assert_eq!(enrolled(&twice_before), Err(NotEnrolled::Unproven));
     let mut unmeasured_action = entries.clone();
     unmeasured_action[4] = (EFI_ACTION, b"action".to_vec(), [3; 32]);
-    assert_eq!(enrolled(&unmeasured_action), None);
+    assert_eq!(enrolled(&unmeasured_action), Err(NotEnrolled::Unproven));
     let (shown, _) = pcr7_log(&entries[..2]);
-    assert!(enrolled_key(&shown, &pcr7).is_none());
+    assert_eq!(
+        enrolled_key(&shown, &pcr7).map(|_| ()),
+        Err(NotEnrolled::Unproven)
+    );
     let sha1_only = event_log(&[(7, VARIABLE_CONFIG, &[(SHA1, 1)])]);
     let (_, empty) = pcr7_log(&[]);
-    assert!(enrolled_key(&sha1_only, &empty).is_none());
-    assert!(enrolled_key(&log[..log.len() - 1], &pcr7).is_none());
-    assert!(enrolled_key(&[], &empty).is_none());
+    assert_eq!(
+        enrolled_key(&sha1_only, &empty).map(|_| ()),
+        Err(NotEnrolled::Unproven)
+    );
+    assert_eq!(
+        enrolled_key(&log[..log.len() - 1], &pcr7).map(|_| ()),
+        Err(NotEnrolled::Unproven)
+    );
+    assert_eq!(
+        enrolled_key(&[], &empty).map(|_| ()),
+        Err(NotEnrolled::Unproven)
+    );
 }
 
 #[test]
 fn a_damaged_secure_boot_log_never_panics() {
     let (log, pcr7) = pcr7_log(&secure_boot_entries(1, &enrolled_pk()));
     for len in (0..log.len()).step_by(MIRI_STRIDE) {
-        assert!(enrolled_key(&log[..len], &pcr7).is_none());
+        assert_eq!(
+            enrolled_key(&log[..len], &pcr7).map(|_| ()),
+            Err(NotEnrolled::Unproven)
+        );
     }
     for at in (0..log.len()).step_by(7 * MIRI_STRIDE) {
         for byte in [0, 1, 0x7f, 0xff] {
             let mut damaged = log.clone();
             damaged[at] = byte;
-            let _ = enrolled_key(&damaged, &pcr7);
+            let _ = enrolled_key(&damaged, &pcr7).ok();
         }
     }
 }

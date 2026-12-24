@@ -108,7 +108,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
-        crate::screen::release(physical, size);
+        crate::screen::release(physical, size, crate::arch::unmap_page);
         self.map_physical(physical, size, (false, Caching::WriteCombining))
     }
 
