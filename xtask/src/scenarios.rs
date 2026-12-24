@@ -2888,7 +2888,7 @@ fn stays_idle_on_a_starved_host(esp: &Path) -> Result {
         return skip("only KVM reports the time it steals from a machine");
     }
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
-    session.sees("adkos: cpu time leaves out what the hypervisor steals")?;
+    session.sees("adkos: time the hypervisor steals left out of cpu time")?;
     session.sees("adkos: idle")?;
     opens_the_scratch_disk(&mut session)?;
     for _ in 0..SCREEN_FILLING_ASKS {
