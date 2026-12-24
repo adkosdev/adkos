@@ -13,8 +13,8 @@ use crate::{Secret, then_wiped};
 /// The shortest salt RFC 9106 takes.
 const MIN_SALT: usize = 8;
 
-/// More words of stack than Argon2id takes in any build; `tests/wiped_stack.rs`
-/// fails if it ever takes more.
+/// More words of stack than Argon2id takes in any build without a sanitizer;
+/// `tests/wiped_stack.rs` fails if it ever takes more.
 const STACK: usize = 2 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

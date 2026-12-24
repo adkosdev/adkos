@@ -1,7 +1,8 @@
 //! `Pool::fill` wipes the stack where it drew random bytes, which may become
 //! keys: a thread clears the stack below it, draws, and looks at that stack
-//! once the call returned.
-#![cfg(target_os = "linux")]
+//! once the call returned. Not under a sanitizer, whose code uses the
+//! stack in ways of its own.
+#![cfg(all(target_os = "linux", not(adkos_sanitized)))]
 
 use std::fs::File;
 use std::hint::black_box;
