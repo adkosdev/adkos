@@ -20,6 +20,7 @@ pub const MAX_AHEAD: usize = 4 * MAX_LINE;
 pub struct Ahead {
     keys: [u8; MAX_AHEAD],
     len: usize,
+    cut: bool,
 }
 
 impl Drop for Ahead {
@@ -40,15 +41,36 @@ impl Ahead {
         Self {
             keys: [0; MAX_AHEAD],
             len: 0,
+            cut: false,
         }
     }
 
-    /// Keeps `key` after the others, or drops it when [`MAX_AHEAD`] wait.
+    /// Keeps `key` after the others. When [`MAX_AHEAD`] wait, the line it
+    /// belongs to is dropped whole, so no line is ever run cut short.
     pub fn push(&mut self, key: u8) {
+        if self.skips(key) {
+            return;
+        }
         if let Some(slot) = self.keys.get_mut(self.len) {
             *slot = key;
             self.len = self.len.saturating_add(1);
+            return;
         }
+        let whole = self.keys.iter().rposition(|&key| key == b'\n');
+        self.len = whole.map_or(0, |end| end.saturating_add(1));
+        self.keys
+            .iter_mut()
+            .skip(self.len)
+            .for_each(Zeroize::zeroize);
+        self.cut = key != b'\n';
+    }
+
+    /// Whether `key` ends or continues a line already dropped, for the keys
+    /// that come once the kept ones are taken.
+    pub const fn skips(&mut self, key: u8) -> bool {
+        let skipped = self.cut;
+        self.cut = skipped && key != b'\n';
+        skipped
     }
 
     /// Takes the key typed first.
@@ -63,5 +85,6 @@ impl Ahead {
     pub fn clear(&mut self) {
         self.keys.zeroize();
         self.len = 0;
+        self.cut = false;
     }
 }

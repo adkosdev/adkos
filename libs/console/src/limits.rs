@@ -137,19 +137,30 @@ fn an_edited_line_stops_at_max_line() {
     assert_eq!(editor.line(), b"c");
 }
 
+/// The keys `ahead` still holds, in order.
+fn taken(ahead: &mut Ahead) -> Vec<u8> {
+    core::iter::from_fn(|| ahead.take()).collect()
+}
+
 #[test]
 fn keys_typed_ahead_stop_at_max_ahead() {
     let millions: usize = if cfg!(miri) { 10_000 } else { 1_000_000 };
+    let mut ahead = Ahead::new();
+    let line = |key: u8| (1..MAX_AHEAD).map(move |_| key).chain(*b"\n");
+    line(b'a').for_each(|key| ahead.push(key));
+    assert!(taken(&mut ahead).into_iter().eq(line(b'a')));
     for count in [MAX_AHEAD, 10 * MAX_AHEAD, millions] {
-        let mut ahead = Ahead::new();
-        for number in 0..count {
-            ahead.push(number.to_le_bytes()[0]);
-        }
-        for number in 0..MAX_AHEAD {
-            assert_eq!(ahead.take(), Some(number.to_le_bytes()[0]), "{count}");
-        }
-        assert_eq!(ahead.take(), None, "{count}");
-        ahead.push(b'a');
-        assert_eq!(ahead.take(), Some(b'a'), "{count}");
+        b"one\n".iter().for_each(|&key| ahead.push(key));
+        (0..count).for_each(|_| ahead.push(b'x'));
+        assert!(ahead.skips(b'x'), "{count}");
+        b"\ntwo\n".iter().for_each(|&key| ahead.push(key));
+        assert_eq!(taken(&mut ahead), b"one\ntwo\n", "{count}");
+        assert!(!ahead.skips(b'x'), "{count}");
     }
+    (0..MAX_AHEAD).for_each(|_| ahead.push(b'x'));
+    b"\nls\n".iter().for_each(|&key| ahead.push(key));
+    assert_eq!(taken(&mut ahead), b"ls\n");
+    (0..=MAX_AHEAD).for_each(|_| ahead.push(b'x'));
+    ahead.clear();
+    assert!(!ahead.skips(b'x'));
 }

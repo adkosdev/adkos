@@ -126,7 +126,7 @@ fn editing(usage: u8) -> Option<&'static [u8]> {
 }
 
 /// Passes to `key` the bytes of the keys pressed in `report` and not in
-/// `previous`. With Ctrl held, only C sends one, [`STOP`].
+/// `previous`. With Ctrl held, only C sends one, 3.
 pub fn pressed(previous: &[u8; REPORT], report: &[u8; REPORT], mut key: impl FnMut(u8)) {
     let shifted = report[0] & SHIFTS != 0;
     let controlled = report[0] & CONTROLS != 0;

@@ -2160,6 +2160,8 @@ fn stops_a_program(session: &mut Session) -> Result {
     session.expect("process 9 says > run fault 5")?;
     session.press_keys("\x03")?;
     session.expect("process 9 says stopped")?;
+    session.press_keys("get sys mem free\n")?;
+    session.expect("process 9 says > get sys mem free")?;
     session.reject("> get sys lost")
 }
 

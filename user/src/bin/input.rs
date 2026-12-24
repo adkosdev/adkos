@@ -85,12 +85,12 @@ fn waiting() -> bool {
     !ready(KEYBOARD, STATUS) && !ready(SERIAL, LINE_STATUS)
 }
 
-/// The keyboard's state between scancodes: shift or Ctrl held, and an
-/// extended prefix waiting for its code.
+/// The keyboard's state between scancodes: shift, left or right Ctrl held,
+/// and an extended prefix waiting for its code.
 #[derive(Default)]
 struct Keyboard {
     shifted: bool,
-    controlled: bool,
+    controls: [bool; 2],
     extended: bool,
 }
 
@@ -132,13 +132,14 @@ fn keyboard(state: &mut Keyboard) -> Option<&'static [u8]> {
         return None;
     }
     if scancode & !RELEASED == CONTROL {
-        state.controlled = !released;
+        let [left, right] = &mut state.controls;
+        *(if extended { right } else { left }) = !released;
         return None;
     }
     if released {
         return None;
     }
-    if state.controlled {
+    if state.controls != [false; 2] {
         return (scancode == C && !extended).then_some(&[input::STOP]);
     }
     translate(scancode, state.shifted, extended)

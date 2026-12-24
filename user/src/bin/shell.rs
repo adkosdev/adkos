@@ -99,7 +99,15 @@ impl Write for Console {
 impl Console {
     /// The next key: one typed while a program ran, or the next one to come.
     fn key(&mut self) -> Result<u8, Error> {
-        self.ahead.take().map_or_else(|| input::receive(INPUT), Ok)
+        if let Some(key) = self.ahead.take() {
+            return Ok(key);
+        }
+        loop {
+            let key = input::receive(INPUT)?;
+            if !self.ahead.skips(key) {
+                return Ok(key);
+            }
+        }
     }
 
     /// Whether the key waiting stops the running program, which forgets the
@@ -1052,7 +1060,7 @@ fn run(
     child.close();
     match ended {
         Ok(Ended::Exited(code)) => writeln!(console, "exited code={code}"),
-        Ok(Ended::Killed(_)) if stopped => writeln!(console, "stopped"),
+        Ok(Ended::Killed("killed")) if stopped => writeln!(console, "stopped"),
         Ok(Ended::Killed(fault)) => writeln!(console, "killed {fault}"),
         Err(error) => writeln!(
             console,
