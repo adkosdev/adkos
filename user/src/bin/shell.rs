@@ -2,7 +2,6 @@
 //! mutants
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
-#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -34,7 +33,7 @@ use adkos_shell::{
 use adkos_user::account_line::{ItemStep, call_for, is_item, item_step, replaces};
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
-    clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen, send,
+    clock, duplicate, file, input, load, protocol, query, receive, release, rights, screen, send,
     sleep, socket, spawn, then_wiped, wait, wait_any, write,
 };
 use zeroize::Zeroize;
@@ -159,6 +158,10 @@ fn disks() -> Result<String, protocol::Fault<()>> {
     let mut records = String::new();
     for disk in answer.disks.as_slice() {
         let size = disk.sectors.saturating_mul(SECTOR);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "writing to a string never fails"
+        )]
         let _ = disk_record(
             &mut records,
             (disk.name.0, size),
@@ -317,6 +320,10 @@ fn ask_install(
     )?;
     if confirmation.is_none() {
         for part in planned.partitions.as_slice() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the disk is erased only after a question on the same console, whose failure stops the install"
+            )]
             let _ = writeln!(
                 console,
                 "kind={} first={} sectors={}",
@@ -354,6 +361,10 @@ fn listing(path: &str) -> Result<String, file::Fault> {
         } else {
             "file"
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "writing to a string never fails"
+        )]
         let _ = writeln!(
             records,
             "name={} kind={kind} size={}",
@@ -493,6 +504,10 @@ fn write_new(at: &Place, bytes: &[u8]) -> Result<(), Failed> {
     file::new(FILES, at.as_str(), false)?;
     let written = write_from(at.as_str(), 0, bytes);
     if written.is_err() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "what is told is why the write failed; `ls` shows a file that could not be removed"
+        )]
         let _ = file::remove(FILES, at.as_str());
     }
     Ok(written?)
@@ -991,7 +1006,7 @@ fn run(
 ) -> fmt::Result {
     let user_session = unlocked.of_grant(launched.grant);
     let mut text = Line::<20>::new();
-    let _ = write!(text, "{}", launched.argument);
+    text.add(format_args!("{}", launched.argument));
     let Ok(output) = duplicate(CONSOLE, rights::ALL) else {
         return writeln!(
             console,
@@ -1010,7 +1025,7 @@ fn run(
     let child = match started {
         Ok(child) => child,
         Err(why) => {
-            let _ = close(output);
+            release(output);
             return writeln!(console, "error: {why}");
         }
     };
@@ -1071,7 +1086,7 @@ fn serve_child(
     let carried =
         moved.filter(|_| matches!(request, Some((header, _)) if header.protocol == file::PROTOCOL));
     if let Some(moved) = moved.filter(|_| carried.is_none()) {
-        let _ = close(moved);
+        release(moved);
     }
     let Some((header, body)) = request else {
         return;
@@ -1093,7 +1108,7 @@ fn serve_child(
     let accepted = protocol::accept(child, session, &header, body, levels);
     let Ok(Some(level)) = accepted else {
         if let Some(moved) = carried {
-            let _ = close(moved);
+            release(moved);
         }
         return;
     };
@@ -1157,11 +1172,15 @@ fn granted(
         _ => Err(file::Failure::Denied.value()),
     };
     if let Some(moved) = moved.filter(|_| !maps || forwarded.is_err()) {
-        let _ = close(moved);
+        release(moved);
     }
     if let Err(code) = forwarded
         && header.transaction != 0
     {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a child that stops draining its channel only loses its own answers"
+        )]
         let _ = protocol::answer::<u32>(child, header, Err(code), file::SINCE);
     }
 }
@@ -1268,7 +1287,7 @@ fn forward(
     if !matches!(sent, Some(Ok(_)))
         && let Some(handle) = handle
     {
-        let _ = close(handle);
+        release(handle);
     }
     Ok(())
 }
@@ -1286,7 +1305,7 @@ fn lend(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (
     };
     if header.transaction == 0 {
         if let Ok(channel) = answer {
-            let _ = close(channel);
+            release(channel);
         }
         return;
     }
@@ -1302,7 +1321,7 @@ fn lend(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (
     if sent.is_err()
         && let Ok(channel) = answer
     {
-        let _ = close(channel);
+        release(channel);
     }
 }
 
@@ -1321,7 +1340,7 @@ fn network() -> Option<u64> {
     if net_call::<socket::OpenResponse>(&request).is_ok() {
         Some(near)
     } else {
-        let _ = close(near);
+        release(near);
         None
     }
 }
@@ -1375,6 +1394,10 @@ fn exchange((host, port): Peer<'_>, text: &str) -> Result<Vec<u8>, socket::Fault
     let id = net_call::<socket::ConnectResponse>(&request)?.id;
     let result = talk(id, text, deadline);
     let close = socket::Request::Close(socket::CloseRequest::default().with_id(id));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "closing fails only when the connection or the network service is gone"
+    )]
     let _ = net_call::<socket::CloseResponse>(&close);
     result
 }
@@ -1476,7 +1499,11 @@ impl Unlocked {
     /// key among it, is left on the screen or in memory.
     fn end(&mut self) {
         if let Some((_, handle)) = self.unlocked.take() {
-            let _ = close(handle);
+            release(handle);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a display that takes no text cannot be cleared, and the session is closed already"
+            )]
             let _ = screen::text(SCREEN, b"\x1b[2J\x1b[H");
         }
     }
@@ -1745,6 +1772,10 @@ fn wait_for_selftest(console: &mut Console) -> fmt::Result {
         "test mode, not secure: for diagnosis only; disks and accounts stay closed"
     )?;
     writeln!(console, "running the checks")?;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "checks that ended without a word are over too"
+    )]
     let _ = wait(SELFTEST, &mut [0; 8]);
     Ok(())
 }
@@ -2151,8 +2182,16 @@ fn edit(console: &mut Console, editor: &mut Editor, shown: bool) -> Option<()> {
             }
         });
         if shown {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the keys count all the same, and the next prompt finds out that the screen is gone"
+            )]
             let _ = screen::text(SCREEN, echo.expose());
         } else if done {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the keys count all the same, and the next prompt finds out that the screen is gone"
+            )]
             let _ = screen::text(SCREEN, b"\n");
         }
         if done {

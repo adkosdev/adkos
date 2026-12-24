@@ -1,6 +1,5 @@
 //! Attack: pending AUD-2, account logic moved to a library with host tests
 
-#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -9,7 +8,6 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt::Write;
 
 use adkos_crypto::Secret;
 use adkos_gpt::installed::Mode;
@@ -18,10 +16,10 @@ use adkos_secure_boot::{enrol, measured, staging};
 use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement, genuine, manufacturers};
 use adkos_user::tpm::{self, PATIENCE};
 use adkos_user::{
-    FOREVER, MAX_MESSAGE, Text, account, block, channel, clock, close, entropy, file, headers,
+    FOREVER, MAX_MESSAGE, Text, account, block, channel, clock, entropy, file, headers, log,
     protocol,
     refusal::{self, NOT_HELD},
-    seal as sealing, then_wiped, volume, wait_any, write,
+    release, seal as sealing, then_wiped, volume, wait_any,
 };
 use adkos_vault::account::{
     self as records, Attempt, DiskAttempts, NO_MEMORY, Record, Store, machine_tag, path,
@@ -206,6 +204,15 @@ impl Tpm {
         self.device.call(command)
     }
 
+    /// Unloads `handle`, which nothing uses any more.
+    fn flush(&mut self, handle: u32) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a handle left loaded only makes a later load fail for want of room, which is checked"
+        )]
+        let _ = self.call(&adkos_tpm::flush(handle));
+    }
+
     fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
         self.device.call_within(command, patience)
     }
@@ -218,7 +225,7 @@ impl Tpm {
         let answer = self.call(&adkos_tpm::primary(profile))?;
         let handle = adkos_tpm::handle(&answer).map_err(|_| "refused")?;
         adkos_tpm::primary_key(&answer, profile).map_err(|_| {
-            let _ = self.call(&adkos_tpm::flush(handle));
+            self.flush(handle);
             "bad tpm key"
         })
     }
@@ -242,7 +249,7 @@ impl Tpm {
         if secret.is_ok() {
             self.keep_attempts_limited(&primary, sealed.profile.hash);
         }
-        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        self.flush(primary.handle);
         secret
     }
 
@@ -255,7 +262,7 @@ impl Tpm {
             .ok_or("corrupt seal")?;
         self.measured_mode(sealed.profile.hash)?;
         let primary = self.primary(sealed.profile)?;
-        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        self.flush(primary.handle);
         if sealed.pinned == primary.name {
             Ok(())
         } else {
@@ -279,7 +286,7 @@ impl Tpm {
         let load = adkos_tpm::load(primary.handle, sealed.object).ok_or("corrupt seal")?;
         let item = self.handle(&load)?;
         let secret = self.unseal(primary, item, sealed, auth);
-        let _ = self.call(&adkos_tpm::flush(item));
+        self.flush(item);
         secret
     }
 
@@ -315,15 +322,14 @@ impl Tpm {
         if object.is_ok() {
             self.keep_attempts_limited(&primary, hash);
         }
-        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        self.flush(primary.handle);
         let object = object.map_err(|_| "seal")?;
         let mut line = Text::<64>::new();
-        let _ = write!(
-            line,
+        line.add(format_args!(
             "users sealed bank={} aes={}",
             hash.label(),
             profile.aes
-        );
+        ));
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
         Ok(SealedBlob {
             blob: adkos_tpm::pin(profile, &object, &primary.name, policy.format()),
@@ -411,7 +417,7 @@ impl Tpm {
         let object = self.create(&primary, hash, KEY_PATIENCE, |parent| {
             adkos_tpm::create_signing_key(parent, auth, hash)
         });
-        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        self.flush(primary.handle);
         Ok(adkos_tpm::pin(
             profile,
             &object?,
@@ -427,7 +433,7 @@ impl Tpm {
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
         let proved = self.prove_with_endorsement(&primary, mode);
-        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        self.flush(primary.handle);
         proved.map(|()| Pinned {
             profile,
             name: primary.name,
@@ -455,7 +461,7 @@ impl Tpm {
                 .and_then(|()| self.activate(primary, &key)),
             Err(_) => self.judge(mode, Err(NO_ENDORSEMENT_KEY)),
         };
-        let _ = self.call(&adkos_tpm::flush(handle));
+        self.flush(handle);
         proved
     }
 
@@ -515,7 +521,7 @@ impl Tpm {
             (&id_object, &secret),
         );
         let answer = self.call(&command);
-        let _ = self.call(&adkos_tpm::flush(session));
+        self.flush(session);
         match endorsement::activated(&answer?, credential.expose()) {
             Ok(true) => Ok(()),
             Ok(false) | Err(_) => Err(NOT_GENUINE),
@@ -548,7 +554,7 @@ impl Tpm {
         let policy = self.call(&endorsement::policy_endorsement(session));
         let policy = policy.and_then(|answer| adkos_tpm::done(&answer).map_err(|_| NOT_GENUINE));
         if policy.is_err() {
-            let _ = self.call(&adkos_tpm::flush(session));
+            self.flush(session);
         }
         policy.map(|()| session)
     }
@@ -563,9 +569,9 @@ impl Tpm {
         let ready = self.ready_writer(key)?;
         let used = use_key(self, &ready);
         if ready.transient {
-            let _ = self.call(&adkos_tpm::flush(ready.handle));
+            self.flush(ready.handle);
         }
-        let _ = self.call(&adkos_tpm::flush(ready.primary.handle));
+        self.flush(ready.primary.handle);
         used
     }
 
@@ -593,10 +599,9 @@ impl Tpm {
             self.persist_tried = true;
             if let Err(failure) = self.persist(&key.name, ready.handle) {
                 let mut line = Text::<96>::new();
-                let _ = write!(
-                    line,
+                line.add(format_args!(
                     "users secure boot key not persistent reason={failure}"
-                );
+                ));
                 report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
             }
         }
@@ -618,7 +623,7 @@ impl Tpm {
         if primary.name == pinned.name {
             Ok(primary)
         } else {
-            let _ = self.call(&adkos_tpm::flush(primary.handle));
+            self.flush(primary.handle);
             Err("tpm key changed")
         }
     }
@@ -643,7 +648,7 @@ impl Tpm {
                 transient: true,
             }),
             Err(failure) => {
-                let _ = self.call(&adkos_tpm::flush(primary.handle));
+                self.flush(primary.handle);
                 Err(failure)
             }
         }
@@ -705,7 +710,7 @@ impl Tpm {
                 adkos_tpm::signature(&answer, &keyed, &fresh).map_err(|_| "refused")
             });
         if signed.is_err() {
-            let _ = self.call(&adkos_tpm::flush(session.handle));
+            self.flush(session.handle);
         }
         signed
     }
@@ -744,7 +749,7 @@ impl Tpm {
         } else {
             Err(NOT_HELD)
         };
-        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        self.flush(primary.handle);
         read
     }
 
@@ -762,7 +767,7 @@ impl Tpm {
                 adkos_tpm::release_values(&answer, &session, &fresh).map_err(refusal::read)
             });
         if read.is_err() {
-            let _ = self.call(&adkos_tpm::flush(session.handle));
+            self.flush(session.handle);
         }
         read
     }
@@ -775,6 +780,10 @@ impl Tpm {
         key_auth: &[u8],
         values: (u64, u64),
     ) -> Result<(), Failure> {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "defining the index again fails when the old one is still there"
+        )]
         let _ = self.call(&adkos_tpm::undefine_release());
         let defined = self.call(&adkos_tpm::define_release(&key.name))?;
         adkos_tpm::done(&defined).map_err(|_| "release index")?;
@@ -811,7 +820,7 @@ impl Tpm {
             .prove_key(primary, (ready.handle, name), key_auth, &policy)
             .and_then(|()| self.write_values(&policy, index, values));
         if written.is_err() {
-            let _ = self.call(&adkos_tpm::flush(policy.handle));
+            self.flush(policy.handle);
         }
         written
     }
@@ -840,7 +849,7 @@ impl Tpm {
                 adkos_tpm::secret_proved(&answer, &keyed, &fresh).map_err(|_| "release index")
             });
         if proved.is_err() {
-            let _ = self.call(&adkos_tpm::flush(session.handle));
+            self.flush(session.handle);
         }
         proved
     }
@@ -864,7 +873,7 @@ impl Tpm {
     fn keep_attempts_limited(&mut self, primary: &adkos_tpm::Primary, hash: Hash) {
         if let Err(failure) = self.limit_attempts(primary, hash) {
             let mut line = Text::<64>::new();
-            let _ = write!(line, "users lockout open reason={failure}");
+            line.add(format_args!("users lockout open reason={failure}"));
             report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
         }
     }
@@ -895,7 +904,7 @@ impl Tpm {
             adkos_tpm::lockout_changed(&answer, &proved, &nonce).map_err(|_| "refused")
         });
         if changed.is_err() {
-            let _ = self.call(&adkos_tpm::flush(session.handle));
+            self.flush(session.handle);
         }
         changed
     }
@@ -999,7 +1008,7 @@ impl Tpm {
                 },
             );
         if secret.is_err() {
-            let _ = self.call(&adkos_tpm::flush(handle));
+            self.flush(handle);
         }
         secret
     }
@@ -1049,7 +1058,7 @@ impl Tpm {
         let started = self.call(&start)?;
         let handle = adkos_tpm::handle(&started).map_err(|_| "refused")?;
         let Ok((_, theirs)) = adkos_tpm::started(&started) else {
-            let _ = self.call(&adkos_tpm::flush(handle));
+            self.flush(handle);
             return Err("refused");
         };
         Ok(adkos_tpm::Session {
@@ -1085,7 +1094,7 @@ impl Tpm {
                 .map_err(|_| "create")
         });
         if created.is_err() {
-            let _ = self.call(&adkos_tpm::flush(session.handle));
+            self.flush(session.handle);
         }
         created
     }
@@ -1179,7 +1188,7 @@ impl Tpm {
         } else {
             Err("tpm key changed")
         };
-        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        self.flush(primary.handle);
         value
     }
 
@@ -1195,7 +1204,7 @@ impl Tpm {
             adkos_tpm::counter_value(&answer, &session, &nonce).map_err(|_| "counter unreadable")
         });
         if value.is_err() {
-            let _ = self.call(&adkos_tpm::flush(session.handle));
+            self.flush(session.handle);
         }
         value
     }
@@ -1581,14 +1590,13 @@ impl Service {
             self.machine = Err(NOT_RAISED);
         }
         let mut line = Text::<96>::new();
-        let _ = match self.machine {
-            Ok(_) => write!(
-                line,
+        match self.machine {
+            Ok(_) => line.add(format_args!(
                 "users ok tpm={}",
                 if self.tpm.is_some() { "yes" } else { "no" }
-            ),
-            Err(failure) => write!(line, "users unavailable reason={failure}"),
-        };
+            )),
+            Err(failure) => line.add(format_args!("users unavailable reason={failure}")),
+        }
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
         if let Some(key) = self.prepare_signing_key() {
             self.stage_enrolment(&key);
@@ -1610,11 +1618,11 @@ impl Service {
             _ => return report(SECURE_BOOT_OFF_WARNING),
         };
         let mut line = Text::<96>::new();
-        let _ = match checked {
+        match checked {
             Ok(()) => return report("users secure boot on own key"),
             Err(OTHER_KEYS) => return report(OTHER_KEYS_WARNING),
-            Err(failure) => write!(line, "secure boot unverified reason={failure}"),
-        };
+            Err(failure) => line.add(format_args!("secure boot unverified reason={failure}")),
+        }
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
     }
 
@@ -1698,14 +1706,18 @@ impl Service {
             Ok((key, modulus))
         });
         let mut line = Text::<96>::new();
-        let _ = match &prepared {
+        match &prepared {
             Ok((_, modulus)) => {
                 let fingerprint = fingerprint(modulus);
                 let fingerprint = core::str::from_utf8(fingerprint.as_bytes()).unwrap_or_default();
-                write!(line, "users secure boot key {fingerprint} certified")
+                line.add(format_args!(
+                    "users secure boot key {fingerprint} certified"
+                ));
             }
-            Err(failure) => write!(line, "users secure boot key unavailable reason={failure}"),
-        };
+            Err(failure) => line.add(format_args!(
+                "users secure boot key unavailable reason={failure}"
+            )),
+        }
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
         prepared.ok()
     }
@@ -1718,10 +1730,14 @@ impl Service {
             write_staging(&payloads, staging_key.expose())
         });
         let mut line = Text::<96>::new();
-        let _ = match staged {
-            Ok(generation) => write!(line, "users secure boot staged generation={generation}"),
-            Err(failure) => write!(line, "users secure boot not staged reason={failure}"),
-        };
+        match staged {
+            Ok(generation) => line.add(format_args!(
+                "users secure boot staged generation={generation}"
+            )),
+            Err(failure) => line.add(format_args!(
+                "users secure boot not staged reason={failure}"
+            )),
+        }
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
     }
 
@@ -3018,7 +3034,7 @@ impl Service {
             return;
         };
         let session = self.sessions.remove(at);
-        let _ = close(session.channel);
+        release(session.channel);
         if !self.sessions.iter().any(|other| other.name == session.name) {
             self.keys.lock(&session.name);
         }
@@ -3029,7 +3045,7 @@ impl Service {
         self.sessions.retain(|session| {
             let ended = session.name == name;
             if ended {
-                let _ = close(session.channel);
+                release(session.channel);
             }
             !ended
         });
@@ -3068,7 +3084,7 @@ enum Answer {
 fn receive(buffer: &mut [u8; MAX_MESSAGE]) -> Result<(wire::Header, &[u8]), Failure> {
     let (header, body, handle) = protocol::wait_message(FILES, buffer).map_err(|_| "no storage")?;
     if let Some(handle) = handle {
-        let _ = close(handle);
+        release(handle);
     }
     Ok((header, body))
 }
@@ -3298,7 +3314,9 @@ fn read_whole(handle: u64, limit: usize) -> Result<Vec<u8>, Failure> {
 fn report_raise(raised: Result<(), Failure>, (keys, floor): (u64, u64)) {
     let Err(failure) = raised else {
         let mut line = Text::<96>::new();
-        let _ = write!(line, "users release raised keys={keys} floor={floor}");
+        line.add(format_args!(
+            "users release raised keys={keys} floor={floor}"
+        ));
         return report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
     };
     report_kept(failure);
@@ -3308,7 +3326,7 @@ fn report_raise(raised: Result<(), Failure>, (keys, floor): (u64, u64)) {
 /// and why.
 fn report_kept(failure: Failure) {
     let mut line = Text::<96>::new();
-    let _ = write!(line, "users release kept reason={failure}");
+    line.add(format_args!("users release kept reason={failure}"));
     report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
 }
 
@@ -3338,13 +3356,13 @@ fn sys_field(path: &str, field: &str) -> Option<u64> {
 fn fingerprint(modulus: &[u8; MODULUS]) -> Text<16> {
     let mut text = Text::new();
     for byte in adkos_crypto::sha256(modulus).iter().take(8) {
-        let _ = write!(text, "{byte:02x}");
+        text.add(format_args!("{byte:02x}"));
     }
     text
 }
 
 fn report(text: &str) {
-    let _ = write(CONSOLE, text.as_bytes());
+    log(CONSOLE, text.as_bytes());
 }
 
 /// Says that a secret went unchecked for want of memory, which is neither
@@ -3358,10 +3376,12 @@ fn short_of_memory() -> Failure {
 /// account was accepted, before the change is made, and passes the result on.
 fn record(action: &str, name: &str, proved: Result<(), Failure>) -> Result<(), Failure> {
     let mut line = Text::<96>::new();
-    let _ = match proved {
-        Ok(()) => write!(line, "users {action} {name} proof accepted"),
-        Err(failure) => write!(line, "users {action} {name} refused reason={failure}"),
-    };
+    match proved {
+        Ok(()) => line.add(format_args!("users {action} {name} proof accepted")),
+        Err(failure) => line.add(format_args!(
+            "users {action} {name} refused reason={failure}"
+        )),
+    }
     report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
     proved
 }
@@ -3446,7 +3466,7 @@ fn serve_one(
 ) -> Result<(), adkos_user::Error> {
     let (header, body, handle) = protocol::wait_message(channel, buffer)?;
     if let Some(handle) = handle {
-        let _ = close(handle);
+        release(handle);
     }
     if header.kind != Kind::Request {
         return Ok(());
@@ -3476,7 +3496,7 @@ fn serve_one(
 /// Closes the session handle an answer carries that nobody will receive.
 fn close_session_in(answer: &Result<Answer, Failure>) {
     if let Ok(Answer::Claimed(_, session) | Answer::Session(session)) = answer {
-        let _ = close(*session);
+        release(*session);
     }
 }
 

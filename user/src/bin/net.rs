@@ -820,10 +820,6 @@ impl Resolver {
             entry.lookup = if tries >= TRIES {
                 Lookup::Missing(now.saturating_add(REMEMBER_MISSING))
             } else {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a lost query is asked again, or the lookup times out"
-                )]
                 let _ = self.send(id, entry.text(), stack, card, out);
                 Lookup::Pending {
                     id,
