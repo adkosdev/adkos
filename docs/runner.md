@@ -199,7 +199,9 @@ corpus only grows, so a fall means the target or the code it attacks
 changed, for instance a new check that the inputs no longer get past; the
 night after compares with the new numbers. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
-green; editing one of those lines turns it red until its entry is checked. The
+green; editing one of those lines turns it red until its entry is checked. An
+entry that no longer matches any mutant, as when its function was renamed,
+fails every run of the mutants, on a pull request too. The
 report is kept as an artifact of the run. One run goes at a time: a scheduled
 or hand-started run waits for the one in progress, and of several waiting only
 the newest is kept (the others show as cancelled without having started).
