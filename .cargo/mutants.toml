@@ -41,6 +41,7 @@ examine_globs = [
     "libs/secure-boot/src/*.rs",
     "libs/vault/src/*.rs",
     "libs/vault/src/header/disk.rs",
+    "libs/vault/src/header/lockout.rs",
     "libs/vault/src/header/records.rs",
     "libs/vault/src/header/slots.rs",
     "libs/vault/src/header/unlock.rs",

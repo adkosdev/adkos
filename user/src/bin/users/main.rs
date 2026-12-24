@@ -29,13 +29,15 @@ use adkos_vault::attempts::Attempts;
 use adkos_vault::disk_secret::{CODE, as_shown, code_text, parse_code, strong_pin};
 use adkos_vault::header::{
     COST_FLOOR, Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password,
-    Proved, SLOT_RANDOM, Slot, State, Suite, disk, read,
+    Proved, SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
 };
 use adkos_vault::items;
 use adkos_vault::keyring::Keyring;
 use adkos_vault::{AFTER_FIRST_UNLOCK, COST, KEY, Key, RECOVERY, Refused, UNLOCKED, WRAP_RANDOM};
 use adkos_wire::{self as wire, Kind, status};
 use zeroize::Zeroize;
+
+mod lockout;
 
 adkos_user::entry!(main);
 
@@ -238,7 +240,7 @@ impl Tpm {
             Err("tpm key changed")
         };
         if secret.is_ok() {
-            self.keep_attempts_limited(&primary, sealed.profile.hash);
+            self.keep_attempts_limited();
         }
         self.device.flush(primary.handle);
         secret
@@ -311,7 +313,7 @@ impl Tpm {
             adkos_tpm::create_sealed(parent, secret, auth, &policy.digest, hash)
         });
         if object.is_ok() {
-            self.keep_attempts_limited(&primary, hash);
+            self.keep_attempts_limited();
         }
         self.device.flush(primary.handle);
         let object = object.map_err(|_| "seal")?;
@@ -855,43 +857,23 @@ impl Tpm {
     }
 
     /// Limits wrong auth values with [`Self::limit_attempts`] on every seal
-    /// and every release, so a lockout hierarchy left without an auth value
-    /// is taken on the next boot, and tells the console when that fails.
-    fn keep_attempts_limited(&mut self, primary: &adkos_tpm::Primary, hash: Hash) {
-        if let Err(failure) = self.limit_attempts(primary, hash) {
-            say(format_args!("users lockout open reason={failure}"));
+    /// and every release, and tells the console when that fails.
+    fn keep_attempts_limited(&mut self) {
+        if let Err(failure) = self.limit_attempts() {
+            lockout::report(failure);
         }
     }
 
     /// Makes the TPM count wrong auth values: [`MAX_TRIES`] before it
-    /// refuses, one forgiven every [`FORGIVE_AFTER`] seconds, then gives the
-    /// lockout hierarchy a random auth value that is forgotten at once, so
-    /// no one can reset the count or raise the limits. A TPM whose lockout
-    /// hierarchy already has an auth value is left as it is. The change is
-    /// taken as done only with the TPM's HMAC over its answer.
-    fn limit_attempts(&mut self, primary: &adkos_tpm::Primary, hash: Hash) -> Result<(), Failure> {
-        let owned = adkos_tpm::lockout_owned(&self.call(&adkos_tpm::permanent())?);
-        if owned.map_err(|_| "unreadable")? {
+    /// refuses, one forgiven every [`FORGIVE_AFTER`] seconds. A TPM whose
+    /// lockout hierarchy has an auth value is left as it is; one without is
+    /// given the value the volume header keeps (see [`lockout`]).
+    fn limit_attempts(&mut self) -> Result<(), Failure> {
+        if self.lockout_owned()? {
             return Ok(());
         }
         let limits = adkos_tpm::lockout_parameters(MAX_TRIES, FORGIVE_AFTER, LOCKOUT_RECOVERY);
-        adkos_tpm::done(&self.call(&limits)?).map_err(|_| "refused")?;
-        let auth = Self::fresh_secret::<SECRET>()?;
-        let nonce = Self::nonce(hash)?;
-        let session = self.start_session(primary, hash, SessionKind::Hmac)?;
-        let answer = self.call(&adkos_tpm::change_lockout_auth(
-            &session,
-            &nonce,
-            auth.expose(),
-        ));
-        let proved = adkos_tpm::with_auth(&session, auth.expose());
-        let changed = answer.and_then(|answer| {
-            adkos_tpm::lockout_changed(&answer, &proved, &nonce).map_err(|_| "refused")
-        });
-        if changed.is_err() {
-            self.device.flush(session.handle);
-        }
-        changed
+        adkos_tpm::done(&self.call(&limits)?).map_err(|_| "refused")
     }
 
     /// The hash of `hash`'s bank and PCRs 4 and 7 there.
@@ -1361,6 +1343,8 @@ struct Built {
     sealed: Vec<u8>,
     /// The seal's auth value, derived from the disk secret.
     auth: Secret<[u8; SECRET]>,
+    /// The TPM's lockout auth the header keeps, to set once it is stored.
+    lockout: Option<Secret32>,
 }
 
 /// A blob the TPM sealed, and the policy digest of each branch it opens
@@ -1440,6 +1424,8 @@ struct Resealed {
     stored: (usize, Vec<u8>),
     epoch: u64,
     adopt: bool,
+    /// The TPM's lockout auth the header keeps, to set once it is stored.
+    lockout: Option<Secret32>,
 }
 
 /// The release index's writer, and the values to raise the index to.
@@ -1892,7 +1878,7 @@ impl Service {
     /// Sets up a new disk for `name` and its password, or for a server
     /// when `name` is empty, then creates that first account. The shell
     /// never sends an empty name: the server path is kept for the advanced
-    /// install ([installer](../../docs/installer.md#the-installer)).
+    /// install ([installer](../../../../docs/installer.md#the-installer)).
     fn setup(&mut self, name: &str, password: &str) -> Result<Answer, Failure> {
         let Disk::New(request, partition) = self.disk else {
             return Err("bad request");
@@ -1927,6 +1913,9 @@ impl Service {
             return self.fail(failure);
         }
         let machine = self.mounted(&built.sealed, built.auth.expose(), Ok(built.machine));
+        if machine.is_ok() {
+            self.set_lockout(&built.sealed, built.lockout);
+        }
         self.finish(Disk::Open(built.header), machine);
         let account = match (server, self.machine()) {
             (false, Ok(machine)) => match self.create(name, password, machine.expose()) {
@@ -1981,6 +1970,7 @@ impl Service {
         let machine = self.new_machine_secret()?;
         let seal = self.fresh(machine, auth.expose(), None)?;
         self.fill_header(&mut header, key.expose(), &secret, &seal)?;
+        let lockout = self.lockout_to_set(&mut header, &seal.machine);
         let first = header.encode_first(key.expose()).ok_or("too large")?;
         header.state = State::Ready;
         let finished = header
@@ -2000,6 +1990,7 @@ impl Service {
             machine: seal.machine,
             sealed: seal.sealed.blob,
             auth,
+            lockout,
         })
     }
 
@@ -2129,6 +2120,9 @@ impl Service {
             resealed.auth.expose(),
             Ok(resealed.machine),
         );
+        if machine.is_ok() {
+            self.set_lockout(&resealed.sealed, resealed.lockout);
+        }
         self.finish(Disk::Open(resealed.header), machine);
         Ok(Answer::Resealed(
             resealed.secret.unwrap_or_else(nothing_shown),
@@ -2204,6 +2198,7 @@ impl Service {
         let seal = self.fresh(machine, auth.expose(), Some(old))?;
         let (mut header, key) = (opened.header.clone(), opened.key.expose());
         self.fill_header(&mut header, key, &typed, &seal)?;
+        let lockout = self.lockout_to_set(&mut header, &seal.machine);
         let replaced = stored
             .read()?
             .prove_ready(key)
@@ -2222,6 +2217,7 @@ impl Service {
             stored: replaced.ok_or("too large")?,
             epoch,
             adopt,
+            lockout,
         })
     }
 
@@ -2406,9 +2402,15 @@ impl Service {
                 .filter(|_| checked)
                 .map(|(place, bytes)| (place, Vec::from(bytes)))
         };
-        let (mut header, stored, mut raise) = match raised {
+        let (mut header, mut stored, mut raise) = match raised {
             Some(raised) => (raised.header, Some(raised.stored), raised.raise),
             None => (proved.header().clone(), repaired(), None),
+        };
+        let mut lockout = match (&locked.machine, &epoch) {
+            (Ok(machine), Ok(1..)) => {
+                self.lockout_on_open(&mut header, &mut stored, &proved, key, machine)
+            }
+            _ => None,
         };
         let answered = epoch.and_then(|epoch| {
             let response = volume::OpenResponse::default()
@@ -2422,6 +2424,7 @@ impl Service {
             Ok(true) => {
                 header = proved.header().clone();
                 self.release_lags |= raise.take().is_some();
+                lockout = lockout.filter(|(_, written)| !written);
             }
             Ok(false) => {}
             Err(failure) => {
@@ -2434,6 +2437,9 @@ impl Service {
         let sealed = sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref());
         let auth = unlocked.auth.as_ref().map_or(&[][..], |auth| auth.expose());
         let machine = self.mounted(&sealed, auth, locked.machine);
+        if machine.is_ok() {
+            self.set_lockout(&sealed, lockout.map(|(auth, _)| auth));
+        }
         self.raise = raise;
         self.finish(Disk::Open(header), machine);
         Ok(Answer::Done)
@@ -2447,7 +2453,7 @@ impl Service {
     /// values the index holds alone, when a raise left a seal of both and
     /// the index is raised, so the previous release reads the header again.
     /// A power loss before the index is raised leaves a seal the next boot
-    /// still opens (see [TPM hardening](../../../docs/tpm.md#rollback)).
+    /// still opens (see [TPM hardening](../../../../docs/tpm.md#rollback)).
     /// Answers the failure when a raise may be needed and could not be
     /// prepared, so the caller withholds the machine secret.
     fn raised_header(
@@ -2551,7 +2557,7 @@ impl Service {
     }
 
     /// The `machine` secret sealed with `auth` to the release index (see
-    /// [TPM hardening](../../../docs/tpm.md#rollback)): the one the `old`
+    /// [TPM hardening](../../../../docs/tpm.md#rollback)): the one the `old`
     /// seal's writer writes, as it stands, when this TPM holds it, or else
     /// one a [new writer](Self::new_writer) writes.
     fn fresh(
