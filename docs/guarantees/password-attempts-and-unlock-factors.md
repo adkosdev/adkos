@@ -48,6 +48,7 @@ Part of the [guarantees](../guarantees.md).
   `libs/tpm/src/tests.rs::a_secure_boot_keys_name_follows_from_its_modulus`,
   `xtask/src/scenarios.rs::reseals_after_enrolment`.
 - A boot with Secure Boot off tells the owner how to enrol the machine's
-  own key, and a boot under that key gives no warning:
+  own key, a boot under other keys than the staged ones warns of them, and a
+  boot under that key gives no warning:
   `scenario enrols_its_own_secure_boot_key_with_a_tpm`.
 - Planned: FIDO2 keys and passkeys, a row of [Known debt](../debt.md#known-debt).
