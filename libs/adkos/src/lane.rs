@@ -9,7 +9,7 @@ pub use adkos_protocols::lane::{KICK, OPEN, PROTOCOL};
 use adkos_protocols::lane::{KickRequest, OpenRequest, Request, SINCE};
 use adkos_wire::{Handle, Header, MAX_MESSAGE};
 
-use super::{Error, Ring, Shared, close, protocol, wait};
+use super::{Error, Ring, Shared, protocol, release, wait};
 
 const RING: usize = 2048;
 const HALF: usize = 32 + RING;
@@ -74,7 +74,7 @@ impl Lane {
     /// Maps the lane memory a peer sent and closes its handle.
     pub fn accept(memory: u64) -> Result<Self, Error> {
         let shared = Shared::map(memory);
-        let _ = close(memory);
+        release(memory);
         let lane = Self {
             shared: shared?,
             server: true,
@@ -137,7 +137,7 @@ impl Lane {
         loop {
             let (len, moved) = wait(channel, &mut bell)?;
             if let Some(moved) = moved {
-                let _ = close(moved);
+                release(moved);
             }
             if bell.get(..len).and_then(|bell| Bell::read(bell, None)) == Some(Bell::Kick) {
                 return self.take(reply).ok_or(Error::BadAddress);

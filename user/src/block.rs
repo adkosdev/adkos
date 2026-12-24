@@ -10,9 +10,9 @@ pub use adkos_protocols::block::*;
 use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, message, status};
 
 use super::{
-    Error, Shared, Text, close,
+    Error, Shared, Text,
     lane::{Bell, Lane, MESSAGE},
-    protocol, send, wait,
+    protocol, release, send, wait,
 };
 
 use adkos_serve::block::{Answer, Page};
@@ -290,6 +290,10 @@ impl Peer {
             reason = "the encoder returns a length within `bytes`"
         )]
         let answer = &bytes[..len];
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a client that stops draining its lane or channel only loses its own answers"
+        )]
         let _ = match self.lane.as_ref().filter(|_| carried) {
             Some(lane) => lane.push(self.channel, answer),
             None => send(self.channel, answer, None).map(drop),
@@ -302,7 +306,7 @@ impl Peer {
             .then(|| Shared::map(memory).ok())
             .flatten()
             .filter(|buffer| buffer.words().len() >= MAX_BYTES.div_ceil(4));
-        let _ = close(memory);
+        release(memory);
         self.buffer = Some(mapped.ok_or(Failure::Refused)?);
         Ok(())
     }
@@ -446,7 +450,7 @@ impl Server {
     pub fn answer(&mut self, disk: &mut impl Disk, message: Option<&[u8]>, moved: Option<u64>) {
         let drop_moved = || {
             if let Some(moved) = moved {
-                let _ = close(moved);
+                release(moved);
             }
         };
         let Some(message) = message else {
@@ -456,7 +460,7 @@ impl Server {
         let (bytes, carried) = match Bell::read(message, moved) {
             Some(Bell::Open(memory)) => {
                 if core::mem::replace(&mut self.peer.opened, true) {
-                    let _ = close(memory);
+                    release(memory);
                 } else {
                     self.peer.lane = Lane::accept(memory).ok();
                 }
