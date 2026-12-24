@@ -18,7 +18,8 @@ use adkos_net::{
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Patience, Text, clock, deadline,
+    CHANNEL_DEPTH, Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Patience, SERVICE_MESSAGES, Text, clock,
+    deadline,
     driver::{self, Step},
     entropy,
     lane::{self, Bell, Lane},
@@ -37,9 +38,11 @@ const FIXED: [u64; 2] = [3, 4];
 const CONFIG: u64 = 5;
 /// Programs served at once besides the fixed clients; past it, a new one is
 /// refused. Each maps its lane, so it stays below the mappings a process may
-/// hold.
-const LENT_CLIENTS: usize = 16;
+/// hold, and all of them, reading none of their answers, leave the messages
+/// that answer the fixed clients.
+const LENT_CLIENTS: usize = 14;
 const _: () = assert!(LENT_CLIENTS < MAX_MAPPINGS);
+const _: () = assert!((LENT_CLIENTS + FIXED.len()) * CHANNEL_DEPTH <= SERVICE_MESSAGES as usize);
 const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];

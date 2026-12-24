@@ -403,7 +403,7 @@ fn devices(summary: &mut Summary, log: &str) {
 fn open(summary: &mut Summary, section: Section) {
     #[expect(
         clippy::let_underscore_must_use,
-        reason = "a section out of order is left out, and the scenario that asks for every one fails"
+        reason = "what the report does not allow is left out of it, and no check reads it back"
     )]
     let _ = summary.section(section);
 }
@@ -412,7 +412,7 @@ fn open(summary: &mut Summary, section: Section) {
 fn put(summary: &mut Summary, key: &str, value: &str) {
     #[expect(
         clippy::let_underscore_must_use,
-        reason = "a key its section does not allow is left out, and the scenario that asks for every one fails"
+        reason = "what the report does not allow is left out of it, and no check reads it back"
     )]
     let _ = summary.field(key, value);
 }

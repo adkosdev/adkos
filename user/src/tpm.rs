@@ -212,6 +212,15 @@ impl Tpm {
         self.call_within(command, PATIENCE)
     }
 
+    /// Unloads `handle`, which nothing uses any more.
+    pub fn flush(&mut self, handle: u32) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a handle left loaded only takes room, and a load refused for want of it is handled as any refusal"
+        )]
+        let _ = self.call(&adkos_tpm::flush(handle));
+    }
+
     /// Sends `command` and waits up to `patience` for the TPM to finish it.
     /// A TPM that answers `TPM_RC_RETRY`, as it may while it records a
     /// lockout failure, did not run the command, so it is sent again.

@@ -355,7 +355,7 @@ fn files(command: &Command<'_>, path: &str) -> Result<String, file::Fault> {
 /// itself.
 fn listing(path: &str) -> Result<String, file::Fault> {
     let mut records = String::new();
-    each_entry(path, |entry| {
+    file::each(FILES, MAX_LISTED, path, |entry| {
         let kind = if entry.kind == file::Kind::Directory {
             "dir"
         } else {
@@ -374,29 +374,6 @@ fn listing(path: &str) -> Result<String, file::Fault> {
     Ok(records)
 }
 
-/// Calls `each` with every entry of `path`, page after page, up to
-/// [`MAX_LISTED`] of them. A page that says more follow but holds no
-/// entry is a bad answer, so a listing always ends.
-fn each_entry(path: &str, mut each: impl FnMut(&file::Entry<'_>)) -> Result<(), file::Fault> {
-    let mut start: u32 = 0;
-    loop {
-        let before = start;
-        let more = file::list(FILES, path, start, |entry| {
-            each(entry);
-            start = start.saturating_add(1);
-        })?;
-        if !more {
-            return Ok(());
-        }
-        if start == before {
-            return Err(file::Fault::Channel(Error::BadCall));
-        }
-        if start > MAX_LISTED {
-            return Err(file::Fault::Channel(Error::NoMemory));
-        }
-    }
-}
-
 /// The kind and size of the entry at `at`, from its parent's listing, or
 /// `None` when there is none; the root is a directory.
 fn entry_of(at: &Place) -> Result<Option<(file::Kind, u64)>, file::Fault> {
@@ -404,7 +381,7 @@ fn entry_of(at: &Place) -> Result<Option<(file::Kind, u64)>, file::Fault> {
         return Ok(Some((file::Kind::Directory, 0)));
     }
     let mut found = None;
-    each_entry(at.parent().as_str(), |entry| {
+    file::each(FILES, MAX_LISTED, at.parent().as_str(), |entry| {
         if entry.name.0 == at.name() {
             found = Some((entry.kind, entry.size));
         }
@@ -477,18 +454,22 @@ enum Put {
 /// Writes `bytes` to the file `at`, creating it if needed, and does what
 /// `put` says with one that exists: a replaced file is written first under
 /// a name of its own beside it, so a write that fails leaves it as it was.
+/// What an earlier replace left there, cut short, goes first.
 fn store(at: &Place, bytes: &[u8], put: Put) -> Result<(), Failed> {
     match (entry_of(at)?, put) {
         (Some((file::Kind::Directory, _)), _) => Err(Failed::IsDirectory),
         (Some(_), Put::New) => Err(Failed::Exists),
-        (Some((_, size)), Put::Append) => Ok(write_from(at.as_str(), size, bytes)?),
+        (Some((_, size)), Put::Append) => Ok(file::write_all(FILES, at.as_str(), size, bytes)?),
         (Some(_), Put::Replace) => {
             let fresh = beside(at)?;
-            write_new(&fresh, bytes)?;
+            if entry_of(&fresh)?.is_some() {
+                file::remove(FILES, fresh.as_str())?;
+            }
+            file::create(FILES, fresh.as_str(), bytes)?;
             file::remove(FILES, at.as_str())?;
             Ok(file::rename(FILES, fresh.as_str(), at.as_str())?)
         }
-        (None, _) => write_new(at, bytes),
+        (None, _) => Ok(file::create(FILES, at.as_str(), bytes)?),
     }
 }
 
@@ -496,30 +477,6 @@ fn store(at: &Place, bytes: &[u8], put: Put) -> Result<(), Failed> {
 fn beside(at: &Place) -> Result<Place, Failed> {
     let name = format!(".{}.adkos-new", at.name());
     at.parent().join(&name).map_err(|_| Failed::TooLong)
-}
-
-/// Creates the file `at` with `bytes`, and removes it again when a write
-/// fails.
-fn write_new(at: &Place, bytes: &[u8]) -> Result<(), Failed> {
-    file::new(FILES, at.as_str(), false)?;
-    let written = write_from(at.as_str(), 0, bytes);
-    if written.is_err() {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "what is told is why the write failed; `ls` shows a file that could not be removed"
-        )]
-        let _ = file::remove(FILES, at.as_str());
-    }
-    Ok(written?)
-}
-
-/// Writes `bytes` to the file at `path` from `offset`, a chunk a message.
-fn write_from(path: &str, mut offset: u64, bytes: &[u8]) -> Result<(), file::Fault> {
-    for chunk in bytes.chunks(file::MAX_DATA) {
-        file::write(FILES, path, offset, chunk)?;
-        offset = offset.saturating_add(chunk.len() as u64);
-    }
-    Ok(())
 }
 
 /// Where `mv` or `cp` takes `asked.at`: into `asked.to` when that is a
@@ -918,7 +875,7 @@ fn replaced_in(
         return Ok(None);
     }
     let mut replaced = Vec::new();
-    each_entry(asked.to.as_str(), |entry| {
+    file::each(FILES, MAX_LISTED, asked.to.as_str(), |entry| {
         if names.iter().any(|name| name == entry.name.0) {
             replaced.push(String::from(entry.name.0));
         }
@@ -931,7 +888,7 @@ fn replaced_in(
 /// acted on: not one plain name, or a path longer than the service takes.
 fn matching(asked: &files::Request<'_>) -> Result<(Vec<String>, usize), file::Fault> {
     let (mut names, mut skipped) = (Vec::new(), 0_usize);
-    each_entry(asked.at.as_str(), |entry| {
+    file::each(FILES, MAX_LISTED, asked.at.as_str(), |entry| {
         let name = entry.name.0;
         match (asked.matches(name), asked.on(name)) {
             (false, _) => {}
@@ -1396,7 +1353,7 @@ fn exchange((host, port): Peer<'_>, text: &str) -> Result<Vec<u8>, socket::Fault
     let close = socket::Request::Close(socket::CloseRequest::default().with_id(id));
     #[expect(
         clippy::let_underscore_must_use,
-        reason = "closing fails only when the connection or the network service is gone"
+        reason = "the text was exchanged, and a connection the card or the service refuses to close is gone too"
     )]
     let _ = net_call::<socket::CloseResponse>(&close);
     result

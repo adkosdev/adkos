@@ -711,7 +711,7 @@ const fn restarts(id: u32) -> u8 {
 const SERVICE: process::Quota = process::Quota {
     pages: 0,
     handles: 1024,
-    messages: 256,
+    messages: adkos_abi::SERVICE_MESSAGES,
     programs: 64,
 };
 const PING: u32 = 5;

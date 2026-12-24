@@ -204,15 +204,6 @@ impl Tpm {
         self.device.call(command)
     }
 
-    /// Unloads `handle`, which nothing uses any more.
-    fn flush(&mut self, handle: u32) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a handle left loaded only makes a later load fail for want of room, which is checked"
-        )]
-        let _ = self.call(&adkos_tpm::flush(handle));
-    }
-
     fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
         self.device.call_within(command, patience)
     }
@@ -225,7 +216,7 @@ impl Tpm {
         let answer = self.call(&adkos_tpm::primary(profile))?;
         let handle = adkos_tpm::handle(&answer).map_err(|_| "refused")?;
         adkos_tpm::primary_key(&answer, profile).map_err(|_| {
-            self.flush(handle);
+            self.device.flush(handle);
             "bad tpm key"
         })
     }
@@ -249,7 +240,7 @@ impl Tpm {
         if secret.is_ok() {
             self.keep_attempts_limited(&primary, sealed.profile.hash);
         }
-        self.flush(primary.handle);
+        self.device.flush(primary.handle);
         secret
     }
 
@@ -262,7 +253,7 @@ impl Tpm {
             .ok_or("corrupt seal")?;
         self.measured_mode(sealed.profile.hash)?;
         let primary = self.primary(sealed.profile)?;
-        self.flush(primary.handle);
+        self.device.flush(primary.handle);
         if sealed.pinned == primary.name {
             Ok(())
         } else {
@@ -286,7 +277,7 @@ impl Tpm {
         let load = adkos_tpm::load(primary.handle, sealed.object).ok_or("corrupt seal")?;
         let item = self.handle(&load)?;
         let secret = self.unseal(primary, item, sealed, auth);
-        self.flush(item);
+        self.device.flush(item);
         secret
     }
 
@@ -322,7 +313,7 @@ impl Tpm {
         if object.is_ok() {
             self.keep_attempts_limited(&primary, hash);
         }
-        self.flush(primary.handle);
+        self.device.flush(primary.handle);
         let object = object.map_err(|_| "seal")?;
         let mut line = Text::<64>::new();
         line.add(format_args!(
@@ -417,7 +408,7 @@ impl Tpm {
         let object = self.create(&primary, hash, KEY_PATIENCE, |parent| {
             adkos_tpm::create_signing_key(parent, auth, hash)
         });
-        self.flush(primary.handle);
+        self.device.flush(primary.handle);
         Ok(adkos_tpm::pin(
             profile,
             &object?,
@@ -433,7 +424,7 @@ impl Tpm {
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
         let proved = self.prove_with_endorsement(&primary, mode);
-        self.flush(primary.handle);
+        self.device.flush(primary.handle);
         proved.map(|()| Pinned {
             profile,
             name: primary.name,
@@ -461,7 +452,7 @@ impl Tpm {
                 .and_then(|()| self.activate(primary, &key)),
             Err(_) => self.judge(mode, Err(NO_ENDORSEMENT_KEY)),
         };
-        self.flush(handle);
+        self.device.flush(handle);
         proved
     }
 
@@ -521,7 +512,7 @@ impl Tpm {
             (&id_object, &secret),
         );
         let answer = self.call(&command);
-        self.flush(session);
+        self.device.flush(session);
         match endorsement::activated(&answer?, credential.expose()) {
             Ok(true) => Ok(()),
             Ok(false) | Err(_) => Err(NOT_GENUINE),
@@ -554,7 +545,7 @@ impl Tpm {
         let policy = self.call(&endorsement::policy_endorsement(session));
         let policy = policy.and_then(|answer| adkos_tpm::done(&answer).map_err(|_| NOT_GENUINE));
         if policy.is_err() {
-            self.flush(session);
+            self.device.flush(session);
         }
         policy.map(|()| session)
     }
@@ -569,9 +560,9 @@ impl Tpm {
         let ready = self.ready_writer(key)?;
         let used = use_key(self, &ready);
         if ready.transient {
-            self.flush(ready.handle);
+            self.device.flush(ready.handle);
         }
-        self.flush(ready.primary.handle);
+        self.device.flush(ready.primary.handle);
         used
     }
 
@@ -623,7 +614,7 @@ impl Tpm {
         if primary.name == pinned.name {
             Ok(primary)
         } else {
-            self.flush(primary.handle);
+            self.device.flush(primary.handle);
             Err("tpm key changed")
         }
     }
@@ -648,7 +639,7 @@ impl Tpm {
                 transient: true,
             }),
             Err(failure) => {
-                self.flush(primary.handle);
+                self.device.flush(primary.handle);
                 Err(failure)
             }
         }
@@ -710,7 +701,7 @@ impl Tpm {
                 adkos_tpm::signature(&answer, &keyed, &fresh).map_err(|_| "refused")
             });
         if signed.is_err() {
-            self.flush(session.handle);
+            self.device.flush(session.handle);
         }
         signed
     }
@@ -749,7 +740,7 @@ impl Tpm {
         } else {
             Err(NOT_HELD)
         };
-        self.flush(primary.handle);
+        self.device.flush(primary.handle);
         read
     }
 
@@ -767,7 +758,7 @@ impl Tpm {
                 adkos_tpm::release_values(&answer, &session, &fresh).map_err(refusal::read)
             });
         if read.is_err() {
-            self.flush(session.handle);
+            self.device.flush(session.handle);
         }
         read
     }
@@ -820,7 +811,7 @@ impl Tpm {
             .prove_key(primary, (ready.handle, name), key_auth, &policy)
             .and_then(|()| self.write_values(&policy, index, values));
         if written.is_err() {
-            self.flush(policy.handle);
+            self.device.flush(policy.handle);
         }
         written
     }
@@ -849,7 +840,7 @@ impl Tpm {
                 adkos_tpm::secret_proved(&answer, &keyed, &fresh).map_err(|_| "release index")
             });
         if proved.is_err() {
-            self.flush(session.handle);
+            self.device.flush(session.handle);
         }
         proved
     }
@@ -904,7 +895,7 @@ impl Tpm {
             adkos_tpm::lockout_changed(&answer, &proved, &nonce).map_err(|_| "refused")
         });
         if changed.is_err() {
-            self.flush(session.handle);
+            self.device.flush(session.handle);
         }
         changed
     }
@@ -1008,7 +999,7 @@ impl Tpm {
                 },
             );
         if secret.is_err() {
-            self.flush(handle);
+            self.device.flush(handle);
         }
         secret
     }
@@ -1058,7 +1049,7 @@ impl Tpm {
         let started = self.call(&start)?;
         let handle = adkos_tpm::handle(&started).map_err(|_| "refused")?;
         let Ok((_, theirs)) = adkos_tpm::started(&started) else {
-            self.flush(handle);
+            self.device.flush(handle);
             return Err("refused");
         };
         Ok(adkos_tpm::Session {
@@ -1094,7 +1085,7 @@ impl Tpm {
                 .map_err(|_| "create")
         });
         if created.is_err() {
-            self.flush(session.handle);
+            self.device.flush(session.handle);
         }
         created
     }
@@ -1188,7 +1179,7 @@ impl Tpm {
         } else {
             Err("tpm key changed")
         };
-        self.flush(primary.handle);
+        self.device.flush(primary.handle);
         value
     }
 
@@ -1204,7 +1195,7 @@ impl Tpm {
             adkos_tpm::counter_value(&answer, &session, &nonce).map_err(|_| "counter unreadable")
         });
         if value.is_err() {
-            self.flush(session.handle);
+            self.device.flush(session.handle);
         }
         value
     }

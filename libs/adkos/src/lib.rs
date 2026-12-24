@@ -27,8 +27,8 @@ use adkos_abi::MAX_ALLOCATION_PAGES;
 use adkos_abi::map;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call,
-    display, pressure, process, queue, rights,
+    CHANNEL_DEPTH, Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota,
+    SERVICE_MESSAGES, VERSION, call, display, pressure, process, queue, rights,
 };
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
