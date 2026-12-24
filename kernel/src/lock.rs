@@ -235,6 +235,10 @@ mod tests {
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let caught = std::panic::catch_unwind(|| lock.with(|_| lock.with(|_| ()))).is_err();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "with the receiver gone, the test has failed already"
+            )]
             let _ = done.send(caught);
         });
         let caught = finished.recv_timeout(std::time::Duration::from_secs(5));

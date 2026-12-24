@@ -1,6 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 
+use adkos_kernel::{logged, say};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -191,7 +192,7 @@ impl UserAccess for Access<'_> {
             output,
             CONSOLE_PREFIX.saturating_add(bytes.len()).saturating_add(1),
         );
-        let _ = write!(output, "adkos: process {process} says ");
+        logged(write!(output, "adkos: process {process} says "));
         output.extend(bytes.iter().map(|&byte| {
             if byte.is_ascii_graphic() || byte == b' ' {
                 char::from(byte)
@@ -354,7 +355,7 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
                     bus_master(&pci, true);
                 }
                 let _guard = OUTPUT.lock();
-                let _ = writeln!(
+                say!(
                     Serial::console(),
                     "adkos: process {id} restarted {attempt} of {attempts}"
                 );
@@ -378,7 +379,7 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
 
 fn report(id: u32, run: &UserRun, testing: bool) {
     let _guard = OUTPUT.lock();
-    let _ = run.report(id, testing, &mut Serial::console());
+    logged(run.report(id, testing, &mut Serial::console()));
 }
 
 fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
@@ -399,7 +400,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let layout = random_page(CODE_START).zip(random_page(STACK_START));
     let Some((code, stack)) = layout else {
         let _guard = OUTPUT.lock();
-        let _ = writeln!(
+        say!(
             Serial::console(),
             "adkos: process {id} no randomness for its layout"
         );
@@ -456,7 +457,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     });
     if space.large_pages() > 0 && SYSTEM.lock().testing() {
         let _guard = OUTPUT.lock();
-        let _ = writeln!(
+        say!(
             Serial::console(),
             "adkos: process {id} large-pages={}",
             space.large_pages()
@@ -464,7 +465,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     }
     if space.top_entries().is_none() {
         let _guard = OUTPUT.lock();
-        let _ = writeln!(
+        say!(
             Serial::console(),
             "adkos: process {id} user root differs from its root"
         );
@@ -474,7 +475,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     } else {
         (run.frames, _) = space.release(|_| {});
         let _guard = OUTPUT.lock();
-        let _ = writeln!(
+        say!(
             Serial::console(),
             "adkos: process {id} keeps its frames: iommu could not clear its domain"
         );
@@ -793,7 +794,7 @@ impl Events {
         }
         if !self.output.is_empty() {
             let guard = OUTPUT.lock();
-            let _ = Serial::console().write_str(&self.output);
+            logged(Serial::console().write_str(&self.output));
             drop(guard);
             zeroize::Zeroize::zeroize(&mut self.output);
         }

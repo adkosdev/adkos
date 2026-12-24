@@ -1,6 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 
+use adkos_kernel::{logged, say};
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -316,14 +317,14 @@ extern "sysv64" fn report(frame: &Frame) -> ! {
         crate::user::kill(name, frame.error_code, address);
     }
     let mut serial = Serial::console();
-    let _ = write!(
+    logged(write!(
         serial,
         "adkos: exception {name} code={:#x} rip={:#x} rsp={:#x}",
         frame.error_code, frame.instruction, frame.stack
-    );
+    ));
     if let Some(address) = address {
-        let _ = write!(serial, " address={address:#x}");
+        logged(write!(serial, " address={address:#x}"));
     }
-    let _ = writeln!(serial);
+    say!(serial);
     halt()
 }

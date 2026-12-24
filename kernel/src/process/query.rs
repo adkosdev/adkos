@@ -4,6 +4,7 @@
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
+use crate::{logged, say};
 use alloc::string::String;
 use core::fmt::Write;
 
@@ -202,7 +203,7 @@ impl<L: Locks> System<L> {
             Some("proc") => {
                 for (id, process) in self.processes.iter() {
                     let handles = process.handles.with(|handles| handles.held());
-                    let _ = writeln!(out, "id={id} handles={handles}");
+                    say!(out, "id={id} handles={handles}");
                 }
             }
             Some("sys") => {
@@ -213,44 +214,47 @@ impl<L: Locks> System<L> {
                     usage: (busy, idle),
                     cpus,
                 } = stats;
-                let _ = write!(out, "name=mem free={free_kib}\nname=time ticks={ticks}");
+                logged(write!(
+                    out,
+                    "name=mem free={free_kib}\nname=time ticks={ticks}"
+                ));
                 if let Some(clock) = self.boot_time {
-                    let _ = write!(out, " boot={}", clock.digits());
+                    logged(write!(out, " boot={}", clock.digits()));
                 }
-                let _ = writeln!(out, "\nname=cpu busy={busy} idle={idle} cpus={cpus}");
+                say!(out, "\nname=cpu busy={busy} idle={idle} cpus={cpus}");
                 if let Some(release) = self.release {
                     let (keys, floor) = (release.keys, release.floor);
-                    let _ = writeln!(out, "name=release keys={keys} floor={floor}");
+                    say!(out, "name=release keys={keys} floor={floor}");
                 }
                 if let Some(machine) = self.machine {
                     let answer = |found: bool| if found { "yes" } else { "no" };
-                    let _ = write!(
+                    logged(write!(
                         out,
                         "name=machine tpm={} iommu={} remapping={}",
                         answer(machine.tpm),
                         answer(machine.iommu),
                         answer(machine.remapping)
-                    );
+                    ));
                     if let Some(mode) = machine.mode {
-                        let _ = write!(out, " mode={mode}");
+                        logged(write!(out, " mode={mode}"));
                     }
-                    let _ = writeln!(out);
+                    say!(out);
                 }
                 if let Some(state) = self.secure_boot {
                     let (enabled, setup) = (state.enabled, state.setup_mode);
                     let log = self.event_log.len();
-                    let _ = writeln!(
+                    say!(
                         out,
                         "name=secureboot enabled={enabled} setup={setup} log={log}"
                     );
                 }
                 if let Some(tpm) = &self.tpm {
-                    let _ = writeln!(out, "name=tpm {}", crate::tpm::Status(tpm));
+                    say!(out, "name=tpm {}", crate::tpm::Status(tpm));
                 }
             }
             Some("dev") => {
                 for (name, object) in &self.devices {
-                    let _ = match object {
+                    logged(match object {
                         Object::Display(display) => writeln!(
                             out,
                             "name={name} kind=display width={} height={}",
@@ -271,7 +275,7 @@ impl<L: Locks> System<L> {
                             pci.bus, pci.device, pci.function, pci.vendor, pci.id, pci.class
                         ),
                         _ => writeln!(out, "name={name}"),
-                    };
+                    });
                 }
             }
             Some(_) => return None,
