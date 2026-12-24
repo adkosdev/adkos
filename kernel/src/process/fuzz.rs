@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use std::vec;
 use std::vec::Vec;
 
+use adkos_bytes::le;
+
 use super::*;
 
 /// The system as host tests build it, on standard mutexes.
@@ -71,9 +73,8 @@ impl Machine {
     }
 
     fn load(&mut self, word: u64) -> u64 {
-        self.page(queue_address(word), 8).map_or(0, |bytes| {
-            u64::from_le_bytes(bytes.try_into().unwrap_or_default())
-        })
+        self.page(queue_address(word), 8)
+            .map_or(0, |bytes| le::u64(bytes.try_into().unwrap_or_default()))
     }
 }
 

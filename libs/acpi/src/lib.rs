@@ -1,11 +1,12 @@
 //! Attack: `fuzz acpi_tables`, `mutants libs/acpi/src/lib.rs`,
 //! `libs/acpi/src/proofs.rs::hostile_madt_entries_never_overrun`
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
 use core::cmp::Reverse;
+
+use adkos_bytes::{Fields, le};
 
 pub mod io_apic;
 pub mod registers;
@@ -284,7 +285,7 @@ pub fn reserved_regions<'a>(
             && let Some((header, scopes)) = entry.split_first_chunk::<24>()
         {
             region(ReservedRegion {
-                segment: u16::from_le_bytes([header[6], header[7]]),
+                segment: le::u16([header[6], header[7]]),
                 base: u64_at(header, 8),
                 limit: u64_at(header, 16),
                 scopes: Scopes { bytes: scopes },
@@ -295,7 +296,7 @@ pub fn reserved_regions<'a>(
 }
 
 fn dmar_kind(entry: &[u8]) -> u16 {
-    array_at(entry, 0).map_or(u16::MAX, |kind| u16::from_le_bytes(*kind))
+    u16_at(entry, 0).unwrap_or(u16::MAX)
 }
 
 /// The VT-d unit a DMAR hardware unit entry describes, or `None` when the
@@ -304,7 +305,7 @@ fn hardware_unit(entry: &[u8]) -> Option<RemappingUnit<'_>> {
     let (header, scopes) = entry.split_first_chunk::<16>()?;
     Some(RemappingUnit {
         base: u64_at(header, 8),
-        segment: u16::from_le_bytes([header[6], header[7]]),
+        segment: le::u16([header[6], header[7]]),
         all: header[4] & INCLUDE_ALL != 0,
         scopes: Scopes { bytes: scopes },
     })
@@ -347,7 +348,7 @@ impl AmdUnit<'_> {
                 break;
             };
             bytes = rest;
-            let device = u16::from_le_bytes([low, high]);
+            let device = le::u16([low, high]);
             match (kind, entry) {
                 (1, _) => range(0, u16::MAX),
                 (2 | 0x46, _) => range(device, device),
@@ -359,16 +360,16 @@ impl AmdUnit<'_> {
                 }
                 (0x42, [_, _, _, _, _, low, high, ..]) => {
                     range(device, device);
-                    let alias = u16::from_le_bytes([*low, *high]);
+                    let alias = le::u16([*low, *high]);
                     range(alias, alias);
                 }
                 (0x43, [_, _, _, _, _, low, high, ..]) => {
                     start = Some(device);
-                    let alias = u16::from_le_bytes([*low, *high]);
+                    let alias = le::u16([*low, *high]);
                     range(alias, alias);
                 }
                 (0x48, [_, _, _, _, id, low, high, SPECIAL_IO_APIC, ..]) => {
-                    io_apic(*id, u16::from_le_bytes([*low, *high]));
+                    io_apic(*id, le::u16([*low, *high]));
                 }
                 _ => {}
             }
@@ -445,7 +446,7 @@ impl<'a> Iterator for Structures<'a> {
         let [_, _, low, high, ..] = *self.bytes else {
             return None;
         };
-        let len = usize::from(u16::from_le_bytes([low, high]));
+        let len = usize::from(le::u16([low, high]));
         let Some((structure, rest)) = self.bytes.split_at_checked(len).filter(|_| len >= 4) else {
             self.bytes = &[];
             return Some(None);
@@ -630,7 +631,7 @@ pub fn ecam(
 fn ecam_region(entry: &[u8; MCFG_REGION]) -> Ecam {
     Ecam {
         base: u64_at(entry, 0),
-        segment: u16::from_le_bytes([entry[8], entry[9]]),
+        segment: le::u16([entry[8], entry[9]]),
         first_bus: entry[10],
         last_bus: entry[11],
     }
@@ -940,7 +941,7 @@ fn io_apic(entry: &[u8]) -> Option<IoApic> {
 /// route, or `None` if the entry is short.
 fn isa_override(entry: &[u8]) -> Option<(u8, Route)> {
     let entry = entry.first_chunk::<10>()?;
-    let flags = u16::from_le_bytes([entry[8], entry[9]]);
+    let flags = le::u16([entry[8], entry[9]]);
     let route = Route {
         gsi: u32_at(entry, 4),
         low_active: flags & 3 == 3,
@@ -981,15 +982,15 @@ fn array_at<const N: usize>(bytes: &[u8], offset: usize) -> Option<&[u8; N]> {
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
-    array_at(bytes, offset).map(|bytes| u16::from_le_bytes(*bytes))
+    Fields::new(bytes).u16_le(offset)
 }
 
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    array_at(bytes, offset).map_or(0, |bytes| u32::from_le_bytes(*bytes))
+    Fields::new(bytes).u32_le(offset).unwrap_or(0)
 }
 
 fn u64_at(bytes: &[u8], offset: usize) -> u64 {
-    array_at(bytes, offset).map_or(0, |bytes| u64::from_le_bytes(*bytes))
+    Fields::new(bytes).u64_le(offset).unwrap_or(0)
 }
 
 #[cfg(test)]

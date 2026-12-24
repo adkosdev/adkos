@@ -12,6 +12,7 @@ bench = false
 
 [dependencies]
 adkos-abi.workspace = true
+adkos-bytes.workspace = true
 adkos-protocols.workspace = true
 adkos-ring.workspace = true
 adkos-wire.workspace = true

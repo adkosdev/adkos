@@ -9,7 +9,12 @@ publish = false
 # main build and its Cargo.lock. Run with `cargo xtask loom`.
 [workspace]
 
+# Used by the ring's file, which this crate includes from `libs/ring`.
+[package.metadata.cargo-machete]
+ignored = ["adkos-bytes"]
+
 [dependencies]
+adkos-bytes = { path = "../libs/bytes" }
 loom = "0.7"
 
 [profile.test]

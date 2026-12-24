@@ -9,6 +9,7 @@
 //! card answers
 
 use adkos_abi::CONFIG_BYTES;
+use adkos_bytes::Fields;
 
 use super::{Dma, Error, Patience, Registers, barrier, clock, read_record, yield_now};
 
@@ -144,8 +145,7 @@ fn walk<'a>(
 }
 
 fn dword(config: &[u8], at: usize) -> Option<u32> {
-    let bytes = config.get(at..at.checked_add(4)?)?;
-    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    Fields::new(config).u32_le(at)
 }
 
 /// A virtio device: its mapped registers and where its structures lie in
@@ -396,8 +396,8 @@ impl Queue {
         let at = self.used + 4 + 8 * usize::from(self.taken % self.size);
         let element = self.ring.read::<8>(at)?;
         self.taken = self.taken.wrapping_add(1);
-        let head = u32::from_le_bytes([element[0], element[1], element[2], element[3]]);
-        let len = u32::from_le_bytes([element[4], element[5], element[6], element[7]]);
+        let element = Fields::new(&element);
+        let (head, len) = (element.u32_le(0)?, element.u32_le(4)?);
         Some((u16::try_from(head).ok()?, usize::try_from(len).ok()?))
     }
 }

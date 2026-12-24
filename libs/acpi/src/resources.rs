@@ -3,6 +3,8 @@
 //!
 //! Attack: `fuzz acpi_tables`, `mutants libs/acpi/src/resources.rs`
 
+use adkos_bytes::le;
+
 /// Bytes of a `QWord` address space descriptor.
 pub const DESCRIPTOR: usize = 46;
 /// The most descriptors one list may hold: a root bridge has one for each
@@ -35,7 +37,7 @@ pub fn root_bus(mut descriptor_at: impl FnMut(usize) -> Option<[u8; DESCRIPTOR]>
             continue;
         }
         let (_granularity, rest) = rest.split_first_chunk::<8>()?;
-        let first = u64::from_le_bytes(*rest.first_chunk()?);
+        let first = le::u64(*rest.first_chunk()?);
         if found.replace(u8::try_from(first).ok()?).is_some() {
             return None;
         }

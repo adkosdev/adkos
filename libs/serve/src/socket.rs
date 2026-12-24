@@ -2,6 +2,7 @@
 //!
 //! Attack: `fuzz serve_socket`
 
+use adkos_bytes::le;
 use adkos_net::{Address, DATAGRAM, FRAME, Owner, Stack};
 use adkos_protocols::socket::{
     self, AcceptResponse, CloseResponse, ConnectResponse, Connection, Datagram, Failure,
@@ -129,7 +130,7 @@ pub fn encode(
     let connection = |(id, address, port): (u16, Address, u16)| {
         Connection::default()
             .with_id(id)
-            .with_address(u32::from_le_bytes(address))
+            .with_address(le::u32(address))
             .with_port(port)
     };
     let response = Kind::Response;
@@ -174,7 +175,7 @@ pub fn encode(
         Ok(Outcome::Datagram(received)) => {
             let datagram = received.map(|(address, port, data)| {
                 Datagram::default()
-                    .with_address(u32::from_le_bytes(address))
+                    .with_address(le::u32(address))
                     .with_port(port)
                     .with_data(Bytes(data))
             });
@@ -186,7 +187,7 @@ pub fn encode(
             )
         }
         Ok(Outcome::Address(address)) => {
-            let address = u32::from_le_bytes(address);
+            let address = le::u32(address);
             reply(
                 request,
                 response,

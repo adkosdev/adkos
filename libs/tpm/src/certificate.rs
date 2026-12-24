@@ -13,6 +13,8 @@
 
 use alloc::vec::Vec;
 
+use adkos_bytes::be;
+
 use super::{Command, MALFORMED, NV_READ, NV_READ_PUBLIC, OWNER, PASSWORD, Reader, body, plain_nv};
 use crate::probe::{NO_SUCH_INDEX, properties, property_values};
 
@@ -132,7 +134,7 @@ pub fn without_padding(stored: &[u8]) -> &[u8] {
     let (header, len): (usize, usize) = match stored {
         [0x30, short, ..] if *short < 0x80 => (2, usize::from(*short)),
         [0x30, 0x81, len, ..] => (3, usize::from(*len)),
-        [0x30, 0x82, high, low, ..] => (4, usize::from(u16::from_be_bytes([*high, *low]))),
+        [0x30, 0x82, high, low, ..] => (4, usize::from(be::u16([*high, *low]))),
         _ => return stored,
     };
     header
