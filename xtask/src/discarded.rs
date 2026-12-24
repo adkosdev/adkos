@@ -27,12 +27,9 @@ const RAW_BYTES_CHECK: &str = "xtask/src/raw_bytes.rs";
 const NOT_YET_REASONED: &[&str] = &[
     "core/src/main.rs",
     "kernel/src/lib.rs",
-    "user/src/bin/files.rs",
-    "user/src/bin/net.rs",
     "user/src/bin/selftest.rs",
     "user/src/bin/shell.rs",
     "user/src/bin/users.rs",
-    "user/src/bin/xhci.rs",
     "xtask/src/main.rs",
 ];
 

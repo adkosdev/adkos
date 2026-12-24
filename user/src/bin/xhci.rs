@@ -2,7 +2,6 @@
 //! card answers
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
-#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -29,9 +28,8 @@ use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
 use adkos_user::{
     Dma, Error, FOREVER, MAX_MESSAGE, Patience, Registers, Text, barrier, blocked_dma, clock,
-    close,
     driver::{self, Failure, Step},
-    input, receive, sleep, wait_any, write,
+    input, log, receive, release, sleep, wait_any,
 };
 
 adkos_user::entry!(main);
@@ -488,6 +486,10 @@ impl Controller {
     fn idle(&mut self, until: u64) {
         self.acknowledge();
         let lines = self.line.as_slice();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a wait that ends early or fails only makes the loop look again sooner"
+        )]
         let _ = wait_any(lines, until);
     }
 
@@ -767,11 +769,11 @@ impl Controller {
         let (identity, configuration) = self.descriptors(device).at("descriptors")?;
         say_device(place, &identity, &configuration);
         let mut line = Text::<96>::new();
-        let _ = write!(line, "xhci ");
+        line.add(format_args!("xhci "));
         if identity[4] == HUB {
             let ports = self.hub(device, configuration[5]).at("hub")?;
-            let _ = write!(line, "hub port={place}");
-            let _ = write!(line, " ports={ports}");
+            line.add(format_args!("hub port={place}"));
+            line.add(format_args!(" ports={ports}"));
             say_text(&line);
             for port in 1..=ports {
                 if let Err(skipped) = self.hub_port(device, port, found) {
@@ -784,8 +786,11 @@ impl Controller {
             && let Some(keyboard) = find_keyboard(&configuration)
         {
             let target = self.keyboard(device, keyboard).at("keyboard")?;
-            let _ = write!(line, "keyboard port={place}");
-            let _ = write!(line, " slot={}", self.device(device).at("keyboard")?.slot);
+            line.add(format_args!("keyboard port={place}"));
+            line.add(format_args!(
+                " slot={}",
+                self.device(device).at("keyboard")?.slot
+            ));
             say_text(&line);
             found.keyboard = Some((device, target));
             return Ok(());
@@ -793,20 +798,20 @@ impl Controller {
         if let Some(storage) = find_storage(&configuration) {
             let (stick, head) = self.storage(device, storage).at("storage")?;
             found.stick.get_or_insert(stick);
-            let _ = write!(line, "storage port={place}");
-            let _ = write!(line, " blocks={} first=", stick.blocks);
+            line.add(format_args!("storage port={place}"));
+            line.add(format_args!(" blocks={} first=", stick.blocks));
             for byte in head {
                 let shown = if byte.is_ascii_alphanumeric() {
                     char::from(byte)
                 } else {
                     '.'
                 };
-                let _ = write!(line, "{shown}");
+                line.add(format_args!("{shown}"));
             }
             say_text(&line);
             return Ok(());
         }
-        let _ = write!(line, "unused port={place}");
+        line.add(format_args!("unused port={place}"));
         say_text(&line);
         Ok(())
     }
@@ -1139,7 +1144,7 @@ impl Controller {
                     }
                     Err(Error::WouldBlock) => {}
                     Err(_) => {
-                        let _ = close(served.client);
+                        release(served.client);
                         zone = None;
                     }
                 }
@@ -1155,6 +1160,10 @@ impl Controller {
             } else {
                 deadline(PAUSE)
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a wait that ends early or fails only makes the loop look again sooner"
+            )]
             let _ = wait_any(&lines, until);
         }
     }
@@ -1210,7 +1219,7 @@ impl Controller {
         });
         let Some((stick, first, sectors)) = found else {
             say(format_args!("xhci found no reports zone"));
-            let _ = close(client);
+            release(client);
             return None;
         };
         say(format_args!("xhci reports zone sectors={sectors}"));
@@ -1338,6 +1347,10 @@ fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) ->
         if patience.ran_out() {
             return Err(Error::TimedOut);
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a wait that ends early or fails only makes the loop look again sooner"
+        )]
         let _ = wait_any(line.as_slice(), deadline(1));
     }
     Ok(())
@@ -1367,7 +1380,7 @@ impl driver::StrayDma for Controller {
 }
 
 fn say_text(text: &Text<96>) {
-    let _ = write(CONSOLE, text.as_bytes());
+    log(CONSOLE, text.as_bytes());
 }
 
 /// Logs the device at `place`: its speed, vendor and product ids, class
@@ -1375,9 +1388,8 @@ fn say_text(text: &Text<96>) {
 /// as fit the line whole.
 fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
     let mut line = Text::<96>::new();
-    let _ = write!(line, "xhci device port={place}");
-    let _ = write!(
-        line,
+    line.add(format_args!("xhci device port={place}"));
+    line.add(format_args!(
         " speed={} id={:02x}{:02x}:{:02x}{:02x} class={:02x} interfaces=",
         speed_name(place.speed),
         identity[9],
@@ -1385,7 +1397,7 @@ fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
         identity[11],
         identity[10],
         identity[4]
-    );
+    ));
     for index in 0..3 {
         let Some([class, subclass, protocol]) = interface_class(configuration, index) else {
             break;
@@ -1394,7 +1406,9 @@ fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
             break;
         }
         let comma = if index == 0 { "" } else { "," };
-        let _ = write!(line, "{comma}{class:02x}.{subclass:02x}.{protocol:02x}");
+        line.add(format_args!(
+            "{comma}{class:02x}.{subclass:02x}.{protocol:02x}"
+        ));
     }
     say_text(&line);
 }
@@ -1402,12 +1416,12 @@ fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
 /// Logs why the device at `place`, or at its hub's `port`, was skipped.
 fn say_skipped(place: Place, port: Option<u8>, skipped: &Skipped) {
     let mut line = Text::<96>::new();
-    let _ = write!(line, "xhci port={place}");
+    line.add(format_args!("xhci port={place}"));
     if let Some(port) = port {
-        let _ = write!(line, ".{port}");
+        line.add(format_args!(".{port}"));
     }
     let Skipped { stage, error, code } = skipped;
-    let _ = write!(line, " skipped at {stage}: {error:?} code={code}");
+    line.add(format_args!(" skipped at {stage}: {error:?} code={code}"));
     say_text(&line);
 }
 

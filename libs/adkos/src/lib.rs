@@ -718,6 +718,16 @@ impl<const N: usize> Text<N> {
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
+
+    /// Adds `text`; the pieces from the first one that does not fit are left
+    /// out.
+    pub fn add(&mut self, text: core::fmt::Arguments<'_>) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a line cut short is still worth its start"
+        )]
+        let _ = core::fmt::Write::write_fmt(self, text);
+    }
 }
 
 impl<const N: usize> Default for Text<N> {

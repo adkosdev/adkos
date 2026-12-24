@@ -1,7 +1,6 @@
 //! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
 //! mutants
 
-#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -19,7 +18,7 @@ use adkos_serve::block::Window;
 use adkos_serve::file::{self as serve, Reply};
 use adkos_user::protocol::{self, Beside};
 use adkos_user::{
-    FOREVER, MAX_MESSAGE, Text, block, close, fill, headers, volume, wait, wait_any, write,
+    FOREVER, MAX_MESSAGE, Text, block, fill, headers, log, release, volume, wait, wait_any, write,
 };
 use adkos_vault::header::disk::{self, Held, Stored};
 use adkos_vault::header::{FILE_SYSTEM, block_seal_key};
@@ -197,7 +196,7 @@ fn prepare(disk: &mut Disk, token: u64) -> Option<Staging> {
     let mut whole = Whole(disk);
     let mut table = adkos_gpt::Table::load(&mut whole, &mut buffer)?;
     if confirm(&mut table, &mut whole, token).is_err() {
-        let _ = write(CONSOLE, b"files cannot confirm the base slot");
+        log(CONSOLE, b"files cannot confirm the base slot");
     }
     let data = table.sole(adkos_gpt::DATA)?;
     (disk.start, disk.len) = (data.first, blocks(data));
@@ -497,7 +496,7 @@ fn store_header(disk: &mut Disk, place: usize, header: &[u8]) -> Stored {
         Stored::OldLeft => b"files replaced the volume header, but the disk keeps an old copy",
         Stored::Failed => b"files cannot replace the volume header",
     };
-    let _ = write(CONSOLE, said);
+    log(CONSOLE, said);
     stored
 }
 
@@ -580,7 +579,7 @@ fn mount_first(
             continue;
         };
         if held.is_unfinished(disk.bytes()) {
-            let _ = write(
+            log(
                 CONSOLE,
                 b"files found an unfinished setup, starting it again",
             );
@@ -589,7 +588,7 @@ fn mount_first(
         match held {
             Held::Unknown => continue,
             Held::Older => {
-                let _ = write(
+                log(
                     CONSOLE,
                     b"files refused an encrypted volume of an older format",
                 );
@@ -601,7 +600,7 @@ fn mount_first(
         let fs = match open(users, disk, &held, staging.as_mut()) {
             Ok(fs) => fs,
             Err(refusal) => {
-                let _ = write(CONSOLE, refusal);
+                log(CONSOLE, refusal);
                 return Err(());
             }
         };
@@ -648,7 +647,7 @@ struct StagingClient {
 /// the disk has no staging partition, so `users` is never left waiting.
 fn staging_client(channel: u64, staging: Option<Staging>) -> Option<StagingClient> {
     let Some(disk) = staging else {
-        let _ = close(channel);
+        release(channel);
         return None;
     };
     Some(StagingClient {
@@ -698,7 +697,7 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2], mut staging: Option<StagingClien
             if let Some(client) = &mut staging
                 && !client.answer(&mut request)
             {
-                let _ = close(client.channel);
+                release(client.channel);
                 staging = None;
                 channels.truncate(clients.len());
             }
@@ -723,7 +722,7 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2], mut staging: Option<StagingClien
             (&mut data, &mut listed),
         );
         if let Some(moved) = moved {
-            let _ = close(moved);
+            release(moved);
         }
         if sent.is_err() {
             return 0;

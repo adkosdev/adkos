@@ -2,7 +2,6 @@
 //! card answers
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
-#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -19,11 +18,11 @@ use adkos_net::{
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Patience, Text, clock, close, deadline,
+    Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Patience, Text, clock, deadline,
     driver::{self, Step},
     entropy,
     lane::{self, Bell, Lane},
-    pause, protocol, receive, send,
+    pause, protocol, receive, release, send,
     virtio::{DEVICE_WRITES, Device, Queue},
     wait_any, write, yield_now,
 };
@@ -383,6 +382,10 @@ fn respond(client: &Client, request: &Header, carried: bool, answer: Result<Outc
     let Ok(len) = serve::encode(request, answer, &mut bytes) else {
         return;
     };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a client that stops draining its lane or channel only loses its own answers"
+    )]
     let _ = match client.lane.as_ref().filter(|_| carried) {
         Some(lane) => lane.push(client.channel, filled(&bytes, len)),
         None => send(client.channel, filled(&bytes, len), None).map(drop),
@@ -436,10 +439,14 @@ enum Served {
 fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
     let gone = clients.remove(index);
     if usize::from(gone.owner) >= FIXED.len() {
-        let _ = close(gone.channel);
+        release(gone.channel);
     }
     while let Some(len) = net.stack.abandon(gone.owner, net.out) {
         if len > 0 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a frame the card does not take is lost as on the wire, and the peer finds out from its own timers"
+            )]
             let _ = net.card.send(filled(net.out, len));
         }
     }
@@ -462,7 +469,7 @@ fn open(
         .iter()
         .filter(|client| usize::from(client.owner) >= FIXED.len());
     if lent.count() >= LENT_CLIENTS {
-        let _ = close(channel);
+        release(channel);
         return Err(Failure::Refused);
     }
     let child = fresh(clients, net.issued);
@@ -532,7 +539,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         .filter(|(header, _)| header.protocol == socket::PROTOCOL && header.kind == Kind::Request);
     let Some((header, body)) = decoded.filter(|_| !carried || moved.is_none()) else {
         if let Some(moved) = moved {
-            let _ = close(moved);
+            release(moved);
         }
         return Served::Busy;
     };
@@ -545,7 +552,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     };
     let Some(level) = level else {
         if let Some(moved) = moved {
-            let _ = close(moved);
+            release(moved);
         }
         return Served::Busy;
     };
@@ -554,7 +561,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         Ok(request) if !carried || socket::on_lane(request.method()) => request,
         failed => {
             if let Some(moved) = moved {
-                let _ = close(moved);
+                release(moved);
             }
             let code = match failed {
                 Err(adkos_wire::Error::Method) => status::UNKNOWN_METHOD,
@@ -813,6 +820,10 @@ impl Resolver {
             entry.lookup = if tries >= TRIES {
                 Lookup::Missing(now.saturating_add(REMEMBER_MISSING))
             } else {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a lost query is asked again, or the lookup times out"
+                )]
                 let _ = self.send(id, entry.text(), stack, card, out);
                 Lookup::Pending {
                     id,
@@ -831,6 +842,10 @@ fn idle(line: Option<u64>, now: u64, clients: &[Client]) {
             let mut handles = Vec::with_capacity(clients.len().saturating_add(1));
             handles.push(line);
             handles.extend(clients.iter().map(|client| client.channel));
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a wait that ends early or fails only makes the loop look again sooner"
+            )]
             let _ = wait_any(&handles, now.saturating_add(PAUSE));
         }
         None => yield_now(),
