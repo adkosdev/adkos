@@ -4592,7 +4592,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
 
 /// With Secure Boot off, what enrols the machine's key is staged once and
 /// kept on every boot of the same day and on one whose clock went back, and
-/// staged again, with a later stamp, on the first boot of a later day.
+/// staged again on the first boot of a later day.
 fn stages_its_secure_boot_key_again_on_a_later_day_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");

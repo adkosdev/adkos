@@ -1624,16 +1624,15 @@ impl Service {
             .staging_key
             .as_ref()
             .and_then(|staging_key| staged_time(staging_key.expose()).ok());
-        let now = Time::of_enrolment(
-            sys_field("sys/time", "boot"),
-            staged.as_ref().map(|(_, time)| *time),
-        );
-        if let Some((header, time)) = staged.filter(|(_, time)| time.same_day(now))
-            && header.holds_all(&planned(&self.enrolment(key, time)?))
+        let kept = staged.as_ref().map(|(_, time)| *time);
+        let now = Time::of_enrolment(sys_field("sys/time", "boot"), kept);
+        let time = kept.filter(|kept| kept.same_day(now)).unwrap_or(now);
+        let payloads = self.enrolment(key, time)?;
+        if let Some((header, _)) =
+            staged.filter(|(header, _)| header.holds_all(&planned(&payloads)))
         {
             return Ok(header.generation);
         }
-        let payloads = self.enrolment(key, now)?;
         let staging_key = self.staging_key.as_ref().ok_or("no staging key")?;
         write_staging(&planned(&payloads), staging_key.expose())
     }
