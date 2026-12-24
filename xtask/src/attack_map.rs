@@ -148,12 +148,11 @@ fn pending(row: &str, plan: &str) -> Answer {
 /// it, why the system never reads it, or the row that will fuzz it.
 fn formats() -> Vec<(&'static str, Answer)> {
     let release = || pending("COB-4", "fuzz the boot handoff and the release index");
-    let vault = || attacked(&["fuzz vault_header"]);
+    let vault = || attacked(&["fuzz volume_header"]);
     vec![
         ("adkfs", attacked(&["fuzz fs_image"])),
         ("GPT", attacked(&["fuzz gpt_table"])),
-        ("adkos-crypt4", vault()),
-        ("adkos-slots-1", vault()),
+        ("adkos-crypt5", vault()),
         ("adkos-keys-2", release()),
         ("adkos-boot-3", release()),
         ("adkos-slot-2", release()),
@@ -173,6 +172,7 @@ fn formats() -> Vec<(&'static str, Answer)> {
         ("adkos-crypt", vault()),
         ("adkos-crypt2", vault()),
         ("adkos-crypt3", vault()),
+        ("adkos-crypt4", vault()),
     ]
 }
 

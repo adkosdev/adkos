@@ -1,7 +1,9 @@
-cpus=4 online=2 memory=128 cpu=qemu64 reset-after=9200ms
+cpus=4 online=2 memory=224 cpu=qemu64 reset-after=9200ms
 On a fully loaded host, lines the boot before the reset wrote reached the
 session after it had waited 300 ms of silence, so the new boot's checks read
 the old boot's initrd line, and its `input=19808` (the size of the `input`
 program) was taken for the timer's rate. The reset now stops the machine and
 reads its console up to a mark written behind QEMU's output, and the timer's
 rate is read from the hardware line alone.
+The machine had 128 MiB then, too little to open a disk since its password
+takes 64 MiB to stretch.

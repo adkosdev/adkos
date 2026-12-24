@@ -211,13 +211,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "vault_header"
-path = "fuzz_targets/vault_header.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "vault_items"
 path = "fuzz_targets/vault_items.rs"
 test = false

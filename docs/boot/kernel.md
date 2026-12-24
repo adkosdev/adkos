@@ -305,7 +305,10 @@ a code the program does not know reads as `Unknown`, never as a value.
   and errors live in `libs/abi`, versioned.
   Denied calls, bad handles and expired handles are written to the audit log.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
-  and never executable, at a random address, and counts them, together with
+  and never executable, at a random address, or right after a range the caller
+  got from it before, which then grows, while each piece is freed on its own; a program that
+  needs more than 4 MiB in one piece, as Argon2id does, asks for it in steps.
+  It counts them, together with
   shared memory and DMA pages, against the process's memory budget. The
   budget also pays for its image and its stack, charged before the process
   first runs, which it does not if they do not fit. Its page tables and, for
@@ -322,9 +325,12 @@ a code the program does not know reads as `Unknown`, never as a value.
   and never less than 20. The
   kernel splits the memory free at boot, less its 8 MiB reserve and the
   kernel heap the services' quotas can take, between them by weight, so
-  their budgets never add up to more than was free: 8 for the shell, which lends from it to the programs it
-  runs, 4 for `files` and for `users`, whose Argon2id unlock of the disk
-  must fit on a machine of 128 MiB, and 1 for every other service. A
+  their budgets never add up to more than was free: 8 for the shell, which
+  lends from it to the programs it runs, 4 for `files` and for `users`, and 1
+  for every other service. Before that split `users` takes 64 MiB, or three
+  quarters of what there is on a smaller machine, since stretching a disk password takes
+  that much; what is too small for it starts, says so and keeps the disk
+  closed ([the least memory](../limits.md#services-shell-and-reports)). A
   parent grants each program it launches a budget out of its own when it
   calls `spawn` or `load`, and gets it back when the program
   ends, less what the program still has out: its shared memory stays

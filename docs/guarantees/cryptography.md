@@ -48,7 +48,7 @@ Part of the [guarantees](../guarantees.md).
   on every TPM, the post-quantum row of [Known debt](../debt.md#known-debt).
 - The TPM is never the only guard of a key, and its seal records the bank
   and cipher it used:
-  `libs/vault/src/volume/tests.rs::no_slot_opens_with_the_tpm_alone_or_a_weak_pin`,
+  `libs/vault/src/header/slots/tests.rs::a_tpm_slot_needs_its_factor_and_the_machine_secret`,
   `libs/tpm/src/tests.rs::sealed_blobs_carry_their_profile_and_the_pinned_name`,
   `libs/tpm/src/tests.rs::the_session_is_salted_and_encrypts_with_xor`.
 - Planned: key exchange with X25519 and ML-KEM-768, with TLS in item 9 of

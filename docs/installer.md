@@ -22,7 +22,7 @@ with a protective MBR, the same on x86-64 and, once its loader exists, AArch64:
 | ESP | EFI system | 64 MiB | FAT32 with the loader at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`; `BOOTAA64.EFI` once the AArch64 loader exists) and nothing else |
 | Base slot A, B | adkos base slot | 1 GiB each | A signed release, as [base slots](boot/loader.md#base-slots-ab) describe, now with its loader |
 | Staging | adkos staging | 4 MiB | What the running system leaves for the loader to apply (below) |
-| Data | adkos data | the rest | The encrypted volume (`adkos-crypt4`), as on a whole disk today |
+| Data | adkos data | the rest | The encrypted volume (`adkos-crypt5`, [the final volume](volume.md)), as on a whole disk today |
 
 A slot's size is fixed at install, so it leaves room for every release a
 machine will run: `cargo xtask release` and the boot scenarios refuse a
@@ -250,18 +250,13 @@ read the disk's secret at install`). The install image does the same, warning to
 such a machine; it opens no secret, and the slot it copies is checked
 against its signature on every boot.
 
-## Disks made before the installer
+## Disks of older formats
 
-Disks made by `cargo xtask` before this (sealed in older formats, or plain)
+Disks made before [the final volume](volume.md), or plain ones,
 are not converted: the boot that finds one says it is not supported and
-stops, and the machine is installed again. A disk whose header area is in an
-older format (`adkos-crypt3`, `adkos-crypt2` or `adkos-crypt`) is refused
-by `files` (`files refused an encrypted volume of an older format`). For a
-sealed disk this is done:
-a seal without an auth value or the release index, a seal whose header
-does not record the release index's writer, or a header holding a boot
-record of one digest of PCRs 4 and 7, makes `users` refuse the volume
-(`users unavailable reason=older disk format: install again`), and the
+stops, and the machine is installed again. A disk whose header is in an
+older format (`adkos-crypt4`, `adkos-crypt3`, `adkos-crypt2` or `adkos-crypt`) is refused
+by `files` (`files refused an encrypted volume of an older format`). The
 disk is left as it is. A plain disk is skipped (`files found no file
 system`). Converting them in place would be
 code kept only for test disks, against the rule that nothing is added that

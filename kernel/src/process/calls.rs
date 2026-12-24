@@ -193,7 +193,7 @@ impl<L: Locks> System<L> {
                 }
                 result => result,
             },
-            call::ALLOCATE => self.allocate(&mut call, first),
+            call::ALLOCATE => self.allocate(&mut call, first, second),
             call::FREE => self.free(&mut call, first, second),
             call::UNMAP => self.unmap(&mut call, first),
             call::SHARE => self.share(&mut call, first),

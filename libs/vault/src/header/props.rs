@@ -112,7 +112,7 @@ proptest! {
                 kind: number, version, flags: 0, group: 0, threshold: 0, id, body,
             };
             match stored.known() {
-                Some(Kind::ReleaseSeen | Kind::LockoutAuth) => {}
+                Some(Kind::ReleaseSeen | Kind::LockoutAuth | Kind::TpmProfile) => {}
                 Some(kind) if kind.is_slot() => {
                     prop_assert_eq!(header.add_slot(Kind::Phrase, vec![0; 152]), Some(id));
                 }

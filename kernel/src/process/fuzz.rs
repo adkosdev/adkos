@@ -129,7 +129,7 @@ impl UserAccess for Machine {
         [device.device; CONFIG_BYTES]
     }
     fn write_frame(&mut self, _: u64, _: u64, _: &[u8]) {}
-    fn map_heap(&mut self, _: u64) -> Option<u64> {
+    fn map_heap(&mut self, _: u64, _: Option<u64>) -> Option<u64> {
         Some(0x9000_0000)
     }
     fn audit(&mut self, _: fmt::Arguments<'_>) {}
