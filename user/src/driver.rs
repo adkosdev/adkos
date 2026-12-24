@@ -6,7 +6,7 @@
 
 use core::fmt;
 
-use crate::{Error, Text, clock, sleep, write};
+use crate::{Error, Text, clock, log, sleep};
 
 /// Set in a driver's argument, above its interrupt count, in test mode.
 pub const TEST_MODE: u64 = 1 << 8;
@@ -53,7 +53,7 @@ impl<T> Step<T> for Result<T, Error> {
 pub fn report(console: u64, driver: &str, failure: Failure) {
     let mut line = Text::<96>::new();
     if fmt::Write::write_fmt(&mut line, format_args!("{driver} {failure}")).is_ok() {
-        let _ = write(console, line.as_bytes());
+        log(console, line.as_bytes());
     }
 }
 
@@ -157,7 +157,7 @@ pub fn say_blocked(console: u64, driver: &str, blocked: Blocked) {
     let mut line = Text::<96>::new();
     let said = format_args!("{driver} iommu blocked-dma={blocked}");
     if fmt::Write::write_fmt(&mut line, said).is_ok() {
-        let _ = write(console, line.as_bytes());
+        log(console, line.as_bytes());
     }
 }
 

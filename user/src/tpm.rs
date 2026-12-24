@@ -253,6 +253,9 @@ impl Tpm {
             self.until(|tpm| tpm.crb(CRB_REQUEST) & COMMAND_READY == 0)
                 .ok_or("not ready")?;
         }
+        if self.crb(CRB_START) & 1 != 0 {
+            return Err("tpm still on the last command");
+        }
         if let Some(crb) = self.1.as_mut() {
             let offset = crb.command.offset;
             for (at, &byte) in command.iter().enumerate() {

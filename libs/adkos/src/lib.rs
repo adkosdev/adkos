@@ -5,7 +5,6 @@
 //! Miri
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
-#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 
 #[macro_use]
@@ -188,6 +187,25 @@ pub fn close(handle: u64) -> Result<u64, Error> {
     checked(call::CLOSE, [handle, 0, 0, 0])
 }
 
+/// Closes `handle` when nothing depends on it: a handle that cannot be closed
+/// is one this program no longer holds.
+pub fn release(handle: u64) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "close fails only for a handle this program does not hold, which leaves nothing to undo"
+    )]
+    let _ = close(handle);
+}
+
+/// Writes `line` to the `console`, for a line no later step depends on.
+pub fn log(console: u64, line: &[u8]) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a lost console line changes nothing the program does"
+    )]
+    let _ = write(console, line);
+}
+
 pub fn send(handle: u64, bytes: &[u8], transfer: Option<u64>) -> Result<u64, Error> {
     let transfer = transfer.unwrap_or(NO_HANDLE);
     checked(
@@ -284,8 +302,8 @@ impl Child {
     }
 
     pub fn close(self) {
-        let _ = close(self.process);
-        let _ = close(self.channel);
+        release(self.process);
+        release(self.channel);
     }
 }
 
@@ -371,7 +389,7 @@ fn wait_past_arguments(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<
             return Ok((len, received));
         }
         if let Some(handle) = received {
-            let _ = close(handle);
+            release(handle);
         }
     }
 }
@@ -436,12 +454,20 @@ pub fn wait_any(handles: &[u64], deadline: u64) -> Result<usize, Error> {
 }
 
 pub fn sleep(milliseconds: u64) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "waiting on no handle ends only at the deadline"
+    )]
     let _ = wait_any(&[], clock().saturating_add(milliseconds));
 }
 
 pub fn pause(line: Option<u64>, milliseconds: u64) {
     match line {
         Some(line) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a wait that ends early only makes the caller look at its device sooner"
+            )]
             let _ = wait_any(&[line], clock().saturating_add(milliseconds));
         }
         None => yield_now(),
@@ -578,6 +604,10 @@ pub struct Shared {
 
 impl Drop for Shared {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "memory that cannot be unmapped stays mapped until the program ends"
+        )]
         let _ = checked(call::UNMAP, [self.base.addr() as u64, 0, 0, 0]);
     }
 }

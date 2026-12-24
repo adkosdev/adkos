@@ -8,9 +8,9 @@ use core::fmt::{self, Write};
 use adkos_wire::{Bytes, Text, Wire};
 
 use crate::{
-    Error, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, close, duplicate, file as files,
+    Error, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, duplicate, file as files,
     lane::{self, Lane},
-    rights, socket, write,
+    log, release, rights, socket,
 };
 
 pub const CONSOLE: u64 = 0;
@@ -28,7 +28,7 @@ macro_rules! say {
 pub fn say(text: fmt::Arguments<'_>) {
     let mut line = String::new();
     if line.write_fmt(text).is_ok() {
-        let _ = write(CONSOLE, line.as_bytes());
+        log(CONSOLE, line.as_bytes());
     }
 }
 
@@ -44,12 +44,12 @@ impl Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        let _ = close(self.0);
+        release(self.0);
     }
 }
 
 pub mod file {
-    use super::{Error, MAX_SHARED_PAGES, PARENT, Shared, Vec, close, duplicate, files, rights};
+    use super::{Error, MAX_SHARED_PAGES, PARENT, Shared, Vec, duplicate, files, release, rights};
 
     const PIECE: usize = 2048;
     const PAGE: u64 = 4096;
@@ -96,10 +96,10 @@ pub mod file {
         loop {
             let (memory, shared) = Shared::create(pages)?;
             let lent = duplicate(memory, rights::WRITE | rights::TRANSFER);
-            let _ = close(memory);
+            release(memory);
             let lent = lent?;
             let size = files::map(PARENT, "", lent).map_err(|failure| {
-                let _ = close(lent);
+                release(lent);
                 fault(failure)
             })?;
             let needed = size.div_ceil(PAGE).max(1);
@@ -250,6 +250,10 @@ impl Stream<'_> {
 impl Drop for Stream<'_> {
     fn drop(&mut self) {
         let request = socket::Request::Close(socket::CloseRequest::default().with_id(self.id));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the network service also closes the connection when its channel does"
+        )]
         let _ = self
             .network
             .call::<socket::CloseResponse>(&request, &mut [0; lane::MESSAGE]);
