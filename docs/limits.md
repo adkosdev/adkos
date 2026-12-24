@@ -179,6 +179,7 @@ counts in [Known debt](debt.md#known-debt).
 | `field=value` arguments of a shell line | `libs/shell/src/grammar.rs::MAX_FIELDS` | Not tested yet |
 | Objects lent with `with` | `libs/shell/src/grammar.rs::MAX_LENT` | Not tested yet |
 | Filters of a pipeline | `libs/shell/src/grammar.rs::MAX_FILTERS` | Not tested yet |
+| Pages of files `users` removes with an account | `user/src/account.rs::MAX_PAGES` | `user/src/tests.rs::a_service_that_always_lists_more_is_not_asked_for_ever` |
 | Bytes of an account name the shell sends to `users` | `libs/shell/src/users.rs::MAX_NAME` | Not tested yet |
 | Columns a shell table shows | `libs/shell/src/records/table.rs::MAX_COLUMNS` | Not tested yet |
 | Characters of a shell table column | `libs/shell/src/records/table.rs::MAX_WIDTH` | Not tested yet |

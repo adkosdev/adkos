@@ -1,6 +1,6 @@
 # cargo mutants, run by `cargo xtask mutants` and the nightly run: only the
-# parsers, the kernel's process code, the encrypted volume, Secure Boot and
-# the key lists, so a run fits in the night. Widen as tests catch up. Pull
+# parsers, the kernel's process code, the boot screen's text, the encrypted
+# volume, Secure Boot and the key lists, so a run fits in the night. Widen as tests catch up. Pull
 # requests and the merge queue also mutate the changed lines of every file of
 # the kernel and the libraries (see `mutants` in ci-full.yml), so
 # code outside this list does not merge with mutants alive either.
@@ -25,6 +25,7 @@ examine_globs = [
     "libs/acpi/src/registers.rs",
     "libs/acpi/src/resources.rs",
     "libs/acpi/src/spcr.rs",
+    "libs/console/src/boot_log.rs",
     "libs/crypto/src/aes.rs",
     "libs/crypto/src/argon2.rs",
     "libs/elf/src/lib.rs",
@@ -41,7 +42,6 @@ examine_globs = [
     "libs/vault/src/header/records.rs",
     "libs/vault/src/header/slots.rs",
     "libs/wire/src/lib.rs",
-    "kernel/src/pci/fields.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
 ]
@@ -82,6 +82,8 @@ exclude_re = [
     # disk: the low and high bits of FLBAS's format index share no bit, so
     # joining them with | or ^ gives the same index.
     "^libs/disk/src/nvme\\.rs:\\d+:\\d+: replace \\| with \\^ in namespace_sectors$",
+    # pci: a base address's low half never reaches the bits of its high half.
+    "^libs/pci/src/registers\\.rs:\\d+:29: replace \\| with \\^ in Bar::memory$",
     # vault: a recovery code's two hex digits share no bit.
     "^libs/vault/src/volume\\.rs:\\d+:31: replace \\| with \\^ in parse_code$",
     # secure-boot: a DER tag's class bits and its number, at most 30 in a

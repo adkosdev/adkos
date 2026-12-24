@@ -14,7 +14,9 @@ Part of the [guarantees](../guarantees.md).
   certificate itself:
   `libs/tpm/src/tests.rs::a_report_asks_only_questions_that_read`,
   `libs/tpm/src/genuine/tests.rs::a_certificate_tells_its_point_and_its_issuer`,
-  `scenario reads_the_tpm_in_test_mode`.
+  `scenario reads_the_tpm_in_test_mode`; a TPM that stops answering leaves
+  the rest of the report whole:
+  `scenario reports_a_silent_tpm_in_test_mode`.
 - In test mode `xhci`, `nvme`, `ahci` and the virtio `block` show the
   IOMMU blocking a DMA of their device at an address no domain maps; the
   disk drivers start only for that, and make it with what the device writes

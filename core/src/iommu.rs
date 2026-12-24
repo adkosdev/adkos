@@ -17,6 +17,7 @@ use adkos_iommu::{DmaRules, Hardware};
 use adkos_kernel::Use;
 use adkos_kernel::process::{Error, Pci};
 use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
+use adkos_pci::registers::{class, multifunction};
 
 use crate::arch::{self, Arch, Cpu, IommuEngine as Engine, Timer};
 use crate::registers;
@@ -40,7 +41,6 @@ const BUS_MASTER: u32 = 1 << 2;
 const PAGE: u64 = 0x1000;
 const CLASS: u8 = 0x08;
 const HEADER_TYPE: u8 = 0x0c;
-const MULTIFUNCTION: u32 = 0x80 << 16;
 
 /// The registers of one IOMMU unit and the frames it has taken.
 pub struct Unit {
@@ -128,10 +128,10 @@ fn topology(roots: Option<Buses>) -> Topology {
             if config(first, 0) & 0xffff == 0xffff {
                 continue;
             }
-            let last = if config(first, HEADER_TYPE) & MULTIFUNCTION == 0 {
-                first
-            } else {
+            let last = if multifunction(config(first, HEADER_TYPE)) {
                 first | 7
+            } else {
+                first
             };
             for source in first..=last {
                 if config(source, 0) & 0xffff == 0xffff {
@@ -329,7 +329,7 @@ pub fn found_translating() -> usize {
 }
 
 fn serves_only_graphics(remapper: &Remapper) -> bool {
-    let class = |source| (config(source, CLASS) >> 16) as u16;
+    let class = |source| (class(config(source, CLASS)) >> 8) as u16;
     remapper.engine.needs_reserved_regions()
         && !remapper.serves.all
         && remapper.serves.resolved

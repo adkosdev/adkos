@@ -135,7 +135,7 @@ form as `syscall-ns` below (`ibpb-cycles`, `none` on a CPU without IBPB;
 `verw-cycles`; `cr3-cycles`, reloading the current root, which empties
 the TLB but for global pages, without the misses that follow;
 `bhi-cycles`, the branch history clear; left out on an architecture other
-than x86-64), how many times system calls took the lock on the process
+than x86-64), how many times calls run for a program took the lock on the process
 table in the user-mode check (`user-mode-calls`; a call that blocks takes
 it again when it wakes) and how the cycles each time waited for it (from
 asking for it, after taking the CPU's event lists) and held it spread, in the same form, there and in the stress check
@@ -218,11 +218,12 @@ and how long drawing took, `paint-ms`, `redraw-ms` and `scroll-16-ms`
 process the kernel names as `display` alone. `[tpm]` gives what `selftest`
 reads of the TPM, never a key, a PCR value or a certificate
 ([TPM hardening](../tpm.md#the-tpm-in-the-test-report)). `[missing]` gives each function without a driver
-that needs one, with what the base offers for its kind: a base driver for
-the standard interface of its class that was not started for it, an open standard whose base driver is planned
+that needs one, with what the base offers for it, by its class and
+programming interface or, for a hypervisor's device, its ids: a base driver for
+its interface that was not started for it, a hypervisor's device whose base driver is planned (roadmap item 16), an open standard whose base driver is planned
 (roadmap item 20), a display shown through the firmware framebuffer, no
 open standard (a vendor's or the community's capsule), a legacy interface
-the base leaves out, or a class the report does not know. A section takes only the keys it allows (`Section::allows`: a
+the base leaves out, or a class or interface the report does not know, given in hex. A section takes only the keys it allows (`Section::allows`: a
 fixed list for the header, the totals and the verdict, a check's name for the checks, a
 PCI address for the devices, the address and a port for the USB devices,
 a fixed list for the processor, the timing, the memory, the screen and the TPM), and a value only printable ASCII,
@@ -372,7 +373,11 @@ how far the boot got and why it stopped: a CPU refused for its microcode, a
 missing IOMMU, an exception or a panic. The framebuffer is mapped
 write-combining, as `display` maps it, and only written, since reading it is
 slow: past the last row, writing goes on at the top, and the row after the
-newest line is cleared as it starts. Drawing never waits: text that comes
+newest line is cleared as it starts (`BootLog` in `libs/console`, whose host
+tests check it on small screens; the scenario
+`shows_the_boot_log_until_the_kernel_stops` compares every pixel with the
+serial port's lines). The kernel's mapping goes away when a program takes the
+framebuffer. Drawing never waits: text that comes
 while the screen is being drawn, such as an exception's report, reaches only
 the serial port.
 
