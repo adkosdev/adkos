@@ -14,7 +14,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_console::{Editor, MAX_LINE, printable};
+use adkos_console::{Ahead, Editor, MAX_LINE, STOP, printable};
 use adkos_crypto::Secret;
 use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
@@ -74,6 +74,7 @@ fn wiped_reply() -> Secret<[u8; MAX_MESSAGE]> {
 }
 
 struct Console {
+    ahead: Secret<Ahead>,
     line: [u8; 2 * LINE],
     len: usize,
     cut: bool,
@@ -96,6 +97,13 @@ impl Write for Console {
 }
 
 impl Console {
+    /// Drops the keys already typed, so that a confirmation reads only what
+    /// is typed after it is asked.
+    fn drop_pending(&mut self) -> Result<(), Error> {
+        self.ahead.expose_mut().zeroize();
+        input::drop_pending(INPUT)
+    }
+
     /// Adds `character` to the line; from the first one that does not fit,
     /// the rest of the line is cut.
     fn push(&mut self, character: char) {
@@ -221,7 +229,7 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
     if let Some(warning) = request.mode.warning() {
         writeln!(console, "{warning}")?;
     }
-    if input::drop_pending(INPUT).is_err() {
+    if console.drop_pending().is_err() {
         return writeln!(console, "error: the keys typed before could not be dropped");
     }
     writeln!(
@@ -230,7 +238,7 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
         request.disk
     )?;
     let mut typed = [0; LINE];
-    let confirmation = ask_line(&mut typed, true)?;
+    let confirmation = ask_line(console, &mut typed, true)?;
     match ask_install(request, Some(confirmation), console) {
         Ok(()) => writeln!(console, "installed on {}", request.disk),
         Err(fault) => install_fault(fault, console),
@@ -575,7 +583,7 @@ fn allowed(
 /// Asks `question` once the keys typed before it are dropped, and whether
 /// the person typed yes.
 fn confirmed(question: &str, console: &mut Console) -> Result<bool, fmt::Error> {
-    if input::drop_pending(INPUT).is_err() {
+    if console.drop_pending().is_err() {
         writeln!(
             console,
             "error: the keys typed before could not be dropped; nothing changed"
@@ -584,7 +592,7 @@ fn confirmed(question: &str, console: &mut Console) -> Result<bool, fmt::Error> 
     }
     writeln!(console, "{question}? type yes")?;
     let mut line = [0; LINE];
-    let yes = danger::confirms(ask_line(&mut line, true)?);
+    let yes = danger::confirms(ask_line(console, &mut line, true)?);
     if !yes {
         writeln!(console, "nothing changed")?;
     }
@@ -973,6 +981,8 @@ fn read(path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault> {
     Ok(bytes)
 }
 
+/// Runs a program in the foreground until it ends, or until Ctrl+C kills it.
+/// Without the keys nothing else could stop it, so losing them does.
 fn run(
     launched: &Launch<'_>,
     unlocked: &Unlocked,
@@ -1004,77 +1014,94 @@ fn run(
             return writeln!(console, "error: {why}");
         }
     };
-    let (mut files, mut sockets) = (protocol::Session::default(), protocol::Session::default());
+    let mut sessions = Sessions::default();
+    let mut stopped = false;
     let ended = loop {
-        match wait_any(&[child.process, child.channel], FOREVER) {
-            Ok(0) => {
-                break child.ended(reply).map(|ended| match ended {
-                    Ended::Exited(code) => (true, code, Vec::new()),
-                    Ended::Killed(fault) => (false, 0, Vec::from(fault.as_bytes())),
-                });
+        match wait_any(&[child.process, INPUT, child.channel], FOREVER) {
+            Ok(0) => break child.ended(reply),
+            Ok(1) => {
+                let key = input::receive(INPUT).unwrap_or(STOP);
+                stopped =
+                    (console.ahead.expose_mut().stops(key) && child.kill().is_ok()) || stopped;
             }
-            Ok(_) => {}
+            Ok(_) => serve_child(
+                child.channel,
+                (launched.grant, user_session),
+                &mut sessions,
+                reply,
+            ),
             Err(error) => break Err(error),
-        }
-        let Ok((len, moved)) = receive(child.channel, reply) else {
-            sleep(1);
-            continue;
-        };
-        let request = reply
-            .get(..len)
-            .and_then(|message| wire::Header::decode(message).ok())
-            .filter(|(header, _)| header.kind == wire::Kind::Request);
-        let carried = moved
-            .filter(|_| matches!(request, Some((header, _)) if header.protocol == file::PROTOCOL));
-        if let Some(moved) = moved.filter(|_| carried.is_none()) {
-            let _ = close(moved);
-        }
-        if let Some((header, body)) = request {
-            let copy = Secret::new(Vec::from(body));
-            reply.zeroize();
-            let body = copy.expose().as_slice();
-            let (session, levels) = match header.protocol {
-                file::PROTOCOL => (
-                    &mut files,
-                    protocol::Speaks::levels(file::SINCE, file::SINCE),
-                ),
-                socket::PROTOCOL => (
-                    &mut sockets,
-                    protocol::Speaks::levels(socket::SINCE, socket::SINCE),
-                ),
-                _ => continue,
-            };
-            let accepted = protocol::accept(child.channel, session, &header, body, levels);
-            let Ok(Some(level)) = accepted else {
-                if let Some(moved) = carried {
-                    let _ = close(moved);
-                }
-                continue;
-            };
-            if header.protocol == file::PROTOCOL {
-                granted(
-                    child.channel,
-                    (launched.grant, user_session),
-                    &header,
-                    (body, level, carried),
-                );
-            } else {
-                lend(child.channel, launched.grant, &header, (body, level));
-            }
         }
     };
     child.close();
     match ended {
-        Ok((true, code, _)) => writeln!(console, "exited code={code}"),
-        Ok((false, _, fault)) => writeln!(
-            console,
-            "killed {}",
-            core::str::from_utf8(&fault).unwrap_or_default()
-        ),
+        Ok(Ended::Exited(code)) => writeln!(console, "exited code={code}"),
+        Ok(Ended::Killed("killed")) if stopped => writeln!(console, "stopped"),
+        Ok(Ended::Killed(fault)) => writeln!(console, "killed {fault}"),
         Err(error) => writeln!(
             console,
             "error: the program could not be followed: {error:?}"
         ),
+    }
+}
+
+/// What the child agreed to speak with each service the shell lends it.
+#[derive(Default)]
+struct Sessions {
+    files: protocol::Session,
+    sockets: protocol::Session,
+}
+
+/// Answers the request waiting on the `child`'s channel, with no more than
+/// its `grant` allows.
+fn serve_child(
+    child: u64,
+    (grant, user_session): (Option<&str>, Option<u64>),
+    sessions: &mut Sessions,
+    reply: &mut [u8; MAX_MESSAGE],
+) {
+    let Ok((len, moved)) = receive(child, reply) else {
+        sleep(1);
+        return;
+    };
+    let request = reply
+        .get(..len)
+        .and_then(|message| wire::Header::decode(message).ok())
+        .filter(|(header, _)| header.kind == wire::Kind::Request);
+    let carried =
+        moved.filter(|_| matches!(request, Some((header, _)) if header.protocol == file::PROTOCOL));
+    if let Some(moved) = moved.filter(|_| carried.is_none()) {
+        let _ = close(moved);
+    }
+    let Some((header, body)) = request else {
+        return;
+    };
+    let copy = Secret::new(Vec::from(body));
+    reply.zeroize();
+    let body = copy.expose().as_slice();
+    let (session, levels) = match header.protocol {
+        file::PROTOCOL => (
+            &mut sessions.files,
+            protocol::Speaks::levels(file::SINCE, file::SINCE),
+        ),
+        socket::PROTOCOL => (
+            &mut sessions.sockets,
+            protocol::Speaks::levels(socket::SINCE, socket::SINCE),
+        ),
+        _ => return,
+    };
+    let accepted = protocol::accept(child, session, &header, body, levels);
+    let Ok(Some(level)) = accepted else {
+        if let Some(moved) = carried {
+            let _ = close(moved);
+        }
+        return;
+    };
+    if header.protocol == file::PROTOCOL {
+        let lent = (grant, user_session);
+        granted(child, lent, &header, (body, level, carried));
+    } else {
+        lend(child, grant, &header, (body, level));
     }
 }
 
@@ -1464,7 +1491,7 @@ fn removal_confirmed(name: &str, care: Care, console: &mut Console) -> Result<bo
         writeln!(console, "--dry: nothing changed")?;
         return Ok(false);
     }
-    if input::drop_pending(INPUT).is_err() {
+    if console.drop_pending().is_err() {
         writeln!(
             console,
             "error: the keys typed before could not be dropped; nothing changed"
@@ -1477,7 +1504,7 @@ fn removal_confirmed(name: &str, care: Care, console: &mut Console) -> Result<bo
         Escaped(name)
     )?;
     let mut line = [0; LINE];
-    let typed = ask_line(&mut line, true)? == name;
+    let typed = ask_line(console, &mut line, true)? == name;
     if !typed {
         writeln!(console, "nothing changed")?;
     }
@@ -1749,7 +1776,7 @@ fn ask_secret<'l>(
     line: &'l mut Secret<[u8; LINE]>,
 ) -> Result<&'l str, fmt::Error> {
     writeln!(console, "{prompt}")?;
-    ask_line(line.expose_mut(), false)
+    ask_line(console, line.expose_mut(), false)
 }
 
 /// Asks for a new password twice, so that a typing mistake cannot lock the
@@ -1766,8 +1793,12 @@ fn ask_new<'l>(
 }
 
 /// A line typed by the person, trimmed; an empty one when it is not text.
-fn ask_line(line: &mut [u8; LINE], shown: bool) -> Result<&str, fmt::Error> {
-    let typed = read_line(line, shown).ok_or(fmt::Error)?;
+fn ask_line<'l>(
+    console: &mut Console,
+    line: &'l mut [u8; LINE],
+    shown: bool,
+) -> Result<&'l str, fmt::Error> {
+    let typed = read_line(console, line, shown).ok_or(fmt::Error)?;
     Ok(core::str::from_utf8(typed).unwrap_or_default().trim())
 }
 
@@ -1776,7 +1807,7 @@ fn ask_line(line: &mut [u8; LINE], shown: bool) -> Result<&str, fmt::Error> {
 fn set_up_disk(console: &mut Console) -> fmt::Result {
     writeln!(console, "new disk: type the first user's name")?;
     let mut name = [0; LINE];
-    let name = ask_line(&mut name, true)?;
+    let name = ask_line(console, &mut name, true)?;
     if name.is_empty() {
         return writeln!(console, "error: type a name");
     }
@@ -2044,6 +2075,7 @@ fn not_followed(error: adkos_shell::Error, part: &str, console: &mut Console) ->
 /// the disk and the accounts stay closed.
 fn main(mode: u64) -> u64 {
     let mut console = Console {
+        ahead: Secret::new(Ahead::new()),
         line: [0; 2 * LINE],
         len: 0,
         cut: false,
@@ -2067,7 +2099,8 @@ fn main(mode: u64) -> u64 {
     let mut line = [0; LINE];
     loop {
         console.screen = console.screen && screen::text(SCREEN, PROMPT).is_ok();
-        if edit(&mut editor, console.screen).is_none() {
+        let shown = console.screen;
+        if edit(&mut console, &mut editor, shown).is_none() {
             return 2;
         }
         #[expect(
@@ -2103,10 +2136,14 @@ fn log(line: fmt::Arguments<'_>) -> fmt::Result {
 /// Waits for a line typed into `editor`, echoed on the screen when `shown`.
 /// A hidden line only moves the screen to the next row when it ends, and
 /// its echo is never kept.
-fn edit(editor: &mut Editor, shown: bool) -> Option<()> {
+fn edit(console: &mut Console, editor: &mut Editor, shown: bool) -> Option<()> {
     let mut echo = Secret::new(Vec::with_capacity(4 * LINE));
     loop {
-        let key = input::receive(INPUT).ok()?;
+        let key = console
+            .ahead
+            .expose_mut()
+            .next_key(|| input::receive(INPUT))
+            .ok()?;
         echo.expose_mut().clear();
         let done = editor.key(key, &mut |bytes| {
             if shown {
@@ -2130,9 +2167,9 @@ fn edit(editor: &mut Editor, shown: bool) -> Option<()> {
     clippy::indexing_slicing,
     reason = "the editor keeps a line within MAX_LINE, the buffer's length"
 )]
-fn read_line(line: &mut [u8; LINE], shown: bool) -> Option<&[u8]> {
+fn read_line<'l>(console: &mut Console, line: &'l mut [u8; LINE], shown: bool) -> Option<&'l [u8]> {
     let mut editor = Editor::new();
-    edit(&mut editor, shown)?;
+    edit(console, &mut editor, shown)?;
     let typed = editor.line();
     let copied = &mut line[..typed.len()];
     copied.copy_from_slice(typed);
