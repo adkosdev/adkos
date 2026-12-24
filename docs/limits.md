@@ -34,8 +34,10 @@ before the change merges.
 - with `--since <rev>`, as on every pull request and in the merge queue, a
   row is marked `Not tested yet` that was not already so at the merge base
   with `<rev>`: a new limit comes with its extreme tests, and a tested one
-  keeps them. A constant that is renamed or moved counts as new. The run
-  prints how many rows are still so marked.
+  keeps them. A renamed constant counts as new, and so does a moved one,
+  unless its file was renamed or split into modules: then it takes the
+  place, one for one, of a constant of its name gone from the same directory
+  or one above it. The run prints how many rows are still so marked.
 
 A limit under another name is added by hand. Tests are named as in
 [the guarantees](guarantees.md): `path::function`, `scenario name` or
@@ -168,7 +170,7 @@ counts in [Known debt](debt.md#known-debt).
 | Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 1 MiB above what was measured; the scenarios `opens_the_disk_with_the_least_memory` and `lacks_memory_cleanly_below_the_least` boot at it and below it, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
 | Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
 | Pending keys dropped in one call before a question | `libs/adkos/src/input.rs::MAX_DROPPED` | Not tested yet |
-| Entries of one directory the shell reads | `user/src/bin/shell.rs::MAX_LISTED` | Not tested yet |
+| Entries of one directory the shell reads | `user/src/bin/shell/file_steps.rs::MAX_LISTED` | Not tested yet |
 | Bytes of a shell path from the root | `libs/shell/src/files.rs::MAX_PATH` | Not tested yet |
 | Words of a system object, a program's arguments or a filter | `libs/shell/src/grammar.rs::MAX_WORDS` | Not tested yet |
 | `field=value` arguments of a shell line | `libs/shell/src/grammar.rs::MAX_FIELDS` | Not tested yet |

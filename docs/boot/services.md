@@ -280,7 +280,7 @@ every one of them, and without KVM the machine's speed is too.
 
 ## Shell
 
-The shell (`user/src/bin/shell.rs`, logic in `libs/shell`) is an ordinary
+The shell (`user/src/bin/shell/`, logic in `libs/shell`) is an ordinary
 process that holds, among others, the input channel, the console and a
 namespace handle with the read right. It reads a line, sends the path to the kernel with `query` and
 prints the records that come back, following [shell.md](../shell.md).
