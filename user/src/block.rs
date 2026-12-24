@@ -109,6 +109,26 @@ impl Client {
         )
     }
 
+    /// Reads `data`, whole sectors of any number, from `sector` on.
+    #[must_use]
+    pub fn read_run(&self, sector: u64, data: &mut [u8]) -> bool {
+        data.chunks_mut(MAX_SECTORS * SECTOR)
+            .zip((sector..).step_by(MAX_SECTORS))
+            .all(|(piece, at)| self.transfer(false, at, piece))
+    }
+
+    /// Writes `data` from `sector` on, its last sector padded with zeros.
+    #[must_use]
+    pub fn write_run(&self, sector: u64, data: &[u8]) -> bool {
+        data.chunks(MAX_SECTORS * SECTOR)
+            .zip((sector..).step_by(MAX_SECTORS))
+            .all(|(piece, at)| {
+                let mut padded = alloc::vec::Vec::from(piece);
+                padded.resize(piece.len().next_multiple_of(SECTOR), 0);
+                self.transfer(true, at, &mut padded)
+            })
+    }
+
     #[must_use]
     pub fn sectors(&self) -> Option<u64> {
         let (mut reply, mut slot) = ([0; MESSAGE], 0);

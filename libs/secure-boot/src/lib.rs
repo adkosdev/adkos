@@ -36,9 +36,7 @@ use alloc::vec::Vec;
 use adkos_crypto::Sha256;
 
 pub use sign::{RSA_SIZE, SecureBootKey, image_digest};
-pub use variable::{
-    ATTRIBUTES, ENROLMENT_TIME, Time, Update, Variable, certificate_list, hash_list,
-};
+pub use variable::{ATTRIBUTES, Time, Update, Variable, certificate_list, hash_list};
 
 mod der;
 pub mod enrol;

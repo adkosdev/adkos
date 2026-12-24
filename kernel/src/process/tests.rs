@@ -1083,6 +1083,38 @@ fn devices_are_reached_only_through_their_rights() {
     );
 }
 
+/// What the loader hands over on a machine with Secure Boot on.
+const fn boot() -> crate::Boot<'static> {
+    crate::Boot {
+        memory: &[],
+        command_line: "",
+        initrd: &[],
+        program_keys: &[],
+        base_slot: 0,
+        display: None,
+        hardware: None,
+        machine: &[],
+        clock: Some(adkos_bootinfo::Clock {
+            year: 2026,
+            month: 12,
+            day: 6,
+            hour: 9,
+            minute: 5,
+            second: 7,
+        }),
+        release: Some(adkos_bootinfo::Release { keys: 3, floor: 5 }),
+        secure_boot: Some(adkos_bootinfo::SecureBoot {
+            enabled: 1,
+            setup_mode: 0,
+        }),
+        event_log: b"log",
+        loader: b"",
+        install_image: false,
+        install_mode: Some(adkos_bootinfo::STRICT),
+        serial: None,
+    }
+}
+
 #[test]
 fn the_namespace_answers_records_by_path() {
     let (mut system, mut user) = system();
@@ -1093,13 +1125,11 @@ fn the_namespace_answers_records_by_path() {
             count: 5,
         },
     );
-    system.keep_release(Some(adkos_bootinfo::Release { keys: 3, floor: 5 }));
-    let state = adkos_bootinfo::SecureBoot {
-        enabled: 1,
-        setup_mode: 0,
-    };
-    system.keep_secure_boot(Some(state), b"log", b"");
-    system.keep_machine(Machine::new(true, (true, false), Some(2)));
+    crate::keep_boot(
+        &mut system,
+        &boot(),
+        Machine::new(true, (true, false), Some(2)),
+    );
     system.keep_tpm(Err(crate::tpm::Missing::NoTable));
     let space = system.grant(A, Object::Namespace, Rights::READ).unwrap();
     let mut query = |path: &str| {
@@ -1127,7 +1157,7 @@ fn the_namespace_answers_records_by_path() {
     assert_eq!(
         query("/sys"),
         answer(concat!(
-            "name=mem free=1048576\nname=time ticks=9\nname=cpu busy=3 idle=5 cpus=2\n",
+            "name=mem free=1048576\nname=time ticks=9 boot=20261206090507\nname=cpu busy=3 idle=5 cpus=2\n",
             "name=release keys=3 floor=5\n",
             "name=machine tpm=yes iommu=yes remapping=no mode=2\n",
             "name=secureboot enabled=1 setup=0 log=3\n",
