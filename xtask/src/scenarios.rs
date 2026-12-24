@@ -3242,8 +3242,8 @@ fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
         .option("-device", "pci-testdev,addr=0x11.0,multifunction=on")
         .option("-device", "qemu-xhci,id=alone,addr=0x11.2")
         .boot()?;
-    session.sees("adkos: pci 00:10.2 1b36:000d class=0c03")?;
-    session.sees("adkos: pci 00:11.2 1b36:000d class=0c03")?;
+    session.sees("adkos: pci 00:10.2 1b36:000d class=0c0330")?;
+    session.sees("adkos: pci 00:11.2 1b36:000d class=0c0330")?;
     session.sees("adkos: driver xhci for 00:11.2 ")?;
     for id in USB_DRIVERS {
         session.sees(&format!("adkos: process {id} says xhci ok ports=8"))?;
@@ -3412,7 +3412,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: pci groups=")?;
     session.expect("adkos: secure-boot off")?;
     session.sees("adkos: test mode, not secure: for diagnosis only")?;
-    session.expect("adkos: pci 00:00.0 8086:29c0 class=0600")?;
+    session.expect("adkos: pci 00:00.0 8086:29c0 class=060000")?;
     let checks = [
         "page-tables",
         "memory",
