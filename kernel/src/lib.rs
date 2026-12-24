@@ -1092,15 +1092,15 @@ fn grant_hardware<L: Locks>(
 }
 
 /// One line per PCI function, with its address, vendor and device ids and
-/// class, so a boot log says which devices the machine has: those past a gap
+/// class with its programming interface, so a boot log says which devices the machine has: those past a gap
 /// in a device's functions too, though no disk or network driver is offered
 /// them yet.
 fn log_functions(platform: &mut impl Platform, functions: &[process::Pci]) {
     for pci in functions {
-        let (address, vendor, id, class) = (Address(pci), pci.vendor, pci.id, pci.class);
+        let (at, vendor, id, class) = (Address(pci), pci.vendor, pci.id, pci::class(platform, pci));
         let _ = writeln!(
             platform,
-            "adkos: pci {address} {vendor:04x}:{id:04x} class={class:04x}"
+            "adkos: pci {at} {vendor:04x}:{id:04x} class={class:06x}"
         );
     }
 }
@@ -3584,6 +3584,9 @@ mod tests {
         platform
             .config
             .insert(0x8000_0000 | 3 << 11 | 3 << 8, 0x15e0_1022);
+        platform
+            .config
+            .insert(0x8000_0008 | 3 << 11 | 3 << 8, 0x0c03_3001);
         let boot = Boot {
             memory: &MEMORY,
             command_line: SELFTEST_OPTION,
@@ -3604,7 +3607,11 @@ mod tests {
         };
         let _ = start_drivers(&mut platform, &boot, Mode::SelfTest);
         assert!(platform.console.contains("adkos: pci 00:03.0 1022:1485"));
-        assert!(platform.console.contains("adkos: pci 00:03.3 1022:15e0"));
+        assert!(
+            platform
+                .console
+                .contains("adkos: pci 00:03.3 1022:15e0 class=0c0330\n")
+        );
     }
 
     #[test]

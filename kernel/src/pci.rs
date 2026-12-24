@@ -122,7 +122,12 @@ pub fn enumerate(platform: &mut impl Config, past_gaps: bool) -> Vec<Pci> {
 /// Whether `pci` is a USB controller with the xHCI programming interface,
 /// rather than an EHCI, OHCI or UHCI one that no driver speaks.
 pub fn is_xhci(platform: &mut impl Config, pci: &Pci) -> bool {
-    registers::class(read(platform, pci, CLASS)) == XHCI_CLASS
+    class(platform, pci) == XHCI_CLASS
+}
+
+/// The class, subclass and programming interface of `pci`.
+pub fn class(platform: &mut impl Config, pci: &Pci) -> u32 {
+    registers::class(read(platform, pci, CLASS))
 }
 
 /// Turns bus mastering off on every PCI endpoint the firmware left it on, so that no device

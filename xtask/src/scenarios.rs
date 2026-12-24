@@ -3281,8 +3281,8 @@ fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
         .option("-device", "pci-testdev,addr=0x11.0,multifunction=on")
         .option("-device", "qemu-xhci,id=alone,addr=0x11.2")
         .boot()?;
-    session.sees("adkos: pci 00:10.2 1b36:000d class=0c03")?;
-    session.sees("adkos: pci 00:11.2 1b36:000d class=0c03")?;
+    session.sees("adkos: pci 00:10.2 1b36:000d class=0c0330")?;
+    session.sees("adkos: pci 00:11.2 1b36:000d class=0c0330")?;
     session.sees("adkos: driver xhci for 00:11.2 ")?;
     for id in USB_DRIVERS {
         session.sees(&format!("adkos: process {id} says xhci ok ports=8"))?;
@@ -3451,7 +3451,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: pci groups=")?;
     session.expect("adkos: secure-boot off")?;
     session.sees("adkos: test mode, not secure: for diagnosis only")?;
-    session.expect("adkos: pci 00:00.0 8086:29c0 class=0600")?;
+    session.expect("adkos: pci 00:00.0 8086:29c0 class=060000")?;
     let checks = [
         "page-tables",
         "memory",
@@ -4325,12 +4325,19 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     reboots_with_the_same_and_a_new_tpm(esp, &code, &key)
 }
 
+/// Files of an account that do not fit on one page of `files`, which holds
+/// 12, so that removing the account takes several.
+const MORE_THAN_A_PAGE: usize = 13;
+
 /// Creating an account takes the disk password or the disk recovery code,
 /// and removing one also its own password; anything else is refused and
 /// logged by `users`. The owner gets only a one-use code: the user sets
 /// their own password at the first unlock, and the code opens nothing after.
 fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) -> Result {
     let says = |line: &str| format!("adkos: process 9 says {line}");
+    for item in 0..MORE_THAN_A_PAGE {
+        session.type_serial(&format!("set /user/ana/plan{item} secret plans\r"))?;
+    }
     session.type_serial("set /user/ana/plans secret plans\r")?;
     session.type_serial(&format!("new user bob\rswordfish\rnew user bob\r{code}\r"))?;
     for line in [

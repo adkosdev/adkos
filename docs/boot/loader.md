@@ -48,7 +48,8 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    hypervisor, whose values would not be the hardware's). No register that
    differs between two units of one model is logged. It also lists every PCI
    function it finds, those past a gap in a device's functions included,
-   with its vendor and device ids and class (`adkos: pci
+   with its vendor and device ids and its class, subclass and programming
+   interface (`adkos: pci
    <bus>:<device>.<function> <vendor>:<device> class=<class>`). It also says
    whether the firmware enforced Secure Boot (`adkos: secure-boot
    on|off|unknown`, from the state the loader hands over),
