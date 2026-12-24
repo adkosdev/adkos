@@ -91,5 +91,6 @@ Part of the [guarantees](../guarantees.md).
 - A disk that refuses to write a block of one header copy still opens with
   the other, and never loses the copy that is whole:
   `scenario opens_a_disk_with_a_worn_header_copy`,
+  `scenario raises_no_release_a_worn_header_copy_does_not_take`,
   `libs/vault/src/header/disk/power_cuts.rs::a_worn_block_never_costs_the_header_the_other_copy_holds`,
   `libs/vault/src/header/disk/power_cuts.rs::a_refused_first_copy_leaves_the_other_untouched`.

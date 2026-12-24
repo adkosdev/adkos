@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 
 use adkos_tpm::{Format, Hash, Profile, SEALED_PCRS};
-use adkos_vault::header::{Sealed, Slot, TpmProfile};
+use adkos_vault::header::{Header, Sealed, Slot, TpmProfile};
 
 /// The [`SEALED_PCRS`] as the set of bits a [`TpmProfile`] holds.
 fn sealed_pcrs() -> u32 {
@@ -28,6 +28,16 @@ pub fn profile(blob: &[u8]) -> Option<TpmProfile> {
         revoked: 0,
         primary: Vec::from(sealed.pinned),
     })
+}
+
+/// Whether the headers `one` and `other` name the same TPM: the one whose
+/// primary their profiles hold.
+#[must_use]
+pub fn same_tpm(one: &Header, other: &Header) -> bool {
+    match (one.tpm_profile(), other.tpm_profile()) {
+        (Some(one), Some(other)) => one.primary == other.primary,
+        _ => false,
+    }
 }
 
 /// What a slot with revocation bit `bit` keeps of `blob`, a seal that opens
@@ -184,6 +194,23 @@ mod tests {
     fn the_profile_names_the_pcrs_the_seal_is_bound_to() {
         let set = profile(&sealed(Format::Release)).unwrap().pcrs;
         assert_eq!(set, 1 << 4 | 1 << 7 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 15);
+    }
+
+    #[test]
+    fn a_tpm_is_the_same_only_under_the_same_primary() {
+        let header = |primary: Option<u8>| {
+            let mut header = Header::new(Suite::AesXts, [9; 32], 4096);
+            if let Some(byte) = primary {
+                let mut profile = profile(&sealed(Format::Release)).unwrap();
+                profile.primary = std::vec![byte; 50];
+                assert!(header.set_record(Kind::TpmProfile, 0, profile.encode().unwrap()));
+            }
+            header
+        };
+        assert!(same_tpm(&header(Some(1)), &header(Some(1))));
+        assert!(!same_tpm(&header(Some(1)), &header(Some(2))));
+        assert!(!same_tpm(&header(None), &header(Some(1))));
+        assert!(!same_tpm(&header(None), &header(None)));
     }
 
     #[test]

@@ -181,6 +181,16 @@ pub fn set_mode(path: &Path, mode: installed::Mode) -> Result {
     Ok(())
 }
 
+/// The sector where the copy at `place`, 0 or 1, of the volume header of the
+/// installed disk at `path` begins.
+pub fn header_sector(path: &Path, place: usize) -> Result<u64> {
+    let mut disk = Sparse::open(path)?;
+    let mut buffer = vec![0; TABLE_BUFFER];
+    let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
+    let data = table.sole(adkos_gpt::DATA).ok_or("no data partition")?;
+    Ok(data.first + u64::try_from(place * COPY / BLOCK)?)
+}
+
 /// Replaces the volume header of the installed disk at `path` with what
 /// `change` makes of its copies, as someone with the disk in hand could:
 /// the copy to write over, 0 or 1, and its bytes.

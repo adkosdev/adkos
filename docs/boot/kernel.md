@@ -327,8 +327,8 @@ a code the program does not know reads as `Unknown`, never as a value.
   kernel heap the services' quotas can take, between them by weight, so
   their budgets never add up to more than was free: 8 for the shell, which
   lends from it to the programs it runs, 4 for `files` and for `users`, and 1
-  for every other service. Before that split `users` takes 64 MiB, or half of
-  what there is on a smaller machine, since stretching a disk password takes
+  for every other service. Before that split `users` takes 64 MiB, or three
+  quarters of what there is on a smaller machine, since stretching a disk password takes
   that much; what is too small for it starts, says so and keeps the disk
   closed ([the least memory](../limits.md#services-shell-and-reports)). A
   parent grants each program it launches a budget out of its own when it

@@ -216,6 +216,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         proves_virtio_dma_blocked_in_test_mode,
     ),
     (
+        "raises_no_release_a_worn_header_copy_does_not_take",
+        raises_no_release_a_worn_header_copy_does_not_take,
+    ),
+    (
         "raises_the_release_index_with_the_persistent_tpm_key",
         raises_the_release_index_with_the_persistent_tpm_key,
     ),
@@ -4002,6 +4006,41 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
     Ok(())
 }
 
+/// While the disk refuses the header a raise needs, `files` opens the volume
+/// with the one it has, and the index is not raised and no account opens;
+/// once the disk takes it, the next boot raises the index.
+fn raises_no_release_a_worn_header_copy_does_not_take(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let machine = || Machine::new(esp.to_path_buf()).crb_tpm();
+    let mut session = machine().boot()?;
+    sets_up_the_disk(&mut session)?;
+    drop(session);
+    build::sign_release(esp, &build::signing_seed()?, (1, 1))?;
+    let disk = machine().disk();
+    slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
+    let worn = qemu::DiskError {
+        write: true,
+        sector: slots::header_sector(&disk, 1)?,
+        once: false,
+    };
+    let mut session = machine().kept_disk().disk_error(worn).boot()?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees("adkos: process 14 says files cannot replace the volume header")?;
+    session.sees("adkos: process 18 says users unavailable reason=release not raised")?;
+    session.reject("users release raised")?;
+    drop(session);
+    let mut session = machine().kept_disk().boot()?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees("adkos: process 14 says files replaced the volume header")?;
+    session.sees("adkos: process 18 says users release raised keys=1 floor=1")?;
+    session.sees("adkos: process 18 says users ok tpm=yes")?;
+    Ok(())
+}
+
 /// What replaces the header in `copies` by one with the private part of the
 /// release index writer's blob garbled, its public part and so its name kept,
 /// authenticated under the volume key the recovery `code` opens.
@@ -4546,11 +4585,13 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     fs::rename(put_back.disk(), &current)?;
     fs::rename(&copy, put_back.disk())?;
     let disk = put_back.disk();
+    slots::change_volume_header(&disk, |_| Ok((1, vec![0; adkos_fs::BLOCK])))?;
     let mut put_back = put_back.boot()?;
     opens_the_disk(&mut put_back, DISK_PASSWORD)?;
     put_back
         .sees("adkos: process 14 says files refused a volume out of step with the boot counter")?;
     put_back.sees("adkos: process 9 says shell ready")?;
+    put_back.reject("files replaced the volume header")?;
     drop(put_back);
     fs::rename(&current, disk)?;
     refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;
@@ -4676,7 +4717,8 @@ fn certified_key(session: &mut Session) -> Result<String> {
 
 /// With a new TPM, the disk password is answered by the recovery prompt,
 /// which refuses anything but the recovery code; the recovery code and a new
-/// password seal the disk to the new TPM and adopt its boot counter, dan's
+/// password seal the disk to the new TPM and adopt its boot counter, though
+/// one was there already, as a seal cut short by a power loss leaves it, dan's
 /// account answers that the TPM changed until its recovery key binds it,
 /// the new TPM gets a new Secure Boot key, and the next boot opens with the
 /// new password alone.
@@ -4685,6 +4727,14 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result 
     let says = |line: &str| format!("adkos: process 9 says {line}");
     let other = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     fs::remove_dir_all(other.tpm_state())?;
+    let mut cut = other.clone().boot()?;
+    opens_the_disk(&mut cut, DISK_PASSWORD)?;
+    cut.expect(RESEAL_PROMPT)?;
+    drop(cut);
+    for command in [adkos_tpm::define_counter(), adkos_tpm::increment_counter()] {
+        let answer = qemu::tpm_command(esp, &command)?;
+        adkos_tpm::done(&answer).map_err(|code| format!("counter refused: {code:#x}"))?;
+    }
     let mut other = other.boot()?;
     opens_the_disk(&mut other, DISK_PASSWORD)?;
     other.expect(RESEAL_PROMPT)?;

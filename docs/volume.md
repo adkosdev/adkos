@@ -113,7 +113,8 @@ which replaced `adkos-crypt4` and `adkos-slots-1`.
   loss leaves the older copy or the newer one, whole. A writer refuses a
   generation it cannot raise. When the disk refuses the first write, the other
   copy stays as it was and the volume opens with it, without what the new
-  header changed; when it refuses only the second, or the zeros, the volume
+  header changed: a raise of the release waits, with the accounts closed, and
+  a new seal is refused ([known debt](debt.md#known-debt)); when it refuses only the second, or the zeros, the volume
   opens and the console says that an old copy is left.
 - **Put back by hand.** The superblock records the lowest header generation
   it accepts ([the superblock](volume/adkfs.md#the-superblock)), raised after

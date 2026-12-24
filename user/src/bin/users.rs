@@ -1130,12 +1130,34 @@ impl Tpm {
     }
 
     /// Defines the boot counter if it is missing and moves it on once, so
-    /// it holds a value; answers that value.
-    fn create_counter(&mut self, pinned: &Pinned) -> Result<u64, Failure> {
-        match adkos_tpm::done(&self.call(&adkos_tpm::define_counter())?) {
-            Ok(()) | Err(adkos_tpm::DEFINED) => self.advance(pinned),
-            Err(_) => Err("counter refused"),
+    /// it holds a value; answers that value and whether it was missing.
+    fn create_counter(&mut self, pinned: &Pinned) -> Result<(u64, bool), Failure> {
+        let was_missing = match adkos_tpm::done(&self.call(&adkos_tpm::define_counter())?) {
+            Ok(()) => true,
+            Err(adkos_tpm::DEFINED) => false,
+            Err(_) => return Err("counter refused"),
+        };
+        Ok((self.advance(pinned)?, was_missing))
+    }
+
+    /// The boot counter for a volume sealed again, and whether the volume
+    /// adopts its value: a counter of a TPM that `is_new` to the volume says
+    /// nothing about it, not even one a setup cut short left there, and on
+    /// the volume's own TPM only a counter that is gone is made again.
+    fn counter_for_reseal(
+        &mut self,
+        pinned: &Pinned,
+        is_new: bool,
+    ) -> Result<(u64, bool), Failure> {
+        if is_new {
+            return Ok((self.create_counter(pinned)?.0, true));
         }
+        self.epoch(pinned)
+            .map(|epoch| (epoch, false))
+            .or_else(|failure| match self.create_counter(pinned)? {
+                (epoch, true) => Ok((epoch, true)),
+                (_, false) => Err(failure),
+            })
     }
 
     /// Refuses an index that someone else defined in place of the counter.
@@ -1950,7 +1972,7 @@ impl Service {
             .finish(&first, partition, key.expose())
             .ok_or("too large")?;
         let epoch = match (&mut self.tpm, &self.pinned) {
-            (Some(tpm), Some(pinned)) => tpm.create_counter(pinned)?,
+            (Some(tpm), Some(pinned)) => tpm.create_counter(pinned)?.0,
             (Some(_), None) => return Err("counter unreadable"),
             (None, _) => 0,
         };
@@ -2174,10 +2196,8 @@ impl Service {
             .replace(&header, key);
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
-        let (epoch, adopt) = match tpm.epoch(pinned) {
-            Ok(epoch) => (epoch, false),
-            Err(_) => (tpm.create_counter(pinned)?, true),
-        };
+        let is_new = !sealing::same_tpm(&opened.header, &header);
+        let (epoch, adopt) = tpm.counter_for_reseal(pinned, is_new)?;
         Ok(Resealed {
             secret,
             auth,
@@ -2502,21 +2522,8 @@ impl Service {
             }
             _ => (false, Err("no storage")),
         };
-        let level = volume::SINCE;
-        let sent = match epoch {
-            Ok(epoch) => {
-                let response = volume::AdvanceResponse::default().with_epoch(epoch);
-                protocol::answer(FILES, &header, Ok(&response), level)
-            }
-            Err(_) => protocol::answer::<u32>(
-                FILES,
-                &header,
-                Err(volume::Failure::Refused.value()),
-                level,
-            ),
-        };
-        sent.map_err(|_| "no storage")?;
-        epoch.map(|_| kept)
+        headers::answer_advance(FILES, &header, epoch)?;
+        Ok(kept)
     }
 
     /// A new machine secret for a seal: random with a TPM, and all zeros

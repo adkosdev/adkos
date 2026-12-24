@@ -103,6 +103,29 @@ pub fn answer_open(
     answer(files, request, &response)
 }
 
+/// Answers the `request` of `files` to move the boot counter on with its new
+/// value, or refuses it and passes on why the counter did not move.
+///
+/// # Errors
+///
+/// That failure, or that `files` got no answer.
+pub fn answer_advance(
+    files: u64,
+    request: &Header,
+    epoch: Result<u64, &'static str>,
+) -> Result<(), &'static str> {
+    match epoch {
+        Ok(epoch) => {
+            let response = volume::AdvanceResponse::default().with_epoch(epoch);
+            answer(files, request, &response)
+        }
+        Err(failure) => {
+            refuse(files, request);
+            Err(failure)
+        }
+    }
+}
+
 /// Refuses the `request` of `files`.
 pub fn refuse(files: u64, request: &Header) {
     let refused = volume::Failure::Refused.value();

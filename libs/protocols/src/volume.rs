@@ -375,7 +375,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for OpenResponse<'a> {
 
 /// Moves the boot counter on, once the opened volume records the next
 /// epoch, and answers its new value. With `kept` the disk refused the
-/// header `open` answered and still holds the one before: `users` then
+/// header `open` answered and may hold only the one before: `users` then
 /// counts on nothing the new one changed, or refuses.
 ///
 /// Fails with [`Failure`].
