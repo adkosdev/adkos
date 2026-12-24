@@ -280,15 +280,37 @@ fn a_device_section_takes_only_pci_addresses() {
 }
 
 #[test]
-fn names_each_kind_by_its_pci_class_and_subclass() {
-    for (class, name) in [
-        (0x0001_0400, "raid"),
-        (0x0001_0700, "sas"),
-        (0x000c_0a00, "other"),
-        (0x000c_0330, "usb"),
-        (0x0004_0300, "hd-audio"),
+fn names_each_kind_and_its_support_by_its_pci_class_and_subclass() {
+    for (class, name, support) in [
+        (0x0101, "ide", Support::Legacy),
+        (0x0104, "raid", Support::Capsule),
+        (0x0106, "sata", Support::Capsule),
+        (0x0107, "sas", Support::Capsule),
+        (0x0108, "nvme", Support::Unknown),
+        (0x0200, "ethernet", Support::Capsule),
+        (0x0280, "wireless", Support::Capsule),
+        (0x0300, "display", Support::Framebuffer),
+        (0x0302, "gpu", Support::Capsule),
+        (0x0380, "gpu", Support::Capsule),
+        (0x0401, "multimedia", Support::Capsule),
+        (0x0480, "multimedia", Support::Capsule),
+        (0x0403, "hd-audio", Support::Planned),
+        (0x0500, "memory", Support::NotNeeded),
+        (0x0604, "bridge", Support::NotNeeded),
+        (0x0700, "platform", Support::NotNeeded),
+        (0x0805, "sd-card", Support::Planned),
+        (0x0806, "platform", Support::NotNeeded),
+        (0x0b40, "coprocessor", Support::Capsule),
+        (0x0c03, "usb", Support::Legacy),
+        (0x0c05, "smbus", Support::NotNeeded),
+        (0x0c0a, "other", Support::Unknown),
+        (0x0d11, "bluetooth", Support::Capsule),
+        (0x1000, "platform", Support::NotNeeded),
+        (0x1180, "platform", Support::NotNeeded),
+        (0x1300, "platform", Support::NotNeeded),
+        (0x0000, "other", Support::Unknown),
     ] {
-        assert_eq!(kind(class).0, name, "{class:06x}");
+        assert_eq!(kind(class << 8), (name, support), "{class:04x}");
     }
 }
 
