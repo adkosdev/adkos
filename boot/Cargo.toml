@@ -15,6 +15,7 @@ adkos-acpi.workspace = true
 adkos-bootinfo.workspace = true
 adkos-elf.workspace = true
 adkos-gpt.workspace = true
+adkos-hid.workspace = true
 adkos-iommu.workspace = true
 adkos-keys.workspace = true
 adkos-pci.workspace = true

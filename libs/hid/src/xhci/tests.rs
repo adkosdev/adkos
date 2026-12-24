@@ -1,6 +1,6 @@
 use super::{
     COMMAND_EVENT, CYCLE, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted, TRANSFER_EVENT,
-    TRB, TRBS, Trb, Wanted, legacy_support,
+    TRB, TRBS, Trb, Wanted, legacy_support, speed_id,
 };
 
 extern crate std;
@@ -172,4 +172,47 @@ fn a_high_speed_device_behind_a_high_speed_hub_needs_no_translator() {
     let hub = Place::root(1, HIGH_SPEED);
     let disk = hub.below(4, PORT_HIGH_SPEED, 7).unwrap();
     assert_eq!((disk.speed, disk.translator), (HIGH_SPEED, 0));
+}
+
+/// The value of the field in bits `low..high` when only `bit` is set.
+fn alone(bit: u32, low: u32, high: u32) -> u32 {
+    if (low..high).contains(&bit) {
+        1 << bit.saturating_sub(low)
+    } else {
+        0
+    }
+}
+
+#[test]
+fn every_bit_of_an_event_and_a_port_belongs_to_its_field() {
+    for bit in 0..32 {
+        let trb = Trb {
+            parameter: 0,
+            status: 1 << bit,
+            control: 1 << bit,
+        };
+        assert_eq!(trb.kind(), alone(bit, 10, 16), "bit {bit}");
+        assert_eq!(trb.endpoint(), alone(bit, 16, 21), "bit {bit}");
+        assert_eq!(trb.slot(), alone(bit, 24, 32), "bit {bit}");
+        assert_eq!(trb.code(), alone(bit, 24, 32), "bit {bit}");
+        assert_eq!(trb.residual(), alone(bit, 0, 24), "bit {bit}");
+        assert_eq!(speed_id(1 << bit), alone(bit, 10, 14), "bit {bit}");
+    }
+}
+
+#[test]
+fn every_distance_to_the_next_capability_is_followed() {
+    for distance in 0..=0xff_u32 {
+        let start = 0x500;
+        let read = |at| {
+            if at == start {
+                distance << 8 | 0xffff_00c0
+            } else {
+                1
+            }
+        };
+        let next = usize::try_from(distance).unwrap() * 4;
+        let expected = (distance != 0).then_some(start + next);
+        assert_eq!(legacy_support(start, read), expected, "{distance}");
+    }
 }

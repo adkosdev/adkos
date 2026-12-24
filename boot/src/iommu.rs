@@ -22,6 +22,7 @@ use adkos_acpi::{PhysicalMemory, ReservedRegion, ScopeKind, Scopes};
 use adkos_bootinfo::covers;
 use adkos_iommu::amd::{AmdIommu, REGISTER_BYTES};
 use adkos_iommu::{Hardware, Iommu};
+use adkos_pci::registers;
 
 use crate::arch;
 use crate::pci::{Config, memory_ranges};
@@ -31,7 +32,6 @@ use crate::x86_64;
 const DISPLAY_CLASS: u32 = 0x03;
 const CLASS: u8 = 0x08;
 const HEADER_TYPE: u8 = 0x0c;
-const BRIDGE_HEADER: u32 = 1;
 const BUSES: u8 = 0x18;
 const CACHE_LINE: usize = 64;
 
@@ -206,7 +206,9 @@ fn serves_only_display(pci: &Config, scopes: Scopes<'_>) -> bool {
             scope.kind == ScopeKind::Endpoint
                 && scope
                     .source(|bridge| secondary_bus(pci, bridge))
-                    .is_some_and(|source| pci.read(source, CLASS) >> 24 == DISPLAY_CLASS)
+                    .is_some_and(|source| {
+                        registers::class(pci.read(source, CLASS)) >> 16 == DISPLAY_CLASS
+                    })
         })
     });
     any && display
@@ -227,7 +229,7 @@ const fn reusable(kind: MemoryType) -> bool {
 
 /// The bus behind `bridge`, when it is a PCI-to-PCI bridge whose bus lies below its own.
 fn secondary_bus(pci: &Config, bridge: u16) -> Option<u8> {
-    let is_bridge = pci.read(bridge, HEADER_TYPE) >> 16 & 0x7f == BRIDGE_HEADER;
+    let is_bridge = registers::layout(pci.read(bridge, HEADER_TYPE)) == registers::BRIDGE;
     let [_, secondary, ..] = pci.read(bridge, BUSES).to_le_bytes();
     (is_bridge && u16::from(secondary) > bridge >> 8 && secondary != u8::MAX).then_some(secondary)
 }

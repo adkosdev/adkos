@@ -4,12 +4,10 @@
 use alloc::vec::Vec;
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
-use adkos_pci::Placement;
 pub use adkos_pci::Space;
+use adkos_pci::{Placement, registers};
 
 use crate::process::Pci;
-
-mod fields;
 
 const ENABLE: u32 = 1 << 31;
 const ID: u8 = 0x00;
@@ -22,7 +20,6 @@ const EXPANSION_ROM: u8 = 0x30;
 const ROM_ADDRESS: u32 = 0xffff_f800;
 const ROM_ENABLE: u32 = 1;
 const ABSENT: u16 = 0xffff;
-const MULTIFUNCTION: u32 = 0x80 << 16;
 const IO_SPACE: u32 = 1;
 const BUS_MASTER: u32 = 1 << 2;
 const MEMORY_SPACE: u32 = 1 << 1;
@@ -43,12 +40,11 @@ const MSIX_ENABLE: u32 = 1 << 31;
 const FUNCTION_MASK: u32 = 1 << 30;
 const MAX_CAPABILITIES: usize = 48;
 const CONFIG_SIZE: u16 = 0x100;
-const HEADER_LAYOUT: u32 = 0x7f << 16;
 const DISPLAY_CLASS: u16 = 0x03;
 const IOMMU_CLASS: u16 = 0x0806;
 const HOST_BRIDGE_CLASS: u16 = 0x0600;
 pub const USB_CLASS: u16 = 0x0c03;
-const XHCI_INTERFACE: u32 = 0x30;
+const XHCI_CLASS: u32 = 0x0c_03_30;
 
 /// Access to PCI configuration space: the dword at `address`, in the layout
 /// of the configuration address port (enable bit, bus, device, function and
@@ -115,33 +111,6 @@ fn write_command(platform: &mut impl Config, pci: &Pci, command: u32) {
     platform.pci_write(address(pci, COMMAND), command);
 }
 
-/// The low dword of a base address register (PCI Local Bus Specification,
-/// "Base Address Registers"). Bit 0 is set for an I/O BAR, whose bits 31:2
-/// hold the port. A memory BAR has its type in bits 2:1 (`10` for a 64-bit
-/// BAR, whose high dword is the next register) and its address in bits 31:4.
-#[derive(Debug, Clone, Copy)]
-struct Bar(u32);
-
-impl Bar {
-    const fn is_io(self) -> bool {
-        self.0 & 1 != 0
-    }
-
-    const fn port(self) -> u32 {
-        self.0 & !0b11
-    }
-
-    const fn is_wide(self) -> bool {
-        self.0 & 0b110 == 0b100
-    }
-
-    /// The memory address, with `high` the next register's value for a
-    /// 64-bit BAR.
-    fn memory(self, high: u32) -> u64 {
-        u64::from(high) << 32 | u64::from(self.0 & !0xf)
-    }
-}
-
 /// Lists every function on segment 0; with `past_gaps` also a multi-function
 /// device's functions after a missing one.
 pub fn enumerate(platform: &mut impl Config, past_gaps: bool) -> Vec<Pci> {
@@ -153,7 +122,7 @@ pub fn enumerate(platform: &mut impl Config, past_gaps: bool) -> Vec<Pci> {
 /// Whether `pci` is a USB controller with the xHCI programming interface,
 /// rather than an EHCI, OHCI or UHCI one that no driver speaks.
 pub fn is_xhci(platform: &mut impl Config, pci: &Pci) -> bool {
-    pci.class == USB_CLASS && read(platform, pci, CLASS) >> 8 & 0xff == XHCI_INTERFACE
+    registers::class(read(platform, pci, CLASS)) == XHCI_CLASS
 }
 
 /// Turns bus mastering off on every PCI endpoint the firmware left it on, so that no device
@@ -163,7 +132,7 @@ pub fn is_xhci(platform: &mut impl Config, pci: &Pci) -> bool {
 pub fn stop_dma(platform: &mut impl Config, framebuffer: bool) -> usize {
     let mut stopped = 0_usize;
     each_function(platform, true, |platform, pci| {
-        let endpoint = read(platform, &pci, HEADER) & HEADER_LAYOUT == 0;
+        let endpoint = registers::layout(read(platform, &pci, HEADER)) == registers::ENDPOINT;
         let command = read_command(platform, &pci);
         if endpoint && command & BUS_MASTER != 0 && !keeps_dma(pci.class, framebuffer) {
             write_command(platform, &pci, command & !BUS_MASTER);
@@ -222,7 +191,7 @@ fn each_function_on<P: Config>(
             if vendor == ABSENT {
                 break;
             }
-            if pci.function == 0 && read(platform, &pci, HEADER) & MULTIFUNCTION != 0 {
+            if pci.function == 0 && registers::multifunction(read(platform, &pci, HEADER)) {
                 functions = 8;
             }
             pci.vendor = vendor;
@@ -238,7 +207,7 @@ fn each_function_on<P: Config>(
 /// not a memory BAR, or has no size that is a power of two, leaves the
 /// command register as it was.
 pub fn size_memory(platform: &mut impl Config, pci: &Pci, bar: u8) -> Option<(u64, u64)> {
-    if Bar(read(platform, pci, bar)).is_io() || !(BAR0..=LAST_BAR).contains(&bar) {
+    if registers::Bar(read(platform, pci, bar)).is_io() || !(BAR0..=LAST_BAR).contains(&bar) {
         return None;
     }
     let command = read_command(platform, pci);
@@ -260,7 +229,7 @@ pub fn size_memory(platform: &mut impl Config, pci: &Pci, bar: u8) -> Option<(u6
 pub fn ranges(platform: &mut impl Config, pci: &Pci) -> Vec<(Space, u64, u64)> {
     let mut found = Vec::new();
     let skipped = [IOMMU_CLASS, HOST_BRIDGE_CLASS].contains(&pci.class);
-    if read(platform, pci, HEADER) & HEADER_LAYOUT != 0 || skipped {
+    if registers::layout(read(platform, pci, HEADER)) != registers::ENDPOINT || skipped {
         return found;
     }
     let command = read_command(platform, pci);
@@ -300,7 +269,7 @@ fn size_bar(platform: &mut impl Config, pci: &Pci, bar: u8) -> (Option<(Space, u
         (value, mask)
     };
     let (low, low_mask) = size(bar);
-    let (low, low_mask) = (Bar(low), Bar(low_mask));
+    let (low, low_mask) = (registers::Bar(low), registers::Bar(low_mask));
     if low.is_io() {
         let count = u64::from(low_mask.port().wrapping_neg() & 0xffff);
         let base = u64::from(low.port());
@@ -397,16 +366,16 @@ fn capability_where(
     if read(platform, pci, COMMAND) & CAPABILITIES == 0 {
         return None;
     }
-    let mut at = fields::first_capability(read(platform, pci, CAPABILITY_POINTER));
+    let mut at = registers::first_capability(read(platform, pci, CAPABILITY_POINTER));
     for _ in 0..MAX_CAPABILITIES {
         if at < 0x40 {
             return None;
         }
         let header = read(platform, pci, at);
-        if fields::capability_id(header) == id && wanted(header) {
+        if registers::capability_id(header) == id && wanted(header) {
             return (u16::from(at).saturating_add(size) <= CONFIG_SIZE).then_some((at, header));
         }
-        at = fields::next_capability(header);
+        at = registers::next_capability(header);
     }
     None
 }
@@ -415,14 +384,14 @@ fn capability_where(
 /// register, and the offset and length inside that BAR. A legacy-only
 /// device has none.
 pub fn virtio_common(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64, u64)> {
-    let wanted = |header: u32| header >> 24 == VIRTIO_COMMON;
+    let wanted = |header: u32| registers::structure_type(header) == VIRTIO_COMMON;
     let (at, _) = capability_where(
         platform,
         pci,
         (VENDOR_SPECIFIC, VIRTIO_CAPABILITY_SIZE),
         wanted,
     )?;
-    let bar = (read(platform, pci, at.saturating_add(4)) & 0xff) as u8;
+    let bar = registers::structure_bar(read(platform, pci, at.saturating_add(4)));
     let offset = read(platform, pci, at.saturating_add(8));
     let length = read(platform, pci, at.saturating_add(12));
     let register = BAR0.saturating_add(bar.saturating_mul(4));
@@ -434,11 +403,11 @@ pub fn virtio_common(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64, 
 pub fn message_table(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64)> {
     let (at, _) = capability(platform, pci, MSIX, 12)?;
     let location = read(platform, pci, at.saturating_add(4));
-    let bar = BAR0.saturating_add(fields::table_bir(location).saturating_mul(4));
+    let bar = BAR0.saturating_add(registers::table_bir(location).saturating_mul(4));
     if bar > LAST_BAR || !starts_a_bar(platform, pci, bar) {
         return None;
     }
-    let low = Bar(read(platform, pci, bar));
+    let low = registers::Bar(read(platform, pci, bar));
     if low.is_io() || low.is_wide() && bar == LAST_BAR {
         return None;
     }
@@ -448,7 +417,7 @@ pub fn message_table(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64)>
         0
     };
     let base = low.memory(high);
-    let table = base.checked_add(fields::table_offset(location))?;
+    let table = base.checked_add(registers::table_offset(location))?;
     (base != 0).then_some((at, table))
 }
 
@@ -457,7 +426,7 @@ pub fn message_table(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64)>
 fn starts_a_bar(platform: &mut impl Config, pci: &Pci, bar: u8) -> bool {
     let mut at = BAR0;
     while at < bar {
-        let current = Bar(read(platform, pci, at));
+        let current = registers::Bar(read(platform, pci, at));
         let size = if !current.is_io() && current.is_wide() {
             8
         } else {

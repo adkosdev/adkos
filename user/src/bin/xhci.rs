@@ -22,7 +22,7 @@ use adkos_hid::{
     hub_ports, interface_class, pressed, read_command, speed_name, write_command,
     xhci::{
         COMMAND_EVENT, CYCLE, FULL_SPEED, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted,
-        TRANSFER_EVENT, TRB, TRBS, Trb, Wanted, capabilities, legacy_support,
+        TRANSFER_EVENT, TRB, TRBS, Trb, Wanted, capabilities, legacy_support, speed_id,
     },
 };
 use adkos_serve::block::{Disk, Window};
@@ -561,7 +561,7 @@ impl Controller {
         }
         let state = self.registers.read(at);
         self.set_port(at, RESET_DONE);
-        Ok((state & PORT_ENABLED != 0).then_some(state >> 10 & 0xf))
+        Ok((state & PORT_ENABLED != 0).then_some(speed_id(state)))
     }
 
     fn context(&mut self, index: usize, words: &[(usize, u32)]) -> Result<(), Error> {
