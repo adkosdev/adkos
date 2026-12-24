@@ -34,8 +34,10 @@ before the change merges.
 - with `--since <rev>`, as on every pull request and in the merge queue, a
   row is marked `Not tested yet` that was not already so at the merge base
   with `<rev>`: a new limit comes with its extreme tests, and a tested one
-  keeps them. A constant that is renamed or moved counts as new. The run
-  prints how many rows are still so marked.
+  keeps them. A renamed constant counts as new, and so does a moved one,
+  unless its file was renamed or split into modules: then it takes the
+  place, one for one, of a constant of its name gone from the same directory
+  or one above it. The run prints how many rows are still so marked.
 
 A limit under another name is added by hand. Tests are named as in
 [the guarantees](guarantees.md): `path::function`, `scenario name` or

@@ -6,7 +6,8 @@
 //! constant, and one of them a type's `MAX` or a count in millions. Limits
 //! without such tests yet are marked `Not tested yet`, and a change may not
 //! add one: with `--since`, every such row was already there and already so
-//! marked at the merge base, or in the file it was renamed from.
+//! marked at the merge base, in this file, in the one it was renamed from or
+//! in the one it was split from.
 
 use std::fs;
 use std::path::Path;
@@ -61,7 +62,8 @@ pub fn check_since(workspace: &Path, since: &str) -> Result {
     check(workspace)?;
     let before = rows_at(&age::merge_base(since)?)?;
     let now = fs::read_to_string(workspace.join(TABLE))?;
-    let added = newly_untested(&before, &parse(&now).0);
+    let (rows, not_limits) = parse(&now);
+    let added = newly_untested(&before, &rows, &not_limits);
     if added.is_empty() {
         return Ok(());
     }
@@ -106,17 +108,44 @@ fn moved(mut rows: Vec<Row>, renames: &str) -> Vec<Row> {
 }
 
 /// The constants without tests in `now` that `before` does not list
-/// without tests: new limits, and limits that lost their tests.
-fn newly_untested(before: &[Row], now: &[Row]) -> Vec<String> {
-    let was_untested = |constant: &str| {
-        before
-            .iter()
-            .any(|row| row.tests.is_none() && row.constant == constant)
+/// without tests: new limits, and limits that lost their tests. A limit whose
+/// constant moved as a file was split (see [`split_off`]) is not new: it takes
+/// the place of one row of `before` that is in neither `now` nor
+/// `not_limits`. So one limit removed can excuse one new one of its name
+/// beside it.
+fn newly_untested(before: &[Row], now: &[Row], not_limits: &[String]) -> Vec<String> {
+    let listed = |constant: &String| {
+        not_limits.contains(constant) || now.iter().any(|row| row.constant == *constant)
     };
+    let mut gone: Vec<&str> = before
+        .iter()
+        .filter(|row| row.tests.is_none() && !listed(&row.constant))
+        .map(|row| row.constant.as_str())
+        .collect();
     now.iter()
-        .filter(|row| row.tests.is_none() && !was_untested(&row.constant))
+        .filter(|row| row.tests.is_none())
+        .filter(|row| {
+            if let Some(old) = before.iter().find(|old| old.constant == row.constant) {
+                return old.tests.is_some();
+            }
+            let place = gone.iter().position(|old| split_off(old, &row.constant));
+            place.map(|at| gone.swap_remove(at)).is_none()
+        })
         .map(|row| row.constant.clone())
         .collect()
+}
+
+/// Whether the constant `to` has the name of `from` and its file is in the
+/// directory of `from`'s, or below it, where a file is split into modules.
+fn split_off(from: &str, to: &str) -> bool {
+    let place = |constant: &str| {
+        let (file, name) = constant.split_once("::")?;
+        Some((Path::new(file).parent()?.to_owned(), name.to_owned()))
+    };
+    match (place(from), place(to)) {
+        (Some((old, name)), Some((new, same))) => name == same && new.starts_with(old),
+        _ => false,
+    }
 }
 
 /// The rows of the tables, and the constants listed as no limits.
@@ -373,10 +402,10 @@ mod tests {
             row("a.rs::MAX_NEW_TESTED", true),
         ];
         assert_eq!(
-            newly_untested(&before, &now),
+            newly_untested(&before, &now, &[]),
             ["a.rs::MAX_DONE", "a.rs::MAX_NEW"]
         );
-        assert!(newly_untested(&now, &before).is_empty());
+        assert!(newly_untested(&now, &before, &[]).is_empty());
     }
 
     #[test]
@@ -388,11 +417,49 @@ mod tests {
         let before = vec![untested("a/x.rs::MAX_A"), untested("a/xy.rs::MAX_B")];
         let moved = moved(before, "R098\ta/x.rs\tb/x.rs\n");
         let now = [untested("b/x.rs::MAX_A"), untested("a/xy.rs::MAX_B")];
-        assert!(newly_untested(&moved, &now).is_empty());
+        assert!(newly_untested(&moved, &now, &[]).is_empty());
         assert_eq!(
-            newly_untested(&moved, &[untested("c/x.rs::MAX_A")]),
+            newly_untested(&moved, &[untested("c/x.rs::MAX_A")], &[]),
             ["c/x.rs::MAX_A"]
         );
+    }
+
+    #[test]
+    fn an_untested_limit_keeps_its_place_when_its_file_is_split() {
+        let untested = |constant: &str| Row {
+            constant: constant.to_owned(),
+            tests: None,
+        };
+        let before = [untested("a/x.rs::MAX_A")];
+        for split in ["a/y.rs::MAX_A", "a/x/y.rs::MAX_A"] {
+            assert!(newly_untested(&before, &[untested(split)], &[]).is_empty());
+        }
+        for new in ["a/y.rs::MAX_B", "b/y.rs::MAX_A", "ab/y.rs::MAX_A"] {
+            assert_eq!(newly_untested(&before, &[untested(new)], &[]), [new]);
+        }
+        let both = [untested("a/x.rs::MAX_A"), untested("a/y.rs::MAX_A")];
+        assert_eq!(newly_untested(&before, &both, &[]), ["a/y.rs::MAX_A"]);
+    }
+
+    #[test]
+    fn a_split_excuses_one_limit_that_never_had_tests() {
+        let untested = |constant: &str| Row {
+            constant: constant.to_owned(),
+            tests: None,
+        };
+        let before = [untested("a/x.rs::MAX_A")];
+        let two = [untested("a/y.rs::MAX_A"), untested("a/z.rs::MAX_A")];
+        assert_eq!(newly_untested(&before, &two, &[]), ["a/z.rs::MAX_A"]);
+        assert_eq!(
+            newly_untested(&before, &two, &["a/x.rs::MAX_A".to_owned()]),
+            ["a/y.rs::MAX_A", "a/z.rs::MAX_A"]
+        );
+        let tested = Row {
+            constant: "a/y.rs::MAX_A".to_owned(),
+            tests: Some(Vec::new()),
+        };
+        let before = [untested("a/x.rs::MAX_A"), tested];
+        assert_eq!(newly_untested(&before, &two[..1], &[]), ["a/y.rs::MAX_A"]);
     }
 
     #[test]
