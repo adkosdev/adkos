@@ -112,7 +112,7 @@ allowed test program from the boot archive (`hello`, `fault`, and in the
 scenarios build `shout`, `fetch` and `crowd`) in the foreground, only in test mode, through a launcher
 handle that only the shell holds, and reports `exited code=N` or `killed
 <fault>`. Ctrl+C, on a PS/2 or USB keyboard or over serial, kills the program,
-which reports `stopped`, and forgets the keys typed before it; other keys
+which reports `stopped`, and forgets the keys typed before it, unless the program ends first; other keys
 wait for the next line, up to 640 of them, and a line past that is dropped
 whole. `run <program> ... memory <MiB>` sets the page budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`

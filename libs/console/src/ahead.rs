@@ -46,7 +46,7 @@ impl Ahead {
     }
 
     /// Keeps `key` after the others. When [`MAX_AHEAD`] wait, the line it
-    /// belongs to is dropped whole, so no line is ever run cut short.
+    /// belongs to is dropped whole, up to its enter.
     pub fn push(&mut self, key: u8) {
         if self.skips(key) {
             return;
