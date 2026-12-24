@@ -270,6 +270,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("rejects_tampered_initrd", rejects_tampered_initrd),
     ("rejects_truncated_kernel", rejects_truncated_kernel),
+    (
+        "reports_a_silent_tpm_in_test_mode",
+        reports_a_silent_tpm_in_test_mode,
+    ),
     ("reports_missing_kernel", reports_missing_kernel),
     (
         "rotates_and_revokes_signing_keys",
@@ -3771,6 +3775,33 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     ] {
         session.expect(&format!("adkos: process 19 says {line}"))?;
     }
+    Ok(())
+}
+
+/// A TPM that stops answering once the kernel has found it leaves the report
+/// with the step at which it failed, and the rest of the report whole.
+fn reports_a_silent_tpm_in_test_mode(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
+    session.expect("adkos: tpm interface=fifo")?;
+    session.silence_the_tpm()?;
+    for line in [
+        "selftest done checks=7 failed=0",
+        "verdict strict=no no-iommu=no unproven-tpm=no",
+        "  tpm: the TPM did not answer",
+        "[tpm]",
+        "interface=fifo",
+        "unreachable=no answer",
+        "event-log=yes",
+        "replay=unchecked",
+        "--- adkos report end ---",
+    ] {
+        session.expect(&format!("adkos: process 19 says {line}"))?;
+    }
+    session.sees("shell ready, type help")?;
     Ok(())
 }
 

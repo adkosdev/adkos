@@ -302,7 +302,8 @@ closes in item 11 in two steps:
 The `[tpm]` section of the test mode report ([self-test](boot/self-test.md#self-test)) gives the
 `interface` from the kernel's `adkos: tpm interface=` line and, when the
 kernel kept a TPM, `unreachable` with the step at which `selftest` failed
-to open it or got no answer to any question (such as `locality`, `buffer`,
+to open it or to ask its first question, after which it asks nothing
+more (such as `locality`, `buffer`,
 `not ready` or `no answer`), or else what `selftest` asks it: whether the firmware started it
 (`started=yes|no`), its `vendor` and `firmware` version (as `3.87 build 0.5`,
 which the address filter does not take for an IPv4 address), its dictionary
