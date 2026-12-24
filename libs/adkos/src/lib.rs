@@ -619,11 +619,19 @@ impl Shared {
     }
 
     pub fn map(handle: u64) -> Result<Self, Error> {
+        Self::map_as(handle, map::MEMORY)
+    }
+
+    /// Maps memory a peer lent, which the peer cannot then take away: one
+    /// lent to read only, or for a time, is [`Error::AccessDenied`], as
+    /// using it would sooner or later end this program.
+    pub fn map_lent(handle: u64) -> Result<Self, Error> {
+        Self::map_as(handle, map::LENT)
+    }
+
+    fn map_as(handle: u64, kind: u64) -> Result<Self, Error> {
         let mut pages = 0_u64;
-        let address = checked(
-            call::MAP,
-            [handle, 0, (&raw mut pages).addr() as u64, map::MEMORY],
-        )?;
+        let address = checked(call::MAP, [handle, 0, (&raw mut pages).addr() as u64, kind])?;
         Ok(Self {
             base: core::ptr::with_exposed_provenance(
                 usize::try_from(address).map_err(|_| Error::BadAddress)?,

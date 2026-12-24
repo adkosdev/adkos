@@ -210,7 +210,7 @@ shell may `open` a channel for a program. `net` serves at most 14 programs at
 once besides the shell and `echo`, so that the answers they leave unread never
 use up the messages it may send: past them, `open` is refused at once. A
 program whose first message is a lane `net` cannot map (memory too small for
-the rings, or `net`'s own budget or mappings spent) has its channel closed, so
+the rings, read-only or lent for a time, or `net`'s own budget or mappings spent) has its channel closed, so
 a call on it fails with `closed` instead of waiting; one that sent something
 before keeps its channel, without a lane, until it closes it. A program that ends gives
 its slot and its lane's mapping back.

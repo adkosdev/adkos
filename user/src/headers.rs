@@ -39,7 +39,7 @@ pub fn take(memory: u64, lens: [u32; 2]) -> Option<[Vec<u8>; 2]> {
 }
 
 fn copy(memory: u64, [first, second]: [u32; 2]) -> Option<[Vec<u8>; 2]> {
-    let shared = Shared::map(memory).ok()?;
+    let shared = Shared::map_lent(memory).ok()?;
     let part = |offset, len: u32| {
         let len = usize::try_from(len).ok().filter(|len| *len <= COPY)?;
         let mut bytes = alloc::vec![0; len];
