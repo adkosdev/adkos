@@ -197,7 +197,7 @@ const fn usb(interface: u32) -> Support {
 }
 
 /// What the base offers for the hypervisor's device of the PCI ids `ids`, or
-/// `None` for any other: the virtio devices the roadmap plans, `VMware`'s
+/// `None` for any other: the virtio devices the base drives or plans, `VMware`'s
 /// network card and disk controller, and the network cards of AWS, Azure and
 /// Google Cloud.
 fn hypervisor(ids: &str) -> Option<Support> {
