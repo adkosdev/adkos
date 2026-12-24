@@ -453,8 +453,8 @@ enum Put {
 
 /// Writes `bytes` to the file `at`, creating it if needed, and does what
 /// `put` says with one that exists: a replaced file is written first under
-/// a name of its own beside it, so a write that fails leaves it as it was.
-/// What an earlier replace left there, cut short, goes first.
+/// a name of its own beside it, so a write that fails, or a loss of power,
+/// leaves it as it was.
 fn store(at: &Place, bytes: &[u8], put: Put) -> Result<(), Failed> {
     match (entry_of(at)?, put) {
         (Some((file::Kind::Directory, _)), _) => Err(Failed::IsDirectory),
@@ -462,21 +462,28 @@ fn store(at: &Place, bytes: &[u8], put: Put) -> Result<(), Failed> {
         (Some((_, size)), Put::Append) => Ok(file::write_all(FILES, at.as_str(), size, bytes)?),
         (Some(_), Put::Replace) => {
             let fresh = beside(at)?;
-            if entry_of(&fresh)?.is_some() {
-                file::remove(FILES, fresh.as_str())?;
-            }
             file::create(FILES, fresh.as_str(), bytes)?;
-            file::remove(FILES, at.as_str())?;
             Ok(file::rename(FILES, fresh.as_str(), at.as_str())?)
         }
         (None, _) => Ok(file::create(FILES, at.as_str(), bytes)?),
     }
 }
 
-/// The name a replacing write takes beside `at` until it is whole.
+/// How many files cut short may stay beside one before it is not replaced.
+const LEFT_BEHIND: u32 = 8;
+
+/// A free name beside `at`, for a replacing write until it is whole. Names
+/// that earlier writes left behind, cut short, are passed over: only the
+/// person removes them.
 fn beside(at: &Place) -> Result<Place, Failed> {
-    let name = format!(".{}.adkos-new", at.name());
-    at.parent().join(&name).map_err(|_| Failed::TooLong)
+    for number in 0..LEFT_BEHIND {
+        let name = format!(".{}.{number}.adkos-new", at.name());
+        let place = at.parent().join(&name).map_err(|_| Failed::TooLong)?;
+        if entry_of(&place)?.is_none() {
+            return Ok(place);
+        }
+    }
+    Err(Failed::Exists)
 }
 
 /// Where `mv` or `cp` takes `asked.at`: into `asked.to` when that is a
@@ -488,9 +495,9 @@ fn target(asked: &files::Request<'_>) -> Result<Place, Failed> {
     asked.to.join(asked.at.name()).map_err(|_| Failed::TooLong)
 }
 
-/// Moves `at` to the path `to`, replacing a file there only when `put`
-/// says so; a directory there is never replaced, and `at` must exist and
-/// be another file.
+/// Moves `at` to the path `to`, in one step that replaces a file there only
+/// when `put` says so; a directory there is never replaced, and `at` must
+/// exist and be another file, or a directory where nothing is.
 fn move_to(at: &Place, to: &Place, put: Put) -> Result<(), Failed> {
     if at == to {
         return Err(Failed::Same);
@@ -501,7 +508,7 @@ fn move_to(at: &Place, to: &Place, put: Put) -> Result<(), Failed> {
     match entry_of(to)? {
         None => {}
         Some((file::Kind::Directory, _)) => return Err(Failed::IsDirectory),
-        Some(_) if put == Put::Replace => file::remove(FILES, to.as_str())?,
+        Some(_) if put == Put::Replace => {}
         Some(_) => return Err(Failed::Exists),
     }
     Ok(file::rename(FILES, at.as_str(), to.as_str())?)

@@ -71,6 +71,11 @@ impl<L: Locks> System<L> {
                 }
             }
             Object::Dma => Err(Error::BadAddress),
+            Object::Memory { .. }
+                if kind == map::LENT && !(rights.contains(Rights::WRITE) && until == FOREVER) =>
+            {
+                Err(Error::AccessDenied)
+            }
             Object::Memory { id } => self.map_memory(call, (id, until), rights, physical),
             _ => Err(Error::WrongObject),
         }
@@ -425,7 +430,7 @@ fn is_kind(object: &Object, kind: u64) -> bool {
         Object::Display(_) => matches!(kind, map::ANY | map::DISPLAY),
         Object::Registers { .. } => matches!(kind, map::ANY | map::REGISTERS),
         Object::Dma => matches!(kind, map::ANY | map::DMA),
-        Object::Memory { .. } => matches!(kind, map::ANY | map::MEMORY),
+        Object::Memory { .. } => matches!(kind, map::ANY | map::MEMORY | map::LENT),
         _ => true,
     }
 }

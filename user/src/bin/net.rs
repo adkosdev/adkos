@@ -42,7 +42,7 @@ const CONFIG: u64 = 5;
 /// that answer the fixed clients.
 const LENT_CLIENTS: usize = 14;
 const _: () = assert!(LENT_CLIENTS < MAX_MAPPINGS);
-const _: () = assert!((LENT_CLIENTS + FIXED.len()) * CHANNEL_DEPTH <= SERVICE_MESSAGES as usize);
+const _: () = assert!((LENT_CLIENTS + FIXED.len()) * CHANNEL_DEPTH <= SERVICE_MESSAGES);
 const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
@@ -277,6 +277,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             pending: None,
             lane: None,
             session: protocol::Session::default(),
+            heard: false,
         })
         .collect();
     let mut issued = SHELL;
@@ -429,6 +430,23 @@ struct Client {
     pending: Option<Deferred>,
     lane: Option<Lane>,
     session: protocol::Session,
+    /// Whether it sent anything `net` took, which may have left it answers
+    /// to read.
+    heard: bool,
+}
+
+impl Client {
+    /// What a message `net` cannot take does. A lent client that was sent
+    /// nothing yet ends. One that may hold unread answers stays, and counts
+    /// against [`LENT_CLIENTS`], until it closes its end: those answers are
+    /// charged to `net` as long as it does not.
+    fn refused(&self) -> Served {
+        if usize::from(self.owner) < FIXED.len() || self.heard {
+            Served::Busy
+        } else {
+            Served::Ended
+        }
+    }
 }
 
 enum Served {
@@ -459,7 +477,8 @@ fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
 /// Adds a client on `channel` that `owner` lends `limit` to, or closes the
 /// channel and refuses when [`LENT_CLIENTS`] are served already. The main
 /// loop serves the newest clients first, so lent clients whose channel closed
-/// are gone before an `open` from the shell, served after them, counts them.
+/// with nothing queued are gone before an `open` from the shell, served after
+/// them, counts them; one that left questions queued goes after the last.
 fn open(
     clients: &mut Vec<Client>,
     net: &mut Net<'_>,
@@ -483,6 +502,7 @@ fn open(
         pending: None,
         lane: None,
         session: protocol::Session::default(),
+        heard: false,
     });
     Ok(Outcome::Done)
 }
@@ -509,10 +529,9 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         Ok(received) => received,
         Err(Error::WouldBlock) => return Served::Idle,
         Err(Error::PeerClosed | Error::BadHandle | Error::WrongObject) => return Served::Ended,
-        Err(_) if usize::from(owner) >= FIXED.len() => return Served::Ended,
         Err(_) => {
             clients[index].pending = None;
-            return Served::Busy;
+            return clients[index].refused();
         }
     };
     let mut taken = [0; lane::MESSAGE];
@@ -526,8 +545,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
                     clients[index].lane = Some(lane);
                     Served::Busy
                 }
-                Err(_) if usize::from(clients[index].owner) >= FIXED.len() => Served::Ended,
-                Err(_) => Served::Busy,
+                Err(_) => clients[index].refused(),
             };
         }
         Some(Bell::Kick) => match clients[index].lane.as_ref() {
@@ -537,6 +555,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         Some(Bell::Open(_)) => (None, false),
         None => (Some(message), false),
     };
+    clients[index].heard = true;
     let decoded = bytes
         .and_then(|bytes| Header::decode(bytes).ok())
         .filter(|(header, _)| header.protocol == socket::PROTOCOL && header.kind == Kind::Request);
@@ -578,7 +597,11 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     *net.wanted = *net.wanted || !matches!(request, Request::Open(_) | Request::Network(_));
     let mut data = [0; socket::MAX_DATA];
     let answer = match request {
-        Request::Open(asked) => open(clients, net, owner, &asked),
+        Request::Open(asked) if owner == SHELL => open(clients, net, owner, &asked),
+        Request::Open(asked) => {
+            release(asked.channel.raw());
+            Err(Failure::Refused)
+        }
         Request::Network(_) => Err(Failure::Refused),
         request if patience(&request) > 0 => {
             match Deferred::new(header, body, carried, patience(&request)) {
