@@ -128,8 +128,8 @@ Part of [boot](../boot.md). What the UEFI loader does, how images and programs a
    Each timer tick adds the time since the CPU's last tick to its busy or
    idle time, as the tick finds it; under KVM, which reports the time it ran
    other work while a CPU was ready to run (its steal time), the busy part
-   leaves that out and the kernel prints `cpu time leaves out what the
-   hypervisor steals`. `/sys` reports the sums, in milliseconds, as `cpu`
+   leaves that out and the kernel prints `stolen time left
+   out of the cpu time`. `/sys` reports the sums, in milliseconds, as `cpu`
    (`busy`, `idle` and the CPUs that tick).
 
 ## Signed images
