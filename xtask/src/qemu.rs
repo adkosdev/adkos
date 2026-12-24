@@ -413,10 +413,12 @@ impl Machine {
 
     /// Boots OVMF's Secure Boot build with SMM (q35's, x86-64 only), and
     /// keeps the installed disk's ESP as the last boot left it, since the
-    /// loader changes it.
+    /// loader changes it. The machine gets 320 MiB, since some builds of that
+    /// firmware keep over 100 MiB, and a KASAN kernel 25 MiB more.
     pub fn secure_boot(self) -> Self {
         Self {
             secure_boot: true,
+            memory_mib: 320,
             ..self
         }
     }
