@@ -150,7 +150,7 @@ pub const QUERIES: [Step; 3] = [
 pub const OTHERS: [Step; 9] = [
     step(
         "run <program> [number] [memory <MiB>] [with <path>]",
-        "starts a program from the boot archive or a signed one",
+        "starts a program from the boot archive or a signed one; Ctrl+C stops it",
         Level::Normal,
     ),
     step(
