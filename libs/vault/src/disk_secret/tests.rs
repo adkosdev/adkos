@@ -39,10 +39,13 @@ fn codes_show_checked_groups_and_parse_back() {
     assert_eq!(parsed(&wrong), None);
 }
 
+/// Miri, which is slow, tries one place in seven: among them are every group
+/// and every place within a group.
 #[test]
 fn a_typo_in_any_group_is_caught() {
     let text = code_text_shown(&sample_code());
-    for at in (0..text.len()).filter(|&at| text[at] != b'-') {
+    let step = if cfg!(miri) { 7 } else { 1 };
+    for at in (0..text.len()).step_by(step).filter(|&at| text[at] != b'-') {
         for digit in b"0123456789abcdef"
             .iter()
             .filter(|&&digit| digit != text[at])
