@@ -281,7 +281,9 @@ pub trait UserAccess {
     fn port_in(&mut self, port: u16, width: u8) -> u32;
     fn port_out(&mut self, port: u16, value: u32, width: u8);
     fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool>;
-    fn map_heap(&mut self, pages: u64) -> Option<u64>;
+    /// Maps `pages` zeroed pages at `place`, if it is free, or at a random
+    /// place, and answers their address.
+    fn map_heap(&mut self, pages: u64, place: Option<u64>) -> Option<u64>;
     fn audit(&mut self, event: fmt::Arguments<'_>);
     fn stats(&mut self) -> Stats;
     fn clock(&mut self) -> u64;

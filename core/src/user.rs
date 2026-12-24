@@ -134,16 +134,20 @@ impl UserAccess for Access<'_> {
             .ok_or(true)
     }
 
-    fn map_heap(&mut self, pages: u64) -> Option<u64> {
+    fn map_heap(&mut self, pages: u64, place: Option<u64>) -> Option<u64> {
         let size = pages.checked_mul(PAGE)?;
         let align = if size >= LARGE { LARGE } else { PAGE };
-        let (start, end) = (0..8)
-            .filter_map(|_| random_page(CODE_START))
-            .map(|start| start.next_multiple_of(align))
-            .find_map(|start| {
-                let end = start.checked_add(size)?;
-                self.space.free(start, end).then_some((start, end))
-            })?;
+        let free = |start: u64| {
+            let end = start.checked_add(size)?;
+            self.space.free(start, end).then_some((start, end))
+        };
+        let (start, end) = match place {
+            Some(start) => free(start)?,
+            None => (0..8)
+                .filter_map(|_| random_page(CODE_START))
+                .map(|start| start.next_multiple_of(align))
+                .find_map(free)?,
+        };
         let mut address = start;
         while address < end {
             let room = end.saturating_sub(address);

@@ -229,12 +229,20 @@ impl<L: Locks> System<L> {
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         pages: u64,
+        grown: u64,
     ) -> Result<u64, Error> {
-        if !(1..=MAX_ALLOCATION_PAGES).contains(&pages) {
+        let place = (grown != 0).then_some(grown);
+        let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
+        let ends_there = |end| {
+            let before = process.heap.range(..end).next_back();
+            before.is_some_and(|(_, &stop)| stop == end)
+        };
+        let misplaced = place.is_some_and(|end| !ends_there(end));
+        if misplaced || !(1..=MAX_ALLOCATION_PAGES).contains(&pages) {
             return Err(Error::BadAddress);
         }
         self.charge(call, pages, tables_for(pages))?;
-        let Some(address) = call.user.map_heap(pages) else {
+        let Some(address) = call.user.map_heap(pages, place) else {
             self.refund(call.id, pages);
             return Err(Error::NoMemory);
         };
