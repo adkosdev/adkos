@@ -3211,13 +3211,14 @@ fn write_staging(payloads: &[(staging::Kind, &[u8])], key: &[u8]) -> Result<u32,
     let newest = staging::newest_authentic([&first, &second], len, key);
     let staged = staging::stage(newest.as_ref(), len, payloads, key).ok_or("staging refused")?;
     for (entry, (_, payload)) in staged.entries.iter().zip(payloads) {
-        write_sectors(&disk, entry.offset, payload)?;
+        if !disk.write_run(entry.offset / SECTOR_BYTES, payload) {
+            return Err("staging unwritable");
+        }
     }
     if !disk.flush() {
         return Err("staging unwritable");
     }
-    write_sectors(&disk, staged.header_offset, &staged.header)?;
-    if !disk.flush() {
+    if !(disk.write_run(staged.header_offset / SECTOR_BYTES, &staged.header) && disk.flush()) {
         return Err("staging unwritable");
     }
     Ok(staged.generation)
@@ -3274,15 +3275,8 @@ fn read_payload(disk: &block::Client, entry: &staging::Entry) -> Result<Vec<u8>,
         return Err("staging too large");
     }
     let mut bytes = alloc::vec![0; len.next_multiple_of(block::SECTOR)];
-    let first = entry.offset / SECTOR_BYTES;
-    let sectors = (first..).step_by(block::MAX_SECTORS);
-    for (chunk, sector) in bytes
-        .chunks_mut(block::MAX_SECTORS * block::SECTOR)
-        .zip(sectors)
-    {
-        if !disk.transfer(false, sector, chunk) {
-            return Err("staging unreadable");
-        }
+    if !disk.read_run(entry.offset / SECTOR_BYTES, &mut bytes) {
+        return Err("staging unreadable");
     }
     bytes.truncate(len);
     if entry.holds(&bytes) {
@@ -3290,24 +3284,6 @@ fn read_payload(disk: &block::Client, entry: &staging::Entry) -> Result<Vec<u8>,
     } else {
         Err("staging damaged")
     }
-}
-
-/// Writes `bytes` from the sector at byte `offset`, the last sector padded
-/// with zeros.
-fn write_sectors(disk: &block::Client, offset: u64, bytes: &[u8]) -> Result<(), Failure> {
-    let mut chunk = [0; block::MAX_SECTORS * block::SECTOR];
-    let mut sector = offset / SECTOR_BYTES;
-    for piece in bytes.chunks(chunk.len()) {
-        let used = piece.len().next_multiple_of(block::SECTOR);
-        let (data, padding) = chunk.split_at_mut(piece.len());
-        data.copy_from_slice(piece);
-        padding.fill(0);
-        if !disk.transfer(true, sector, chunk.get_mut(..used).unwrap_or_default()) {
-            return Err("staging unwritable");
-        }
-        sector = sector.saturating_add(block::MAX_SECTORS as u64);
-    }
-    Ok(())
 }
 
 /// The whole boot record on `handle`, refused past `limit` bytes.
