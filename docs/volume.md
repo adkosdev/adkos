@@ -341,9 +341,10 @@ when its primary is not the one record 12 names; then:
 **The release this volume has seen.** Record 13 holds the key list version and
 the security floor (`u64` each) of the highest release that opened the volume,
 and those the TPM's index was last proved to hold (`u64` each), then how many
-raises in a row have failed (`u32`) and four reserved bytes. An update writes
-the first pair, with the objects sealed under two branches, before it raises
-the index; the next open brings the second pair and the count up to date.
+raises in a row have failed (`u32`) and four reserved bytes. Every open
+writes the first pair before it asks the TPM anything, so an update records
+its values before it raises the index; the next open brings the second pair
+and the count up to date.
 A release whose own values are below the first pair, or unknown, mounts the
 disk but withholds the machine secret and says why
 (`users unavailable reason=newer release seen`), and the recovery code does

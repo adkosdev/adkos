@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use adkos_tpm::Format;
 use adkos_user::{refusal::NOT_HELD, seal as sealing};
 use adkos_vault::Key;
-use adkos_vault::header::release::{NOTHING_SEEN, Release, admits, on_open};
+use adkos_vault::header::release::{NOTHING_SEEN, Release, admits, before_raise, on_open};
 use adkos_vault::header::{Header, Kind, Proved};
 
 use super::{
@@ -132,6 +132,33 @@ pub(super) fn unless_older(
         return machine.and(Err(NEWER_SEEN));
     }
     machine
+}
+
+/// Brings the first pair of record 13 up to the release running, in
+/// `header` and the copy `stored` for the disk, before the TPM is asked
+/// anything: a device on its bus that fails the read of the index or the
+/// new seal, rather than the raise, still leaves the update recorded. A
+/// header with no room left keeps the record as it was.
+pub(super) fn record_running(
+    header: &mut Header,
+    stored: &mut Option<(usize, Vec<u8>)>,
+    proved: &Proved<'_>,
+    key: &Key,
+) {
+    let Some(running) = loader_release() else {
+        return;
+    };
+    let seen = header.release_seen().unwrap_or(NOTHING_SEEN);
+    let next = before_raise(&seen, release(running));
+    if next == seen {
+        return;
+    }
+    let mut taken = header.clone();
+    taken.set_record(Kind::ReleaseSeen, 0, next.encode());
+    if let Some(replaced) = proved.replace(&taken, key) {
+        *stored = Some(replaced);
+        *header = taken;
+    }
 }
 
 fn release((key_list, floor): (u64, u64)) -> Release {

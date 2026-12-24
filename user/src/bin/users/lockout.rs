@@ -76,7 +76,12 @@ impl Service {
             .inspect_err(|failure| report(failure));
         let recorded = header.lockout_auth(machine);
         match on_open(recorded.is_some(), owned.ok()?) {
-            Lockout::Keep => None,
+            Lockout::Keep => {
+                if recorded.is_none() {
+                    report("held by another value");
+                }
+                None
+            }
             Lockout::SetAgain => recorded,
             Lockout::Take => {
                 let auth = self
