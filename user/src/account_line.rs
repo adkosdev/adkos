@@ -95,9 +95,12 @@ pub fn item_step(action: Account, found: Result<(), Fault>) -> ItemStep {
     let erases = action == Account::Erase;
     match found {
         Ok(())
-        | Err(Fault::Failed(Failure::Tampered | Failure::TooLarge | Failure::StorageCorrupt)) => {
-            ItemStep::Ask(if erases { "remove it" } else { "replace it" })
-        }
+        | Err(Fault::Failed(
+            Failure::Tampered
+            | Failure::TooLarge
+            | Failure::StorageDevice
+            | Failure::StorageCorrupt,
+        )) => ItemStep::Ask(if erases { "remove it" } else { "replace it" }),
         Err(Fault::Failed(Failure::NotFound)) if !erases => ItemStep::Ahead,
         Err(fault) => ItemStep::Refuse(fault),
     }
@@ -190,6 +193,7 @@ mod tests {
                 Ok(()),
                 failed(Failure::Tampered),
                 failed(Failure::TooLarge),
+                failed(Failure::StorageDevice),
                 failed(Failure::StorageCorrupt),
             ] {
                 assert_eq!(item_step(action, found), ItemStep::Ask(question));

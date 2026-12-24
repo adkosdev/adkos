@@ -557,7 +557,7 @@ and serial drivers can write. Wrong proofs are delayed like wrong passwords,
 and `users` logs each proof it checks as `users create|remove <name> proof
 accepted` or `refused reason=...`. `rm user <name>` deletes the user's files, key
 and counter and frees their blocks, which stay encrypted, and `rm /user/<name>/<file>` erases one
-file of the user unlocked.
+file of the user unlocked; it asks first, and so does `set` before replacing one.
 
 Not done yet: disk slots for users created after the first, disk secrets
 that can be changed, a recovery
