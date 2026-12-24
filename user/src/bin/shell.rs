@@ -1547,6 +1547,40 @@ fn removal_confirmed(name: &str, care: Care, console: &mut Console) -> Result<bo
     Ok(typed)
 }
 
+/// Whether a line on an item goes ahead on the account's session `channel`:
+/// replacing or erasing one asks first, a new one is only written, and
+/// erasing one that does not exist is refused.
+fn item_allowed(
+    request: &Request<'_>,
+    channel: u64,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> Result<bool, fmt::Error> {
+    let question = match request.action {
+        Account::Set | Account::Keep => "replace it",
+        Account::Erase => "remove it",
+        _ => return Ok(true),
+    };
+    let get = accounts::Request::Get(accounts::GetRequest::default().with_item(Text(request.item)));
+    let mut slot = 0;
+    let found = accounts::call::<accounts::GetResponse<'_>>(channel, &get, reply, &mut slot);
+    match found {
+        Ok(_) => {
+            writeln!(console, "/user/{}/{}", request.name, Escaped(request.item))?;
+            confirmed(question, console)
+        }
+        Err(accounts::Fault::Failed(accounts::Failure::NotFound))
+            if request.action != Account::Erase =>
+        {
+            Ok(true)
+        }
+        Err(fault) => {
+            refused(fault, console)?;
+            Ok(false)
+        }
+    }
+}
+
 fn user(
     request: &Request<'_>,
     care: Care,
@@ -1566,6 +1600,9 @@ fn user(
     } else {
         USERS
     };
+    if !item_allowed(request, channel, reply, console)? {
+        return Ok(());
+    }
     let (mut old, mut new, mut again) = (secret_line(), secret_line(), secret_line());
     let old = match request.action {
         Account::Unlock => ask_secret(console, format_args!("password for {name}:"), &mut old)?,

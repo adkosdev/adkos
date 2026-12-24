@@ -88,7 +88,7 @@ fn removing_is_destructive_on_a_file_and_irreversible_on_a_user() {
     let all = Help::All.to_string();
     assert!(all.contains("  cp <from> <to>: copies a file, or what a * pattern matches (destructive when it replaces a file)\n"));
     assert!(
-        all.contains("  rm /user/<name>/<item>: erases an item; does not ask yet (destructive)\n")
+        all.contains("  rm /user/<name>/<item>: erases an item; asks first (destructive)\n")
     );
 }
 
