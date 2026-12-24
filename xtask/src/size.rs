@@ -59,7 +59,7 @@ const FILE_LINES: usize = 1_500;
 /// Files already past [`FILE_LINES`], each with the most code lines it may
 /// keep until it is split (`docs/debt.md`); a limit is lowered as its file
 /// shrinks, never raised.
-const OVERSIZED: &[(&str, usize)] = &[("user/src/bin/users/main.rs", 2_800)];
+const OVERSIZED: &[(&str, usize)] = &[("user/src/bin/users/main.rs", 2_750)];
 
 /// Fails on a file past its line limit, then prints the kernel's and the
 /// programs' code lines and the `unsafe` sites; with `since`, fails when one

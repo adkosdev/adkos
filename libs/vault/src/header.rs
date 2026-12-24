@@ -14,6 +14,7 @@
 pub mod disk;
 pub mod lockout;
 mod records;
+pub mod release;
 mod slots;
 mod unlock;
 

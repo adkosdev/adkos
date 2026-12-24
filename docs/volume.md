@@ -343,14 +343,18 @@ the security floor (`u64` each) of the highest release that opened the volume,
 and those the TPM's index was last proved to hold (`u64` each), then how many
 raises in a row have failed (`u32`) and four reserved bytes. An update writes
 the first pair, with the objects sealed under two branches, before it raises
-the index; the second pair and the count follow the attempt. A release whose
-own values are below the first pair withholds the machine secret and says why
-(`users unavailable reason=newer release seen`); a return to the previous
+the index; the next open brings the second pair and the count up to date.
+A release whose own values are below the first pair, or unknown, mounts the
+disk but withholds the machine secret and says why
+(`users unavailable reason=newer release seen`), and the recovery code does
+not seal the disk again under it; a return to the previous
 release with the same values works as before. So a raise that fails on
 every boot, as a device on the TPM's bus can force, no longer lets the release
 before the update open accounts, as long as that release knows this record.
-The older release checks this itself and whoever holds the volume key can
-rewrite it, so the guarantee is the TPM's index once it has risen.
+The older release checks this itself, and whoever holds the volume key can
+rewrite it, as a copy of the header from before the update put back on the
+disk can lower it (the superblock does not record the lowest header
+generation yet), so the guarantee is the TPM's index once it has risen.
 
 ## Revoking a slot
 
