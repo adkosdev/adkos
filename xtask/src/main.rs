@@ -1314,7 +1314,8 @@ fn mutants(options: &[String]) -> Result {
     let mut command = build::cargo_with_capped_heap();
     command
         .env("NEXTEST_PROFILE", "mutants")
-        .args(["mutants", "--caught", "--unviable"])
+        .args(["mutants", "--caught", "--unviable", "--output"])
+        .arg(build::target_directory())
         .args(options);
     run(&mut command).map_err(|error| {
         let missed = nightly::figures::mutants_list(&output, "missed");
@@ -1340,9 +1341,10 @@ fn mutant_jobs(cores: usize) -> usize {
     cores.saturating_sub(1).max(1)
 }
 
-/// The folder cargo-mutants writes its lists to.
+/// The folder cargo-mutants writes its lists to, inside its `--output`: under
+/// `target/`, as offline.sh throws away what is written beside it.
 fn mutants_output() -> std::path::PathBuf {
-    build::workspace().join("mutants.out")
+    build::target_directory().join("mutants.out")
 }
 
 /// What the fuzz targets hold after a run, for the nightly report.

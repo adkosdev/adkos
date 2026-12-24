@@ -4,4 +4,3 @@ loom/target
 fuzz/corpus
 fuzz/artifacts
 fuzz/coverage
-mutants.out*
