@@ -3191,27 +3191,28 @@ fn shows_the_boot_log_until_the_kernel_stops(esp: &Path) -> Result {
         .option("-cpu", UNPROTECTED_CPU)
         .boot()?;
     session.expect("adkos: stopped: programs could read the kernel through")?;
-    session.settle()?;
-    let screen = session.screen()?;
-    let (width, height) = screen.size();
-    let lines = session.after("adkos: table zone=");
+    let (width, height) = session.screen()?.size();
     let mut expected = BTreeMap::new();
     let mut pixel = |x, y, color| {
         expected.insert((x, y), color);
     };
     let mut log = BootLog::new(width, height).ok_or("the screen is too small")?;
     log.clear(&mut pixel);
-    for line in lines {
+    for line in session.after("adkos: table zone=") {
         log.write(line.as_bytes(), &mut pixel);
         log.write(b"\n", &mut pixel);
     }
-    match expected
-        .iter()
-        .find(|&(&(x, y), &color)| screen.rgb(x, y) != Some(color))
-    {
-        Some((at, _)) => Err(format!("pixel {at:?} of the boot log is wrong").into()),
-        None => Ok(()),
+    for _ in 0..SCREEN_ATTEMPTS {
+        let screen = session.screen()?;
+        if expected
+            .iter()
+            .all(|(&(x, y), &color)| screen.rgb(x, y) == Some(color))
+        {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(250));
     }
+    Err("the screen does not show the boot log".into())
 }
 
 /// Two USB controllers are each driven, and keys typed on a keyboard on the
@@ -5008,7 +5009,7 @@ fn shared_by_all(boots: &[[String; 3]]) -> Option<&String> {
 
 /// The code and stack of process 1 as the kernel reports them, keeping
 /// their `code=` and `stack=` prefixes, and the kernel's physical window as
-/// the QEMU monitor shows it, without the framebuffer, after checking that each of the three runs of
+/// the QEMU monitor shows it, after checking that each of the three runs of
 /// process 4, which the kernel restarts twice, had its own stack. The CPU
 /// must not need page table isolation, as the monitor reads the tables of
 /// whatever runs, and a user root then has no physical window.
@@ -5066,7 +5067,12 @@ fn leaves_the_framebuffer_to_display(session: &Session) -> Result {
         .ok_or("info pci lists no framebuffer")?;
     let (width, height) = session.screen()?.size();
     let picture = start..start + (width * height * 4) as u64;
-    let tlb = session.monitor("info tlb")?;
+    let tlb = (0..SCREEN_ATTEMPTS)
+        .find_map(|_| {
+            let tlb = session.monitor("info tlb").ok()?;
+            physical_window(&tlb).is_ok().then_some(tlb)
+        })
+        .ok_or("info tlb never showed the kernel's page tables")?;
     match kernel_mappings(&tlb).find(|(_, physical)| picture.contains(physical)) {
         Some((address, _)) => {
             Err(format!("the kernel maps the framebuffer at {address:#x}").into())
