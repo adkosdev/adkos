@@ -1,10 +1,11 @@
 //! The files the compiler read to build an image, as it lists them itself in the dep-info file
-//! beside each binary: a `.rs` file of the workspace, which `included_code` and the other
-//! checks walk, or one of the few files of data and linking named here. So code or data taken
-//! from any other file, whatever form names it, builds no image.
+//! beside each binary: every one is a `.rs` file of the workspace, which the text checks walk
+//! once it is tracked, or one of the few files of data and linking named here. So code or data
+//! the compiler takes from any other file, whatever form names it, builds no image.
 //!
 //! Cargo lists the files of the workspace's crates and of build scripts there, not those of the
-//! crates from a registry, which `cargo vet` covers.
+//! crates from a registry, which `cargo vet` covers. The assembler and the linker read files
+//! that no list names: `included_code` refuses what asks them to.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,12 +19,13 @@ const DATA: &[&str] = &["core/linker.ld", "libs/tpm/manufacturers"];
 /// Fails when `binary`, just built in `workspace`, was compiled from a file other than its Rust
 /// files, [`DATA`] and `root_public`, the key the loader trusts.
 pub fn check(workspace: &Path, binary: &Path, root_public: &Path) -> Result {
+    let workspace = workspace.canonicalize()?;
     let list = binary.with_extension("d");
     let text = fs::read_to_string(&list).map_err(|error| format!("{}: {error}", list.display()))?;
     let files = listed(&text).ok_or_else(|| format!("{} lists no files", list.display()))?;
     let strange: Vec<String> = files
         .iter()
-        .filter(|file| *file != root_public && !is_source(workspace, file))
+        .filter(|file| *file != root_public && !is_source(&workspace, file))
         .map(|file| file.display().to_string())
         .collect();
     if strange.is_empty() {
@@ -76,11 +78,23 @@ mod tests {
             std::thread::current().id()
         ));
         fs::create_dir_all(&directory).unwrap();
+        let directory = directory.canonicalize().unwrap();
         let binary = directory.join("adkos-boot.efi");
-        fs::write(directory.join("adkos-boot.d"), files).unwrap();
-        let found = check(Path::new("/w x"), &binary, Path::new("/keys/root.public"));
+        let workspace = directory.join("w x");
+        fs::create_dir_all(&workspace).unwrap();
+        let escaped = workspace.display().to_string().replace(' ', "\\ ");
+        fs::write(
+            directory.join("adkos-boot.d"),
+            files.replace("/w\\ x", &escaped),
+        )
+        .unwrap();
+        let found = check(&workspace, &binary, Path::new("/keys/root.public"));
         fs::remove_dir_all(&directory).unwrap();
-        found.err().map(|error| error.to_string())
+        found.err().map(|error| {
+            error
+                .to_string()
+                .replace(&workspace.display().to_string(), "/w x")
+        })
     }
 
     #[test]

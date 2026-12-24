@@ -4,8 +4,9 @@
 //! - the word `include`, so the `include` macro under any name or path;
 //! - assembly and link sections outside the architecture layers in `ARCH_LAYERS`, where each is
 //!   reviewed, so no text or bytes read from a file become code anywhere else;
-//! - the assembler's own `.include` and `.incbin` in any text, and the linker scripts' commands
-//!   in `LINKER_WORDS`, which read files that no compiler lists;
+//! - what reads a file that no compiler lists: the assembler's `.include` and `.incbin`, the
+//!   linker scripts' commands in `LINKER_WORDS`, and a Cargo configuration that names a linker
+//!   or a flag other than those in `CARGO_FLAGS`;
 //! - `path = ...` in an attribute, `cfg_attr` included, an attribute holding a macro's `$`
 //!   fragment, and a `$name[... = ...]` a macro may turn into one;
 //! - a crate target that is not a tracked `.rs` file, a procedural macro, any build script but
@@ -38,11 +39,18 @@ const ARCH_LAYERS: &[&str] = &[
 /// The words that assemble code or place bytes where code runs.
 const ARCH_WORDS: &[&str] = &["asm", "global_asm", "naked_asm", "link_section"];
 
-/// The assembler's directives that read another file.
-const ASSEMBLER_WORDS: &[&str] = &[".include", ".incbin"];
+/// The words of the assembler's directives that read another file, in lower case.
+const ASSEMBLER_WORDS: &[&str] = &[".include", "incbin"];
 
 /// The linker script commands that read or look for another file.
 const LINKER_WORDS: &[&str] = &["INCLUDE", "INPUT", "GROUP", "STARTUP", "SEARCH_DIR"];
+
+/// The compiler flags a tracked Cargo configuration may pass, `-C` with no linking option.
+const CARGO_FLAGS: &[&str] = &["-C", "--cfg"];
+
+/// What a tracked Cargo configuration may not hold: a linker and its arguments, another
+/// compiler, another configuration, or an escape that could spell one of them.
+const CARGO_WORDS: &[&str] = &["link", "rustc", "include", "\\"];
 
 /// The workspaces whose crates cargo lists, each with its lock file.
 const WORKSPACES: &[&str] = &[".", "fuzz", "loom"];
@@ -69,6 +77,14 @@ pub fn check(texts: &[(String, String)]) -> Result {
             .filter(|(path, _)| has_extension(path, "ld"))
             .flat_map(|(path, text)| {
                 linker_problems(text).map(move |word| format!("{path}: `{word}`"))
+            }),
+    );
+    found.extend(
+        texts
+            .iter()
+            .filter(|(path, _)| is_cargo_config(path))
+            .flat_map(|(path, text)| {
+                cargo_problems(text).map(move |line| format!("{path}: `{line}`"))
             }),
     );
     found.extend(crate_problems(texts)?);
@@ -120,10 +136,62 @@ fn linker_problems(script: &str) -> impl Iterator<Item = &'static str> {
     })
 }
 
+fn is_cargo_config(path: &str) -> bool {
+    let path = Path::new(path);
+    path.ends_with(".cargo/config.toml") || path.ends_with(".cargo/config")
+}
+
+/// The lines of a Cargo configuration that could add a file to a build.
+fn cargo_problems(config: &str) -> impl Iterator<Item = &str> {
+    config
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter(|line| {
+            let strange_flag = line
+                .split(['"', '\''])
+                .any(|text| text.starts_with('-') && !CARGO_FLAGS.contains(&text));
+            strange_flag || CARGO_WORDS.iter().any(|word| line.contains(word))
+        })
+}
+
+/// The directive that reads a file, or may, in the texts of `tokens`: joined, as `concat!`
+/// would, with their escapes read, and in lower case, as the assembler reads its directives.
+fn assembler_problem(tokens: TokenStream) -> Option<String> {
+    let mut texts = Vec::new();
+    collect_texts(tokens, &mut texts);
+    let joined = texts.concat();
+    if let Some(word) = ASSEMBLER_WORDS.iter().find(|word| joined.contains(**word)) {
+        return Some(format!("`{word}` in an architecture layer"));
+    }
+    texts
+        .iter()
+        .flat_map(|text| text.split_whitespace())
+        .find(|word| word.starts_with('.') && word.contains('\\'))
+        .map(|word| format!("`{word}`, a directive an assembler macro builds"))
+}
+
+fn collect_texts(tokens: TokenStream, texts: &mut Vec<String>) {
+    for token in tokens {
+        match token {
+            TokenTree::Group(group) => collect_texts(group.stream(), texts),
+            TokenTree::Literal(literal) => match syn::Lit::new(literal) {
+                syn::Lit::Str(text) => texts.push(text.value().to_ascii_lowercase()),
+                syn::Lit::Char(text) => texts.push(text.value().to_ascii_lowercase().to_string()),
+                _ => {}
+            },
+            TokenTree::Ident(_) | TokenTree::Punct(_) => {}
+        }
+    }
+}
+
 fn rust_problems(text: &str, place: Place) -> Vec<String> {
     match TokenStream::from_str(text) {
         Ok(tokens) => {
             let mut found = Vec::new();
+            if place.is_arch_layer {
+                found.extend(assembler_problem(tokens.clone()));
+            }
             walk(tokens, place, &mut found);
             found
         }
@@ -144,11 +212,6 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Vec<String>) {
                     found.extend(attribute_problem(group.stream(), place));
                 }
                 walk(group.stream(), place, found);
-            }
-            TokenTree::Literal(literal) if !place.is_tool => {
-                let text = literal.to_string();
-                let directive = ASSEMBLER_WORDS.iter().find(|word| text.contains(**word));
-                found.extend(directive.map(|word| format!("`{word}` in a text")));
             }
             TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
@@ -446,14 +509,42 @@ mod tests {
     #[test]
     fn an_assembler_or_a_linker_that_reads_a_file_is_refused() {
         let arch = "core/src/arch/x86_64/entry.rs";
-        for directive in [".include", ".incbin"] {
-            let text = format!("fn a() {{ asm!(\"{directive} \\\"b.s\\\"\") }}");
+        for texts in [
+            r#"".include \"b.s\"""#,
+            r#"".INCBIN \"b\"""#,
+            r#""\x2einc\u{62}in \"b\"""#,
+            r#"concat!(".inc", "bin \"b\"")"#,
+            r#"".macro a b", ".inc\\b \"b\"", ".endm""#,
+        ] {
+            let text = format!("fn a() {{ asm!({texts}) }}");
             assert_eq!(rust_problems(&text, Place::of(arch)).len(), 1, "{text}");
         }
+        let plain = "/// Uses no `.include` line.\nfn a() {}\n";
+        assert!(rust_problems(plain, Place::of("libs/a/src/lib.rs")).is_empty());
         let problems = |script| linker_problems(script).collect::<Vec<_>>();
         assert_eq!(problems("SECTIONS { INCLUDE a.ld }"), ["INCLUDE"]);
         assert_eq!(problems("INPUT(a.o)\nGROUP(b.a)"), ["INPUT", "GROUP"]);
         assert!(problems("SECTIONS { .text : { *(.INCLUDED_IN) } }").is_empty());
+    }
+
+    #[test]
+    fn a_cargo_configuration_adds_no_file() {
+        let refused = |config| cargo_problems(config).count() == 1;
+        for line in [
+            "rustflags = [\"-C\", \"link-arg=e.o\"]",
+            "rustflags = ['-Clink-arg=e.o']",
+            "rustflags = \"-L there\"",
+            "rustflags = [\"-C\", \"\\u006cink-arg=e.o\"]",
+            "linker = \"ld\"",
+            "rustc-wrapper = \"a\"",
+            "include = [\"other.toml\"]",
+        ] {
+            assert!(refused(line), "{line}");
+        }
+        assert!(!refused(
+            "# links\nrustflags = [\"-C\", \"code-model=kernel\"]"
+        ));
+        assert!(is_cargo_config("user/.cargo/config") && !is_cargo_config("a/config.toml"));
     }
 
     #[test]
