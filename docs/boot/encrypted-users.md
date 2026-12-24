@@ -142,9 +142,7 @@ public area, and when the name it hashes to is the writer's it raises the
 release index, signs and certifies with that object without the blob;
 otherwise it loads the blob and makes it persistent again, and a TPM that
 refuses (`users secure boot key not persistent reason=...`) is used with
-the blob alone ([rollback](../tpm.md#rollback)). A header that records a writer but not its
-blob is of an older format and is refused (`users unavailable
-reason=older disk format: install again`). A reseal with the recovery code keeps that key
+the blob alone ([rollback](../tpm.md#rollback)). A reseal with the recovery code keeps that key
 when the TPM's storage primary is still the one the old seal pins and the
 TPM holds the release index written with the key the header records: it
 reads the index through an HMAC session salted to that primary, seals the
@@ -239,13 +237,7 @@ leaves room for. `users` sends a command again when the TPM answers
 `TPM_RC_RETRY`, as it may while it records a failure. A recovery code typed
 at the disk prompt opens its slot without the TPM, so on that boot the
 machine secret stays sealed and the accounts unavailable (`users
-unavailable reason=opened by recovery code`). A volume header made before the
-installer, whose seal has no auth value or no release index, does not
-record the release index's writer, or holds a boot record of one digest of
-PCRs 4 and 7, is refused and left as it is (`users unavailable
-reason=older disk format: install again`): it is not converted in place, as
-[names](../naming.md) asks of every format, and the machine is installed again
-([installer](../installer.md#disks-made-before-the-installer)). A seal that
+unavailable reason=opened by recovery code`). A seal that
 does not parse is refused as a corrupt seal; the disk still opens with its
 recovery code (the shell asks for it as for a changed TPM, `tpm changed,
 type the recovery code`), and its accounts, bound to the machine secret it
@@ -268,67 +260,61 @@ session is such a layer, against probes on the bus, and not what keeps the
 disk safe. That guarantee comes from the disk key's slots, below: none opens
 with the TPM alone, so the disk needs a secret typed at boot as well.
 
-Volume key slots (`libs/vault`, `volume`; the format that replaces them is
-designed in [the final volume](../volume.md)): a header
-lists up to eight slots, each wrapping the same 512-bit volume key under one
-factor, so factors can be added or removed without encrypting the volume
-again. A slot is a kind, a version, a length and its payload; the kinds are a
-PIN with the TPM secret, a PIN on a machine without a TPM and the recovery
-code (which works without the TPM), and two reserved for later, a network key
-combined with the TPM secret and an escrow to an organization's key, which
-opens the volume and never an account, since no account key is derived from
-the volume key. No kind
-opens with the TPM alone, PINs need eight characters with letters and digits,
-and each factor goes through Argon2id outside the TPM, so a TPM whose attempt
-limit is bypassed still leaves an offline search. Kinds fix their algorithms
-in code and the caller gives the Argon2id cost, so the header names no
-parameter an attacker could weaken, and an HMAC-SHA512 under a key derived
-from the volume key covers the whole header: a changed, added or removed slot
-opens nothing. An older header of the same volume still verifies, so removing
-a slot does not revoke a factor from someone who kept a copy of that header;
-only a new volume key does. Slots of an unknown kind or version are skipped,
-so a later kind, such as one for a post-quantum TPM, needs no new format.
+Volume key slots (`libs/vault`, `header`; [the final volume](../volume.md)
+gives every byte): the header lists slots, each wrapping the same 512-bit
+volume key under one factor, so factors can be added or removed without
+encrypting the volume again. `users` makes three kinds today, a password with
+the TPM, a password on a machine without a TPM and the recovery code (which
+works without the TPM); the others the document fixes wait for the changes
+that use them. No kind opens the volume with the TPM alone, passwords need
+eight characters with letters and digits, and each goes through Argon2id
+(64 MiB, three passes) outside the TPM, so a TPM whose attempt limit is
+bypassed still leaves an offline search. Setup does not raise that cost to
+the machine's speed yet ([Known debt](../debt.md#known-debt)). A reader
+refuses a cost below that floor or above its ceiling, and an HMAC-SHA512 under
+a key derived from the volume key covers the whole header: a changed, added or
+removed slot opens nothing. An older header of the same volume still
+verifies, and each TPM slot has a bit of its own that a later release sets to
+revoke it ([revoking a slot](../volume.md#revoking-a-slot)); until then only a
+new volume key revokes a factor from someone who kept a copy of that header.
+Slots of an unknown kind or version are skipped and kept, so a later kind,
+such as one for a post-quantum TPM, needs no new format.
 
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`new` or `open`, then
 `advance` after an `open` checked against the boot counter, below). `users`
-owns the volume header and `files` stores it without reading it: one byte
-naming what sealed the machine secret (0 for nothing, on a machine without a
-TPM, whose blob is then empty; 1 for a TPM 2.0), the length of the sealed
-blob (two bytes, little-endian), the blob and the slot header
-(`volume::pack` and `volume::unpack`), at most `MAX_HEADER`, 3072 bytes. An
-unknown sealer, 0 with a blob or 1 without one is refused, and a sealing
-mechanism of another architecture (such as s390x Secure Execution) takes a new value
-without a new format. Eight PIN or recovery slots take 1103 bytes and a
-sealed blob at most 498, which leaves room for a network slot of about 1.2 KB
-in place of one of them; the eight-slot limit is the slot header's own. So
-`new` answers the key, the header and the epoch, and `open` takes the header.
+makes and reads the header, and `files` stores it. A header can take almost
+1 MiB, more than a message, so it goes in shared memory lent for the call
+(`user/src/headers.rs`): the receiver copies it once into its own memory and
+reads only that copy, so the sender cannot change it after it was checked.
+`new` takes the partition's length and answers the key, the epoch and two
+headers, one for while the volume is made and one for once it is finished;
+`open` takes both copies as the disk holds them, and answers the key, the
+epoch and, when the header has to change, the new header and the copy to
+write it over.
 
 - a disk whose first sector starts with `adkos-scratch` is formatted
   encrypted: `users` makes and seals a new machine secret, draws a random
   volume key and builds a header with two slots, one for the disk secret
   (with the TPM secret, or alone without a TPM) and one for a recovery code;
-  `files` writes the header area (`adkos-crypt4`, `libs/vault`'s `area`):
-  two copies of eight sectors (4 KiB each, enough for `MAX_HEADER`), each
-  with the magic, a NUL, a generation (four bytes), the header's length (two
-  bytes), the header and a SHA-384 checksum of all that. A new disk gets
-  both copies at generation 0, the second first, so a power loss leaves
-  either the scratch magic, which formats it again, or a whole copy. A
-  reader takes the copy with the highest generation among those whose
-  checksum holds, so a header will be replaced by writing over the older
-  copy alone and survive a power loss in the middle of the write; a disk
-  whose first copy is damaged is found by its second. The file system
-  lives from sector 16 on, every block encrypted with AES-256-XTS under
-  the volume key, with the block number as the tweak, and the volume is
-  sealed (format 6) under a second key derived from that one;
-- an encrypted disk is opened by sending the newest whole copy of the header
-  to `users`, which answers the key once a secret typed at the
+  `files` writes that header in state "being made", formats the file system,
+  records its first epoch and then writes both copies as finished
+  ([the header](../volume.md#the-header)), flushing after each step. A power
+  loss before the end leaves the scratch mark or a header being made, which
+  holds no data yet: the next boot says `files found an unfinished setup,
+  starting it again` and asks for a new setup. The file system lives from
+  2 MiB on, every block encrypted with AES-256-XTS under the volume key, with
+  the block number as the tweak, and the volume is sealed (format 6) under a
+  second key derived from that one;
+- an encrypted disk is opened by sending both copies of the header
+  to `users`, which reads the newest whole one, which answers the key once a secret typed at the
   shell opens one of its slots, and mounts only if it is sealed, so an
   encrypted volume of format 5 or older is refused rather than read
   unauthenticated;
 - a disk in an older format is refused (`files refused an encrypted volume
   of an older format`) and left as it is, to be installed again:
-  `adkos-crypt3`, whose volume header does not name its sealer,
+  `adkos-crypt4`, whose header took eight sectors, `adkos-crypt3`, whose
+  volume header does not name its sealer,
   `adkos-crypt2`, with one copy of the header, and the first, `adkos-crypt`,
   whose key came from the TPM alone. Each magic ends with a NUL, so none is
   a prefix of another;
@@ -354,7 +340,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
 - `new`: the shell prints `new disk: type the first user's name`, the same
   on every machine, and refuses an empty one. The person types a name and a
   password, twice; the password is the disk secret (one secret, as FileVault does)
-  and must pass `volume::strong_pin` (eight characters with letters and
+  and must pass `disk_secret::strong_pin` (eight characters with letters and
   digits), and `setup` creates that first account with it, already claimed since
   its own user typed the password, so the shell prints the account's recovery key
   and the disk recovery code, both shown only then. `users` also sets up a
@@ -394,7 +380,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   boot, so an older copy of the disk is refused; only a TPM without one, a
   new or cleared TPM, defines a new counter, and the volume adopts its value
   (`adopt`). `files` mounts the volume, records the adopted epoch, then
-  writes the header over the older copy of the header area (`files replaced
+  writes the header over the older copy of the header (`files replaced
   the volume header`), so a power loss before it leaves the old header,
   which is sealed again on the next boot; a header it cannot write refuses
   the disk for that boot. The shell prints `disk open and sealed again`. A
@@ -423,7 +409,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
 Recovery codes and a server's secret are 32 random bytes shown as eight
 groups of eight lowercase hex digits, each followed by a check digit (Luhn
 mod 16 over the group, which catches any one wrong digit and any two swapped
-neighbours but `0` and `f`), joined by `-`: 79 characters. `volume::parse_code`
+neighbours but `0` and `f`), joined by `-`: 79 characters. `disk_secret::parse_code`
 accepts either case and refuses a code whose groups do not check; the
 recovery slot wraps the 32 bytes, so the code opens it however it is typed.
 Users created later get no disk slot, and changing the first user's password

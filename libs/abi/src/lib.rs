@@ -3,8 +3,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 25;
-pub const MAX_SHARED_PAGES: u64 = 256;
+pub const VERSION: u64 = 26;
+pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
@@ -42,6 +42,12 @@ pub mod call {
     pub const QUERY: u64 = 12;
     pub const CLOCK: u64 = 13;
     pub const ENTROPY: u64 = 14;
+    /// Maps as many zeroed pages as the first argument says and returns their
+    /// address. The second is 0 for a place of its own, or the address where
+    /// memory of an earlier call ends, to grow it: the pages go right after
+    /// it, or the call fails with `NoMemory` when that place is taken. A block
+    /// of more than `MAX_ALLOCATION_PAGES` is made this way, one bounded call
+    /// at a time.
     pub const ALLOCATE: u64 = 15;
     pub const WAIT: u64 = 16;
     pub const SHARE: u64 = 17;
@@ -74,8 +80,8 @@ pub mod call {
     pub const fn arguments(number: u64) -> usize {
         match number {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT => 0,
-            EXIT | CLOSE | ALLOCATE | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
-            DESCRIBE | ENTROPY | FREE => 2,
+            EXIT | CLOSE | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
+            DESCRIBE | ENTROPY | ALLOCATE | FREE => 2,
             WRITE | DUPLICATE | PORT_IN | WAIT => 3,
             _ => 4,
         }

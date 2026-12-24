@@ -28,7 +28,7 @@ use adkos_serve::block::bus_name;
 use adkos_user::block::{MAX_BYTES, MAX_SECTORS, SECTOR};
 use adkos_user::install::{Found, KINDS, confirms, layout, mode, parts, sole};
 use adkos_user::{MAX_MESSAGE, Text, block, entropy, protocol};
-use adkos_vault::area;
+use adkos_vault::header::disk;
 use adkos_wire::{self as wire, List, status};
 
 adkos_user::entry!(main);
@@ -222,21 +222,18 @@ fn write(
     let mut entries = [0; installed::TABLE];
     let written = layout(&installed, &mut entries)?;
     let [esp, slot_a, slot_b, staging, data] = written;
-    let erased = start_with(to, 0, installed::ENDS, &[])
-        && start_with(
-            to,
-            sectors.checked_sub(installed::ENDS)?,
-            installed::ENDS,
-            &[],
-        )
+    let erased = clear(to, 0, installed::ENDS)
+        && clear(to, sectors.checked_sub(installed::ENDS)?, installed::ENDS)
         && to.flush();
     let copied = erased
         && copy(from, image.esp, to, esp.0)
         && copy(from, image.slot, to, slot_a.0)
-        && start_with(to, slot_b.0, 1, &[])
-        && start_with(to, staging.0, STAGING_HEADERS, &[])
-        && start_with(to, data.0, area::SECTORS as u64, area::SCRATCH)
-        && to.flush();
+        && clear(to, slot_b.0, 1)
+        && clear(to, staging.0, STAGING_HEADERS)
+        && disk::mark_scratch(&mut Data {
+            client: to,
+            first: data.0,
+        });
     if !copied {
         return None;
     }
@@ -250,6 +247,39 @@ fn write(
     )?;
     to.flush().then_some(written)
 }
+
+/// The data partition of the disk behind `client`, from its sector `first`.
+struct Data<'a> {
+    client: &'a block::Client,
+    first: u64,
+}
+
+impl Data<'_> {
+    fn transfer(&self, write: bool, offset: u64, data: &mut [u8]) -> bool {
+        self.first
+            .checked_add(offset / SECTOR_BYTES)
+            .is_some_and(|at| self.client.transfer(write, at, data))
+    }
+}
+
+/// Marking the disk moves one [`disk::UNIT`] at a time, which one transfer
+/// holds.
+impl disk::Disk for Data<'_> {
+    fn read(&mut self, offset: u64, data: &mut [u8]) -> bool {
+        self.transfer(false, offset, data)
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) -> bool {
+        self.transfer(true, offset, &mut Vec::from(data))
+    }
+
+    fn flush(&mut self) -> bool {
+        self.client.flush()
+    }
+}
+
+const SECTOR_BYTES: u64 = SECTOR as u64;
+const _: () = assert!(disk::UNIT <= MAX_BYTES);
 
 /// Copies `extent` of `from` to `at` on `to`.
 fn copy(from: &block::Client, extent: Extent, to: &block::Client, at: u64) -> bool {
@@ -266,20 +296,14 @@ fn copy(from: &block::Client, extent: Extent, to: &block::Client, at: u64) -> bo
     })
 }
 
-/// Writes `start` and then zeros over `sectors` from `first` on `to`.
-fn start_with(to: &block::Client, first: u64, sectors: u64, start: &[u8]) -> bool {
-    let mut chunk = [0; MAX_BYTES];
-    let Some(head) = chunk.get_mut(..start.len()) else {
-        return false;
-    };
-    head.copy_from_slice(start);
+/// Writes zeros over `sectors` from `first` on `to`.
+fn clear(to: &block::Client, first: u64, sectors: u64) -> bool {
+    let mut zeros = [0; MAX_BYTES];
     pieces(sectors).all(|(done, bytes)| {
-        let (Some(piece), Some(target)) = (chunk.get_mut(..bytes), first.checked_add(done)) else {
+        let (Some(piece), Some(target)) = (zeros.get_mut(..bytes), first.checked_add(done)) else {
             return false;
         };
-        let written = to.transfer(true, target, piece);
-        chunk.fill(0);
-        written
+        to.transfer(true, target, piece)
     })
 }
 

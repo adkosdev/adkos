@@ -5,24 +5,33 @@
 /// at the shell has typed a disk secret. An `epoch` is the value of the
 /// TPM's boot counter, or 0 when it is not checked.
 ///
+/// Headers are larger than a message, so they go in shared memory that the
+/// sender makes for them and gives away, one after another from its first byte.
+///
 /// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 /// protocol
 protocol volume = 9 @since(0) {
     const KEY = 64;
-    const MAX_HEADER = 3072;
 
     enum Failure : u32 { refused = 1 }
 
-    /// A key for a new volume, and the header to store in it.
-    @1 new() -> (key: bytes<KEY>, header: bytes<MAX_HEADER>, epoch: u64) ! Failure;
-    /// The key of a volume, from the header stored in it, and a new header
-    /// for `files` to store, which `users` answers after sealing a new
-    /// machine secret, or an empty one to keep the stored header. With
-    /// `adopt` the TPM's boot counter is new and the volume takes `epoch` as
-    /// its own.
-    @2 open(header: bytes<MAX_HEADER>)
-        -> (key: bytes<KEY>, epoch: u64, header: bytes<MAX_HEADER>, adopt: bool) ! Failure;
+    /// A key for a new volume in a partition of `partition` bytes, and in
+    /// `headers` the header of a volume being made, of `first` bytes, then
+    /// the finished one, of `finished` bytes, which replaces it.
+    @1 new(partition: u64)
+        -> (key: bytes<KEY>, epoch: u64, headers: handle<memory>, first: u32, finished: u32) ! Failure;
+    /// The key of a volume in a partition of `partition` bytes, from the
+    /// copies of its header: `first` bytes and then `second` bytes of
+    /// `copies`, either 0 for a copy the disk does not hold. With `header`,
+    /// of `length` bytes, `files` stores that header in the copy at `place`,
+    /// 0 or 1, and then in the other: `users` answers one after it changed
+    /// the header, or when the copies differ. With `adopt` the TPM's boot
+    /// counter is new and the volume takes `epoch` as its own.
+    @2 open(partition: u64, copies: handle<memory>, first: u32, second: u32)
+        -> (key: bytes<KEY>, epoch: u64, header: handle<memory>?, length: u32, place: u8, adopt: bool) ! Failure;
     /// Moves the boot counter on, once the opened volume records the next
-    /// epoch, and answers its new value.
-    @3 advance() -> (epoch: u64) ! Failure;
+    /// epoch, and answers its new value. With `kept` the disk refused the
+    /// header `open` answered and may hold only the one before: `users` then
+    /// counts on nothing the new one changed, or refuses.
+    @3 advance(kept: bool) -> (epoch: u64) ! Failure;
 }

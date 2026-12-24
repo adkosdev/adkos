@@ -1,7 +1,8 @@
 # Read by code scanning's default setup through the repository property
 # `github-codeql-config-file`, and merged with the configuration it generates.
-# Test files hold published test vectors, which the queries for hard-coded
-# keys report; the code they test is still analysed.
+# Tests and fuzz targets hold fixed keys and published test vectors, which the
+# queries for hard-coded keys report; the code they test is still analysed.
 paths-ignore:
   - "**/tests.rs"
   - "**/tests/**"
+  - "fuzz/fuzz_targets/**"

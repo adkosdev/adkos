@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use adkos_gpt::installed::Mode;
 use adkos_tpm::genuine::{self, Checks, Proof, Refusal};
-use adkos_tpm::{certificate, manufacturers};
+use adkos_tpm::{Hash, certificate, manufacturers};
 
 use crate::{MAX_MESSAGE, Patience, Registers, sleep};
 
@@ -472,6 +472,16 @@ pub const fn refusal_reason(refused: Refusal) -> Failure {
     }
 }
 
+/// The mode whose PCR 13 value in the `hash` bank is `options`: the reset
+/// value for `strict`, one extend with its mark for any other; a boot with
+/// options matches none.
+pub fn measured_mode(hash: Hash, options: &[u8]) -> Result<Mode, Failure> {
+    Mode::ALL
+        .into_iter()
+        .find(|mode| adkos_tpm::options_pcr(hash, mode.mark()) == options)
+        .ok_or("boot options")
+}
+
 /// The mode the TPM says the loader `measured` into PCR 13, once it is the
 /// mode the kernel says the loader `named`: the TPM's word alone is not
 /// enough, as a device answering for it on its bus could name a mode that
@@ -540,17 +550,31 @@ mod tests {
     use alloc::vec::Vec;
 
     use adkos_gpt::installed::Mode;
+    use adkos_tpm::Hash;
     use adkos_tpm::certificate;
     use adkos_tpm::genuine::{Checks, Proof, Refusal};
 
     use super::{
         ACPI_STARTED_TPM, CONTROL_SHIFT, CRB_TPM, FIFO_TPM, certificate_checks, crb_locality,
-        installed_mode, may_be_a_chip, refusal_reason, verdict,
+        installed_mode, may_be_a_chip, measured_mode, refusal_reason, verdict,
     };
     use super::{
         Failure, NO_CERTIFICATE, UNREADABLE_CERTIFICATE, chain_report, issuer_text,
         read_certificate,
     };
+
+    #[test]
+    fn each_mode_is_known_by_what_it_extends_and_boot_options_match_none() {
+        for hash in [Hash::Sha256, Hash::Sha384] {
+            for mode in Mode::ALL {
+                let options = adkos_tpm::options_pcr(hash, mode.mark());
+                assert_eq!(measured_mode(hash, &options), Ok(mode));
+            }
+            let options = adkos_tpm::options_pcr(hash, Some(b"debug"));
+            assert_eq!(measured_mode(hash, &options), Err("boot options"));
+            assert_eq!(measured_mode(hash, &[]), Err("boot options"));
+        }
+    }
 
     #[test]
     fn only_a_crb_started_through_acpi_is_inside_the_processor() {

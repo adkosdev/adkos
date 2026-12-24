@@ -16,9 +16,12 @@ pub mod account_line;
 pub mod block;
 pub mod checks;
 pub mod driver;
+pub mod headers;
 pub mod install;
 pub mod measure;
+pub mod refusal;
 pub mod report;
+pub mod seal;
 pub mod tpm;
 pub mod virtio;
 

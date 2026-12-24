@@ -1,4 +1,4 @@
-//! Attack: `fuzz vault_header`, `mutants libs/vault/src/*.rs`
+//! Attack: `fuzz volume_header`, `mutants libs/vault/src/*.rs`
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -12,12 +12,11 @@
 extern crate alloc;
 
 pub mod account;
-pub mod area;
 pub mod attempts;
+pub mod disk_secret;
 pub mod header;
 pub mod items;
 pub mod keyring;
-pub mod volume;
 
 use alloc::vec::Vec;
 

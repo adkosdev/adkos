@@ -128,7 +128,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ("user/src/bin/hello.rs", 1, PROGRAMS),
 ];
 
-const BOOTS: &str = "scenario boots_to_kernel_with_128_mib";
+const BOOTS: &str = "scenario boots_to_kernel_with_256_mib";
 /// The same boot, which `cargo xtask kasan` runs with the kernel under
 /// KASAN, whose self-test makes each kind of bad access on purpose.
 const KASAN_BOOTS: &str = BOOTS;

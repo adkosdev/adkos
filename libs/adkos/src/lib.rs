@@ -22,6 +22,8 @@ pub mod socket;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+#[cfg(target_os = "none")]
+use adkos_abi::MAX_ALLOCATION_PAGES;
 use adkos_abi::map;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
@@ -736,6 +738,47 @@ impl<const N: usize> core::fmt::Write for Text<N> {
     }
 }
 
+/// A block of `count` pages, taken [`MAX_ALLOCATION_PAGES`] at a time, each
+/// call growing what the ones before it gave.
+#[cfg(target_os = "none")]
+fn allocate(count: u64) -> Option<u64> {
+    let first = count.min(MAX_ALLOCATION_PAGES);
+    let start = checked(call::ALLOCATE, [first, 0, 0, 0]).ok()?;
+    let mut taken = first;
+    while taken < count {
+        let piece = count.saturating_sub(taken).min(MAX_ALLOCATION_PAGES);
+        let end = start.saturating_add(taken.saturating_mul(PAGE_BYTES));
+        if checked(call::ALLOCATE, [piece, end, 0, 0]).is_err() {
+            free(start, taken);
+            return None;
+        }
+        taken = taken.saturating_add(piece);
+    }
+    Some(start)
+}
+
+/// Gives back the `count` pages from `start` in the pieces [`allocate`] took;
+/// false when the kernel took none. Pages it refuses past the first piece are
+/// never used again.
+#[cfg(target_os = "none")]
+fn free(start: u64, count: u64) -> bool {
+    let mut freed = false;
+    let mut left = count;
+    while left != 0 {
+        let piece = left.min(MAX_ALLOCATION_PAGES);
+        let done = count.saturating_sub(left).saturating_mul(PAGE_BYTES);
+        if checked(call::FREE, [start.saturating_add(done), piece, 0, 0]).is_err() {
+            return freed;
+        }
+        freed = true;
+        left = left.saturating_sub(piece);
+    }
+    freed
+}
+
+#[cfg(target_os = "none")]
+const PAGE_BYTES: u64 = 4096;
+
 #[cfg(target_os = "none")]
 struct Kernel;
 
@@ -743,14 +786,14 @@ struct Kernel;
 // SAFETY: ALLOCATE maps `count` fresh, page-aligned, writable pages into this process alone, which stay until FREE.
 unsafe impl adkos_heap::Source for Kernel {
     fn pages(&mut self, count: usize) -> Option<core::ptr::NonNull<u8>> {
-        let address = checked(call::ALLOCATE, [u64::try_from(count).ok()?, 0, 0, 0]).ok()?;
+        let address = allocate(count as u64)?;
         core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(
             usize::try_from(address).ok()?,
         ))
     }
 
     fn release(&mut self, block: core::ptr::NonNull<u8>, count: usize) -> bool {
-        checked(call::FREE, [block.addr().get() as u64, count as u64, 0, 0]).is_ok()
+        free(block.addr().get() as u64, count as u64)
     }
 }
 

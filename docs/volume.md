@@ -7,11 +7,12 @@ encrypted volume: its header, cipher suite, key slots and what it keeps for
 the TPM. [The file system](volume/adkfs.md) fixes the `adkfs` blocks inside it
 and their journal.
 
-Only the [header](#the-header) and its slots are built, in `libs/vault`,
-and no service uses them yet; today's format 6 is described in
-[boot](boot/services.md#file-system), its header in
-[boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) and their limits in
-[Known debt](debt.md#known-debt). One change of format brings everything
+The [header](#the-header) and its slots are built and every new disk has
+them, as [boot](boot/encrypted-users.md#encrypted-users-and-the-tpm)
+describes; the file system inside is still today's format 6
+([boot](boot/services.md#file-system)), whose data and tag keys are not the
+ones below yet. What is still to build, and what each part leaves open until
+then, is in [Known debt](debt.md#known-debt). One change of format brings everything
 below, so no volume is converted twice. A byte layout here is normative for
 the code that builds it, and is frozen only once that code exists, has been
 cut and attacked as [below](#before-the-freeze), and its cost is measured on
@@ -44,7 +45,7 @@ real machines.
 
 The last 4096 bytes of each copy are reserved, written as zeros and ignored,
 so a header takes at most 1 MiB less 4096 bytes. The magic is `adkos-crypt5`,
-which replaces `adkos-crypt4` and `adkos-slots-1`.
+which replaced `adkos-crypt4` and `adkos-slots-1`.
 
 ## The cipher suite
 
@@ -68,6 +69,7 @@ which replaces `adkos-crypt4` and `adkos-slots-1`.
 | `adkos-crypt5 digest` | the digest of a transaction, 32 bytes |
 | `adkos-crypt5 log` | the tag of a logical journal block, 32 bytes |
 | `adkos-crypt5 secure boot` | the auth value of the machine's Secure Boot key, 32 bytes |
+| `adkos-crypt5 staging` | the HMAC of the [staging partition](installer.md#staging), 64 bytes |
 
 - One key per use separates the uses of BLAKE2b, since the proved library we
   use does not offer its personalization field.
@@ -109,7 +111,11 @@ which replaces `adkos-crypt4` and `adkos-slots-1`.
   only then used. The reader then rewrites the
   other copy from it, so a removed slot does not stay on the disk. A power
   loss leaves the older copy or the newer one, whole. A writer refuses a
-  generation it cannot raise.
+  generation it cannot raise. When the disk refuses the first write, the other
+  copy stays as it was and the volume opens with it, without what the new
+  header changed: a raise of the release waits, with the accounts closed, and
+  a new seal is refused ([known debt](debt.md#known-debt)); when it refuses only the second, or the zeros, the volume
+  opens and the console says that an old copy is left.
 - **Put back by hand.** The superblock records the lowest header generation
   it accepts ([the superblock](volume/adkfs.md#the-superblock)), raised after
   each change of the header is flushed. A header below it is older than its
@@ -128,15 +134,19 @@ which replaces `adkos-crypt4` and `adkos-slots-1`.
   block size or length differ from the values above or do not fit the
   partition, before it uses them. What it reads before the MAC checks is used
   only to choose what to ask for.
-- **Being made.** Setup first overwrites the start of both copies with zeros
-  and flushes, so a header of an earlier installation is never chosen for its
-  higher generation. It then writes a header with state 1, the file system
-  and its first epoch, flushes, and writes both copies with state 0 before
-  the volume is first used. A
-  disk found in state 1 holds no data yet, so `files` offers to start the
-  setup again, after the person confirms it on the trusted path: nothing can
-  prove that state before a slot opens, and whoever could forge it could also
-  erase the disk.
+- **Being made.** A disk that waits for its first setup starts with
+  `adkos-scratch`, whatever follows. The installer, and each setup before it
+  begins, writes that over the start of copy A, flushes, and then overwrites
+  the start of copy B with zeros and flushes, so a header of an earlier
+  installation is never chosen for its higher generation. Setup then writes a
+  header with state 1 in copy B, the file system
+  and its first epoch, flushes, and writes both copies with state 0, A first,
+  before the volume is first used. A power loss at any step leaves the mark or
+  a header in state 1 or 0. A
+  disk found in state 1 holds no data yet, so `files` says that a setup did
+  not finish and the disk is set up as a new one, which nobody does without
+  typing a name and a password for it: nothing can prove that state before a
+  slot opens, and whoever could forge it could also erase the disk.
 - **Re-encryption.** The key generation is zero until online re-encryption
   (item 10) uses it. How far it has gone is kept in the superblock, so that it
   moves in the same transaction as the blocks; the old volume key is then
@@ -190,8 +200,15 @@ the header must protect. Both start with the same 16 bytes:
 | 13 | record: the highest release this volume was opened by | |
 | 14 | slot: the device phrase, with the same body as kind 3 | machine secret |
 
-Kinds 6 to 9 hold what the records of the same number hold in
-`adkos-slots-1` ([boot](boot/encrypted-users.md#encrypted-users-and-the-tpm)).
+Kind 6 holds the hash of the PCR bank (a TPM algorithm id, big-endian as the
+TPM writes it) and the values of PCRs 4 and 7 in it; kind 7 the TPM's name of
+the key; kind 8 one byte, the mode's number, and none is there in `strict`;
+and kind 9 the key itself, to load it when the TPM keeps no copy: the hash of
+its primary (a TPM algorithm id, 2 bytes) and that primary's AES key length in
+bits (2 bytes), the `TPM2B_PRIVATE` and `TPM2B_PUBLIC` of the key, and the TPM
+name of the primary behind its length (2 bytes), all big-endian as the TPM
+writes them. It names its own primary, and not that of kind 12, because the
+key stays when a reseal takes another bank.
 
 ### The body of a slot
 

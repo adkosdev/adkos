@@ -14,9 +14,8 @@ Part of the [guarantees](../guarantees.md).
   stretch it, counts no attempt and the shell answers `error: unavailable`;
   one that any slot checked is wrong and counted, whatever memory is left:
   `libs/crypto/src/tests.rs::argon2id_without_its_memory_says_so`,
-  `libs/vault/src/volume/tests.rs::no_memory_to_check_a_secret_is_not_a_wrong_secret`,
   `libs/vault/src/account/tests.rs::no_memory_to_check_a_password_counts_no_attempt`,
-  `libs/vault/tests/scarce_memory.rs::a_guess_checked_once_is_wrong_whatever_memory_is_left`.
+  `libs/vault/tests/scarce_memory.rs::a_secret_no_memory_could_check_is_not_a_wrong_one`.
 - A killed `users` is not restarted, so a crash cannot make it forget the
   wrong disk secrets and owner proofs it counts in memory:
   `kernel/src/lib.rs::a_killed_users_is_not_restarted_but_other_services_are`.
