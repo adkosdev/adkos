@@ -3,7 +3,8 @@ extern crate std;
 use std::vec::Vec;
 
 use super::{
-    Cell, DEFAULT, Grid, HEIGHT, LEVELS, Screen, WIDTH, coverage, font, glyph, mix, printable,
+    BACKGROUND, BootLog, Cell, DEFAULT, Grid, HEIGHT, LEVELS, MARGIN, PALETTE, Screen, WIDTH,
+    coverage, font, glyph, mix, printable,
 };
 
 /// A screen of characters and colors, with the cursor's place.
@@ -446,4 +447,111 @@ fn a_glyph_row_picks_the_shade_of_each_pixel() {
     }
     assert!(full_ink, "no pixel reached the last shade");
     super::glyph_row(glyph('A'), 1, 0, &shades, &mut []);
+}
+
+/// A screen of pixels a [`BootLog`] draws on, all of one color at first.
+struct Pixels {
+    width: usize,
+    colors: Vec<u32>,
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "screens of a few hundred pixels"
+)]
+impl Pixels {
+    const UNTOUCHED: u32 = 0x00ff_00ff;
+
+    fn new(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            colors: std::vec![Self::UNTOUCHED; width * height],
+        }
+    }
+
+    fn set(&mut self) -> impl FnMut(usize, usize, u32) {
+        |x, y, color| {
+            assert!(x < self.width, "column {x} is off the screen");
+            self.colors[y * self.width + x] = color;
+        }
+    }
+
+    /// Whether row `row`, of `columns` characters, shows `text` and nothing
+    /// after it.
+    fn row_shows(&self, row: usize, columns: usize, text: &str) -> bool {
+        let mut characters = text.chars().chain(core::iter::repeat(' '));
+        (0..columns).all(|column| {
+            let glyph = glyph(characters.next().unwrap());
+            (0..HEIGHT).all(|y| {
+                (0..WIDTH).all(|x| {
+                    let place = (MARGIN + row * HEIGHT + y) * self.width;
+                    self.colors[place + MARGIN + column * WIDTH + x]
+                        == mix(BACKGROUND, PALETTE[7], coverage(glyph, 1, x, y))
+                })
+            })
+        })
+    }
+}
+
+/// The size in pixels of a screen of `columns` by `rows` characters.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "screens of a few characters"
+)]
+fn boot_screen(columns: usize, rows: usize) -> (usize, usize) {
+    (2 * MARGIN + columns * WIDTH, 2 * MARGIN + rows * HEIGHT)
+}
+
+#[test]
+fn a_boot_log_goes_on_at_the_top_and_marks_its_end() {
+    let (width, height) = boot_screen(4, 3);
+    let mut pixels = Pixels::new(width, height);
+    let mut log = BootLog::new(width, height).unwrap();
+    log.clear(&mut pixels.set());
+    for (bytes, rows) in [
+        ("", ["", "", ""]),
+        ("ab\r\n", ["ab", "", ""]),
+        ("full", ["ab", "full", ""]),
+        ("\nñ\u{7}~", ["", "full", "???~"]),
+        ("over", ["over", "", "???~"]),
+        ("lap\n", ["", "lap", ""]),
+        ("\n\n", ["", "", ""]),
+    ] {
+        log.write(bytes.as_bytes(), &mut pixels.set());
+        for (row, text) in rows.iter().enumerate() {
+            assert!(pixels.row_shows(row, 4, text), "row {row} after {bytes:?}");
+        }
+    }
+}
+
+#[test]
+fn a_boot_log_draws_only_inside_its_margins() {
+    let bytes: Vec<u8> = (0..=u8::MAX).chain(*b"\n\n\n\n").collect();
+    for (width, height) in [
+        boot_screen(1, 2),
+        (2 * MARGIN + 2 * WIDTH - 1, 2 * MARGIN + 3 * HEIGHT - 1),
+        (2 * MARGIN + 2 * WIDTH + 1, 2 * MARGIN + 3 * HEIGHT + 1),
+        (107, 131),
+    ] {
+        let mut pixels = Pixels::new(width, height);
+        let mut log = BootLog::new(width, height).unwrap();
+        log.clear(&mut pixels.set());
+        log.write(&bytes, &mut pixels.set());
+        let grid = |size: usize, cell: usize| MARGIN..size - MARGIN - (size - 2 * MARGIN) % cell;
+        for (place, color) in pixels.colors.iter().enumerate() {
+            let (x, y) = (place % width, place / width);
+            let inside = grid(width, WIDTH).contains(&x) && grid(height, HEIGHT).contains(&y);
+            assert_eq!(*color != Pixels::UNTOUCHED, inside, "pixel {x}, {y}");
+        }
+    }
+}
+
+#[test]
+fn a_boot_log_needs_two_rows_of_a_character() {
+    let (width, height) = boot_screen(1, 2);
+    assert!(BootLog::new(width, height).is_some());
+    assert!(BootLog::new(usize::MAX, usize::MAX).is_some());
+    for (width, height) in [(width - 1, height), (width, height - 1), (0, 0)] {
+        assert!(BootLog::new(width, height).is_none(), "{width}x{height}");
+    }
 }

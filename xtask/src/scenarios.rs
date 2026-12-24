@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
@@ -13,6 +14,7 @@ use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::ek::Issuer;
 use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
+use adkos_console::BootLog;
 use adkos_gpt::Slot;
 
 pub const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
@@ -299,6 +301,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "shows_every_check_in_selftest",
         shows_every_check_in_selftest,
+    ),
+    (
+        "shows_the_boot_log_until_the_kernel_stops",
+        shows_the_boot_log_until_the_kernel_stops,
     ),
     ("stack_overflow_hits_the_guard_page", |esp| {
         faults(esp, "stack-overflow", &["exception double-fault"])
@@ -3174,6 +3180,39 @@ fn shows(session: &Session, display: &Display, lines: &[&str]) -> Result {
         thread::sleep(Duration::from_millis(250));
     }
     Err(format!("the screen does not show {lines:?}").into())
+}
+
+/// A kernel that stops before `display` starts leaves on the screen, pixel
+/// by pixel, what it wrote to the serial port since the boot screen started,
+/// more than the screen has rows for.
+fn shows_the_boot_log_until_the_kernel_stops(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "fault=null-deref\n")?;
+    let mut session = boot(esp, 128)?;
+    session.expect("adkos: exception page-fault")?;
+    session.settle()?;
+    let screen = session.screen()?;
+    let (width, height) = screen.size();
+    let lines = session.after("adkos: table zone=");
+    if lines.len() * adkos_console::HEIGHT <= height {
+        return Err(format!("{} lines do not fill the screen", lines.len()).into());
+    }
+    let mut expected = BTreeMap::new();
+    let mut pixel = |x, y, color| {
+        expected.insert((x, y), color);
+    };
+    let mut log = BootLog::new(width, height).ok_or("the screen is too small")?;
+    log.clear(&mut pixel);
+    for line in lines {
+        log.write(line.as_bytes(), &mut pixel);
+        log.write(b"\n", &mut pixel);
+    }
+    match expected
+        .iter()
+        .find(|&(&(x, y), &color)| screen.rgb(x, y) != Some(color))
+    {
+        Some((at, _)) => Err(format!("pixel {at:?} of the boot log is wrong").into()),
+        None => Ok(()),
+    }
 }
 
 /// Two USB controllers are each driven, and keys typed on a keyboard on the
