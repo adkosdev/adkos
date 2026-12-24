@@ -27,6 +27,10 @@ impl<L: Locks> System<L> {
             return Err(Error::NoMemory);
         };
         let Some(other) = self.grant(call.id, second, rights) else {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "it was granted just above, so it closes"
+            )]
             let _ = self.close(call, one);
             return Err(Error::NoMemory);
         };

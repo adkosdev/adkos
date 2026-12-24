@@ -24,6 +24,7 @@
               plain operators call nothing"
 )]
 
+use adkos_kernel::{logged, say};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -375,15 +376,19 @@ pub fn self_test(out: &mut impl Write) -> bool {
         ("global-overflow", global),
         ("freed-frame", frame),
     ];
-    let _ = write!(
+    logged(write!(
         out,
         "adkos: kasan on shadow={} KiB",
         SHADOW_PAGES.load(Ordering::Relaxed) * 4
-    );
+    ));
     for (name, ok) in checks {
-        let _ = write!(out, " {name}={}", if ok { "caught" } else { "missed" });
+        logged(write!(
+            out,
+            " {name}={}",
+            if ok { "caught" } else { "missed" }
+        ));
     }
-    let _ = writeln!(out);
+    say!(out);
     checks.iter().all(|(_, ok)| *ok)
 }
 

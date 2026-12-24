@@ -1,7 +1,6 @@
 //! Attack: pending AUD-4, the boot split from the self-test, then host tests
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
-#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -13,6 +12,7 @@ pub mod cores;
 pub mod cpu_time;
 pub mod lock;
 mod lock_times;
+mod log;
 mod memory;
 pub mod pci;
 pub mod process;
@@ -39,6 +39,7 @@ use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 use adkos_report::records;
 use lock::Locks;
 pub use lock_times::{LockCycles, LockTimes};
+pub use log::logged;
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary, wipe_stack};
 use terminal::KEYBOARD_LINE;
 pub use zones::{FreeFrames, Plan, Use, ZONE_MAPS, Zones};
@@ -821,7 +822,7 @@ fn drivable(
     for (id, _, pci) in &off {
         pci::allow_dma(platform, pci, false);
         let (name, address) = (driver(*id, pci), Address(pci));
-        let _ = writeln!(platform, "adkos: driver {name} for {address} off");
+        say!(platform, "adkos: driver {name} for {address} off");
     }
     (kept, 0, net)
 }
@@ -1033,10 +1034,10 @@ fn start_drivers(
     arguments.extend(hardware.iter().map(|entry| (entry.0, driver(entry.0))));
     arguments.push((SELFTEST, selftest_argument(usb.len(), tpm.ok())));
     let free = platform.free_frames().kib();
-    let _ = writeln!(platform, "adkos: memory free={free} KiB before drivers");
+    say!(platform, "adkos: memory free={free} KiB before drivers");
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     if display.is_some() {
-        let _ = writeln!(platform, "adkos: driver display process={DISPLAY}");
+        say!(platform, "adkos: driver display process={DISPLAY}");
     }
     Ok(summary(
         display.is_some(),
@@ -1098,7 +1099,7 @@ fn grant_hardware<L: Locks>(
 fn log_functions(platform: &mut impl Platform, functions: &[process::Pci]) {
     for pci in functions {
         let (at, vendor, id, class) = (Address(pci), pci.vendor, pci.id, pci::class(platform, pci));
-        let _ = writeln!(
+        say!(
             platform,
             "adkos: pci {at} {vendor:04x}:{id:04x} class={class:06x}"
         );
@@ -1271,7 +1272,7 @@ fn claims(
             .ok_or(tpm::Missing::Refused("registers"))
     });
     if clear != tpm {
-        let _ = writeln!(platform, "{}", tpm::Line(&clear));
+        say!(platform, "{}", tpm::Line(&clear));
     }
     reserved.extend(chipset);
     if let Ok(tpm) = clear {
@@ -1297,11 +1298,7 @@ fn claim_registers(
         return Some(process::Object::Registers { base, size });
     }
     pci::allow_dma(platform, pci, false);
-    let _ = writeln!(
-        platform,
-        "adkos: registers refused for {:02x}:{:02x}.{}",
-        pci.bus, pci.device, pci.function
-    );
+    say!(platform, "adkos: registers refused for {}", Address(pci));
     None
 }
 
@@ -1465,7 +1462,7 @@ fn protect(
         let own_domain = platform.isolate(pci) && trusted && !platform.bypasses_iommu(pci);
         isolated = isolated.saturating_add(usize::from(own_domain));
         let (name, address, alone) = (driver(*id, pci), Address(pci), yes(own_domain));
-        let _ = writeln!(
+        say!(
             platform,
             "adkos: driver {name} for {address} process={id} isolated={alone}"
         );
@@ -1473,10 +1470,10 @@ fn protect(
         pci::allow_dma(platform, pci, allowed);
         if allowed && platform.only_relaxed(pci) {
             let device = records::Function::new(pci.bus, pci.device, pci.function);
-            let _ = writeln!(platform, "{}", records::DmaOnlyInTestMode { device });
+            say!(platform, "{}", records::DmaOnlyInTestMode { device });
         }
         if !allowed {
-            let _ = writeln!(platform, "adkos: dma refused for {address}");
+            say!(platform, "adkos: dma refused for {address}");
         }
     }
     let mut interrupts: Vec<_> = hardware
@@ -1508,7 +1505,7 @@ fn claim_probe<'a>(
     {
         return Some((pci, base));
     }
-    let _ = writeln!(platform, "adkos: iommu probe unavailable: no registers");
+    say!(platform, "adkos: iommu probe unavailable: no registers");
     None
 }
 
@@ -1525,7 +1522,7 @@ fn is_dma_probe(pci: &process::Pci) -> bool {
 /// nothing to trust and the mode's own rules apply.
 fn probe_isolation(platform: &mut impl Platform, pci: &process::Pci, base: u64) -> bool {
     let Some((allowed, blocked)) = platform.probe_isolation(pci, base) else {
-        let _ = writeln!(platform, "adkos: iommu probe unavailable: no domain");
+        say!(platform, "adkos: iommu probe unavailable: no domain");
         if !platform.iommu().0 {
             return true;
         }
@@ -1535,7 +1532,7 @@ fn probe_isolation(platform: &mut impl Platform, pci: &process::Pci, base: u64) 
     if !blocked {
         platform.distrust_iommu();
     }
-    let _ = writeln!(
+    say!(
         platform,
         "adkos: iommu mapped dma={} stray dma blocked={}",
         yes(allowed),
@@ -1639,11 +1636,11 @@ fn check_user(
     let files = adkos_initrd::files(initrd)
         .collect::<Result<Vec<_>, _>>()
         .map_err(UserCheckError::Initrd)?;
-    let _ = write!(platform, "adkos: initrd files={}", files.len());
+    logged(write!(platform, "adkos: initrd files={}", files.len()));
     for file in &files {
-        let _ = write!(platform, " {}={}", file.name, file.data.len());
+        logged(write!(platform, " {}={}", file.name, file.data.len()));
     }
-    let _ = writeln!(platform);
+    say!(platform);
     let images = images(initrd, PROCESSES)?;
     let ids: Vec<u32> = PROCESSES.iter().map(|&(id, ..)| id).collect();
     let free = platform.free_frames();
@@ -1759,12 +1756,12 @@ fn run_user(
     }
     let runs: Vec<UserRun> = runs.into_iter().flatten().collect();
     for ((id, _, _, expected), run) in processes.iter().zip(&runs) {
-        let _ = write!(
+        logged(write!(
             platform,
             "adkos: process {id} code={:#x} stack={:#x} ",
             run.code, run.stack
-        );
-        let _ = match run.outcome {
+        ));
+        logged(match run.outcome {
             Some(UserOutcome::Exited(code)) => writeln!(platform, "exited code={code}"),
             Some(UserOutcome::Killed {
                 fault,
@@ -1778,7 +1775,7 @@ fn run_user(
                 writeln!(platform, "killed {fault} code={code:#x}")
             }
             None => writeln!(platform, "not loaded"),
-        };
+        });
         if !expected.matches(run) {
             return Err(UserCheckError::Unexpected(*id, run.outcome));
         }
@@ -3620,7 +3617,7 @@ mod tests {
             install_mode: Some(adkos_bootinfo::STRICT),
             serial: None,
         };
-        let _ = start_drivers(&mut platform, &boot, Mode::SelfTest);
+        start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap_err();
         assert!(platform.console.contains("adkos: pci 00:03.0 1022:1485"));
         assert!(
             platform

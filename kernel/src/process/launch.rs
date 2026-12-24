@@ -291,6 +291,10 @@ impl<L: Locks> System<L> {
         granted: [Option<u64>; 2],
     ) {
         for handle in granted.into_iter().flatten() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "it was granted just before, so it closes"
+            )]
             let _ = self.close(call, handle);
         }
         if let Some((caller, child)) = self.processes.pair_mut(call.id, id) {
