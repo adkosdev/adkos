@@ -466,8 +466,8 @@ fn dependency_checks() -> Result {
 }
 
 /// Runs the host unit tests, the kernel's again as built for the boot
-/// scenarios, and those that look at the stack a call left again as built for
-/// an image, so that what those builds change is tested too.
+/// scenarios, and those that look at the stack a call left again in release
+/// with the software ciphers of an image, so that what those builds change is tested too.
 fn host_tests() -> Result {
     let mut host = build::cargo();
     host.arg("test").args(
