@@ -163,6 +163,13 @@ impl Virtio {
 const FIRST_UART: (u16, u8) = (0x3f8, 4);
 const SECOND_UART: (u16, u8) = (0x2f8, 3);
 
+/// How a machine has its other disk.
+#[derive(Debug, Clone, Copy)]
+enum Attached {
+    Virtio,
+    Usb,
+}
+
 #[derive(Debug, Clone)]
 pub struct Machine {
     esp: PathBuf,
@@ -183,7 +190,7 @@ pub struct Machine {
     /// new variable store.
     secure_boot: bool,
     /// A second disk the machine has besides the one it boots.
-    other_disk: Option<PathBuf>,
+    other_disk: Option<(PathBuf, Attached)>,
     /// An error the scratch disk returns, as QEMU's `blkdebug` serves it.
     disk_error: Option<DiskError>,
     /// The I/O port and PC-AT line of the UART the session reads, which the
@@ -362,7 +369,16 @@ impl Machine {
     /// as well as the disk the machine boots.
     pub fn other_disk(self, path: PathBuf) -> Self {
         Self {
-            other_disk: Some(path),
+            other_disk: Some((path, Attached::Virtio)),
+            ..self
+        }
+    }
+
+    /// Attaches the disk image at `path` as a USB stick, as well as the disk
+    /// the machine boots.
+    pub fn stick(self, path: PathBuf) -> Self {
+        Self {
+            other_disk: Some((path, Attached::Usb)),
             ..self
         }
     }
@@ -560,17 +576,29 @@ impl Machine {
     }
 
     fn other_drive(&self) -> Vec<String> {
-        self.other_disk.as_ref().map_or(Vec::new(), |path| {
-            vec![
-                "-drive".to_owned(),
-                format!("if=none,id=other,format=raw,file={}", escape(path)),
-                "-device".to_owned(),
-                format!(
-                    "virtio-blk-pci,drive=other,serial=target01,{}",
-                    self.virtio.properties()
-                ),
-            ]
-        })
+        let Some((path, attached)) = &self.other_disk else {
+            return Vec::new();
+        };
+        let mut options = vec![
+            "-drive".to_owned(),
+            format!("if=none,id=other,format=raw,file={}", escape(path)),
+        ];
+        let devices = match attached {
+            Attached::Usb => vec![
+                "qemu-xhci,id=stick".to_owned(),
+                "usb-storage,drive=other,bus=stick.0".to_owned(),
+            ],
+            Attached::Virtio => vec![format!(
+                "virtio-blk-pci,drive=other,serial=target01,{}",
+                self.virtio.properties()
+            )],
+        };
+        options.extend(
+            devices
+                .into_iter()
+                .flat_map(|device| ["-device".to_owned(), device]),
+        );
+        options
     }
 
     /// The ESP drive the firmware boots from first, unless the installed
@@ -1101,6 +1129,12 @@ impl Screen {
         (depth == 255 && pixels.len() == width * height * 3).then_some(Self { width, pixels })
     }
 
+    /// The width and height in pixels.
+    pub fn size(&self) -> (usize, usize) {
+        let row = (self.width * 3).max(1);
+        (self.width, self.pixels.len() / row)
+    }
+
     /// The color of pixel `x`, `y` as `0xRRGGBB`, if the screen has it.
     pub fn rgb(&self, x: usize, y: usize) -> Option<u32> {
         let start = (y * self.width + x) * 3;
@@ -1534,6 +1568,15 @@ impl Session {
             thread::sleep(SCREEN_POLL);
         }
         Err(format!("no screen dump at {}", path.display()).into())
+    }
+
+    /// Every line seen so far after the first that contains `pattern`.
+    pub fn after(&self, pattern: &str) -> &[String] {
+        let first = self
+            .transcript
+            .iter()
+            .position(|line| line.contains(pattern));
+        first.map_or(&[], |first| &self.transcript[first + 1..])
     }
 
     pub fn saw(&self, pattern: &str) -> Option<&String> {

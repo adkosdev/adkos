@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
@@ -11,8 +12,10 @@ use std::{env, fmt, fs};
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::ek::Issuer;
+use crate::firmware_keys;
 use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
+use adkos_console::BootLog;
 use adkos_gpt::Slot;
 
 pub const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
@@ -303,6 +306,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "shows_every_check_in_selftest",
         shows_every_check_in_selftest,
+    ),
+    (
+        "shows_the_boot_log_until_the_kernel_stops",
+        shows_the_boot_log_until_the_kernel_stops,
     ),
     ("stack_overflow_hits_the_guard_page", |esp| {
         faults(esp, "stack-overflow", &["exception double-fault"])
@@ -2136,6 +2143,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, &display, &lines)?;
+    leaves_the_framebuffer_to_display(session)?;
     runs_programs(session)
 }
 
@@ -3180,6 +3188,38 @@ fn shows(session: &Session, display: &Display, lines: &[&str]) -> Result {
     Err(format!("the screen does not show {lines:?}").into())
 }
 
+/// A kernel that stops before it starts any program leaves on the screen,
+/// pixel by pixel, what it wrote to the serial port since the boot screen
+/// started.
+fn shows_the_boot_log_until_the_kernel_stops(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-cpu", UNPROTECTED_CPU)
+        .boot()?;
+    session.expect("adkos: stopped: programs could read the kernel through")?;
+    let (width, height) = session.screen()?.size();
+    let mut expected = BTreeMap::new();
+    let mut pixel = |x, y, color| {
+        expected.insert((x, y), color);
+    };
+    let mut log = BootLog::new(width, height).ok_or("the screen is too small")?;
+    log.clear(&mut pixel);
+    for line in session.after("adkos: table zone=") {
+        log.write(line.as_bytes(), &mut pixel);
+        log.write(b"\n", &mut pixel);
+    }
+    for _ in 0..SCREEN_ATTEMPTS {
+        let screen = session.screen()?;
+        if expected
+            .iter()
+            .all(|(&(x, y), &color)| screen.rgb(x, y) == Some(color))
+        {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    Err("the screen does not show the boot log".into())
+}
+
 /// Two USB controllers are each driven, and keys typed on a keyboard on the
 /// second reach the shell.
 fn types_on_a_usb_keyboard(esp: &Path) -> Result {
@@ -3752,14 +3792,23 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 /// machine fits `strict` (and so not `no-iommu`, since it has an IOMMU),
 /// and the report names the TPM's interface, maker, lockout counter and
 /// banks, says that its EK certificate chains to a CA `users` trusts, and
-/// replays its event log.
+/// replays its event log. On a stick, each report says whether the loader
+/// (PCR 4) and the Secure Boot state (PCR 7) are those of the one before.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
     }
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
-    let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
+    let stick = esp.with_extension("stick.img");
+    fs::write(&stick, reports_stick()?)?;
+    let machine = || {
+        Machine::new(esp.to_path_buf())
+            .crb_tpm()
+            .stick(stick.clone())
+    };
+    let mut session = machine().boot()?;
     session.expect("adkos: process 19 says verdict strict=yes no-iommu=no unproven-tpm=yes")?;
+    session.expect("adkos: process 19 says report saved")?;
     session.expect("adkos: process 19 says [tpm]")?;
     for line in [
         "interface=crb",
@@ -3771,7 +3820,24 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
         "ek-chain=proven",
         "event-log=yes",
         "replay=matches",
+        "pcr4=first",
+        "pcr7=first",
     ] {
+        session.expect(&format!("adkos: process 19 says {line}"))?;
+    }
+    drop(session);
+    marks_the_report(machine(), "same")?;
+    let loader = esp.join(build::LOADER_PATH);
+    fs::write(&loader, with_another_timestamp(&fs::read(&loader)?)?)?;
+    build::sign_images_with(esp, &build::signing_seed()?)?;
+    marks_the_report(machine(), "changed")
+}
+
+/// Boots `machine` in test mode with a stick that has a report of it, whose
+/// loader is the `same` or `changed`.
+fn marks_the_report(machine: Machine, loader: &str) -> Result {
+    let mut session = machine.boot()?;
+    for line in ["report saved", &format!("pcr4={loader}"), "pcr7=same"] {
         session.expect(&format!("adkos: process 19 says {line}"))?;
     }
     Ok(())
@@ -4531,8 +4597,8 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 /// On OVMF's Secure Boot firmware in setup mode, the first boot stages the
 /// machine's key and says how to turn Secure Boot on, the second enrols it,
 /// the third runs the signed loader with Secure Boot on and gives no warning,
-/// nor does any later boot, and the loader without its signature is
-/// refused.
+/// nor does any later boot until the owner's keys are replaced, and the
+/// loader without its signature is refused.
 fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -4564,6 +4630,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     }
     runs_under_own_key(&mut fourth)?;
     drop(fourth);
+    warns_of_other_secure_boot_keys(machine().kept_disk(), &code)?;
     let disk = machine().disk();
     slots::refresh_esp(&disk, esp)?;
     let mut unsigned = machine().kept_disk().boot()?;
@@ -4576,6 +4643,26 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
 fn runs_under_own_key(session: &mut Session) -> Result {
     session.sees("adkos: process 18 says users secure boot on own key")?;
     session.reject("not safe from another loader")
+}
+
+/// With Secure Boot on under a `PK` and a `KEK` that are not the machine's,
+/// the signed loader still runs, but the TPM keeps the machine secret, the
+/// disk is not sealed to the new keys, and once the recovery `code` opens
+/// it `users` says so.
+fn warns_of_other_secure_boot_keys(machine: Machine, code: &str) -> Result {
+    firmware_keys::replace_owner_keys(&machine.variables())?;
+    let mut session = machine.boot()?;
+    session.expect("adkos: secure-boot on")?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.expect("adkos: process 9 says error: tpm changed, type the recovery code")?;
+    session.reject(RESEAL_PROMPT)?;
+    opens_the_disk(&mut session, code)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.sees(
+        "adkos: process 18 says secure boot on with keys other than adkos staged, \
+         not safe from another loader",
+    )?;
+    session.reject("users secure boot on own key")
 }
 
 /// On the first boot after enrolment, Secure Boot changed PCR 7, so the
@@ -5039,7 +5126,7 @@ fn shared_by_all(boots: &[[String; 3]]) -> Option<&String> {
 
 /// The code and stack of process 1 as the kernel reports them, keeping
 /// their `code=` and `stack=` prefixes, and the kernel's physical window as
-/// the QEMU monitor shows it, without the framebuffer, after checking that each of the three runs of
+/// the QEMU monitor shows it, after checking that each of the three runs of
 /// process 4, which the kernel restarts twice, had its own stack. The CPU
 /// must not need page table isolation, as the monitor reads the tables of
 /// whatever runs, and a user root then has no physical window.
@@ -5061,7 +5148,6 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
     let line = session.sees("adkos: process 1 code=")?;
     let tlb = session.monitor("info tlb")?;
     let window = physical_window(&tlb)?;
-    leaves_out_the_framebuffer(&tlb, window, &session.monitor("info pci")?)?;
     let window = format!("window={window:#x}");
     Ok([field(&line, "code=")?, field(&line, "stack=")?, window])
 }
@@ -5086,27 +5172,27 @@ fn physical_window(tlb: &str) -> Result<u64> {
         .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
 }
 
-/// The kernel maps the framebuffer, the first BAR of the display `info pci`
-/// lists, for its boot screen but none of those pages in the physical window
-/// at `window`.
-fn leaves_out_the_framebuffer(tlb: &str, window: u64, pci: &str) -> Result {
-    let hex = |text: &str| u64::from_str_radix(text.trim_start_matches("[0x"), 16).ok();
-    let bar = pci
+/// Once `display` drew on the framebuffer, the kernel maps none of the
+/// picture, which starts the first BAR of the display `info pci` lists: not
+/// in the physical window, nor for its boot screen any more.
+fn leaves_the_framebuffer_to_display(session: &Session) -> Result {
+    let pci = session.monitor("info pci")?;
+    let start = pci
         .split_once("VGA controller")
         .and_then(|(_, display)| display.split_once("BAR0: 32 bit prefetchable memory at 0x"))
-        .and_then(|(_, bar)| {
-            let (start, rest) = bar.split_once(' ')?;
-            Some(hex(start)?..=hex(rest.split_once(']')?.0)?)
-        })
+        .and_then(|(_, bar)| u64::from_str_radix(bar.split_once(' ')?.0, 16).ok())
         .ok_or("info pci lists no framebuffer")?;
-    let (windowed, shown): (Vec<_>, Vec<_>) = kernel_mappings(tlb)
-        .filter(|(_, physical)| bar.contains(physical))
-        .partition(|(address, physical)| *address == window + physical);
-    let last = shown.iter().map(|&(_, physical)| physical).max();
-    let last = last.ok_or("the boot screen maps no framebuffer")?;
-    match windowed.iter().find(|&&(_, physical)| physical <= last) {
+    let (width, height) = session.screen()?.size();
+    let picture = start..start + (width * height * 4) as u64;
+    let tlb = (0..SCREEN_ATTEMPTS)
+        .find_map(|_| {
+            let tlb = session.monitor("info tlb").ok()?;
+            physical_window(&tlb).is_ok().then_some(tlb)
+        })
+        .ok_or("info tlb never showed the kernel's page tables")?;
+    match kernel_mappings(&tlb).find(|(_, physical)| picture.contains(physical)) {
         Some((address, _)) => {
-            Err(format!("the window maps the framebuffer at {address:#x}").into())
+            Err(format!("the kernel maps the framebuffer at {address:#x}").into())
         }
         None => Ok(()),
     }

@@ -14,6 +14,7 @@ extern crate alloc;
 pub mod account;
 pub mod area;
 pub mod attempts;
+pub mod header;
 pub mod items;
 pub mod keyring;
 pub mod volume;
@@ -33,6 +34,7 @@ pub const OVERHEAD: usize = NONCE + KEY + TAG + NONCE + TAG;
 pub const COST: Cost = Cost {
     memory_kib: 4096,
     passes: 4,
+    lanes: 1,
 };
 const FILE_SALT: &[u8] = b"adkos file key";
 const CLASS_LABEL: &[u8] = b"adkos protection class";

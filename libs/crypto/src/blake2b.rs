@@ -26,16 +26,36 @@ pub fn blake2b(out: &mut [u8], parts: &[&[u8]]) {
     }
 }
 
+/// Writes the 32-byte `BLAKE2b` digest of the joined `parts` under `key`
+/// into `out`. The library frees its copy of the key without wiping it, so
+/// `key` must not be a secret.
+pub fn blake2b_keyed(out: &mut [u8; 32], key: &[u8; 32], parts: &[&[u8]]) {
+    if let Err(error) = keyed_digest(out, key, parts) {
+        refuse(&error);
+    }
+}
+
 /// `out` holds 1 to 64 bytes, so the digest length is valid.
 fn digest(out: &mut [u8], parts: &[&[u8]]) -> Result<(), Error> {
     let mut state = Blake2bBuilder::new_unkeyed().build_var_digest_len(out.len() as u8)?;
-    for part in parts {
-        for piece in part.chunks(PIECE) {
-            state.update(piece)?;
-        }
+    for piece in pieces(parts) {
+        state.update(piece)?;
     }
     state.finalize(out)?;
     Ok(())
+}
+
+fn keyed_digest(out: &mut [u8; 32], key: &[u8; 32], parts: &[&[u8]]) -> Result<(), Error> {
+    let mut state = Blake2bBuilder::new_keyed_const(key).build_var_digest_len(32)?;
+    for piece in pieces(parts) {
+        state.update(piece)?;
+    }
+    state.finalize(out)?;
+    Ok(())
+}
+
+fn pieces<'a>(parts: &'a [&'a [u8]]) -> impl Iterator<Item = &'a [u8]> {
+    parts.iter().flat_map(|part| part.chunks(PIECE))
 }
 
 /// The wrapper's errors cannot happen here: the digest length is 1 to 64,

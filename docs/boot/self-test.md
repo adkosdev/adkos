@@ -373,7 +373,11 @@ how far the boot got and why it stopped: a CPU refused for its microcode, a
 missing IOMMU, an exception or a panic. The framebuffer is mapped
 write-combining, as `display` maps it, and only written, since reading it is
 slow: past the last row, writing goes on at the top, and the row after the
-newest line is cleared as it starts. Drawing never waits: text that comes
+newest line is cleared as it starts (`BootLog` in `libs/console`, whose host
+tests check it on small screens; the scenario
+`shows_the_boot_log_until_the_kernel_stops` compares every pixel with the
+serial port's lines). The kernel's mapping goes away when a program takes the
+framebuffer. Drawing never waits: text that comes
 while the screen is being drawn, such as an exception's report, reaches only
 the serial port.
 

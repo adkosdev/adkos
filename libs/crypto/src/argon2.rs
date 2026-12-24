@@ -1,5 +1,4 @@
-//! Argon2id (RFC 9106), through `RustCrypto`'s `argon2`: one lane, version
-//! 0x13, no secret key and no associated data.
+//! Argon2id (RFC 9106), through `RustCrypto`'s `argon2`: version 0x13, no secret key and no associated data.
 //!
 //! Crypto: wraps argon2
 //!
@@ -14,21 +13,23 @@ use crate::{Secret, then_wiped};
 /// The shortest salt RFC 9106 takes.
 const MIN_SALT: usize = 8;
 
-/// More words of stack than Argon2id takes in any build; `tests/wiped_stack.rs`
-/// fails if it ever takes more.
+/// More words of stack than Argon2id takes in any build without a sanitizer;
+/// `tests/wiped_stack.rs` fails if it ever takes more.
 const STACK: usize = 2 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cost {
     pub memory_kib: u32,
     pub passes: u32,
+    /// The parts the memory is filled in, one after another.
+    pub lanes: u32,
 }
 
 /// Why [`argon2id`] stretched nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
-    /// A cost or length RFC 9106 does not take: no pass, less than 8 KiB of
-    /// memory, a salt shorter than 8 bytes, an output shorter than 4 bytes,
+    /// A cost or length RFC 9106 does not take: no pass or lane, less than 8 KiB
+    /// of memory a lane, a salt shorter than 8 bytes, an output shorter than 4 bytes,
     /// or a password, salt or output of 2^32 bytes or more.
     BadCost,
     /// The memory the cost asks for could not be had.
@@ -50,7 +51,7 @@ pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> Res
 }
 
 fn stretch(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> Result<(), Refused> {
-    let params = Params::new(cost.memory_kib, cost.passes, 1, Some(out.len()))
+    let params = Params::new(cost.memory_kib, cost.passes, cost.lanes, Some(out.len()))
         .map_err(|_| Refused::BadCost)?;
     if salt.len() < MIN_SALT {
         return Err(Refused::BadCost);
