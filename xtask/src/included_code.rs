@@ -4,6 +4,8 @@
 //! - the word `include`, so the `include` macro under any name or path;
 //! - assembly and link sections outside the architecture layers in `ARCH_LAYERS`, where each is
 //!   reviewed, so no text or bytes read from a file become code anywhere else;
+//! - the assembler's own `.include` and `.incbin` in any text, and the linker scripts' commands
+//!   in `LINKER_WORDS`, which read files that no compiler lists;
 //! - `path = ...` in an attribute, `cfg_attr` included, an attribute holding a macro's `$`
 //!   fragment, and a `$name[... = ...]` a macro may turn into one;
 //! - a crate target that is not a tracked `.rs` file, a procedural macro, any build script but
@@ -36,6 +38,12 @@ const ARCH_LAYERS: &[&str] = &[
 /// The words that assemble code or place bytes where code runs.
 const ARCH_WORDS: &[&str] = &["asm", "global_asm", "naked_asm", "link_section"];
 
+/// The assembler's directives that read another file.
+const ASSEMBLER_WORDS: &[&str] = &[".include", ".incbin"];
+
+/// The linker script commands that read or look for another file.
+const LINKER_WORDS: &[&str] = &["INCLUDE", "INPUT", "GROUP", "STARTUP", "SEARCH_DIR"];
+
 /// The workspaces whose crates cargo lists, each with its lock file.
 const WORKSPACES: &[&str] = &[".", "fuzz", "loom"];
 
@@ -55,6 +63,14 @@ pub fn check(texts: &[(String, String)]) -> Result {
                 .map(move |problem| format!("{path}: {problem}"))
         })
         .collect();
+    found.extend(
+        texts
+            .iter()
+            .filter(|(path, _)| has_extension(path, "ld"))
+            .flat_map(|(path, text)| {
+                linker_problems(text).map(move |word| format!("{path}: `{word}`"))
+            }),
+    );
     found.extend(crate_problems(texts)?);
     if found.is_empty() {
         Ok(())
@@ -86,9 +102,22 @@ impl Place {
 }
 
 fn is_rust_file(path: &str) -> bool {
+    has_extension(path, "rs")
+}
+
+fn has_extension(path: &str, extension: &str) -> bool {
     Path::new(path)
         .extension()
-        .is_some_and(|extension| extension == "rs")
+        .is_some_and(|found| found == extension)
+}
+
+/// The words of a linker script that read another file, comments included.
+fn linker_problems(script: &str) -> impl Iterator<Item = &'static str> {
+    LINKER_WORDS.iter().copied().filter(|command| {
+        script
+            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .any(|word| word == *command)
+    })
 }
 
 fn rust_problems(text: &str, place: Place) -> Vec<String> {
@@ -115,6 +144,11 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Vec<String>) {
                     found.extend(attribute_problem(group.stream(), place));
                 }
                 walk(group.stream(), place, found);
+            }
+            TokenTree::Literal(literal) if !place.is_tool => {
+                let text = literal.to_string();
+                let directive = ASSEMBLER_WORDS.iter().find(|word| text.contains(**word));
+                found.extend(directive.map(|word| format!("`{word}` in a text")));
             }
             TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
@@ -407,6 +441,19 @@ mod tests {
         assert!(problem(Some("a/build.rs"), &["custom-build"]));
         assert!(!problem(Some("core/build.rs"), &["custom-build"]));
         assert!(!problem(Some("a/src/lib.rs"), &["lib"]));
+    }
+
+    #[test]
+    fn an_assembler_or_a_linker_that_reads_a_file_is_refused() {
+        let arch = "core/src/arch/x86_64/entry.rs";
+        for directive in [".include", ".incbin"] {
+            let text = format!("fn a() {{ asm!(\"{directive} \\\"b.s\\\"\") }}");
+            assert_eq!(rust_problems(&text, Place::of(arch)).len(), 1, "{text}");
+        }
+        let problems = |script| linker_problems(script).collect::<Vec<_>>();
+        assert_eq!(problems("SECTIONS { INCLUDE a.ld }"), ["INCLUDE"]);
+        assert_eq!(problems("INPUT(a.o)\nGROUP(b.a)"), ["INPUT", "GROUP"]);
+        assert!(problems("SECTIONS { .text : { *(.INCLUDED_IN) } }").is_empty());
     }
 
     #[test]
