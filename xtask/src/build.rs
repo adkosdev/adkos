@@ -429,8 +429,9 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
 /// directory, the paths of the checkout and of Cargo's home are rewritten to
 /// `/adkos` and `/cargo`, and the loader is linked with no time stamp and no
 /// debug file. It refuses to build from a checkout with changes, outside
-/// git, or under a Cargo configuration from outside the checkout. Returns the
-/// paths of the payload's files, relative to it.
+/// git, under a Cargo configuration from outside the checkout, or with a
+/// compiler other than the pinned one. Returns the paths of the payload's
+/// files, relative to it.
 pub fn payload(root_public: &Path, payload: &Path) -> Result<Vec<&'static str>> {
     if !matches!(commit(), Some((_, "clean"))) {
         return Err("a release builds from a git checkout with no changes to tracked files".into());
@@ -554,25 +555,61 @@ fn remapped_paths(cargo_home: &Path) -> Result<Vec<String>> {
         .collect()
 }
 
-/// The pinned toolchain's sysroot and the commit its `rustc` was built from.
+/// The commit that the `rustc` of the release `rust-toolchain.toml` pins was
+/// built from, as `rustc -vV` prints it; it changes with that file. A
+/// compiler with the same version number, such as a distribution's or one
+/// linked into rustup, can build other bytes.
+const RUSTC_COMMIT: &str = "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf";
+
+/// The pinned toolchain's sysroot and the commit its `rustc` was built from;
+/// fails if the `rustc` that Cargo would run is another one.
 fn toolchain() -> Result<(PathBuf, String)> {
-    let rustc = |argument: &str| -> Result<String> {
-        let output = Command::new("rustc")
-            .current_dir(workspace())
-            .args(argument.split(' '))
-            .output()?;
-        if !output.status.success() {
-            return Err(format!("rustc {argument} failed with {}", output.status).into());
-        }
-        Ok(String::from_utf8(output.stdout)?)
-    };
     let sysroot = PathBuf::from(rustc("--print sysroot")?.trim());
-    let commit = rustc("-vV")?
+    let commit = pinned_commit(&rustc("-vV")?)?.to_owned();
+    Ok((sysroot, commit))
+}
+
+/// What `rustc` prints when run in the workspace with `arguments`.
+fn rustc(arguments: &str) -> Result<String> {
+    let output = Command::new("rustc")
+        .current_dir(workspace())
+        .args(arguments.split(' '))
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("rustc {arguments} failed with {}", output.status).into());
+    }
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+/// The commit in `version`, the output of `rustc -vV`, if it is
+/// [`RUSTC_COMMIT`].
+fn pinned_commit(version: &str) -> Result<&str> {
+    let commit = version
         .lines()
         .find_map(|line| line.strip_prefix("commit-hash: "))
-        .ok_or("rustc -vV names no commit")?
-        .to_owned();
-    Ok((sysroot, commit))
+        .ok_or("rustc -vV names no commit")?;
+    if commit != RUSTC_COMMIT {
+        return Err(format!(
+            "rustc was built from commit {commit}, not {RUSTC_COMMIT}, the release \
+             rust-toolchain.toml pins; if that file changed, update RUSTC_COMMIT in \
+             xtask/src/build.rs"
+        )
+        .into());
+    }
+    Ok(commit)
+}
+
+#[test]
+fn the_pinned_toolchain_is_the_commit_a_release_needs() {
+    pinned_commit(&rustc("-vV").unwrap()).unwrap();
+}
+
+#[test]
+fn a_rustc_from_another_commit_builds_no_release() {
+    let version = |commit: &str| format!("rustc 1.0.0\nbinary: rustc\ncommit-hash: {commit}\n");
+    assert!(pinned_commit(&version(RUSTC_COMMIT)).is_ok());
+    assert!(pinned_commit(&version("unknown")).is_err());
+    assert!(pinned_commit("rustc 1.0.0\n").is_err());
 }
 
 /// `values` as a TOML array of strings, for Cargo's `--config`.
