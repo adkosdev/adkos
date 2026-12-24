@@ -82,7 +82,7 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Messages one sender keeps queued in one direction of a channel | `kernel/src/process.rs::CHANNEL_DEPTH` | `kernel/src/process/tests/extreme.rs::a_channel_flooded_ten_times_over_its_depth_fails_cleanly_and_recovers`, `kernel/src/process/tests/extreme.rs::a_sender_with_an_unbounded_quota_still_queues_only_the_channel_depth`, `kernel/src/process/tests/extreme.rs::extreme_millions_of_floods_never_grow_a_channel` |
+| Messages one sender keeps queued in one direction of a channel | `libs/abi/src/lib.rs::CHANNEL_DEPTH` | `kernel/src/process/tests/extreme.rs::a_channel_flooded_ten_times_over_its_depth_fails_cleanly_and_recovers`, `kernel/src/process/tests/extreme.rs::a_sender_with_an_unbounded_quota_still_queues_only_the_channel_depth`, `kernel/src/process/tests/extreme.rs::extreme_millions_of_floods_never_grow_a_channel` |
 | Bytes of one message, header included | `libs/abi/src/lib.rs::MAX_MESSAGE` | `kernel/src/process/tests/extreme.rs::messages_far_over_the_largest_are_refused_without_charge` |
 | Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | `libs/wire/tests/limits.rs::a_message_fills_max_message_and_one_byte_more_is_refused`, `libs/wire/tests/limits.rs::a_message_ten_times_max_message_is_refused_and_decodes_as_nothing` |
 | Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | `libs/wire/tests/limits.rs::a_message_carries_max_handles_and_ten_times_over_is_refused`, `libs/wire/tests/limits.rs::a_handle_past_max_handles_writes_nothing`, `libs/wire/tests/limits.rs::decoders_refuse_ten_times_max_handles_and_indices_of_u32_max` |

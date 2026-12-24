@@ -6,6 +6,15 @@
 pub const VERSION: u64 = 26;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
+/// The most messages one sender keeps queued in one direction of a
+/// channel. A peer that reads slowly then holds at most this many of the
+/// sender's message quota, the sender's other channels keep working, and a
+/// sender that floods an end shared with others leaves them their own room.
+pub const CHANNEL_DEPTH: usize = 16;
+/// The messages each service the kernel starts may have sent and not yet
+/// received, over all its channels. One that answers programs serves few
+/// enough at once that those which read none leave it messages for the rest.
+pub const SERVICE_MESSAGES: usize = 256;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
 pub const MAX_ALLOCATION_PAGES: u64 = 1024;
