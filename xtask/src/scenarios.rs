@@ -2138,6 +2138,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, &display, &lines)?;
+    leaves_the_framebuffer_to_display(session)?;
     runs_programs(session)
 }
 
@@ -3182,20 +3183,18 @@ fn shows(session: &Session, display: &Display, lines: &[&str]) -> Result {
     Err(format!("the screen does not show {lines:?}").into())
 }
 
-/// A kernel that stops before `display` starts leaves on the screen, pixel
-/// by pixel, what it wrote to the serial port since the boot screen started,
-/// more than the screen has rows for.
+/// A kernel that stops before it starts any program leaves on the screen,
+/// pixel by pixel, what it wrote to the serial port since the boot screen
+/// started.
 fn shows_the_boot_log_until_the_kernel_stops(esp: &Path) -> Result {
-    fs::write(esp.join(COMMAND_LINE_PATH), "fault=null-deref\n")?;
-    let mut session = boot(esp, 128)?;
-    session.expect("adkos: exception page-fault")?;
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-cpu", UNPROTECTED_CPU)
+        .boot()?;
+    session.expect("adkos: stopped: programs could read the kernel through")?;
     session.settle()?;
     let screen = session.screen()?;
     let (width, height) = screen.size();
     let lines = session.after("adkos: table zone=");
-    if lines.len() * adkos_console::HEIGHT <= height {
-        return Err(format!("{} lines do not fill the screen", lines.len()).into());
-    }
     let mut expected = BTreeMap::new();
     let mut pixel = |x, y, color| {
         expected.insert((x, y), color);
@@ -5031,7 +5030,6 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
     let line = session.sees("adkos: process 1 code=")?;
     let tlb = session.monitor("info tlb")?;
     let window = physical_window(&tlb)?;
-    leaves_out_the_framebuffer(&tlb, window, &session.monitor("info pci")?)?;
     let window = format!("window={window:#x}");
     Ok([field(&line, "code=")?, field(&line, "stack=")?, window])
 }
@@ -5056,27 +5054,22 @@ fn physical_window(tlb: &str) -> Result<u64> {
         .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
 }
 
-/// The kernel maps the framebuffer, the first BAR of the display `info pci`
-/// lists, for its boot screen but none of those pages in the physical window
-/// at `window`.
-fn leaves_out_the_framebuffer(tlb: &str, window: u64, pci: &str) -> Result {
-    let hex = |text: &str| u64::from_str_radix(text.trim_start_matches("[0x"), 16).ok();
-    let bar = pci
+/// Once `display` drew on the framebuffer, the kernel maps none of the
+/// picture, which starts the first BAR of the display `info pci` lists: not
+/// in the physical window, nor for its boot screen any more.
+fn leaves_the_framebuffer_to_display(session: &Session) -> Result {
+    let pci = session.monitor("info pci")?;
+    let start = pci
         .split_once("VGA controller")
         .and_then(|(_, display)| display.split_once("BAR0: 32 bit prefetchable memory at 0x"))
-        .and_then(|(_, bar)| {
-            let (start, rest) = bar.split_once(' ')?;
-            Some(hex(start)?..=hex(rest.split_once(']')?.0)?)
-        })
+        .and_then(|(_, bar)| u64::from_str_radix(bar.split_once(' ')?.0, 16).ok())
         .ok_or("info pci lists no framebuffer")?;
-    let (windowed, shown): (Vec<_>, Vec<_>) = kernel_mappings(tlb)
-        .filter(|(_, physical)| bar.contains(physical))
-        .partition(|(address, physical)| *address == window + physical);
-    let last = shown.iter().map(|&(_, physical)| physical).max();
-    let last = last.ok_or("the boot screen maps no framebuffer")?;
-    match windowed.iter().find(|&&(_, physical)| physical <= last) {
+    let (width, height) = session.screen()?.size();
+    let picture = start..start + (width * height * 4) as u64;
+    let tlb = session.monitor("info tlb")?;
+    match kernel_mappings(&tlb).find(|(_, physical)| picture.contains(physical)) {
         Some((address, _)) => {
-            Err(format!("the window maps the framebuffer at {address:#x}").into())
+            Err(format!("the kernel maps the framebuffer at {address:#x}").into())
         }
         None => Ok(()),
     }

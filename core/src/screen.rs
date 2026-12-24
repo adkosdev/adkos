@@ -67,11 +67,11 @@ pub fn start(display: &Display, window: u64, mut map: impl FnMut(u64, u64) -> bo
 /// framebuffer, which a program now owns, and drops the kernel's mapping
 /// with `unmap`, which unmaps one page.
 pub fn release(physical: u64, size: u64, mut unmap: impl FnMut(u64) -> bool) {
-    let mut screen = SCREEN.lock();
-    if let Some(Screen { window, .. }) = screen.take_if(|screen| {
+    let taken = SCREEN.lock().take_if(|screen| {
         physical < screen.window.base.saturating_add(screen.window.bytes)
             && screen.window.base < physical.saturating_add(size)
-    }) {
+    });
+    if let Some(Screen { window, .. }) = taken {
         for (address, _) in window.pages() {
             unmap(address);
         }
@@ -114,7 +114,7 @@ impl Window {
             .saturating_add(x)
             .saturating_mul(4);
         let address = (self.address as usize).saturating_add(offset);
-        // SAFETY: `BootLog` draws only inside the width and height of the mapped framebuffer, and `stride` covers each row.
+        // SAFETY: `BootLog` draws only inside the width and height of the mapped framebuffer, `stride` covers each row, and a window is only drawn on before `release` takes it out of `SCREEN` and unmaps it.
         unsafe { core::ptr::with_exposed_provenance_mut::<u32>(address).write_volatile(value) };
     }
 }
