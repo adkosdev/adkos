@@ -61,9 +61,10 @@ impl CallQueue {
     }
 
     /// Runs the calls submitted, in order, until none is left, the completion
-    /// queue is full or a call stops the program. Each call takes one of the
-    /// completion queue's slots, so no header can make it run more than
-    /// [`queue::SLOTS`].
+    /// queue is full, or a call yields, blocks, ends the program or cannot be
+    /// read or answered. Each call it goes on after has taken a slot of the
+    /// completion queue, so no header can make it run more than
+    /// [`queue::SLOTS`] calls.
     fn submit<U: UserAccess>(
         self,
         user: &mut U,

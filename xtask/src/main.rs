@@ -1299,11 +1299,11 @@ fn extreme_passed(report: &str) -> usize {
 /// that what is read afterwards is this run's. A failure names the mutants no
 /// test caught. A pattern that leaves out a mutant that is gone fails first.
 fn mutants(options: &[String]) -> Result {
-    mutant_exclusions::check()?;
     let output = mutants_output();
     if output.exists() {
         std::fs::remove_dir_all(&output)?;
     }
+    mutant_exclusions::check()?;
     let mut command = build::cargo_with_capped_heap();
     command
         .env("NEXTEST_PROFILE", "mutants")

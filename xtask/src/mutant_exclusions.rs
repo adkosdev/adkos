@@ -1,10 +1,11 @@
 //! `.cargo/mutants.toml` leaves out mutants that no test can catch, each by a
-//! pattern that names the file, the column and the function. Moving or
-//! renaming the code leaves such a pattern without a mutant, and the mutant it
+//! pattern that names the file, the column and the function. Renaming one of
+//! them or editing the line leaves such a pattern without a mutant, and the mutant it
 //! left out alive. A pull request tests only the mutants on the lines it
 //! changes, so without this check a renamed function would show only at
 //! night. It runs before every run of the mutants and fails while a pattern
-//! matches none of the workspace.
+//! matches none of the workspace. Not seen: a pattern with several columns
+//! of which only some still match, and one whose mutant tests now catch.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -16,6 +17,7 @@ pub fn check() -> Result {
     let listed = Command::new("cargo")
         .current_dir(build::workspace())
         .args(["mutants", "--list", "--no-config", "--workspace"])
+        .args(["--colors", "never"])
         .output()?;
     if !listed.status.success() {
         let error = String::from_utf8_lossy(&listed.stderr);
@@ -65,6 +67,8 @@ fn stale(patterns: &[String], mutants: &str) -> Result<Vec<String>> {
 /// Whether `pattern` matches a line of `mutants`, by `grep`, which spells
 /// the two classes the list uses, `\d` and `\S`, in another way. A class
 /// it does not know leaves the pattern without a match, and the check fails.
+/// `grep` ends without reading its input when it cannot read the pattern, so
+/// only how it ended counts.
 fn matches(pattern: &str, mutants: &str) -> Result<bool> {
     let pattern = pattern
         .replace(r"\d", "[0-9]")
@@ -75,7 +79,7 @@ fn matches(pattern: &str, mutants: &str) -> Result<bool> {
         .stdout(Stdio::null())
         .spawn()?;
     if let Some(mut input) = grep.stdin.take() {
-        input.write_all(mutants.as_bytes())?;
+        let _ = input.write_all(mutants.as_bytes());
     }
     match grep.wait()?.code() {
         Some(0) => Ok(true),
@@ -116,7 +120,9 @@ other = []
     fn a_config_without_the_list_or_with_a_broken_pattern_fails() {
         assert!(patterns("examine_globs = [\n]\n").is_err());
         assert!(patterns("exclude_re = [\n    'literal',\n]\n").is_err());
-        assert!(stale(&["(".into()], "").is_err());
+        let long = "a line\n".repeat(100_000);
+        let error = stale(&["(".into()], &long).unwrap_err().to_string();
+        assert!(error.starts_with("grep cannot read"), "{error}");
     }
 
     #[test]
