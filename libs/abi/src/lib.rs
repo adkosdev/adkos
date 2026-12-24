@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 26;
+pub const VERSION: u64 = 27;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
@@ -364,6 +364,10 @@ pub mod map {
     pub const REGISTERS: u64 = 2;
     pub const DMA: u64 = 3;
     pub const MEMORY: u64 = 4;
+    /// Shared memory a peer lent, to read and write for as long as it stays
+    /// mapped: a handle without the write right, or that expires, is
+    /// `AccessDenied`, as using that mapping would later end the caller.
+    pub const LENT: u64 = 5;
 }
 
 pub mod display {
