@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub const VERSION: u64 = 26;
-pub const MAX_SHARED_PAGES: u64 = 256;
+pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;

@@ -111,7 +111,10 @@ which replaced `adkos-crypt4` and `adkos-slots-1`.
   only then used. The reader then rewrites the
   other copy from it, so a removed slot does not stay on the disk. A power
   loss leaves the older copy or the newer one, whole. A writer refuses a
-  generation it cannot raise.
+  generation it cannot raise. When the disk refuses the first write, the other
+  copy stays as it was and the volume opens with it, without what the new
+  header changed; when it refuses only the second, or the zeros, the volume
+  opens and the console says that an old copy is left.
 - **Put back by hand.** The superblock records the lowest header generation
   it accepts ([the superblock](volume/adkfs.md#the-superblock)), raised after
   each change of the header is flushed. A header below it is older than its
@@ -139,10 +142,10 @@ which replaced `adkos-crypt4` and `adkos-slots-1`.
   and its first epoch, flushes, and writes both copies with state 0, A first,
   before the volume is first used. A power loss at any step leaves the mark or
   a header in state 1 or 0. A
-  disk found in state 1 holds no data yet, so `files` offers to start the
-  setup again, after the person confirms it on the trusted path: nothing can
-  prove that state before a slot opens, and whoever could forge it could also
-  erase the disk.
+  disk found in state 1 holds no data yet, so `files` says that a setup did
+  not finish and the disk is set up as a new one, which nobody does without
+  typing a name and a password for it: nothing can prove that state before a
+  slot opens, and whoever could forge it could also erase the disk.
 - **Re-encryption.** The key generation is zero until online re-encryption
   (item 10) uses it. How far it has gone is kept in the superblock, so that it
   moves in the same transaction as the blocks; the old volume key is then
@@ -199,8 +202,12 @@ the header must protect. Both start with the same 16 bytes:
 Kind 6 holds the hash of the PCR bank (a TPM algorithm id, big-endian as the
 TPM writes it) and the values of PCRs 4 and 7 in it; kind 7 the TPM's name of
 the key; kind 8 one byte, the mode's number, and none is there in `strict`;
-and kind 9 the `TPM2B_PRIVATE` and `TPM2B_PUBLIC` of the key, when the TPM
-does not keep it.
+and kind 9 the key itself, to load it when the TPM keeps no copy: the hash of
+its primary (a TPM algorithm id, 2 bytes) and that primary's AES key length in
+bits (2 bytes), the `TPM2B_PRIVATE` and `TPM2B_PUBLIC` of the key, and the TPM
+name of the primary behind its length (2 bytes), all big-endian as the TPM
+writes them. It names its own primary, and not that of kind 12, because the
+key stays when a reseal takes another bank.
 
 ### The body of a slot
 

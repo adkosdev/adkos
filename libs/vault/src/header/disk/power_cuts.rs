@@ -91,7 +91,9 @@ fn set_up(disk: &mut Cut) -> bool {
     let both = read([&finished, &first], u64::MAX).unwrap();
     let (other, repaired) = both.prove(&KEY).unwrap().repair().unwrap();
     assert_eq!(other, 1);
-    begin(disk, &first) && store(disk, place, &finished) && store(disk, other, repaired)
+    begin(disk, &first)
+        && store(disk, place, &finished) == Stored::Whole
+        && store(disk, other, repaired) == Stored::Whole
 }
 
 /// What a disk asks for: a setup (`None`), or the volume it holds.
@@ -117,9 +119,9 @@ fn asks(disk: &mut Cut) -> Option<Header> {
 fn earlier() -> Vec<u8> {
     let mut disk = Cut::whole();
     let mut old = header();
-    old.generation = 9;
+    (old.generation, old.state) = (9, State::Ready);
     let bytes = old.encode(&KEY).unwrap();
-    assert!(store(&mut disk, 0, &bytes) && store(&mut disk, 1, &bytes));
+    assert_eq!(store_both(&mut disk, 0, &bytes), Stored::Whole);
     disk.bytes
 }
 
@@ -241,32 +243,114 @@ fn a_disk_that_reads_nothing_holds_nothing_known() {
 fn only_a_header_that_fits_is_stored_in_a_copy() {
     let mut disk = Cut::whole();
     let most = vec![1; MAX_HEADER];
-    assert!(store(&mut disk, 1, &most));
+    assert_eq!(store(&mut disk, 1, &most), Stored::Whole);
     assert!(disk.bytes[2 * COPY - UNIT..].iter().all(|byte| *byte == 0));
     assert!(disk.bytes[..COPY].iter().all(|byte| *byte == 0xee));
-    assert!(!store(&mut disk, 0, &vec![1; MAX_HEADER + 1]));
-    assert!(!store(&mut disk, 0, &[]));
-    assert!(!store(&mut disk, 2, &[1]));
+    for (place, bytes) in [(0, &vec![1; MAX_HEADER + 1][..]), (0, &[]), (2, &[1])] {
+        assert_eq!(store(&mut disk, place, bytes), Stored::Failed);
+    }
     assert!(disk.bytes[..COPY].iter().all(|byte| *byte == 0xee));
 }
 
+/// A disk that refuses to write the units that hold these offsets.
+struct Worn {
+    disk: Cut,
+    refused: Vec<usize>,
+    flushes: bool,
+}
+
+impl Worn {
+    /// A volume whose disk then wears out.
+    fn new(refused: &[usize]) -> Self {
+        Self {
+            disk: Cut::new(earlier(), usize::MAX),
+            refused: refused.to_vec(),
+            flushes: true,
+        }
+    }
+}
+
+impl Disk for Worn {
+    fn read(&mut self, offset: u64, data: &mut [u8]) -> bool {
+        self.disk.read(offset, data)
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) -> bool {
+        let at = usize::try_from(offset).unwrap();
+        let hit = self
+            .refused
+            .iter()
+            .any(|bad| (at..at + data.len()).contains(bad));
+        !hit && self.disk.write(offset, data)
+    }
+
+    fn flush(&mut self) -> bool {
+        self.flushes
+    }
+}
+
 #[test]
-fn a_write_or_flush_the_disk_refuses_is_a_header_not_stored() {
-    /// Refuses the write at this offset, or the flush.
-    struct Refusing(Option<u64>);
-    impl Disk for Refusing {
-        fn read(&mut self, _: u64, _: &mut [u8]) -> bool {
-            true
-        }
-        fn write(&mut self, offset: u64, _: &[u8]) -> bool {
-            self.0 != Some(offset)
-        }
-        fn flush(&mut self) -> bool {
-            self.0.is_some()
-        }
+fn a_worn_block_never_costs_the_header_the_other_copy_holds() {
+    let mut changed = header();
+    (changed.generation, changed.state) = (10, State::Ready);
+    let bytes = changed.encode(&KEY).unwrap();
+    let last = COPY - UNIT;
+    for (refused, stored, generation) in [
+        (&[][..], Stored::Whole, 10),
+        (&[last], Stored::OldLeft, 10),
+        (&[COPY], Stored::OldLeft, 10),
+        (&[COPY + last], Stored::OldLeft, 10),
+        (&[last, COPY], Stored::OldLeft, 10),
+        (&[0], Stored::Failed, 9),
+        (&[2 * UNIT], Stored::Failed, 9),
+    ] {
+        let mut disk = Worn::new(refused);
+        assert_eq!(store_both(&mut disk, 0, &bytes), stored, "{refused:?}");
+        let found = asks(&mut disk.disk).unwrap();
+        assert_eq!(found.generation(), generation, "{refused:?}");
     }
-    assert!(store(&mut Refusing(Some(1)), 0, &[1]));
-    for refused in [Some(0), Some(4096), Some((1 << 20) - 4096), None] {
-        assert!(!store(&mut Refusing(refused), 0, &[1]), "{refused:?}");
-    }
+}
+
+#[test]
+fn a_refused_first_copy_leaves_the_other_untouched() {
+    let mut disk = Worn::new(&[COPY]);
+    let before = disk.disk.bytes[..COPY].to_vec();
+    assert_eq!(store_both(&mut disk, 1, &[1]), Stored::Failed);
+    assert!(disk.disk.bytes[..COPY] == before);
+    disk.refused.clear();
+    disk.flushes = false;
+    assert_eq!(store_both(&mut disk, 1, &[1]), Stored::Failed);
+    assert!(disk.disk.bytes[..COPY] == before);
+}
+
+#[test]
+fn zeros_go_on_past_a_worn_block() {
+    let mut disk = Worn::new(&[UNIT]);
+    assert_eq!(store(&mut disk, 0, &[1]), Stored::OldLeft);
+    let copy = &disk.disk.bytes[..COPY];
+    assert!(copy[UNIT..2 * UNIT].iter().any(|byte| *byte != 0));
+    assert!(copy[2 * UNIT..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn a_setup_ends_with_one_finished_copy_on_a_worn_disk() {
+    let first = header().encode_first(&KEY).unwrap();
+    let mut ready = header();
+    ready.state = State::Ready;
+    let finished = ready.finish(&first, u64::MAX, &KEY).unwrap();
+    let mut disk = Worn::new(&[COPY + 100 * UNIT]);
+    assert!(begin(&mut disk, &first));
+    assert_eq!(store_both(&mut disk, 0, &finished), Stored::OldLeft);
+    assert_eq!(asks(&mut disk.disk).unwrap().state, State::Ready);
+}
+
+#[test]
+fn a_copy_that_is_not_whole_takes_one_unit() {
+    let mut disk = Cut::new(earlier(), usize::MAX);
+    let whole = copies(&mut disk);
+    let longest = u32::try_from(MAX_HEADER - 48).unwrap();
+    disk.bytes[24..28].copy_from_slice(&longest.to_le_bytes());
+    let found = copies(&mut disk);
+    assert_eq!((found[0].len(), &found[1]), (UNIT, &whole[1]));
+    assert!(read([&found[0], &found[1]], PARTITION).is_ok());
 }

@@ -88,3 +88,8 @@ Part of the [guarantees](../guarantees.md).
   `xtask/src/scenarios.rs::refuses_a_plain_disk_in_place_of_the_encrypted_one`.
 - Planned: Adiantum on CPUs without AES instructions, a row of
   [Known debt](../debt.md#known-debt).
+- A disk that refuses to write a block of one header copy still opens with
+  the other, and never loses the copy that is whole:
+  `scenario opens_a_disk_with_a_worn_header_copy`,
+  `libs/vault/src/header/disk/power_cuts.rs::a_worn_block_never_costs_the_header_the_other_copy_holds`,
+  `libs/vault/src/header/disk/power_cuts.rs::a_refused_first_copy_leaves_the_other_untouched`.

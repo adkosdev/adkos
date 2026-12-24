@@ -21,7 +21,7 @@ use adkos_user::protocol::{self, Beside};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, block, close, fill, headers, volume, wait, wait_any, write,
 };
-use adkos_vault::header::disk::{self, Held};
+use adkos_vault::header::disk::{self, Held, Stored};
 use adkos_vault::header::{FILE_SYSTEM, block_seal_key};
 use adkos_wire::{self as wire, Bytes, Handle, status};
 
@@ -373,9 +373,10 @@ fn ask_open(
     })
 }
 
-/// Asks users to move the boot counter on, and answers its new value.
-fn advance(users: u64) -> Option<u64> {
-    let request = volume::Request::Advance(volume::AdvanceRequest::default());
+/// Asks users to move the boot counter on, saying whether the disk `kept`
+/// its header before, and answers its new value.
+fn advance(users: u64, kept: bool) -> Option<u64> {
+    let request = volume::Request::Advance(volume::AdvanceRequest::default().with_kept(kept));
     let mut buffer = [0; MAX_MESSAGE];
     let mut slot = 0;
     let answer: volume::AdvanceResponse = protocol::ask(
@@ -391,42 +392,41 @@ fn advance(users: u64) -> Option<u64> {
     Some(answer.epoch)
 }
 
-/// Refuses a volume whose epoch is behind the boot counter, which a copy put
-/// back from an earlier boot would be, then records the next epoch and moves
-/// the counter to it. A volume that recorded it but lost power before the
-/// counter moved is one ahead, and is accepted. A counter of 0 means there is
-/// no TPM, and nothing to check.
-fn check_epoch(users: u64, fs: &mut Fs<Volume>, counter: u64) -> Result<(), Refusal> {
+/// The epoch the volume records next, or `None` when `counter`, the boot
+/// counter, is 0: there is no TPM, and nothing to check. Refuses a volume
+/// whose epoch is behind the counter, which a copy put back from an earlier
+/// boot would be. One that recorded the next epoch but lost power before the
+/// counter moved is one ahead, and is accepted.
+fn next_epoch(fs: &Fs<Volume>, counter: u64) -> Result<Option<u64>, Refusal> {
     if counter == 0 {
-        return Ok(());
+        return Ok(None);
     }
-    let next = record_epoch(fs, counter)?;
-    if advance(users) == Some(next) {
+    let next = counter.checked_add(1).ok_or(OUT_OF_STEP)?;
+    let recorded = fs.epoch().ok_or(OUT_OF_STEP)?;
+    if recorded == counter || recorded == next {
+        Ok(Some(next))
+    } else {
+        Err(OUT_OF_STEP)
+    }
+}
+
+/// Records the epoch `next` in the volume and moves the boot counter to it.
+fn record_epoch(users: u64, fs: &mut Fs<Volume>, next: u64, kept: bool) -> Result<(), Refusal> {
+    if fs.epoch() != Some(next) {
+        fs.set_epoch(next).map_err(|_| RECORD_EPOCH)?;
+    }
+    if advance(users, kept) == Some(next) {
         Ok(())
     } else {
         Err(b"files cannot move the boot counter")
     }
 }
 
-/// The next epoch, once the volume records it; refused when the volume is
-/// out of step with the boot counter or cannot record it.
-fn record_epoch(fs: &mut Fs<Volume>, counter: u64) -> Result<u64, Refusal> {
-    let out_of_step: Refusal = b"files refused a volume out of step with the boot counter";
-    let next = counter.checked_add(1).ok_or(out_of_step)?;
-    let recorded = fs.epoch().ok_or(out_of_step)?;
-    if recorded != counter && recorded != next {
-        return Err(out_of_step);
-    }
-    if recorded == counter {
-        fs.set_epoch(next).map_err(|_| RECORD_EPOCH)?;
-    }
-    Ok(next)
-}
-
 /// The line `files` says when it opens no volume on a disk that holds one,
 /// before it ends.
 type Refusal = &'static [u8];
 
+const OUT_OF_STEP: Refusal = b"files refused a volume out of step with the boot counter";
 const RECORD_EPOCH: Refusal = b"files cannot record the boot counter in the volume";
 const NO_KEY: Refusal = b"files was refused the volume key";
 
@@ -451,9 +451,10 @@ fn open(
 
 /// Asks `users` for the key that opens the volume with these `copies` of its
 /// header, then mounts it if it is sealed and in step with the boot counter.
-/// A header `users` answers is stored once the volume has recorded the epoch,
-/// so a cut in between leaves the old one, which `users` changes again on the
-/// next boot. A new boot counter is adopted as the volume's epoch.
+/// A header `users` answers is stored only in a volume in step, and before
+/// the counter moves, which tells `users` whether it was; a cut in between
+/// leaves the old one, which `users` changes again on the next boot. A new
+/// boot counter is adopted as the volume's epoch.
 fn mount_encrypted(
     users: u64,
     disk: Disk,
@@ -467,12 +468,13 @@ fn mount_encrypted(
     if opened.adopt {
         fs.set_epoch(opened.epoch).map_err(|_| RECORD_EPOCH)?;
     }
-    if let Some((place, header)) = &opened.header {
-        store_header(&mut fs.device_mut().disk, *place, header)
-            .ok_or(&b"files cannot replace the volume header"[..])?;
-        let _ = write(CONSOLE, b"files replaced the volume header");
+    let next = next_epoch(&fs, opened.epoch)?;
+    let stored = opened
+        .header
+        .map(|(place, header)| store_header(&mut fs.device_mut().disk, place, &header));
+    if let Some(next) = next {
+        record_epoch(users, &mut fs, next, stored == Some(Stored::Failed))?;
     }
-    check_epoch(users, &mut fs, opened.epoch)?;
     Ok(fs)
 }
 
@@ -486,11 +488,17 @@ fn unmounted(error: Error) -> Refusal {
     }
 }
 
-/// Stores `header` in the copy at `place` and, once it is there, in the
-/// other, so that nothing a change removed stays on the disk.
-fn store_header(disk: &mut Disk, place: usize, header: &[u8]) -> Option<()> {
-    let other = usize::from(place == 0);
-    (disk::store(disk, place, header) && disk::store(disk, other, header)).then_some(())
+/// Stores `header` in the copy at `place` and then in the other, and tells
+/// the console how it went.
+fn store_header(disk: &mut Disk, place: usize, header: &[u8]) -> Stored {
+    let stored = disk::store_both(disk, place, header);
+    let said: &[u8] = match stored {
+        Stored::Whole => b"files replaced the volume header",
+        Stored::OldLeft => b"files replaced the volume header, but the disk keeps an old copy",
+        Stored::Failed => b"files cannot replace the volume header",
+    };
+    let _ = write(CONSOLE, said);
+    stored
 }
 
 /// Asks `users` for a new volume and makes it: the disk asks for its setup
@@ -516,8 +524,10 @@ fn format_encrypted(
     let mut fs =
         Fs::format_sealed(volume, blocks, directory_key, seal).map_err(|_| not_formatted)?;
     fs.set_epoch(new.epoch).map_err(|_| RECORD_EPOCH)?;
-    store_header(&mut fs.device_mut().disk, 0, &new.finished).ok_or(not_formatted)?;
-    Ok(fs)
+    match disk::store_both(&mut fs.device_mut().disk, 0, &new.finished) {
+        Stored::Failed => Err(not_formatted),
+        Stored::Whole | Stored::OldLeft => Ok(fs),
+    }
 }
 
 fn main(argument: u64) -> u64 {

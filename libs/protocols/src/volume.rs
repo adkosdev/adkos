@@ -374,7 +374,9 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for OpenResponse<'a> {
 }
 
 /// Moves the boot counter on, once the opened volume records the next
-/// epoch, and answers its new value.
+/// epoch, and answers its new value. With `kept` the disk refused the
+/// header `open` answered and still holds the one before: `users` then
+/// counts on nothing the new one changed, or refuses.
 ///
 /// Fails with [`Failure`].
 pub const ADVANCE: u32 = 3;
@@ -382,22 +384,38 @@ pub const ADVANCE: u32 = 3;
 /// The request of [`ADVANCE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct AdvanceRequest;
+pub struct AdvanceRequest {
+    pub kept: bool,
+}
+
+impl AdvanceRequest {
+    /// Sets `kept`.
+    #[must_use]
+    pub const fn with_kept(mut self, kept: bool) -> Self {
+        self.kept = kept;
+        self
+    }
+}
 
 impl wire::Wire<'_> for AdvanceRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.kept, encoder)?;
         Ok(())
     }
 
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            kept: wire::Wire::decode(decoder)?,
+        })
     }
 }
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for AdvanceRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            kept: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -564,7 +582,7 @@ mod tests {
             round_trip!(NewResponse::default(), level);
             round_trip!(OpenRequest::default(), level);
             round_trip!(OpenResponse::default(), level);
-            round_trip!(AdvanceRequest, level);
+            round_trip!(AdvanceRequest::default(), level);
             round_trip!(AdvanceResponse::default(), level);
         }
     }
@@ -583,7 +601,7 @@ mod tests {
         let messages = [
             Request::New(NewRequest::default()),
             Request::Open(OpenRequest::default()),
-            Request::Advance(AdvanceRequest),
+            Request::Advance(AdvanceRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -644,6 +662,10 @@ mod tests {
                 .with_place(<u8>::default())
                 .with_adopt(<bool>::default()),
             OpenResponse::default()
+        );
+        assert_eq!(
+            AdvanceRequest::default().with_kept(<bool>::default()),
+            AdvanceRequest::default()
         );
         assert_eq!(
             AdvanceResponse::default().with_epoch(<u64>::default()),

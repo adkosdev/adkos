@@ -1880,7 +1880,12 @@ impl Service {
                 return self.fail(failure);
             }
         };
-        let answered = answer_new(&request, &built).and_then(|()| self.files.serving());
+        let response = volume::NewResponse::default()
+            .with_key(wire::Bytes(built.key.expose()))
+            .with_epoch(built.epoch);
+        let answered =
+            headers::answer_new(FILES, &request, response, [&built.first, &built.finished])
+                .and_then(|()| self.files.serving());
         if let Err(failure) = answered {
             return self.fail(failure);
         }
@@ -2076,9 +2081,9 @@ impl Service {
             .with_epoch(resealed.epoch)
             .with_adopt(resealed.adopt);
         let stored = Some(&resealed.stored);
-        let answered = answer_open(&locked.request, response, stored)
-            .and_then(|()| self.answer_advance())
-            .and_then(|()| self.files.serving());
+        let answered = headers::answer_open(FILES, &locked.request, response, stored)
+            .and_then(|()| self.answer_advance(false))
+            .and_then(|_| self.files.serving());
         if let Err(failure) = answered {
             return self.fail(failure);
         }
@@ -2359,12 +2364,14 @@ impl Service {
             (Some(_), Ok(_), None) => Err("counter unreadable"),
             _ => Ok(0),
         };
+        let checked = !matches!(epoch, Ok(0)) || self.tpm.is_none();
         let repaired = || {
             proved
                 .repair()
+                .filter(|_| checked)
                 .map(|(place, bytes)| (place, Vec::from(bytes)))
         };
-        let (header, stored, raise) = match raised {
+        let (mut header, stored, mut raise) = match raised {
             Some(raised) => (raised.header, Some(raised.stored), raised.raise),
             None => (proved.header().clone(), repaired(), None),
         };
@@ -2372,17 +2379,22 @@ impl Service {
             let response = volume::OpenResponse::default()
                 .with_key(wire::Bytes(key))
                 .with_epoch(epoch);
-            answer_open(&locked.request, response, stored.as_ref())?;
-            if epoch != 0 {
-                self.answer_advance()?;
-            }
-            self.files.serving()
+            headers::answer_open(FILES, &locked.request, response, stored.as_ref())?;
+            let kept = epoch != 0 && self.answer_advance(true)?;
+            self.files.serving().map(|()| kept)
         });
-        if let Err(failure) = answered {
-            if epoch.is_err() {
-                refuse_files(&locked.request);
+        match answered {
+            Ok(true) => {
+                header = proved.header().clone();
+                self.release_lags |= raise.take().is_some();
             }
-            return self.fail(failure);
+            Ok(false) => {}
+            Err(failure) => {
+                if epoch.is_err() {
+                    refuse_files(&locked.request);
+                }
+                return self.fail(failure);
+            }
         }
         let sealed = sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref());
         let auth = unlocked.auth.as_ref().map_or(&[][..], |auth| auth.expose());
@@ -2471,16 +2483,24 @@ impl Service {
         Err(failure)
     }
 
-    fn answer_advance(&mut self) -> Result<(), Failure> {
+    /// Moves the boot counter on once `files` asks, and answers whether the
+    /// disk kept its header before; refused then unless it `may_keep` it.
+    fn answer_advance(&mut self, may_keep: bool) -> Result<bool, Failure> {
         let mut buffer = [0; MAX_MESSAGE];
         let (header, body) = receive(&mut buffer)?;
         let request = volume::Request::decode(&header, body, &[], volume::SINCE);
-        let epoch = match request {
-            Ok(volume::Request::Advance(_)) => match (&mut self.tpm, &self.pinned) {
-                (Some(tpm), Some(pinned)) => tpm.advance(pinned),
-                _ => Err("gone"),
-            },
-            _ => Err("no storage"),
+        let (kept, epoch) = match request {
+            Ok(volume::Request::Advance(advance)) if advance.kept && !may_keep => {
+                (true, Err("disk header not stored"))
+            }
+            Ok(volume::Request::Advance(advance)) => {
+                let epoch = match (&mut self.tpm, &self.pinned) {
+                    (Some(tpm), Some(pinned)) => tpm.advance(pinned),
+                    _ => Err("gone"),
+                };
+                (advance.kept, epoch)
+            }
+            _ => (false, Err("no storage")),
         };
         let level = volume::SINCE;
         let sent = match epoch {
@@ -2496,7 +2516,7 @@ impl Service {
             ),
         };
         sent.map_err(|_| "no storage")?;
-        epoch.map(drop)
+        epoch.map(|_| kept)
     }
 
     /// A new machine secret for a seal: random with a TPM, and all zeros
@@ -3046,49 +3066,8 @@ fn receive(buffer: &mut [u8; MAX_MESSAGE]) -> Result<(wire::Header, &[u8]), Fail
     Ok((header, body))
 }
 
-fn answer_files<'a, T: adkos_wire::Wire<'a>>(
-    request: &wire::Header,
-    response: &T,
-) -> Result<(), Failure> {
-    protocol::answer(FILES, request, Ok(response), volume::SINCE)
-        .map(drop)
-        .map_err(|_| "no storage")
-}
-
-/// Answers the `new` of `files` with the volume `built`.
-fn answer_new(request: &wire::Header, built: &Built) -> Result<(), Failure> {
-    let len = |bytes: &[u8]| u32::try_from(bytes.len()).map_err(|_| "too large");
-    let (first, finished) = (len(&built.first)?, len(&built.finished)?);
-    let lent = headers::lend([&built.first, &built.finished]).ok_or_else(short_of_memory)?;
-    let response = volume::NewResponse::default()
-        .with_key(wire::Bytes(built.key.expose()))
-        .with_epoch(built.epoch)
-        .with_headers(wire::Handle::new(lent))
-        .with_first(first)
-        .with_finished(finished);
-    answer_files(request, &response)
-}
-
-/// Answers the `open` of `files` with `response` and, when there is one, the
-/// header to store with the copy it goes in first.
-fn answer_open(
-    request: &wire::Header,
-    mut response: volume::OpenResponse<'_>,
-    stored: Option<&(usize, Vec<u8>)>,
-) -> Result<(), Failure> {
-    if let Some((place, header)) = stored {
-        let lent = headers::lend([header, &[]]).ok_or_else(short_of_memory)?;
-        response = response
-            .with_header(Some(wire::Handle::new(lent)))
-            .with_length(u32::try_from(header.len()).map_err(|_| "too large")?)
-            .with_place(u8::try_from(*place).map_err(|_| "too large")?);
-    }
-    answer_files(request, &response)
-}
-
 fn refuse_files(request: &wire::Header) {
-    let refused = volume::Failure::Refused.value();
-    let _ = protocol::answer::<u32>(FILES, request, Err(refused), volume::SINCE);
+    headers::refuse(FILES, request);
 }
 
 /// The salt at the start of what a new slot is made with.

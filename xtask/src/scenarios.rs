@@ -196,6 +196,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             &["exception page-fault code=0x0 ", " address=0x0"],
         )
     }),
+    (
+        "opens_a_disk_with_a_worn_header_copy",
+        opens_a_disk_with_a_worn_header_copy,
+    ),
     ("opens_the_disk_with_the_least_memory", |esp| {
         opens_the_disk_with_the_least_memory(esp)
     }),
@@ -1444,6 +1448,45 @@ fn shell_said(session: &mut Session) -> Result<Vec<&str>> {
         .filter_map(|line| line.split_once(SHELL_SAYS))
         .map(|(_, said)| said)
         .collect())
+}
+
+/// The first sector of the second copy of the volume header.
+const SECOND_COPY: u64 = (adkos_vault::header::COPY / adkos_fs::BLOCK) as u64;
+
+/// A disk that lost the second copy of its header, and refuses to write the
+/// sector where that copy begins or one past its end, still opens, reads and
+/// writes, and says what the header was left like.
+fn opens_a_disk_with_a_worn_header_copy(esp: &Path) -> Result {
+    for (sector, said) in [
+        (SECOND_COPY, "files cannot replace the volume header"),
+        (
+            SECOND_COPY + 1024,
+            "files replaced the volume header, but the disk keeps an old copy",
+        ),
+    ] {
+        let disk = qemu::scratch_disk(esp, false)?;
+        let mut image = fs::read(&disk)?;
+        let start = usize::try_from(SECOND_COPY)? * adkos_fs::BLOCK;
+        image
+            .get_mut(start..start + adkos_fs::BLOCK)
+            .ok_or("the disk has no second copy")?
+            .fill(0);
+        fs::write(&disk, image)?;
+        let error = qemu::DiskError {
+            write: true,
+            sector,
+            once: false,
+        };
+        let machine = Machine::new(esp.to_path_buf()).kept_disk();
+        let mut session = machine.disk_error(error).boot()?;
+        opens_the_scratch_disk(&mut session)?;
+        session.sees(&format!("adkos: process 14 says {said}"))?;
+        session.sees(MOUNTED)?;
+        session.type_serial("set /worn text=still\rget /worn\r")?;
+        session.expect(&format!("{SHELL_SAYS}still"))?;
+        lives_on(&session)?;
+    }
+    Ok(())
 }
 
 /// The sectors the volume holds first: its superblock and the start of its

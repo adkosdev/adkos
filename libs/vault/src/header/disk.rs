@@ -11,7 +11,7 @@ mod power_cuts;
 
 use alloc::vec::Vec;
 
-use super::{COPY, FILE_SYSTEM, MAX_HEADER, State, read, stored_len};
+use super::{COPY, FILE_SYSTEM, MAX_HEADER, State, read, stored_len, whole};
 
 /// Offsets and lengths on a [`Disk`] are multiples of this many bytes.
 pub const UNIT: usize = 4096;
@@ -40,13 +40,26 @@ pub trait Disk {
     fn flush(&mut self) -> bool;
 }
 
+/// How much of a header the disk took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stored {
+    /// All of it, and nothing older is left.
+    Whole,
+    /// The header is there, but the disk refused to clear what lies past it
+    /// or to replace the other copy, where a removed slot may be left.
+    OldLeft,
+    /// It may not be there.
+    Failed,
+}
+
 /// What a partition holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
     /// It waits for its first setup.
     Scratch,
     /// The copies that begin like a header, for [`super::read`]; one that
-    /// does not, or that the disk could not read, is empty.
+    /// does not, or that the disk could not read, is empty, and one that is
+    /// not whole is cut to its first unit.
     Header([Vec<u8>; 2]),
     /// A volume of an older format, which is installed again.
     Older,
@@ -113,23 +126,43 @@ pub fn mark_scratch(disk: &mut impl Disk) -> bool {
 /// until [`super::Proved::replace`] writes the finished header over it.
 #[must_use]
 pub fn begin(disk: &mut impl Disk, first: &[u8]) -> bool {
-    mark_scratch(disk) && store(disk, 1, first)
+    mark_scratch(disk) && store(disk, 1, first) != Stored::Failed
+}
+
+/// Stores `header` in the copy at `place`, 0 or 1, and, once it is there, in
+/// the other. A disk that refuses the other still holds the header, and one
+/// that refuses the first keeps the other as it was.
+#[must_use]
+pub fn store_both(disk: &mut impl Disk, place: usize, header: &[u8]) -> Stored {
+    let first = store(disk, place, header);
+    if first == Stored::Failed {
+        return first;
+    }
+    match store(disk, usize::from(place == 0), header) {
+        Stored::Whole => first,
+        Stored::OldLeft | Stored::Failed => Stored::OldLeft,
+    }
 }
 
 /// Writes `header` as the copy at `place`, 0 or 1, with zeros up to its end,
 /// and flushes it.
-#[must_use]
-pub fn store(disk: &mut impl Disk, place: usize, header: &[u8]) -> bool {
+fn store(disk: &mut impl Disk, place: usize, header: &[u8]) -> Stored {
     if place > 1 || header.is_empty() || header.len() > MAX_HEADER {
-        return false;
+        return Stored::Failed;
     }
     let mut stored = Vec::from(header);
     stored.resize(header.len().next_multiple_of(UNIT), 0);
     let start = offset(place);
-    let mut zeros = (stored.len()..COPY).step_by(UNIT);
-    disk.write(start, &stored)
-        && zeros.all(|at| disk.write(start.saturating_add(at as u64), &ZEROS))
-        && disk.flush()
+    if !disk.write(start, &stored) {
+        return Stored::Failed;
+    }
+    let mut left = Stored::Whole;
+    for at in (stored.len()..COPY).step_by(UNIT) {
+        if !disk.write(start.saturating_add(at as u64), &ZEROS) {
+            left = Stored::OldLeft;
+        }
+    }
+    if disk.flush() { left } else { Stored::Failed }
 }
 
 const fn offset(place: usize) -> u64 {
@@ -141,8 +174,9 @@ fn read_start(disk: &mut impl Disk, place: usize) -> Option<Vec<u8>> {
     disk.read(offset(place), &mut start).then_some(start)
 }
 
-/// The whole units that hold the header beginning with `start`; empty when
-/// none does or the disk cannot read it.
+/// The units that hold the header beginning with `start`; empty when none
+/// does or the disk cannot read it, and only the first when it is not whole,
+/// so a length nothing vouches for takes no room from the other copy.
 fn read_copy(disk: &mut impl Disk, place: usize, start: Vec<u8>) -> Vec<u8> {
     let Some(len) = stored_len(&start) else {
         return Vec::new();
@@ -151,5 +185,11 @@ fn read_copy(disk: &mut impl Disk, place: usize, start: Vec<u8>) -> Vec<u8> {
     copy.resize(len.next_multiple_of(UNIT), 0);
     let rest = copy.get_mut(UNIT..).unwrap_or_default();
     let read = rest.is_empty() || disk.read(offset(place).saturating_add(UNIT as u64), rest);
-    if read { copy } else { Vec::new() }
+    if !read {
+        return Vec::new();
+    }
+    if whole(&copy).is_none() {
+        copy.truncate(UNIT);
+    }
+    copy
 }

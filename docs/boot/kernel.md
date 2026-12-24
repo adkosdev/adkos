@@ -306,7 +306,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   Denied calls, bad handles and expired handles are written to the audit log.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
   and never executable, at a random address, or right after a range the caller
-  got from it before, which then grows and is freed as one; a program that
+  got from it before, which then grows, while each piece is freed on its own; a program that
   needs more than 4 MiB in one piece, as Argon2id does, asks for it in steps.
   It counts them, together with
   shared memory and DMA pages, against the process's memory budget. The
