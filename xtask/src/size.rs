@@ -1,7 +1,6 @@
-//! The size budget: no source file may pass [`FILE_LINES`] code lines (the
-//! few already past it may not pass their limit in [`OVERSIZED`], which only
-//! goes down), and the kernel's code lines, the programs' code lines and the
-//! workspace's `unsafe` sites may not grow without a reason. The programs of
+//! The size budget: no source file may pass [`FILE_LINES`] code lines, and
+//! the kernel's code lines, the programs' code lines and the workspace's
+//! `unsafe` sites may not grow without a reason. The programs of
 //! `user/src/bin` have no host tests of their own, so their code is moved into
 //! libraries with tests rather than grown. `cargo xtask size --since <rev>`
 //! counts all three at the merge base of `HEAD` and `<rev>`, and in the
@@ -55,11 +54,6 @@ const UNSAFE: Budget = Budget {
 /// Code lines any source file may hold: past it a file is hard to read and
 /// to test, and is split into modules with their own tests.
 const FILE_LINES: usize = 1_500;
-
-/// Files already past [`FILE_LINES`], each with the most code lines it may
-/// keep until it is split (`docs/debt.md`); a limit is lowered as its file
-/// shrinks, never raised.
-const OVERSIZED: &[(&str, usize)] = &[("user/src/bin/users/main.rs", 2_750)];
 
 /// Fails on a file past its line limit, then prints the kernel's and the
 /// programs' code lines and the `unsafe` sites; with `since`, fails when one
@@ -188,12 +182,9 @@ fn unsafe_sites_under(tree: &Path) -> Result<usize> {
     Ok(sites)
 }
 
-/// Every source file past its limit: [`FILE_LINES`], or its own in
-/// [`OVERSIZED`]; and every file listed there that is gone or no longer
-/// needs it.
+/// What is wrong with every source file past [`FILE_LINES`].
 fn oversized(workspace: &Path) -> Result<Vec<String>> {
     let mut problems = Vec::new();
-    let mut seen = Vec::new();
     for root in SOURCE_ROOTS {
         for file in rust_files_if_any(&workspace.join(root))? {
             if is_test_file(file.strip_prefix(workspace.join(root))?) {
@@ -202,12 +193,6 @@ fn oversized(workspace: &Path) -> Result<Vec<String>> {
             let name = slash_path(file.strip_prefix(workspace)?);
             let lines = code_lines(&fs::read_to_string(&file)?);
             problems.extend(file_problem(&name, lines));
-            seen.push(name);
-        }
-    }
-    for (listed, _) in OVERSIZED {
-        if !seen.iter().any(|name| name == listed) {
-            problems.push(format!("{listed}: gone; remove its entry from OVERSIZED"));
         }
     }
     Ok(problems)
@@ -219,21 +204,13 @@ fn slash_path(path: &Path) -> String {
     parts.join("/")
 }
 
-/// Why `file`, with `lines` code lines, breaks the line limits, if it does.
+/// Why `file`, with `lines` code lines, breaks the line limit, if it does.
 fn file_problem(file: &str, lines: usize) -> Option<String> {
-    let listed = OVERSIZED.iter().find(|(path, _)| *path == file);
-    let limit = listed.map_or(FILE_LINES, |(_, limit)| *limit);
-    if lines > limit {
-        Some(format!(
-            "{file}: {lines} code lines, over its limit of {limit}; split it into modules with their own tests"
-        ))
-    } else if listed.is_some() && lines <= FILE_LINES {
-        Some(format!(
-            "{file}: back within {FILE_LINES} code lines; remove its entry from OVERSIZED"
-        ))
-    } else {
-        None
-    }
+    (lines > FILE_LINES).then(|| {
+        format!(
+            "{file}: {lines} code lines, over the limit of {FILE_LINES}; split it into modules with their own tests"
+        )
+    })
 }
 
 /// The Rust files under `directory`, or none when the base has no such
@@ -613,10 +590,6 @@ mod tests {
     fn a_file_may_not_pass_its_line_limit() {
         assert_eq!(file_problem("libs/a/src/lib.rs", FILE_LINES), None);
         assert!(file_problem("libs/a/src/lib.rs", FILE_LINES + 1).is_some());
-        let (listed, limit) = OVERSIZED[0];
-        assert_eq!(file_problem(listed, limit), None);
-        assert!(file_problem(listed, limit + 1).is_some());
-        assert!(file_problem(listed, FILE_LINES).is_some());
     }
 
     #[test]
@@ -631,25 +604,13 @@ mod tests {
             fs::write(tree.join(file), text)?;
         }
         let problems = oversized(&tree);
-        let users = tree.join("user/src/bin/users/main.rs");
-        fs::create_dir_all(users.parent().ok_or("no parent")?)?;
-        fs::write(&users, "fn a() {}\n")?;
-        let shrunk = oversized(&tree);
         fs::remove_dir_all(&tree)?;
-        let (problems, shrunk) = (problems?.join("\n"), shrunk?.join("\n"));
+        let problems = problems?.join("\n");
         assert!(
             problems.contains("fuzz/fuzz_targets/long.rs: "),
             "{problems}"
         );
         assert!(!problems.contains("tests.rs"), "{problems}");
-        assert!(
-            shrunk.contains("user/src/bin/users/main.rs: back within"),
-            "{shrunk}"
-        );
-        assert!(
-            problems.contains("user/src/bin/users/main.rs: gone"),
-            "{problems}"
-        );
         Ok(())
     }
 
