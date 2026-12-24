@@ -85,10 +85,10 @@ impl Service {
                     .random_secret::<SECRET>()
                     .inspect_err(|failure| report(failure));
                 let nonce = self
-                    .random::<NONCE>()
+                    .random_secret::<NONCE>()
                     .inspect_err(|failure| report(failure));
                 let (auth, nonce) = (auth.ok()?, nonce.ok()?);
-                header.set_lockout_auth(&auth, machine, &nonce);
+                header.set_lockout_auth(&auth, machine, nonce.expose());
                 Some(auth)
             }
         }
