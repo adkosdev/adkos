@@ -72,7 +72,7 @@ and in `ci-full` the scenarios, coverage, loom, timing, fuzz and mutants, in
 namespaces of the runner's kernel: only the loopback interface, no process
 of the runner in sight, a read-only system, an empty `/run` that hides the
 local sockets that could still reach out (systemd-resolved's DNS, D-Bus,
-Docker), a `/tmp` of its own, the runner's own user with no supplementary
+Docker), a `/tmp` and shared memory of its own, the runner's own user with no supplementary
 group and no way to gain privileges (so no `sudo`), only a short list of
 environment variables, and `CARGO_NET_OFFLINE=true`, so cargo-deny reads the
 database it was given. The checkout, `.git` included, and the home directory,

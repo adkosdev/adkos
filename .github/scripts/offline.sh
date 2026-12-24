@@ -6,8 +6,8 @@
 # - a process namespace, killed when the command ends, so it sees no process
 #   outside, whose /proc/<pid>/root would lead around the mounts below;
 # - a read-only system, an empty /run, which hides the sockets that could
-#   still reach out (systemd-resolved's DNS, D-Bus, Docker), and a /tmp of
-#   its own;
+#   still reach out (systemd-resolved's DNS, D-Bus, Docker), and a /tmp and
+#   shared memory of its own;
 # - a home and a checkout, this script and .git included, where what it
 #   writes is thrown away, except in the build directories `kept` lists;
 # - no supplementary group and no way to gain privileges (no_new_privs), so
@@ -34,9 +34,10 @@ for directory in $kept; do
     fi
 done
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# As root, for a directory the command left without write permission.
+trap 'sudo rm -rf "$tmp"' EXIT
 
-sudo unshare --net --pid --fork --kill-child --mount-proc -- sh -c '
+sudo unshare --net --ipc --pid --fork --kill-child --mount-proc -- sh -c '
     set -eu
     uid=$1 gid=$2 user=$3 home=$4 path=$5 checkout=$6 tmp=$7 kept=$8
     shift 8
@@ -69,6 +70,7 @@ sudo unshare --net --pid --fork --kill-child --mount-proc -- sh -c '
         fi
     done
     mount --bind /run/private-tmp /tmp
+    mount -t tmpfs -o mode=1777 none /dev/shm
     mount -o remount,bind,ro /
     cd "$checkout"
     # Not the last command, so that sh stays the first process and reaps.

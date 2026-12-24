@@ -21,6 +21,9 @@ done
 
 # shellcheck disable=SC2016
 [ "$("$offline" sh -c 'echo "$ADKOS_PROBE"')" = "a b" ] || fail "ADKOS_PROBE did not arrive"
+if OTHER_PROBE=1 "$offline" printenv OTHER_PROBE; then
+    fail "it passes a variable it does not name"
+fi
 
 # $$ is this script, a process of the same user outside the sandbox.
 if "$offline" test -e "/proc/$$/root/etc"; then
@@ -29,21 +32,23 @@ fi
 if "$offline" sudo -n true 2> /dev/null; then
     fail "sudo works inside"
 fi
+[ "$("$offline" id -G)" = "$(id -g)" ] || fail "it keeps supplementary groups"
+"$offline" findmnt -n -O ro / > /dev/null || fail "the system is writable"
 
 probe=offline-probe.$$
 "$offline" sh -c '
     echo "exit 0" > .github/scripts/offline.sh
-    for directory in . .git .cargo .github/scripts "$HOME" /tmp target; do
+    for directory in . .git .cargo .github/scripts "$HOME" /tmp /dev/shm target; do
         echo written > "$directory/$1"
     done
 ' offline-test "$probe"
 grep -q unshare "$offline" || fail "it let the command rewrite offline.sh"
-for directory in . .git .cargo .github/scripts "$HOME" /tmp; do
+for directory in . .git .cargo .github/scripts "$HOME" /tmp /dev/shm; do
     [ ! -e "$directory/$probe" ] || fail "it kept a file written in $directory"
 done
 [ -e "target/$probe" ] || fail "it lost a file written in target"
 rm "target/$probe"
 
 status=0
-"$offline" sh -c 'exit 7' || status=$?
+"$offline" sh -c 'mkdir /tmp/a && touch /tmp/a/b && chmod a-w /tmp/a && exit 7' || status=$?
 [ "$status" -eq 7 ] || fail "it exited with $status, not the command's 7"
