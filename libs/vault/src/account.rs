@@ -18,6 +18,8 @@
 //!
 //! Attack: `mutants libs/vault/src/*.rs`
 
+pub mod manage;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;

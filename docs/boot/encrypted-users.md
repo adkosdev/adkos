@@ -517,7 +517,11 @@ that failed. Every other account waits from the latest time dropped from
 that list, or from the start of `users`, so failing on other accounts or
 restarting `users` never cuts a wait short (`adkos_vault::attempts`). This
 order lives in `adkos_vault::account`, apart from the service's system
-calls, so host tests check it on files in memory.
+calls, so host tests check it on files in memory. So does the order in which
+an account's records are written and removed (`adkos_vault::account::manage`):
+host tests cut the power at each write of making, claiming, recovering and
+removing an account, and a removal cut short leaves no recovery key that would open the
+next user of that name.
 
 ### Sessions, the powerbox and confirmations
 
