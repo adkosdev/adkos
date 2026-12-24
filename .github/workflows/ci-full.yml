@@ -405,8 +405,8 @@ jobs:
         with:
           name: mutants-report
           path: |
-            mutants.out/missed.txt
-            mutants.out/timeout.txt
+            target/mutants.out/missed.txt
+            target/mutants.out/timeout.txt
           if-no-files-found: ignore
 
   # Three runners prove the crates of VERIFIED in xtask/src/main.rs, a unit
