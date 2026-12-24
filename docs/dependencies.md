@@ -69,19 +69,21 @@ and `loom/` name, each checked against its SHA-256 there, and with
 `advisories` cargo-deny's advisory database and crates.io index; it runs no
 crate's code. Then `.github/scripts/offline.sh` runs `cargo xtask ci-fast`,
 and in `ci-full` the scenarios, coverage, loom, timing, fuzz and mutants, in
-new network and mount namespaces of the runner's kernel: only the loopback
-interface, an empty `/run` that hides the local sockets that could still
-reach out (systemd-resolved's DNS, D-Bus, Docker), the runner's own user
-with no supplementary group and no way to gain privileges (so no `sudo`),
-only a short list of environment variables, and `CARGO_NET_OFFLINE=true`, so
-cargo-deny reads the database it was given. A step of `ci-fast` checks that
-connections made through `offline.sh` fail.
+namespaces of the runner's kernel: only the loopback interface, no process
+of the runner in sight, a read-only system, an empty `/run` that hides the
+local sockets that could still reach out (systemd-resolved's DNS, D-Bus,
+Docker), a `/tmp` and shared memory of its own, the runner's own user with no supplementary
+group and no way to gain privileges (so no `sudo`), only a short list of
+environment variables, and `CARGO_NET_OFFLINE=true`, so cargo-deny reads the
+database it was given. The checkout, `.git` included, and the home directory,
+with the toolchains and the fetched crates, are copies whose changes are
+thrown away when the command ends, so it cannot change what later steps run;
+only the build directories, the fuzz corpus and the fuzz findings are kept.
+`.github/scripts/offline-test.sh`, a step of `ci-fast`, checks this.
 
 What it does not cover: the build can still send out what it finds through
-its own output, which the job's log, artifacts and caches carry. The
-checkout's `.git`, the toolchains and the fetched crates are read-only
-inside `offline.sh`, as later steps run them with the network, but other
-files the runner's user can write, such as `target/`, stay writable, and the
+its own output, which the job's log, artifacts and caches carry. `target/`
+and the other directories that are kept stay writable, and the
 steps that follow, the public API check (`cargo xtask semver`, which
 resolves the newest compatible crate versions and compiles with the network)
 and the lock's age check (`cargo xtask age`, which reads the lock files),
