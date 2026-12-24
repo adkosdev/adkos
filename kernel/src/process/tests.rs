@@ -4315,6 +4315,34 @@ fn a_process_starts_with_its_image_its_stack_their_tables_and_roots() {
 }
 
 #[test]
+fn lent_memory_maps_only_writable_and_for_good() {
+    use adkos_abi::{map, rights};
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let mut lend = |rights, until| {
+        let lent = call(
+            &mut system,
+            &mut user,
+            A,
+            call::DUPLICATE,
+            [memory, rights, until, 0],
+        );
+        let mut map = |kind| {
+            let arguments = [lent, 0, 0x3000, kind];
+            call(&mut system, &mut user, A, call::MAP, arguments)
+        };
+        let mapped = map(map::LENT);
+        assert!(map(map::MEMORY) < USER_END);
+        mapped
+    };
+    let write = rights::MAP | rights::WRITE;
+    let denied = Error::AccessDenied.code();
+    assert_eq!(lend(rights::MAP, FOREVER), denied);
+    assert_eq!(lend(write, 1_000_000), denied);
+    assert!(lend(write, FOREVER) < USER_END);
+}
+
+#[test]
 fn a_map_that_names_a_kind_refuses_every_other_kind() {
     use adkos_abi::map;
     let (mut system, mut user) = system();
@@ -4350,11 +4378,13 @@ fn a_map_that_names_a_kind_refuses_every_other_kind() {
         map::REGISTERS,
         map::DMA,
         map::MEMORY,
-        5,
+        map::LENT,
+        6,
         u64::MAX,
     ];
     for (handle, own) in handles {
-        for kind in kinds.into_iter().filter(|&kind| kind != own) {
+        let lent = |kind| own == map::MEMORY && kind == map::LENT;
+        for kind in kinds.into_iter().filter(|&kind| kind != own && !lent(kind)) {
             assert_eq!(
                 call(
                     &mut system,

@@ -303,7 +303,7 @@ impl Peer {
     fn lend(&mut self, memory: u64) -> Result<(), Failure> {
         let first = !core::mem::replace(&mut self.lent, true);
         let mapped = first
-            .then(|| Shared::map(memory).ok())
+            .then(|| Shared::map_lent(memory).ok())
             .flatten()
             .filter(|buffer| buffer.words().len() >= MAX_BYTES.div_ceil(4));
         release(memory);
