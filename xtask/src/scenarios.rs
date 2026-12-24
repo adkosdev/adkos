@@ -4345,16 +4345,12 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     ] {
         session.expect(&says(line))?;
     }
-    session.type_serial("run shout with /user/ana/notes\rget /user/ana/notes\rrm /user/ana/notes\rget /user/ana/notes\r")?;
+    session.type_serial("run shout with /user/ana/notes\rget /user/ana/notes\r")?;
     session.expect("says shout wrote its file")?;
-    for line in [
-        "exited code=0",
-        "TOP SECRET!",
-        "erased notes",
-        "error: not found",
-    ] {
+    for line in ["exited code=0", "TOP SECRET!"] {
         session.expect(&says(line))?;
     }
+    asks_before_changing_an_item(&mut session)?;
     proves_who_creates_and_removes_accounts(&mut session, &code)?;
     for secret in [
         "hunter2",
@@ -4386,6 +4382,41 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
 /// Files of an account that do not fit on one page of `files`, which holds
 /// 12, so that removing the account takes several.
 const MORE_THAN_A_PAGE: usize = 13;
+
+/// `set` on an item that exists and `rm` ask first: only `yes` replaces or
+/// erases it.
+fn asks_before_changing_an_item(session: &mut Session) -> Result {
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    for (line, question, answer, then) in [
+        (
+            "set /user/ana/notes other",
+            "replace it",
+            "no",
+            "nothing changed",
+        ),
+        ("get /user/ana/notes", "", "", "TOP SECRET!"),
+        (
+            "set /user/ana/notes other",
+            "replace it",
+            "yes",
+            "stored notes sealed=",
+        ),
+        ("rm /user/ana/notes", "remove it", "", "nothing changed"),
+        ("get /user/ana/notes", "", "", "other"),
+        ("rm /user/ana/notes", "remove it", "yes", "erased notes"),
+        ("rm /user/ana/notes", "", "", "error: not found"),
+        ("get /user/ana/notes", "", "", "error: not found"),
+    ] {
+        session.type_serial(&format!("{line}\r"))?;
+        if !question.is_empty() {
+            session.expect(&says("/user/ana/notes"))?;
+            session.expect(&says(&format!("{question}? type yes")))?;
+            session.type_serial(&format!("{answer}\r"))?;
+        }
+        session.expect(&says(then))?;
+    }
+    Ok(())
+}
 
 /// Creating an account takes the disk password or the disk recovery code,
 /// and removing one also its own password; anything else is refused and

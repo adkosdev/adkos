@@ -42,6 +42,7 @@ examine_globs = [
     "libs/vault/src/header/records.rs",
     "libs/vault/src/header/slots.rs",
     "libs/wire/src/lib.rs",
+    "user/src/account_line.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
 ]

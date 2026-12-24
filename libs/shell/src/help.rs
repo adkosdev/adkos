@@ -176,12 +176,12 @@ pub const OTHERS: [Step; 9] = [
     ),
     step(
         "set [--keep] /user/<name>/<item> <text>",
-        "writes an item; does not ask yet",
+        "writes an item; asks before replacing one",
         Level::Destructive,
     ),
     step(
         "rm /user/<name>/<item>",
-        "erases an item; does not ask yet",
+        "erases an item; asks first",
         Level::Destructive,
     ),
     step(
