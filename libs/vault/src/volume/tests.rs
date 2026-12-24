@@ -24,6 +24,7 @@ fn code_text_shown(code: &[u8; super::CODE]) -> [u8; CODE_TEXT] {
 const CHEAP: Cost = Cost {
     memory_kib: if cfg!(miri) { 8 } else { 64 },
     passes: 1,
+    lanes: 1,
 };
 const TPM: [u8; 32] = [3; 32];
 const KEY: Key = [7; crate::KEY];
@@ -426,6 +427,7 @@ fn each_volume_key_gives_its_own_block_seal_key() {
 const UNAFFORDABLE: Cost = Cost {
     memory_kib: u32::MAX,
     passes: 1,
+    lanes: 1,
 };
 
 /// A secret that could not be checked for want of memory is told apart

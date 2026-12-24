@@ -119,6 +119,7 @@
 48 adkos-kernel tests::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts
 102 adkos-kernel tests::users_gets_the_tpm_outside_test_mode
 59 adkos-kernel tests::without_a_ps2_controller_input_gets_no_keyboard_ports_or_line
+101 adkos-kernel topology::tests::no_forged_bridge_splits_a_group_or_drops_an_alias
 465 adkos-secure-boot tests::a_damaged_secure_boot_log_never_panics
 55 adkos-secure-boot tests::a_log_the_tpm_does_not_vouch_for_gives_no_key
 54 adkos-secure-boot tests::an_unparsed_variable_before_the_separator_is_refused
