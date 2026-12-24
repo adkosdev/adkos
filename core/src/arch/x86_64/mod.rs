@@ -121,6 +121,10 @@ fn init(physical_offset: u64) {
         Ordering::Relaxed,
     );
     speculation::detect();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the choices made just above are what this same CPU was seen to keep"
+    )]
     let _ = protect();
 }
 

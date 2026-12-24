@@ -5,6 +5,7 @@
 //!
 //! Attack: none, places what `adkos_acpi::spcr`, attacked there, reads from the firmware's table
 
+use adkos_kernel::logged;
 use core::fmt::{self, Write};
 
 use adkos_acpi::spcr::{Uart, UartRegisters};
@@ -50,7 +51,7 @@ fn may_hold(memory: &[MemoryRegion], uart: UartRegisters) -> bool {
 /// Logs the console UART: where it is and where it came from, or why there is none.
 pub fn log(machine: &mut Machine, (named, used): (Option<Uart>, Option<Uart>)) {
     let from = if named.is_some() { "spcr" } else { "scenario" };
-    let _ = match used.map(|uart| uart.registers) {
+    logged(match used.map(|uart| uart.registers) {
         Some(UartRegisters::Ports(port)) => {
             writeln!(machine, "adkos: console uart ports={port:#x} from={from}")
         }
@@ -60,7 +61,7 @@ pub fn log(machine: &mut Machine, (named, used): (Option<Uart>, Option<Uart>)) {
         ),
         None if named.is_some() => writeln!(machine, "adkos: console uart refused from=spcr"),
         None => writeln!(machine, "adkos: console uart none"),
-    };
+    });
 }
 
 /// The console's memory-mapped registers, which no driver may map.

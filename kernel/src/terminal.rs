@@ -5,6 +5,7 @@
 //! `adkos_acpi::spcr`, attacked there, read, and reads only a firmware flag
 //! the loader already parsed
 
+use crate::say;
 use crate::{INPUT, Platform, SHELL, SerialPort, process};
 
 pub(crate) const KEYBOARD_LINE: u8 = 1;
@@ -17,7 +18,7 @@ const SERIAL_REGISTERS: u16 = 6;
 pub(crate) fn keyboard_controller(platform: &mut impl Platform) -> bool {
     let keyboard = platform.keyboard_controller();
     if !keyboard {
-        let _ = writeln!(platform, "adkos: no ps/2 controller");
+        say!(platform, "adkos: no ps/2 controller");
     }
     keyboard
 }
