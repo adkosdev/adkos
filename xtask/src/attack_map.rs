@@ -199,7 +199,6 @@ const STARTING_PENDING: &[&str] = &[
     "core/src/iommu.rs",
     "core/src/main.rs",
     "core/src/pci.rs",
-    "core/src/screen.rs",
     "core/src/user.rs",
     "kernel/src/lib.rs",
     "kernel/src/topology.rs",

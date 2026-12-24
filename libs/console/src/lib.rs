@@ -27,9 +27,11 @@
 
 use core::num::NonZeroUsize;
 
+mod boot_log;
 mod editor;
 mod font;
 
+pub use boot_log::BootLog;
 pub use editor::{Editor, HISTORY, MAX_LINE};
 
 /// The width of a glyph in pixels.

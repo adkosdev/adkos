@@ -1,6 +1,6 @@
 # cargo mutants, run by `cargo xtask mutants` and the nightly run: only the
-# parsers, the kernel's process code, the encrypted volume, Secure Boot and
-# the key lists, so a run fits in the night. Widen as tests catch up. Pull
+# parsers, the kernel's process code, the boot screen's text, the encrypted
+# volume, Secure Boot and the key lists, so a run fits in the night. Widen as tests catch up. Pull
 # requests and the merge queue also mutate the changed lines of every file of
 # the kernel and the libraries (see `mutants` in ci-full.yml), so
 # code outside this list does not merge with mutants alive either.
@@ -25,6 +25,7 @@ examine_globs = [
     "libs/acpi/src/registers.rs",
     "libs/acpi/src/resources.rs",
     "libs/acpi/src/spcr.rs",
+    "libs/console/src/boot_log.rs",
     "libs/crypto/src/aes.rs",
     "libs/crypto/src/argon2.rs",
     "libs/elf/src/lib.rs",
