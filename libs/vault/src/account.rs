@@ -22,6 +22,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_bytes::le;
 use adkos_crypto::{Cost, Secret};
 
 use crate::attempts::{self, Attempts};
@@ -240,7 +241,7 @@ pub fn check(
 /// does not exist.
 fn failures(store: &impl Store, counter: &str) -> Result<u32, Failure> {
     match store.read(counter) {
-        Ok(bytes) => Ok(u32::from_le_bytes(bytes.try_into().map_err(|_| TAMPERED)?)),
+        Ok(bytes) => Ok(le::u32(bytes.try_into().map_err(|_| TAMPERED)?)),
         Err(NOT_FOUND) => Ok(0),
         Err(failure) => Err(failure),
     }

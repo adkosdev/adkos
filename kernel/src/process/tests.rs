@@ -5,6 +5,8 @@ use std::string::String;
 use std::vec;
 use std::vec::Vec;
 
+use adkos_bytes::le;
+
 use super::*;
 use adkos_abi::process::{Launch, MAX_LAUNCH, Start};
 use handles::Table;
@@ -259,7 +261,7 @@ fn words<const N: usize>(user: &User, address: u64) -> [u64; N] {
     let mut words = [0; N];
     if let Some(bytes) = user.memory.get(&address) {
         for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<8>().0) {
-            *word = u64::from_le_bytes(*chunk);
+            *word = le::u64(*chunk);
         }
     }
     words
@@ -776,7 +778,7 @@ fn a_process_creates_a_channel_and_hands_one_end_away() {
         ),
         4
     );
-    let moved = u64::from_le_bytes(user.memory[&0x3000][..8].try_into().unwrap());
+    let moved = le::u64(user.memory[&0x3000][..8].try_into().unwrap());
     assert_eq!(
         call(
             &mut system,
@@ -1679,7 +1681,7 @@ fn shared_memory_maps_with_its_rights_and_lives_until_its_last_reference() {
         call::RECEIVE,
         [0, 0x2000, 8, 0x3000],
     );
-    let received = u64::from_le_bytes(user.memory[&0x3000][..8].try_into().unwrap());
+    let received = le::u64(user.memory[&0x3000][..8].try_into().unwrap());
     assert_eq!(
         call(
             &mut system,
@@ -3196,7 +3198,7 @@ fn mappings_close_when_the_handle_they_came_from_expires() {
         call::RECEIVE,
         [0, 0x2000, 8, 0x3000],
     );
-    let received = u64::from_le_bytes(user.memory[&0x3000][..8].try_into().unwrap());
+    let received = le::u64(user.memory[&0x3000][..8].try_into().unwrap());
     call(
         &mut system,
         &mut user,
@@ -3293,7 +3295,7 @@ fn a_restart_drops_revoked_mappings_not_yet_closed() {
         call::RECEIVE,
         [0, 0x2000, 8, 0x3000],
     );
-    let received = u64::from_le_bytes(user.memory[&0x3000][..8].try_into().unwrap());
+    let received = le::u64(user.memory[&0x3000][..8].try_into().unwrap());
     call(
         &mut system,
         &mut user,
@@ -3646,7 +3648,7 @@ fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
         [talk, 0x3000, 8, 0x4000],
     );
     assert_eq!(received, 1);
-    let handle = u64::from_le_bytes(user.memory[&0x4000][..8].try_into().unwrap());
+    let handle = le::u64(user.memory[&0x4000][..8].try_into().unwrap());
     call(&mut system, &mut user, A, call::CLOSE, [handle, 0, 0, 0]);
     assert_eq!(system.processes[A].used, 0);
     assert_eq!(system.processes[A].lent, 0);

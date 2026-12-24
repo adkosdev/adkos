@@ -6,6 +6,8 @@
 
 use alloc::vec::Vec;
 
+use adkos_bytes::le;
+
 use crate::lock::Locks;
 
 use super::handles::Table;
@@ -381,7 +383,7 @@ fn read_handles(
     }
     let mut handles = [0; WAIT_CHUNK];
     for (handle, word) in handles.iter_mut().zip(bytes.as_chunks::<8>().0) {
-        *handle = u64::from_le_bytes(*word);
+        *handle = le::u64(*word);
     }
     Ok((handles, read))
 }

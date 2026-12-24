@@ -6,6 +6,7 @@
 //! Attack: none, mixes processor and TPM entropy into a generator; parses
 //! nothing
 
+use adkos_bytes::le;
 use adkos_sign::Sha512;
 use chacha20::ChaCha20Rng;
 use chacha20::rand_core::{Rng, SeedableRng};
@@ -161,11 +162,11 @@ impl Pool {
         let mut bytes = [0; 8];
         for _ in 0..SEEDING_ROUNDS {
             if self.fill(&mut bytes) {
-                return Some(u64::from_le_bytes(bytes));
+                return Some(le::u64(bytes));
             }
             self.harvest(sources);
         }
-        self.fill(&mut bytes).then(|| u64::from_le_bytes(bytes))
+        self.fill(&mut bytes).then(|| le::u64(bytes))
     }
 
     fn add_strong(&mut self, source: Source, value: u64) {

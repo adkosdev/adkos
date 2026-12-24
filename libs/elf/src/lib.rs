@@ -1,4 +1,3 @@
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! A parser for the 64-bit little-endian ELF executables adkos loads. The
 //! layouts follow the System V ABI's "ELF-64 Object File Format": the file
 //! header, program headers, the dynamic section and `Elf64_Rela`
@@ -9,6 +8,8 @@
 #![forbid(unsafe_code)]
 
 use core::num::NonZeroU64;
+
+use adkos_bytes::Fields;
 
 const HEADER_SIZE: usize = 64;
 /// `e_type`: executable or position independent.
@@ -412,24 +413,16 @@ impl<'a> Executable<'a> {
     }
 }
 
-fn bytes_at<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], Error> {
-    offset
-        .checked_add(N)
-        .and_then(|end| data.get(offset..end))
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or(Error::Truncated)
-}
-
 fn u16_at(data: &[u8], offset: usize) -> Result<u16, Error> {
-    bytes_at(data, offset).map(u16::from_le_bytes)
+    Fields::new(data).u16_le(offset).ok_or(Error::Truncated)
 }
 
 fn u32_at(data: &[u8], offset: usize) -> Result<u32, Error> {
-    bytes_at(data, offset).map(u32::from_le_bytes)
+    Fields::new(data).u32_le(offset).ok_or(Error::Truncated)
 }
 
 fn u64_at(data: &[u8], offset: usize) -> Result<u64, Error> {
-    bytes_at(data, offset).map(u64::from_le_bytes)
+    Fields::new(data).u64_le(offset).ok_or(Error::Truncated)
 }
 
 fn usize_at(data: &[u8], offset: usize) -> Result<usize, Error> {

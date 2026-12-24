@@ -6,6 +6,8 @@
 //!
 //! Attack: `fuzz acpi_tables`
 
+use adkos_bytes::Fields;
+
 use super::PhysicalMemory;
 
 const ENTRY_64: &[u8] = b"_SM3_";
@@ -105,17 +107,11 @@ fn table(memory: &impl PhysicalMemory, entry: u64) -> Option<(u64, usize)> {
     if point.iter().fold(0_u8, |sum, &byte| sum.wrapping_add(byte)) != 0 {
         return None;
     }
-    let field = |at: usize, len: usize| -> Option<u64> {
-        let mut bytes = [0; 8];
-        bytes
-            .get_mut(..len)?
-            .copy_from_slice(point.get(at..at.checked_add(len)?)?);
-        Some(u64::from_le_bytes(bytes))
-    };
+    let fields = Fields::new(point);
     let (len, address) = if point.starts_with(ENTRY_64) {
-        (field(12, 4)?, field(16, 8)?)
+        (fields.u32_le(12)?, fields.u64_le(16)?)
     } else if point.starts_with(ENTRY_32) {
-        (field(22, 2)?, field(24, 4)?)
+        (fields.u16_le(22)?.into(), fields.u32_le(24)?.into())
     } else {
         return None;
     };

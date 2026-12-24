@@ -1,4 +1,3 @@
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! Makes system calls in a tight loop for half a second while the timer
 //! preempts it and moves it between CPUs, and checks after every round that
 //! the results are right and that a value it carries across the calls, kept
@@ -17,6 +16,7 @@
 
 use core::hint::black_box;
 
+use adkos_bytes::le;
 use adkos_user::{VERSION, channel, clock, close, receive, send, version, yield_now};
 
 adkos_user::entry!(main);
@@ -39,7 +39,7 @@ fn main(seed: u64) -> u64 {
             version() == VERSION,
             send(left, &kept.to_le_bytes(), None) == Ok(8),
             receive(right, &mut echoed) == Ok((8, None)),
-            u64::from_le_bytes(echoed) == kept,
+            le::u64(echoed) == kept,
             stored == kept,
         ];
         if let Some(failed) = checks.iter().position(|passed| !passed) {

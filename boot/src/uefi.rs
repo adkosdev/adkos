@@ -3,6 +3,7 @@
 
 use adkos_acpi::{PhysicalMemory, resources};
 use adkos_bootinfo::{Buses, Clock, Display, DisplayFormat, SecureBoot};
+use adkos_bytes::{Fields, le};
 use adkos_gpt::device_path;
 use adkos_keys::RootKey;
 use core::cell::RefCell;
@@ -54,9 +55,9 @@ impl Guid {
     /// The GUID whose bytes, in the order UEFI stores them, are `bytes`.
     const fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(
-            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-            u16::from_le_bytes([bytes[4], bytes[5]]),
-            u16::from_le_bytes([bytes[6], bytes[7]]),
+            le::u32([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            le::u16([bytes[4], bytes[5]]),
+            le::u16([bytes[6], bytes[7]]),
             [
                 bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
                 bytes[15],
@@ -607,11 +608,11 @@ impl MemoryMap {
         self.buffer[..self.size]
             .chunks_exact(self.descriptor_size)
             .filter_map(|raw| {
-                let field = |offset: usize| raw.get(offset..)?.first_chunk().copied();
+                let raw = Fields::new(raw);
                 Some(MemoryDescriptor {
-                    kind: MemoryType::from_raw(u32::from_le_bytes(raw.get(..4)?.try_into().ok()?)),
-                    start: u64::from_le_bytes(field(8)?),
-                    pages: u64::from_le_bytes(field(24)?),
+                    kind: MemoryType::from_raw(raw.u32_le(0)?),
+                    start: raw.u64_le(8)?,
+                    pages: raw.u64_le(24)?,
                 })
             })
     }
@@ -802,7 +803,7 @@ impl Firmware {
     pub fn key_version(&self, root: &RootKey) -> Option<u32> {
         let mut value = [0; 4];
         self.variable(&rollback_variables(root), &KEY_VERSION, &mut value)
-            .then(|| u32::from_le_bytes(value))
+            .then(|| le::u32(value))
     }
 
     /// Records `version` as the highest key list version seen for `root`.
@@ -818,7 +819,7 @@ impl Firmware {
     pub fn base_floor(&self, root: &RootKey) -> Option<u64> {
         let mut value = [0; 8];
         self.variable(&rollback_variables(root), &BASE_FLOOR, &mut value)
-            .then(|| u64::from_le_bytes(value))
+            .then(|| le::u64(value))
     }
 
     /// Records `floor` as the highest security floor seen for `root`.
@@ -986,10 +987,7 @@ impl Firmware {
             )
         };
         status.result().ok()?;
-        let size = response
-            .get(2..6)?
-            .first_chunk::<4>()
-            .map(|size| u32::from_be_bytes(*size))?;
+        let size = Fields::new(response).u32_be(2)?;
         response.get(..usize::try_from(size).ok()?)
     }
 

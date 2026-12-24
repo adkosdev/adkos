@@ -238,6 +238,8 @@ impl fmt::Display for Line<'_> {
 
 #[cfg(test)]
 mod tests {
+    use adkos_bytes::le;
+
     use super::*;
 
     const CHIPSET: [(u64, u64); 1] = [(0xfec0_0000, 0x140_0000)];
@@ -261,7 +263,7 @@ mod tests {
         let word = |value: u64, high: bool| {
             let bytes = value.to_le_bytes();
             let half = if high { &bytes[4..] } else { &bytes[..4] };
-            u32::from_le_bytes(half.try_into().unwrap())
+            le::u32(half.try_into().unwrap())
         };
         move |offset| match offset {
             0x18 | 0x24 => size,

@@ -2,6 +2,7 @@ use std::fs;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
+use adkos_bytes::Fields;
 use adkos_gpt::{BLOCK, Disk, ESP, Partition, Slot, TABLE_BUFFER, Table, installed};
 use adkos_vault::header::{COPY, Copies, read};
 
@@ -68,8 +69,8 @@ pub fn fits_half_a_slot(bytes: usize) -> Result {
 /// Where the loader starts in a slot `image`.
 pub fn loader_offset(image: &[u8]) -> Result<usize> {
     let length = |at: usize| -> Result<usize> {
-        let bytes = image.get(at..at + 8).ok_or("short slot image")?;
-        Ok(usize::try_from(u64::from_le_bytes(bytes.try_into()?))?)
+        let length = Fields::new(image).u64_le(at).ok_or("short slot image")?;
+        Ok(usize::try_from(length)?)
     };
     let initrd_at = KERNEL_AT + length(16)?.next_multiple_of(BLOCK);
     Ok(initrd_at + length(24)?.next_multiple_of(BLOCK))
@@ -448,8 +449,7 @@ mod tests {
         let scratch = Scratch::new("image")?;
         scratch.base(&[9; BLOCK + 1])?;
         let image = image(&scratch.esp())?;
-        let length =
-            |at: usize| u64::from_le_bytes(image[at..at + 8].try_into().unwrap_or_default());
+        let length = |at: usize| Fields::new(&image).u64_le(at).unwrap_or_default();
         assert_eq!(&image[..16], MAGIC);
         assert_eq!((length(16), length(24), length(48)), (513, 6, 6));
         assert_eq!(&image[32..48], &[1; 16]);

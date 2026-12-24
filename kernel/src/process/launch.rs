@@ -6,6 +6,8 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use adkos_bytes::le;
+
 use crate::lock::Locks;
 
 use super::{
@@ -434,7 +436,7 @@ fn words(
         .and_then(|len| call.user.read(address, len))
         .ok_or(Error::BadAddress)?;
     let (words, _) = bytes.as_chunks::<8>();
-    Ok(words.iter().copied().map(u64::from_le_bytes).collect())
+    Ok(words.iter().copied().map(le::u64).collect())
 }
 
 fn encode(event: &Event<'_>) -> Result<Vec<u8>, Error> {

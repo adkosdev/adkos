@@ -1,7 +1,6 @@
 //! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
 //! card answers
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -11,6 +10,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::{self, Display, Write};
 
+use adkos_bytes::{Fields, le};
 use adkos_net::{
     Address, DATAGRAM, Event, FRAME, Limit, Mac, Owner, Stack,
     dns::{self, Answer, LONGEST},
@@ -245,9 +245,9 @@ struct Pool {
 impl Pool {
     fn next(&mut self) -> Result<u32, Error> {
         loop {
-            if let Some(word) = self.bytes.get(self.used..).and_then(<[u8]>::first_chunk) {
+            if let Some(word) = Fields::new(&self.bytes).u32_le(self.used) {
                 self.used = self.used.saturating_add(4);
-                return Ok(u32::from_le_bytes(*word));
+                return Ok(word);
             }
             entropy(&mut self.bytes)?;
             self.used = 0;
@@ -769,7 +769,7 @@ impl Resolver {
                 self.next
             });
         let [low, high, ..] = pool.next().ok()?.to_le_bytes();
-        let id = u16::from_le_bytes([low, high]);
+        let id = le::u16([low, high]);
         #[expect(
             clippy::indexing_slicing,
             reason = "a valid name is at most LONGEST bytes, and the index comes from names or \

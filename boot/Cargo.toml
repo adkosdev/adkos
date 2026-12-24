@@ -13,6 +13,7 @@ bench = false
 [dependencies]
 adkos-acpi.workspace = true
 adkos-bootinfo.workspace = true
+adkos-bytes.workspace = true
 adkos-elf.workspace = true
 adkos-gpt.workspace = true
 adkos-hid.workspace = true

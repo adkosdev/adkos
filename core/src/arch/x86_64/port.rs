@@ -2,6 +2,8 @@
 
 use core::arch::asm;
 
+use adkos_bytes::le;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Port(u16);
 
@@ -45,7 +47,7 @@ impl Port {
         match width {
             1 => self.write(value.to_le_bytes()[0]),
             2 => {
-                let value = u16::from_le_bytes([value.to_le_bytes()[0], value.to_le_bytes()[1]]);
+                let value = le::u16([value.to_le_bytes()[0], value.to_le_bytes()[1]]);
                 // SAFETY: `Port::new` callers vouch that the port is safe to access.
                 unsafe {
                     asm!("out dx, ax", in("dx") self.0, in("ax") value, options(nomem, nostack, preserves_flags));

@@ -11,6 +11,7 @@
 
 use alloc::vec::Vec;
 
+use adkos_bytes::le;
 use adkos_crypto::sha256;
 
 use crate::SecureBootKey;
@@ -178,15 +179,8 @@ impl Time {
     /// [`Update`] writes.
     pub(crate) fn from_bytes(bytes: [u8; 16]) -> Option<Self> {
         let [y0, y1, month, day, hour, minute, second, ..] = bytes;
-        Self::new(
-            u16::from_le_bytes([y0, y1]),
-            month,
-            day,
-            hour,
-            minute,
-            second,
-        )
-        .filter(|time| time.to_bytes() == bytes)
+        Self::new(le::u16([y0, y1]), month, day, hour, minute, second)
+            .filter(|time| time.to_bytes() == bytes)
     }
 
     /// The 16 bytes of the `EFI_TIME`: nanoseconds, time zone, daylight

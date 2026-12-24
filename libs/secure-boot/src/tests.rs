@@ -2,6 +2,7 @@ extern crate std;
 
 use std::vec::Vec;
 
+use adkos_bytes::{be, le};
 use adkos_crypto::sha256;
 
 use super::enrol::{self, Refusal};
@@ -162,7 +163,7 @@ fn der_sets_sort_their_elements() {
 #[test]
 fn the_certificate_and_attributes_match_the_checked_encoding() {
     let certificate = key().certificate(&[0x5a; RSA_SIZE]);
-    let to_sign_size = usize::from(u16::from_be_bytes([certificate[6], certificate[7]]));
+    let to_sign_size = usize::from(be::u16([certificate[6], certificate[7]]));
     let to_sign = &certificate[4..8 + to_sign_size];
     assert_eq!(sha256(to_sign), key().certificate_digest());
     let [content_type, message_digest] = sign::attributes(&[0x11; 32]);
@@ -381,7 +382,7 @@ fn an_authenticated_update_puts_the_signed_data_between_time_and_value() {
         .authenticated_update(&update, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
         .unwrap();
     assert_eq!(bytes[..16], hex(TIME_BYTES));
-    let size = usize::try_from(u32::from_le_bytes(bytes[16..20].try_into().unwrap())).unwrap();
+    let size = usize::try_from(le::u32(bytes[16..20].try_into().unwrap())).unwrap();
     assert_eq!(bytes[20..24], [0, 2, 0xf1, 0x0e]);
     assert_eq!(bytes[24..40], hex("9dd2af4adf68ee498aa9347d375665a7"));
     assert_eq!(bytes[16 + size..], update.value);
@@ -390,7 +391,7 @@ fn an_authenticated_update_puts_the_signed_data_between_time_and_value() {
     // EDK2's AuthVariableLib takes a SignedData with a two-byte length,
     // version 1 and SHA-256 as its only digest algorithm, at fixed offsets.
     assert_eq!(signed_data[..2], [0x30, 0x82]);
-    let length = usize::from(u16::from_be_bytes([signed_data[2], signed_data[3]]));
+    let length = usize::from(be::u16([signed_data[2], signed_data[3]]));
     assert_eq!(length + 4, signed_data.len());
     assert_eq!(
         signed_data[4..24],
@@ -941,7 +942,7 @@ fn a_staged_copy_that_changes_the_loader_is_refused() {
     assert_eq!(enrol::in_place(&own, &short), None);
 
     let mut many_sections = signed.clone();
-    let coff = u32::from_le_bytes(signed[0x3c..0x40].try_into().unwrap()) as usize + 4;
+    let coff = le::u32(signed[0x3c..0x40].try_into().unwrap()) as usize + 4;
     many_sections[coff + 2..coff + 4].copy_from_slice(&u16::MAX.to_le_bytes());
     assert_eq!(enrol::in_place(&own, &many_sections), None);
 }

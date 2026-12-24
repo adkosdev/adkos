@@ -8,6 +8,8 @@ use alloc::collections::BTreeMap;
 
 use alloc::vec::Vec;
 
+use adkos_bytes::le;
+
 use super::{
     BLOCK, BLOCK_BYTES, Device, ENTRY_HEADER, Error, Fs, INNER, Kind, LEAF, MAX_NAME, NODE_HEADER,
     Record, Result, cut,
@@ -195,14 +197,14 @@ pub(crate) fn hash(key: [u64; 2], name: &str) -> u64 {
     let bytes = name.as_bytes();
     let (chunks, rest) = bytes.as_chunks();
     for chunk in chunks {
-        compress(&mut v, u64::from_le_bytes(*chunk), 2);
+        compress(&mut v, le::u64(*chunk), 2);
     }
     let mut last = [0; 8];
     for (to, from) in last.iter_mut().zip(rest) {
         *to = *from;
     }
     last[7] = bytes.len().to_le_bytes()[0];
-    compress(&mut v, u64::from_le_bytes(last), 2);
+    compress(&mut v, le::u64(last), 2);
     v[2] ^= 0xff;
     for _ in 0..4 {
         round(&mut v);
@@ -218,7 +220,7 @@ fn nibble(hash: u64, level: u32) -> usize {
 fn child(inner: &[u8; BLOCK], slot: usize) -> Result<u64> {
     child_slots(inner)
         .get(slot)
-        .map(|child| u64::from(u32::from_le_bytes(*child)))
+        .map(|child| u64::from(le::u32(*child)))
         .ok_or(Error::Corrupt)
 }
 
@@ -233,7 +235,7 @@ fn set_child(inner: &mut [u8; BLOCK], slot: usize, block: u64) -> Result<()> {
 }
 
 pub(crate) fn used(leaf: &[u8; BLOCK]) -> usize {
-    usize::from(u16::from_le_bytes([leaf[2], leaf[3]]))
+    usize::from(le::u16([leaf[2], leaf[3]]))
 }
 
 pub(crate) fn set_used(leaf: &mut [u8; BLOCK], used: usize) {
@@ -272,7 +274,7 @@ pub(crate) fn entries(leaf: &[u8; BLOCK]) -> Result<Vec<Record<'_>>> {
             .ok_or(Error::Corrupt)?;
         found.push(Record {
             at,
-            inode: u32::from_le_bytes([i0, i1, i2, i3]),
+            inode: le::u32([i0, i1, i2, i3]),
             name: core::str::from_utf8(name)
                 .ok()
                 .filter(|name| valid_name(name))

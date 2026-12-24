@@ -2,7 +2,6 @@
 //! `libs/fs/src/props.rs::a_power_cut_keeps_whole_operations`,
 //! `libs/fs/src/proofs.rs::a_hostile_descriptor_never_targets_the_journal`
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -12,6 +11,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+use adkos_bytes::le;
 use seal::Seal;
 
 use cache::place;
@@ -1286,12 +1286,12 @@ fn field<const AT: usize, const LEN: usize, const N: usize>(raw: &[u8; N]) -> [u
 
 /// The little-endian `u32` at `AT` of `raw`.
 fn word<const AT: usize, const N: usize>(raw: &[u8; N]) -> u32 {
-    u32::from_le_bytes(field::<AT, 4, N>(raw))
+    le::u32(field::<AT, 4, N>(raw))
 }
 
 /// The little-endian `u64` at `AT` of `raw`.
 fn long<const AT: usize, const N: usize>(raw: &[u8; N]) -> u64 {
-    u64::from_le_bytes(field::<AT, 8, N>(raw))
+    le::u64(field::<AT, 8, N>(raw))
 }
 
 /// The record of `inode` in its block of the inode table.

@@ -1,11 +1,12 @@
 //! Attack: `fuzz usb_descriptors`,
 //! `libs/hid/src/proofs.rs::a_hostile_keyboard_never_gets_the_control_endpoint_or_empty_packets`
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
 pub mod xhci;
+
+use adkos_bytes::{Fields, be, le};
 
 pub const REPORT: usize = 8;
 const INTERFACE: u8 = 4;
@@ -65,7 +66,7 @@ pub fn find_keyboard(descriptors: &[u8]) -> Option<Keyboard> {
                     .then_some(*number);
             }
             (ENDPOINT, [_, _, address, attributes, low, high, interval, ..]) => {
-                let max_packet = u16::from_le_bytes([*low, *high]) & 0x7ff;
+                let max_packet = le::u16([*low, *high]) & 0x7ff;
                 if let Some(interface) = interface
                     && address & IN != 0
                     && address & 0x0f != 0
@@ -184,7 +185,7 @@ pub struct Storage {
 #[must_use]
 pub fn find_storage(descriptors: &[u8]) -> Option<Storage> {
     let configuration = *descriptors.get(5)?;
-    let total = u16::from_le_bytes([*descriptors.get(2)?, *descriptors.get(3)?]);
+    let total = Fields::new(descriptors).u16_le(2)?;
     let mut found: Option<Storage> = None;
     let mut rest = descriptors.get(..usize::from(total))?;
     while let [len, kind, ..] = *rest {
@@ -206,7 +207,7 @@ pub fn find_storage(descriptors: &[u8]) -> Option<Storage> {
                     });
             }
             (ENDPOINT, [_, _, address, attributes, low, high, ..]) if attributes & 3 == BULK => {
-                let packet = u16::from_le_bytes([*low, *high]) & 0x7ff;
+                let packet = le::u16([*low, *high]) & 0x7ff;
                 if let Some(storage) = &mut found
                     && packet > 0
                 {
@@ -256,13 +257,13 @@ pub enum Outcome {
 #[must_use]
 pub fn command_status(tag: u32, status: &[u8; STATUS]) -> Option<Outcome> {
     let [s0, s1, s2, s3, t0, t1, t2, t3, r0, r1, r2, r3, result] = *status;
-    let signature = u32::from_le_bytes([s0, s1, s2, s3]);
-    if signature != STATUS_SIGNATURE || u32::from_le_bytes([t0, t1, t2, t3]) != tag {
+    let signature = le::u32([s0, s1, s2, s3]);
+    if signature != STATUS_SIGNATURE || le::u32([t0, t1, t2, t3]) != tag {
         return None;
     }
     match result {
         0 => Some(Outcome::Passed {
-            residue: u32::from_le_bytes([r0, r1, r2, r3]),
+            residue: le::u32([r0, r1, r2, r3]),
         }),
         1 => Some(Outcome::Failed),
         _ => None,
@@ -271,8 +272,8 @@ pub fn command_status(tag: u32, status: &[u8; STATUS]) -> Option<Outcome> {
 
 #[must_use]
 pub fn capacity(answer: &[u8; 8]) -> Option<(u64, u32)> {
-    let last = u32::from_be_bytes([answer[0], answer[1], answer[2], answer[3]]);
-    let size = u32::from_be_bytes([answer[4], answer[5], answer[6], answer[7]]);
+    let [l0, l1, l2, l3, s0, s1, s2, s3] = *answer;
+    let (last, size) = (be::u32([l0, l1, l2, l3]), be::u32([s0, s1, s2, s3]));
     (last != u32::MAX && size.is_power_of_two() && (512..=4096).contains(&size))
         .then(|| (u64::from(last) + 1, size))
 }
@@ -342,7 +343,7 @@ pub const fn port_speed(status: u16) -> u32 {
 /// there are.
 #[must_use]
 pub fn interface_class(descriptors: &[u8], index: usize) -> Option<[u8; 3]> {
-    let total = u16::from_le_bytes([*descriptors.get(2)?, *descriptors.get(3)?]);
+    let total = Fields::new(descriptors).u16_le(2)?;
     let mut rest = descriptors.get(..usize::from(total).min(descriptors.len()))?;
     let mut seen = 0_usize;
     while let [len, kind, ..] = *rest {
