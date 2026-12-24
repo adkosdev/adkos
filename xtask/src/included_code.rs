@@ -6,7 +6,7 @@
 //!   reviewed, so no text or bytes read from a file become code anywhere else;
 //! - what reads a file that no compiler lists: the assembler's `.include` and `.incbin`, the
 //!   linker scripts' commands in `LINKER_WORDS`, and a Cargo configuration that names a linker
-//!   or a flag other than those in `CARGO_FLAGS`;
+//!   or a flag other than those in `CARGO_FLAGS`, and the `link` attribute;
 //! - `path = ...` in an attribute, `cfg_attr` included, an attribute holding a macro's `$`
 //!   fragment, and a `$name[... = ...]` a macro may turn into one;
 //! - a crate target that is not a tracked `.rs` file, a procedural macro, any build script but
@@ -39,8 +39,12 @@ const ARCH_LAYERS: &[&str] = &[
 /// The words that assemble code or place bytes where code runs.
 const ARCH_WORDS: &[&str] = &["asm", "global_asm", "naked_asm", "link_section"];
 
-/// The words of the assembler's directives that read another file, in lower case.
-const ASSEMBLER_WORDS: &[&str] = &[".include", "incbin"];
+/// The words, in lower case, of the assembler's directives that read another file and of the
+/// sections in which an object file asks the linker for one.
+const ASSEMBLER_WORDS: &[&str] = &[".include", "incbin", ".deplibs", ".drectve"];
+
+/// The macros that bring text from outside a file, which could hold one of those words.
+const TEXT_MACROS: &[&str] = &["include_str", "include_bytes", "env", "option_env"];
 
 /// The linker script commands that read or look for another file.
 const LINKER_WORDS: &[&str] = &["INCLUDE", "INPUT", "GROUP", "STARTUP", "SEARCH_DIR"];
@@ -49,8 +53,8 @@ const LINKER_WORDS: &[&str] = &["INCLUDE", "INPUT", "GROUP", "STARTUP", "SEARCH_
 const CARGO_FLAGS: &[&str] = &["-C", "--cfg"];
 
 /// What a tracked Cargo configuration may not hold: a linker and its arguments, another
-/// compiler, another configuration, or an escape that could spell one of them.
-const CARGO_WORDS: &[&str] = &["link", "rustc", "include", "\\"];
+/// compiler, configuration or source of crates, or an escape that could spell one of them.
+const CARGO_WORDS: &[&str] = &["link", "rustc", "include", "source", "path", "\\"];
 
 /// The workspaces whose crates cargo lists, each with its lock file.
 const WORKSPACES: &[&str] = &[".", "fuzz", "loom"];
@@ -63,30 +67,12 @@ const BUILD_SCRIPTS: &[&str] = &["core/build.rs"];
 pub fn check(texts: &[(String, String)]) -> Result {
     let mut found: Vec<String> = texts
         .iter()
-        .filter(|(path, _)| is_rust_file(path))
         .flat_map(|(path, text)| {
-            let place = Place::of(path);
-            rust_problems(text, place)
+            file_problems(path, text)
                 .into_iter()
                 .map(move |problem| format!("{path}: {problem}"))
         })
         .collect();
-    found.extend(
-        texts
-            .iter()
-            .filter(|(path, _)| has_extension(path, "ld"))
-            .flat_map(|(path, text)| {
-                linker_problems(text).map(move |word| format!("{path}: `{word}`"))
-            }),
-    );
-    found.extend(
-        texts
-            .iter()
-            .filter(|(path, _)| is_cargo_config(path))
-            .flat_map(|(path, text)| {
-                cargo_problems(text).map(move |line| format!("{path}: `{line}`"))
-            }),
-    );
     found.extend(crate_problems(texts)?);
     if found.is_empty() {
         Ok(())
@@ -98,6 +84,18 @@ pub fn check(texts: &[(String, String)]) -> Result {
             found.join("\n")
         )
         .into())
+    }
+}
+
+fn file_problems(path: &str, text: &str) -> Vec<String> {
+    if is_rust_file(path) {
+        rust_problems(text, Place::of(path))
+    } else if has_extension(path, "ld") {
+        linker_problems(text).map(String::from).collect()
+    } else if is_cargo_config(path) {
+        cargo_problems(text).map(String::from).collect()
+    } else {
+        Vec::new()
     }
 }
 
@@ -148,49 +146,65 @@ fn cargo_problems(config: &str) -> impl Iterator<Item = &str> {
         .map(str::trim)
         .filter(|line| !line.starts_with('#'))
         .filter(|line| {
-            let strange_flag = line
-                .split(['"', '\''])
-                .any(|text| text.starts_with('-') && !CARGO_FLAGS.contains(&text));
+            let strange_flag = line.split(['"', '\'']).any(|text| {
+                text.trim_start().starts_with(['-', '@']) && !CARGO_FLAGS.contains(&text)
+            });
             strange_flag || CARGO_WORDS.iter().any(|word| line.contains(word))
         })
 }
 
-/// The directive that reads a file, or may, in the texts of `tokens`: joined, as `concat!`
+/// The directive that reads a file in the words and texts of `tokens`: joined, as `concat!`
 /// would, with their escapes read, and in lower case, as the assembler reads its directives.
-fn assembler_problem(tokens: TokenStream) -> Option<String> {
+/// In an architecture layer, also one an assembler macro may build, except a label (`.L`).
+fn assembler_problem(tokens: TokenStream, place: Place) -> Option<String> {
     let mut texts = Vec::new();
     collect_texts(tokens, &mut texts);
     let joined = texts.concat();
     if let Some(word) = ASSEMBLER_WORDS.iter().find(|word| joined.contains(**word)) {
-        return Some(format!("`{word}` in an architecture layer"));
+        return Some(format!("`{word}`, which reads another file"));
     }
     texts
         .iter()
+        .filter(|_| place.is_arch_layer)
         .flat_map(|text| text.split_whitespace())
-        .find(|word| word.starts_with('.') && word.contains('\\'))
+        .find(|word| word.starts_with('.') && !word.starts_with(".l") && word.contains('\\'))
         .map(|word| format!("`{word}`, a directive an assembler macro builds"))
 }
 
+/// Collects the words and texts of `tokens`, in lower case, but for the documentation.
 fn collect_texts(tokens: TokenStream, texts: &mut Vec<String>) {
     for token in tokens {
-        match token {
-            TokenTree::Group(group) => collect_texts(group.stream(), texts),
+        let text = match token {
+            TokenTree::Group(group) if is_documentation(&group) => continue,
+            TokenTree::Group(group) => {
+                collect_texts(group.stream(), texts);
+                continue;
+            }
             TokenTree::Literal(literal) => match syn::Lit::new(literal) {
-                syn::Lit::Str(text) => texts.push(text.value().to_ascii_lowercase()),
-                syn::Lit::Char(text) => texts.push(text.value().to_ascii_lowercase().to_string()),
-                _ => {}
+                syn::Lit::Str(text) => text.value(),
+                syn::Lit::Char(text) => text.value().to_string(),
+                _ => continue,
             },
-            TokenTree::Ident(_) | TokenTree::Punct(_) => {}
-        }
+            TokenTree::Ident(ident) => word(&ident),
+            TokenTree::Punct(_) => continue,
+        };
+        texts.push(text.to_ascii_lowercase());
     }
+}
+
+/// Whether `group` is the `[doc = "..."]` a documentation comment stands for.
+fn is_documentation(group: &proc_macro2::Group) -> bool {
+    let tokens: Vec<TokenTree> = group.stream().into_iter().collect();
+    matches!(&tokens[..], [TokenTree::Ident(name), equals, TokenTree::Literal(_)]
+        if name == "doc" && is_punct(Some(equals), '='))
 }
 
 fn rust_problems(text: &str, place: Place) -> Vec<String> {
     match TokenStream::from_str(text) {
         Ok(tokens) => {
             let mut found = Vec::new();
-            if place.is_arch_layer {
-                found.extend(assembler_problem(tokens.clone()));
+            if !place.is_tool {
+                found.extend(assembler_problem(tokens.clone(), place));
             }
             walk(tokens, place, &mut found);
             found
@@ -231,6 +245,8 @@ fn ident_problem(
         Some(String::from("the word `include`"))
     } else if ARCH_WORDS.contains(&word.as_str()) && !place.is_arch_layer {
         Some(format!("`{word}` outside an architecture layer"))
+    } else if TEXT_MACROS.contains(&word.as_str()) && place.is_arch_layer {
+        Some(format!("`{word}` in an architecture layer"))
     } else if is_punct(before.last(), '$') && bracket_with_equals(after.first()) {
         Some(format!(
             "`${ident}[... = ...]`, an attribute a macro may build"
@@ -249,6 +265,9 @@ fn attribute_problem(tokens: TokenStream, place: Place) -> Option<String> {
         .find_map(|(index, token)| match token {
             TokenTree::Punct(punct) if punct.as_char() == '$' => {
                 Some(String::from("an attribute built from a macro's fragment"))
+            }
+            TokenTree::Ident(ident) if word(ident) == "link" => {
+                Some(String::from("a `link` attribute"))
             }
             TokenTree::Ident(ident) if word(ident) == "path" => match &tokens[index + 1..] {
                 [TokenTree::Punct(equals), value, ..] if equals.as_char() == '=' => {
@@ -514,13 +533,25 @@ mod tests {
             r#"".INCBIN \"b\"""#,
             r#""\x2einc\u{62}in \"b\"""#,
             r#"concat!(".inc", "bin \"b\"")"#,
+            r#"concat!(".", stringify!(incbin), " \"b\"")"#,
+            r#"include_str!("payload.rs")"#,
+            r#"".section .deplibs, \"MS\"""#,
             r#"".macro a b", ".inc\\b \"b\"", ".endm""#,
         ] {
             let text = format!("fn a() {{ asm!({texts}) }}");
             assert_eq!(rust_problems(&text, Place::of(arch)).len(), 1, "{text}");
         }
+        assert!(rust_problems("asm!(\".Lskip\\\\@:\")", Place::of(arch)).is_empty());
+        let elsewhere = Place::of("libs/a/src/lib.rs");
+        for text in [
+            "macro_rules! a { () => { \".incbin 'b'\" } }",
+            "#[link(name = \":../b.a\")] extern \"C\" {}",
+        ] {
+            assert_eq!(rust_problems(text, elsewhere).len(), 1, "{text}");
+        }
+        assert_eq!(file_problems("core/linker.ld", "INPUT(a.o)"), ["INPUT"]);
         let plain = "/// Uses no `.include` line.\nfn a() {}\n";
-        assert!(rust_problems(plain, Place::of("libs/a/src/lib.rs")).is_empty());
+        assert!(rust_problems(plain, elsewhere).is_empty());
         let problems = |script| linker_problems(script).collect::<Vec<_>>();
         assert_eq!(problems("SECTIONS { INCLUDE a.ld }"), ["INCLUDE"]);
         assert_eq!(problems("INPUT(a.o)\nGROUP(b.a)"), ["INPUT", "GROUP"]);
@@ -535,6 +566,9 @@ mod tests {
             "rustflags = ['-Clink-arg=e.o']",
             "rustflags = \"-L there\"",
             "rustflags = [\"-C\", \"\\u006cink-arg=e.o\"]",
+            "rustflags = [\"@flags\"]",
+            "rustflags = \" -L there\"",
+            "[source.crates-io]",
             "linker = \"ld\"",
             "rustc-wrapper = \"a\"",
             "include = [\"other.toml\"]",
@@ -544,7 +578,8 @@ mod tests {
         assert!(!refused(
             "# links\nrustflags = [\"-C\", \"code-model=kernel\"]"
         ));
-        assert!(is_cargo_config("user/.cargo/config") && !is_cargo_config("a/config.toml"));
+        assert!(!file_problems("user/.cargo/config", "linker = 'a'").is_empty());
+        assert!(!file_problems(".cargo/config.toml", "linker = 'a'").is_empty());
     }
 
     #[test]
