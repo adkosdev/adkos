@@ -94,10 +94,11 @@ impl Service {
         }
     }
 
-    /// The lockout auth to set when the disk accepts the opened volume's
-    /// `header`, as [`Self::lockout_to_set`] answers it; a new value goes
-    /// into `header` and the copy `stored` for the disk to store, or into
-    /// neither when the header grows past its room.
+    /// The lockout auth to set once the disk accepts the opened volume's
+    /// `header`, as [`Self::lockout_to_set`] answers it, and whether it was
+    /// written: a new value goes into `header` and the copy `stored` for the
+    /// disk to store, and is set only if the disk stores it; when the header
+    /// has no room left for it, into neither, which the console is told.
     pub(super) fn lockout_on_open(
         &mut self,
         header: &mut Header,
@@ -105,15 +106,20 @@ impl Service {
         proved: &Proved<'_>,
         key: &Key,
         machine: &MachineSecret,
-    ) -> Option<Secret32> {
+    ) -> Option<(Secret32, bool)> {
         let mut taken = header.clone();
         let auth = self.lockout_to_set(&mut taken, machine)?;
         let kept = |header: &Header| header.record(Kind::LockoutAuth, 0).map(Vec::from);
-        if kept(&taken) != kept(header) {
-            *stored = Some(proved.replace(&taken, key)?);
+        let written = kept(&taken) != kept(header);
+        if written {
+            let replaced = proved.replace(&taken, key);
+            *stored = Some(replaced.or_else(|| {
+                report("header full");
+                None
+            })?);
             *header = taken;
         }
-        Some(auth)
+        Some((auth, written))
     }
 
     /// Sets `auth` as the TPM's lockout auth, with the volume's seal `blob`,
@@ -129,7 +135,8 @@ impl Service {
     }
 }
 
-/// Tells the console why the lockout hierarchy keeps no limits or value.
+/// Tells the console why the lockout hierarchy did not get its limits or the
+/// value the header keeps.
 pub(super) fn report(failure: Failure) {
     let mut line = Text::<64>::new();
     let _ = write!(line, "users lockout open reason={failure}");

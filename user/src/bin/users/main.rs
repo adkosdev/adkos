@@ -1428,6 +1428,8 @@ struct Resealed {
     stored: (usize, Vec<u8>),
     epoch: u64,
     adopt: bool,
+    /// The TPM's lockout auth the header keeps, to set once it is stored.
+    lockout: Option<Secret32>,
 }
 
 /// The release index's writer, and the values to raise the index to.
@@ -2101,6 +2103,9 @@ impl Service {
             resealed.auth.expose(),
             Ok(resealed.machine),
         );
+        if machine.is_ok() {
+            self.set_lockout(&resealed.sealed, resealed.lockout);
+        }
         self.finish(Disk::Open(resealed.header), machine);
         Ok(Answer::Resealed(
             resealed.secret.unwrap_or_else(nothing_shown),
@@ -2176,6 +2181,7 @@ impl Service {
         let seal = self.fresh(machine, auth.expose(), Some(old))?;
         let (mut header, key) = (opened.header.clone(), opened.key.expose());
         self.fill_header(&mut header, key, &typed, &seal)?;
+        let lockout = self.lockout_to_set(&mut header, &seal.machine);
         let replaced = stored
             .read()?
             .prove_ready(key)
@@ -2194,6 +2200,7 @@ impl Service {
             stored: replaced.ok_or("too large")?,
             epoch,
             adopt,
+            lockout,
         })
     }
 
@@ -2400,7 +2407,7 @@ impl Service {
             Ok(true) => {
                 header = proved.header().clone();
                 self.release_lags |= raise.take().is_some();
-                lockout = None;
+                lockout = lockout.filter(|(_, written)| !written);
             }
             Ok(false) => {}
             Err(failure) => {
@@ -2414,7 +2421,7 @@ impl Service {
         let auth = unlocked.auth.as_ref().map_or(&[][..], |auth| auth.expose());
         let machine = self.mounted(&sealed, auth, locked.machine);
         if machine.is_ok() {
-            self.set_lockout(&sealed, lockout);
+            self.set_lockout(&sealed, lockout.map(|(auth, _)| auth));
         }
         self.raise = raise;
         self.finish(Disk::Open(header), machine);

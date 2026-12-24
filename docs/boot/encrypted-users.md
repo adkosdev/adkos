@@ -225,11 +225,13 @@ the disk secret too, and each wrong guess counts towards the TPM's
 dictionary-attack lockout (`TPM_RC_AUTH_FAIL`, which the shell shows as a
 wrong password). Each time it seals or releases, `users` checks that lockout:
 while the lockout hierarchy has no auth value, it sets the limit to 32 wrong
-values, one forgiven every ten minutes of TPM uptime, then gives the
-hierarchy a random auth value and forgets it (until the final volume keeps
-it, [the TPM's lockout auth](../volume.md#the-tpms-lockout-auth)), taking the change as done only
-with the TPM's HMAC over its answer, so no one can reset the count or raise
-the limits (`users lockout open reason=...` when that fails); a TPM whose
+values, one forgiven every ten minutes of TPM uptime. Setup, a reseal, or
+an open whose header the disk stores, then gives the hierarchy a random
+auth value that the volume header keeps
+([the TPM's lockout auth](../volume.md#the-tpms-lockout-auth)), taking the change as done only
+with the TPM's HMAC over its answer, so only who opens the volume can reset
+the count or raise the limits (`users lockout open reason=...` when that
+fails, `users lockout set` when it is done); a TPM whose
 lockout hierarchy already has an auth value keeps its own limits. The auth
 value keys the HMAC without its trailing zero bytes, as the TPM uses it. A TPM that was not
 shut down in order counts its next boot as one wrong value, which the limit

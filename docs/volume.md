@@ -457,7 +457,9 @@ clear from the shell are not built yet, [TPM hardening](tpm.md)):
   an open that finds the record and an empty value sets it again, so a power
   loss neither loses the value nor leaves it empty; a setup that starts again
   has not set any. A TPM whose hierarchy already has another value is
-  left as it is, with no record.
+  left as it is, with no record. While the disk does not store the header,
+  as a failing disk or a compromised `files` can make it, the hierarchy keeps
+  its limits but no value, so another system on the machine could take it.
 - After the TPM releases `M` to a typed disk secret and the volume is
   accepted, `users` resets the count
   (`TPM2_DictionaryAttackLockReset`, proved by an HMAC), so an owner's earlier
