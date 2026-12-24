@@ -16,6 +16,7 @@ use std::format;
 use std::string::String;
 use std::vec::Vec;
 
+use adkos_bytes::be;
 use adkos_crypto::sha256;
 use untrusted::{Input, Reader};
 use webpki::anchor_from_trusted_cert;
@@ -313,7 +314,7 @@ fn tlv<'a>(reader: &mut Reader<'a>) -> Option<(u8, &'a [u8])> {
     let length = match first {
         0..=0x7f => usize::from(first),
         0x81 => usize::from(reader.read_byte().ok()?),
-        0x82 => usize::from(u16::from_be_bytes([
+        0x82 => usize::from(be::u16([
             reader.read_byte().ok()?,
             reader.read_byte().ok()?,
         ])),

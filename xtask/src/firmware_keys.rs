@@ -5,6 +5,8 @@ use std::fs;
 use std::ops::Range;
 use std::path::Path;
 
+use adkos_bytes::{Fields, le};
+
 use crate::Result;
 
 /// The start of an authenticated variable that OVMF keeps: its start mark
@@ -41,7 +43,7 @@ pub fn owner_key_time(path: &Path) -> Result<String> {
     let [y0, y1, month, day, hour, minute, second] = store[start + TIME..][..7] else {
         return Err("the variable store ends early".into());
     };
-    let year = u16::from_le_bytes([y0, y1]);
+    let year = le::u16([y0, y1]);
     Ok(format!(
         "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"
     ))
@@ -67,10 +69,7 @@ fn kept(store: &[u8], name: &str) -> Option<(usize, Range<usize>)> {
         .collect();
     (0..store.len()).step_by(4).find_map(|start| {
         let variable = &store[start..];
-        let size = |at: usize| {
-            let bytes = variable.get(at..at + 4)?.try_into().ok()?;
-            usize::try_from(u32::from_le_bytes(bytes)).ok()
-        };
+        let size = |at: usize| usize::try_from(Fields::new(variable).u32_le(at)?).ok();
         if !variable.starts_with(&KEPT) || size(NAME_SIZE)? != name.len() {
             return None;
         }

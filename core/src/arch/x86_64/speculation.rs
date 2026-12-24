@@ -4,6 +4,7 @@ use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
+use adkos_bytes::le;
 use adkos_kernel::speculation::{
     BranchHistory, BranchRestriction, Buffers, CpuReport, Exposure, Mitigations, PredictorBarrier,
     ReturnPredictions, TSA_FAMILY,
@@ -23,11 +24,7 @@ const DE_CFG: u32 = 0xc001_1029;
 const DE_CFG_LFENCE_SERIALIZE: u64 = 1 << 1;
 /// The hypervisor's CPUID leaf, and the signature of QEMU's emulator in it.
 const HYPERVISOR_LEAF: u32 = 0x4000_0000;
-const TCG_SIGNATURE: [u32; 3] = [
-    u32::from_le_bytes(*b"TCGT"),
-    u32::from_le_bytes(*b"CGTC"),
-    u32::from_le_bytes(*b"GTCG"),
-];
+const TCG_SIGNATURE: [u32; 3] = [le::u32(*b"TCGT"), le::u32(*b"CGTC"), le::u32(*b"GTCG")];
 /// The AMD microcode patch level, present on every AMD CPU of `TSA_FAMILY`.
 const PATCH_LEVEL: u32 = 0x8b;
 /// Bits of `ENTRY_WORK`, written as literals in `entry_barrier!` and

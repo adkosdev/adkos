@@ -7,6 +7,7 @@
 use alloc::vec::Vec;
 
 use adkos_bootinfo::{digest_size, event_size};
+use adkos_bytes::{Fields, le};
 use adkos_crypto::sha256;
 
 use crate::variable::{GLOBAL_VARIABLE, IMAGE_SECURITY_DATABASE, listed_certificate};
@@ -301,8 +302,7 @@ fn noted_value<'a>(variable: &VariableData<'a>) -> Option<(Noted, &'a [u8])> {
 
 /// The little-endian `u64` length at `offset` in `data`.
 fn length(data: &[u8], offset: usize) -> Option<usize> {
-    let bytes = data.get(offset..offset.checked_add(8)?)?;
-    usize::try_from(u64::from_le_bytes(bytes.try_into().ok()?)).ok()
+    usize::try_from(Fields::new(data).u64_le(offset)?).ok()
 }
 
 /// What a `TCG_PCR_EVENT2` says, as far as this module reads it.
@@ -346,7 +346,7 @@ fn digest_and_data(event: &[u8]) -> Option<(Option<[u8; 32]>, &[u8])> {
     let mut sha256 = None;
     let mut at = DIGESTS_AT;
     for _ in 0..word(event, 8)? {
-        let id = u16::from_le_bytes(event.get(at..at.checked_add(2)?)?.try_into().ok()?);
+        let id = Fields::new(event).u16_le(at)?;
         let digest = at.checked_add(2)?;
         let end = digest.checked_add(digest_size(id)?)?;
         if id == SHA256 {
@@ -369,7 +369,7 @@ fn from_option_rom(data: &[u8]) -> bool {
     let mut nodes = (false, false);
     let mut at = 0usize;
     while let Some(&[kind, subtype, low, high]) = path.get(at..at.saturating_add(4)) {
-        let len = usize::from(u16::from_le_bytes([low, high]));
+        let len = usize::from(le::u16([low, high]));
         match [kind, subtype] {
             END_NODE => return nodes == (true, true),
             PCI_NODE => nodes.0 = true,
@@ -387,13 +387,11 @@ fn from_option_rom(data: &[u8]) -> bool {
 
 /// The device path in `data`, a `UEFI_IMAGE_LOAD_EVENT`.
 fn device_path(data: &[u8]) -> Option<&[u8]> {
-    let len = data.get(PATH_LENGTH_AT..PATH_AT)?;
-    let len = usize::try_from(u64::from_le_bytes(len.try_into().ok()?)).ok()?;
+    let len = usize::try_from(Fields::new(data).u64_le(PATH_LENGTH_AT)?).ok()?;
     data.get(PATH_AT..PATH_AT.checked_add(len)?)
 }
 
 /// The little-endian `u32` at `offset` in `bytes`.
 fn word(bytes: &[u8], offset: usize) -> Option<u32> {
-    let bytes = bytes.get(offset..offset.checked_add(4)?)?;
-    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    Fields::new(bytes).u32_le(offset)
 }

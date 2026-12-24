@@ -10,6 +10,7 @@
 
 use alloc::vec::Vec;
 
+use adkos_bytes::be;
 use rustls_pki_types::InvalidSignature;
 use untrusted::{Input, Reader};
 
@@ -305,7 +306,7 @@ fn element<'a>(reader: &mut Reader<'a>) -> Result<(u8, Input<'a>), InvalidSignat
         0x82 => {
             let high = reader.read_byte().map_err(fail)?;
             let low = reader.read_byte().map_err(fail)?;
-            let len = usize::from(u16::from_be_bytes([high, low]));
+            let len = usize::from(be::u16([high, low]));
             if len < 0x100 {
                 return Err(InvalidSignature);
             }

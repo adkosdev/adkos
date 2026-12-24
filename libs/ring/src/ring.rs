@@ -5,6 +5,8 @@
 //! `libs/ring/src/proofs.rs::hostile_shared_words_never_break_the_ring`,
 //! `loom/src/tests.rs::racing_producers_lose_nothing_and_never_tear_a_message`
 
+use adkos_bytes::le;
+
 use super::{AtomicU32, Ordering};
 
 pub(crate) const HEAD: usize = 0;
@@ -89,7 +91,7 @@ impl<'a> Ring<'a> {
                 *to = *from;
             }
             self.word(head.wrapping_add(step))
-                .store(u32::from_le_bytes(word), Ordering::Relaxed);
+                .store(le::u32(word), Ordering::Relaxed);
         }
         self.word(head).store(length, Ordering::Relaxed);
         self.head.store(head.wrapping_add(need), Ordering::Release);

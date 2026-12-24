@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, thread};
 
+use adkos_bytes::be;
+
 use crate::ek::Issuer;
 use crate::{Result, run};
 
@@ -822,7 +824,7 @@ fn exchange(stream: &mut UnixStream, command: &[u8]) -> Result<Vec<u8>> {
     stream.write_all(command)?;
     let mut answer = vec![0; 10];
     stream.read_exact(&mut answer)?;
-    let len = u32::from_be_bytes([answer[2], answer[3], answer[4], answer[5]]);
+    let len = be::u32([answer[2], answer[3], answer[4], answer[5]]);
     answer.resize(usize::try_from(len)?.max(10), 0);
     stream.read_exact(&mut answer[10..])?;
     Ok(answer)

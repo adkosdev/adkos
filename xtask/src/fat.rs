@@ -411,13 +411,15 @@ fn information_sector(free: u32, next: u32) -> [u8; SECTOR] {
 
 #[cfg(test)]
 mod tests {
+    use adkos_bytes::le;
+
     use super::*;
 
     struct Reader<'a>(&'a [u8]);
 
     impl Reader<'_> {
         fn word(&self, at: usize) -> u32 {
-            u32::from_le_bytes(self.0[at..at + 4].try_into().unwrap_or_default())
+            le::u32(self.0[at..at + 4].try_into().unwrap_or_default())
         }
 
         /// The bytes of the chain from `cluster`, following the first FAT.
@@ -442,7 +444,7 @@ mod tests {
                         .step_by(2)
                         .chain((14..26).step_by(2))
                         .chain((28..32).step_by(2));
-                    let part = places.map(|at| u16::from_le_bytes([entry[at], entry[at + 1]]));
+                    let part = places.map(|at| le::u16([entry[at], entry[at + 1]]));
                     let mut part: Vec<u16> = part
                         .take_while(|&unit| unit != 0 && unit != 0xffff)
                         .collect();
@@ -453,9 +455,9 @@ mod tests {
                 let found = String::from_utf16_lossy(&long) == name;
                 long = Vec::new();
                 if found {
-                    let high = u32::from(u16::from_le_bytes([entry[20], entry[21]]));
-                    let low = u32::from(u16::from_le_bytes([entry[26], entry[27]]));
-                    let size = u32::from_le_bytes(entry[28..32].try_into().ok()?);
+                    let high = u32::from(le::u16([entry[20], entry[21]]));
+                    let low = u32::from(le::u16([entry[26], entry[27]]));
+                    let size = le::u32(entry[28..32].try_into().ok()?);
                     return Some((high << 16 | low, size as usize));
                 }
             }
@@ -547,9 +549,9 @@ mod tests {
         let (boot, _) = reader.find(efi, "BOOT").ok_or("no BOOT")?;
         let dots = reader.chain(boot);
         assert_eq!(&dots[..11], b".          ");
-        assert_eq!(u32::from(u16::from_le_bytes([dots[26], dots[27]])), boot);
+        assert_eq!(u32::from(le::u16([dots[26], dots[27]])), boot);
         assert_eq!(
-            u32::from(u16::from_le_bytes([dots[ENTRY + 26], dots[ENTRY + 27]])),
+            u32::from(le::u16([dots[ENTRY + 26], dots[ENTRY + 27]])),
             efi
         );
         let root = reader.chain(reader.word(44));

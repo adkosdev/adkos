@@ -4,6 +4,8 @@ use std::format;
 use std::vec;
 use std::vec::Vec;
 
+use adkos_bytes::be;
+
 use super::*;
 
 fn hex(text: &str) -> Vec<u8> {
@@ -172,7 +174,7 @@ fn random_tpm<'a>(
     answer: impl Fn(u16) -> Vec<u8> + 'a,
 ) -> impl FnMut(&[u8]) -> Result<Vec<u8>, &'static str> + 'a {
     move |command| {
-        let count = u16::from_be_bytes([command[10], command[11]]);
+        let count = be::u16([command[10], command[11]]);
         asked.push(count);
         Ok(response(0, &answer(count)))
     }
@@ -1543,7 +1545,7 @@ fn describes_the_tpm_from_its_answers() {
     banks.extend([0x00, 0x04, 3, 0, 0, 0]);
     banks.extend([0x00, 0x0b, 3, 0xff, 0xff, 0xff]);
     let answers = [
-        Some(properties_answer(&[(0x105, u32::from_be_bytes(*b"AMD\0"))])),
+        Some(properties_answer(&[(0x105, be::u32(*b"AMD\0"))])),
         Some(properties_answer(&[
             (0x10b, 0x0003_0057),
             (0x10c, 0x0000_0005),

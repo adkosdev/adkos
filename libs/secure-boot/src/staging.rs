@@ -20,6 +20,7 @@
 
 use alloc::vec::Vec;
 
+use adkos_bytes::le;
 use adkos_crypto::{TAG, hmac, sha384, tags_match};
 
 pub const MAGIC: &[u8; 14] = b"adkos-stage-2\0";
@@ -324,7 +325,7 @@ fn decode(copy: usize, bytes: &[u8], (start, end): (u64, u64)) -> Option<Header>
     }
     Some(Header {
         copy,
-        generation: u32::from_le_bytes(*generation),
+        generation: le::u32(*generation),
         entries,
         mac,
     })
@@ -336,8 +337,8 @@ fn decode_entry(fields: &[u8; ENTRY]) -> Option<Entry> {
     let (len, rest) = rest.split_first_chunk::<4>()?;
     Some(Entry {
         kind: Kind::from_byte(kind)?,
-        offset: u64::from_le_bytes(*offset),
-        len: u32::from_le_bytes(*len),
+        offset: le::u64(*offset),
+        len: le::u32(*len),
         digest: *rest.first_chunk::<DIGEST>()?,
     })
 }

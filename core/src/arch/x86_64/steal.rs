@@ -9,6 +9,8 @@
 use core::arch::x86_64::__cpuid;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use adkos_bytes::le;
+
 use super::MAX_CPUS;
 use super::{HYPERVISOR, PAGE, cpu, physical_window, write_msr};
 
@@ -17,11 +19,7 @@ use super::{HYPERVISOR, PAGE, cpu, physical_window, write_msr};
 const FIRST_LEAF: u32 = 0x4000_0000;
 const LEAF_STEP: u32 = 0x100;
 const LAST_LEAF: u32 = 0x4001_0000;
-const KVM_SIGNATURE: [u32; 3] = [
-    u32::from_le_bytes(*b"KVMK"),
-    u32::from_le_bytes(*b"VMKV"),
-    u32::from_le_bytes(*b"M\0\0\0"),
-];
+const KVM_SIGNATURE: [u32; 3] = [le::u32(*b"KVMK"), le::u32(*b"VMKV"), le::u32(*b"M\0\0\0")];
 /// In EAX of KVM's features leaf, the leaf after its signature.
 const STEAL_TIME_FEATURE: u32 = 1 << 5;
 const STEAL_TIME_MSR: u32 = 0x4b56_4d03;

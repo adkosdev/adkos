@@ -9,6 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use std::{env, fmt, fs};
 
+use adkos_bytes::{Fields, le};
+
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::ek::Issuer;
@@ -3572,7 +3574,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     let image = fs::read(&stick)?;
     let zone = &image[REPORTS_ZONE.start * adkos_gpt::BLOCK..];
     let (header, text) = zone.split_at(adkos_gpt::BLOCK);
-    let length = usize::try_from(u64::from_le_bytes(header[16..24].try_into()?))?;
+    let length = usize::try_from(le::u64(header[16..24].try_into()?))?;
     let report = String::from_utf8_lossy(text.get(..length).ok_or("report runs past the zone")?);
     let kept = build::target_directory().join("reports");
     fs::create_dir_all(&kept)?;
@@ -4943,10 +4945,8 @@ fn boots_locked(esp: &Path, error: &str) -> Result {
 /// hashes with the rest of the image when it measures it.
 fn with_another_timestamp(image: &[u8]) -> Result<Vec<u8>> {
     let mut image = image.to_vec();
-    let header = image
-        .get(0x3c..0x40)
-        .and_then(|bytes| bytes.try_into().ok())
-        .map(u32::from_le_bytes)
+    let header = Fields::new(&image)
+        .u32_le(0x3c)
         .ok_or("the loader has no PE header")?;
     let stamp = usize::try_from(header)? + 8;
     let byte = image.get_mut(stamp).ok_or("the loader has no PE header")?;

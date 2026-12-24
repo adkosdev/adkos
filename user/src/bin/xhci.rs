@@ -1,7 +1,6 @@
 //! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
 //! card answers
 
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
@@ -16,6 +15,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
+use adkos_bytes::le;
 use adkos_hid::{
     BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
     capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
@@ -465,7 +465,7 @@ impl Controller {
         let dequeue = self.physical(self.events.current()) | BUSY_EVENTS;
         self.wide(self.interrupter_at(0x18), dequeue);
         Ok(Some(Trb {
-            parameter: u64::from_le_bytes(parameter),
+            parameter: le::u64(parameter),
             status,
             control,
         }))
@@ -706,7 +706,7 @@ impl Controller {
         if !self.memory.read_into(DATA_AT, &mut configuration) {
             return Err(Error::BadAddress);
         }
-        let total = usize::from(u16::from_le_bytes([configuration[2], configuration[3]]));
+        let total = usize::from(le::u16([configuration[2], configuration[3]]));
         let end = total.min(configuration.len());
         if let Some(unused) = configuration.get_mut(end..) {
             unused.fill(0);
@@ -859,7 +859,7 @@ impl Controller {
     fn port_status(&mut self, device: usize, port: u8) -> Result<u16, Error> {
         self.request(device, PORT_STATUS | u64::from(port) << 32, 4)?;
         let status = self.memory.read::<2>(DATA_AT).ok_or(Error::BadAddress)?;
-        Ok(u16::from_le_bytes(status))
+        Ok(le::u16(status))
     }
 
     fn hub_port(&mut self, device: usize, port: u8, found: &mut Found) -> Result<(), Skipped> {

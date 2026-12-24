@@ -5,6 +5,8 @@
 //!
 //! Attack: none, builds fuzz inputs; compiled only with the `arbitrary` feature
 
+use adkos_bytes::le;
+
 use crate::{Bytes, Error, Handle, Header, List, Text, Wire, message, reply};
 
 /// Fuzzer input read front to back. Once it runs out, every number is 0.
@@ -35,7 +37,7 @@ impl<'a> Source<'a> {
         for (to, from) in word.iter_mut().zip(self.take(8)) {
             *to = *from;
         }
-        u64::from_le_bytes(word)
+        le::u64(word)
     }
 
     /// A number below `count`, or 0 if `count` is 0.
@@ -87,13 +89,12 @@ pub trait Arbitrary<'a>: Sized {
 macro_rules! numbers {
     ($($type:ty),* $(,)?) => {$(
         impl Arbitrary<'_> for $type {
-            fn arbitrary(source: &mut Source<'_>, _level: u32) -> Self {
+            fn arbitrary(source: &mut Source<'_>, level: u32) -> Self {
                 let bytes = source.u64().to_le_bytes();
-                let mut value = [0; size_of::<$type>()];
-                for (to, from) in value.iter_mut().zip(bytes) {
-                    *to = from;
-                }
-                Self::from_le_bytes(value)
+                bytes
+                    .get(..size_of::<$type>())
+                    .and_then(|bytes| crate::decode(bytes, &[], level).ok())
+                    .unwrap_or_default()
             }
         }
     )*};
