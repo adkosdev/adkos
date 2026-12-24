@@ -526,7 +526,8 @@ fn a_boot_log_goes_on_at_the_top_and_marks_its_end() {
 
 #[test]
 fn a_boot_log_draws_only_inside_its_margins() {
-    let bytes: Vec<u8> = (0..=u8::MAX).chain(*b"\n\n\n\n").collect();
+    let step = if cfg!(miri) { 16 } else { 1 };
+    let bytes: Vec<u8> = (0..=u8::MAX).step_by(step).chain(*b"\n\n\n\n").collect();
     for (width, height) in [
         boot_screen(1, 2),
         (2 * MARGIN + 2 * WIDTH - 1, 2 * MARGIN + 3 * HEIGHT - 1),
