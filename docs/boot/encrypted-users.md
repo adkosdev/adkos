@@ -232,7 +232,9 @@ auth value that the volume header keeps
 with the TPM's HMAC over its answer, so only who opens the volume can reset
 the count or raise the limits (`users lockout open reason=...` when that
 fails, `users lockout set` when it is done); a TPM whose
-lockout hierarchy already has an auth value keeps its own limits. The auth
+lockout hierarchy already has an auth value keeps its own limits
+(`users lockout open reason=held by another value` when the header keeps
+no value of its own). The auth
 value keys the HMAC without its trailing zero bytes, as the TPM uses it. A TPM that was not
 shut down in order counts its next boot as one wrong value, which the limit
 leaves room for. `users` sends a command again when the TPM answers

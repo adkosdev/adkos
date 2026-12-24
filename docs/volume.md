@@ -341,9 +341,13 @@ when its primary is not the one record 12 names; then:
 **The release this volume has seen.** Record 13 holds the key list version and
 the security floor (`u64` each) of the highest release that opened the volume,
 and those the TPM's index was last proved to hold (`u64` each), then how many
-raises in a row have failed (`u32`) and four reserved bytes. An update writes
-the first pair, with the objects sealed under two branches, before it raises
-the index; the next open brings the second pair and the count up to date.
+raises in a row have failed (`u32`) and four reserved bytes. Every open that
+`files` serves, checked against the boot counter, writes the first pair
+whether or not the index could be read, so an update records its values
+before it raises the index; the next open brings the second pair and the
+count up to date. A device on the TPM's bus that fails the unseal or the
+counter's read on every boot of the update keeps the record from being
+written.
 A release whose own values are below the first pair, or unknown, mounts the
 disk but withholds the machine secret and says why
 (`users unavailable reason=newer release seen`), and the recovery code does
@@ -461,7 +465,9 @@ clear from the shell are not built yet, [TPM hardening](tpm.md)):
   an open that finds the record and an empty value sets it again, so a power
   loss neither loses the value nor leaves it empty; a setup that starts again
   has not set any. A TPM whose hierarchy already has another value is
-  left as it is, with no record. While the disk does not store the header,
+  left as it is, with no record, and the console says so on every open
+  (`users lockout open reason=held by another value`), as it does when a
+  header copy from before the value was taken is put back. While the disk does not store the header,
   as a failing disk or a compromised `files` can make it, the hierarchy keeps
   its limits but no value, so another system on the machine could take it.
 - After the TPM releases `M` to a typed disk secret and the volume is
