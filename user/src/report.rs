@@ -25,6 +25,7 @@ use alloc::vec::Vec;
 
 use adkos_crypto::hmac;
 use adkos_protocols::block::{MAX_SECTORS, SECTOR};
+use adkos_secure_boot::replay::BOOT_PCRS;
 use adkos_serve::block::Disk;
 
 pub const MAGIC: [u8; 16] = *b"adkos-report-1\0\0";
@@ -37,6 +38,9 @@ pub const MARK: usize = 32;
 /// tags of the machine, PCR 4 and PCR 7.
 const MARKS_AT: usize = 24;
 
+/// The SHA-256 values of PCRs 0 to 7.
+pub type BootPcrs = [[u8; 32]; BOOT_PCRS];
+
 /// What a header keeps besides the length; see the module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Marks {
@@ -48,9 +52,10 @@ pub struct Marks {
 
 impl Marks {
     /// The marks of `machine`, a name of the machine and its board, with
-    /// the values of its PCR 4 and PCR 7, under `salt`.
+    /// the values of its PCRs 0 to 7, under `salt`.
     #[must_use]
-    pub fn new(salt: [u8; MARK], machine: &[u8], pcr4: &[u8], pcr7: &[u8]) -> Self {
+    pub fn new(salt: [u8; MARK], machine: &[u8], pcrs: &BootPcrs) -> Self {
+        let [_, _, _, _, pcr4, _, _, pcr7] = pcrs;
         let tag = |label: &[u8], value: &[u8]| {
             let mut tag = [0; MARK];
             copy_into(&mut tag, &hmac(&salt, &[label, value]));
@@ -395,6 +400,14 @@ mod tests {
         found
     }
 
+    /// The values of PCRs 0 to 7 after `loader` ran under `keys`.
+    fn pcrs(loader: u8, keys: u8) -> BootPcrs {
+        let mut values = [[0; 32]; BOOT_PCRS];
+        values[4] = [loader; 32];
+        values[7] = [keys; 32];
+        values
+    }
+
     #[test]
     fn appends_reports_after_the_ones_before() {
         let mut disk = Memory(vec![0; 64 * SECTOR]);
@@ -528,7 +541,7 @@ mod tests {
     }
 
     fn marks_of(disk: &mut Memory, machine: &[u8]) -> Option<([u8; MARK], Option<Marks>)> {
-        let found = marks(disk, |salt| Marks::new(salt, machine, b"", b"").machine).unwrap();
+        let found = marks(disk, |salt| Marks::new(salt, machine, &pcrs(0, 0)).machine).unwrap();
         found.map(|found| (found.salt, found.newest))
     }
 
@@ -539,11 +552,11 @@ mod tests {
         assert_eq!(marks_of(&mut disk, b"laptop"), None);
 
         let salt = [7; MARK];
-        let laptop = Marks::new(salt, b"laptop", b"loader 1", b"keys 1");
+        let laptop = Marks::new(salt, b"laptop", &pcrs(1, 1));
         append_marked(&mut disk, b"laptop", Some(&laptop)).unwrap();
-        let tower = Marks::new(salt, b"tower", b"loader 1", b"keys 1");
+        let tower = Marks::new(salt, b"tower", &pcrs(1, 1));
         append_marked(&mut disk, b"tower", Some(&tower)).unwrap();
-        let fresh = Marks::new([9; MARK], b"laptop", b"loader 2", b"keys 1");
+        let fresh = Marks::new([9; MARK], b"laptop", &pcrs(2, 1));
         append_marked(&mut disk, b"other salt", Some(&fresh)).unwrap();
 
         assert_eq!(marks_of(&mut disk, b"laptop"), Some((salt, Some(laptop))));
@@ -555,19 +568,26 @@ mod tests {
     #[test]
     fn marks_compare_pcr_4_and_7_by_their_tags_alone() {
         let salt = [3; MARK];
-        let before = Marks::new(salt, b"laptop", b"loader 1", b"keys 1");
-        let updated = Marks::new(salt, b"laptop", b"loader 2", b"keys 1");
+        let before = Marks::new(salt, b"laptop", &pcrs(1, 1));
+        let updated = Marks::new(salt, b"laptop", &pcrs(2, 1));
         assert_eq!(compared(None, &before), ["first", "first"]);
         assert_eq!(compared(Some(&before), &before), ["same", "same"]);
         assert_eq!(compared(Some(&before), &updated), ["changed", "same"]);
+        let enrolled = Marks::new(salt, b"laptop", &pcrs(1, 2));
+        assert_eq!(compared(Some(&before), &enrolled), ["same", "changed"]);
+        for other in [0, 1, 2, 3, 5, 6] {
+            let mut values = pcrs(1, 1);
+            values[other] = [9; 32];
+            assert_eq!(Marks::new(salt, b"laptop", &values), before, "PCR {other}");
+        }
         assert_ne!(
             before.pcr4,
-            Marks::new([4; MARK], b"laptop", b"loader 1", b"").pcr4
+            Marks::new([4; MARK], b"laptop", &pcrs(1, 1)).pcr4
         );
         assert!(
             !before.to_bytes()[MARK..]
-                .windows(8)
-                .any(|window| window == b"loader 1")
+                .windows(32)
+                .any(|window| window == [1; 32])
         );
     }
 }

@@ -163,6 +163,13 @@ impl Virtio {
 const FIRST_UART: (u16, u8) = (0x3f8, 4);
 const SECOND_UART: (u16, u8) = (0x2f8, 3);
 
+/// How a machine has its other disk.
+#[derive(Debug, Clone, Copy)]
+enum Attached {
+    Virtio,
+    Usb,
+}
+
 #[derive(Debug, Clone)]
 pub struct Machine {
     esp: PathBuf,
@@ -183,8 +190,7 @@ pub struct Machine {
     /// new variable store.
     secure_boot: bool,
     /// A second disk the machine has besides the one it boots.
-    other_disk: Option<PathBuf>,
-    other_is_stick: bool,
+    other_disk: Option<(PathBuf, Attached)>,
     /// An error the scratch disk returns, as QEMU's `blkdebug` serves it.
     disk_error: Option<DiskError>,
     /// The I/O port and PC-AT line of the UART the session reads, which the
@@ -223,7 +229,6 @@ impl Machine {
             kept: false,
             secure_boot: false,
             other_disk: None,
-            other_is_stick: false,
             disk_error: None,
             console: FIRST_UART,
         }
@@ -364,7 +369,7 @@ impl Machine {
     /// as well as the disk the machine boots.
     pub fn other_disk(self, path: PathBuf) -> Self {
         Self {
-            other_disk: Some(path),
+            other_disk: Some((path, Attached::Virtio)),
             ..self
         }
     }
@@ -373,8 +378,8 @@ impl Machine {
     /// the machine boots.
     pub fn stick(self, path: PathBuf) -> Self {
         Self {
-            other_is_stick: true,
-            ..self.other_disk(path)
+            other_disk: Some((path, Attached::Usb)),
+            ..self
         }
     }
 
@@ -571,23 +576,22 @@ impl Machine {
     }
 
     fn other_drive(&self) -> Vec<String> {
-        let Some(path) = &self.other_disk else {
+        let Some((path, attached)) = &self.other_disk else {
             return Vec::new();
         };
         let mut options = vec![
             "-drive".to_owned(),
             format!("if=none,id=other,format=raw,file={}", escape(path)),
         ];
-        let devices = if self.other_is_stick {
-            vec![
+        let devices = match attached {
+            Attached::Usb => vec![
                 "qemu-xhci,id=stick".to_owned(),
                 "usb-storage,drive=other,bus=stick.0".to_owned(),
-            ]
-        } else {
-            let transport = self.virtio.properties();
-            vec![format!(
-                "virtio-blk-pci,drive=other,serial=target01,{transport}"
-            )]
+            ],
+            Attached::Virtio => vec![format!(
+                "virtio-blk-pci,drive=other,serial=target01,{}",
+                self.virtio.properties()
+            )],
         };
         options.extend(
             devices
