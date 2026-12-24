@@ -30,7 +30,7 @@
 //!   disk anew or opens the one it sealed, and uses the TPM again; a debug
 //!   build boots this kind with at least 256 MiB, which its line shows;
 //! - 64, 80, 112 or 160 MiB of memory, too little to open the disk in
-//!   every build, which the line shows as its memory: the loader stops with
+//!   a debug build, which the line shows as its memory: the loader stops with
 //!   an error, or the kernel stops and names the service the memory left
 //!   cannot start, or the right password, typed up to four times, opens the
 //!   disk and the shell answers, or each time `users` says it had no
@@ -114,7 +114,7 @@ const ROTTEN_BITS_POWERS: u64 = 12;
 /// The least memory a debug boot from an installed disk gets, in MiB.
 const DEBUG_INSTALLED_MIB: u32 = 256;
 /// The memories, in MiB, a machine too small to open its disk in
-/// every build may have.
+/// a debug build may have.
 const LOW_MEMORY_MIB: [u32; 4] = [64, 80, 112, 160];
 /// The longest the network cable stays out, in seconds.
 const LONGEST_LINK_DOWN_SECONDS: u64 = 20;

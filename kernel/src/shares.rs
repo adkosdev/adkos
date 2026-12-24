@@ -33,11 +33,11 @@ const PAGES_PER_TABLE: u64 = 512;
 const PASSWORD_PAGES: u64 = (64 << 20) / PAGE_SIZE;
 
 /// The part of the `spare` pages kept for `users` alone: [`PASSWORD_PAGES`],
-/// but never over half, so a machine too small to open its disk still starts
-/// the services that say so.
+/// but never over three quarters, so a machine too small to open its disk
+/// still starts the services that say so.
 fn for_passwords(spare: u64, ids: &[u32]) -> u64 {
     if ids.contains(&USERS) {
-        PASSWORD_PAGES.min(spare / 2)
+        PASSWORD_PAGES.min(spare.saturating_sub(spare / 4))
     } else {
         0
     }
@@ -209,7 +209,7 @@ mod tests {
         let free = frames(kernel + 2304 + records);
         let quota = |free, id| service(free, &ids, id).0;
         let pages = ids.map(|id| quota(free, id).pages);
-        assert_eq!(pages, [512, 256, 1408, 64, 64]);
+        assert_eq!(pages, [256, 128, 1856, 32, 32]);
         assert_eq!(pages.iter().sum::<u64>(), 2304);
         assert_eq!(quota(free, SHELL).handles, SERVICE.handles);
         assert_eq!(quota(free, SHELL).programs, SERVICE.programs);
@@ -280,14 +280,14 @@ mod tests {
     #[test]
     fn a_service_is_short_only_when_its_share_may_not_start_its_image() {
         let drivers = [(SHELL, "shell"), (USERS, "users")];
-        let images = [1, 256];
+        let images = [1, 8192];
         let pages = |program| shortfall(&drivers, &images, frames(program));
-        let short = pages(5000).unwrap();
+        let short = pages(8000).unwrap();
         assert_eq!(short.name, "users");
-        assert_eq!(short.needed, process::start_pages(256));
+        assert_eq!(short.needed, process::start_pages(8192));
         assert!(short.share < short.needed);
         assert!(pages(0).is_some_and(|short| short.name == "shell"));
-        let enough = (5000..1 << 20).find(|&free| pages(free).is_none()).unwrap();
+        let enough = (8000..1 << 20).find(|&free| pages(free).is_none()).unwrap();
         let alone = [(INPUT, "input")];
         let exact = (0..1 << 20)
             .find(|&free| service(frames(free), &[INPUT], INPUT).0.pages == process::start_pages(1))
@@ -295,8 +295,8 @@ mod tests {
         assert_eq!(shortfall(&alone, &[1], frames(exact)), None);
         assert!(shortfall(&alone, &[1], frames(exact - 1)).is_some());
         let users = service(frames(enough), &[SHELL, USERS], USERS).0.pages;
-        assert!(users >= process::start_pages(256));
-        assert!(users < process::start_pages(256) + 4);
+        assert!(users >= process::start_pages(8192));
+        assert!(users < process::start_pages(8192) + 4);
     }
 
     #[test]

@@ -2664,15 +2664,15 @@ const USERS_UNREACHABLE: &str =
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
-/// (203, 165 and 211 MiB). `users` keeps up to half of the memory the services
-/// share, and stretching a disk password takes 64 MiB of it.
-const LEAST_MEMORY_MIB: [u32; 3] = [204, 166, 212];
+/// (175, 137 and 179 MiB). `users` keeps up to three quarters of the memory
+/// the services share, and stretching a disk password takes 64 MiB of it.
+const LEAST_MEMORY_MIB: [u32; 3] = [176, 138, 180];
 /// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
 const LEAST_MEMORY_HEADROOM_MIB: u32 = 1;
-/// Sizes around the one, about 90 MiB, where the shares of a KASAN build,
+/// Sizes around the one, about 98 MiB, where the shares of a KASAN build,
 /// whose shadow takes about 11.5 MiB, begin to be enough to start every
 /// service, though not to open the disk.
-const KASAN_STARTS_MIB: [u32; 2] = [89, 92];
+const KASAN_STARTS_MIB: [u32; 2] = [97, 100];
 
 /// The least memory on which `profile` opens the disk and answers.
 const fn least_memory_mib(profile: Profile) -> u32 {
@@ -5463,9 +5463,9 @@ mod tests {
                     .all(|&mib| may_fall_short(profile, mib))
             );
         }
-        assert_eq!(below_the_least(Profile::Kasan), [210, 89, 92]);
-        assert_eq!(below_the_least(Profile::Release), [164]);
-        assert_eq!(below_the_least(Profile::Debug), [202]);
+        assert_eq!(below_the_least(Profile::Kasan), [178, 97, 100]);
+        assert_eq!(below_the_least(Profile::Release), [136]);
+        assert_eq!(below_the_least(Profile::Debug), [174]);
     }
 
     #[test]
