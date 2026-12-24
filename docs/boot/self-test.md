@@ -349,8 +349,8 @@ The `shows_every_check_in_selftest` scenario boots with the option and a USB
 stick that has a reports zone, expects every check, a summary without
 failures, `report saved`, the summary on the console and then `shell ready`,
 checks that `files` and `users` never ran, and reads the report back from
-the stick's image with `adkos_report::parse`, expecting the header, every
-check passed and the log. It keeps the report as `target/reports/selftest.txt`, and
+the stick's image with `adkos_report::parse`, expecting every header,
+timing and memory key, every check passed and the log. It keeps the report as `target/reports/selftest.txt`, and
 `ci-full` uploads it as the artifact `selftest-report-<profile>`.
 
 `cargo xtask report <before> <after>` compares two summaries, each a report

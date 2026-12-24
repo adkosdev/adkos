@@ -2896,7 +2896,7 @@ fn stays_idle_on_a_starved_host(esp: &Path) -> Result {
         return skip("only KVM reports the time it steals from a machine");
     }
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
-    session.sees("adkos: cpu time leaves out what the hypervisor steals")?;
+    session.sees("adkos: stolen time left out of the cpu time")?;
     session.sees("adkos: idle")?;
     opens_the_scratch_disk(&mut session)?;
     for _ in 0..SCREEN_FILLING_ASKS {
@@ -3507,8 +3507,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     Ok(())
 }
 
-/// Whether `report` is in the report format, names the build and the
-/// machine, has every check passed, lists the devices with their drivers
+/// Whether `report` is in the report format, has every header, timing and
+/// memory key, so that rewording a line of the log they come from fails
+/// here, names the build and the machine, has every check passed, lists the devices with their drivers
 /// (the stick's controller isolated and its stray DMA blocked, the virtio
 /// disk whose DMA goes around the IOMMU off, the virtio network card whose
 /// DMA goes around it not isolated and so given DMA only in test mode), the
@@ -3531,8 +3532,11 @@ fn summarizes_this_boot(report: &str) -> bool {
             .find(|(found, _)| *found == key)
             .map(|(_, value)| *value)
     };
-    field("header", "commit").is_some_and(|commit| commit.len() == 12)
-        && field("header", "tree").is_some()
+    let every = |section, keys: &[&str]| keys.iter().all(|key| field(section, key).is_some());
+    every("header", adkos_report::HEADER_KEYS)
+        && every("timing", adkos_report::TIMING_KEYS)
+        && every("memory", adkos_report::MEMORY_KEYS)
+        && field("header", "commit").is_some_and(|commit| commit.len() == 12)
         && field("header", "arch") == Some("x86_64")
         && field("header", "mode") == Some("test")
         && field("header", "machine").is_some_and(|machine| machine.starts_with("QEMU "))
@@ -3558,7 +3562,6 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("display", "scroll-16-ms").is_some()
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
-        && field("timing", "drivers-ms").is_some()
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
@@ -3568,15 +3571,11 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "user-mode-allocations").is_some_and(ten_repetitions)
         && field("timing", "stress-allocations").is_some_and(ten_repetitions)
         && field("timing", "user-mode-wake-here").is_some_and(|wait| wait != "none")
-        && field("timing", "user-mode-wake-elsewhere").is_some()
-        && field("timing", "stress-wake-here").is_some()
-        && field("timing", "stress-wake-elsewhere").is_some()
         && field("timing", "verw-cycles").is_some_and(ten_repetitions)
         && field("timing", "cr3-cycles").is_some_and(ten_repetitions)
         && field("timing", "bhi-cycles").is_some_and(ten_repetitions)
         && field("timing", "user-mode-lock-hold").is_some_and(ten_repetitions)
         && field("timing", "stress-lock-wait").is_some_and(ten_repetitions)
-        && field("memory", "base-used-kib").is_some()
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
         && field("proofs", "memory").is_some_and(|memory| memory.starts_with("attack:"))
