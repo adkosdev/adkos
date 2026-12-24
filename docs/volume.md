@@ -7,7 +7,8 @@ encrypted volume: its header, cipher suite, key slots and what it keeps for
 the TPM. [The file system](volume/adkfs.md) fixes the `adkfs` blocks inside it
 and their journal.
 
-Nothing here is built yet; today's format 6 is described in
+Only the [header](#the-header) and its slots are built, in `libs/vault`,
+and no service uses them yet; today's format 6 is described in
 [boot](boot/services.md#file-system), its header in
 [boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) and their limits in
 [Known debt](debt.md#known-debt). One change of format brings everything
@@ -104,7 +105,8 @@ which replaces `adkos-crypt4` and `adkos-slots-1`.
   checked under the same key and used if its MAC holds; the typed secret is
   never tried a second time for this, since the TPM counts tries.
 - **Changing it.** The new header is written over the older copy with the next
-  generation and flushed, and only then used. The reader then rewrites the
+  generation, with zeros after it up to the reserved end, and flushed, and
+  only then used. The reader then rewrites the
   other copy from it, so a removed slot does not stay on the disk. A power
   loss leaves the older copy or the newer one, whole. A writer refuses a
   generation it cannot raise.
@@ -163,7 +165,10 @@ the header must protect. Both start with the same 16 bytes:
 - A slot or record of an unknown kind or version is skipped, and kept byte
   for byte when the header is written again, so a later kind needs no new
   format and returning to the previous release loses nothing. One with the
-  required flag is refused instead, and the volume with it.
+  required flag is refused instead, and the volume with it. A later kind or
+  version of slot with a bit in the revocation index sets that flag, since a
+  release that skips the slot could give its bit to another. A later version
+  of kinds 1 and 4 without a bit needs no flag, and still counts below.
 - At most 48 slots with the TPM (kinds 1 and 4) exist at once, so that all of
   them always fit in one [revocation index](#revoking-a-slot) with room for
   changes. Other slots are limited only by the size of the area.
@@ -207,16 +212,17 @@ Then, in kinds 4 and 5, the id of the server's or organization's key (64
 bytes, a SHA-512), the X25519 share (32) and the ML-KEM-768 ciphertext
 (1088). Then, in kinds 1 and 4, the slot's bit in the revocation index (`u8`),
 the number of that index (`u8`, 0 while there is one), the length of the
-sealed object (`u16`), the number of policy branches (`u8`, 1 or 2), three
-reserved bytes, the policy digest of each branch (32 bytes each) and the
-object, the `TPM2B_PRIVATE` and `TPM2B_PUBLIC` the TPM gave. A boot can compute
+sealed object (`u16`), the number of policy branches (`u8`, 1 or 2), the bytes
+of a policy digest (`u8`: 32, 48 or 64, as the TPM's hash gives), two reserved
+bytes, the policy digest of each branch and the object, the `TPM2B_PRIVATE` and `TPM2B_PUBLIC` the TPM gave. A boot can compute
 only its own branch, so it needs the other's digest to satisfy `PolicyOR`. The
 first eight bytes are zero where they do not apply. A body of any other length
 is refused.
 
-- **From the factor to the key.** `F` is 32 bytes: Argon2id of the password
-  under the salt and the slot's cost, or for a 256-bit secret (the recovery
-  code, the network's or the escrow's) HKDF-SHA512 of it under the salt with
+- **From the factor to the key.** `F` is 32 bytes: Argon2id (version 0x13, with
+  no secret and no associated data) of the password's bytes as typed, in UTF-8
+  and not normalized, under the salt and the slot's cost, or for a 256-bit secret (the recovery
+  code, the phrase's below, the network's or the escrow's) HKDF-SHA512 of it under the salt with
   the label `adkos-crypt5 factor`. The 256 bits of the
   [device phrase](authority.md#the-phrase) are the recovery code of kind 3; the
   secret of kind 14 is HKDF-SHA512 of them, no salt, with info
@@ -232,11 +238,14 @@ is refused.
 - **The wrap.** The wrapping key is HKDF-SHA512 of `F ‖ M` in kinds 1 and 4,
   and of `F` alone in the others, under the salt, with info `adkos-crypt5
   wrap ‖ volume id ‖ kind ‖ version ‖ id ‖ the first eight bytes of the body`.
-  It gives 32 bytes for AES-256 in counter mode from the nonce and 32 for
+  It gives 32 bytes for AES-256 in counter mode, whose first counter block is the nonce and counts as
+  one 128-bit big-endian number, and 32 for
   HMAC-SHA512 over the nonce and the ciphertext, cut to 32 bytes: encrypt,
   then MAC. What follows the tag about the TPM (the bit, the index, the
-  digests and the object) is outside the info, because sealing again changes them while the password is not at hand; the
-  header's MAC covers them.
+  digests and the object) is outside the info, because sealing again changes
+  them while the password is not at hand; so is the id of a server's or
+  organization's key, which only says whom to ask. The header's MAC covers
+  both.
 - **Who can search a password.** With the disk alone nobody can, since `M` is
   missing. Whoever learns `M` and has the header can search every password of
   the machine offline, through Argon2id and with no count of tries: a user
@@ -288,7 +297,9 @@ HKDF-SHA512 of `M`, no salt, and info `adkos-crypt5 reseal ‖ volume id ‖ id`
 Once any slot has released `M`, `users` can seal every slot again to the new
 values in one change of the header. An escrow, `files` and a recovery code
 without a slot of kind 14 hold only the volume key and cannot read these
-records.
+records. A record 10 about a slot that does not use the TPM is refused; a TPM
+slot without one still opens, but only its own password lets it be sealed
+again.
 
 **A new or cleared TPM.** With a slot of kind 14 the phrase gives `M` back, so
 `users` seals every slot to the new TPM and nobody else has to do anything.
@@ -328,7 +339,8 @@ rewrite it, so the guarantee is the TPM's index once it has risen.
 
 An attacker who kept a copy of an older header could bring back a slot that
 was removed or a password that was changed. Each TPM slot's object therefore
-also needs one bit of a set-only TPM index (`TPM_NT_BITS`) to be clear.
+also needs one bit of a set-only TPM index (`TPM_NT_BITS`) to be clear. No two
+slots of a header have the same bit; a header where they do is refused.
 
 - Removing or replacing a slot writes the header without it and with its bit
   added to the bits of record 12, flushes, and then sets the bit in the TPM.

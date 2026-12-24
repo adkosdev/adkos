@@ -82,18 +82,18 @@ fn check_enrolled_key(input: &Input<'_>) {
         database: input.database,
         exchange_key: input.exchange_key,
     };
-    if measured::enrolled_key(input.log, &input.pcr7, &staged).is_none() {
+    if measured::enrolled_key(input.log, &input.pcr7, &staged).is_err() {
         return;
     }
     for bit in 0..256 {
         let mut other = input.pcr7;
         other[bit / 8] ^= 1 << (bit % 8);
         assert!(
-            measured::enrolled_key(input.log, &other, &staged).is_none(),
+            measured::enrolled_key(input.log, &other, &staged).is_err(),
             "a key taken under a PCR 7 the TPM does not hold"
         );
     }
-    assert!(measured::enrolled_key(input.log, &input.pcr7[..31], &staged).is_none());
+    assert!(measured::enrolled_key(input.log, &input.pcr7[..31], &staged).is_err());
     let longer_database = [input.database, &[0]].concat();
     let longer_exchange_key = [input.exchange_key, &[0]].concat();
     for staged in [
@@ -107,7 +107,7 @@ fn check_enrolled_key(input: &Input<'_>) {
         },
     ] {
         assert!(
-            measured::enrolled_key(input.log, &input.pcr7, &staged).is_none(),
+            measured::enrolled_key(input.log, &input.pcr7, &staged).is_err(),
             "a key taken under keys enrolment did not stage"
         );
     }

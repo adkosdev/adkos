@@ -14,6 +14,7 @@ use adkos_vault::{Refused, WRAP_RANDOM};
 const COST: Cost = Cost {
     memory_kib: 8,
     passes: 1,
+    lanes: 1,
 };
 const KEY: [u8; adkos_vault::KEY] = [7; adkos_vault::KEY];
 const PIN: &[u8] = b"pin4adkos";

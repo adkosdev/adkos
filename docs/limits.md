@@ -116,6 +116,9 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Key slots of an encrypted volume | `libs/vault/src/volume.rs::MAX_SLOTS` | `libs/vault/tests/limits.rs::a_header_holds_max_slots_and_no_more` |
 | Bytes of an encrypted volume's header | `libs/vault/src/volume.rs::MAX_HEADER` | `libs/vault/tests/limits.rs::a_volume_header_stops_at_max_header` |
+| Bytes of a final volume's header | `libs/vault/src/header.rs::MAX_HEADER` | `libs/vault/tests/header_limits.rs::a_header_stops_at_max_header` |
+| Password slots one unlock of a final volume tries | `libs/vault/src/header/slots.rs::MAX_TRIES` | `libs/vault/tests/header_limits.rs::an_unlock_tries_max_tries_slots_and_no_more` |
+| TPM slots of a final volume | `libs/vault/src/header/records.rs::MAX_TPM_SLOTS` | `libs/vault/tests/header_limits.rs::a_header_holds_max_tpm_slots_and_no_more` |
 | Bytes of a volume's boot record | `libs/vault/src/volume.rs::MAX_BOOT` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
 | Bytes of a release writer's name | `libs/vault/src/volume.rs::MAX_WRITER` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
 | Bytes of a release writer's key blob | `libs/vault/src/volume.rs::MAX_WRITER_KEY` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
