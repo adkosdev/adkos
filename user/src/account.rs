@@ -62,8 +62,8 @@ pub const fn reason(failure: Failure) -> &'static str {
     }
 }
 
-/// The most pages of a directory [`remove_all`] empties.
-pub const MAX_PAGES: u32 = 1 << 16;
+/// The most pages of a directory [`remove_all`] empties, fewer under Miri.
+pub const MAX_PAGES: u32 = if cfg!(miri) { 1 << 8 } else { 1 << 16 };
 
 /// Empties a directory: `first` gives the names on its first page and says
 /// whether more follow, and `remove` removes one. It asks for [`MAX_PAGES`]
