@@ -550,7 +550,10 @@ fn the_tpm_profile_is_kept_as_the_document_says() {
     assert_eq!(header.tpm_profile(), None);
     assert!(header.set_record(Kind::TpmProfile, 0, body.clone()));
     assert_eq!(header.tpm_profile(), Some(profile.clone()));
-    assert_eq!(reread(&stored(&header)), header);
+    let bytes = stored(&header);
+    let copies = read([&bytes, &[]], PARTITION).unwrap();
+    assert_eq!(copies.claims().tpm_profile(), Some(profile.clone()));
+    assert_eq!(reread(&bytes), header);
     let unnamed = [&body[..24], &[0, 0]].concat();
     for refused in [&body[..59], &body[..25], &[], &unnamed] {
         assert!(header.set_record(Kind::TpmProfile, 0, refused.to_vec()));
@@ -633,4 +636,39 @@ fn only_a_finished_header_is_ready() {
     assert_eq!(ready(&finished, &[8; 64]), None);
     assert_eq!(reread(&finished).generation, making.generation + 1);
     assert_eq!(header().finish(&first, PARTITION, &[8; 64]), None);
+}
+
+#[test]
+fn a_record_is_removed_alone_and_a_claim_reads_only_the_volumes_own() {
+    let mut header = header();
+    let mode = Record {
+        kind: Kind::Mode as u16,
+        version: 1,
+        flags: 0,
+        group: 0,
+        threshold: 0,
+        id: 0,
+        body: vec![2],
+    };
+    let newer = Record {
+        version: 2,
+        ..mode.clone()
+    };
+    assert!(header.set_record(Kind::Mode, 0, vec![2]));
+    assert!(header.set_record(Kind::Writer, 0, vec![5; 34]));
+    header.records.push(newer.clone());
+    let bytes = stored(&header);
+    let copies = read([&bytes, &[]], PARTITION).unwrap();
+    assert_eq!(copies.claims().record(Kind::Mode), Some(&[2][..]));
+    assert_eq!(copies.claims().record(Kind::Writer), Some(&[5; 34][..]));
+    assert_eq!(copies.claims().record(Kind::SlotAuth), None);
+    header.remove_record(Kind::Mode);
+    assert_eq!(header.record(Kind::Mode, 0), None);
+    assert!(header.records.contains(&newer));
+    assert_eq!(header.record(Kind::Writer, 0), Some(&[5; 34][..]));
+    let before = header.clone();
+    header.remove_record(Kind::SlotAuth);
+    header.remove_record(Kind::TpmPassword);
+    header.remove_record(Kind::Boot);
+    assert_eq!(header, before);
 }
