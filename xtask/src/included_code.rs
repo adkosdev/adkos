@@ -153,14 +153,15 @@ fn cargo_problems(config: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-/// The directive that reads a file in the words and texts of `tokens`: joined, as `concat!`
-/// would, with their escapes read, and in lower case, as the assembler reads its directives.
-/// In an architecture layer, also one an assembler macro may build, except a label (`.L`).
+/// The directive that reads a file in a word or a text of `tokens`, with its escapes read and
+/// in lower case, as the assembler reads its directives. In an architecture layer, also one an
+/// assembler macro may build, except a label (`.L`).
 fn assembler_problem(tokens: TokenStream, place: Place) -> Option<String> {
-    let mut texts = Vec::new();
-    collect_texts(tokens, &mut texts);
-    let joined = texts.concat();
-    if let Some(word) = ASSEMBLER_WORDS.iter().find(|word| joined.contains(**word)) {
+    let texts = texts(tokens);
+    if let Some(word) = ASSEMBLER_WORDS
+        .iter()
+        .find(|word| texts.iter().any(|text| text.contains(**word)))
+    {
         return Some(format!("`{word}`, which reads another file"));
     }
     texts
@@ -171,25 +172,37 @@ fn assembler_problem(tokens: TokenStream, place: Place) -> Option<String> {
         .map(|word| format!("`{word}`, a directive an assembler macro builds"))
 }
 
-/// Collects the words and texts of `tokens`, in lower case, but for the documentation.
-fn collect_texts(tokens: TokenStream, texts: &mut Vec<String>) {
-    for token in tokens {
+/// The words and texts of `tokens` in lower case, those within a `concat!` joined, without the
+/// documentation.
+fn texts(tokens: TokenStream) -> Vec<String> {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut found = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
         let text = match token {
-            TokenTree::Group(group) if is_documentation(&group) => continue,
+            TokenTree::Group(group) if is_documentation(group) => continue,
             TokenTree::Group(group) => {
-                collect_texts(group.stream(), texts);
+                let inner = texts(group.stream());
+                match &tokens[..index] {
+                    [.., TokenTree::Ident(name), bang]
+                        if word(name) == "concat" && is_punct(Some(bang), '!') =>
+                    {
+                        found.push(inner.concat());
+                    }
+                    _ => found.extend(inner),
+                }
                 continue;
             }
-            TokenTree::Literal(literal) => match syn::Lit::new(literal) {
+            TokenTree::Literal(literal) => match syn::Lit::new(literal.clone()) {
                 syn::Lit::Str(text) => text.value(),
                 syn::Lit::Char(text) => text.value().to_string(),
                 _ => continue,
             },
-            TokenTree::Ident(ident) => word(&ident),
+            TokenTree::Ident(ident) => word(ident),
             TokenTree::Punct(_) => continue,
         };
-        texts.push(text.to_ascii_lowercase());
+        found.push(text.to_ascii_lowercase());
     }
+    found
 }
 
 /// Whether `group` is the `[doc = "..."]` a documentation comment stands for.
@@ -294,7 +307,9 @@ fn word(ident: &Ident) -> String {
 fn names_a_local(before: &[TokenTree], after: &[TokenTree]) -> bool {
     let declares = match before {
         [.., TokenTree::Ident(again), TokenTree::Ident(last)] if last == "mut" => again == "let",
-        [.., TokenTree::Punct(punct)] => punct.as_char() == '.',
+        [range @ .., TokenTree::Punct(punct)] if punct.as_char() == '.' => {
+            !is_punct(range.last(), '.')
+        }
         [.., TokenTree::Ident(last)] => last == "fn" || last == "mod" || last == "let",
         _ => false,
     };
@@ -545,12 +560,14 @@ mod tests {
         let elsewhere = Place::of("libs/a/src/lib.rs");
         for text in [
             "macro_rules! a { () => { \".incbin 'b'\" } }",
+            "fn a() { for _ in 0..asm!(\"nop\") {} }",
             "#[link(name = \":../b.a\")] extern \"C\" {}",
         ] {
             assert_eq!(rust_problems(text, elsewhere).len(), 1, "{text}");
         }
         assert_eq!(file_problems("core/linker.ld", "INPUT(a.o)"), ["INPUT"]);
-        let plain = "/// Uses no `.include` line.\nfn a() {}\n";
+        let plain = "/// Uses no `.include` line.\nfn inc(binding: u8) {}\n\
+                     const A: (&str, &str) = (\"The key.\", include_str!(\"a.txt\"));\n";
         assert!(rust_problems(plain, elsewhere).is_empty());
         let problems = |script| linker_problems(script).collect::<Vec<_>>();
         assert_eq!(problems("SECTIONS { INCLUDE a.ld }"), ["INCLUDE"]);
