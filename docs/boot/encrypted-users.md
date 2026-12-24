@@ -540,8 +540,8 @@ Creating and removing a user need a proof that `users` checks, not the
 shell: creating one takes the disk password or the disk recovery code (the
 machine's owner), and removing one also takes that user's own password. A
 server's disk secret, typed at every boot, is not enough. The shell asks
-for the proof without echoing it, reading it straight from the key channel, which only the keyboard
-and serial drivers can write. Wrong proofs are delayed like wrong passwords,
+for the proof without echoing it, reading it from the key channel, which only the keyboard
+and serial drivers can write, after the keys it kept from there while a program ran. Wrong proofs are delayed like wrong passwords,
 and `users` logs each proof it checks as `users create|remove <name> proof
 accepted` or `refused reason=...`. `rm user <name>` deletes the user's files, key
 and counter and frees their blocks, which stay encrypted, and `rm /user/<name>/<file>` erases one

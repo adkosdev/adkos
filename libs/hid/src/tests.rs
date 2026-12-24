@@ -72,6 +72,18 @@ fn reports_only_newly_pressed_keys() {
 }
 
 #[test]
+fn with_either_ctrl_held_only_c_sends_a_byte() {
+    for control in [0x01, 0x10] {
+        let mut keys = Vec::new();
+        let report = [control, 0, 0x04, 0x06, 0x28, 0x52, 0, 0];
+        pressed(&[0; 8], &report, |key| keys.push(key));
+        assert_eq!(keys, b"\x03");
+        pressed(&report, &report, |key| keys.push(key));
+        assert_eq!(keys, b"\x03");
+    }
+}
+
+#[test]
 fn editing_keys_send_vt_sequences() {
     let mut keys = Vec::new();
     pressed(&[0; 8], &[0, 0, 0x52, 0x50, 0x4c, 0x68, 0, 0], |key| {

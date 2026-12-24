@@ -212,6 +212,10 @@ impl Device {
         match setup(&mut self) {
             Ok(value) => Ok((self, value)),
             Err(error) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the device is given up whether or not it resets in time"
+                )]
                 let _ = self.reset();
                 Err(error)
             }
