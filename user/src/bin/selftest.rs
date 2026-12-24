@@ -16,7 +16,6 @@
 //! tells the shell, which waits for it in test mode.
 //!
 //! Attack: pending LF-9, test programs leave the release image
-#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -35,9 +34,7 @@ use adkos_tpm::probe;
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::report::{self, BootPcrs, Fault, Marks};
-use adkos_user::{
-    ARCH, Error, MAX_MESSAGE, clock, entropy, read_record, screen, send, sleep, write,
-};
+use adkos_user::{ARCH, Error, MAX_MESSAGE, clock, entropy, log, read_record, screen, send, sleep};
 use adkos_user::{measure, tpm};
 
 adkos_user::entry!(main);
@@ -139,6 +136,10 @@ fn main(argument: u64) -> u64 {
     };
     show(screen, saved);
     print_summary(&summary);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a shell that stopped waiting has nothing left to start"
+    )]
     let _ = send(DONE, b"done", None);
     0
 }
@@ -165,7 +166,7 @@ fn summary(
     verdict: &[(&'static str, String)],
 ) -> String {
     let mut summary = Summary::new();
-    let _ = summary.section(Section::Header);
+    open(&mut summary, Section::Header);
     let build = [
         ("commit", COMMIT.unwrap_or("unknown")),
         ("tree", TREE.unwrap_or("unknown")),
@@ -173,22 +174,22 @@ fn summary(
         ("mode", "test"),
     ];
     for (key, value) in build {
-        let _ = summary.field(key, value);
+        put(&mut summary, key, value);
     }
     for (key, value) in adkos_report::header_from_log(log) {
-        let _ = summary.field(key, &value);
+        put(&mut summary, key, &value);
     }
-    let _ = summary.section(Section::Checks);
+    open(&mut summary, Section::Checks);
     for (name, outcome) in &tally.outcomes {
-        let _ = summary.field(name, outcome);
+        put(&mut summary, name, outcome);
     }
-    let _ = summary.section(Section::Totals);
-    let _ = summary.field("checks", &format!("{}", tally.checks));
-    let _ = summary.field("failed", &format!("{}", tally.failed));
-    let _ = summary.field("time-ms", &format!("{time}"));
-    let _ = summary.section(Section::Verdict);
+    open(&mut summary, Section::Totals);
+    put(&mut summary, "checks", &format!("{}", tally.checks));
+    put(&mut summary, "failed", &format!("{}", tally.failed));
+    put(&mut summary, "time-ms", &format!("{time}"));
+    open(&mut summary, Section::Verdict);
     for (key, value) in verdict {
-        let _ = summary.field(key, value);
+        put(&mut summary, key, value);
     }
     let log = String::from_utf8_lossy(log);
     add(
@@ -384,39 +385,57 @@ fn unlock() -> Option<measure::Spread> {
 /// driver and what the base offers for them.
 fn devices(summary: &mut Summary, log: &str) {
     let devices = adkos_report::devices(log);
-    let _ = summary.section(Section::Devices);
+    open(summary, Section::Devices);
     for device in &devices {
-        let _ = summary.field(device.address, &device.describe());
+        put(summary, device.address, &device.describe());
     }
     add(summary, Section::Usb, adkos_report::usb(log));
     add(summary, Section::Display, adkos_report::display(log));
-    let _ = summary.section(Section::Missing);
+    open(summary, Section::Missing);
     for device in &devices {
         if let Some(missing) = device.missing() {
-            let _ = summary.field(device.address, &missing);
+            put(summary, device.address, &missing);
         }
     }
 }
 
+/// Opens `section` in `summary`.
+fn open(summary: &mut Summary, section: Section) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "what the report does not allow is left out of it, and the verdicts do not read it"
+    )]
+    let _ = summary.section(section);
+}
+
+/// Adds `key=value` to the open section of `summary`.
+fn put(summary: &mut Summary, key: &str, value: &str) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "what the report does not allow is left out of it, and the verdicts do not read it"
+    )]
+    let _ = summary.field(key, value);
+}
+
 /// Opens `section` in `summary` and adds `fields` to it.
 fn add<K: AsRef<str>>(summary: &mut Summary, section: Section, fields: Vec<(K, String)>) {
-    let _ = summary.section(section);
+    open(summary, section);
     for (key, value) in fields {
-        let _ = summary.field(key.as_ref(), &value);
+        put(summary, key.as_ref(), &value);
     }
 }
 
 /// Writes `summary` to the console, one line at a time, between the marks a
 /// tool reading the serial console looks for.
 fn print_summary(summary: &[u8]) {
-    let _ = write(CONSOLE, adkos_report::BEGIN.as_bytes());
+    log(CONSOLE, adkos_report::BEGIN.as_bytes());
     for line in summary
         .split(|&byte| byte == b'\n')
         .filter(|line| !line.is_empty())
     {
-        let _ = write(CONSOLE, line);
+        log(CONSOLE, line);
     }
-    let _ = write(CONSOLE, adkos_report::END.as_bytes());
+    log(CONSOLE, adkos_report::END.as_bytes());
 }
 
 /// Adds the report, `summary` and the boot log `log`, to the reports zone
@@ -559,13 +578,21 @@ impl Tally {
             self.failed = self.failed.saturating_add(1);
             ("FAIL", RED)
         };
-        let _ = write(CONSOLE, format!("{verdict} {name}").as_bytes());
+        log(CONSOLE, format!("{verdict} {name}").as_bytes());
         let shown = format!("{color}{verdict}{PLAIN} {name}\n");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a display that takes no text leaves the same lines on the console"
+        )]
         let _ = screen::text(self.screen, shown.as_bytes());
     }
 }
 
 fn show(screen: u64, line: &str) {
-    let _ = write(CONSOLE, line.as_bytes());
+    log(CONSOLE, line.as_bytes());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a display that takes no text leaves the same lines on the console"
+    )]
     let _ = screen::text(screen, format!("{line}\n").as_bytes());
 }

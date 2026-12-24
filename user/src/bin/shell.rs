@@ -1,7 +1,6 @@
 //! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
 //! mutants
 
-#![expect(clippy::let_underscore_must_use, reason = "drops not yet reasoned")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -34,7 +33,7 @@ use adkos_shell::{
 use adkos_user::account_line::{ItemStep, call_for, is_item, item_step, replaces};
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
-    clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen, send,
+    clock, duplicate, file, input, load, protocol, query, receive, release, rights, screen, send,
     sleep, socket, spawn, then_wiped, wait, wait_any, write,
 };
 use zeroize::Zeroize;
@@ -159,13 +158,13 @@ fn disks() -> Result<String, protocol::Fault<()>> {
     let mut records = String::new();
     for disk in answer.disks.as_slice() {
         let size = disk.sectors.saturating_mul(SECTOR);
-        let _ = disk_record(
+        infallible(disk_record(
             &mut records,
             (disk.name.0, size),
             disk.serial.0,
             disk.own,
             disk.model.0,
-        );
+        ));
     }
     Ok(records)
 }
@@ -317,6 +316,10 @@ fn ask_install(
     )?;
     if confirmation.is_none() {
         for part in planned.partitions.as_slice() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the disk is erased only after a question on the same console, whose failure stops the install"
+            )]
             let _ = writeln!(
                 console,
                 "kind={} first={} sectors={}",
@@ -348,42 +351,19 @@ fn files(command: &Command<'_>, path: &str) -> Result<String, file::Fault> {
 /// itself.
 fn listing(path: &str) -> Result<String, file::Fault> {
     let mut records = String::new();
-    each_entry(path, |entry| {
+    file::each(FILES, MAX_LISTED, path, |entry| {
         let kind = if entry.kind == file::Kind::Directory {
             "dir"
         } else {
             "file"
         };
-        let _ = writeln!(
+        infallible(writeln!(
             records,
             "name={} kind={kind} size={}",
             entry.name.0, entry.size
-        );
+        ));
     })?;
     Ok(records)
-}
-
-/// Calls `each` with every entry of `path`, page after page, up to
-/// [`MAX_LISTED`] of them. A page that says more follow but holds no
-/// entry is a bad answer, so a listing always ends.
-fn each_entry(path: &str, mut each: impl FnMut(&file::Entry<'_>)) -> Result<(), file::Fault> {
-    let mut start: u32 = 0;
-    loop {
-        let before = start;
-        let more = file::list(FILES, path, start, |entry| {
-            each(entry);
-            start = start.saturating_add(1);
-        })?;
-        if !more {
-            return Ok(());
-        }
-        if start == before {
-            return Err(file::Fault::Channel(Error::BadCall));
-        }
-        if start > MAX_LISTED {
-            return Err(file::Fault::Channel(Error::NoMemory));
-        }
-    }
 }
 
 /// The kind and size of the entry at `at`, from its parent's listing, or
@@ -393,7 +373,7 @@ fn entry_of(at: &Place) -> Result<Option<(file::Kind, u64)>, file::Fault> {
         return Ok(Some((file::Kind::Directory, 0)));
     }
     let mut found = None;
-    each_entry(at.parent().as_str(), |entry| {
+    file::each(FILES, MAX_LISTED, at.parent().as_str(), |entry| {
         if entry.name.0 == at.name() {
             found = Some((entry.kind, entry.size));
         }
@@ -416,6 +396,8 @@ enum Failed {
     Shown(adkos_shell::Error),
     /// The file to write appeared after the person was asked.
     Exists,
+    /// [`LEFT_BEHIND`] files cut short lie beside the one to replace.
+    LeftBehind,
     IsDirectory,
     NotText,
     /// A path that grew past the service's limit.
@@ -437,6 +419,10 @@ fn failed(failure: Failed, console: &mut Console) -> fmt::Result {
         Failed::Fault(fault) => file_fault(fault, console),
         Failed::Shown(error) => shown(Err(error), console),
         Failed::Exists => writeln!(console, "error: the target exists"),
+        Failed::LeftBehind => writeln!(
+            console,
+            "error: too many files cut short beside it; rm the .adkos-new ones first"
+        ),
         Failed::IsDirectory => writeln!(console, "error: the target is a directory"),
         Failed::Same => writeln!(console, "error: the target is the file itself"),
         Failed::NotText => writeln!(
@@ -459,52 +445,42 @@ enum Put {
     New,
     /// Writes after its end.
     Append,
-    /// Removes it first; the person has confirmed.
+    /// Puts the new bytes in its place; the person has confirmed.
     Replace,
 }
 
 /// Writes `bytes` to the file `at`, creating it if needed, and does what
 /// `put` says with one that exists: a replaced file is written first under
-/// a name of its own beside it, so a write that fails leaves it as it was.
+/// a name of its own beside it, so a write that fails, or a loss of power,
+/// leaves it as it was.
 fn store(at: &Place, bytes: &[u8], put: Put) -> Result<(), Failed> {
     match (entry_of(at)?, put) {
         (Some((file::Kind::Directory, _)), _) => Err(Failed::IsDirectory),
         (Some(_), Put::New) => Err(Failed::Exists),
-        (Some((_, size)), Put::Append) => Ok(write_from(at.as_str(), size, bytes)?),
+        (Some((_, size)), Put::Append) => Ok(file::write_all(FILES, at.as_str(), size, bytes)?),
         (Some(_), Put::Replace) => {
             let fresh = beside(at)?;
-            write_new(&fresh, bytes)?;
-            file::remove(FILES, at.as_str())?;
-            Ok(file::rename(FILES, fresh.as_str(), at.as_str())?)
+            Ok(file::replace(FILES, at.as_str(), fresh.as_str(), bytes)?)
         }
-        (None, _) => write_new(at, bytes),
+        (None, _) => Ok(file::create(FILES, at.as_str(), bytes)?),
     }
 }
 
-/// The name a replacing write takes beside `at` until it is whole.
+/// How many files cut short may stay beside one before it is not replaced.
+const LEFT_BEHIND: u32 = 8;
+
+/// A free name beside `at`, for a replacing write until it is whole. Names
+/// that earlier writes left behind, cut short, are passed over: only the
+/// person removes them.
 fn beside(at: &Place) -> Result<Place, Failed> {
-    let name = format!(".{}.adkos-new", at.name());
-    at.parent().join(&name).map_err(|_| Failed::TooLong)
-}
-
-/// Creates the file `at` with `bytes`, and removes it again when a write
-/// fails.
-fn write_new(at: &Place, bytes: &[u8]) -> Result<(), Failed> {
-    file::new(FILES, at.as_str(), false)?;
-    let written = write_from(at.as_str(), 0, bytes);
-    if written.is_err() {
-        let _ = file::remove(FILES, at.as_str());
+    for number in 0..LEFT_BEHIND {
+        let name = format!(".{}.{number}.adkos-new", at.name());
+        let place = at.parent().join(&name).map_err(|_| Failed::TooLong)?;
+        if entry_of(&place)?.is_none() {
+            return Ok(place);
+        }
     }
-    Ok(written?)
-}
-
-/// Writes `bytes` to the file at `path` from `offset`, a chunk a message.
-fn write_from(path: &str, mut offset: u64, bytes: &[u8]) -> Result<(), file::Fault> {
-    for chunk in bytes.chunks(file::MAX_DATA) {
-        file::write(FILES, path, offset, chunk)?;
-        offset = offset.saturating_add(chunk.len() as u64);
-    }
-    Ok(())
+    Err(Failed::LeftBehind)
 }
 
 /// Where `mv` or `cp` takes `asked.at`: into `asked.to` when that is a
@@ -517,19 +493,23 @@ fn target(asked: &files::Request<'_>) -> Result<Place, Failed> {
 }
 
 /// Moves `at` to the path `to`, replacing a file there only when `put`
-/// says so; a directory there is never replaced, and `at` must exist and
-/// be another file.
+/// says so, in one step when `at` is a file; a directory there is never
+/// replaced, and `at` must exist and not be `to` itself.
 fn move_to(at: &Place, to: &Place, put: Put) -> Result<(), Failed> {
     if at == to {
         return Err(Failed::Same);
     }
-    if entry_of(at)?.is_none() {
+    let Some((moved, _)) = entry_of(at)? else {
         return Err(file::Fault::Failed(file::Failure::NotFound).into());
-    }
+    };
     match entry_of(to)? {
         None => {}
         Some((file::Kind::Directory, _)) => return Err(Failed::IsDirectory),
-        Some(_) if put == Put::Replace => file::remove(FILES, to.as_str())?,
+        Some(_) if put == Put::Replace => {
+            if moved == file::Kind::Directory {
+                file::remove(FILES, to.as_str())?;
+            }
+        }
         Some(_) => return Err(Failed::Exists),
     }
     Ok(file::rename(FILES, at.as_str(), to.as_str())?)
@@ -903,7 +883,7 @@ fn replaced_in(
         return Ok(None);
     }
     let mut replaced = Vec::new();
-    each_entry(asked.to.as_str(), |entry| {
+    file::each(FILES, MAX_LISTED, asked.to.as_str(), |entry| {
         if names.iter().any(|name| name == entry.name.0) {
             replaced.push(String::from(entry.name.0));
         }
@@ -916,7 +896,7 @@ fn replaced_in(
 /// acted on: not one plain name, or a path longer than the service takes.
 fn matching(asked: &files::Request<'_>) -> Result<(Vec<String>, usize), file::Fault> {
     let (mut names, mut skipped) = (Vec::new(), 0_usize);
-    each_entry(asked.at.as_str(), |entry| {
+    file::each(FILES, MAX_LISTED, asked.at.as_str(), |entry| {
         let name = entry.name.0;
         match (asked.matches(name), asked.on(name)) {
             (false, _) => {}
@@ -991,7 +971,7 @@ fn run(
 ) -> fmt::Result {
     let user_session = unlocked.of_grant(launched.grant);
     let mut text = Line::<20>::new();
-    let _ = write!(text, "{}", launched.argument);
+    text.add(format_args!("{}", launched.argument));
     let Ok(output) = duplicate(CONSOLE, rights::ALL) else {
         return writeln!(
             console,
@@ -1010,7 +990,7 @@ fn run(
     let child = match started {
         Ok(child) => child,
         Err(why) => {
-            let _ = close(output);
+            release(output);
             return writeln!(console, "error: {why}");
         }
     };
@@ -1071,7 +1051,7 @@ fn serve_child(
     let carried =
         moved.filter(|_| matches!(request, Some((header, _)) if header.protocol == file::PROTOCOL));
     if let Some(moved) = moved.filter(|_| carried.is_none()) {
-        let _ = close(moved);
+        release(moved);
     }
     let Some((header, body)) = request else {
         return;
@@ -1093,7 +1073,7 @@ fn serve_child(
     let accepted = protocol::accept(child, session, &header, body, levels);
     let Ok(Some(level)) = accepted else {
         if let Some(moved) = carried {
-            let _ = close(moved);
+            release(moved);
         }
         return;
     };
@@ -1157,11 +1137,15 @@ fn granted(
         _ => Err(file::Failure::Denied.value()),
     };
     if let Some(moved) = moved.filter(|_| !maps || forwarded.is_err()) {
-        let _ = close(moved);
+        release(moved);
     }
     if let Err(code) = forwarded
         && header.transaction != 0
     {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a child that stops draining its channel only loses its own answers"
+        )]
         let _ = protocol::answer::<u32>(child, header, Err(code), file::SINCE);
     }
 }
@@ -1268,7 +1252,7 @@ fn forward(
     if !matches!(sent, Some(Ok(_)))
         && let Some(handle) = handle
     {
-        let _ = close(handle);
+        release(handle);
     }
     Ok(())
 }
@@ -1286,7 +1270,7 @@ fn lend(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (
     };
     if header.transaction == 0 {
         if let Ok(channel) = answer {
-            let _ = close(channel);
+            release(channel);
         }
         return;
     }
@@ -1302,7 +1286,7 @@ fn lend(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (
     if sent.is_err()
         && let Ok(channel) = answer
     {
-        let _ = close(channel);
+        release(channel);
     }
 }
 
@@ -1321,7 +1305,7 @@ fn network() -> Option<u64> {
     if net_call::<socket::OpenResponse>(&request).is_ok() {
         Some(near)
     } else {
-        let _ = close(near);
+        release(near);
         None
     }
 }
@@ -1375,6 +1359,10 @@ fn exchange((host, port): Peer<'_>, text: &str) -> Result<Vec<u8>, socket::Fault
     let id = net_call::<socket::ConnectResponse>(&request)?.id;
     let result = talk(id, text, deadline);
     let close = socket::Request::Close(socket::CloseRequest::default().with_id(id));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "what the exchange gave is what counts, and a connection that cannot be closed is gone or ends with the shell"
+    )]
     let _ = net_call::<socket::CloseResponse>(&close);
     result
 }
@@ -1476,7 +1464,11 @@ impl Unlocked {
     /// key among it, is left on the screen or in memory.
     fn end(&mut self) {
         if let Some((_, handle)) = self.unlocked.take() {
-            let _ = close(handle);
+            release(handle);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a display that takes no text cannot be cleared, and the session is closed already"
+            )]
             let _ = screen::text(SCREEN, b"\x1b[2J\x1b[H");
         }
     }
@@ -1745,6 +1737,10 @@ fn wait_for_selftest(console: &mut Console) -> fmt::Result {
         "test mode, not secure: for diagnosis only; disks and accounts stay closed"
     )?;
     writeln!(console, "running the checks")?;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "checks that ended without a word are over too"
+    )]
     let _ = wait(SELFTEST, &mut [0; 8]);
     Ok(())
 }
@@ -2151,14 +2147,26 @@ fn edit(console: &mut Console, editor: &mut Editor, shown: bool) -> Option<()> {
             }
         });
         if shown {
-            let _ = screen::text(SCREEN, echo.expose());
+            echo_keys(echo.expose());
         } else if done {
-            let _ = screen::text(SCREEN, b"\n");
+            echo_keys(b"\n");
         }
         if done {
             return Some(());
         }
     }
+}
+
+/// Takes the result of writing to a string, which never fails.
+const fn infallible(_: fmt::Result) {}
+
+/// Shows typed keys on the screen.
+fn echo_keys(keys: &[u8]) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the keys count all the same, and the next prompt finds out that the screen is gone"
+    )]
+    let _ = screen::text(SCREEN, keys);
 }
 
 /// Reads a line into `line`, echoed on the screen when `shown`, with no

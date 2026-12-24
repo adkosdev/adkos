@@ -24,17 +24,7 @@ const RAW_BYTES_CHECK: &str = "xtask/src/raw_bytes.rs";
 /// Crate roots that still drop results without a reason for each. `xtask`
 /// stays: a host tool whose drops are writes to strings, best-effort
 /// cleanup and reads it checks at the next step.
-const NOT_YET_REASONED: &[&str] = &[
-    "core/src/main.rs",
-    "kernel/src/lib.rs",
-    "user/src/bin/files.rs",
-    "user/src/bin/net.rs",
-    "user/src/bin/selftest.rs",
-    "user/src/bin/shell.rs",
-    "user/src/bin/users/main.rs",
-    "user/src/bin/xhci.rs",
-    "xtask/src/main.rs",
-];
+const NOT_YET_REASONED: &[&str] = &["core/src/main.rs", "kernel/src/lib.rs", "xtask/src/main.rs"];
 
 /// Every directory clippy lints with the workspace's lints.
 const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "xtask"];

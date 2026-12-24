@@ -2409,8 +2409,9 @@ fn acts_on_patterns(session: &mut Session) -> Result {
 
 /// What a person who keeps a web server types every day, as far as the
 /// shell can write it yet: move into its directory, keep a copy of its
-/// configuration before changing it, and see what takes the most room and
-/// find files by name, both in one directory until `--deep` is built.
+/// configuration before changing it, put that back though an earlier write
+/// was cut short, and see what takes the most room and find files by name,
+/// both in one directory until `--deep` is built.
 fn keeps_a_web_server(session: &mut Session) -> Result {
     session.type_serial(concat!(
         "new srv kind=dir\rnew srv/www kind=dir\rnew srv/www/web.conf text=listen-80\r",
@@ -2425,10 +2426,11 @@ fn keeps_a_web_server(session: &mut Session) -> Result {
         session.expect(line)?;
     }
     session.type_serial(concat!(
-        "cp web.conf web.conf.bak\rset web.conf text=listen-8080 --force\r",
+        "cp web.conf web.conf.bak\rset web.conf text=listen-443 --force\r",
         "ls | where name like *.conf* | count\r",
         "ls | where name like *.conf* | sort name | pick name\r",
-        "get web.conf.bak\rcd /\r",
+        "get web.conf.bak\rnew .web.conf.0.adkos-new text=cut-short\r",
+        "cp web.conf.bak web.conf --force\rget web.conf\rcd /\r",
     ))?;
     for line in [
         "process 9 says > cp web.conf web.conf.bak",
@@ -2437,6 +2439,10 @@ fn keeps_a_web_server(session: &mut Session) -> Result {
         "process 9 says web.conf",
         "process 9 says web.conf.bak",
         "process 9 says > get web.conf.bak",
+        "process 9 says listen-80",
+        "process 9 says > cp web.conf.bak web.conf --force",
+        "process 9 says ok",
+        "process 9 says > get web.conf",
         "process 9 says listen-80",
     ] {
         session.expect(line)?;

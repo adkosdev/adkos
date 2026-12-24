@@ -6,7 +6,7 @@
 pub use adkos_protocols::file::*;
 use adkos_wire::{Bytes, Handle, MAX_MESSAGE, Text, Wire};
 
-use super::protocol;
+use super::{Error, protocol};
 
 /// Why a call did not succeed.
 pub type Fault = protocol::Fault<Failure>;
@@ -49,6 +49,34 @@ pub fn list(
     let page = call::<ListResponse<'_>>(channel, &request, &mut buffer, &mut slot)?;
     page.entries.as_slice().iter().for_each(&mut each);
     Ok(page.more)
+}
+
+/// Calls `each` with every entry of `at`, page after page, up to `most` of
+/// them, past which it fails with [`Error::NoMemory`]. A page that says more
+/// follow but holds no entry is a bad answer, so a listing always ends.
+pub fn each(
+    channel: u64,
+    most: u32,
+    at: &str,
+    mut each: impl FnMut(&Entry<'_>),
+) -> Result<(), Fault> {
+    let mut start: u32 = 0;
+    loop {
+        let before = start;
+        let more = list(channel, at, start, |entry| {
+            each(entry);
+            start = start.saturating_add(1);
+        })?;
+        if !more {
+            return Ok(());
+        }
+        if start == before {
+            return Err(Fault::Channel(Error::BadCall));
+        }
+        if start > most {
+            return Err(Fault::Channel(Error::NoMemory));
+        }
+    }
 }
 
 /// Appends to `out` the bytes of `at` from `offset` on, at most
@@ -104,6 +132,42 @@ pub fn write(channel: u64, at: &str, offset: u64, data: &[u8]) -> Result<(), Fau
                 .with_data(data),
         ),
     )
+}
+
+/// Writes `data`, of any length, from `offset` on, [`MAX_DATA`] bytes a
+/// message. One that fails leaves the messages before it written.
+pub fn write_all(channel: u64, at: &str, mut offset: u64, data: &[u8]) -> Result<(), Fault> {
+    for chunk in data.chunks(MAX_DATA) {
+        write(channel, at, offset, chunk)?;
+        offset = offset.saturating_add(chunk.len() as u64);
+    }
+    Ok(())
+}
+
+/// Creates the file `at` with `data`, of any length, and removes it again
+/// when a write fails. A part of it is left when that fails too, or when
+/// the power is lost meanwhile.
+pub fn create(channel: u64, at: &str, data: &[u8]) -> Result<(), Fault> {
+    new(channel, at, false)?;
+    write_all(channel, at, 0, data).inspect_err(|_| discard(channel, at))
+}
+
+/// Puts `data`, of any length, in place of the file `at` in one step: it is
+/// written to `beside`, a free path in the same volume, and then renamed
+/// over `at`. When it fails, or the power is lost, `at` holds its old bytes
+/// or the new ones, whole.
+pub fn replace(channel: u64, at: &str, beside: &str, data: &[u8]) -> Result<(), Fault> {
+    create(channel, beside, data)?;
+    rename(channel, beside, at).inspect_err(|_| discard(channel, beside))
+}
+
+/// Removes the file `at`, which a failed write leaves of no use.
+fn discard(channel: u64, at: &str) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the caller is told of the failure before this one; a file that stays is documented"
+    )]
+    let _ = remove(channel, at);
 }
 
 /// Removes a file or an empty directory.

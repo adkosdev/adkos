@@ -7,15 +7,13 @@
 
 #![forbid(unsafe_code)]
 
-use core::fmt::Write;
-
 use alloc::vec::Vec;
 
 use adkos_vault::header::lockout::{Lockout, on_open};
 use adkos_vault::header::{Header, Kind, Proved, SECRET, Secret32};
 use adkos_vault::{Key, NONCE};
 
-use super::{Failure, MachineSecret, Service, SessionKind, Text, Tpm};
+use super::{Failure, MachineSecret, Service, SessionKind, Tpm, say};
 
 impl Tpm {
     /// Whether the lockout hierarchy has an auth value.
@@ -36,7 +34,7 @@ impl Tpm {
         } else {
             Err("tpm key changed")
         };
-        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        self.device.flush(primary.handle);
         changed
     }
 
@@ -54,7 +52,7 @@ impl Tpm {
             adkos_tpm::lockout_changed(&answer, &proved, &nonce).map_err(|_| "refused")
         });
         if changed.is_err() {
-            let _ = self.call(&adkos_tpm::flush(session.handle));
+            self.device.flush(session.handle);
         }
         changed
     }
@@ -138,7 +136,5 @@ impl Service {
 /// Tells the console why the lockout hierarchy did not get its limits or the
 /// value the header keeps.
 pub(super) fn report(failure: Failure) {
-    let mut line = Text::<64>::new();
-    let _ = write!(line, "users lockout open reason={failure}");
-    super::report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+    say(format_args!("users lockout open reason={failure}"));
 }
