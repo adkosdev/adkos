@@ -17,9 +17,10 @@ adkos-sign.workspace = true
 adkos-tpm.workspace = true
 adkos-vault.workspace = true
 libcrux-p256.workspace = true
-proc-macro2 = "1.0.107"
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 semver = "1.0.28"
 serde_json = "1.0.157"
+syn = { version = "3.0.10", features = ["full", "visit"] }
 
 [lints]
 workspace = true

@@ -1088,7 +1088,9 @@ impl FuzzJob<'_> {
                 .arg(format!("-timeout={FUZZ_INPUT_SECONDS}"));
             let edges = run_reading_edges(&mut fuzz)
                 .map_err(|error| with_fuzz_hint(error.as_ref(), self.toolchain))?;
-            let edges = edges.ok_or_else(|| format!("{target} reported no code edges"))?;
+            let edges = edges.ok_or_else(|| {
+                format!("{target} did not report the code edges it reached and has")
+            })?;
             self.coverage
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1099,20 +1101,23 @@ impl FuzzJob<'_> {
 }
 
 /// Runs a fuzz `command`, passing on what it writes to the standard error,
-/// and returns the code edges its last report gives.
-fn run_reading_edges(command: &mut Command) -> Result<Option<u64>> {
+/// and returns the code edges its last report gives, of those it has.
+fn run_reading_edges(command: &mut Command) -> Result<Option<fuzz_coverage::Edges>> {
     let mut child = command.stderr(std::process::Stdio::piped()).spawn()?;
     let output = child.stderr.take().ok_or("no standard error to read")?;
-    let mut edges = None;
+    let (mut reached, mut whole) = (None, None);
     for line in std::io::BufRead::split(std::io::BufReader::new(output), b'\n') {
         let line = line?;
         let line = String::from_utf8_lossy(&line);
         eprintln!("{line}");
-        edges = fuzz_coverage::edges(&line).or(edges);
+        reached = fuzz_coverage::reached(&line).or(reached);
+        whole = fuzz_coverage::whole(&line).or(whole);
     }
     let status = child.wait()?;
     if status.success() {
-        Ok(edges)
+        Ok(reached
+            .zip(whole)
+            .map(|(reached, whole)| fuzz_coverage::Edges { reached, whole }))
     } else {
         Err(format!("{command:?} failed with {status}").into())
     }
@@ -1355,9 +1360,14 @@ mod tests {
         let mut reports = Command::new("sh");
         reports.args([
             "-c",
-            "echo '#1 NEW cov: 5 ft: 9' >&2; echo '#9 DONE cov: 7 ft: 9' >&2",
+            "echo 'INFO: Loaded 1 modules (20 inline 8-bit counters): 20' >&2; \
+             echo '#1 NEW cov: 5 ft: 9' >&2; echo '#9 DONE cov: 7 ft: 9' >&2",
         ]);
-        assert_eq!(run_reading_edges(&mut reports).unwrap(), Some(7));
+        let edges = fuzz_coverage::Edges {
+            reached: 7,
+            whole: 20,
+        };
+        assert_eq!(run_reading_edges(&mut reports).unwrap(), Some(edges));
         let mut silent = Command::new("true");
         assert_eq!(run_reading_edges(&mut silent).unwrap(), None);
         assert!(run_reading_edges(&mut Command::new("false")).is_err());

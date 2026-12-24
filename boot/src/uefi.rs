@@ -529,7 +529,9 @@ const FILE_MODE_READ: u64 = 1;
 const FILE_MODE_WRITE: u64 = 2;
 const END_OF_FILE: u64 = u64::MAX;
 const ALLOCATE_ANY_PAGES: u32 = 0;
+const ALLOCATE_ADDRESS: u32 = 2;
 const LOADER_DATA: u32 = 2;
+const RUNTIME_SERVICES_DATA: u32 = 6;
 pub const PAGE_SIZE: usize = 4096;
 pub const PAGE: u64 = PAGE_SIZE as u64;
 const KEPT_PER_PAGE: usize = PAGE_SIZE / size_of::<Kept>();
@@ -1041,20 +1043,31 @@ impl Firmware {
     }
 
     pub fn allocate_pages(&self, pages: usize) -> Result<&'static mut [u8], Status> {
+        self.allocate(ALLOCATE_ANY_PAGES, 0, LOADER_DATA, pages)
+    }
+
+    /// Zeroes the page at `address` and keeps the kernel from using it, as
+    /// memory of the firmware's runtime services; a page that is not free is
+    /// left alone.
+    pub fn reserve_page(&self, address: u64) {
+        if let Ok(page) = self.allocate(ALLOCATE_ADDRESS, address, RUNTIME_SERVICES_DATA, 1) {
+            page.fill(0);
+        }
+    }
+
+    fn allocate(
+        &self,
+        place: u32,
+        mut address: u64,
+        memory: u32,
+        pages: usize,
+    ) -> Result<&'static mut [u8], Status> {
         let len = pages
             .checked_mul(PAGE_SIZE)
             .ok_or(Status::OUT_OF_RESOURCES)?;
-        let mut address = 0;
-        // SAFETY: boot services are active and `address` is a valid output location.
-        unsafe {
-            (self.boot_services.allocate_pages)(
-                ALLOCATE_ANY_PAGES,
-                LOADER_DATA,
-                pages,
-                &raw mut address,
-            )
-        }
-        .result()?;
+        // SAFETY: boot services are active and `address` is a valid input and output location.
+        unsafe { (self.boot_services.allocate_pages)(place, memory, pages, &raw mut address) }
+            .result()?;
         let pointer = ptr::with_exposed_provenance_mut::<u8>(
             usize::try_from(address).map_err(|_| Status::LOAD_ERROR)?,
         );
