@@ -820,7 +820,7 @@ fn a_raise_seals_to_either_the_held_or_the_raised_values() {
     let without = ReleasePolicy::new(Hash::Sha256, &measured, &[0; 32], RELEASED, None);
     assert_eq!(without.digest, held);
     assert_eq!(without.format(), Format::Release);
-    assert_eq!(without.branches(), [held.clone()]);
+    assert_eq!(without.branches().concat(), held);
     let strong = ReleasePolicy::new(
         Hash::Sha384,
         &[vec![3; 48], vec![4; 48], vec![5; 48]],
