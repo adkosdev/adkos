@@ -3792,14 +3792,23 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 /// machine fits `strict` (and so not `no-iommu`, since it has an IOMMU),
 /// and the report names the TPM's interface, maker, lockout counter and
 /// banks, says that its EK certificate chains to a CA `users` trusts, and
-/// replays its event log.
+/// replays its event log. On a stick, each report says whether the loader
+/// (PCR 4) and the Secure Boot state (PCR 7) are those of the one before.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
     }
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
-    let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
+    let stick = esp.with_extension("stick.img");
+    fs::write(&stick, reports_stick()?)?;
+    let machine = || {
+        Machine::new(esp.to_path_buf())
+            .crb_tpm()
+            .stick(stick.clone())
+    };
+    let mut session = machine().boot()?;
     session.expect("adkos: process 19 says verdict strict=yes no-iommu=no unproven-tpm=yes")?;
+    session.expect("adkos: process 19 says report saved")?;
     session.expect("adkos: process 19 says [tpm]")?;
     for line in [
         "interface=crb",
@@ -3811,7 +3820,24 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
         "ek-chain=proven",
         "event-log=yes",
         "replay=matches",
+        "pcr4=first",
+        "pcr7=first",
     ] {
+        session.expect(&format!("adkos: process 19 says {line}"))?;
+    }
+    drop(session);
+    marks_the_report(machine(), "same")?;
+    let loader = esp.join(build::LOADER_PATH);
+    fs::write(&loader, with_another_timestamp(&fs::read(&loader)?)?)?;
+    build::sign_images_with(esp, &build::signing_seed()?)?;
+    marks_the_report(machine(), "changed")
+}
+
+/// Boots `machine` in test mode with a stick that has a report of it, whose
+/// loader is the `same` or `changed`.
+fn marks_the_report(machine: Machine, loader: &str) -> Result {
+    let mut session = machine.boot()?;
+    for line in ["report saved", &format!("pcr4={loader}"), "pcr7=same"] {
         session.expect(&format!("adkos: process 19 says {line}"))?;
     }
     Ok(())
