@@ -205,11 +205,14 @@ connection is named by its slot and a generation number, so a stale name never
 reaches a newer connection. Nothing is pushed to the client: it asks, and an
 empty answer means nothing is waiting yet; `connect`, `read`, `writable` and
 `resolve` take a patience in milliseconds (at most 30 s) and `net` answers them
-once something happens or the patience runs out. `net` serves at most 16
-programs at once besides the shell and `echo`: past them, `open` is refused at
-once, and a program whose lane `net` cannot map (memory too small for the
-rings, or `net`'s own budget or mappings spent) has its channel closed, so a
-call on it fails with `closed` instead of waiting. A program that ends gives
+once something happens or the patience runs out. Only the
+shell may `open` a channel for a program. `net` serves at most 14 programs at
+once besides the shell and `echo`, so that the answers they leave unread never
+use up the messages it may send: past them, `open` is refused at once. A
+program whose first message is a lane `net` cannot map (memory too small for
+the rings, or `net`'s own budget or mappings spent) has its channel closed, so
+a call on it fails with `closed` instead of waiting; one that sent something
+before keeps its channel, without a lane, until it closes it. A program that ends gives
 its slot and its lane's mapping back.
 
 The `echo` program, started only with the `echo` boot option in an image

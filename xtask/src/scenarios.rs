@@ -3180,12 +3180,12 @@ fn fetches_from_a_closed_port(session: &mut Session, round: u32) -> Result {
     Ok(())
 }
 
-/// Runs `crowd`, which opens a lane on too little memory and then holds as
-/// many channels to `net` as it can get: first [`CROWD_ASKS`], which learns
-/// how many programs `net` serves at once, then exactly that many and one
-/// more. Past the limit each ask is refused at
-/// once instead of left unanswered, and every run gets a channel again after
-/// letting go.
+/// Runs `crowd`, which opens a lane on too little memory, leaves every
+/// answer `net` can queue for it unread, and then holds as many channels
+/// to `net` as it can get: first [`CROWD_ASKS`], which learns how many
+/// programs `net` serves at once, then exactly that many and one more.
+/// Past the limit each ask is refused at once instead of left unanswered,
+/// and every run gets a channel again after letting go.
 fn refuses_a_crowd_cleanly(session: &mut Session) -> Result {
     session.allow(CROWD_TIME);
     let served = crowd(session, CROWD_ASKS)?;

@@ -95,6 +95,7 @@ pub const fn start_tables(image_pages: u64) -> u64 {
 
 /// Pages no charge may take, kept for the kernel itself.
 pub const RESERVE_PAGES: u64 = 2048;
+use adkos_abi::CHANNEL_DEPTH;
 pub use adkos_abi::CONFIG_BYTES;
 /// Frames of the table zone lent to no process, kept for the kernel's own
 /// page tables: those of its heap and its thread stacks.
@@ -103,11 +104,6 @@ pub const RESERVE_TABLES: u64 = 64;
 /// one and its first allocation can take, wherever they are placed.
 const LEAST_TABLES: u64 = start_tables(1) + tables_for(1);
 const LAUNCH_SHARE: u64 = 4;
-/// The most messages one sender keeps queued in one direction of a
-/// channel. A peer that reads slowly then holds at most this many of the
-/// sender's message quota, the sender's other channels keep working, and a
-/// sender that floods an end shared with others leaves them their own room.
-const CHANNEL_DEPTH: usize = 16;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 /// One past the highest call number.
