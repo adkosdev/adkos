@@ -315,13 +315,11 @@ impl Tpm {
         }
         self.device.flush(primary.handle);
         let object = object.map_err(|_| "seal")?;
-        let mut line = Text::<64>::new();
-        line.add(format_args!(
+        say(format_args!(
             "users sealed bank={} aes={}",
             hash.label(),
             profile.aes
         ));
-        report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
         Ok(SealedBlob {
             blob: adkos_tpm::pin(profile, &object, &primary.name, policy.format()),
             branches: policy.branches(),
@@ -589,11 +587,9 @@ impl Tpm {
         if !self.persist_tried {
             self.persist_tried = true;
             if let Err(failure) = self.persist(&key.name, ready.handle) {
-                let mut line = Text::<96>::new();
-                line.add(format_args!(
+                say(format_args!(
                     "users secure boot key not persistent reason={failure}"
                 ));
-                report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
             }
         }
         Ok(ready)
@@ -863,9 +859,7 @@ impl Tpm {
     /// is taken on the next boot, and tells the console when that fails.
     fn keep_attempts_limited(&mut self, primary: &adkos_tpm::Primary, hash: Hash) {
         if let Err(failure) = self.limit_attempts(primary, hash) {
-            let mut line = Text::<64>::new();
-            line.add(format_args!("users lockout open reason={failure}"));
-            report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+            say(format_args!("users lockout open reason={failure}"));
         }
     }
 
@@ -1580,15 +1574,13 @@ impl Service {
         if core::mem::take(&mut self.release_lags) {
             self.machine = Err(NOT_RAISED);
         }
-        let mut line = Text::<96>::new();
         match self.machine {
-            Ok(_) => line.add(format_args!(
+            Ok(_) => say(format_args!(
                 "users ok tpm={}",
                 if self.tpm.is_some() { "yes" } else { "no" }
             )),
-            Err(failure) => line.add(format_args!("users unavailable reason={failure}")),
+            Err(failure) => say(format_args!("users unavailable reason={failure}")),
         }
-        report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
         if let Some(key) = self.prepare_signing_key() {
             self.stage_enrolment(&key);
         }
@@ -1608,13 +1600,11 @@ impl Service {
             Some(1) => self.check_own_key(),
             _ => return report(SECURE_BOOT_OFF_WARNING),
         };
-        let mut line = Text::<96>::new();
         match checked {
             Ok(()) => return report("users secure boot on own key"),
             Err(OTHER_KEYS) => return report(OTHER_KEYS_WARNING),
-            Err(failure) => line.add(format_args!("secure boot unverified reason={failure}")),
+            Err(failure) => say(format_args!("secure boot unverified reason={failure}")),
         }
-        report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
     }
 
     /// Checks that the event log, which the TPM's PCR 7 vouches for, shows
@@ -1696,20 +1686,18 @@ impl Service {
             certify(&self.files, tpm, (&key, auth.expose()), modulus)?;
             Ok((key, modulus))
         });
-        let mut line = Text::<96>::new();
         match &prepared {
             Ok((_, modulus)) => {
                 let fingerprint = fingerprint(modulus);
                 let fingerprint = core::str::from_utf8(fingerprint.as_bytes()).unwrap_or_default();
-                line.add(format_args!(
+                say(format_args!(
                     "users secure boot key {fingerprint} certified"
                 ));
             }
-            Err(failure) => line.add(format_args!(
+            Err(failure) => say(format_args!(
                 "users secure boot key unavailable reason={failure}"
             )),
         }
-        report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
         prepared.ok()
     }
 
@@ -1720,16 +1708,14 @@ impl Service {
             let staging_key = self.staging_key.as_ref().ok_or("no staging key")?;
             write_staging(&payloads, staging_key.expose())
         });
-        let mut line = Text::<96>::new();
         match staged {
-            Ok(generation) => line.add(format_args!(
+            Ok(generation) => say(format_args!(
                 "users secure boot staged generation={generation}"
             )),
-            Err(failure) => line.add(format_args!(
+            Err(failure) => say(format_args!(
                 "users secure boot not staged reason={failure}"
             )),
         }
-        report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
     }
 
     /// The payloads that enrol `key`, signed by the TPM, once Secure Boot
@@ -3303,22 +3289,18 @@ fn read_whole(handle: u64, limit: usize) -> Result<Vec<u8>, Failure> {
 
 /// Tells the console whether the release index was raised to `values`.
 fn report_raise(raised: Result<(), Failure>, (keys, floor): (u64, u64)) {
-    let Err(failure) = raised else {
-        let mut line = Text::<96>::new();
-        line.add(format_args!(
+    match raised {
+        Ok(()) => say(format_args!(
             "users release raised keys={keys} floor={floor}"
-        ));
-        return report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
-    };
-    report_kept(failure);
+        )),
+        Err(failure) => report_kept(failure),
+    }
 }
 
 /// Tells the console that the release index stays at the values it holds,
 /// and why.
 fn report_kept(failure: Failure) {
-    let mut line = Text::<96>::new();
-    line.add(format_args!("users release kept reason={failure}"));
-    report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+    say(format_args!("users release kept reason={failure}"));
 }
 
 /// The key list version and security floor the loader enforced, from the
@@ -3352,6 +3334,13 @@ fn fingerprint(modulus: &[u8; MODULUS]) -> Text<16> {
     text
 }
 
+/// Reports a line made up of parts, cut short past 96 bytes.
+fn say(line: core::fmt::Arguments<'_>) {
+    let mut text = Text::<96>::new();
+    text.add(line);
+    log(CONSOLE, text.as_bytes());
+}
+
 fn report(text: &str) {
     log(CONSOLE, text.as_bytes());
 }
@@ -3366,14 +3355,12 @@ fn short_of_memory() -> Failure {
 /// Writes to the console log whether the proof for creating or removing an
 /// account was accepted, before the change is made, and passes the result on.
 fn record(action: &str, name: &str, proved: Result<(), Failure>) -> Result<(), Failure> {
-    let mut line = Text::<96>::new();
     match proved {
-        Ok(()) => line.add(format_args!("users {action} {name} proof accepted")),
-        Err(failure) => line.add(format_args!(
+        Ok(()) => say(format_args!("users {action} {name} proof accepted")),
+        Err(failure) => say(format_args!(
             "users {action} {name} refused reason={failure}"
         )),
     }
-    report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
     proved
 }
 

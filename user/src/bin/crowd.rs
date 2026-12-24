@@ -3,7 +3,9 @@
 //!
 //! Crowds the network service, for the boot scenarios. First it opens a lane
 //! on memory too small for one and checks that `net` ends that channel
-//! instead of leaving it unanswered. Then it asks its parent for as many
+//! instead of leaving it unanswered. Next it asks questions on every channel
+//! it can get and reads no answer, and checks that `net` still answers its
+//! parent. Then it asks its parent for as many
 //! channels to `net` as its argument says, each with its lane, holds them
 //! all, checks that each one it got answers, and says how many it got and how
 //! many were refused. Last, it lets go of them and checks that it can get one
@@ -13,7 +15,8 @@
 //! Exits with 0; 1 if it was given no network; 2 if the bad lane was not
 //! ended; 3 if an ask failed other than by a refusal; 4 if a channel it got
 //! does not answer; 5 if no channel was given after letting go; 6 if a
-//! refusal took longer than [`PROMPT_MS`].
+//! refusal took longer than [`PROMPT_MS`]; 7 if a question it leaves the
+//! answer of could not be asked.
 
 #![no_std]
 #![no_main]
@@ -25,18 +28,27 @@ use alloc::vec::Vec;
 
 use adkos_user::app::{Network, PARENT};
 use adkos_user::lane::Lane;
-use adkos_user::{Error, MAX_MESSAGE, clock, close, say, share, socket, wait};
+use adkos_user::{
+    CHANNEL_DEPTH, Error, MAX_MESSAGE, clock, close, protocol, release, say, share, sleep, socket,
+    wait,
+};
+use adkos_wire as wire;
 
 adkos_user::entry!(main);
 
 const NAME: &str = "adkos.test";
 /// The longest a refused ask may take: a refusal must not wait for anything.
 const PROMPT_MS: u64 = 1000;
+/// How long `net` may take over a question whose answer is never read.
+const PATIENCE_MS: u32 = 1000;
 
 fn main(start: u64) -> u64 {
     let asks = adkos_user::number(start).unwrap_or(0);
     if !bad_lane_is_ended() {
         return 2;
+    }
+    if !asks_and_never_reads() {
+        return 7;
     }
     let mut held = Vec::new();
     let mut refused = 0_u64;
@@ -85,6 +97,43 @@ fn bad_lane_is_ended() -> bool {
     )]
     let _ = close(channel);
     ended
+}
+
+/// Gets channels until one is refused, each left with as many unread answers
+/// as it can hold: `net` has read half of the questions once the last is
+/// sent, and answers each before it reads the next. The refusal is itself an
+/// answer `net` owes the parent, so this never ends when the unread ones take
+/// all the messages `net` has.
+fn asks_and_never_reads() -> bool {
+    let request = socket::Request::Resolve(
+        socket::ResolveRequest::default()
+            .with_name(wire::Text(NAME))
+            .with_patience(PATIENCE_MS),
+    );
+    let mut deaf = Vec::new();
+    loop {
+        let channel = match network_channel() {
+            Ok(channel) => channel,
+            Err(Error::AccessDenied) => break,
+            Err(Error::WouldBlock) => {
+                sleep(1);
+                continue;
+            }
+            Err(_) => return false,
+        };
+        deaf.push(channel);
+        for _ in 0..=2 * CHANNEL_DEPTH {
+            let asked = protocol::send_waiting(channel, |bytes, handles| {
+                request.encode(protocol::CALL, socket::SINCE, bytes, handles)
+            });
+            if asked.is_err() {
+                return false;
+            }
+        }
+    }
+    let held = !deaf.is_empty();
+    deaf.into_iter().for_each(release);
+    held
 }
 
 fn network_channel() -> Result<u64, Error> {
