@@ -1910,6 +1910,9 @@ mod tests {
         assert_eq!(line(&unstarted, false), "adkos: process 3 not started");
     }
 
+    /// Far more than the threads of a check take on a busy host.
+    const HUNG: std::time::Duration = std::time::Duration::from_secs(60);
+
     #[derive(Default)]
     struct FakePlatform {
         console: String,
@@ -2077,9 +2080,16 @@ mod tests {
         /// hangs on how busy the host is.
         fn yield_now(&mut self) {
             self.ticks = self.ticks.saturating_add(1);
-            for thread in self.running.drain(..) {
-                thread.join().unwrap();
+            let start = std::time::Instant::now();
+            while !self
+                .running
+                .iter()
+                .all(std::thread::JoinHandle::is_finished)
+            {
+                assert!(start.elapsed() < HUNG, "the threads never end");
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
+            self.running.clear();
         }
 
         fn allocate_frame(&mut self) -> Option<Frame> {
