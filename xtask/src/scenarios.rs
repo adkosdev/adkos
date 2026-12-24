@@ -4126,11 +4126,30 @@ fn garbled_writer_key(copies: &Copies<'_>, code: &str) -> Result<(usize, Vec<u8>
     Ok(replaced.ok_or("volume header too large")?)
 }
 
+/// While the release index still holds the values before an update, as a
+/// device on the TPM's bus failing every raise can keep it, the release
+/// before the update gets past the loader once the variable store is
+/// cleared, and opens the disk with the password; the header records the
+/// update's values (record 13), so it gets no machine secret and no account
+/// opens under it.
+fn withholds_from_the_release_before(esp: &Path) -> Result {
+    build::sign_release(esp, &build::signing_seed()?, (1, 1))?;
+    let machine = Machine::new(esp.to_path_buf()).crb_tpm().kept_disk();
+    slots::write_slots(&machine.disk(), &[(&slots::image(esp)?, slot(1, 0, true))])?;
+    fs::remove_file(machine.variables())?;
+    let mut older = machine.boot()?;
+    opens_the_disk(&mut older, DISK_PASSWORD)?;
+    older.expect("adkos: process 9 says disk open")?;
+    older.sees("adkos: process 18 says users unavailable reason=newer release seen")?;
+    older.reject("users release raised")
+}
+
 /// A raise cut short by a power loss after `files` stored the raised header,
 /// before the TPM's release index holds the raised values, needs no recovery
 /// code: the seal opens under either the values the index holds or the
-/// raised ones, so the next boot opens with the password alone and raises
-/// the index, and the boot after opens with the raised values and seals the
+/// raised ones, so the next boot of the update opens with the password
+/// alone and raises the index (after the release before it is refused its
+/// machine secret in between), and the boot after opens with the raised values and seals the
 /// header to them alone. Stopping the machine once `files` reports the
 /// header races `users` raising the index; a lost race leaves the index
 /// raised, so the next boot raises nothing and the scenario fails: the race
@@ -4146,6 +4165,9 @@ fn opens_after_a_cut_raise(esp: &Path) -> Result {
     cut.monitor("stop")?;
     cut.reject("users release raised")?;
     drop(cut);
+    withholds_from_the_release_before(esp)?;
+    build::sign_release(esp, &build::signing_seed()?, (2, 2))?;
+    slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
     let mut raised = boot()?;
     opens_the_disk(&mut raised, DISK_PASSWORD)?;
     raised.expect("adkos: process 9 says disk open")?;

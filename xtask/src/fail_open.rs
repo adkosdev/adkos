@@ -21,6 +21,11 @@ const TEST_ONLY: &[&str] = &["libs/fs/src/props.rs", "libs/gpt/src/power_cuts.rs
 /// of the site (see [`fail_open_sites`]), and why.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
+        "user/src/bin/users/release.rs",
+        "(Some(_), None) => true,",
+        "`true` withholds the machine secret: a volume that recorded a release, opened by one whose values are unknown, fails closed",
+    ),
+    (
         "kernel/src/topology.rs",
         "roots.is_none_or(|roots| roots.contains(bus))",
         "without the firmware's list of root buses, a bus no bridge claims is taken as one, as a machine with several root buses needs; bridges are then never left out, so no group is split",
