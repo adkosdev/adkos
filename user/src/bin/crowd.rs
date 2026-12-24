@@ -32,7 +32,6 @@ use adkos_user::{
     CHANNEL_DEPTH, Error, FOREVER, MAX_MESSAGE, clock, close, duplicate_until, protocol, release,
     rights, say, share, sleep, socket, wait,
 };
-use adkos_wire as wire;
 
 adkos_user::entry!(main);
 
@@ -120,22 +119,19 @@ fn offers_lane(channel: u64, memory: Result<u64, Error>) -> bool {
     }
 }
 
-/// Asks `net` to serve a channel whose both ends it would hold, which would
-/// never close and keep its place for good, and checks that it is refused.
+/// Asks `net` to serve a channel it answers on already: it would then hold
+/// both ends, which would never close, and lose a place for good. Checks that
+/// it is refused.
 fn open_is_refused() -> bool {
-    let (Ok(net), Ok((near, far))) = (network_channel(), adkos_user::channel()) else {
+    let (Ok(net), Ok(network)) = (network_channel(), ask_network()) else {
         return false;
     };
-    let refused = [near, far].into_iter().all(|end| {
-        let open = socket::OpenRequest::default().with_channel(wire::Handle::new(end));
-        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-        let request = socket::Request::Open(open);
-        let answer: Result<socket::OpenResponse, _> =
-            socket::call(net, &request, &mut buffer, &mut slot);
-        answer.map_err(socket::error) == Err(Error::AccessDenied)
-    });
+    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+    let open = socket::OpenRequest::default().with_channel(network.channel);
+    let answer: Result<socket::OpenResponse, _> =
+        socket::call(net, &socket::Request::Open(open), &mut buffer, &mut slot);
     release(net);
-    refused
+    answer.map_err(socket::error) == Err(Error::AccessDenied)
 }
 
 /// Whether `net` ends the channel of a program that opens, first thing, a
@@ -161,11 +157,9 @@ fn lane_is_ended(memory: Result<u64, Error>) -> bool {
 /// refusal is itself an answer `net` owes the parent, so this never ends when
 /// the unread ones take all the messages `net` has.
 fn asks_and_never_reads() -> bool {
-    let request = socket::Request::Resolve(
-        socket::ResolveRequest::default()
-            .with_name(wire::Text(NAME))
-            .with_patience(PATIENCE_MS),
-    );
+    let mut question = socket::ResolveRequest::default().with_patience(PATIENCE_MS);
+    question.name.0 = NAME;
+    let request = socket::Request::Resolve(question);
     let mut deaf = Vec::new();
     loop {
         let channel = match network_channel() {
@@ -197,9 +191,11 @@ fn asks_and_never_reads() -> bool {
 }
 
 fn network_channel() -> Result<u64, Error> {
+    ask_network().map(|answer| answer.channel.raw())
+}
+
+fn ask_network() -> Result<socket::NetworkResponse, Error> {
     let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
     let request = socket::Request::Network(socket::NetworkRequest::default());
-    let answer: socket::NetworkResponse =
-        socket::call(PARENT, &request, &mut buffer, &mut slot).map_err(socket::error)?;
-    Ok(answer.channel.raw())
+    socket::call(PARENT, &request, &mut buffer, &mut slot).map_err(socket::error)
 }

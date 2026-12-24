@@ -1601,8 +1601,8 @@ impl Service {
             _ => return report(SECURE_BOOT_OFF_WARNING),
         };
         match checked {
-            Ok(()) => return report("users secure boot on own key"),
-            Err(OTHER_KEYS) => return report(OTHER_KEYS_WARNING),
+            Ok(()) => report("users secure boot on own key"),
+            Err(OTHER_KEYS) => report(OTHER_KEYS_WARNING),
             Err(failure) => say(format_args!("secure boot unverified reason={failure}")),
         }
     }

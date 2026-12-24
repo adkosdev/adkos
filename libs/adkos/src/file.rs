@@ -149,15 +149,25 @@ pub fn write_all(channel: u64, at: &str, mut offset: u64, data: &[u8]) -> Result
 /// the power is lost meanwhile.
 pub fn create(channel: u64, at: &str, data: &[u8]) -> Result<(), Fault> {
     new(channel, at, false)?;
-    let written = write_all(channel, at, 0, data);
-    if written.is_err() {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "what is told is why the write failed; a part that stays is documented"
-        )]
-        let _ = remove(channel, at);
-    }
-    written
+    write_all(channel, at, 0, data).inspect_err(|_| discard(channel, at))
+}
+
+/// Puts `data`, of any length, in place of the file `at` in one step: it is
+/// written to `beside`, a free path in the same volume, and then renamed
+/// over `at`. When it fails, or the power is lost, `at` holds its old bytes
+/// or the new ones, whole.
+pub fn replace(channel: u64, at: &str, beside: &str, data: &[u8]) -> Result<(), Fault> {
+    create(channel, beside, data)?;
+    rename(channel, beside, at).inspect_err(|_| discard(channel, beside))
+}
+
+/// Removes the file `at`, which a failed write leaves of no use.
+fn discard(channel: u64, at: &str) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the caller is told of the failure before this one; a file that stays is documented"
+    )]
+    let _ = remove(channel, at);
 }
 
 /// Removes a file or an empty directory.

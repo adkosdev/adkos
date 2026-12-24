@@ -158,17 +158,13 @@ fn disks() -> Result<String, protocol::Fault<()>> {
     let mut records = String::new();
     for disk in answer.disks.as_slice() {
         let size = disk.sectors.saturating_mul(SECTOR);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "writing to a string never fails"
-        )]
-        let _ = disk_record(
+        infallible(disk_record(
             &mut records,
             (disk.name.0, size),
             disk.serial.0,
             disk.own,
             disk.model.0,
-        );
+        ));
     }
     Ok(records)
 }
@@ -361,15 +357,11 @@ fn listing(path: &str) -> Result<String, file::Fault> {
         } else {
             "file"
         };
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "writing to a string never fails"
-        )]
-        let _ = writeln!(
+        infallible(writeln!(
             records,
             "name={} kind={kind} size={}",
             entry.name.0, entry.size
-        );
+        ));
     })?;
     Ok(records)
 }
@@ -404,6 +396,8 @@ enum Failed {
     Shown(adkos_shell::Error),
     /// The file to write appeared after the person was asked.
     Exists,
+    /// [`LEFT_BEHIND`] files cut short lie beside the one to replace.
+    LeftBehind,
     IsDirectory,
     NotText,
     /// A path that grew past the service's limit.
@@ -425,6 +419,10 @@ fn failed(failure: Failed, console: &mut Console) -> fmt::Result {
         Failed::Fault(fault) => file_fault(fault, console),
         Failed::Shown(error) => shown(Err(error), console),
         Failed::Exists => writeln!(console, "error: the target exists"),
+        Failed::LeftBehind => writeln!(
+            console,
+            "error: too many files cut short beside it; rm the .adkos-new ones first"
+        ),
         Failed::IsDirectory => writeln!(console, "error: the target is a directory"),
         Failed::Same => writeln!(console, "error: the target is the file itself"),
         Failed::NotText => writeln!(
@@ -447,7 +445,7 @@ enum Put {
     New,
     /// Writes after its end.
     Append,
-    /// Removes it first; the person has confirmed.
+    /// Puts the new bytes in its place; the person has confirmed.
     Replace,
 }
 
@@ -462,8 +460,7 @@ fn store(at: &Place, bytes: &[u8], put: Put) -> Result<(), Failed> {
         (Some((_, size)), Put::Append) => Ok(file::write_all(FILES, at.as_str(), size, bytes)?),
         (Some(_), Put::Replace) => {
             let fresh = beside(at)?;
-            file::create(FILES, fresh.as_str(), bytes)?;
-            Ok(file::rename(FILES, fresh.as_str(), at.as_str())?)
+            Ok(file::replace(FILES, at.as_str(), fresh.as_str(), bytes)?)
         }
         (None, _) => Ok(file::create(FILES, at.as_str(), bytes)?),
     }
@@ -483,7 +480,7 @@ fn beside(at: &Place) -> Result<Place, Failed> {
             return Ok(place);
         }
     }
-    Err(Failed::Exists)
+    Err(Failed::LeftBehind)
 }
 
 /// Where `mv` or `cp` takes `asked.at`: into `asked.to` when that is a
@@ -495,20 +492,24 @@ fn target(asked: &files::Request<'_>) -> Result<Place, Failed> {
     asked.to.join(asked.at.name()).map_err(|_| Failed::TooLong)
 }
 
-/// Moves `at` to the path `to`, in one step that replaces a file there only
-/// when `put` says so; a directory there is never replaced, and `at` must
-/// exist and be another file, or a directory where nothing is.
+/// Moves `at` to the path `to`, replacing a file there only when `put`
+/// says so, in one step when `at` is a file; a directory there is never
+/// replaced, and `at` must exist and not be `to` itself.
 fn move_to(at: &Place, to: &Place, put: Put) -> Result<(), Failed> {
     if at == to {
         return Err(Failed::Same);
     }
-    if entry_of(at)?.is_none() {
+    let Some((moved, _)) = entry_of(at)? else {
         return Err(file::Fault::Failed(file::Failure::NotFound).into());
-    }
+    };
     match entry_of(to)? {
         None => {}
         Some((file::Kind::Directory, _)) => return Err(Failed::IsDirectory),
-        Some(_) if put == Put::Replace => {}
+        Some(_) if put == Put::Replace => {
+            if moved == file::Kind::Directory {
+                file::remove(FILES, to.as_str())?;
+            }
+        }
         Some(_) => return Err(Failed::Exists),
     }
     Ok(file::rename(FILES, at.as_str(), to.as_str())?)
@@ -1360,7 +1361,7 @@ fn exchange((host, port): Peer<'_>, text: &str) -> Result<Vec<u8>, socket::Fault
     let close = socket::Request::Close(socket::CloseRequest::default().with_id(id));
     #[expect(
         clippy::let_underscore_must_use,
-        reason = "the text was exchanged, and a connection the card or the service refuses to close is gone too"
+        reason = "what the exchange gave is what counts, and a connection that cannot be closed is gone or ends with the shell"
     )]
     let _ = net_call::<socket::CloseResponse>(&close);
     result
@@ -2146,22 +2147,26 @@ fn edit(console: &mut Console, editor: &mut Editor, shown: bool) -> Option<()> {
             }
         });
         if shown {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the keys count all the same, and the next prompt finds out that the screen is gone"
-            )]
-            let _ = screen::text(SCREEN, echo.expose());
+            echo_keys(echo.expose());
         } else if done {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the keys count all the same, and the next prompt finds out that the screen is gone"
-            )]
-            let _ = screen::text(SCREEN, b"\n");
+            echo_keys(b"\n");
         }
         if done {
             return Some(());
         }
     }
+}
+
+/// Takes the result of writing to a string, which never fails.
+const fn infallible(_: fmt::Result) {}
+
+/// Shows typed keys on the screen.
+fn echo_keys(keys: &[u8]) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the keys count all the same, and the next prompt finds out that the screen is gone"
+    )]
+    let _ = screen::text(SCREEN, keys);
 }
 
 /// Reads a line into `line`, echoed on the screen when `shown`, with no

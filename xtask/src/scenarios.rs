@@ -2424,7 +2424,7 @@ fn keeps_a_web_server(session: &mut Session) -> Result {
         session.expect(line)?;
     }
     session.type_serial(concat!(
-        "cp web.conf web.conf.bak\rset web.conf text=listen-8080 --force\r",
+        "cp web.conf web.conf.bak\rset web.conf text=listen-443 --force\r",
         "ls | where name like *.conf* | count\r",
         "ls | where name like *.conf* | sort name | pick name\r",
         "get web.conf.bak\rnew .web.conf.0.adkos-new text=cut-short\r",
@@ -2439,6 +2439,7 @@ fn keeps_a_web_server(session: &mut Session) -> Result {
         "process 9 says > get web.conf.bak",
         "process 9 says listen-80",
         "process 9 says > cp web.conf.bak web.conf --force",
+        "process 9 says ok",
         "process 9 says > get web.conf",
         "process 9 says listen-80",
     ] {
