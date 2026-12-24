@@ -2144,7 +2144,23 @@ fn uses_the_console(session: &mut Session) -> Result {
     }
     shows(session, &display, &lines)?;
     leaves_the_framebuffer_to_display(session)?;
-    runs_programs(session)
+    runs_programs(session)?;
+    stops_a_program(session)
+}
+
+/// A program that never ends gives the console back when Ctrl+C is typed on
+/// either line. The keys typed before it are forgotten, and those after it
+/// make the next line.
+fn stops_a_program(session: &mut Session) -> Result {
+    session.type_serial("run fault 5\rget sys lost\r\x03get sys mem free\r")?;
+    session.expect("process 9 says > run fault 5")?;
+    session.expect("process 9 says stopped")?;
+    session.expect("process 9 says > get sys mem free")?;
+    session.type_serial("run fault 5\r")?;
+    session.expect("process 9 says > run fault 5")?;
+    session.press_keys("\x03")?;
+    session.expect("process 9 says stopped")?;
+    session.reject("> get sys lost")
 }
 
 fn runs_programs(session: &mut Session) -> Result {
@@ -3237,6 +3253,10 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.press_keys("get sys mem free\n")?;
     session.sees("adkos: process 26 says xhci first key")?;
     session.sees("adkos: process 9 says > get sys mem free")?;
+    session.press_keys("run fault 5\n")?;
+    session.sees("adkos: process 9 says > run fault 5")?;
+    session.press_keys("\x03")?;
+    session.sees("adkos: process 9 says stopped")?;
     session.reject("panic")
 }
 

@@ -2,13 +2,17 @@
 //! values ([docs/limits.md](../../../docs/limits.md#services-shell-and-reports)):
 //! the grid never grows past [`MAX_COLUMNS`] by [`MAX_ROWS`] nor draws
 //! outside itself, an escape sequence keeps only [`MAX_VALUES`] numbers,
-//! and an edited line stops at [`MAX_LINE`].
+//! an edited line stops at [`MAX_LINE`], and the keys typed ahead at
+//! [`MAX_AHEAD`].
 
 extern crate std;
 
 use std::vec::Vec;
 
-use super::{Cell, DEFAULT, Editor, Grid, MAX_COLUMNS, MAX_LINE, MAX_ROWS, MAX_VALUES, Screen};
+use super::{
+    Ahead, Cell, DEFAULT, Editor, Grid, MAX_AHEAD, MAX_COLUMNS, MAX_LINE, MAX_ROWS, MAX_VALUES,
+    Screen,
+};
 
 /// A screen that only checks every draw lands inside the grid it serves.
 struct Bounds {
@@ -131,4 +135,21 @@ fn an_edited_line_stops_at_max_line() {
     assert!(editor.line().is_empty());
     assert!(!editor.key(b'c', &mut echo));
     assert_eq!(editor.line(), b"c");
+}
+
+#[test]
+fn keys_typed_ahead_stop_at_max_ahead() {
+    let millions: usize = if cfg!(miri) { 10_000 } else { 1_000_000 };
+    for count in [MAX_AHEAD, 10 * MAX_AHEAD, millions] {
+        let mut ahead = Ahead::new();
+        for number in 0..count {
+            ahead.push(number.to_le_bytes()[0]);
+        }
+        for number in 0..MAX_AHEAD {
+            assert_eq!(ahead.take(), Some(number.to_le_bytes()[0]), "{count}");
+        }
+        assert_eq!(ahead.take(), None, "{count}");
+        ahead.push(b'a');
+        assert_eq!(ahead.take(), Some(b'a'), "{count}");
+    }
 }

@@ -1423,6 +1423,7 @@ impl Session {
                 '|' => "shift-backslash",
                 '>' => "shift-dot",
                 '=' => "equal",
+                '\x03' => "ctrl-c",
                 key => &key.to_string(),
             };
             if name.starts_with("shift-") {

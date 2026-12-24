@@ -16,6 +16,10 @@ const KEYBOARD: u8 = 1;
 const INTERRUPT: u8 = 3;
 const IN: u8 = 0x80;
 const SHIFTS: u8 = 0x22;
+const CONTROLS: u8 = 0x11;
+const C: u8 = 0x06;
+/// What Ctrl+C sends, as a serial terminal sends it.
+const STOP: u8 = 0x03;
 const FIRST_LETTER: u8 = 0x04;
 const LETTERS: &[u8; 26] = b"abcdefghijklmnopqrstuvwxyz";
 const FIRST_DIGIT: u8 = 0x1e;
@@ -122,14 +126,19 @@ fn editing(usage: u8) -> Option<&'static [u8]> {
 }
 
 /// Passes to `key` the bytes of the keys pressed in `report` and not in
-/// `previous`.
+/// `previous`. With Ctrl held, only C sends one, [`STOP`].
 pub fn pressed(previous: &[u8; REPORT], report: &[u8; REPORT], mut key: impl FnMut(u8)) {
     let shifted = report[0] & SHIFTS != 0;
+    let controlled = report[0] & CONTROLS != 0;
     for &usage in &report[2..] {
         if usage <= 3 || previous[2..].contains(&usage) {
             continue;
         }
-        if let Some(byte) = translate(usage, shifted) {
+        if controlled {
+            if usage == C {
+                key(STOP);
+            }
+        } else if let Some(byte) = translate(usage, shifted) {
             key(byte);
         } else if let Some(bytes) = editing(usage) {
             bytes.iter().copied().for_each(&mut key);

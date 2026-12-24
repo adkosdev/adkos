@@ -3,8 +3,8 @@ extern crate std;
 use std::vec::Vec;
 
 use super::{
-    BACKGROUND, BootLog, Cell, DEFAULT, Grid, HEIGHT, LEVELS, MARGIN, PALETTE, Screen, WIDTH,
-    coverage, font, glyph, mix, printable,
+    Ahead, BACKGROUND, BootLog, Cell, DEFAULT, Grid, HEIGHT, LEVELS, MARGIN, PALETTE, Screen,
+    WIDTH, coverage, font, glyph, mix, printable,
 };
 
 /// A screen of characters and colors, with the cursor's place.
@@ -555,4 +555,17 @@ fn a_boot_log_needs_two_rows_of_a_character() {
     for (width, height) in [(width - 1, height), (width, height - 1), (0, 0)] {
         assert!(BootLog::new(width, height).is_none(), "{width}x{height}");
     }
+}
+
+#[test]
+fn keys_typed_ahead_come_out_in_order_and_are_forgotten_when_cleared() {
+    let mut ahead = Ahead::default();
+    b"ab".iter().for_each(|&key| ahead.push(key));
+    assert_eq!(ahead.take(), Some(b'a'));
+    ahead.push(b'c');
+    assert_eq!([ahead.take(), ahead.take()], [Some(b'b'), Some(b'c')]);
+    assert_eq!(ahead.take(), None);
+    ahead.push(b'd');
+    ahead.clear();
+    assert_eq!(ahead.take(), None);
 }

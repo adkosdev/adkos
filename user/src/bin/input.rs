@@ -27,6 +27,8 @@ const ROWS: [(u8, &[u8], &[u8]); 5] = [
 ];
 const ENTER: u8 = 0x1c;
 const SHIFTS: [u8; 2] = [0x2a, 0x36];
+const CONTROL: u8 = 0x1d;
+const C: u8 = 0x2e;
 const EXTENDED: u8 = 0xe0;
 const EDITING: [(u8, &[u8]); 8] = [
     (ENTER, b"\n"),
@@ -83,11 +85,12 @@ fn waiting() -> bool {
     !ready(KEYBOARD, STATUS) && !ready(SERIAL, LINE_STATUS)
 }
 
-/// The keyboard's state between scancodes: shift held, and an extended
-/// prefix waiting for its code.
+/// The keyboard's state between scancodes: shift or Ctrl held, and an
+/// extended prefix waiting for its code.
 #[derive(Default)]
 struct Keyboard {
     shifted: bool,
+    controlled: bool,
     extended: bool,
 }
 
@@ -128,8 +131,15 @@ fn keyboard(state: &mut Keyboard) -> Option<&'static [u8]> {
         state.shifted = !released;
         return None;
     }
+    if scancode & !RELEASED == CONTROL {
+        state.controlled = !released;
+        return None;
+    }
     if released {
         return None;
+    }
+    if state.controlled {
+        return (scancode == C && !extended).then_some(&[input::STOP]);
     }
     translate(scancode, state.shifted, extended)
 }
