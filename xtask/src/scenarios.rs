@@ -4113,8 +4113,9 @@ fn withholds_from_the_release_before(esp: &Path) -> Result {
 /// A raise cut short by a power loss after `files` stored the raised header,
 /// before the TPM's release index holds the raised values, needs no recovery
 /// code: the seal opens under either the values the index holds or the
-/// raised ones, so the next boot opens with the password alone and raises
-/// the index, and the boot after opens with the raised values and seals the
+/// raised ones, so the next boot of the update opens with the password
+/// alone and raises the index (after the release before it is refused its
+/// machine secret in between), and the boot after opens with the raised values and seals the
 /// header to them alone. Stopping the machine once `files` reports the
 /// header races `users` raising the index; a lost race leaves the index
 /// raised, so the next boot raises nothing and the scenario fails: the race

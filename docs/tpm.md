@@ -138,7 +138,9 @@ the key list version, then the floor, each a big-endian `u64`.
   ([record 13](volume.md#sealing-to-the-tpm)), so the release before it
   opens the disk but gets no machine secret either
   (`users unavailable reason=newer release seen`), as long as it knows the
-  record; whoever holds the volume key can rewrite it (the TPM bus row of
+  record; whoever holds the volume key can rewrite it, and a copy of the
+  header from before the update put back on the disk lowers it (the TPM bus
+  row of
   [Known debt](debt.md#known-debt)).
 - **First boot.** When the index does not exist, the loader takes the UEFI
   variables, as today, and `users` defines the index with those values when

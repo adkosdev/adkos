@@ -2080,6 +2080,10 @@ impl Service {
                 return Err(failure);
             }
         };
+        if release::older_than_seen(&opened.header) {
+            self.disk = Disk::Locked(locked);
+            return Err(release::NEWER_SEEN);
+        }
         self.derive_keys(&opened.header, opened.key.expose());
         let resealed = match self.resealed_volume(&opened, &locked.stored, server, password) {
             Ok(resealed) => resealed,
@@ -2366,13 +2370,17 @@ impl Service {
     /// TPM does not release the secret, but cannot be sealed again (see
     /// [`Locked::resealable`]), is not checked against the counter, and its
     /// accounts stay unavailable.
-    fn open_volume(&mut self, mut locked: Locked, unlocked: &Unlocked) -> Result<Answer, Failure> {
+    fn open_volume(&mut self, locked: Locked, unlocked: &Unlocked) -> Result<Answer, Failure> {
         let key = unlocked.key.expose();
         let copies = locked.stored.read()?;
         let proved = copies.prove_ready(key).ok_or("tampered")?;
         self.derive_keys(proved.header(), key);
-        release::withhold_from_older(proved.header(), &mut locked.machine);
-        let raised = self.raised_header(&proved, &locked.machine, key);
+        let older = release::older_than_seen(proved.header());
+        let raised = if older {
+            Ok(None)
+        } else {
+            self.raised_header(&proved, &locked.machine, key)
+        };
         self.release_lags = raised.is_err();
         let raised = raised.ok().flatten();
         let epoch = match (&mut self.tpm, &locked.machine, &self.pinned) {
@@ -2392,7 +2400,7 @@ impl Service {
             None => (proved.header().clone(), repaired(), None),
         };
         let mut lockout = match (&locked.machine, &epoch) {
-            (Ok(machine), Ok(1..)) => {
+            (Ok(machine), Ok(1..)) if !older => {
                 self.lockout_on_open(&mut header, &mut stored, &proved, key, machine)
             }
             _ => None,
@@ -2422,6 +2430,7 @@ impl Service {
         let sealed = sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref());
         let auth = unlocked.auth.as_ref().map_or(&[][..], |auth| auth.expose());
         let machine = self.mounted(&sealed, auth, locked.machine);
+        let machine = release::unless_older(older, machine);
         if machine.is_ok() {
             self.set_lockout(&sealed, lockout.map(|(auth, _)| auth));
         }

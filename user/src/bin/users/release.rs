@@ -22,14 +22,13 @@ use super::{
 };
 
 /// A release below the highest one that opened the volume.
-const NEWER_SEEN: Failure = "newer release seen";
+pub(super) const NEWER_SEEN: Failure = "newer release seen";
 
 impl Service {
-    /// The header `proved` with the volume `key`, with record 13 brought up
-    /// to the release running and the index read (see [`on_open`]), and with
-    /// every slot of the TPM
-    /// sealed again for `files` to store: to open under either the values the TPM's
-    /// release index holds or raised ones, when the loader enforced values
+    /// The header `proved` with the volume `key`, for `files` to store, with
+    /// record 13 brought up to the release running and the index read (see
+    /// [`on_open`]), and with every slot of the TPM sealed again: to open
+    /// under either the values the TPM's release index holds or raised ones, when the loader enforced values
     /// above those in the index (an update raised them), with the writer and
     /// values to raise the index to once the volume is mounted; or to the
     /// values the index holds alone, when a raise left a seal of both and
@@ -87,13 +86,15 @@ impl Service {
         });
         let (header, stored) = match resealed {
             Ok(resealed) => resealed,
-            Err(failure) => {
+            Err(failure) if raised.is_some() => {
                 report_kept(failure);
-                return if raised.is_some() {
-                    Err(failure)
-                } else {
-                    Ok(None)
-                };
+                return Err(failure);
+            }
+            Err(failure) => {
+                if resealing {
+                    report_kept(failure);
+                }
+                return Ok(None);
             }
         };
         let raise = raised.map(|values| Raise {
@@ -108,19 +109,29 @@ impl Service {
     }
 }
 
-/// Withholds the `machine` secret from a release whose values are below
-/// those of the highest release that opened the volume with `header`, or
-/// whose values are unknown; a return to the previous release with the same
-/// values opens as before.
-pub(super) fn withhold_from_older(header: &Header, machine: &mut Result<MachineSecret, Failure>) {
-    let older = match (header.release_seen(), loader_release()) {
+/// Whether the release running is older than the highest one that opened
+/// the volume with `header`, or its values are unknown: it gets no machine
+/// secret. A return to the previous release with the same values opens as
+/// before.
+pub(super) fn older_than_seen(header: &Header) -> bool {
+    match (header.release_seen(), loader_release()) {
         (None, _) => false,
         (Some(seen), Some(running)) => !admits(&seen, release(running)),
         (Some(_), None) => true,
-    };
-    if older {
-        *machine = Err(NEWER_SEEN);
     }
+}
+
+/// The `machine` secret the disk was mounted with, withheld from a release
+/// [older than the volume saw](older_than_seen); the seal is capped by then,
+/// and the boot counter moved on, as for any open.
+pub(super) fn unless_older(
+    older: bool,
+    machine: Result<MachineSecret, Failure>,
+) -> Result<MachineSecret, Failure> {
+    if older {
+        return machine.and(Err(NEWER_SEEN));
+    }
+    machine
 }
 
 fn release((key_list, floor): (u64, u64)) -> Release {
