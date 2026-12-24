@@ -7,7 +7,8 @@ encrypted volume: its header, cipher suite, key slots and what it keeps for
 the TPM. [The file system](volume/adkfs.md) fixes the `adkfs` blocks inside it
 and their journal.
 
-Nothing here is built yet; today's format 6 is described in
+Only the [header](#the-header), without the body of its slots, is built, in
+`libs/vault`, and no service uses it yet; today's format 6 is described in
 [boot](boot/services.md#file-system), its header in
 [boot](boot/encrypted-users.md#encrypted-users-and-the-tpm) and their limits in
 [Known debt](debt.md#known-debt). One change of format brings everything
@@ -104,7 +105,8 @@ which replaces `adkos-crypt4` and `adkos-slots-1`.
   checked under the same key and used if its MAC holds; the typed secret is
   never tried a second time for this, since the TPM counts tries.
 - **Changing it.** The new header is written over the older copy with the next
-  generation and flushed, and only then used. The reader then rewrites the
+  generation, with zeros after it up to the reserved end, and flushed, and
+  only then used. The reader then rewrites the
   other copy from it, so a removed slot does not stay on the disk. A power
   loss leaves the older copy or the newer one, whole. A writer refuses a
   generation it cannot raise.

@@ -39,6 +39,7 @@ examine_globs = [
     "libs/pci/src/*.rs",
     "libs/secure-boot/src/*.rs",
     "libs/vault/src/*.rs",
+    "libs/vault/src/header/records.rs",
     "libs/wire/src/lib.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
