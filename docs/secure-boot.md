@@ -242,10 +242,10 @@ code.
    whose device path is a PCI card's ROM, never a file) and writes them to
    the staging partition, which `files` serves it alone, sharing no memory
    with it (`users secure boot staged generation=N`). Each write is stamped
-   with the firmware clock at boot (`/sys/time` `boot=`), or 2026-01-01 when
-   that is unknown or earlier. A boot that finds them staged already that
-   same day writes nothing; one on another day stages them again. So they
-   are later than a `db` or `KEK` signed before the last day adkos opened
+   with the firmware clock at boot (`/sys/time` `boot=`), never earlier than
+   the write staged before it or than 2026-01-01. A boot that finds them staged already that
+   same day writes nothing; one on a later day stages them again. So, while
+   the clock is right, they are later than a `db` or `KEK` signed before the last day adkos opened
    the disk, which firmware may still hold, and compare, when the owner
    clears only `PK`. That cannot wait until the keys are cleared, which
    changes PCR 7, so the TPM signs nothing more.

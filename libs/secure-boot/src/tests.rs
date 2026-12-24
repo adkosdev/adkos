@@ -279,13 +279,19 @@ fn a_time_stamp_is_a_real_date() {
 #[test]
 fn an_enrolment_is_stamped_by_a_sane_clock_and_never_before_2026() {
     let earliest = Time::new(2026, 1, 1, 0, 0, 0).unwrap();
-    let stamp = |clock| Time::of_enrolment(Some(clock));
+    let stamp = |clock| Time::of_enrolment(Some(clock), None);
     assert_eq!(stamp(20_261_207_160_509), time());
     assert_eq!(
         stamp(20_260_101_000_001),
         Time::new(2026, 1, 1, 0, 0, 1).unwrap()
     );
-    assert_eq!(Time::of_enrolment(None), earliest);
+    assert_eq!(Time::of_enrolment(None, None), earliest);
+    assert_eq!(Time::of_enrolment(None, Some(time())), time());
+    for (clock, kept) in [(20_261_207_160_508, true), (20_261_207_160_510, false)] {
+        let stamp = Time::of_enrolment(Some(clock), Some(time()));
+        assert_eq!(stamp == time(), kept, "{clock}");
+        assert!(stamp >= time(), "{clock}");
+    }
     for unusable in [
         0,
         20_251_231_235_959,

@@ -1612,20 +1612,22 @@ impl Service {
     }
 
     /// The generation of the staging header that enrols `key`. A header that
-    /// does already is kept if its writes are stamped with today's date.
-    /// Otherwise they are staged again, stamped now, on this boot and not when
-    /// they are needed: clearing the firmware's keys changes PCR 7, and the
-    /// TPM then signs nothing more, while a `db` left in place may carry a
-    /// recent stamp.
+    /// does already is kept until the day after its stamp. Then the writes are
+    /// staged again, stamped now, without waiting until they are needed:
+    /// clearing the firmware's keys changes PCR 7, and the TPM then signs
+    /// nothing more, while a `db` left in place may carry a recent stamp.
     fn staged_enrolment(&mut self, key: &(WriterKey, [u8; MODULUS])) -> Result<u32, Failure> {
         if sys_field("sys/secureboot", "enabled") != Some(0) {
             return Err("secure boot not off");
         }
-        let now = Time::of_enrolment(sys_field("sys/time", "boot"));
         let staged = self
             .staging_key
             .as_ref()
             .and_then(|staging_key| staged_time(staging_key.expose()).ok());
+        let now = Time::of_enrolment(
+            sys_field("sys/time", "boot"),
+            staged.as_ref().map(|(_, time)| *time),
+        );
         if let Some((header, time)) = staged.filter(|(_, time)| time.same_day(now))
             && header.holds_all(&planned(&self.enrolment(key, time)?))
         {

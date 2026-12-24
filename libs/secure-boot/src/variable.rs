@@ -143,14 +143,16 @@ impl Time {
 
     /// The stamp of an enrolment write made when the firmware clock reads
     /// `clock`, as `sys/time` shows it (`20261206090507` for
-    /// 2026-12-06 09:05:07). The firmware may refuse a write stamped earlier
-    /// than the value it replaces, such as a `db` the owner left in place, so
-    /// this is the clock itself, or 2026-01-01 when it is unknown, no real
-    /// date or earlier than that.
+    /// 2026-12-06 09:05:07), and the write it takes the place of is stamped
+    /// `staged`. The firmware may refuse a write stamped earlier than the value
+    /// it replaces, such as a `db` the owner left in place, so this is the
+    /// clock, unless it went back or gives no date since 2026: then the latest
+    /// of `staged` and 2026-01-01.
     #[must_use]
-    pub fn of_enrolment(clock: Option<u64>) -> Self {
+    pub fn of_enrolment(clock: Option<u64>, staged: Option<Self>) -> Self {
         clock
             .and_then(Self::from_digits)
+            .max(staged)
             .map_or(EARLIEST_ENROLMENT, |time| time.max(EARLIEST_ENROLMENT))
     }
 
