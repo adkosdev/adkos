@@ -137,6 +137,25 @@ mod tests {
     }
 
     #[test]
+    fn an_index_below_either_value_seen_is_a_failed_raise() {
+        let seen = on_open(&NOTHING_SEEN, NEW, NEW);
+        for index in [
+            Release {
+                key_list: 4,
+                floor: 5,
+            },
+            Release {
+                key_list: 3,
+                floor: 6,
+            },
+        ] {
+            let after = on_open(&seen, index, NEW);
+            assert_eq!(after.failed_raises, 1);
+            assert_eq!((after.index_key_list, after.index_floor), (4, 6));
+        }
+    }
+
+    #[test]
     fn failures_count_in_a_row_until_a_raise_is_proved() {
         let seen = before_raise(&NOTHING_SEEN, NEW);
         let failed = after_raise(after_raise(seen, None), None);
