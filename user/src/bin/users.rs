@@ -19,17 +19,19 @@ use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement, genuine, manufactur
 use adkos_user::tpm::{self, PATIENCE};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, account, block, channel, clock, close, entropy, file, headers,
-    protocol, seal as sealing, volume, wait_any, write,
+    protocol,
+    refusal::{self, NOT_HELD},
+    seal as sealing, volume, wait_any, write,
 };
 use adkos_vault::account::{
     self as records, Attempt, DiskAttempts, NO_MEMORY, Record, Store, machine_tag, path,
     recovery_tie, valid,
 };
 use adkos_vault::attempts::Attempts;
-use adkos_vault::disk_secret::{CODE, code_text, parse_code, strong_pin};
+use adkos_vault::disk_secret::{CODE, as_shown, code_text, parse_code, strong_pin};
 use adkos_vault::header::{
     COST_FLOOR, Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password,
-    Proved, SLOT_RANDOM, Slot, State, Suite, TpmProfile, disk, read,
+    Proved, SLOT_RANDOM, Slot, State, Suite, disk, read,
 };
 use adkos_vault::items;
 use adkos_vault::keyring::Keyring;
@@ -77,10 +79,6 @@ const PASSWORD_RULE: u8 = 1;
 /// Why a locked disk's machine secret is not released yet: its seal needs the
 /// disk secret, which is not typed yet.
 const PENDING: Failure = "pending";
-/// Why a reseal cannot keep the release index an old seal requires: this
-/// TPM does not hold it, as a new or cleared TPM, a deleted index, or one
-/// defined again for another writer.
-const NOT_HELD: Failure = "release index not held";
 /// The TPM did not give back a credential made for its endorsement key and
 /// the storage primary, so the primary is not the one in that TPM.
 const NOT_GENUINE: Failure = "tpm not genuine";
@@ -343,7 +341,7 @@ impl Tpm {
     ) -> Result<Header, Failure> {
         let boot = same_mode(
             self.sealable()?,
-            mode_value(header.record(RecordKind::Mode, 0)),
+            sealing::mode_value(header.record(RecordKind::Mode, 0)),
         )?;
         let mut changed = header.clone();
         for slot in header.slots(RecordKind::TpmPassword) {
@@ -660,10 +658,10 @@ impl Tpm {
         }
         let mut persisted = adkos_tpm::done(&self.call(&adkos_tpm::persist(handle))?);
         if persisted == Err(adkos_tpm::DEFINED) {
-            adkos_tpm::done(&self.call(&adkos_tpm::evict())?).map_err(persist_refusal)?;
+            adkos_tpm::done(&self.call(&adkos_tpm::evict())?).map_err(refusal::persist)?;
             persisted = adkos_tpm::done(&self.call(&adkos_tpm::persist(handle))?);
         }
-        persisted.map_err(persist_refusal)
+        persisted.map_err(refusal::persist)
     }
 
     /// The modulus of the writer `key`, once this TPM holds or loads it.
@@ -759,7 +757,7 @@ impl Tpm {
         let read = self
             .call(&adkos_tpm::read_release(writer, &session, &fresh))
             .and_then(|answer| {
-                adkos_tpm::release_values(&answer, &session, &fresh).map_err(read_refusal)
+                adkos_tpm::release_values(&answer, &session, &fresh).map_err(refusal::read)
             });
         if read.is_err() {
             let _ = self.call(&adkos_tpm::flush(session.handle));
@@ -1308,7 +1306,7 @@ impl Stored {
 struct Locked {
     request: wire::Header,
     stored: Stored,
-    /// The seal of the disk prompt's slot (see [`seal_of`]).
+    /// The seal of the disk prompt's slot (see [`sealing::kept`]).
     sealed: Vec<u8>,
     /// Whether the recovery code may seal the disk again: the TPM refuses
     /// the secret as changed, and this boot is the one the header records
@@ -1730,7 +1728,7 @@ impl Service {
             return self.finish(Disk::Failed, Err("tampered"));
         };
         let claims = copies.claims();
-        let sealed = seal_of(claims.disk_slot().as_ref(), claims.tpm_profile().as_ref());
+        let sealed = sealing::kept(claims.disk_slot().as_ref(), claims.tpm_profile().as_ref());
         let machine = if self.other_mode(claims.record(RecordKind::Mode)) {
             Err("boot options")
         } else if sealed.is_empty() {
@@ -1927,7 +1925,9 @@ impl Service {
         self.fill_header(&mut header, key.expose(), &secret, &seal)?;
         let first = header.encode_first(key.expose()).ok_or("too large")?;
         header.state = State::Ready;
-        let finished = finished(&header, &first, (partition, key.expose())).ok_or("too large")?;
+        let finished = header
+            .finish(&first, partition, key.expose())
+            .ok_or("too large")?;
         let epoch = match (&mut self.tpm, &self.pinned) {
             (Some(tpm), Some(pinned)) => tpm.create_counter(pinned)?,
             (Some(_), None) => return Err("counter unreadable"),
@@ -2083,7 +2083,7 @@ impl Service {
     /// so the recovery code opens the disk but never seals it again.
     fn other_mode(&mut self, recorded: Option<&[u8]>) -> bool {
         self.boot_mode()
-            .is_ok_and(|mode| mode_value(recorded) != Some(mode.value()))
+            .is_ok_and(|mode| sealing::mode_value(recorded) != Some(mode.value()))
     }
 
     /// The mode this boot measured, `strict` without a TPM.
@@ -2100,7 +2100,7 @@ impl Service {
     fn open_reseal(&mut self, stored: &Stored, typed: &str) -> Result<Opened, Failure> {
         let copies = stored.read()?;
         let key = self.open_by_code(copies.claims(), typed)?;
-        let proved = prove(&copies, key.expose())?;
+        let proved = copies.prove_ready(key.expose()).ok_or("tampered")?;
         let header = proved.header();
         let writer = header.record(RecordKind::Writer, 0).ok_or("tampered")?;
         let staging_key = header.staging_key(key.expose());
@@ -2108,14 +2108,14 @@ impl Service {
         if !self.may_reseal(boot, writer, Some(staging_key.expose())) {
             return Err("tampered");
         }
-        let recorded = mode_value(header.record(RecordKind::Mode, 0)).ok_or("tampered")?;
+        let recorded = sealing::mode_value(header.record(RecordKind::Mode, 0)).ok_or("tampered")?;
         if recorded != self.boot_mode()?.value() {
             return Err("tampered");
         }
         Ok(Opened {
             key,
             header: header.clone(),
-            sealed: seal_of(header.disk_slot().as_ref(), header.tpm_profile().as_ref()),
+            sealed: sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref()),
         })
     }
 
@@ -2146,7 +2146,11 @@ impl Service {
         let seal = self.fresh(machine, auth.expose(), Some(old))?;
         let (mut header, key) = (opened.header.clone(), opened.key.expose());
         self.fill_header(&mut header, key, &typed, &seal)?;
-        let replaced = prove(&stored.read()?, key)?.replace(&header, key);
+        let replaced = stored
+            .read()?
+            .prove_ready(key)
+            .ok_or("tampered")?
+            .replace(&header, key);
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
         let (epoch, adopt) = match tpm.epoch(pinned) {
@@ -2252,7 +2256,11 @@ impl Service {
                     _ => failure,
                 })?,
         };
-        prove(&locked.stored.read()?, unlocked.key.expose())?;
+        locked
+            .stored
+            .read()?
+            .prove_ready(unlocked.key.expose())
+            .ok_or("tampered")?;
         Ok(unlocked)
     }
 
@@ -2268,11 +2276,11 @@ impl Service {
         if let Err(failure) = locked.machine
             && failure != PENDING
         {
-            return Err(unreleased(failure));
+            return Err(refusal::unreleased(failure));
         }
         let slot = slot.ok_or("wrong password")?;
         let factor = slot
-            .stretch(typed_pin(typed).expose())
+            .stretch(as_shown(typed).expose())
             .map_err(|refused| match refused {
                 Refused::NoMemory => short_of_memory(),
                 Refused::Wrong => "wrong password",
@@ -2282,7 +2290,7 @@ impl Service {
         let machine = locked
             .machine
             .as_ref()
-            .map_err(|failure| unreleased(failure))?;
+            .map_err(|failure| refusal::unreleased(failure))?;
         let key = slot
             .volume_key(&factor, slot.needed(machine))
             .ok_or("wrong password")?;
@@ -2325,7 +2333,7 @@ impl Service {
     fn open_volume(&mut self, locked: Locked, unlocked: &Unlocked) -> Result<Answer, Failure> {
         let key = unlocked.key.expose();
         let copies = locked.stored.read()?;
-        let proved = prove(&copies, key)?;
+        let proved = copies.prove_ready(key).ok_or("tampered")?;
         self.derive_keys(proved.header(), key);
         let raised = self.raised_header(&proved, &locked.machine, key);
         self.release_lags = raised.is_err();
@@ -2360,7 +2368,7 @@ impl Service {
             }
             return self.fail(failure);
         }
-        let sealed = seal_of(header.disk_slot().as_ref(), header.tpm_profile().as_ref());
+        let sealed = sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref());
         let auth = unlocked.auth.as_ref().map_or(&[][..], |auth| auth.expose());
         let machine = self.mounted(&sealed, auth, locked.machine);
         self.raise = raise;
@@ -2389,7 +2397,7 @@ impl Service {
             return Ok(None);
         };
         let header = proved.header();
-        let sealed = seal_of(header.disk_slot().as_ref(), header.tpm_profile().as_ref());
+        let sealed = sealing::kept(header.disk_slot().as_ref(), header.tpm_profile().as_ref());
         let writer = header.record(RecordKind::Writer, 0).ok_or("tampered")?;
         let format = adkos_tpm::unpin(&sealed).ok_or("tampered")?.format;
         let read = tpm
@@ -2830,7 +2838,7 @@ impl Service {
         }
         let secret = self.machine()?;
         let machine = secret.expose();
-        let name = account_name(request);
+        let name = account::name_of(request);
         if !valid(name) {
             return Err("bad name");
         }
@@ -3074,64 +3082,6 @@ fn salt_of(random: &[u8; SLOT_RANDOM]) -> Result<&[u8; 32], Failure> {
     random.first_chunk().ok_or("entropy")
 }
 
-/// The bytes of the finished `header` of a new volume, which replace the
-/// `first` ones, of the volume being made.
-fn finished(header: &Header, first: &[u8], (partition, key): (u64, &Key)) -> Option<Vec<u8>> {
-    let begun = read([&[], first], partition).ok()?;
-    begun
-        .prove(key)?
-        .replace(header, key)
-        .map(|(_, bytes)| bytes)
-}
-
-/// The copy of the header that the volume `key` proves, of a finished volume.
-fn prove<'c>(copies: &'c Copies<'_>, key: &Key) -> Result<Proved<'c>, Failure> {
-    copies
-        .prove(key)
-        .filter(|proved| proved.header().state == State::Ready)
-        .ok_or("tampered")
-}
-
-/// The seal the disk prompt's `slot` keeps, as the TPM takes it: empty for a
-/// volume that uses no TPM, and one the TPM refuses as corrupt when the slot
-/// and the `profile` make none.
-fn seal_of(slot: Option<&Slot>, profile: Option<&TpmProfile>) -> Vec<u8> {
-    let Some(sealed) = slot.and_then(Slot::sealed) else {
-        return Vec::new();
-    };
-    profile
-        .and_then(|profile| sealing::blob(profile, sealed))
-        .unwrap_or_else(|| alloc::vec![0])
-}
-
-/// The mode a header `recorded`: `strict` (0) when it records none, and `None`
-/// for a record this release does not understand.
-const fn mode_value(recorded: Option<&[u8]>) -> Option<u8> {
-    match recorded {
-        None => Some(0),
-        Some(&[mode]) if mode != 0 => Some(mode),
-        Some(_) => None,
-    }
-}
-
-/// What the disk prompt answers when the TPM keeps the machine secret for
-/// `failure`.
-fn unreleased(failure: Failure) -> Failure {
-    match failure {
-        "boot options" => failure,
-        _ => "tpm changed",
-    }
-}
-
-/// What was typed at the disk prompt as the volume's slots take it: a
-/// recovery code in its shown form, anything else as typed.
-fn typed_pin(typed: &str) -> Secret<Vec<u8>> {
-    let Some(code) = parse_code(typed.as_bytes()) else {
-        return Secret::new(Vec::from(typed.as_bytes()));
-    };
-    Secret::new(code_text(code.expose()).expose().to_vec())
-}
-
 /// The text of an answer that shows no code or disk secret.
 const fn nothing_shown() -> Secret<String> {
     Secret::new(String::new())
@@ -3144,66 +3094,13 @@ fn shown(text: &[u8]) -> Result<Secret<String>, Failure> {
         .map_err(|_| "output")
 }
 
-/// The account every request names first.
-fn account_name<'r>(request: &Request<'r>) -> &'r str {
-    match *request {
-        Request::Create(account::CreateRequest { name, .. })
-        | Request::Claim(account::ClaimRequest { name, .. })
-        | Request::Unlock(account::UnlockRequest { name, .. })
-        | Request::Password(account::PasswordRequest { name, .. })
-        | Request::Remove(account::RemoveRequest { name, .. })
-        | Request::Recover(account::RecoverRequest { name, .. })
-        | Request::RenewRecovery(account::RenewRecoveryRequest { name, .. }) => name.0,
-        _ => "",
-    }
-}
-
-/// The code the shell gets for a failure; the detailed reason stays here.
-fn code(failure: Failure) -> account::Failure {
-    use account::Failure as Code;
-    match failure {
-        "bad request" => Code::BadRequest,
-        "bad name" => Code::BadName,
-        "exists" => Code::Exists,
-        "not found" => Code::NotFound,
-        "locked" => Code::Locked,
-        "wrong password" => Code::WrongPassword,
-        "too many attempts, wait" => Code::TooManyAttempts,
-        "too many unlocked" => Code::TooManyUnlocked,
-        "too large" => Code::TooLarge,
-        "past the end" => Code::PastTheEnd,
-        "tampered" | "corrupt seal" | "older account format" => Code::Tampered,
-        "storage" => Code::Storage,
-        "storage full" => Code::StorageFull,
-        "storage device" => Code::StorageDevice,
-        "storage corrupt" => Code::StorageCorrupt,
-        "no storage" => Code::NoStorage,
-        "weak password" => Code::WeakPassword,
-        "tpm changed" => Code::TpmChanged,
-        "reseal" => Code::Reseal,
-        "boot options" => Code::BootOptions,
-        "first unlock" => Code::FirstUnlock,
-        _ => Code::Unavailable,
-    }
-}
-
-/// The mode whose PCR 13 value in the `hash` bank is `options`: the reset
-/// value for `strict`, one extend with its mark for any other; a boot with
-/// options matches none.
-fn mode_of(hash: Hash, options: &[u8]) -> Result<Mode, Failure> {
-    Mode::ALL
-        .into_iter()
-        .find(|mode| adkos_tpm::options_pcr(hash, mode.mark()) == options)
-        .ok_or("boot options")
-}
-
 /// The mode PCR 13 in the `hash` bank holds as `options`, once it is the
 /// mode the kernel says the loader named ([`tpm::installed_mode`]).
 fn installed_mode_of(hash: Hash, options: &[u8]) -> Result<Mode, Failure> {
     let named = sys_field("sys/machine", "mode")
         .and_then(|value| u8::try_from(value).ok())
         .and_then(Mode::from_value);
-    tpm::installed_mode(mode_of(hash, options)?, named)
+    tpm::installed_mode(tpm::measured_mode(hash, options)?, named)
 }
 
 /// `boot`, when it measured the mode the volume header `recorded`; a
@@ -3407,37 +3304,12 @@ fn report_raise(raised: Result<(), Failure>, (keys, floor): (u64, u64)) {
     report_kept(failure);
 }
 
-/// Why the TPM did not make the writer persistent: no room for another
-/// persistent object, an owner hierarchy with an auth value, as another
-/// system may set, or another refusal.
-fn persist_refusal(code: u32) -> Failure {
-    if code == adkos_tpm::NV_SPACE {
-        "tpm full"
-    } else if adkos_tpm::refused_auth(code) {
-        "owner auth set"
-    } else {
-        "refused"
-    }
-}
-
 /// Tells the console that the release index stays at the values it holds,
 /// and why.
 fn report_kept(failure: Failure) {
     let mut line = Text::<96>::new();
     let _ = write!(line, "users release kept reason={failure}");
     report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
-}
-
-/// Why the TPM refused to read the release index for a writer:
-/// [`NOT_HELD`] when the index is missing or the session's HMAC, which
-/// covers the index's name and so its writer, does not match, as for an
-/// index another writer defined; any other code is a plain refusal.
-fn read_refusal(code: u32) -> Failure {
-    if adkos_tpm::index_missing(code) || adkos_tpm::refused_auth(code) {
-        NOT_HELD
-    } else {
-        "refused"
-    }
 }
 
 /// The key list version and security floor the loader enforced, from the
@@ -3674,7 +3546,7 @@ fn reply(
                 account::RenewRecoveryResponse::default().with_recovery(wire::Text(code.expose()));
             protocol::answer(channel, request, Ok(&response), level)
         }
-        Err(failure) => return fail(channel, request, code(failure).value()),
+        Err(failure) => return fail(channel, request, refusal::code(failure).value()),
     };
     if sent.is_err() {
         close_session_in(answer);

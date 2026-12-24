@@ -57,3 +57,34 @@ pub const fn reason(failure: Failure) -> &'static str {
         _ => "unknown failure",
     }
 }
+
+/// The account every request names first.
+#[must_use]
+pub fn name_of<'r>(request: &Request<'r>) -> &'r str {
+    match *request {
+        Request::Create(CreateRequest { name, .. })
+        | Request::Claim(ClaimRequest { name, .. })
+        | Request::Unlock(UnlockRequest { name, .. })
+        | Request::Password(PasswordRequest { name, .. })
+        | Request::Remove(RemoveRequest { name, .. })
+        | Request::Recover(RecoverRequest { name, .. })
+        | Request::RenewRecovery(RenewRecoveryRequest { name, .. }) => name.0,
+        _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adkos_wire::Text;
+
+    use super::*;
+
+    #[test]
+    fn only_a_request_about_an_account_names_one() {
+        let unlock = UnlockRequest::default().with_name(Text("ana"));
+        let remove = RemoveRequest::default().with_name(Text("bob"));
+        assert_eq!(name_of(&Request::Unlock(unlock)), "ana");
+        assert_eq!(name_of(&Request::Remove(remove)), "bob");
+        assert_eq!(name_of(&Request::Disk(DiskRequest::default())), "");
+    }
+}

@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 
 use adkos_tpm::{Format, Hash, Profile, SEALED_PCRS};
-use adkos_vault::header::{Sealed, TpmProfile};
+use adkos_vault::header::{Sealed, Slot, TpmProfile};
 
 /// The [`SEALED_PCRS`] as the set of bits a [`TpmProfile`] holds.
 fn sealed_pcrs() -> u32 {
@@ -60,9 +60,38 @@ pub fn blob(profile: &TpmProfile, sealed: &Sealed) -> Option<Vec<u8>> {
     adkos_tpm::unpin(&blob).is_some().then_some(blob)
 }
 
+/// The seal the disk prompt's `slot` keeps, as the TPM takes it: empty for a
+/// volume that uses no TPM, and one the TPM refuses as corrupt when the slot
+/// and the `profile` make none.
+#[must_use]
+pub fn kept(slot: Option<&Slot>, profile: Option<&TpmProfile>) -> Vec<u8> {
+    let Some(sealed) = slot.and_then(Slot::sealed) else {
+        return Vec::new();
+    };
+    profile
+        .and_then(|profile| blob(profile, sealed))
+        .unwrap_or_else(|| alloc::vec![0])
+}
+
+/// The mode a header `recorded`: `strict` (0) when it records none, and `None`
+/// for a record this release does not understand.
+#[must_use]
+pub const fn mode_value(recorded: Option<&[u8]>) -> Option<u8> {
+    match recorded {
+        None => Some(0),
+        Some(&[mode]) if mode != 0 => Some(mode),
+        Some(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
+
+    use adkos_vault::Secret;
+    use adkos_vault::header::{
+        COST_FLOOR, Factor, Header, Kind, NO_ACCOUNT, NewSlot, Password, SLOT_RANDOM, Suite,
+    };
 
     use super::*;
 
@@ -82,6 +111,29 @@ mod tests {
         };
         let primary = [&Hash::Sha384.id().to_be_bytes()[..], &DIGEST].concat();
         adkos_tpm::pin(key, &object(), &primary, format)
+    }
+
+    /// The slot of a password with the TPM that keeps `object`.
+    fn tpm_slot(profile: &TpmProfile, object: Sealed) -> Slot {
+        let mut header = Header::new(Suite::AesXts, [9; 32], 4096);
+        assert!(header.set_record(Kind::TpmProfile, 0, profile.encode().unwrap()));
+        let new = NewSlot::TpmPassword {
+            password: Password {
+                hint: NO_ACCOUNT,
+                policy: 1,
+                cost: COST_FLOOR,
+            },
+            machine: &Secret::new([3; 32]),
+            sealed: object,
+            auth_nonce: [6; 16],
+        };
+        let random = [4; SLOT_RANDOM];
+        let factor =
+            Factor::password(b"pin4adkos", random.first_chunk().unwrap(), COST_FLOOR).unwrap();
+        header
+            .wrap_slot(&new, &factor, &[7; adkos_vault::KEY], &random)
+            .unwrap();
+        header.disk_slot().unwrap()
     }
 
     #[test]
@@ -132,5 +184,27 @@ mod tests {
     fn the_profile_names_the_pcrs_the_seal_is_bound_to() {
         let set = profile(&sealed(Format::Release)).unwrap().pcrs;
         assert_eq!(set, 1 << 4 | 1 << 7 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 15);
+    }
+
+    #[test]
+    fn a_mode_no_header_records_is_strict() {
+        assert_eq!(mode_value(None), Some(0));
+        assert_eq!(mode_value(Some(&[2])), Some(2));
+        for unknown in [&[0][..], &[], &[1, 1]] {
+            assert_eq!(mode_value(Some(unknown)), None);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Argon2id takes too long")]
+    fn a_disk_prompt_without_a_tpm_slot_has_no_seal() {
+        let right = profile(&sealed(Format::Release)).unwrap();
+        assert!(kept(None, Some(&right)).is_empty());
+        let wrap = |kept| tpm_slot(&right, kept);
+        let stored = sealed(Format::Release);
+        let object = slot(&stored, std::vec![DIGEST.to_vec()], 0).unwrap();
+        let slot = wrap(object);
+        assert_eq!(kept(Some(&slot), Some(&right)), stored);
+        assert_eq!(kept(Some(&slot), None), [0]);
     }
 }

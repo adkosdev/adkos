@@ -3,6 +3,8 @@
 //!
 //! Attack: `mutants libs/vault/src/*.rs`
 
+use alloc::vec::Vec;
+
 use adkos_crypto::Secret;
 
 /// The shortest disk password.
@@ -96,6 +98,16 @@ fn hex_digit(byte: u8) -> Option<u8> {
         .iter()
         .position(|&digit| digit == lower)
         .and_then(|value| u8::try_from(value).ok())
+}
+
+/// What was typed at the disk prompt as the volume's slots take it: a
+/// recovery code in its shown form, anything else as typed.
+#[must_use]
+pub fn as_shown(typed: &str) -> Secret<Vec<u8>> {
+    let Some(code) = parse_code(typed.as_bytes()) else {
+        return Secret::new(Vec::from(typed.as_bytes()));
+    };
+    Secret::new(code_text(code.expose()).expose().to_vec())
 }
 
 #[cfg(test)]

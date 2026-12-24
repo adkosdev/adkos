@@ -84,3 +84,12 @@ fn a_password_needs_its_length_a_letter_and_a_digit() {
         assert!(!strong_pin(weak));
     }
 }
+
+#[test]
+fn a_code_opens_however_it_is_typed_and_a_password_only_as_it_is() {
+    let shown = code_text(&sample_code());
+    let text = std::str::from_utf8(shown.expose()).unwrap();
+    let typed = as_shown(&text.to_uppercase());
+    assert_eq!(typed.expose()[..], shown.expose()[..]);
+    assert_eq!(as_shown("Pin4adkos").expose()[..], b"Pin4adkos"[..]);
+}

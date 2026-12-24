@@ -617,3 +617,20 @@ fn each_volume_key_gives_its_own_keys_for_each_use() {
     let info = [&b"adkos-crypt5 staging\0\x01\0"[..], &[1; 32]].concat();
     assert_eq!(staging(1), derive(&KEY, &[], &info));
 }
+
+#[test]
+fn only_a_finished_header_is_ready() {
+    let mut making = header();
+    making.state = State::BeingMade;
+    let first = stored(&making);
+    let ready = |bytes: &[u8], key| {
+        let copies = read([bytes, &[]], PARTITION).unwrap();
+        copies.prove_ready(key).map(|proved| proved.header().state)
+    };
+    assert_eq!(ready(&first, &KEY), None);
+    let finished = header().finish(&first, PARTITION, &KEY).unwrap();
+    assert_eq!(ready(&finished, &KEY), Some(State::Ready));
+    assert_eq!(ready(&finished, &[8; 64]), None);
+    assert_eq!(reread(&finished).generation, making.generation + 1);
+    assert_eq!(header().finish(&first, PARTITION, &[8; 64]), None);
+}

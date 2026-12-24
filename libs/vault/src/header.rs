@@ -269,6 +269,13 @@ impl Copies<'_> {
         Claims(&self.newest.header)
     }
 
+    /// [`Copies::prove`], for a volume whose setup has finished.
+    #[must_use]
+    pub fn prove_ready(&self, key: &Key) -> Option<Proved<'_>> {
+        self.prove(key)
+            .filter(|proved| proved.header.state == State::Ready)
+    }
+
     /// The newest copy whose MAC checks under the volume `key`.
     #[must_use]
     pub fn prove(&self, key: &Key) -> Option<Proved<'_>> {
@@ -500,6 +507,14 @@ impl Header {
 
     fn mac(&self, key: &Key, signed: &[u8]) -> [u8; MAC] {
         hmac(self.subkey(key, MAC_LABEL).expose(), &[signed])
+    }
+
+    /// The bytes of this finished header of a new volume, which replace the
+    /// `first` ones, of the volume while it was being made.
+    #[must_use]
+    pub fn finish(&self, first: &[u8], partition: u64, key: &Key) -> Option<Vec<u8>> {
+        let begun = read([&[], first], partition).ok()?;
+        begun.prove(key)?.replace(self, key).map(|(_, bytes)| bytes)
     }
 
     /// The auth value of the machine's Secure Boot key, from the volume `key`.
