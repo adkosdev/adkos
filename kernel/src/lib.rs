@@ -934,7 +934,7 @@ fn keep_boot<L: Locks>(
 ) {
     let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
     system.programs(boot.initrd, program_keys);
-    system.keep_release(boot.release);
+    system.keep_boot(boot.release, boot.clock);
     system.keep_secure_boot(boot.secure_boot, boot.event_log, boot.loader);
     system.keep_machine(machine);
 }

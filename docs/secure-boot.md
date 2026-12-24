@@ -239,12 +239,15 @@ code.
    Boot off, once its key is ready and the loader is the one measured,
    `users` has the TPM sign the loader and the writes (`enrol::payloads`:
    `db` holds the certificate and the option ROMs of PCR 2, those drivers
-   whose device path is a PCI card's ROM, never a file; each write is
-   stamped 2026-01-01, later than any value firmware has once the owner
-   clears all its keys, see Known debt) and writes them to the staging
-   partition, which `files` serves it alone, sharing no memory with it.
-   A boot that finds them staged already writes nothing
-   (`users secure boot staged generation=N`).
+   whose device path is a PCI card's ROM, never a file) and writes them to
+   the staging partition, which `files` serves it alone, sharing no memory
+   with it (`users secure boot staged generation=N`). Each write is stamped
+   with the firmware clock at boot (`/sys/time` `boot=`), or 2026-01-01 when
+   that is unknown or earlier. A boot that finds them staged already writes
+   nothing, except in setup mode: the loader has then just failed to enrol
+   the key, as firmware may do when the owner cleared only `PK` and left a
+   `db` or `KEK` stamped later than the staged writes, so `users` stages
+   them again with the current clock for the next boot.
 4. The loader swapping in the signed copy and setting the variables in
    setup mode. Done: a scenario boots OVMF's Secure Boot firmware in setup
    mode, checks that a later boot runs the signed loader with Secure Boot

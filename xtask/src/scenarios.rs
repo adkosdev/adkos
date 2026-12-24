@@ -4552,6 +4552,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let machine = || Machine::new(esp.to_path_buf()).tpm().secure_boot();
     let mut first = machine().boot()?;
     first.sees("adkos-boot: secure boot key not enrolled (nothing staged)")?;
+    let clock = first.sees("adkos: firmware clock ")?;
     first.sees("adkos: secure-boot off")?;
     let (_, code) = sets_up_the_disk(&mut first)?;
     let key = signing_key(&mut first)?;
@@ -4560,6 +4561,10 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let mut second = machine().kept_disk().boot()?;
     second.expect("adkos-boot: secure boot key enrolled")?;
     drop(second);
+    let stamp = firmware_keys::owner_key_time(&machine().variables())?;
+    if !clock.trim_end().ends_with(&stamp) {
+        return Err(format!("PK is stamped {stamp}, not with the clock: {clock}").into());
+    }
     let mut third = machine().kept_disk().boot()?;
     third.expect("adkos: secure-boot on")?;
     reseals_after_enrolment(&mut third, &code, &key)?;

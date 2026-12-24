@@ -97,11 +97,9 @@ impl Variable {
     }
 }
 
-/// The time stamp of every enrolment write, 2026-01-01 00:00:00. The
-/// firmware only asks that a write be later than the value it replaces,
-/// and the loader writes only in setup mode, where there is none, so a
-/// fixed stamp lets the same key stage the same bytes on every boot.
-pub const ENROLMENT_TIME: Time = Time {
+/// The earliest time stamp of an enrolment write, 2026-01-01 00:00:00, for a
+/// machine whose clock is unknown or was reset.
+const EARLIEST_ENROLMENT: Time = Time {
     year: 2026,
     month: 1,
     day: 1,
@@ -111,7 +109,7 @@ pub const ENROLMENT_TIME: Time = Time {
 };
 
 /// An `EFI_TIME` in UTC, the only fields an authenticated write may set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Time {
     year: u16,
     month: u8,
@@ -139,6 +137,46 @@ impl Time {
             minute,
             second,
         })
+    }
+
+    /// The stamp of an enrolment write made when the firmware clock reads
+    /// `clock`, as `sys/time` shows it (`20261206090507` for
+    /// 2026-12-06 09:05:07). The firmware may refuse a write stamped earlier
+    /// than the value it replaces, such as a `db` the owner left in place, so
+    /// this is the clock itself, or 2026-01-01 when it is unknown, no real
+    /// date or earlier than that.
+    #[must_use]
+    pub fn of_enrolment(clock: Option<u64>) -> Self {
+        clock
+            .and_then(Self::from_digits)
+            .map_or(EARLIEST_ENROLMENT, |time| time.max(EARLIEST_ENROLMENT))
+    }
+
+    fn from_digits(digits: u64) -> Option<Self> {
+        let field = |unit: u64| u8::try_from(digits.checked_div(unit)? % 100).ok();
+        Self::new(
+            u16::try_from(digits / 10_000_000_000).ok()?,
+            field(100_000_000)?,
+            field(1_000_000)?,
+            field(10_000)?,
+            field(100)?,
+            field(1)?,
+        )
+    }
+
+    /// The time stamp of the `EFI_TIME` in `bytes`, or `None` for one no
+    /// [`Update`] writes.
+    pub(crate) fn from_bytes(bytes: [u8; 16]) -> Option<Self> {
+        let [y0, y1, month, day, hour, minute, second, ..] = bytes;
+        Self::new(
+            u16::from_le_bytes([y0, y1]),
+            month,
+            day,
+            hour,
+            minute,
+            second,
+        )
+        .filter(|time| time.to_bytes() == bytes)
     }
 
     /// The 16 bytes of the `EFI_TIME`: nanoseconds, time zone, daylight

@@ -1093,7 +1093,16 @@ fn the_namespace_answers_records_by_path() {
             count: 5,
         },
     );
-    system.keep_release(Some(adkos_bootinfo::Release { keys: 3, floor: 5 }));
+    let release = adkos_bootinfo::Release { keys: 3, floor: 5 };
+    let clock = adkos_bootinfo::Clock {
+        year: 2026,
+        month: 12,
+        day: 6,
+        hour: 9,
+        minute: 5,
+        second: 7,
+    };
+    system.keep_boot(Some(release), Some(clock));
     let state = adkos_bootinfo::SecureBoot {
         enabled: 1,
         setup_mode: 0,
@@ -1127,7 +1136,7 @@ fn the_namespace_answers_records_by_path() {
     assert_eq!(
         query("/sys"),
         answer(concat!(
-            "name=mem free=1048576\nname=time ticks=9\nname=cpu busy=3 idle=5 cpus=2\n",
+            "name=mem free=1048576\nname=time ticks=9 boot=20261206090507\nname=cpu busy=3 idle=5 cpus=2\n",
             "name=release keys=3 floor=5\n",
             "name=machine tpm=yes iommu=yes remapping=no mode=2\n",
             "name=secureboot enabled=1 setup=0 log=3\n",
