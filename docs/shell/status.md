@@ -151,7 +151,7 @@ recovery key ([boot.md](../boot/encrypted-users.md#encrypted-users-and-the-tpm))
 `set` or `set --keep`, `get` and `rm` on `/user/<name>/<file>`, for the
 one user unlocked, whose session the shell holds, write (in the "only while
 unlocked" or "after first unlock" class), read and erase that user's sealed
-files (see
+files, asking before replacing or erasing one (see
 [boot.md](../boot/encrypted-users.md#encrypted-users-and-the-tpm)). `run <program> [number] with
 <path>` is the powerbox: the program can reach that one file and no other
 ([boot.md](../boot/encrypted-users.md#sessions-the-powerbox-and-confirmations)). The other verbs

@@ -4318,7 +4318,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
 const MORE_THAN_A_PAGE: usize = 13;
 
 /// `set` on an item that exists and `rm` ask first: only `yes` replaces or
-/// erases it, and the question does not show the item's text.
+/// erases it.
 fn asks_before_changing_an_item(session: &mut Session) -> Result {
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for (line, question, answer, then) in [

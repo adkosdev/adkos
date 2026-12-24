@@ -1549,7 +1549,8 @@ fn removal_confirmed(name: &str, care: Care, console: &mut Console) -> Result<bo
 
 /// Whether a line on an item goes ahead on the account's session `channel`:
 /// replacing or erasing one asks first, a new one is only written, and
-/// erasing one that does not exist is refused.
+/// erasing one that does not exist is refused. An item that no longer opens
+/// can still be replaced or erased.
 fn item_allowed(
     request: &Request<'_>,
     channel: u64,
@@ -1563,9 +1564,16 @@ fn item_allowed(
     };
     let get = accounts::Request::Get(accounts::GetRequest::default().with_item(Text(request.item)));
     let mut slot = 0;
-    let found = accounts::call::<accounts::GetResponse<'_>>(channel, &get, reply, &mut slot);
+    let found =
+        accounts::call::<accounts::GetResponse<'_>>(channel, &get, reply, &mut slot).map(|_| ());
+    reply.zeroize();
     match found {
-        Ok(_) => {
+        Ok(())
+        | Err(accounts::Fault::Failed(
+            accounts::Failure::Tampered
+            | accounts::Failure::TooLarge
+            | accounts::Failure::StorageCorrupt,
+        )) => {
             writeln!(console, "/user/{}/{}", request.name, Escaped(request.item))?;
             confirmed(question, console)
         }
