@@ -135,10 +135,11 @@ pub(super) fn unless_older(
 }
 
 /// Brings the first pair of record 13 up to the release running, in
-/// `header` and the copy `stored` for the disk, before the TPM is asked
-/// anything: a device on its bus that fails the read of the index or the
-/// new seal, rather than the raise, still leaves the update recorded. A
-/// header with no room left keeps the record as it was.
+/// `header` and the copy `stored` for the disk, whether or not the TPM's
+/// release index could be read or the slots sealed again: a device on the
+/// bus that fails those, rather than the raise, still leaves the update
+/// recorded once `files` stores the header. A header with no room left
+/// keeps the record as it was.
 pub(super) fn record_running(
     header: &mut Header,
     stored: &mut Option<(usize, Vec<u8>)>,

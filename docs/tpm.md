@@ -134,12 +134,14 @@ the key list version, then the floor, each a big-endian `u64`.
   the index at the held values, and with the UEFI variables cleared the
   release before the update still gets past the loader, but the updated
   release never runs an account while the index lags it, and says why on
-  every boot. The header records the update's values before the TPM is
-  asked anything
+  every boot. The first open of the update that `files` serves records its
+  values in the header, even when the index cannot be read
   ([record 13](volume.md#sealing-to-the-tpm)), so the release before it
   opens the disk but gets no machine secret either
   (`users unavailable reason=newer release seen`), as long as it knows the
-  record; whoever holds the volume key can rewrite it, and a copy of the
+  record; a device that fails the unseal or the counter's read on every
+  boot of the update keeps it from being written, whoever holds the volume
+  key can rewrite it, and a copy of the
   header from before the update put back on the disk lowers it (the TPM bus
   row of
   [Known debt](debt.md#known-debt)).

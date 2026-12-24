@@ -2416,7 +2416,9 @@ impl Service {
             Some(raised) => (raised.header, Some(raised.stored), raised.raise),
             None => (proved.header().clone(), repaired(), None),
         };
-        release::record_running(&mut header, &mut stored, &proved, key);
+        if checked {
+            release::record_running(&mut header, &mut stored, &proved, key);
+        }
         let mut lockout = match (&locked.machine, &epoch) {
             (Ok(machine), Ok(1..)) if !older => {
                 self.lockout_on_open(&mut header, &mut stored, &proved, key, machine)
