@@ -17,6 +17,7 @@ mod build;
 mod build_time;
 mod chaos;
 mod clocks;
+mod compiled_files;
 #[cfg(test)]
 mod deadlines;
 mod discarded;
