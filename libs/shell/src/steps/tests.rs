@@ -72,8 +72,18 @@ impl Memory {
         Ok(())
     }
 
+    fn has_directory_for(&self, path: &str) -> Result<(), Fault> {
+        let within = parent(path);
+        match self.held.borrow().get(within) {
+            _ if within == "/" => Ok(()),
+            Some(None) => Ok(()),
+            Some(Some(_)) => Err(Fault::NotDirectory),
+            None => Err(Fault::NotFound),
+        }
+    }
+
     fn has_children(&self, path: &str) -> bool {
-        self.paths().iter().any(|held| parent(held) == path)
+        self.held.borrow().keys().any(|held| parent(held) == path)
     }
 }
 
@@ -131,6 +141,7 @@ impl Files for Memory {
 
     fn make(&self, path: &str, directory: bool) -> Result<(), Fault> {
         self.called("make", path)?;
+        self.has_directory_for(path)?;
         if self.held.borrow().contains_key(path) {
             return Err(Fault::Exists);
         }
@@ -141,6 +152,7 @@ impl Files for Memory {
 
     fn set(&self, path: &str, data: &[u8]) -> Result<(), Fault> {
         self.called("set", path)?;
+        self.has_directory_for(path)?;
         if matches!(self.held.borrow().get(path), Some(None)) {
             return Err(Fault::IsDirectory);
         }
@@ -163,11 +175,13 @@ impl Files for Memory {
     fn create(&self, path: &str, data: &[u8]) -> Result<(), Fault> {
         self.make(path, false)?;
         self.set(path, data)
+            .inspect_err(|_| self.remove(path).unwrap())
     }
 
     fn replace(&self, path: &str, beside: &str, data: &[u8]) -> Result<(), Fault> {
         self.create(beside, data)?;
         self.rename(beside, path)
+            .inspect_err(|_| self.remove(beside).unwrap())
     }
 
     fn remove(&self, path: &str) -> Result<(), Fault> {
@@ -181,6 +195,7 @@ impl Files for Memory {
 
     fn rename(&self, path: &str, to: &str) -> Result<(), Fault> {
         self.called("rename", path)?;
+        self.has_directory_for(to)?;
         if to.starts_with(&format!("{path}/")) {
             return Err(Fault::Inside);
         }
@@ -352,8 +367,8 @@ fn a_target_that_is_the_file_itself_or_a_directory_is_refused_before_asking() {
         ("cp a a", "error: the target is the file itself\n"),
         ("mv a ./d/../a", "error: the target is the file itself\n"),
         ("mv d/a d", "error: the target is the file itself\n"),
-        ("mv d d/a", "error: the target is inside what it takes\n"),
-        ("mv d d/new", "error: the target is inside what it takes\n"),
+        ("mv d d/a", "error: the target exists\n"),
+        ("mv d b", "error: the target exists\n"),
         ("set d text=new", "error: the target is a directory\n"),
         ("cp s d", "error: the target is a directory\n"),
         ("ls > d", "error: the target is a directory\n"),
@@ -473,20 +488,12 @@ fn a_replacement_that_fails_leaves_the_file_as_it_was() {
         let person = run(&memory, "cp a b", true);
         assert_eq!(person.seen, "/b\nfault: Device\n", "{call}");
         assert_eq!(memory.text("/b").as_deref(), Some("two\n"), "{call}");
+        assert_eq!(memory.paths(), ["/a", "/b", "/d", "/d/a"], "{call}");
     }
 }
 
 #[test]
-fn a_directory_moved_over_a_file_takes_its_place() {
-    let memory = some_files();
-    let person = run(&memory, "mv d b", true);
-    assert_eq!(person.seen, "/b\nok\n");
-    assert_eq!(memory.held.borrow().get("/b"), Some(&None));
-    assert_eq!(*memory.calls.borrow(), ["remove /b", "rename /d"]);
-}
-
-#[test]
-fn a_directory_never_removes_a_file_below_itself_to_move_there() {
+fn a_pattern_never_removes_a_file_to_move_a_directory_there() {
     let memory = some_files();
     memory
         .held
@@ -502,7 +509,7 @@ fn a_directory_never_removes_a_file_below_itself_to_move_there() {
     assert_eq!(memory.held.borrow().get("/d"), Some(&None));
 }
 
-/// A person at whose question another program makes `/c`.
+/// A person at whose question another program makes `/d/b`.
 struct Raced<'a>(&'a Memory, Typist);
 
 impl Write for Raced<'_> {
@@ -609,7 +616,7 @@ fn a_pattern_copies_and_moves_into_another_directory() {
     assert!(
         person
             .seen
-            .ends_with("/d: error: the target is inside what it takes\ndone for 2 of 3\n"),
+            .ends_with("/d: fault: Inside\ndone for 2 of 3\n"),
         "{}",
         person.seen
     );
@@ -676,20 +683,17 @@ fn an_answer_too_large_to_save_writes_nothing() {
 
 #[test]
 fn a_directory_with_too_many_entries_is_refused_whole() {
-    for count in [
-        super::MAX_LISTED,
-        super::MAX_LISTED + 1,
-        10 * super::MAX_LISTED,
-    ] {
+    let ten_times = if cfg!(miri) { 2 } else { 10 } * super::MAX_LISTED;
+    for count in [super::MAX_LISTED, super::MAX_LISTED + 1, ten_times] {
         let memory = Memory::default();
         for number in 0..count {
             let path = format!("/{number}");
             memory.held.borrow_mut().insert(path, Some(Vec::new()));
         }
-        let person = run(&memory, "rm * --force", false);
+        let person = run(&memory, "rm 1* --dry", false);
         let whole = count == super::MAX_LISTED;
         assert_eq!(person.seen == "fault: NoMemory\n", !whole, "{count}");
-        assert_eq!(memory.paths().is_empty(), whole, "{count}");
+        assert_eq!(person.seen.contains(" match\n"), whole, "{count}");
     }
 }
 

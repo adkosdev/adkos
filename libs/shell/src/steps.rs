@@ -146,9 +146,10 @@ pub enum Failed<F> {
     Shown(crate::Error),
     /// The file to move is not there.
     NotFound,
-    /// The file to write appeared after the person was asked.
+    /// The file to write appeared after the person was asked, or a file is in
+    /// the way of a directory.
     Exists,
-    /// [`LEFT_BEHIND`] files cut short lie beside the one to replace.
+    /// `LEFT_BEHIND` files cut short lie beside the one to replace.
     LeftBehind,
     IsDirectory,
     NotText,
@@ -156,8 +157,6 @@ pub enum Failed<F> {
     TooLong,
     /// `mv` or `cp` onto the file itself.
     Same,
-    /// `mv` or `cp` of a directory below itself.
-    Inside,
     /// A pattern after a verb that takes one file.
     OneFile,
     /// An answer to save that is larger than [`LARGEST`].
@@ -187,7 +186,6 @@ fn failed<F, P: Person<F>>(failure: Failed<F>, console: &mut P) -> fmt::Result {
         ),
         Failed::IsDirectory => writeln!(console, "error: the target is a directory"),
         Failed::Same => writeln!(console, "error: the target is the file itself"),
-        Failed::Inside => writeln!(console, "error: the target is inside what it takes"),
         Failed::NotText => writeln!(
             console,
             "error: the file is not text; cp copies it as it is"
@@ -197,7 +195,7 @@ fn failed<F, P: Person<F>>(failure: Failed<F>, console: &mut P) -> fmt::Result {
     }
 }
 
-/// What [`write`] does with a file that exists.
+/// What [`write()`] does with a file that exists.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Put {
     /// Leaves it: the step fails.
@@ -251,35 +249,19 @@ fn target<S: Files>(store: &S, asked: &Request<'_>) -> Result<Place, Failed<S::F
     asked.to.join(asked.at.name()).map_err(|_| Failed::TooLong)
 }
 
-/// Fails when `mv` or `cp` would take `at` onto itself or below itself,
-/// where a file in the way must not be removed for it.
-fn apart<F>(at: &Place, to: &Place) -> Result<(), Failed<F>> {
+/// Moves the entry `at` to the path `to`, in one step. A file there is
+/// replaced only by a file and when `put` says so, and a directory never.
+fn move_to<S: Files>(store: &S, at: &Place, to: &Place, put: Put) -> Result<(), Failed<S::Fault>> {
     if at == to {
         return Err(Failed::Same);
     }
-    let below = to.as_str().strip_prefix(at.as_str());
-    if below.is_some_and(|rest| rest.starts_with('/')) {
-        return Err(Failed::Inside);
-    }
-    Ok(())
-}
-
-/// Moves `at` to the path `to`, replacing a file there only when `put`
-/// says so, in one step when `at` is a file; a directory there is never
-/// replaced, and `at` must exist and [stand apart](apart) from `to`.
-fn move_to<S: Files>(store: &S, at: &Place, to: &Place, put: Put) -> Result<(), Failed<S::Fault>> {
-    apart(at, to)?;
     let Some((moved, _)) = entry_of(store, at)? else {
         return Err(Failed::NotFound);
     };
     match entry_of(store, to)? {
         None => {}
         Some((Kind::Directory, _)) => return Err(Failed::IsDirectory),
-        Some(_) if put == Put::Replace => {
-            if moved == Kind::Directory {
-                store.remove(to.as_str())?;
-            }
-        }
+        Some(_) if put == Put::Replace && moved == Kind::File => {}
         Some(_) => return Err(Failed::Exists),
     }
     Ok(store.rename(at.as_str(), to.as_str())?)
@@ -288,7 +270,9 @@ fn move_to<S: Files>(store: &S, at: &Place, to: &Place, put: Put) -> Result<(), 
 /// Copies the file `at` to the path `to`, doing what `put` says with a
 /// file there.
 fn copy_to<S: Files>(store: &S, at: &Place, to: &Place, put: Put) -> Result<(), Failed<S::Fault>> {
-    apart(at, to)?;
+    if at == to {
+        return Err(Failed::Same);
+    }
     let bytes = store.read(at.as_str())?;
     write(store, to, &bytes, put)
 }
@@ -486,13 +470,12 @@ struct Step {
 
 /// The step `asked` takes on one file: `rm` is destructive, and so are
 /// `set`, `mv` and `cp` over a file that exists. A target that is the file
-/// itself, below it or a directory is refused before asking.
+/// itself or a directory, or a file in the way of a directory, is refused
+/// before asking.
 fn step_of<S: Files>(store: &S, asked: &Request<'_>) -> Result<Step, Failed<S::Fault>> {
     let moves = matches!(asked.action, Action::Move | Action::Copy);
     let touched = if moves {
-        let touched = target(store, asked)?;
-        apart(&asked.at, &touched)?;
-        touched
+        target(store, asked)?
     } else {
         asked.at
     };
@@ -508,7 +491,11 @@ fn step_of<S: Files>(store: &S, asked: &Request<'_>) -> Result<Step, Failed<S::F
         _ => None,
     };
     match found {
+        _ if moves && touched == asked.at => Err(Failed::Same),
         Some((Kind::Directory, _)) => Err(Failed::IsDirectory),
+        Some(_) if asked.action == Action::Move && is_directory(store, &asked.at)? => {
+            Err(Failed::Exists)
+        }
         Some(_) => Ok(Step {
             question: "replace it",
             level: Level::Destructive,
@@ -555,7 +542,7 @@ fn on_pattern<S: Files, P: Person<S::Fault>>(
     console: &mut P,
 ) -> fmt::Result {
     if !matches!(asked.action, Action::Remove | Action::Copy | Action::Move) {
-        return writeln!(console, "error: this verb takes one file");
+        return failed(Failed::OneFile, console);
     }
     let (names, skipped) = match matching(store, asked) {
         Ok(found) => found,

@@ -4,6 +4,11 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[expect(
+    unused_imports,
+    reason = "`vec!` is for cargo-mutants, which replaces a body that returns a `Vec` with one"
+)]
+#[macro_use]
 extern crate alloc;
 
 pub mod danger;
