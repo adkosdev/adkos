@@ -195,9 +195,10 @@ pub(super) fn encode(records: &[Record]) -> Option<Vec<u8>> {
 }
 
 /// Checks what the slots and records say against each other. The auth value of
-/// a slot may be about one of a kind this release does not know.
+/// a slot is about one with the TPM, or one this release does not know.
 pub(super) fn check(records: &[Record], next_slot: u32) -> Result<(), Refused> {
     let mut ids = Vec::new();
+    let mut sealed = Vec::new();
     let mut unknown = Vec::new();
     let mut others = Vec::new();
     let mut bits = Vec::new();
@@ -207,6 +208,9 @@ pub(super) fn check(records: &[Record], next_slot: u32) -> Result<(), Refused> {
             None => unknown.push(record.id),
             Some(kind) if kind.is_slot() => {
                 ids.push(record.id);
+                if kind.uses_tpm() {
+                    sealed.push(record.id);
+                }
                 let body = slots::Body::decode(kind, &record.body);
                 bits.extend(body.and_then(|body| body.revocation_bit()));
             }
@@ -214,18 +218,20 @@ pub(super) fn check(records: &[Record], next_slot: u32) -> Result<(), Refused> {
         }
     }
     ids.sort_unstable();
+    sealed.sort_unstable();
     unknown.sort_unstable();
     others.sort_unstable();
     bits.sort_unstable();
-    let about_a_slot =
-        |id: &u32| *id != 0 && (ids.binary_search(id).is_ok() || unknown.binary_search(id).is_ok());
+    let has_auth = |id: &u32| {
+        *id != 0 && (sealed.binary_search(id).is_ok() || unknown.binary_search(id).is_ok())
+    };
     let with_tpm = records.iter().filter(|record| record.uses_tpm()).count();
     let valid = records.iter().all(|record| record.id < next_slot)
         && !records.iter().any(Record::is_malformed)
         && next_slot != 0
         && ids.first() != Some(&0)
         && others.iter().all(|(kind, id)| match kind {
-            Kind::SlotAuth => about_a_slot(id),
+            Kind::SlotAuth => has_auth(id),
             _ => *id == 0,
         })
         && !has_repeats(&ids)

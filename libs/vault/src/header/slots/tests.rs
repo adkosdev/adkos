@@ -11,7 +11,17 @@ use super::super::{State, Suite};
 use super::*;
 
 const KEY: Key = [7; 64];
-const RANDOM: [u8; SLOT_RANDOM] = [3; SLOT_RANDOM];
+/// The salt and nonce of every slot, no two bytes alike.
+const RANDOM: [u8; SLOT_RANDOM] = {
+    let mut random = [0; SLOT_RANDOM];
+    let (mut at, mut value) = (0, 0x80);
+    while at < SLOT_RANDOM {
+        random[at] = value;
+        at += 1;
+        value += 1;
+    }
+    random
+};
 const PASSWORD: Password = Password {
     hint: 0x1234,
     policy: 1,
@@ -22,9 +32,17 @@ fn machine() -> Secret32 {
     Secret::new([0x5a; 32])
 }
 
+fn salt() -> [u8; 32] {
+    *RANDOM.first_chunk().unwrap()
+}
+
+fn nonce() -> [u8; 16] {
+    *RANDOM.last_chunk().unwrap()
+}
+
 /// A factor for the slots without a password.
 fn factor() -> Factor {
-    Factor::random(b"a secret with enough random bits", &[3; 32])
+    Factor::random(b"a secret with enough random bits", &salt())
 }
 
 /// The same factor as if it were a password, without the time to stretch it.
@@ -36,7 +54,7 @@ fn stretched() -> Factor {
 }
 
 fn wrong() -> Factor {
-    Factor::random(b"another secret of the same sizes", &[3; 32])
+    Factor::random(b"another secret of the same sizes", &salt())
 }
 
 fn sealed(bit: u8) -> Sealed {
@@ -89,7 +107,7 @@ fn gives_the_key(slot: &Slot, factor: &Factor, machine: Option<&Secret32>) -> bo
 fn a_tpm_slot_needs_its_factor_and_the_machine_secret() {
     let machine = machine();
     let slot = only(&with_tpm(&machine), Kind::TpmPassword);
-    assert_eq!((slot.id(), slot.salt()), (1, &[3; 32]));
+    assert_eq!((slot.id(), slot.salt()), (1, &salt()));
     assert_eq!(slot.password(), Some(PASSWORD));
     assert_eq!(slot.sealed(), Some(&sealed(1)));
     assert!(gives_the_key(&slot, &factor(), Some(&machine)));
@@ -124,6 +142,17 @@ fn the_phrase_gives_the_machine_secret_and_never_the_volume_key() {
     );
     assert!(slot.machine_secret(&wrong()).is_none());
     assert!(slot.volume_key(&factor(), None).is_none());
+
+    let phrase = |code| Factor::random(phrase_secret(code, &[9; 32]).expose(), &salt());
+    let mut header = empty();
+    let new = NewSlot::Phrase { machine: &machine };
+    header
+        .wrap_slot(&new, &phrase(&[2; 32]), &KEY, &RANDOM)
+        .unwrap();
+    let slot = only(&header, Kind::Phrase);
+    let opened = |code| slot.machine_secret(&phrase(code));
+    assert_eq!(opened(&[2; 32]).unwrap().expose(), machine.expose());
+    assert!(opened(&[1; 32]).is_none());
 }
 
 #[test]
@@ -170,7 +199,7 @@ fn the_body_is_what_the_document_says() {
     let header = with_tpm(&machine);
     let body = header.record(Kind::TpmPassword, 1).unwrap();
     let hkdf = |secret: &[u8], salt: &[u8], info: &[u8]| derive(secret, salt, info);
-    let salt = [3; 32];
+    let salt = salt();
     let f = hkdf(
         b"a secret with enough random bits",
         &salt,
@@ -186,11 +215,11 @@ fn the_body_is_what_the_document_says() {
     .concat();
     let key = hkdf(&[&f[..32], &[0x5a; 32]].concat(), &salt, &info);
     let mut wrapped = KEY;
-    let tag = seal(&key, &[3; 16], &mut wrapped);
+    let tag = seal(&key, &nonce(), &mut wrapped);
     let expected = [
         &terms[..],
         &salt,
-        &[3; 16],
+        &nonce(),
         &wrapped,
         &tag,
         &[1, 0, 3, 0, 1, 32, 0, 0],
@@ -267,6 +296,11 @@ fn a_policy_digest_has_the_size_of_a_hash_and_both_branches_have_one() {
     for sizes in [&[][..], &[0], &[31], &[256], &[32, 48], &[32; 3]] {
         assert_eq!(with(sizes), None, "{sizes:?}");
     }
+    let without_object = Sealed {
+        object: vec![],
+        ..sealed(1)
+    };
+    assert_eq!(without_object.encode(), None);
     let mut bytes = with(&[32]).unwrap();
     for size in [0, 16, 33, 48, 255] {
         bytes[5] = size;
@@ -345,7 +379,7 @@ fn a_cost_outside_the_bounds_is_never_used() {
 #[cfg(not(miri))]
 #[test]
 fn a_password_is_stretched_at_the_cost_of_its_slot() {
-    let salt = [3; 32];
+    let salt = salt();
     let factor = Factor::password(b"a password", &salt, COST_FLOOR).unwrap();
     let mut expected = [0; 32];
     argon2id(b"a password", &salt, COST_FLOOR, &mut expected).unwrap();
@@ -404,7 +438,7 @@ fn a_slot_that_breaks_the_header_leaves_it_as_it_was() {
 fn the_password_slots_of_a_hint_are_found_lowest_id_first() {
     let machine = machine();
     let mut header = with_tpm(&machine);
-    for hint in [1, 2, 0x1234, 1] {
+    for hint in [1, 2, 0x1234, 1, 0] {
         let password = Password { hint, ..PASSWORD };
         header
             .wrap_slot(&NewSlot::Password { password }, &stretched(), &KEY, &RANDOM)
@@ -419,6 +453,7 @@ fn the_password_slots_of_a_hint_are_found_lowest_id_first() {
     assert_eq!(ids(2), [3]);
     assert_eq!(ids(0x1234), [1, 4]);
     assert_eq!(header.password_slots(0x1234)[0].kind(), Kind::TpmPassword);
+    assert_eq!(ids(0), [6]);
     assert_eq!(ids(3), []);
 }
 
@@ -426,7 +461,7 @@ fn the_password_slots_of_a_hint_are_found_lowest_id_first() {
 #[test]
 fn the_recovery_and_phrase_slots_are_what_the_document_says() {
     let machine = machine();
-    let salt = [3; 32];
+    let salt = salt();
     let f = derive(
         b"a secret with enough random bits",
         &salt,
@@ -451,8 +486,8 @@ fn the_recovery_and_phrase_slots_are_what_the_document_says() {
         ]
         .concat();
         let mut wrapped = payload;
-        let tag = seal(&derive(&f[..32], &salt, &info), &[3; 16], &mut wrapped);
-        let expected = [&[0; 8][..], &salt, &[3; 16], &wrapped, &tag].concat();
+        let tag = seal(&derive(&f[..32], &salt, &info), &nonce(), &mut wrapped);
+        let expected = [&[0; 8][..], &salt, &nonce(), &wrapped, &tag].concat();
         assert_eq!(with(&new).record(kind, 1), Some(&expected[..]));
     }
 }
