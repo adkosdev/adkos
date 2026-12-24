@@ -4,11 +4,14 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub mod danger;
 pub mod files;
 pub mod grammar;
 pub mod help;
 pub mod records;
+pub mod steps;
 pub mod system;
 pub mod units;
 pub mod users;

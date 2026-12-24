@@ -1,0 +1,711 @@
+extern crate std;
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::format;
+use std::string::{String, ToString};
+use std::vec::Vec;
+
+use core::fmt::{self, Write};
+
+use super::{Entry, Files, Kind, LARGEST, LEFT_BEHIND, Person, answer, on_file};
+use crate::Command;
+use crate::files::{self, MAX_PATH, Place};
+
+/// Why a call on [`Memory`] failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    NotFound,
+    Exists,
+    NotEmpty,
+    IsDirectory,
+    NotDirectory,
+    /// A directory moved into itself.
+    Inside,
+    NoMemory,
+    /// The device failed, as [`Memory::broken`] asked.
+    Device,
+}
+
+/// Files in memory that answer as the files service does: a listing of a
+/// file is the file itself, and a rename replaces a file, never a directory,
+/// and moves none into itself.
+#[derive(Default)]
+struct Memory {
+    /// Every path, with the bytes of a file or `None` for a directory.
+    held: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
+    /// The call, by name, and the path that fail.
+    broken: Cell<Option<(&'static str, &'static str)>>,
+    /// Every call that changes something, in order.
+    calls: RefCell<Vec<String>>,
+}
+
+impl Memory {
+    fn with(held: &[(&str, Option<&str>)]) -> Self {
+        let memory = Self::default();
+        for (path, data) in held {
+            let data = data.map(|text| text.as_bytes().to_vec());
+            memory.held.borrow_mut().insert((*path).to_string(), data);
+        }
+        memory
+    }
+
+    fn text(&self, path: &str) -> Option<String> {
+        let held = self.held.borrow();
+        let bytes = held.get(path)?.as_ref()?;
+        Some(String::from_utf8_lossy(bytes).into_owned())
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.held.borrow().keys().cloned().collect()
+    }
+
+    fn called(&self, call: &'static str, path: &str) -> Result<(), Fault> {
+        self.calls.borrow_mut().push(format!("{call} {path}"));
+        self.works(call, path)
+    }
+
+    fn works(&self, call: &'static str, path: &str) -> Result<(), Fault> {
+        if self.broken.get() == Some((call, path)) {
+            return Err(Fault::Device);
+        }
+        Ok(())
+    }
+
+    fn has_children(&self, path: &str) -> bool {
+        self.paths().iter().any(|held| parent(held) == path)
+    }
+}
+
+/// The directory of `path`, and `None`'s stand-in for the root itself.
+fn parent(path: &str) -> &str {
+    match path.rsplit_once('/') {
+        Some(("", "")) | None => "none",
+        Some(("", _)) => "/",
+        Some((parent, _)) => parent,
+    }
+}
+
+impl Files for Memory {
+    type Fault = Fault;
+
+    fn each(&self, most: u32, path: &str, each: &mut dyn FnMut(Entry<'_>)) -> Result<(), Fault> {
+        self.works("each", path)?;
+        let held = self.held.borrow();
+        let is_file = matches!(held.get(path), Some(Some(_)));
+        if path != "/" && !held.contains_key(path) {
+            return Err(Fault::NotFound);
+        }
+        let mut left = most;
+        for (at, data) in held.iter() {
+            let listed = if is_file {
+                at == path
+            } else {
+                parent(at) == path
+            };
+            if !listed {
+                continue;
+            }
+            left = left.checked_sub(1).ok_or(Fault::NoMemory)?;
+            each(Entry {
+                name: at.rsplit('/').next().unwrap(),
+                kind: if data.is_some() {
+                    Kind::File
+                } else {
+                    Kind::Directory
+                },
+                size: data.as_ref().map_or(0, |bytes| bytes.len() as u64),
+            });
+        }
+        Ok(())
+    }
+
+    fn read(&self, path: &str) -> Result<Vec<u8>, Fault> {
+        self.works("read", path)?;
+        match self.held.borrow().get(path) {
+            Some(Some(bytes)) => Ok(bytes.clone()),
+            Some(None) => Err(Fault::IsDirectory),
+            None => Err(Fault::NotFound),
+        }
+    }
+
+    fn make(&self, path: &str, directory: bool) -> Result<(), Fault> {
+        self.called("make", path)?;
+        if self.held.borrow().contains_key(path) {
+            return Err(Fault::Exists);
+        }
+        let data = if directory { None } else { Some(Vec::new()) };
+        self.held.borrow_mut().insert(path.to_string(), data);
+        Ok(())
+    }
+
+    fn set(&self, path: &str, data: &[u8]) -> Result<(), Fault> {
+        self.called("set", path)?;
+        if matches!(self.held.borrow().get(path), Some(None)) {
+            return Err(Fault::IsDirectory);
+        }
+        let data = Some(data.to_vec());
+        self.held.borrow_mut().insert(path.to_string(), data);
+        Ok(())
+    }
+
+    fn write(&self, path: &str, offset: u64, data: &[u8]) -> Result<(), Fault> {
+        self.called("write", path)?;
+        let mut held = self.held.borrow_mut();
+        let Some(Some(bytes)) = held.get_mut(path) else {
+            return Err(Fault::NotFound);
+        };
+        bytes.truncate(usize::try_from(offset).unwrap());
+        bytes.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn create(&self, path: &str, data: &[u8]) -> Result<(), Fault> {
+        self.make(path, false)?;
+        self.set(path, data)
+    }
+
+    fn replace(&self, path: &str, beside: &str, data: &[u8]) -> Result<(), Fault> {
+        self.create(beside, data)?;
+        self.rename(beside, path)
+    }
+
+    fn remove(&self, path: &str) -> Result<(), Fault> {
+        self.called("remove", path)?;
+        if self.has_children(path) {
+            return Err(Fault::NotEmpty);
+        }
+        let gone = self.held.borrow_mut().remove(path);
+        gone.map(drop).ok_or(Fault::NotFound)
+    }
+
+    fn rename(&self, path: &str, to: &str) -> Result<(), Fault> {
+        self.called("rename", path)?;
+        if to.starts_with(&format!("{path}/")) {
+            return Err(Fault::Inside);
+        }
+        let mut held = self.held.borrow_mut();
+        if matches!(held.get(to), Some(None)) {
+            return Err(Fault::Exists);
+        }
+        let moved = held.remove(path).ok_or(Fault::NotFound)?;
+        if moved.is_none() && held.contains_key(to) {
+            held.insert(path.to_string(), moved);
+            return Err(Fault::NotDirectory);
+        }
+        held.insert(to.to_string(), moved);
+        Ok(())
+    }
+}
+
+/// A person who answers every question the same, and what they saw.
+#[derive(Default)]
+struct Typist {
+    seen: String,
+    logged: String,
+    asked: Vec<String>,
+    says_yes: bool,
+    log_is_full: bool,
+}
+
+impl Write for Typist {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.seen.push_str(text);
+        Ok(())
+    }
+}
+
+impl Person<Fault> for Typist {
+    fn confirmed(&mut self, question: &str) -> Result<bool, fmt::Error> {
+        self.asked.push(question.to_string());
+        Ok(self.says_yes)
+    }
+
+    fn log(&mut self, line: fmt::Arguments<'_>) -> fmt::Result {
+        if self.log_is_full {
+            return Err(fmt::Error);
+        }
+        writeln!(self.logged, "{line}")
+    }
+
+    fn fault(&mut self, fault: Fault) -> fmt::Result {
+        writeln!(self.seen, "fault: {fault:?}")
+    }
+}
+
+fn run_by(memory: &Memory, line: &str, here: &mut Place, person: &mut Typist) {
+    let asked = files::ask(line, here)
+        .unwrap_or_else(|| panic!("{line}: not on files"))
+        .unwrap_or_else(|error| panic!("{line}: {error}"));
+    on_file(memory, &asked, here, person).unwrap();
+}
+
+/// What a person who answers `says_yes` sees and is asked when they type
+/// `line` at the root.
+fn run(memory: &Memory, line: &str, says_yes: bool) -> Typist {
+    let mut person = Typist {
+        says_yes,
+        ..Typist::default()
+    };
+    run_by(memory, line, &mut Place::root(), &mut person);
+    person
+}
+
+/// Two files and a directory with a file named as one of them.
+fn some_files() -> Memory {
+    Memory::with(&[
+        ("/a", Some("one\n")),
+        ("/b", Some("two\n")),
+        ("/d", None),
+        ("/d/a", Some("old\n")),
+    ])
+}
+
+#[test]
+fn a_step_over_a_file_asks_and_changes_nothing_without_a_yes() {
+    for (line, question, touched) in [
+        ("rm a", "remove it", "/a\n"),
+        ("set a text=new", "replace it", "/a\n"),
+        ("cp a b", "replace it", "/b\n"),
+        ("mv a b", "replace it", "/b\n"),
+        ("cp a d", "replace it", "/d/a\n"),
+        ("mv a d", "replace it", "/d/a\n"),
+        ("ls > a", "replace it", "/a\n"),
+        ("get b > a", "replace it", "/a\n"),
+    ] {
+        let memory = some_files();
+        let person = run(&memory, line, false);
+        assert_eq!(person.asked, [question], "{line}");
+        assert_eq!(person.seen, touched, "{line}");
+        assert!(memory.calls.borrow().is_empty(), "{line}");
+
+        let person = run(&memory, line, true);
+        assert_eq!(person.seen, format!("{touched}ok\n"), "{line}");
+        assert!(!memory.calls.borrow().is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn a_dry_step_shows_what_it_touches_and_changes_nothing() {
+    for (line, seen) in [
+        ("rm a --dry", "/a\n--dry: nothing changed\n"),
+        ("cp a b --dry --force", "/b\n--dry: nothing changed\n"),
+        ("cp a new --dry", "/new\n--dry: nothing changed\n"),
+        ("get a --dry > b", "/b\n--dry: nothing changed\n"),
+    ] {
+        let memory = some_files();
+        let person = run(&memory, line, true);
+        assert_eq!(person.seen, seen, "{line}");
+        assert!(person.asked.is_empty(), "{line}");
+        assert!(memory.calls.borrow().is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn a_forced_step_is_recorded_and_stops_when_it_cannot_be() {
+    let memory = some_files();
+    let mut person = Typist {
+        log_is_full: true,
+        ..Typist::default()
+    };
+    run_by(&memory, "rm a --force", &mut Place::root(), &mut person);
+    assert_eq!(person.seen, "error: --force could not be recorded\n");
+    assert!(memory.calls.borrow().is_empty());
+
+    let person = run(&memory, "rm a --force", false);
+    assert_eq!(person.seen, "ok\n");
+    assert!(person.asked.is_empty());
+    assert_eq!(
+        person.logged,
+        "audit: --force: remove it without asking: /a\n"
+    );
+    assert_eq!(memory.text("/a"), None);
+}
+
+#[test]
+fn a_step_that_replaces_nothing_does_not_ask() {
+    let memory = some_files();
+    for (line, path, text) in [
+        ("new n", "/n", ""),
+        ("new t text=words", "/t", "words"),
+        ("set s text=hello", "/s", "hello"),
+        ("cp b d", "/d/b", "two\n"),
+        ("cp b c", "/c", "two\n"),
+        ("mv c e", "/e", "two\n"),
+        ("get a > f", "/f", "one\n"),
+        ("get b --append > f", "/f", "one\ntwo\n"),
+        ("get b --append > g", "/g", "two\n"),
+    ] {
+        let person = run(&memory, line, false);
+        assert_eq!(person.seen, "ok\n", "{line}");
+        assert!(person.asked.is_empty(), "{line}");
+        assert_eq!(memory.text(path).as_deref(), Some(text), "{line}");
+    }
+    assert_eq!(memory.text("/c"), None);
+    run(&memory, "new made kind=dir", false);
+    assert_eq!(memory.held.borrow().get("/made"), Some(&None));
+}
+
+#[test]
+fn a_target_that_is_the_file_itself_or_a_directory_is_refused_before_asking() {
+    for (line, seen) in [
+        ("cp a a", "error: the target is the file itself\n"),
+        ("mv a ./d/../a", "error: the target is the file itself\n"),
+        ("mv d/a d", "error: the target is the file itself\n"),
+        ("mv d d/a", "error: the target is inside what it takes\n"),
+        ("mv d d/new", "error: the target is inside what it takes\n"),
+        ("set d text=new", "error: the target is a directory\n"),
+        ("cp s d", "error: the target is a directory\n"),
+        ("ls > d", "error: the target is a directory\n"),
+        ("ls --append > d", "error: the target is a directory\n"),
+    ] {
+        let memory = some_files();
+        memory
+            .held
+            .borrow_mut()
+            .insert("/s".into(), Some(Vec::new()));
+        memory.held.borrow_mut().insert("/d/s".into(), None);
+        let person = run(&memory, line, true);
+        assert_eq!(person.seen, seen, "{line}");
+        assert!(person.asked.is_empty(), "{line}");
+        assert!(memory.calls.borrow().is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn a_file_that_is_missing_or_not_text_is_said() {
+    let memory = some_files();
+    memory
+        .held
+        .borrow_mut()
+        .insert("/raw".into(), Some(Vec::from([0xff])));
+    for (line, seen) in [
+        (
+            "mv none c",
+            "error: no such file or directory; ls shows what is there\n",
+        ),
+        ("cp none c", "fault: NotFound\n"),
+        ("get none", "fault: NotFound\n"),
+        (
+            "get raw",
+            "error: the file is not text; cp copies it as it is\n",
+        ),
+        (
+            "get raw > c",
+            "error: the file is not text; cp copies it as it is\n",
+        ),
+        ("cd a", "error: /a is no directory\n"),
+        ("cd none", "error: /none is no directory\n"),
+    ] {
+        assert_eq!(run(&memory, line, true).seen, seen, "{line}");
+    }
+    assert!(memory.calls.borrow().is_empty());
+    run(&memory, "cp raw c", false);
+    assert_eq!(memory.held.borrow()["/c"], Some(Vec::from([0xff])));
+}
+
+#[test]
+fn cd_moves_only_into_a_directory() {
+    let memory = some_files();
+    let mut here = Place::root();
+    let mut person = Typist::default();
+    run_by(&memory, "cd d", &mut here, &mut person);
+    assert_eq!(here.as_str(), "/d");
+    run_by(&memory, "get a", &mut here, &mut person);
+    assert_eq!(person.seen, "old\n");
+    run_by(&memory, "cd a", &mut here, &mut person);
+    assert_eq!(here.as_str(), "/d");
+    run_by(&memory, "cd ..", &mut here, &mut person);
+    assert_eq!(here.as_str(), "/");
+    memory.broken.set(Some(("each", "/")));
+    run_by(&memory, "cd d", &mut here, &mut person);
+    assert_eq!(here.as_str(), "/");
+}
+
+#[test]
+fn ls_shows_a_directory_or_the_file_itself() {
+    let memory = some_files();
+    for (line, seen) in [
+        (
+            "ls",
+            "name  kind  size\na     file  4\nb     file  4\nd     dir   0\n",
+        ),
+        ("ls a", "name  kind  size\na     file  4\n"),
+        ("ls | where kind = dir | pick name", "name\nd\n"),
+    ] {
+        assert_eq!(run(&memory, line, false).seen, seen, "{line}");
+    }
+}
+
+#[test]
+fn a_replaced_file_passes_over_those_cut_short_before_it() {
+    let memory = some_files();
+    let short = |number| format!("/.b.{number}.adkos-new");
+    for number in 0..LEFT_BEHIND - 1 {
+        memory
+            .held
+            .borrow_mut()
+            .insert(short(number), Some(Vec::new()));
+    }
+    let person = run(&memory, "cp a b", true);
+    assert_eq!(person.seen, "/b\nok\n");
+    assert_eq!(memory.text("/b").as_deref(), Some("one\n"));
+    assert_eq!(memory.text(&short(LEFT_BEHIND - 1)), None);
+    assert_eq!(memory.text(&short(0)).as_deref(), Some(""));
+
+    let last = short(LEFT_BEHIND - 1);
+    memory.held.borrow_mut().insert(last, Some(Vec::new()));
+    memory.calls.borrow_mut().clear();
+    let person = run(&memory, "get d/a > b", true);
+    assert_eq!(
+        person.seen,
+        "/b\nerror: too many files cut short beside it; rm the .adkos-new ones first\n"
+    );
+    assert!(memory.calls.borrow().is_empty());
+    assert_eq!(memory.text("/b").as_deref(), Some("one\n"));
+}
+
+#[test]
+fn a_replacement_that_fails_leaves_the_file_as_it_was() {
+    for call in ["make", "set", "rename"] {
+        let memory = some_files();
+        memory.broken.set(Some((call, "/.b.0.adkos-new")));
+        let person = run(&memory, "cp a b", true);
+        assert_eq!(person.seen, "/b\nfault: Device\n", "{call}");
+        assert_eq!(memory.text("/b").as_deref(), Some("two\n"), "{call}");
+    }
+}
+
+#[test]
+fn a_directory_moved_over_a_file_takes_its_place() {
+    let memory = some_files();
+    let person = run(&memory, "mv d b", true);
+    assert_eq!(person.seen, "/b\nok\n");
+    assert_eq!(memory.held.borrow().get("/b"), Some(&None));
+    assert_eq!(*memory.calls.borrow(), ["remove /b", "rename /d"]);
+}
+
+#[test]
+fn a_directory_never_removes_a_file_below_itself_to_move_there() {
+    let memory = some_files();
+    memory
+        .held
+        .borrow_mut()
+        .insert("/d/d".into(), Some(b"kept".to_vec()));
+    let person = run(&memory, "mv * d", true);
+    assert!(
+        person.seen.ends_with("done for 2 of 3\n"),
+        "{}",
+        person.seen
+    );
+    assert_eq!(memory.text("/d/d").as_deref(), Some("kept"));
+    assert_eq!(memory.held.borrow().get("/d"), Some(&None));
+}
+
+/// A person at whose question another program makes `/c`.
+struct Raced<'a>(&'a Memory, Typist);
+
+impl Write for Raced<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.1.write_str(text)
+    }
+}
+
+impl Person<Fault> for Raced<'_> {
+    fn confirmed(&mut self, _: &str) -> Result<bool, fmt::Error> {
+        let theirs = Some(b"theirs".to_vec());
+        self.0.held.borrow_mut().insert("/d/b".into(), theirs);
+        Ok(true)
+    }
+
+    fn log(&mut self, line: fmt::Arguments<'_>) -> fmt::Result {
+        self.1.log(line)
+    }
+
+    fn fault(&mut self, fault: Fault) -> fmt::Result {
+        self.1.fault(fault)
+    }
+}
+
+#[test]
+fn a_file_that_appears_after_the_question_is_not_replaced() {
+    for verb in ["cp", "mv"] {
+        let memory = some_files();
+        let line = format!("{verb} * d");
+        let mut here = Place::root();
+        memory.held.borrow_mut().remove("/d/a");
+        memory
+            .held
+            .borrow_mut()
+            .insert("/d/d".into(), Some(Vec::new()));
+        let asked = files::ask(&line, &here).unwrap().unwrap();
+        let mut person = Raced(&memory, Typist::default());
+        on_file(&memory, &asked, &mut here, &mut person).unwrap();
+        assert!(
+            person.1.seen.contains("/b: error: the target exists\n"),
+            "{line}: {}",
+            person.1.seen
+        );
+        assert_eq!(memory.text("/d/b").as_deref(), Some("theirs"), "{line}");
+        assert_eq!(memory.text("/d/a").as_deref(), Some("one\n"), "{line}");
+    }
+}
+
+#[test]
+fn a_pattern_shows_what_it_matches_and_acts_on_all_of_it() {
+    let memory = Memory::with(&[
+        ("/a.log", Some("1")),
+        ("/b.log", Some("2")),
+        ("/keep", Some("3")),
+    ]);
+    let person = run(&memory, "rm *.log", false);
+    assert_eq!(person.asked, ["remove them"]);
+    assert_eq!(person.seen, "/a.log\n/b.log\n2 match\n");
+    assert!(memory.calls.borrow().is_empty());
+
+    let person = run(&memory, "rm *.log", true);
+    assert_eq!(person.seen, "/a.log\n/b.log\n2 match\ndone for 2 of 2\n");
+    assert_eq!(memory.paths(), ["/keep"]);
+
+    let person = run(&memory, "rm *.log", true);
+    assert_eq!(person.seen, "error: nothing in / matches\n");
+    assert!(person.asked.is_empty());
+}
+
+#[test]
+fn a_pattern_goes_on_past_an_entry_that_fails() {
+    let memory = Memory::with(&[
+        ("/a.log", Some("1")),
+        ("/b.log", Some("2")),
+        ("/c.log", Some("3")),
+    ]);
+    memory.broken.set(Some(("remove", "/b.log")));
+    let person = run(&memory, "rm *.log --force", false);
+    assert_eq!(
+        person.seen,
+        "/a.log\n/b.log\n/c.log\n3 match\n/b.log: fault: Device\ndone for 2 of 3\n"
+    );
+    assert_eq!(memory.paths(), ["/b.log"]);
+}
+
+#[test]
+fn a_pattern_copies_and_moves_into_another_directory() {
+    let memory = some_files();
+    memory
+        .held
+        .borrow_mut()
+        .insert("/d/other".into(), Some(Vec::new()));
+    let person = run(&memory, "cp * d", false);
+    assert_eq!(person.asked, ["replace them"]);
+    assert_eq!(
+        person.seen,
+        "/a\n/b\n/d\n3 match\n1 of them replace a file in /d\n"
+    );
+    assert!(memory.calls.borrow().is_empty());
+
+    memory.held.borrow_mut().remove("/d/a");
+    let person = run(&memory, "mv * d", false);
+    assert!(person.asked.is_empty());
+    assert!(
+        person
+            .seen
+            .ends_with("/d: error: the target is inside what it takes\ndone for 2 of 3\n"),
+        "{}",
+        person.seen
+    );
+    assert_eq!(memory.text("/d/a").as_deref(), Some("one\n"));
+    assert_eq!(memory.text("/d/b").as_deref(), Some("two\n"));
+    assert_eq!(memory.text("/a"), None);
+
+    for (line, seen) in [
+        ("cp d/* d", "error: /d is where they are\n"),
+        ("cp d/* none", "error: /none is no directory\n"),
+        ("cp d/* d/a", "error: /d/a is no directory\n"),
+    ] {
+        memory.calls.borrow_mut().clear();
+        let person = run(&memory, line, true);
+        assert!(person.seen.ends_with(seen), "{line}: {}", person.seen);
+        assert!(memory.calls.borrow().is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn a_pattern_skips_names_it_cannot_act_on() {
+    let long = "n".repeat(MAX_PATH);
+    let memory = Memory::with(&[("/ok", Some("1"))]);
+    memory
+        .held
+        .borrow_mut()
+        .insert(format!("/{long}"), Some(Vec::new()));
+    let person = run(&memory, "rm *", true);
+    assert_eq!(
+        person.seen,
+        "1 skipped: not one name, or a path too long\n/ok\n1 match\ndone for 1 of 1\n"
+    );
+    let person = run(&memory, "rm *", true);
+    assert_eq!(
+        person.seen,
+        "error: in / only names that cannot be acted on match\n"
+    );
+    assert_eq!(memory.paths().len(), 1);
+}
+
+#[test]
+fn a_name_cannot_break_its_line() {
+    let memory = Memory::with(&[("/a\nok", Some("1"))]);
+    let person = run(&memory, "rm *", false);
+    assert_eq!(person.seen.lines().count(), 2, "{}", person.seen);
+}
+
+#[test]
+fn an_answer_too_large_to_save_writes_nothing() {
+    let fits = format!("{}\n", "a".repeat(LARGEST - 1));
+    let memory = Memory::with(&[("/fits", Some(&fits)), ("/a", Some("old"))]);
+    run(&memory, "get fits > a", true);
+    assert_eq!(memory.text("/a"), Some(fits));
+
+    let over = "a".repeat(LARGEST);
+    let memory = Memory::with(&[("/over", Some(&over)), ("/a", Some("old"))]);
+    let person = run(&memory, "get over > a", true);
+    assert_eq!(
+        person.seen,
+        format!("error: the answer is larger than {LARGEST} bytes\n")
+    );
+    assert!(memory.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_directory_with_too_many_entries_is_refused_whole() {
+    for count in [
+        super::MAX_LISTED,
+        super::MAX_LISTED + 1,
+        10 * super::MAX_LISTED,
+    ] {
+        let memory = Memory::default();
+        for number in 0..count {
+            let path = format!("/{number}");
+            memory.held.borrow_mut().insert(path, Some(Vec::new()));
+        }
+        let person = run(&memory, "rm * --force", false);
+        let whole = count == super::MAX_LISTED;
+        assert_eq!(person.seen == "fault: NoMemory\n", !whole, "{count}");
+        assert_eq!(memory.paths().is_empty(), whole, "{count}");
+    }
+}
+
+#[test]
+fn the_old_commands_answer_from_the_same_files() {
+    let memory = some_files();
+    let run = |line: &str| {
+        let command = Command::parse(line).unwrap();
+        answer(&memory, &command, command.file().unwrap())
+    };
+    assert_eq!(run("get /file/a").unwrap(), "one\n");
+    assert_eq!(run("ls /file/d").unwrap(), "name=a kind=file size=4\n");
+    assert_eq!(run("set /file/a more").unwrap(), "");
+    assert_eq!(memory.text("/a").as_deref(), Some("more"));
+    assert_eq!(run("mv /file/a /file/c").unwrap(), "");
+    assert_eq!(memory.text("/c").as_deref(), Some("more"));
+    assert_eq!(run("rm /file/c").unwrap(), "");
+    assert_eq!(run("rm /file/c"), Err(Fault::NotFound));
+}
