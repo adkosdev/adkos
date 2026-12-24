@@ -1910,6 +1910,9 @@ mod tests {
         assert_eq!(line(&unstarted, false), "adkos: process 3 not started");
     }
 
+    /// Far more than the threads of a check take on a busy host.
+    const HUNG: std::time::Duration = std::time::Duration::from_secs(60);
+
     #[derive(Default)]
     struct FakePlatform {
         console: String,
@@ -1920,6 +1923,7 @@ mod tests {
         frames: KeptFrames,
         growing_heap: bool,
         spawned: usize,
+        running: Vec<std::thread::JoinHandle<()>>,
         heap_reads: std::cell::Cell<usize>,
         layouts: u64,
         user_flaw: Option<UserFlaw>,
@@ -2068,13 +2072,24 @@ mod tests {
         fn spawn(&mut self, work: Work) -> bool {
             let cpu = self.spawned;
             self.spawned = self.spawned.saturating_add(1);
-            std::thread::spawn(move || work(cpu % 3));
+            self.running.push(std::thread::spawn(move || work(cpu % 3)));
             true
         }
 
+        /// Lets the threads end before a tick passes, so no deadline of a check
+        /// hangs on how busy the host is.
         fn yield_now(&mut self) {
             self.ticks = self.ticks.saturating_add(1);
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            let start = std::time::Instant::now();
+            while !self
+                .running
+                .iter()
+                .all(std::thread::JoinHandle::is_finished)
+            {
+                assert!(start.elapsed() < HUNG, "the threads never end");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            self.running.clear();
         }
 
         fn allocate_frame(&mut self) -> Option<Frame> {

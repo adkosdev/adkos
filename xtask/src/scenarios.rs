@@ -3796,14 +3796,23 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 /// machine fits `strict` (and so not `no-iommu`, since it has an IOMMU),
 /// and the report names the TPM's interface, maker, lockout counter and
 /// banks, says that its EK certificate chains to a CA `users` trusts, and
-/// replays its event log.
+/// replays its event log. On a stick, each report says whether the loader
+/// (PCR 4) and the Secure Boot state (PCR 7) are those of the one before.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
     }
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
-    let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
+    let stick = esp.with_extension("stick.img");
+    fs::write(&stick, reports_stick()?)?;
+    let machine = || {
+        Machine::new(esp.to_path_buf())
+            .crb_tpm()
+            .stick(stick.clone())
+    };
+    let mut session = machine().boot()?;
     session.expect("adkos: process 19 says verdict strict=yes no-iommu=no unproven-tpm=yes")?;
+    session.expect("adkos: process 19 says report saved")?;
     session.expect("adkos: process 19 says [tpm]")?;
     for line in [
         "interface=crb",
@@ -3815,7 +3824,24 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
         "ek-chain=proven",
         "event-log=yes",
         "replay=matches",
+        "pcr4=first",
+        "pcr7=first",
     ] {
+        session.expect(&format!("adkos: process 19 says {line}"))?;
+    }
+    drop(session);
+    marks_the_report(machine(), "same")?;
+    let loader = esp.join(build::LOADER_PATH);
+    fs::write(&loader, with_another_timestamp(&fs::read(&loader)?)?)?;
+    build::sign_images_with(esp, &build::signing_seed()?)?;
+    marks_the_report(machine(), "changed")
+}
+
+/// Boots `machine` in test mode with a stick that has a report of it, whose
+/// loader is the `same` or `changed`.
+fn marks_the_report(machine: Machine, loader: &str) -> Result {
+    let mut session = machine.boot()?;
+    for line in ["report saved", &format!("pcr4={loader}"), "pcr7=same"] {
         session.expect(&format!("adkos: process 19 says {line}"))?;
     }
     Ok(())
@@ -4323,16 +4349,12 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     ] {
         session.expect(&says(line))?;
     }
-    session.type_serial("run shout with /user/ana/notes\rget /user/ana/notes\rrm /user/ana/notes\rget /user/ana/notes\r")?;
+    session.type_serial("run shout with /user/ana/notes\rget /user/ana/notes\r")?;
     session.expect("says shout wrote its file")?;
-    for line in [
-        "exited code=0",
-        "TOP SECRET!",
-        "erased notes",
-        "error: not found",
-    ] {
+    for line in ["exited code=0", "TOP SECRET!"] {
         session.expect(&says(line))?;
     }
+    asks_before_changing_an_item(&mut session)?;
     proves_who_creates_and_removes_accounts(&mut session, &code)?;
     for secret in [
         "hunter2",
@@ -4364,6 +4386,41 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
 /// Files of an account that do not fit on one page of `files`, which holds
 /// 12, so that removing the account takes several.
 const MORE_THAN_A_PAGE: usize = 13;
+
+/// `set` on an item that exists and `rm` ask first: only `yes` replaces or
+/// erases it.
+fn asks_before_changing_an_item(session: &mut Session) -> Result {
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    for (line, question, answer, then) in [
+        (
+            "set /user/ana/notes other",
+            "replace it",
+            "no",
+            "nothing changed",
+        ),
+        ("get /user/ana/notes", "", "", "TOP SECRET!"),
+        (
+            "set /user/ana/notes other",
+            "replace it",
+            "yes",
+            "stored notes sealed=",
+        ),
+        ("rm /user/ana/notes", "remove it", "", "nothing changed"),
+        ("get /user/ana/notes", "", "", "other"),
+        ("rm /user/ana/notes", "remove it", "yes", "erased notes"),
+        ("rm /user/ana/notes", "", "", "error: not found"),
+        ("get /user/ana/notes", "", "", "error: not found"),
+    ] {
+        session.type_serial(&format!("{line}\r"))?;
+        if !question.is_empty() {
+            session.expect(&says("/user/ana/notes"))?;
+            session.expect(&says(&format!("{question}? type yes")))?;
+            session.type_serial(&format!("{answer}\r"))?;
+        }
+        session.expect(&says(then))?;
+    }
+    Ok(())
+}
 
 /// Creating an account takes the disk password or the disk recovery code,
 /// and removing one also its own password; anything else is refused and

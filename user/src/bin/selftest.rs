@@ -27,13 +27,14 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_crypto::Secret;
 use adkos_report::{Section, Summary};
 
 use adkos_secure_boot::replay;
 use adkos_tpm::probe;
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
-use adkos_user::report::{self, Fault, Marks};
+use adkos_user::report::{self, BootPcrs, Fault, Marks};
 use adkos_user::{
     ARCH, Error, MAX_MESSAGE, clock, entropy, read_record, screen, send, sleep, write,
 };
@@ -144,8 +145,6 @@ fn main(argument: u64) -> u64 {
 
 /// Report fields, by key.
 type Fields = Vec<(&'static str, String)>;
-/// The SHA-256 values of PCRs 0 to 7.
-type BootPcrs = [[u8; 32]; replay::BOOT_PCRS];
 
 /// Why the report was not saved.
 enum Saving {
@@ -309,10 +308,7 @@ fn unreachable(step: &str, log: &[u8]) -> Fields {
 /// and whether replaying it gives the `read` values of PCRs 0 to 7:
 /// `matches`, `differs:` and the PCRs that do not, or `unchecked` when the
 /// TPM did not answer with them.
-fn replay_fields(
-    log: &[u8],
-    read: Option<&[[u8; 32]; replay::BOOT_PCRS]>,
-) -> Vec<(&'static str, String)> {
+fn replay_fields(log: &[u8], read: Option<&BootPcrs>) -> Vec<(&'static str, String)> {
     if log.is_empty() {
         return Vec::from([("event-log", String::from("no"))]);
     }
@@ -456,17 +452,17 @@ fn mark(stick: &mut Stick, log: &[u8], values: &BootPcrs) -> Option<(Marks, [&'s
         .map(|(key, value)| format!("{key}={value}\n"))
         .collect();
     let machine = named.concat();
-    let [_, _, _, _, pcr4, _, _, pcr7] = values;
-    let tag = |salt| Marks::new(salt, machine.as_bytes(), pcr4, pcr7).machine;
+    let tag = |salt| Marks::new(salt, machine.as_bytes(), values).machine;
     let found = report::marks(stick, tag).ok()?;
     let (salt, before) = if let Some(found) = found {
         (found.salt, found.newest)
     } else {
-        let mut salt = [0; report::MARK];
-        entropy(&mut salt).ok()?;
+        let mut fresh = Secret::unfilled();
+        entropy(fresh.expose_mut()).ok()?;
+        let salt = *fresh.expose();
         (salt != [0; report::MARK]).then_some((salt, None))?
     };
-    let now = Marks::new(salt, machine.as_bytes(), pcr4, pcr7);
+    let now = Marks::new(salt, machine.as_bytes(), values);
     Some((now, report::compared(before.as_ref(), &now)))
 }
 

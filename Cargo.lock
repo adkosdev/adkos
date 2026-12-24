@@ -262,6 +262,7 @@ dependencies = [
 name = "adkos-vault"
 version = "0.1.0"
 dependencies = [
+ "adkos-bytes",
  "adkos-crypto",
  "proptest",
 ]

@@ -76,6 +76,9 @@ fn an_image_that_ships_holds_no_program_only_the_scenarios_run() {
 
 /// Programs only the boot scenarios run, left out of an image that ships.
 const SCENARIO_PROGRAMS: &[&str] = &["shout", "fetch", "crowd", "echo"];
+/// The ciphers and hashes of an image: the kernel saves no vector state.
+pub const SOFTWARE_CIPHERS: &str =
+    "--cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg aes_force_soft";
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
     --cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg aes_force_soft";
 
@@ -205,7 +208,9 @@ fn kasan_kernel(features: &[&str]) -> Result<PathBuf> {
     run(&mut command).map_err(|error| {
         format!("{error}\nif a tool is missing, kasan needs: rustup toolchain install {toolchain} --component rust-src")
     })?;
-    Ok(target.join(KERNEL.target).join("release").join(KERNEL.file))
+    let built = target.join(KERNEL.target).join("release").join(KERNEL.file);
+    crate::compiled_files::check(&workspace(), &built, &public_key_path())?;
+    Ok(built)
 }
 
 pub fn workspace() -> PathBuf {
@@ -606,10 +611,20 @@ fn compile(
     let output = target.join(artifact.target).join(profile.cargo_directory());
     portable_only(&output)?;
     let built = output.join(artifact.file);
+    crate::compiled_files::check(&workspace(), &built, &root_public(command))?;
     if artifact.package == KERNEL.package {
         crate::jump_tables::check(&built)?;
     }
     Ok(built)
+}
+
+/// The root public key `command` builds with.
+fn root_public(command: &Command) -> PathBuf {
+    command
+        .get_envs()
+        .find(|(name, _)| *name == "ADKOS_PUBLIC_KEY")
+        .and_then(|(_, value)| value)
+        .map_or_else(public_key_path, PathBuf::from)
 }
 
 /// Fails unless the cryptographic crates that pick a vector backend in their
@@ -663,8 +678,13 @@ fn initrd(
     }
     run(command)?;
     let built = target.join(KERNEL.target).join(profile.cargo_directory());
+    let root_public = root_public(command);
     let programs = archived_programs(scenarios)
-        .map(|name| Ok((name, fs::read(built.join(name))?)))
+        .map(|name| {
+            let program = built.join(name);
+            crate::compiled_files::check(&workspace(), &program, &root_public)?;
+            Ok((name, fs::read(program)?))
+        })
         .collect::<Result<Vec<_>>>()?;
     let files: Vec<(&str, &[u8])> = programs
         .iter()

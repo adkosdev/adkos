@@ -31,6 +31,7 @@ use adkos_shell::{
     Account, Command, Echo, Host, Install, InstallMode, Launch, Names, Peer, Request, Verb,
     account, checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
 };
+use adkos_user::account_line::{ItemStep, call_for, is_item, item_step, replaces};
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
     clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen, send,
@@ -1403,70 +1404,6 @@ fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
     }
 }
 
-/// The call to the users service that `request` asks for, with the secrets
-/// typed at its prompts: `old` is the current password, the recovery key or
-/// the proof that allows creating or removing an account, `new` the password
-/// to set. Item calls go on the account's session and name only the item;
-/// `lock` needs no call, since ending the session locks the account.
-fn account_call<'r>(
-    request: &Request<'r>,
-    old: &'r str,
-    new: &'r str,
-) -> Option<accounts::Request<'r>> {
-    let (old, new) = (Text(old), Text(new));
-    let (name, item) = (Text(request.name), Text(request.item));
-    let call = match request.action {
-        Account::Create => accounts::Request::Create(
-            accounts::CreateRequest::default()
-                .with_name(name)
-                .with_proof(old),
-        ),
-        Account::Unlock => accounts::Request::Unlock(
-            accounts::UnlockRequest::default()
-                .with_name(name)
-                .with_password(old),
-        ),
-        Account::Remove => accounts::Request::Remove(
-            accounts::RemoveRequest::default()
-                .with_name(name)
-                .with_proof(old),
-        ),
-        Account::Erase => {
-            accounts::Request::Erase(accounts::EraseRequest::default().with_item(item))
-        }
-        Account::Password => accounts::Request::Password(
-            accounts::PasswordRequest::default()
-                .with_name(name)
-                .with_old(old)
-                .with_new(new),
-        ),
-        Account::Get => accounts::Request::Get(accounts::GetRequest::default().with_item(item)),
-        Account::Set => accounts::Request::Set(
-            accounts::SetRequest::default()
-                .with_item(item)
-                .with_text(Text(request.text)),
-        ),
-        Account::Keep => accounts::Request::Keep(
-            accounts::KeepRequest::default()
-                .with_item(item)
-                .with_text(Text(request.text)),
-        ),
-        Account::Recover => accounts::Request::Recover(
-            accounts::RecoverRequest::default()
-                .with_name(name)
-                .with_code(Text(old.0))
-                .with_new(new),
-        ),
-        Account::RenewRecovery => accounts::Request::RenewRecovery(
-            accounts::RenewRecoveryRequest::default()
-                .with_name(name)
-                .with_password(old),
-        ),
-        Account::Lock => return None,
-    };
-    Some(call)
-}
-
 /// The one account unlocked at the console, with the session `users`
 /// answered for it: its items are reached through that handle alone.
 #[derive(Default)]
@@ -1547,6 +1484,35 @@ fn removal_confirmed(name: &str, care: Care, console: &mut Console) -> Result<bo
     Ok(typed)
 }
 
+/// Whether a line on an item goes ahead on the account's session `channel`,
+/// as [`item_step`] and the person decide.
+fn item_allowed(
+    request: &Request<'_>,
+    channel: u64,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> Result<bool, fmt::Error> {
+    if !replaces(request.action) {
+        return Ok(true);
+    }
+    let get = accounts::Request::Get(accounts::GetRequest::default().with_item(Text(request.item)));
+    let mut slot = 0;
+    let found =
+        accounts::call::<accounts::GetResponse<'_>>(channel, &get, reply, &mut slot).map(|_| ());
+    reply.zeroize();
+    match item_step(request.action, found) {
+        ItemStep::Ahead => Ok(true),
+        ItemStep::Ask(question) => {
+            writeln!(console, "/user/{}/{}", request.name, Escaped(request.item))?;
+            confirmed(question, console)
+        }
+        ItemStep::Refuse(fault) => {
+            refused(fault, console)?;
+            Ok(false)
+        }
+    }
+}
+
 fn user(
     request: &Request<'_>,
     care: Care,
@@ -1566,6 +1532,9 @@ fn user(
     } else {
         USERS
     };
+    if !item_allowed(request, channel, reply, console)? {
+        return Ok(());
+    }
     let (mut old, mut new, mut again) = (secret_line(), secret_line(), secret_line());
     let old = match request.action {
         Account::Unlock => ask_secret(console, format_args!("password for {name}:"), &mut old)?,
@@ -1604,7 +1573,7 @@ fn user(
         }
         _ => "",
     };
-    let Some(call) = account_call(request, old, new) else {
+    let Some(call) = call_for(request, old, new) else {
         return if session.end_for(name) {
             writeln!(console, "locked {name}")
         } else {
@@ -1653,14 +1622,6 @@ fn first_unlock(
         }
         Err(fault) => refused(fault, console),
     }
-}
-
-/// Whether `action` works on an item, which only the account's session reaches.
-const fn is_item(action: Account) -> bool {
-    matches!(
-        action,
-        Account::Get | Account::Set | Account::Keep | Account::Erase
-    )
 }
 
 /// Sends `call` on `channel` and shows its answer. An unlock starts the

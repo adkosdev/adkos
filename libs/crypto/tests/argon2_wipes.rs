@@ -43,6 +43,7 @@ fn the_work_area_is_wiped_before_it_is_freed() {
     let cost = Cost {
         memory_kib: 64,
         passes: 1,
+        lanes: 1,
     };
     let mut out = [0; 32];
     assert_eq!(

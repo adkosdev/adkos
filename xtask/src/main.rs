@@ -17,6 +17,7 @@ mod build;
 mod build_time;
 mod chaos;
 mod clocks;
+mod compiled_files;
 #[cfg(test)]
 mod deadlines;
 mod discarded;
@@ -38,6 +39,7 @@ mod limit_mutants;
 mod limits;
 mod markers;
 mod miri;
+mod mutant_exclusions;
 #[cfg(test)]
 mod mutant_vec;
 mod nightly;
@@ -465,8 +467,9 @@ fn dependency_checks() -> Result {
     Err(failed.join("\n").into())
 }
 
-/// Runs the host unit tests, and the kernel's again as built for the boot
-/// scenarios, so that what that build changes is tested too.
+/// Runs the host unit tests, the kernel's again as built for the boot
+/// scenarios, and those that look at the stack a call left again in release
+/// with the software ciphers of an image, so that what those builds change is tested too.
 fn host_tests() -> Result {
     let mut host = build::cargo();
     host.arg("test").args(
@@ -483,7 +486,12 @@ fn host_tests() -> Result {
         "--features",
         "scenarios",
     ]);
-    run(&mut scenario_kernel)
+    run(&mut scenario_kernel)?;
+    run(build::cargo()
+        .env("RUSTFLAGS", build::SOFTWARE_CIPHERS)
+        .env("CARGO_TARGET_DIR", "target/wiped-stack")
+        .args(["test", "--release", "--test", "wiped_stack"])
+        .args(["--package", "adkos-kernel", "--package", "adkos-crypto"]))
 }
 
 fn test(profile: Profile) -> Result {
@@ -888,12 +896,13 @@ const SANITIZERS: &[&str] = &["thread", "address"];
 /// asks for an impossible block on purpose and expects it to fail, not to
 /// abort the process, and kernel tests leak their fixtures to get `'static`
 /// data, so leaks are not checked. `xtask` is left out: it is build tooling
-/// that runs rustfmt and QEMU, not adkos code. So is the test of the stack
-/// Argon2id uses, which instrumented code takes more of than is wiped.
+/// that runs rustfmt and QEMU, not adkos code. So are, by
+/// `cfg(adkos_sanitized)`, the tests that look at the stack a call left:
+/// instrumented code leaves more on it than the build that ships.
 fn sanitize() -> Result {
     let toolchain = nightly_toolchain();
     for sanitizer in SANITIZERS {
-        let flags = format!("-Zsanitizer={sanitizer}");
+        let flags = format!("-Zsanitizer={sanitizer} --cfg adkos_sanitized");
         let mut test = nightly_cargo(&toolchain);
         test.env("RUSTFLAGS", &flags)
             .env("RUSTDOCFLAGS", &flags)
@@ -914,8 +923,7 @@ fn sanitize() -> Result {
                     .iter()
                     .filter(|package| **package != "xtask")
                     .flat_map(|package| ["--package", package]),
-            )
-            .args(["--", "--skip", "the_stack_argon2id_used"]);
+            );
         run(&mut test).map_err(|error| {
             format!(
                 "{error}\nif a tool is missing, sanitize needs: rustup toolchain install {toolchain} --component rust-src"
@@ -1296,12 +1304,13 @@ fn extreme_passed(report: &str) -> usize {
 /// `mutants` profile, which stops at the first test that fails. Which files are mutated is set in
 /// `.cargo/mutants.toml`. The lists of an earlier run are removed first, so
 /// that what is read afterwards is this run's. A failure names the mutants no
-/// test caught.
+/// test caught. A pattern that leaves out a mutant that is gone fails first.
 fn mutants(options: &[String]) -> Result {
     let output = mutants_output();
     if output.exists() {
         std::fs::remove_dir_all(&output)?;
     }
+    mutant_exclusions::check()?;
     let mut command = build::cargo_with_capped_heap();
     command
         .env("NEXTEST_PROFILE", "mutants")
@@ -1403,6 +1412,10 @@ mod tests {
             "clippy of the secret-flow check under `--cfg adkos_msan` (`secret_flow_lint`)",
         ),
         (
+            "adkos_sanitized",
+            "every pass reads it unset, and it only takes whole test files out",
+        ),
+        (
             "kani",
             "`cargo xtask verify` compiles it; clippy cannot, as the `kani` crate exists only under Kani",
         ),
@@ -1440,6 +1453,29 @@ mod tests {
                 "CFG_PASSES names cfg({cfg}), which is not declared"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_test_that_looks_at_its_stack_is_left_out_under_a_sanitizer() -> Result {
+        let looks = concat!("/proc/self", "/mem");
+        let mut looking = 0;
+        for root in ["boot", "core", "kernel", "libs", "user", "xtask"] {
+            for file in size::rust_files(&build::workspace().join(root))? {
+                let text = std::fs::read_to_string(&file)?;
+                if text.contains(looks) {
+                    looking += 1;
+                    assert!(
+                        text.contains(
+                            "\n#![cfg(all(target_os = \"linux\", not(adkos_sanitized)))]\n"
+                        ),
+                        "{} runs under the sanitizers",
+                        file.display()
+                    );
+                }
+            }
+        }
+        assert!(looking >= 2);
         Ok(())
     }
 
