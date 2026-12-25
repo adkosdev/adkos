@@ -98,6 +98,7 @@ impl Access<'_> {
 }
 
 impl UserAccess for Access<'_> {
+    const USER_END: u64 = crate::arch::layout::USER_END;
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         self.space.read(address, len)
     }

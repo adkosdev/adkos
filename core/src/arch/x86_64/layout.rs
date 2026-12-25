@@ -27,6 +27,10 @@ pub const STACKS_END: u64 = 0xffff_f000_0000_0000;
 pub const REGISTERS_START: u64 = STACKS_END;
 
 const _: () = assert!(
+    USER_END <= KERNEL_HALF && USER_END.is_multiple_of(4096),
+    "the user half ends on a page, below the kernel half"
+);
+const _: () = assert!(
     KERNEL_HALF == PHYSICAL_OFFSET,
     "the window starts the kernel half"
 );
