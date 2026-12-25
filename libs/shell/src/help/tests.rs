@@ -15,6 +15,7 @@ fn help_alone_and_on_a_kind_without_records_is_answered_here() {
     assert_eq!(asked("help"), Some(Ok(Help::All)));
     assert_eq!(asked("help user"), Some(Ok(Help::Users)));
     assert_eq!(asked("help disk"), Some(Ok(Help::Disks)));
+    assert_eq!(asked("help net"), Some(Ok(Help::Net)));
     for line in [
         "help proc",
         "help sys mem",
@@ -38,6 +39,7 @@ fn help_with_anything_more_is_refused() {
         "help > help.txt",
         "help svc",
         "help disk nvme0",
+        "help net dns",
     ] {
         assert_eq!(asked(line), Some(Err(Refused)), "{line}");
     }
