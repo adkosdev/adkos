@@ -111,10 +111,14 @@ pub(crate) fn check(
     platform.keep_log(false);
     let rounds = run(platform, initrd, timeout, minutes.saturating_mul(60_000));
     platform.keep_log(true);
-    rounds.map(|(rounds, grown)| {
-        let grown = grown / 1024;
-        format!("minutes={minutes} rounds={rounds} heap-grown={grown} KiB")
-    })
+    rounds.map(|(rounds, grown)| line(minutes, rounds, grown))
+}
+
+/// What the check's line says when `rounds` passed and the kernel's heap grew
+/// by `grown` bytes.
+fn line(minutes: u64, rounds: u64, grown: usize) -> String {
+    let grown = grown / 1024;
+    format!("minutes={minutes} rounds={rounds} heap-grown={grown} KiB")
 }
 
 /// The rounds run and the bytes the kernel's heap grew by.
@@ -188,6 +192,12 @@ mod tests {
         for option in refused {
             assert_eq!(minutes(option), None, "{option}");
         }
+    }
+
+    #[test]
+    fn the_line_gives_the_heaps_growth_in_kib() {
+        let shown = line(2, 30, 12 * 1024 + 5);
+        assert_eq!(shown, "minutes=2 rounds=30 heap-grown=12 KiB");
     }
 
     fn watch(free: u64, heap: usize) -> Watch {

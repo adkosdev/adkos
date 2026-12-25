@@ -1899,6 +1899,8 @@ mod tests {
         /// Each time the boot log was told to keep lines or not.
         log_kept: Vec<bool>,
         ticks: u64,
+        /// How long a tick of its clock is.
+        tick_ms: u64,
         frames: KeptFrames,
         growing_heap: bool,
         spawned: usize,
@@ -1956,6 +1958,8 @@ mod tests {
         Leaking,
         Wrong(u32),
         Lingering,
+        /// Each program of the long test's stress loses the kernel a frame.
+        Losing,
         Hung,
         /// No process exits, so the handles boot granted stay held.
         Running,
@@ -2005,6 +2009,7 @@ mod tests {
             let storage = FrameAllocator::storage(memory).unwrap();
             let words = vec![0; FrameAllocator::words(memory)].leak();
             Self {
+                tick_ms: 250,
                 frames: KeptFrames(Some(FrameAllocator::new(memory, words, &storage))),
                 ..Self::default()
             }
@@ -2108,7 +2113,7 @@ mod tests {
         }
 
         fn milliseconds(&self) -> u64 {
-            self.ticks.saturating_mul(250)
+            self.ticks.saturating_mul(self.tick_ms)
         }
 
         fn wait_for_interrupt(&mut self) {
@@ -2117,6 +2122,10 @@ mod tests {
 
         fn start_process(&mut self, id: u32, _: &'static [u8], argument: u64) -> bool {
             self.launched.push((id, argument));
+            assert!(self.launched.len() < 10_000, "a check never ends");
+            if self.user_flaw == Some(UserFlaw::Losing) && argument & stress::GREEDY != 0 {
+                assert!(self.allocate_frame().is_some());
+            }
             if self.user_flaw != Some(UserFlaw::FixedLayout) {
                 self.layouts = self.layouts.saturating_add(1);
             }
@@ -2878,14 +2887,20 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "repeats a boot's checks for minutes under Miri")]
     fn the_long_option_repeats_the_checks_in_a_selftest_boot_only() {
         let mut platform = FakePlatform::new();
+        platform.tick_ms = 5_000;
         boot(&mut platform, "selftest long=1").unwrap();
-        let line = "adkos: check long ok minutes=1 rounds=240 heap-grown=0 KiB\n";
+        let line = "adkos: check long ok minutes=1 rounds=12 heap-grown=0 KiB\n";
         assert!(platform.console.contains(line), "{}", platform.console);
         assert_eq!(platform.log_kept, [false, true]);
+        let mut slow = FakePlatform::new();
+        slow.tick_ms = 60_000;
+        let least = soak::check(&mut slow, initrd(), 10, 1).unwrap();
+        assert_eq!(least, "minutes=1 rounds=6 heap-grown=0 KiB");
         let greedy = |&&(id, argument): &&(u32, u64)| (id, argument) == (20, stress::GREEDY + 20);
-        assert_eq!(platform.launched.iter().filter(greedy).count(), 240);
+        assert_eq!(platform.launched.iter().filter(greedy).count(), 12);
         assert!(!platform.console.contains("unknown boot option"));
 
         let mut normal = FakePlatform::new();
@@ -2913,11 +2928,19 @@ mod tests {
         ));
         assert_eq!(platform.log_kept, [false, true]);
 
+        let mut losing = FakePlatform::new();
+        losing.user_flaw = Some(UserFlaw::Losing);
+        assert!(matches!(
+            soak::check(&mut losing, initrd(), 10, 1),
+            Err(soak::SoakError::LeakedPages { round: 1, pages: 6 })
+        ));
+
         let mut growing = FakePlatform::new();
         growing.growing_heap = true;
+        growing.tick_ms = 60_000;
         assert!(matches!(
             soak::check(&mut growing, initrd(), 10, 1),
-            Err(soak::SoakError::HeapKeepsGrowing { rounds: 240, .. })
+            Err(soak::SoakError::HeapKeepsGrowing { rounds: 6, .. })
         ));
         assert_eq!(growing.log_kept, [false, true]);
     }

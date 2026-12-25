@@ -41,7 +41,7 @@ pub(crate) fn check(
     let greed = if greedy { GREEDY } else { 0 };
     let processes: Vec<_> = STRESS
         .iter()
-        .map(|&(id, name, seed, expected)| (id, name, seed | greed, expected))
+        .map(|&(id, name, seed, expected)| (id, name, seed.saturating_add(greed), expected))
         .collect();
     run_user(platform, &processes, images, timeout).map(|runs| runs.len())
 }
