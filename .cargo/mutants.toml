@@ -40,6 +40,7 @@ examine_globs = [
     "libs/pci/src/*.rs",
     "libs/secure-boot/src/*.rs",
     "libs/shell/src/steps.rs",
+    "libs/shell/src/asked.rs",
     "libs/vault/src/*.rs",
     "libs/vault/src/account/manage.rs",
     "libs/vault/src/header/disk.rs",
@@ -61,6 +62,9 @@ examine_globs = [
     "user/src/net_steps.rs",
     "user/src/prompt.rs",
     "user/src/run_steps.rs",
+    "user/src/shell_loop.rs",
+    "user/src/storage.rs",
+    "user/src/terminal.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
 ]

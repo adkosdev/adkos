@@ -62,6 +62,11 @@ impl<'g, L: Lender> Lent<'g, L> {
         }
     }
 
+    /// The program's channel and the services reached for it.
+    pub const fn lender(&self) -> &L {
+        &self.lender
+    }
+
     /// Answers `message` from the program with no more than its grant
     /// allows. The handle `moved` that came with it goes on to the files
     /// service with a `map` that succeeds, and is closed otherwise.
