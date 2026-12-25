@@ -249,7 +249,7 @@ pub fn send(destination: u32, command: u32) {
 
 /// Interrupts `cpu` with the reschedule vector, so that a halted CPU looks
 /// for a ready thread now instead of at its next timer tick. Does nothing
-/// for a CPU whose timer has not started.
+/// for a CPU whose local APIC the layer has not prepared.
 pub fn kick(cpu: usize) {
     if let Some(id) = IDS
         .get(cpu)

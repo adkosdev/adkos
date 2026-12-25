@@ -370,23 +370,27 @@ pub trait ProcessSpace: Sized {
 
 /// How interrupts reach the kernel: the interrupts devices send, each with
 /// a number the kernel hands to the process that owns it, and the
-/// interrupts the kernel sends between CPUs.
+/// interrupts the kernel sends between CPUs. A claimed number is never the
+/// timer's, [`InterruptController::wake_cpu`]'s, a spurious one or an
+/// exception's, and has one owner at a time; a claim lasts until reboot.
 pub trait InterruptController {
     /// Claims an interrupt for process `owner` and answers the message
-    /// `device` writes to raise it, with the interrupt's number; `None` if
-    /// none is free or the device cannot reach this CPU's interrupts. The
-    /// message reaches only the claimed interrupt: under interrupt
-    /// remapping, only from `device`.
+    /// `device` writes to raise it, with the interrupt's number; `None`,
+    /// with nothing claimed, if none is free or remapping cannot take it.
+    /// Under interrupt remapping the message raises only the claimed
+    /// interrupt, and only from `device`; without it, any device that can
+    /// write the message can raise any interrupt.
     fn claim_message(device: &Pci, owner: u32) -> Option<Message>;
 
     /// Whether interrupt `interrupt` arrived since the last call, clearing
-    /// it. The layer acknowledges each interrupt and wakes its owner when it
-    /// arrives, so a device that raises it again before this call is seen
-    /// once.
+    /// it; false for a number never claimed. The layer acknowledges each
+    /// interrupt and wakes its owner as it arrives, so one raised again
+    /// before this call is seen once, and a level-triggered line still
+    /// asserted arrives again. Spurious interrupts are never seen here.
     fn take_interrupt(interrupt: u32) -> bool;
 
     /// Interrupts `cpu` so that, if it is halted, it looks for a ready
     /// thread now instead of at its next timer tick. Does nothing for a CPU
-    /// whose timer has not started.
+    /// the layer has not brought up or that does not exist.
     fn wake_cpu(cpu: usize);
 }
