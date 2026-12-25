@@ -7,7 +7,7 @@
 pub use adkos_wire::control::Session;
 pub use adkos_wire::control::Speaks;
 use adkos_wire::control::{Accepted, Welcome};
-use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, message};
+use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire};
 use zeroize::Zeroize;
 
 use super::lane::{self, Lane};
@@ -113,10 +113,8 @@ pub fn answer<'a, T: Wire<'a>>(
     result: Result<&T, u32>,
     level: u32,
 ) -> Result<u64, Error> {
-    let reply = |kind| Header { kind, ..*request };
-    send_with(channel, |bytes, handles| match result {
-        Ok(value) => message(reply(Kind::Response), value, level, bytes, handles),
-        Err(code) => message(reply(Kind::Error), &code, level, bytes, handles),
+    send_with(channel, |bytes, handles| {
+        adkos_wire::answer(request, result, level, bytes, handles)
     })
 }
 

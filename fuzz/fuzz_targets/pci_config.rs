@@ -136,8 +136,7 @@ fn check_function(config: &mut HostileConfig, pci: &Pci) {
             assert!(fits(at, if header & MSI_WIDE == 0 { 12 } else { 16 }));
             pci::enable_message(config, pci, at, 0xfee0_0000, 0x41);
         }
-        pci::allow_dma(config, pci, true);
-        pci::allow_dma(config, pci, false);
+        pci::refuse_dma(config, pci);
     });
 }
 

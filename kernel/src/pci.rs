@@ -45,6 +45,8 @@ const DISPLAY_CLASS: u16 = 0x03;
 const IOMMU_CLASS: u16 = 0x0806;
 const HOST_BRIDGE_CLASS: u16 = 0x0600;
 pub const USB_CLASS: u16 = 0x0c03;
+const UHCI_CLASS: u32 = 0x0c_03_00;
+const OHCI_CLASS: u32 = 0x0c_03_10;
 const XHCI_CLASS: u32 = 0x0c_03_30;
 
 /// Access to PCI configuration space: the dword at `address`, in the layout
@@ -66,32 +68,29 @@ const fn address(pci: &Pci, offset: u8) -> u32 {
 
 /// Turns bus mastering on or off. The device answers the read that follows
 /// only after the writes to memory it had already sent, so with bus mastering
-/// off none is left on its way.
+/// off none is left on its way. A driver's device gets it on each time the
+/// driver takes DMA memory, and nothing is written when it already is.
 pub fn bus_master(pci: &Pci, on: bool, read: impl Fn(u32) -> u32, write: impl FnOnce(u32, u32)) {
     let at = address(pci, COMMAND);
     let command = read(at) & 0xffff;
-    write(
-        at,
-        if on {
-            command | BUS_MASTER
-        } else {
-            command & !BUS_MASTER
-        },
-    );
-    read(at);
-}
-
-/// Turns bus mastering on, or turns it off together with memory and I/O decoding, so that a
-/// device refused DMA neither sends it nor answers the peer-to-peer writes of a device in its
-/// group, which never reach the IOMMU.
-pub fn allow_dma(platform: &mut impl Config, pci: &Pci, allowed: bool) {
-    let command = read_command(platform, pci);
-    let command = if allowed {
+    let wanted = if on {
         command | BUS_MASTER
     } else {
-        command & !(BUS_MASTER | MEMORY_SPACE | IO_SPACE)
+        command & !BUS_MASTER
     };
-    write_command(platform, pci, command);
+    if wanted != command {
+        write(at, wanted);
+        read(at);
+    }
+}
+
+/// Turns bus mastering off together with memory and I/O decoding, so that a device refused DMA
+/// neither sends it nor answers the peer-to-peer writes of a device in its group, which never
+/// reach the IOMMU.
+pub fn refuse_dma(platform: &mut impl Config, pci: &Pci) {
+    let command = read_command(platform, pci);
+    let refused = command & !BUS_MASTER & !MEMORY_SPACE & !IO_SPACE;
+    write_command(platform, pci, refused);
 }
 
 fn read(platform: &mut impl Config, pci: &Pci, offset: u8) -> u32 {
@@ -139,7 +138,7 @@ pub fn stop_dma(platform: &mut impl Config, framebuffer: bool) -> usize {
     each_function(platform, true, |platform, pci| {
         let endpoint = registers::layout(read(platform, &pci, HEADER)) == registers::ENDPOINT;
         let command = read_command(platform, &pci);
-        if endpoint && command & BUS_MASTER != 0 && !keeps_dma(pci.class, framebuffer) {
+        if endpoint && command & BUS_MASTER != 0 && !keeps_dma(platform, &pci, framebuffer) {
             write_command(platform, &pci, command & !BUS_MASTER);
             stopped = stopped.saturating_add(1);
         }
@@ -147,12 +146,13 @@ pub fn stop_dma(platform: &mut impl Config, framebuffer: bool) -> usize {
     stopped
 }
 
-/// Whether a function of `class` keeps the bus mastering the firmware left: the IOMMU, which
-/// reads its own tables, a USB controller, for the `xhci` driver and the OHCI and UHCI controllers
-/// the loader leaves to the firmware, and, while the boot `framebuffer` is shown, a display
-/// controller, which may scan it out of memory.
-const fn keeps_dma(class: u16, framebuffer: bool) -> bool {
-    class == IOMMU_CLASS || class == USB_CLASS || framebuffer && is_display(class)
+/// Whether `pci` keeps the bus mastering the firmware left: the IOMMU, which reads its own tables,
+/// an OHCI or UHCI controller, which the loader leaves to the firmware, and, while the boot
+/// `framebuffer` is shown, a display controller, which may scan it out of memory.
+fn keeps_dma(platform: &mut impl Config, pci: &Pci, framebuffer: bool) -> bool {
+    pci.class == IOMMU_CLASS
+        || [UHCI_CLASS, OHCI_CLASS].contains(&class(platform, pci))
+        || framebuffer && is_display(pci.class)
 }
 
 #[must_use]

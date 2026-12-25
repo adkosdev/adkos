@@ -69,6 +69,9 @@ impl crate::random::Sources for Sources {
 }
 
 impl UserAccess for User {
+    /// Smaller than `x86_64`'s, so the tests show the kernel takes the end
+    /// from here; every test mapping lies far below it.
+    const USER_END: u64 = 1 << 38;
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         let end = address.checked_add(len as u64)?;
         if address < 0x1000 || self.unreadable_from.is_some_and(|from| end > from) {
@@ -575,12 +578,17 @@ fn only_the_queue_calls_and_exit_enter_directly() {
         enter(&mut system, &mut user, A, call::SUBMIT, [0; 4]),
         Outcome::Return(Error::BadCall.code())
     );
-    for address in [0, 0x1001, 1 << 47] {
+    for address in [0, 0x1001, User::USER_END, 1 << 40] {
         assert_eq!(
             enter(&mut system, &mut user, A, call::QUEUE, [address, 0, 0, 0]),
             Outcome::Return(Error::BadAddress.code())
         );
     }
+    let last = User::USER_END - PAGE_BYTES;
+    assert_eq!(
+        enter(&mut system, &mut user, A, call::QUEUE, [last, 0, 0, 0]),
+        Outcome::Return(0)
+    );
     for number in [call::QUEUE, call::SUBMIT] {
         assert_eq!(
             call(&mut system, &mut user, A, number, [QUEUE_AT, 0, 0, 0]),
@@ -4364,14 +4372,14 @@ fn lent_memory_maps_only_writable_and_for_good() {
             call(&mut system, &mut user, A, call::MAP, arguments)
         };
         let mapped = map(map::LENT);
-        assert!(map(map::MEMORY) < USER_END);
+        assert!(map(map::MEMORY) < User::USER_END);
         mapped
     };
     let write = rights::MAP | rights::WRITE;
     let denied = Error::AccessDenied.code();
     assert_eq!(lend(rights::MAP, FOREVER), denied);
     assert_eq!(lend(write, 1_000_000), denied);
-    assert!(lend(write, FOREVER) < USER_END);
+    assert!(lend(write, FOREVER) < User::USER_END);
 }
 
 #[test]

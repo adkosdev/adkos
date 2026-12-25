@@ -449,6 +449,31 @@ fn messages_put_the_header_first_and_replies_tell_errors_apart() {
 }
 
 #[test]
+fn an_answer_keeps_what_the_request_was_and_says_how_it_went() {
+    let request = Header {
+        kind: Kind::Request,
+        protocol: 3,
+        method: 5,
+        transaction: 8,
+    };
+    let handle = Handle::<kind::Any>::new(9);
+    let (mut bytes, mut handles) = ([0; 32], [0; 1]);
+    let (len, count) = answer(&request, Ok(&handle), 0, &mut bytes, &mut handles).unwrap();
+    let (header, body) = Header::decode(&bytes[..len]).unwrap();
+    let kind = Kind::Response;
+    assert_eq!(header, Header { kind, ..request });
+    assert_eq!((count, handles), (1, [9]));
+    assert_eq!(decode(body, &handles, 0), Ok(handle));
+
+    let failed = Err::<&Handle, _>(7);
+    let (len, count) = answer(&request, failed, 0, &mut bytes, &mut []).unwrap();
+    let (header, body) = Header::decode(&bytes[..len]).unwrap();
+    let kind = Kind::Error;
+    assert_eq!(header, Header { kind, ..request });
+    assert_eq!((count, decode(body, &[], 0)), (0, Ok(7_u32)));
+}
+
+#[test]
 fn a_typed_handle_keeps_its_number_whatever_its_kind() {
     let memory = Handle::<kind::Memory>::new(7);
     let copy = memory;
