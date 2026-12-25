@@ -342,16 +342,16 @@ at most what its 1,024 handles hold, 2 GiB, so a machine with more than about 12
 is not filled. Every program must end as expected and free all its frames,
 each check within 60 seconds of timer ticks.
 
-After each round as many pages must be free as after the one before, unless
-the kernel's heap grew: it never gives pages back, so a page that is gone
-while it stayed the same size is lost, and the test stops there. The heap
-grows while it warms up and now and then later, so only one that grew in each
-of the last five sixths of the rounds counts as leaking. At least six rounds
-run, however long they take. The line is `adkos: check long ok minutes=<n>
-rounds=<n>`, or `failed:` with the round and what went wrong, and `selftest` shows and reports it like any other check. The boot log, which
-the rounds would fill, keeps none of their lines, but the screen and the
-serial console show them. Without `selftest` the option does nothing but log
-`needs test mode`.
+After each round as many pages must be free as after the one before, less
+at most those the kernel's heap took if it grew, which it never gives back;
+otherwise the test stops there. The heap grows while it warms up and now and
+then later, so only one that grew in each of the last five sixths of the
+rounds counts as leaking. At least six rounds run, however long they take.
+The line is `adkos: check long ok minutes=<n> rounds=<n> heap-grown=<n> KiB`,
+or `failed:` with the round and what went wrong, and `selftest` shows and
+reports it like any other check. The boot log, which the rounds would fill,
+keeps none of their lines, but the screen and the serial console show them.
+Without `selftest` the option does nothing but log `needs test mode`.
 
 It runs before the drivers and services, so it says nothing of theirs, and the
 heap it leaves larger counts in the report's `free-kib` and `base-used-kib`:
