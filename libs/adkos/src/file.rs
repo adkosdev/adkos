@@ -67,14 +67,14 @@ pub fn each(
             each(entry);
             start = start.saturating_add(1);
         })?;
+        if start > most {
+            return Err(Fault::Channel(Error::NoMemory));
+        }
         if !more {
             return Ok(());
         }
         if start == before {
             return Err(Fault::Channel(Error::BadCall));
-        }
-        if start > most {
-            return Err(Fault::Channel(Error::NoMemory));
         }
     }
 }
