@@ -12,6 +12,9 @@ const TODAY: u64 = 20_270_601_120_000;
 const TOMORROW: u64 = 20_270_602_120_000;
 const LEN: usize = 1 << 20;
 const PCR_4: [u8; 32] = [4; 32];
+/// Each byte of the hash of the driver the firmware ran from a card, which
+/// only `db` allows.
+const CARD_ROM: u8 = 6;
 
 /// What fails on the staging partition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -68,7 +71,7 @@ impl Machine {
     }
 
     fn stage(&self, files: &Kept, modulus: [u8; MODULUS]) {
-        certify_and_stage(self, files, Ok(Key::new(modulus)), Some(STAGING_KEY));
+        certify_and_stage(true, self, files, Ok(Key::new(modulus)), Some(STAGING_KEY));
     }
 
     /// Checks that the last line it said ends in `end`.
@@ -107,8 +110,11 @@ impl Boot for Machine {
     }
 
     fn read(&self, sector: u64, data: &mut [u8]) -> bool {
-        let from = at(sector);
-        data.copy_from_slice(&self.staging.borrow()[from..][..data.len()]);
+        let staging = self.staging.borrow();
+        let Some(held) = staging[at(sector)..].get(..data.len()) else {
+            return false;
+        };
+        data.copy_from_slice(held);
         self.broken != Broken::Read
     }
 
@@ -125,8 +131,15 @@ impl Boot for Machine {
         self.broken != Broken::Flush(count(&self.flushes))
     }
 
+    fn report(&self, text: &str) {
+        self.lines.borrow_mut().push(text.to_string());
+    }
+
+    /// As short as the console's lines are.
     fn say(&self, line: core::fmt::Arguments<'_>) {
-        self.lines.borrow_mut().push(line.to_string());
+        let mut text = Text::<96>::new();
+        text.add(line);
+        self.report(core::str::from_utf8(text.as_bytes()).unwrap());
     }
 }
 
@@ -257,7 +270,10 @@ fn log_of(hash: &[u8; 32]) -> Vec<u8> {
     let mut path = alloc::vec![0; 24];
     path.extend(16_u64.to_le_bytes());
     path.extend([1, 1, 6, 0, 0, 0, 4, 8, 6, 0, 0, 0, 0x7f, 0xff, 4, 0]);
-    for (event, hash, data) in [(DRIVER, &[6; 32], &path[..]), (APPLICATION, hash, &[])] {
+    for (event, hash, data) in [
+        (DRIVER, &[CARD_ROM; 32], &path[..]),
+        (APPLICATION, hash, &[]),
+    ] {
         for number in event.into_iter().chain([1]) {
             log.extend(number.to_le_bytes());
         }
@@ -301,9 +317,43 @@ fn the_key_is_certified_once_and_staged_for_the_day() {
     machine.time = Some(TOMORROW);
     machine.stage(&files, MINE);
     machine.said("generation=1");
+
+    let writes = machine.writes.get();
+    for earlier in [Some(TODAY), None] {
+        machine.time = earlier;
+        machine.stage(&files, MINE);
+        machine.said("generation=1");
+        assert_eq!(machine.writes.get(), writes);
+    }
     machine.stage(&files, OTHER);
     machine.said("generation=2");
     assert!(files.certifies(OTHER));
+}
+
+#[test]
+fn what_another_key_staged_is_passed_over() {
+    let (mut machine, files) = (Machine::new(), Kept::default());
+    let forged = Some(&[8; 64][..]);
+    for time in [TODAY, TOMORROW] {
+        machine.time = Some(time);
+        certify_and_stage(true, &machine, &files, Ok(Key::new(MINE)), forged);
+    }
+    machine.said("generation=1");
+    machine.time = Some(TODAY);
+    machine.stage(&files, MINE);
+    machine.said("generation=0");
+    let (_, time) = staged_time(&machine, STAGING_KEY).unwrap();
+    assert_eq!(time, Time::of_enrolment(Some(TODAY), None));
+}
+
+#[test]
+fn a_boot_the_tpm_kept_the_secret_from_does_not_use_the_key() {
+    let (machine, files) = (Machine::new(), Kept::default());
+    let key = Ok(Key::new(MINE));
+    certify_and_stage(false, &machine, &files, key, Some(STAGING_KEY));
+    assert!(machine.lines.borrow().is_empty());
+    assert!(!files.certifies(MINE));
+    assert_eq!(machine.writes.get(), 0);
 }
 
 #[test]
@@ -357,7 +407,7 @@ fn nothing_is_staged_without_all_it_takes() {
         "staging refused",
     );
     let (machine, files) = (Machine::new(), Kept::default());
-    certify_and_stage(&machine, &files, Ok(Key::new(MINE)), None);
+    certify_and_stage(true, &machine, &files, Ok(Key::new(MINE)), None);
     machine.said("no staging key");
     assert_eq!(machine.writes.get(), 0);
 }
@@ -379,7 +429,7 @@ fn a_key_that_cannot_be_used_is_neither_certified_nor_staged() {
         (Ok(refusing(1)), "not staged reason=refused"),
     ] {
         let machine = Machine::new();
-        certify_and_stage(&machine, &Kept::default(), key, Some(STAGING_KEY));
+        certify_and_stage(true, &machine, &Kept::default(), key, Some(STAGING_KEY));
         machine.said(reason);
         assert_eq!(machine.writes.get(), 0);
     }
@@ -446,11 +496,12 @@ fn a_boot_after_enrolment_runs_under_what_was_staged() {
     let mut tpm = Pcrs::under(Ok(&MINE));
     assert!(machine.under_staged_keys(&mut tpm, Some(STAGING_KEY)));
     assert!(machine.under_staged_keys(&mut tpm, None));
-    let certificate = [0x30, 0x82];
+    let rom = [CARD_ROM; 32];
     for (database, exchange_key) in &tpm.asked {
-        assert!(database != exchange_key);
+        assert!(database.ends_with(&rom));
+        assert!(!exchange_key.ends_with(&rom));
         for list in [database, exchange_key] {
-            assert!(list.windows(2).any(|bytes| bytes == certificate));
+            assert!(list.windows(MODULUS).any(|bytes| bytes == MINE));
         }
     }
 
@@ -479,11 +530,18 @@ fn a_staged_payload_that_changed_enrols_nothing() {
     let (_, [first, second]) = open_staging(&machine).unwrap();
     let header = staging::newest([&first, &second], LEN as u64).unwrap();
     let entry = header.entry(staging::Kind::KeyExchangeKey).unwrap();
-    let too_large = staging::Entry {
-        len: u32::try_from(adkos_bootinfo::MAX_EVENT_LOG + 1).unwrap(),
-        ..entry.clone()
-    };
-    assert_eq!(read_payload(&machine, &too_large), Err("staging too large"));
+    let largest = adkos_bootinfo::MAX_EVENT_LOG;
+    for (len, reason) in [
+        (largest, "staging unreadable"),
+        (largest + 1, "staging too large"),
+    ] {
+        let len = u32::try_from(len).unwrap();
+        let entry = staging::Entry {
+            len,
+            ..entry.clone()
+        };
+        assert_eq!(read_payload(&machine, &entry), Err(reason));
+    }
 
     let last = usize::try_from(entry.offset).unwrap() + usize::try_from(entry.len).unwrap() - 1;
     machine.staging.borrow_mut()[last] ^= 1;

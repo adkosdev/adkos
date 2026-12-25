@@ -1,7 +1,7 @@
 //! What this boot gives the check, the certificate and the enrolment of the
 //! machine's own Secure Boot key.
 //!
-//! Attack: `mutants user/src/own_key.rs`
+//! Attack: none, passes on the boot's records and the TPM, with no logic
 
 #![forbid(unsafe_code)]
 
@@ -13,7 +13,7 @@ use adkos_user::block;
 use adkos_user::own_key::{self, Boot, Measured, OwnKey};
 
 use super::tpm::{Tpm, WriterKey};
-use super::{EVENT_LOG, Failure, Service, read_whole, say, sys_field};
+use super::{EVENT_LOG, Failure, Service, read_whole, report, say, sys_field};
 
 /// The loader the release signature covers, granted with the TPM.
 const LOADER: u64 = 6;
@@ -61,6 +61,10 @@ impl Boot for ThisBoot {
 
     fn flush(&self) -> bool {
         self.0.flush()
+    }
+
+    fn report(&self, text: &str) {
+        report(text);
     }
 
     fn say(&self, line: core::fmt::Arguments<'_>) {
@@ -113,19 +117,17 @@ impl Service {
         );
     }
 
-    /// [`own_key::certify_and_stage`] with the key the volume header names,
-    /// on a boot the TPM released the machine secret to. The key's auth
+    /// [`own_key::certify_and_stage`] with the key the volume header names. Its auth
     /// value is derived from the volume key, which a reseal keeps, so the
     /// key outlives the machine secret on an encrypted volume.
     pub(super) fn certify_and_stage(&mut self) {
         let writer = self.writer_key();
-        let (Ok(_), Some(tpm), Some(auth)) =
-            (&self.machine, &mut self.tpm, self.signing_auth.as_ref())
-        else {
+        let (Some(tpm), Some(auth)) = (&mut self.tpm, self.signing_auth.as_ref()) else {
             return;
         };
         let auth = &auth.expose()[..];
         own_key::certify_and_stage(
+            self.machine.is_ok(),
             &ThisBoot::new(),
             &self.desk.files,
             writer.map(|writer| Held { tpm, writer, auth }),

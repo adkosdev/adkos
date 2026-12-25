@@ -49,6 +49,9 @@ pub trait Boot {
     fn write(&self, sector: u64, data: &[u8]) -> bool;
     /// Puts every write so far on stable storage.
     fn flush(&self) -> bool;
+    /// Tells the console `text`, of any length.
+    fn report(&self, text: &str);
+    /// Tells the console a short `line`: a part past its end is left out.
     fn say(&self, line: core::fmt::Arguments<'_>);
 }
 
@@ -66,10 +69,7 @@ pub trait Measured {
 /// The machine's Secure Boot key in the TPM, to use on this boot.
 ///
 /// Only a boot the TPM released the machine secret to, the measured boot
-/// the seal requires, may have one: whoever opens the volume can derive the
-/// key's auth value, so that gate is what keeps a boot opened with the
-/// recovery code alone, which the seal did not match, from certifying with
-/// the key or staging an enrolment.
+/// the seal requires, uses it (see [`certify_and_stage`]).
 pub trait OwnKey {
     /// The key's modulus, once this TPM holds or loads it.
     fn modulus(&mut self) -> Result<[u8; MODULUS], Failure>;
@@ -90,11 +90,11 @@ pub fn warn<M: Measured>(
     let checked = match (tpm, boot.secure_boot()) {
         (None, _) => Err("no tpm"),
         (Some(tpm), Some(1)) => check_own_key(boot, tpm, writer, staging_key),
-        _ => return boot.say(format_args!("{SECURE_BOOT_OFF_WARNING}")),
+        _ => return boot.report(SECURE_BOOT_OFF_WARNING),
     };
     match checked {
-        Ok(()) => boot.say(format_args!("users secure boot on own key")),
-        Err(OTHER_KEYS) => boot.say(format_args!("{OTHER_KEYS_WARNING}")),
+        Ok(()) => boot.report("users secure boot on own key"),
+        Err(OTHER_KEYS) => boot.report(OTHER_KEYS_WARNING),
         Err(failure) => boot.say(format_args!("secure boot unverified reason={failure}")),
     }
 }
@@ -162,12 +162,22 @@ pub fn under_staged_keys(
 /// Makes the certificate of the machine's own `key`, kept in `files`, when it
 /// has none yet, tells the console a fingerprint of the key and stages what
 /// enrols it while Secure Boot is off, authentic under `staging_key`.
+///
+/// Does nothing unless the TPM `released` the machine secret, on the
+/// measured boot the seal requires: whoever opens the volume can derive the
+/// key's auth value, so this gate is what keeps a boot opened with the
+/// recovery code alone, which the seal did not match, from certifying with
+/// the key or staging an enrolment.
 pub fn certify_and_stage(
+    released: bool,
     boot: &impl Boot,
     files: &impl Store,
     key: Result<impl OwnKey, Failure>,
     staging_key: Option<&[u8]>,
 ) {
+    if !released {
+        return;
+    }
     let certified = key.and_then(|mut key| {
         let modulus = key.modulus()?;
         certify(files, &mut key, modulus)?;
@@ -228,7 +238,7 @@ fn stage_enrolment(
 /// The payloads that enrol `key`, stamped `time` and signed by the TPM,
 /// once the loader is the one the firmware measured. The event log is
 /// only the loader's copy, but the key signs only after the TPM released
-/// the machine secret to this boot's PCR 4 (see [`OwnKey`]), so a log that
+/// the machine secret to this boot's PCR 4 (see [`certify_and_stage`]), so a log that
 /// names another loader cannot get that one signed.
 fn enrolment(
     boot: &impl Boot,
