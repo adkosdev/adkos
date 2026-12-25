@@ -12,6 +12,7 @@ use adkos_crypto::Secret;
 use adkos_gpt::installed::Mode;
 use adkos_secure_boot::measured;
 use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement, genuine, manufacturers};
+use adkos_user::own_key::OTHER_KEYS;
 use adkos_user::tpm::{self, PATIENCE};
 use adkos_user::{
     entropy,
@@ -38,8 +39,6 @@ const NO_ENDORSEMENT_KEY: Failure = "no endorsement key";
 /// A TPM that may be a chip of its own did not show, in `strict`, that its
 /// endorsement key is a manufacturer's (see [`tpm::verdict`]).
 const UNPROVEN_TPM: Failure = "tpm unproven";
-/// Why a boot with Secure Boot on does not run under the machine's own key.
-pub(super) const OTHER_KEYS: Failure = "other keys";
 const RELEASED: &[u8] = b"adkos users released the machine secret";
 /// How long a TPM may take to make an RSA key: tens of seconds on many.
 const KEY_PATIENCE: u64 = 300_000;

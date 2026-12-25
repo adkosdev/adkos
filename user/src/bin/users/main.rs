@@ -339,9 +339,7 @@ impl Service {
             )),
             Err(failure) => say(format_args!("users unavailable reason={failure}")),
         }
-        if let Some(key) = self.prepare_signing_key() {
-            self.stage_enrolment(&key);
-        }
+        self.certify_and_stage();
         if matches!(self.disk, Disk::Open(_)) {
             self.warn_of_secure_boot();
         }
