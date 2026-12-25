@@ -9,21 +9,17 @@ extern crate alloc;
 mod programs;
 mod services;
 
-use core::fmt::{self, Write};
+use alloc::vec::Vec;
 
-use adkos_console::{Ahead, MAX_LINE};
-use adkos_crypto::Secret;
-use adkos_shell::Launch;
-use adkos_shell::steps::Person;
-use adkos_user::lending::Lent;
-use adkos_user::prompt::{self, MAX_PRINTED, Printed, confirmed};
-use adkos_user::shell_loop::{self, Shell};
+use adkos_user::run_steps::Programs;
+use adkos_user::shell_loop::{self, Machine};
+use adkos_user::terminal::{Device, Terminal};
 use adkos_user::{
-    Error, MAX_MESSAGE, Text as Line, file, input, query, run_steps, screen, wait, write,
+    Child, Error, MAX_MESSAGE, Options, duplicate, file, input, load, query, release, rights,
+    screen, spawn, wait, write,
 };
-use zeroize::Zeroize;
 
-use programs::{Archive, Child, Foreground};
+use programs::Started;
 use services::{Accounts, Installs, Net, Storage};
 
 adkos_user::entry!(main);
@@ -37,94 +33,55 @@ const NET: u64 = 5;
 const USERS: u64 = 6;
 const SELFTEST: u64 = 7;
 const SCREEN: u64 = 8;
-const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 
-struct Console {
-    ahead: Secret<Ahead>,
-    line: Printed,
-    screen: bool,
-}
+/// What the kernel granted.
+struct Granted;
 
-impl Write for Console {
-    /// Prints each line that ends to the log and the screen.
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.line.add(text, |line| {
-            write(CONSOLE, line).map_err(|_| fmt::Error)?;
-            self.screen = self.screen && show(line);
-            Ok(())
-        })
-    }
-}
-
-impl prompt::Keys for Console {
-    fn next(&mut self) -> Option<u8> {
-        self.ahead
-            .expose_mut()
-            .next_key(|| input::receive(INPUT))
-            .ok()
+impl Device for Granted {
+    fn key(&self) -> Result<u8, Error> {
+        input::receive(INPUT)
     }
 
-    fn echo(&mut self, bytes: &[u8]) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the keys count all the same, and the next prompt finds out that the screen is gone"
-        )]
-        let _ = screen::text(SCREEN, bytes);
-    }
-}
-
-impl prompt::Console for Console {
-    fn drop_pending(&mut self) -> Result<(), Error> {
-        self.ahead.expose_mut().zeroize();
+    fn drop_keys(&self) -> Result<(), Error> {
         input::drop_pending(INPUT)
     }
 
-    fn ask<'l>(
-        &mut self,
-        line: &'l mut [u8; MAX_LINE],
-        shown: bool,
-    ) -> Result<&'l str, fmt::Error> {
-        let typed = prompt::read_line(self, line, shown).ok_or(fmt::Error)?;
-        Ok(core::str::from_utf8(typed).unwrap_or_default().trim())
+    fn log(&self, line: &[u8]) -> Result<(), Error> {
+        write(CONSOLE, line).map(drop)
+    }
+
+    fn show(&self, text: &[u8]) -> Result<(), Error> {
+        screen::text(SCREEN, text)
     }
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the console passes at most MAX_PRINTED bytes, one less than the buffer"
-)]
-fn show(line: &[u8]) -> bool {
-    let mut text = [0; MAX_PRINTED + 1];
-    text[..line.len()].copy_from_slice(line);
-    text[line.len()] = b'\n';
-    let shown = screen::text(SCREEN, &text[..=line.len()]).is_ok();
-    text.zeroize();
-    shown
-}
-
-impl Person<file::Fault> for Console {
-    fn confirmed(&mut self, question: &str) -> Result<bool, fmt::Error> {
-        confirmed(question, self)
+impl Programs for Granted {
+    fn output(&self) -> Option<u64> {
+        duplicate(CONSOLE, rights::ALL).ok()
     }
 
-    /// Writes `line` to the console log alone: the screen already shows it.
-    fn log(&mut self, line: fmt::Arguments<'_>) -> fmt::Result {
-        let mut text = Line::<{ 2 * MAX_LINE }>::new();
-        text.write_fmt(line)?;
-        write(CONSOLE, text.as_bytes())
-            .map(drop)
-            .map_err(|_| fmt::Error)
+    fn release(&self, handle: u64) {
+        release(handle);
     }
 
-    fn fault(&mut self, fault: file::Fault) -> fmt::Result {
-        shell_loop::say_fault(fault, self)
+    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault> {
+        services::read(path, suffix)
+    }
+
+    fn spawn(&self, name: &str, options: &Options<'_>) -> Result<Child, Error> {
+        spawn(LAUNCHER, name, options)
+    }
+
+    fn load(&self, image: &[u8], options: &Options<'_>) -> Result<Child, Error> {
+        load(LAUNCHER, image, options)
     }
 }
 
-impl Shell for Console {
+impl Machine for Granted {
     type Files = Storage;
     type Installer = Installs;
     type Network = Net;
+    type Program = Started;
 
     fn files(&self) -> Storage {
         Storage
@@ -138,9 +95,8 @@ impl Shell for Console {
         Net
     }
 
-    fn prompt(&mut self) -> bool {
-        self.screen = self.screen && screen::text(SCREEN, PROMPT).is_ok();
-        self.screen
+    fn program(&self, child: Child) -> Started {
+        Started(child)
     }
 
     fn wait_for_checks(&self) {
@@ -154,33 +110,9 @@ impl Shell for Console {
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error> {
         query(NAMESPACE, path, reply)
     }
-
-    fn run(
-        &mut self,
-        launch: &Launch<'_>,
-        user: Option<u64>,
-        reply: &mut [u8; MAX_MESSAGE],
-    ) -> fmt::Result {
-        let child = match run_steps::start(&Archive, launch) {
-            Ok(child) => child,
-            Err(why) => return writeln!(self, "error: {why}"),
-        };
-        let mut program = Foreground {
-            child,
-            lent: Lent::new(Child(child.channel), launch.grant, user),
-        };
-        let followed = run_steps::follow(&mut program, self.ahead.expose_mut(), reply);
-        child.close();
-        followed.say(self)
-    }
 }
 
 /// Its argument is the boot's mode.
 fn main(mode: u64) -> u64 {
-    let mut console = Console {
-        ahead: Secret::new(Ahead::new()),
-        line: Printed::default(),
-        screen: true,
-    };
-    shell_loop::serve(mode, &mut console, Accounts) as u64
+    shell_loop::serve(mode, &mut Terminal::new(Granted), Accounts) as u64
 }

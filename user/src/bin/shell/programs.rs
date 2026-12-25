@@ -1,91 +1,55 @@
-//! The programs the shell runs in the foreground, and the services it lends
-//! them.
+//! A program the shell runs, and the services it lends it.
 //!
 //! Attack: `fuzz protocol_bytes`
 
 #![forbid(unsafe_code)]
 
-use alloc::vec::Vec;
-
-use adkos_crypto::Secret;
-use adkos_protocols::file::Request as FileRequest;
 use adkos_wire as wire;
 
 use adkos_user::client::Client;
-use adkos_user::lending::{Lender, Lent};
-use adkos_user::net_steps;
-use adkos_user::run_steps::{Next, Programs, Running};
+use adkos_user::lending::Lender;
+use adkos_user::run_steps::{Next, Program};
 use adkos_user::{
-    Ended, Error, FOREVER, MAX_MESSAGE, Options, account, duplicate, file, input, load, protocol,
-    receive, release, rights, send, sleep, spawn, wait_any,
+    Child, Ended, Error, FOREVER, MAX_MESSAGE, account, file, input, net_steps, protocol, receive,
+    release, send, sleep, wait_any,
 };
-use zeroize::Zeroize;
 
-use super::services::{Net, read};
-use super::{CONSOLE, FILES, INPUT, LAUNCHER};
+use super::services::Net;
+use super::{FILES, INPUT};
 
-/// The boot archive and the files service, where programs come from.
-pub struct Archive;
+/// A program that was started, on its channel.
+pub struct Started(pub Child);
 
-impl Programs for Archive {
-    fn output(&self) -> Option<u64> {
-        duplicate(CONSOLE, rights::ALL).ok()
-    }
-
-    fn release(&self, handle: u64) {
-        release(handle);
-    }
-
-    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault> {
-        read(path, suffix)
-    }
-
-    fn spawn(&self, name: &str, options: &Options<'_>) -> Result<adkos_user::Child, Error> {
-        spawn(LAUNCHER, name, options)
-    }
-
-    fn load(&self, image: &[u8], options: &Options<'_>) -> Result<adkos_user::Child, Error> {
-        load(LAUNCHER, image, options)
-    }
-}
-
-/// The program that holds the console, and what it was lent.
-pub struct Foreground<'g> {
-    pub child: adkos_user::Child,
-    pub lent: Lent<'g, Child>,
-}
-
-impl Running for Foreground<'_> {
-    fn next(&mut self) -> Result<Next, Error> {
-        let ready = wait_any(&Next::awaited(&self.child, INPUT), FOREVER)?;
+impl Program for Started {
+    fn next(&self) -> Result<Next, Error> {
+        let ready = wait_any(&Next::awaited(&self.0, INPUT), FOREVER)?;
         Ok(Next::of(ready, || input::receive(INPUT).ok()))
     }
 
-    fn serve(&mut self, reply: &mut [u8; MAX_MESSAGE]) {
-        let Ok((len, moved)) = receive(self.child.channel, reply) else {
-            sleep(1);
-            return;
-        };
-        let message = Secret::new(Vec::from(reply.get(..len).unwrap_or_default()));
-        reply.zeroize();
-        self.lent.serve(message.expose(), moved);
+    fn receive(&self, message: &mut [u8; MAX_MESSAGE]) -> Result<(usize, Option<u64>), Error> {
+        receive(self.0.channel, message)
     }
 
-    fn kill(&mut self) -> bool {
-        self.child.kill().is_ok()
+    fn pause(&self) {
+        sleep(1);
     }
 
-    fn ended<'r>(&mut self, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<Ended<'r>, Error> {
-        self.child.ended(reply)
+    fn kill(&self) -> Result<u64, Error> {
+        self.0.kill()
+    }
+
+    fn ended<'r>(&self, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<Ended<'r>, Error> {
+        self.0.ended(reply)
+    }
+
+    fn close(&self) {
+        self.0.close();
     }
 }
 
-/// The channel of a program the shell runs, and the services it lends it.
-pub struct Child(pub u64);
-
-impl Client for Child {
+impl Client for Started {
     fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
-        send(self.0, message, handle).map(drop)
+        send(self.0.channel, message, handle).map(drop)
     }
 
     fn release(&self, handle: u64) {
@@ -93,7 +57,7 @@ impl Client for Child {
     }
 }
 
-impl Lender for Child {
+impl Lender for Started {
     fn account<'b, T: wire::Wire<'b>>(
         &self,
         session: u64,
@@ -106,7 +70,7 @@ impl Lender for Child {
 
     fn files<'b>(
         &self,
-        request: &FileRequest<'_>,
+        request: &file::Request<'_>,
         reply: &'b mut [u8; MAX_MESSAGE],
     ) -> Result<(wire::Header, &'b [u8], Option<u64>), Error> {
         protocol::call(

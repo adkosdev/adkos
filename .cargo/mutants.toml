@@ -80,6 +80,7 @@ examine_globs = [
     "user/src/prompt.rs",
     "user/src/run_steps.rs",
     "user/src/shell_loop.rs",
+    "user/src/terminal.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
 ]

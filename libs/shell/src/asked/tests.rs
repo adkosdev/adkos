@@ -66,7 +66,14 @@ fn a_line_that_does_not_follow_its_step_is_refused_there() {
         let asked = ask(line);
         assert!(asked.as_ref().is_err_and(expected), "{line}: {asked:?}");
     };
-    refused("unlock user", |why| matches!(why, Refused::User(_)));
+    for line in ["unlock user", "run user", "install user"] {
+        refused(line, |why| matches!(why, Refused::User(_)));
+    }
+    for line in ["run /user/ana/x", "help /user/ana"] {
+        refused(line, |why| {
+            *why == Refused::Form(Error::BadArguments, "/user/")
+        });
+    }
     refused("get /user/", |why| {
         *why == Refused::Form(Error::BadArguments, "/user/")
     });
@@ -84,6 +91,7 @@ fn a_line_that_does_not_follow_its_step_is_refused_there() {
     });
     refused("help user ana", |why| matches!(why, Refused::Help(_)));
     refused("help \"", |why| matches!(why, Refused::Help(_)));
+    refused("help sys \"", |why| matches!(why, Refused::Help(_)));
     refused("ls proc \"", |why| matches!(why, Refused::Kernel(_)));
     refused("get", |why| matches!(why, Refused::File(_)));
 }

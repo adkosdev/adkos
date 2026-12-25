@@ -2,24 +2,34 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::Rc;
 use alloc::string::ToString;
 use alloc::vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
-use adkos_console::MAX_LINE;
 use adkos_protocols::{account, install, socket};
 use adkos_shell::help::Help;
-use adkos_wire::{Handle, Text, Wire};
+use adkos_wire::{Handle, Header, Text, Wire};
 
 use super::*;
+use crate::client::Client;
+use crate::lending::Lender;
+use crate::run_steps::Next;
+use crate::{Ended, Options};
 
 const SESSION: u64 = 40;
 const GONE: Error = Error::PeerClosed;
 
-/// The services: what they were asked, in order, and the files. Every call
-/// but opening an account's session fails.
+/// The services and the terminal's device: what they were asked, in order, and
+/// the files. Every call but opening an account's session fails.
 #[derive(Default, Clone)]
 struct Services {
     asked: Rc<RefCell<Vec<String>>>,
     files: Rc<RefCell<BTreeMap<String, Vec<u8>>>>,
+    keys: Rc<RefCell<VecDeque<u8>>>,
+    /// The lines logged, of which `room` more fit if it is limited.
+    lines: Rc<RefCell<Vec<String>>>,
+    room: Rc<Cell<Option<usize>>>,
+    screen: Rc<RefCell<Vec<u8>>>,
+    /// The messages the next program sends; one with no bytes is not received.
+    sends: Rc<RefCell<VecDeque<Vec<u8>>>>,
 }
 
 impl Services {
@@ -152,132 +162,152 @@ impl Files for Services {
     }
 }
 
-/// A console at which `keys` are typed. It prints `room` pieces of text.
-struct Desk {
-    services: Services,
-    keys: VecDeque<u8>,
-    seen: String,
-    logged: String,
-    screen: Vec<u8>,
-    shown: bool,
-    room: usize,
-    /// Whether what answered the last line was wiped before each prompt.
-    wiped: bool,
-}
-
-fn desk(lines: &[&str]) -> Desk {
-    Desk {
-        services: Services::default(),
-        keys: lines
-            .iter()
-            .flat_map(|line| line.bytes().chain(*b"\r"))
-            .collect(),
-        seen: String::new(),
-        logged: String::new(),
-        screen: Vec::new(),
-        shown: true,
-        room: usize::MAX,
-        wiped: true,
-    }
-}
-
-impl Desk {
-    fn serve(&mut self, mode: u64) -> Stopped {
-        let users = self.services.clone();
-        serve(mode, self, users)
+impl Device for Services {
+    fn key(&self) -> Result<u8, Error> {
+        self.keys.borrow_mut().pop_front().ok_or(GONE)
     }
 
-    /// Runs the lines typed, with no disk to open, and gives what they
-    /// printed.
-    fn typed(&mut self) -> String {
-        let ended = self.serve(INSTALLING);
-        assert_eq!(ended, Stopped::Keys);
-        let seen = self.seen.strip_prefix("shell ready, type help\n");
-        String::from(seen.unwrap())
+    fn drop_keys(&self) -> Result<(), Error> {
+        Ok(())
     }
 
-    fn asked(&self) -> Vec<String> {
-        self.services.asked.borrow().clone()
+    fn log(&self, line: &[u8]) -> Result<(), Error> {
+        if let Some(room) = self.room.get() {
+            self.room.set(Some(room.checked_sub(1).ok_or(GONE)?));
+        }
+        let line = core::str::from_utf8(line).unwrap();
+        self.lines.borrow_mut().push(String::from(line));
+        Ok(())
     }
-}
 
-/// A mode in which the shell opens no disk and waits for no checks.
-const INSTALLING: u64 = 2;
-
-impl Write for Desk {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.room = self.room.checked_sub(1).ok_or(fmt::Error)?;
-        self.seen.push_str(text);
+    fn show(&self, text: &[u8]) -> Result<(), Error> {
+        self.screen.borrow_mut().extend_from_slice(text);
         Ok(())
     }
 }
 
-impl Keys for Desk {
-    fn next(&mut self) -> Option<u8> {
-        self.keys.pop_front()
+impl Programs for Services {
+    fn output(&self) -> Option<u64> {
+        Some(9)
     }
 
-    fn echo(&mut self, bytes: &[u8]) {
-        self.screen.extend_from_slice(bytes);
+    fn release(&self, _: u64) {}
+
+    fn read(&self, _: &str, _: &[u8]) -> Result<Vec<u8>, file::Fault> {
+        panic!("every program is in the boot archive")
+    }
+
+    fn spawn(&self, name: &str, _: &Options<'_>) -> Result<Child, Error> {
+        let last = self.lines.borrow().last().cloned();
+        self.note(format!("spawn {name} after {}", last.unwrap()));
+        Ok(Child {
+            process: 20,
+            channel: 21,
+        })
+    }
+
+    fn load(&self, _: &[u8], _: &Options<'_>) -> Result<Child, Error> {
+        panic!("every program is in the boot archive")
     }
 }
 
-impl Console for Desk {
-    fn drop_pending(&mut self) -> Result<(), Error> {
+impl Client for Services {
+    fn answer(&self, _: &[u8], _: Option<u64>) -> Result<(), Error> {
+        self.note(String::from("answered"));
         Ok(())
     }
 
-    fn ask<'l>(
-        &mut self,
-        line: &'l mut [u8; MAX_LINE],
-        shown: bool,
-    ) -> Result<&'l str, fmt::Error> {
-        let typed = prompt::read_line(self, line, shown).ok_or(fmt::Error)?;
-        Ok(core::str::from_utf8(typed).unwrap())
+    fn release(&self, _: u64) {}
+}
+
+impl Lender for Services {
+    fn account<'b, T: Wire<'b>>(
+        &self,
+        session: u64,
+        request: &account::Request<'_>,
+        reply: &'b mut [u8; MAX_MESSAGE],
+        slot: &'b mut u64,
+    ) -> Result<T, crate::account::Fault> {
+        assert!(reply.iter().all(|byte| *byte == 0));
+        Users::call(self, Some(session), request, reply, slot)
+    }
+
+    fn files<'b>(
+        &self,
+        _: &file::Request<'_>,
+        _: &'b mut [u8; MAX_MESSAGE],
+    ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
+        panic!("no program is lent a file")
+    }
+
+    fn network(&self) -> Option<u64> {
+        None
     }
 }
 
-impl Person<file::Fault> for Desk {
-    fn confirmed(&mut self, _: &str) -> Result<bool, fmt::Error> {
-        panic!("no line asks to go on")
+impl Program for Services {
+    fn next(&self) -> Result<Next, Error> {
+        let ended = self.sends.borrow().is_empty();
+        Ok(if ended { Next::End } else { Next::Request })
     }
 
-    fn log(&mut self, line: fmt::Arguments<'_>) -> fmt::Result {
-        writeln!(self.logged, "{line}")
+    fn receive(&self, message: &mut [u8; MAX_MESSAGE]) -> Result<(usize, Option<u64>), Error> {
+        let sent = self.sends.borrow_mut().pop_front().unwrap();
+        if sent.is_empty() {
+            return Err(GONE);
+        }
+        message[..sent.len()].copy_from_slice(&sent);
+        Ok((sent.len(), None))
     }
 
-    fn fault(&mut self, fault: file::Fault) -> fmt::Result {
-        say_fault(fault, self)
+    fn pause(&self) {
+        self.note(String::from("pause"));
+    }
+
+    fn kill(&self) -> Result<u64, Error> {
+        panic!("nobody stops it")
+    }
+
+    fn ended<'r>(&self, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<Ended<'r>, Error> {
+        assert!(reply.iter().all(|byte| *byte == 0));
+        reply.fill(7);
+        Ok(Ended::Exited(3))
+    }
+
+    fn close(&self) {
+        self.note(String::from("close"));
     }
 }
 
-impl Shell for Desk {
-    type Files = Services;
-    type Installer = Services;
-    type Network = Services;
+impl Machine for Services {
+    type Files = Self;
+    type Installer = Self;
+    type Network = Self;
+    type Program = Self;
 
-    fn files(&self) -> Services {
-        self.services.clone()
+    fn files(&self) -> Self {
+        self.clone()
     }
 
-    fn installer(&self) -> Services {
-        self.services.clone()
+    fn installer(&self) -> Self {
+        self.clone()
     }
 
-    fn network(&self) -> Services {
-        self.services.clone()
+    fn network(&self) -> Self {
+        self.clone()
     }
 
-    fn prompt(&mut self) -> bool {
-        self.shown
+    fn program(&self, child: Child) -> Self {
+        assert_eq!((child.process, child.channel), (20, 21));
+        self.clone()
     }
 
     fn wait_for_checks(&self) {
-        self.services.note(String::from("checks"));
+        self.note(String::from("checks"));
     }
 
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error> {
-        self.services.note(format!("kernel {path}"));
+        self.note(format!("kernel {path}"));
         let records = match path {
             "/sys/mem" => String::from("name=mem total=64 free=9\n"),
             "/sys/long" => "name=a\n".repeat(200),
@@ -288,20 +318,46 @@ impl Shell for Desk {
         held.copy_from_slice(records.as_bytes());
         Ok(held)
     }
+}
 
-    fn run(
-        &mut self,
-        launch: &Launch<'_>,
-        user: Option<u64>,
-        reply: &mut [u8; MAX_MESSAGE],
-    ) -> fmt::Result {
-        self.wiped &= reply.iter().all(|byte| *byte == 0);
-        reply.fill(7);
-        self.services
-            .note(format!("run {} for {user:?}", launch.name));
-        Ok(())
+/// Services with a person who types `lines`.
+fn desk(lines: &[&str]) -> Services {
+    let services = Services::default();
+    let keys = lines.iter().flat_map(|line| line.bytes().chain(*b"\r"));
+    services.keys.borrow_mut().extend(keys);
+    services
+}
+
+impl Services {
+    fn serve(&self, mode: u64) -> Stopped {
+        serve(mode, &mut Terminal::new(self.clone()), self.clone())
+    }
+
+    /// Runs the lines typed, with no disk to open, and gives what they
+    /// printed.
+    fn typed(&self) -> String {
+        assert_eq!(self.serve(INSTALLING), Stopped::Keys);
+        let lines = self.lines.borrow();
+        let (ready, printed) = lines.split_first().unwrap();
+        assert_eq!(ready, "shell ready, type help");
+        let printed = printed.iter().filter(|line| !line.starts_with("> "));
+        printed.flat_map(|line| [line, "\n"]).collect()
+    }
+
+    /// The lines typed, as the log has them.
+    fn logged(&self) -> Vec<String> {
+        let lines = self.lines.borrow();
+        let typed = lines.iter().filter(|line| line.starts_with("> "));
+        typed.cloned().collect()
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.borrow().clone()
     }
 }
+
+/// A mode in which the shell opens no disk and waits for no checks.
+const INSTALLING: u64 = 2;
 
 #[test]
 fn each_line_goes_to_the_service_of_its_step() {
@@ -313,13 +369,13 @@ fn each_line_goes_to_the_service_of_its_step() {
         ("check sys", "machine"),
         ("install disk sda --dry", "machine"),
         ("ls disk", "install"),
-        ("run hello", "run hello for None"),
+        ("run hello", "spawn hello after > run hello"),
         ("ls sys mem", "kernel /sys/mem"),
         ("ls /sys/mem", "kernel /sys/mem"),
         ("ls", "files /"),
         ("ls /file", "files /"),
     ] {
-        let mut desk = desk(&[line]);
+        let desk = desk(&[line]);
         desk.typed();
         let asked = desk.asked();
         assert_eq!(asked.first().map(String::as_str), Some(service), "{line}");
@@ -328,29 +384,37 @@ fn each_line_goes_to_the_service_of_its_step() {
 
 #[test]
 fn a_line_that_reaches_no_service_is_answered_by_the_shell() {
-    let mut desk = desk(&["help", "install", "fly away", "", "  "]);
+    let desk = desk(&["help", "install", "fly away", "", "  "]);
     let seen = desk.typed();
     assert!(seen.starts_with(&Help::All.to_string()), "{seen}");
     let install = "\nerror: the line does not follow its command's form; type install disk";
     assert!(seen.contains(install), "{seen}");
     assert!(seen.ends_with(&format!("\nerror: {}\n", adkos_shell::Error::UnknownVerb)));
     assert_eq!(desk.asked(), [""; 0]);
-    assert_eq!(desk.logged, "> help\n> install\n> fly away\n");
+    assert_eq!(desk.logged(), ["> help", "> install", "> fly away"]);
 }
 
 #[test]
 fn the_mode_of_the_boot_says_what_comes_before_the_first_prompt() {
-    let ready = "shell ready, type help\n";
+    let unreachable = "error: the users service could not be reached";
+    let test = "test mode, not secure: for diagnosis only; disks and accounts stay closed";
     for (mode, asked, before) in [
-        (0, &["users"][..], "the disk stays closed\n"),
-        (1, &["checks"], "running the checks\n"),
-        (2, &[], ""),
-        (u64::MAX, &[], ""),
+        (
+            0,
+            &["users"][..],
+            &[unreachable, "the disk stays closed"][..],
+        ),
+        (1, &["checks"], &[test, "running the checks"]),
+        (2, &[], &[]),
+        (u64::MAX, &[], &[]),
     ] {
-        let mut desk = desk(&[]);
+        let desk = desk(&[]);
         let ended = desk.serve(mode);
         assert_eq!((ended, desk.asked()), (Stopped::Keys, owned(asked)));
-        assert!(desk.seen.ends_with(&format!("{before}{ready}")), "{mode}");
+        assert_eq!(
+            *desk.lines.borrow(),
+            [before, &["shell ready, type help"]].concat()
+        );
     }
 }
 
@@ -359,79 +423,110 @@ fn owned(asked: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn the_shell_ends_when_its_keys_or_its_console_do() {
+fn the_shell_ends_when_its_keys_or_its_log_do() {
     let ends = |mode, lines: &[&str], room| {
-        let mut desk = desk(lines);
-        desk.room = room;
+        let desk = desk(lines);
+        desk.room.set(room);
         desk.serve(mode) as u64
     };
-    let forever = usize::MAX;
     for mode in 0..3 {
-        assert_eq!(ends(mode, &[], 0), 1, "{mode}");
-        assert_eq!(ends(mode, &[], forever), 2, "{mode}");
+        assert_eq!(ends(mode, &[], Some(0)), 1, "{mode}");
+        assert_eq!(ends(mode, &[], None), 2, "{mode}");
     }
-    assert_eq!(ends(INSTALLING, &["fly away"], 1), 3);
-    assert_eq!(ends(INSTALLING, &["ls sys mem"], 1), 3);
-    assert_eq!(ends(INSTALLING, &["ls /sys/mem"], 1), 3);
-    assert_eq!(ends(INSTALLING, &["run hello", ""], 1), 2);
+    assert_eq!(ends(INSTALLING, &["", "cd /apps"], Some(1)), 3);
+    for line in ["fly away", "ls sys mem", "ls /sys/mem", "run hello"] {
+        assert_eq!(ends(INSTALLING, &[line], Some(1)), 3, "{line}");
+        assert_eq!(ends(INSTALLING, &[line], Some(2)), 3, "{line}");
+        assert_eq!(ends(INSTALLING, &[line], None), 2, "{line}");
+    }
+}
+
+/// The request of a program for the start of the item it was lent.
+fn get() -> Vec<u8> {
+    let request = file::Request::Get(file::GetRequest::default());
+    let mut bytes = [0; MAX_MESSAGE];
+    let (len, _) = request
+        .encode(1, file::SINCE, &mut bytes, &mut [0])
+        .unwrap();
+    Vec::from(&bytes[..len])
 }
 
 #[test]
-fn an_unlocked_account_and_the_directory_last_from_one_line_to_the_next() {
-    let mut desk = desk(&[
-        "unlock user ana",
-        "word",
-        "run hello with /user/ana/note",
-        "run hello with /user/bob/note",
-        "run hello",
-        "lock user ana",
-        "run hello with /user/ana/note",
-        "cd /apps",
-        "ls",
-    ]);
-    desk.typed();
-    let runs = desk
-        .asked()
-        .into_iter()
-        .filter(|asked| asked.contains("run"));
-    assert_eq!(
-        runs.collect::<Vec<_>>(),
-        [
-            "run hello for Some(40)",
-            "run hello for None",
-            "run hello for None",
-            "run hello for None",
-        ]
-    );
-    assert!(desk.asked().contains(&String::from("end of 40")));
-    let last = desk.asked().pop();
-    assert_eq!(last.as_deref(), Some("files /apps"));
-    assert!(desk.wiped);
+fn an_unlocked_account_lasts_until_it_is_locked_and_is_lent_only_by_name() {
+    for (lines, reached) in [
+        (&["run hello with /user/ana/note"][..], true),
+        (&["run hello with /user/bob/note"], false),
+        (&["run hello"], false),
+        (&["lock user ana", "run hello with /user/ana/note"], false),
+    ] {
+        let lines = [&["unlock user ana", "word"], lines].concat();
+        let desk = desk(&lines);
+        desk.sends.borrow_mut().push_back(get());
+        assert!(desk.typed().ends_with("exited code=3\n"));
+        let lent = desk.asked().contains(&String::from("users on 40"));
+        assert_eq!(lent, reached, "{lines:?}");
+        assert!(desk.asked().contains(&String::from("answered")));
+    }
+}
+
+#[test]
+fn a_program_is_served_until_it_ends_and_then_closed() {
+    let desk = desk(&["run hello", "run hello"]);
+    desk.sends.borrow_mut().extend([get(), Vec::new(), get()]);
+    assert_eq!(desk.typed(), "exited code=3\nexited code=3\n");
+    let spawned = "spawn hello after > run hello";
+    let served = ["answered", "pause", "answered", "close"];
+    let expected = [&[spawned][..], &served, &[spawned, "close"]].concat();
+    assert_eq!(desk.asked(), expected);
 }
 
 #[test]
 fn a_secret_typed_on_a_line_reaches_neither_the_log_nor_the_history() {
     const UP: &str = "\x1b[A";
-    let mut desk = desk(&["run hello", "unlock user ana hunter2", UP]);
+    let desk = desk(&["run hello", "unlock user ana hunter2", UP]);
     desk.typed();
-    assert!(!desk.logged.contains("hunter2"), "{}", desk.logged);
-    assert_eq!(desk.logged.matches("> run hello\n").count(), 2);
-    assert_eq!(desk.logged.lines().count(), 3);
+    let logged = desk.logged();
+    assert!(!logged.concat().contains("hunter2"), "{logged:?}");
+    assert_eq!([&*logged[0], &*logged[2]], ["> run hello"; 2]);
+    assert_eq!(logged.len(), 3);
 }
 
 #[test]
-fn a_line_is_echoed_only_while_the_screen_shows_it() {
-    for shown in [true, false] {
-        let mut desk = desk(&["run hello"]);
-        desk.shown = shown;
-        desk.typed();
-        assert_eq!(desk.screen.starts_with(b"run hello"), shown);
-    }
+fn the_current_directory_lasts_from_one_line_to_the_next() {
+    let desk = desk(&["cd /apps", "ls", "ls sys mem > mem"]);
+    desk.typed();
+    assert!(desk.asked().contains(&String::from("files /apps")));
+    assert!(desk.files.borrow().contains_key("/apps/mem"));
+}
+
+#[test]
+fn a_dry_line_changes_nothing() {
+    let desk = desk(&["rm user ana --dry", "ls sys mem --dry > /mem"]);
+    desk.files
+        .borrow_mut()
+        .insert(String::from("/mem"), Vec::new());
+    let seen = desk.typed();
+    assert_eq!(seen.matches("--dry: nothing changed").count(), 2, "{seen}");
+    assert!(desk.files.borrow()["/mem"].is_empty());
+    assert!(!desk.asked().concat().contains("users"));
+}
+
+#[test]
+fn a_line_on_a_user_in_the_first_spelling_says_what_to_type_instead() {
+    let seen = desk(&["do /user/ana lock"]).typed();
+    assert!(seen.contains("lock user ana"), "{seen}");
+}
+
+#[test]
+fn help_on_a_file_asks_for_no_file() {
+    let desk = desk(&["help /file/a"]);
+    desk.typed();
+    assert!(!desk.asked().concat().contains("files"));
 }
 
 #[test]
 fn records_of_the_kernel_are_shown_or_saved() {
-    let mut desk = desk(&[
+    let desk = desk(&[
         "ls sys mem",
         "ls sys mem > /mem",
         "get /mem",
@@ -440,7 +535,7 @@ fn records_of_the_kernel_are_shown_or_saved() {
     ]);
     let seen = desk.typed();
     assert_eq!(seen.matches("64").count(), 4, "{seen}");
-    let saved = desk.services.files.borrow().get("/mem").cloned();
+    let saved = desk.files.borrow().get("/mem").cloned();
     assert!(saved.is_some_and(|saved| !saved.is_empty()), "{seen}");
     let note = "note: type ls sys mem; the form with / goes away\n";
     assert_eq!(seen.matches(note).count(), 1, "{seen}");
@@ -476,27 +571,6 @@ fn a_file_or_a_disk_that_is_not_there_says_why() {
     );
     let seen = desk(&["ls disk"]).typed();
     assert_eq!(seen, format!("error: {}\n", install_steps::UNLISTED));
-}
-
-#[test]
-fn a_fault_of_the_files_says_why() {
-    let said = |fault| {
-        let mut said = String::new();
-        say_fault(fault, &mut said).unwrap();
-        said
-    };
-    assert_eq!(
-        said(file::Fault::Status(0x1f)),
-        "error: the files service answered status 0x1f\n"
-    );
-    assert_eq!(
-        said(file::Fault::Channel(GONE)),
-        "error: no storage: the files service has ended; its last line says why\n"
-    );
-    assert_eq!(
-        said(file::Fault::Channel(Error::NoMemory)),
-        "error: the files service did not answer: NoMemory\n"
-    );
 }
 
 #[test]

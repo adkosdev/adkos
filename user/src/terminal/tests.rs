@@ -1,0 +1,205 @@
+use alloc::collections::VecDeque;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+
+use adkos_shell::steps::Person;
+
+use super::*;
+use crate::Ended;
+use crate::run_steps::Next;
+
+/// Keys that wait, and what the log and the screen took.
+#[derive(Default)]
+struct Desk {
+    keys: RefCell<VecDeque<u8>>,
+    /// The keys typed once those that waited are dropped.
+    later: RefCell<VecDeque<u8>>,
+    log: RefCell<String>,
+    screen: RefCell<String>,
+    log_fails: Cell<bool>,
+    screen_fails: Cell<bool>,
+}
+
+fn take(text: &[u8], onto: &RefCell<String>, fails: &Cell<bool>) -> Result<(), Error> {
+    if fails.get() {
+        return Err(Error::PeerClosed);
+    }
+    let text = core::str::from_utf8(text).unwrap();
+    onto.borrow_mut().push_str(text);
+    Ok(())
+}
+
+impl Device for Desk {
+    fn key(&self) -> Result<u8, Error> {
+        self.keys.borrow_mut().pop_front().ok_or(Error::PeerClosed)
+    }
+
+    fn drop_keys(&self) -> Result<(), Error> {
+        self.keys.replace(self.later.take());
+        Ok(())
+    }
+
+    fn log(&self, line: &[u8]) -> Result<(), Error> {
+        take(line, &self.log, &self.log_fails)?;
+        self.log.borrow_mut().push('|');
+        Ok(())
+    }
+
+    fn show(&self, text: &[u8]) -> Result<(), Error> {
+        take(text, &self.screen, &self.screen_fails)
+    }
+}
+
+fn typing(keys: &[u8]) -> Terminal<Desk> {
+    let desk = Desk::default();
+    desk.keys.borrow_mut().extend(keys);
+    Terminal::new(desk)
+}
+
+impl Terminal<Desk> {
+    fn seen(&self) -> (String, String) {
+        let Desk { log, screen, .. } = &self.device;
+        (log.borrow().clone(), screen.borrow().clone())
+    }
+}
+
+fn pair(log: &str, screen: &str) -> (String, String) {
+    (String::from(log), String::from(screen))
+}
+
+#[test]
+fn a_line_is_printed_once_it_ends_to_the_log_and_the_screen() {
+    let mut terminal = typing(b"");
+    write!(terminal, "one").unwrap();
+    assert_eq!(terminal.seen(), pair("", ""));
+    write!(terminal, " two\n\nthree").unwrap();
+    assert_eq!(terminal.seen(), pair("one two||", "one two\n\n"));
+    let wide = "x".repeat(MAX_PRINTED + 1);
+    let mut terminal = typing(b"");
+    writeln!(terminal, "{wide}").unwrap();
+    let (log, screen) = terminal.seen();
+    assert_eq!(
+        (log.len(), screen.len()),
+        (MAX_PRINTED + 1, MAX_PRINTED + 1)
+    );
+}
+
+#[test]
+fn a_screen_that_refused_text_gets_no_more_and_the_log_goes_on() {
+    for prompts in [true, false] {
+        let mut terminal = typing(b"");
+        assert!(terminal.prompt());
+        terminal.device.screen_fails.set(true);
+        if prompts {
+            assert!(!terminal.prompt());
+        } else {
+            writeln!(terminal, "one").unwrap();
+        }
+        terminal.device.screen_fails.set(false);
+        writeln!(terminal, "two").unwrap();
+        assert!(!terminal.prompt());
+        let logged = if prompts { "two|" } else { "one|two|" };
+        assert_eq!(terminal.seen(), pair(logged, "\x1b[33m> \x1b[0m"));
+    }
+}
+
+#[test]
+fn a_line_that_the_log_refuses_is_not_printed() {
+    let mut terminal = typing(b"");
+    terminal.device.log_fails.set(true);
+    assert_eq!(writeln!(terminal, "one"), Err(fmt::Error));
+    assert_eq!(terminal.log(format_args!("one")), Err(fmt::Error));
+    assert_eq!(terminal.seen(), pair("", ""));
+}
+
+#[test]
+fn what_the_screen_already_shows_goes_to_the_log_alone() {
+    let mut terminal = typing(b"");
+    terminal.log(format_args!("> {}", "ls")).unwrap();
+    assert_eq!(terminal.seen(), pair("> ls|", ""));
+}
+
+#[test]
+fn a_line_is_asked_for_trimmed_and_echoed_only_when_shown() {
+    let mut line = [0; MAX_LINE];
+    let mut terminal = typing(b" ana  \r");
+    assert_eq!(terminal.ask(&mut line, true), Ok("ana"));
+    assert!(terminal.seen().1.starts_with(" ana  "));
+    let mut terminal = typing(b"word\r");
+    assert_eq!(terminal.ask(&mut line, false), Ok("word"));
+    assert_eq!(terminal.seen(), pair("", "\n"));
+    assert_eq!(terminal.ask(&mut line, true), Err(fmt::Error));
+}
+
+/// A program that ends after `keys` were typed.
+struct Busy(VecDeque<u8>);
+
+impl Running for Busy {
+    fn next(&mut self) -> Result<Next, Error> {
+        let key = self.0.pop_front();
+        Ok(key.map_or(Next::End, |key| Next::Key(Some(key))))
+    }
+
+    fn serve(&mut self, _: &mut [u8; MAX_MESSAGE]) {
+        panic!("it asks for nothing")
+    }
+
+    fn kill(&mut self) -> bool {
+        panic!("nobody stops it")
+    }
+
+    fn ended<'r>(&mut self, _: &'r mut [u8; MAX_MESSAGE]) -> Result<Ended<'r>, Error> {
+        Ok(Ended::Exited(0))
+    }
+}
+
+#[test]
+fn keys_typed_while_a_program_runs_come_before_the_others_or_are_dropped() {
+    let typed = |drops: bool| {
+        let mut terminal = typing(b"b");
+        let mut busy = Busy(VecDeque::from(Vec::from(*b"a")));
+        terminal.follow(&mut busy, &mut [0; MAX_MESSAGE]);
+        if drops {
+            terminal.drop_pending().unwrap();
+        }
+        [terminal.next(), terminal.next(), terminal.next()]
+    };
+    assert_eq!(typed(false), [Some(b'a'), Some(b'b'), None]);
+    assert_eq!(typed(true), [None; 3]);
+}
+
+#[test]
+fn only_yes_typed_after_the_question_goes_on() {
+    for (keys, goes) in [(&b"yes\r"[..], true), (b"no\r", false)] {
+        let mut terminal = typing(b"yes\r");
+        terminal.device.later.borrow_mut().extend(keys);
+        let asked = Person::confirmed(&mut terminal, "remove it");
+        assert_eq!(asked, Ok(goes), "{keys:?}");
+    }
+}
+
+#[test]
+fn a_fault_of_the_files_says_why() {
+    let gone = file::Fault::Failed(file::Failure::NotFound);
+    let explained = file::explain(file::Failure::NotFound);
+    for (fault, why) in [
+        (gone, explained),
+        (
+            file::Fault::Status(0x1f),
+            "the files service answered status 0x1f",
+        ),
+        (
+            file::Fault::Channel(Error::PeerClosed),
+            "no storage: the files service has ended; its last line says why",
+        ),
+        (
+            file::Fault::Channel(Error::NoMemory),
+            "the files service did not answer: NoMemory",
+        ),
+    ] {
+        let mut terminal = typing(b"");
+        terminal.fault(fault).unwrap();
+        assert_eq!(terminal.seen().0, alloc::format!("error: {why}|"));
+    }
+}

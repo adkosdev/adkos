@@ -20,10 +20,13 @@ use zeroize::Zeroize;
 
 use crate::account_steps::{Unlocked, Users};
 use crate::install_steps::{self, Installer};
+use crate::lending::Lent;
 use crate::net_steps::{self, Network};
-use crate::prompt::{self, Console, Keys};
+use crate::prompt;
+use crate::run_steps::{self, Program, Programs};
 use crate::storage::whole;
-use crate::{Error, MAX_MESSAGE, file, then_wiped};
+use crate::terminal::{Device, Terminal};
+use crate::{Child, Error, MAX_MESSAGE, file, then_wiped};
 
 /// The boot's modes in which the shell starts with something else than a
 /// prompt. In any other, install mode or an unknown one, the disk and the
@@ -31,30 +34,22 @@ use crate::{Error, MAX_MESSAGE, file, then_wiped};
 const MODE_NORMAL: u64 = 0;
 const MODE_TEST: u64 = 1;
 
-/// The person at the console and what the shell reaches for them.
-pub trait Shell: Console + Keys + Person<file::Fault> {
+/// The terminal's device and what the shell reaches besides.
+pub trait Machine: Device + Programs {
     type Files: Files<Fault = file::Fault>;
     type Installer: Installer;
     type Network: Network;
+    type Program: Program;
     fn files(&self) -> Self::Files;
     fn installer(&self) -> Self::Installer;
     fn network(&self) -> Self::Network;
-    /// Shows that a line can be typed, and whether the screen still shows
-    /// what is typed.
-    fn prompt(&mut self) -> bool;
+    /// A program that was started, with the services lent to it.
+    fn program(&self, child: Child) -> Self::Program;
     /// Waits until the checks of test mode have shown their results and saved
     /// their report, or have stopped.
     fn wait_for_checks(&self);
     /// The kernel's records at `path`.
     fn query<'r>(&self, path: &str, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r [u8], Error>;
-    /// Runs a program until it ends, lent the session `user` of the account
-    /// the line grants it.
-    fn run(
-        &mut self,
-        launch: &Launch<'_>,
-        user: Option<u64>,
-        reply: &mut [u8; MAX_MESSAGE],
-    ) -> fmt::Result;
 }
 
 /// Why the shell ended, which is its exit code.
@@ -72,7 +67,7 @@ pub enum Stopped {
 /// asks, and then runs the lines typed at `shell` until its keys or its
 /// console fail. A line and what answered it are wiped before the next, as is
 /// the stack that running it used, since both may hold a secret.
-pub fn serve(mode: u64, shell: &mut impl Shell, users: impl Users) -> Stopped {
+pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -> Stopped {
     let mut session = Unlocked::new(users);
     let started = match mode {
         MODE_NORMAL => then_wiped(|| session.open_disk(shell)),
@@ -109,13 +104,13 @@ pub fn serve(mode: u64, shell: &mut impl Shell, users: impl Users) -> Stopped {
 }
 
 /// Says that this is test mode and waits for the checks to end.
-fn show_checks(shell: &mut impl Shell) -> fmt::Result {
+fn show_checks(shell: &mut Terminal<impl Machine>) -> fmt::Result {
     writeln!(
         shell,
         "test mode, not secure: for diagnosis only; disks and accounts stay closed"
     )?;
     writeln!(shell, "running the checks")?;
-    shell.wait_for_checks();
+    shell.device.wait_for_checks();
     Ok(())
 }
 
@@ -125,7 +120,7 @@ fn execute(
     here: &mut Place,
     session: &mut Unlocked<impl Users>,
     reply: &mut [u8; MAX_MESSAGE],
-    shell: &mut impl Shell,
+    shell: &mut Terminal<impl Machine>,
 ) -> fmt::Result {
     let asked = match asked(line, here) {
         Ok(asked) => asked,
@@ -137,14 +132,16 @@ fn execute(
             session.user(&request, Care::default(), reply, shell)?;
             instead.map_or(Ok(()), |instead| writeln!(shell, "{instead}"))
         }
-        Asked::Send(peer, text) => net_steps::send(&shell.network(), peer, text, shell),
-        Asked::Names(found) => net_steps::names(&shell.network(), found, shell),
-        Asked::Check => install_steps::check_machine(&shell.installer(), shell),
-        Asked::Install(install) => install_steps::install_disk(&shell.installer(), &install, shell),
-        Asked::Run(launch) => shell.run(&launch, session.of_grant(launch.grant), reply),
+        Asked::Send(peer, text) => net_steps::send(&shell.device.network(), peer, text, shell),
+        Asked::Names(found) => net_steps::names(&shell.device.network(), found, shell),
+        Asked::Check => install_steps::check_machine(&shell.device.installer(), shell),
+        Asked::Install(install) => {
+            install_steps::install_disk(&shell.device.installer(), &install, shell)
+        }
+        Asked::Run(launch) => run(&launch, session.of_grant(launch.grant), reply, shell),
         Asked::Help(help) => write!(shell, "{help}"),
         Asked::Kernel(query) => ask_kernel(&query, here, reply, shell),
-        Asked::File(request) => on_file(&shell.files(), &request, here, shell),
+        Asked::File(request) => on_file(&shell.device.files(), &request, here, shell),
         Asked::Old(command, instead) => {
             write!(shell, "{instead}")?;
             match command {
@@ -155,20 +152,38 @@ fn execute(
     }
 }
 
+/// Runs a program until it ends, or until Ctrl+C kills it, lent the session
+/// `user` of the account the line names, if it is unlocked.
+fn run(
+    launch: &Launch<'_>,
+    user: Option<u64>,
+    reply: &mut [u8; MAX_MESSAGE],
+    shell: &mut Terminal<impl Machine>,
+) -> fmt::Result {
+    let child = match run_steps::start(&shell.device, launch) {
+        Ok(child) => child,
+        Err(why) => return writeln!(shell, "error: {why}"),
+    };
+    let mut program = Lent::new(shell.device.program(child), launch.grant, user);
+    let followed = shell.follow(&mut program, reply);
+    program.lender().close();
+    followed.say(shell)
+}
+
 /// Runs `ls`, `get` or `help` on `proc`, `sys` or `dev`.
 fn ask_kernel(
     asked: &Query<'_>,
     here: &Place,
     reply: &mut [u8; MAX_MESSAGE],
-    shell: &mut impl Shell,
+    shell: &mut Terminal<impl Machine>,
 ) -> fmt::Result {
     let path = format!("{}", asked.path());
-    let records = match shell.query(&path, reply) {
+    let records = match shell.device.query(&path, reply) {
         Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
         Err(error) => return writeln!(shell, "error: {}", unanswered(error)),
     };
     deliver(
-        &shell.files(),
+        &shell.device.files(),
         asked.save(),
         asked.care(),
         here,
@@ -182,21 +197,21 @@ fn ask_kernel(
 fn old_command(
     command: &Command<'_>,
     reply: &mut [u8; MAX_MESSAGE],
-    shell: &mut impl Shell,
+    shell: &mut Terminal<impl Machine>,
 ) -> fmt::Result {
     let file = command.file().filter(|_| command.verb != Verb::Help);
     let records = if let Some(path) = file {
-        match answer(&shell.files(), command, path) {
+        match answer(&shell.device.files(), command, path) {
             Ok(records) => records,
             Err(fault) => return shell.fault(fault),
         }
     } else if command.lists_disks() {
-        match install_steps::disks(&shell.installer()) {
+        match install_steps::disks(&shell.device.installer()) {
             Ok(records) => records,
             Err(_) => return writeln!(shell, "error: {}", install_steps::UNLISTED),
         }
     } else {
-        match command.query().map(|path| shell.query(path, reply)) {
+        match command.query().map(|path| shell.device.query(path, reply)) {
             None => String::new(),
             Some(Ok(records)) => String::from(core::str::from_utf8(records).unwrap_or_default()),
             Some(Err(error)) => return writeln!(shell, "error: {}", unanswered(error)),
@@ -239,24 +254,6 @@ pub fn read(
     let name = core::str::from_utf8(&name).map_err(|_| file::Fault::Channel(Error::BadAddress))?;
     whole(LARGEST, |offset, into| get(name, offset, into))?
         .ok_or(file::Fault::Channel(Error::NoMemory))
-}
-
-/// Says why the files service did not do what was asked.
-pub fn say_fault(fault: file::Fault, console: &mut impl Write) -> fmt::Result {
-    write!(console, "error: ")?;
-    match fault {
-        file::Fault::Failed(failure) => writeln!(console, "{}", file::explain(failure)),
-        file::Fault::Status(code) => {
-            writeln!(console, "the files service answered status {code:#x}")
-        }
-        file::Fault::Channel(Error::PeerClosed) => writeln!(
-            console,
-            "no storage: the files service has ended; its last line says why"
-        ),
-        file::Fault::Channel(error) => {
-            writeln!(console, "the files service did not answer: {error:?}")
-        }
-    }
 }
 
 /// Why the kernel's namespace did not answer a query.
