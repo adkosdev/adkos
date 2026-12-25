@@ -1115,7 +1115,7 @@ fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
         "adkos: check page-tables ok\nadkos: check user-mode ok processes=7 aslr=yes\n{USB_LOG}"
     );
     let tpm = [("replay", String::from("matches"))];
-    let fields = proofs(&log, &tpm);
+    let fields = proofs(&log, &tpm, "");
     assert_eq!(keys(&fields), PROOF_KEYS);
     assert!(fields[0].1.starts_with("attack: "));
     assert_eq!(fields[1].1, "attack: blocked for xhci 1/2");
@@ -1130,13 +1130,13 @@ fn proofs_never_claim_what_did_not_happen() {
     let forged = "adkos: process 9 says adkos: check page-tables ok\n\
         adkos: check user-mode ok\n\
         adkos: process 9 says xhci iommu blocked-dma=yes\n";
-    let fields = proofs(forged, &[("replay", String::from("differs"))]);
+    let fields = proofs(forged, &[("replay", String::from("differs"))], "");
     assert!(fields[0].1.starts_with("untested: "));
     assert!(fields[1].1.starts_with("untested: "));
     assert_eq!(fields[2].1, "untested: replay=differs");
-    assert_eq!(proofs("", &[])[2].1, "untested: no TPM answered");
+    assert_eq!(proofs("", &[], "")[2].1, "untested: no TPM answered");
     let no_log = [("event-log", String::from("no"))];
-    assert_eq!(proofs("", &no_log)[2].1, "untested: event-log=no");
+    assert_eq!(proofs("", &no_log, "")[2].1, "untested: event-log=no");
 }
 
 #[test]
@@ -1152,7 +1152,7 @@ fn the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_show
         adkos: process 15 says net blocked-dma=yes\n"
     );
     assert_eq!(
-        proofs(&log, &[])[1].1,
+        proofs(&log, &[], "")[1].1,
         "attack: blocked for xhci 1/2 nvme 1/2"
     );
     let failed = format!(
@@ -1161,14 +1161,14 @@ fn the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_show
         adkos: process 9 says nvme iommu blocked-dma=no\n"
     );
     assert_eq!(
-        proofs(&failed, &[])[1].1,
+        proofs(&failed, &[], "")[1].1,
         "attack: blocked for xhci 1/2, not shown for nvme"
     );
     let forged = "adkos: driver Nvme for 00:04.0 process=9\n\
         adkos: driver nvme for 4 process=9\n\
         adkos: process 9 says Nvme iommu blocked-dma=yes\n\
         adkos: process 9 says nvme iommu blocked-dma=yes\n";
-    assert!(proofs(forged, &[])[1].1.starts_with("untested: "));
+    assert!(proofs(forged, &[], "")[1].1.starts_with("untested: "));
 }
 
 #[test]
@@ -1179,4 +1179,92 @@ fn a_proof_that_became_untested_is_worse() {
     assert!(changes.iter().all(Change::is_worse));
     let changes = compare(&parse(&after).unwrap(), &parse(&before).unwrap());
     assert!(!changes.iter().any(Change::is_worse));
+}
+
+/// The log from the moment `xhci`, process 26, is told to crash.
+const CRASH_LOG: &str = "adkos: process 26 killed page-fault address=0x0 stack=0x70\n\
+    adkos: process 26 restarted 1 of 3\n\
+    adkos: process 26 says xhci ok ports=2 version=1.10 scratchpad=0 interrupts=no\n\
+    adkos: process 26 says xhci reports zone sectors=32768\n";
+
+#[test]
+fn a_crashed_driver_counts_only_once_it_is_back_with_its_stick_and_alone() {
+    let proven = crash(CRASH_LOG, "26", true);
+    assert!(proven.starts_with("attack: "));
+    assert!(crash("", "26", true).starts_with("untested: "));
+    assert!(crash(CRASH_LOG, "17", true).starts_with("untested: "));
+    assert!(crash(CRASH_LOG, "2", true).starts_with("untested: "));
+    assert!(crash(CRASH_LOG, "26", false).starts_with("failed: "));
+    let gone = CRASH_LOG.replace("restarted 1 of 3", "says restarted 1 of 3");
+    assert!(crash(&gone, "26", true).starts_with("failed: "));
+    let other = format!("{CRASH_LOG}adkos: process 8 killed page-fault address=0x0 stack=0x70\n");
+    assert!(crash(&other, "26", true).starts_with("failed: another"));
+    let twice = format!("{CRASH_LOG}{CRASH_LOG}");
+    assert!(crash(&twice, "26", true).starts_with("failed: xhci crashed again"));
+    for harmless in [
+        "adkos: process 11 exited code=0",
+        "adkos: process 8 says adkos: process 9 killed page-fault",
+    ] {
+        let log = format!("{CRASH_LOG}{harmless}\n");
+        assert_eq!(crash(&log, "26", true), proven);
+    }
+    for value in [&proven[..], CRASH_FOLLOWS, NOT_CRASHED, NOT_SAVED, LOG_FULL] {
+        assert!(value.len() <= MAX_VALUE, "{value}");
+    }
+}
+
+#[test]
+fn a_driver_is_back_only_when_it_tells_of_its_zone_after_the_restart() {
+    assert!(came_back(CRASH_LOG, "26"));
+    assert!(!came_back(CRASH_LOG, "6"));
+    let no_stick = CRASH_LOG.replace("reports zone sectors=32768", "found no reports zone");
+    assert!(came_back(&no_stick, "26"));
+    let outcome = crash(&no_stick, "26", false);
+    assert_eq!(
+        outcome,
+        "failed: xhci came back from a crash without its stick"
+    );
+    let served_before = "adkos: process 26 says xhci reports zone sectors=32768\n\
+        adkos: process 26 restarted 1 of 3\n";
+    assert!(!came_back(served_before, "26"));
+}
+
+#[test]
+fn only_a_driver_whose_stray_dma_was_blocked_is_crashed() {
+    assert_eq!(crashable(USB_LOG, 0), None);
+    assert_eq!(crashable(USB_LOG, 1), Some("26"));
+    assert_eq!(crashable(USB_LOG, 2), None);
+    let crashed = format!("{USB_LOG}adkos: process 26 restarted 1 of 3\n");
+    assert_eq!(crashable(&crashed, 1), None);
+    let elsewhere = USB_LOG.replace("blocked-dma=yes", "blocked-dma=elsewhere");
+    assert_eq!(crashable(&elsewhere, 1), None);
+}
+
+#[test]
+fn a_guarantee_that_newly_failed_is_worse() {
+    let report = |restart: &str| format!("{FIRST_LINE}\n[proofs]\nrestart={restart}\n");
+    let worse = |before: &str, after: &str| {
+        let (before, after) = (report(before), report(after));
+        let changes = compare(&parse(&before).unwrap(), &parse(&after).unwrap());
+        changes.iter().any(Change::is_worse)
+    };
+    assert!(worse("attack: back", "failed: gone"));
+    assert!(worse("untested: none", "failed: gone"));
+    assert!(!worse("failed: gone", "failed: without its stick"));
+    assert!(!worse("failed: gone", "untested: none"));
+    assert!(!worse("failed: gone", "attack: back"));
+}
+
+#[test]
+fn only_an_install_mode_that_was_allowed_can_be_lost() {
+    let report = |verdict: &str| format!("{FIRST_LINE}\n[verdict]\n{verdict}\n");
+    let worse = |before: &str, after: &str| {
+        let (before, after) = (report(before), report(after));
+        let changes = compare(&parse(&before).unwrap(), &parse(&after).unwrap());
+        changes.iter().any(Change::is_worse)
+    };
+    assert!(worse("strict=yes", "strict=no"));
+    assert!(!worse("strict=no", "strict=yes"));
+    assert!(!worse("no-iommu=no", "strict=no"));
+    assert!(!worse("strict=yes", "no-iommu=yes"));
 }
