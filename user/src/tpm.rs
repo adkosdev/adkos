@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use adkos_bytes::le;
 use adkos_gpt::installed::Mode;
-use adkos_tpm::genuine::{self, Checks, Proof, Refusal};
+use adkos_tpm::genuine::{self, Cas, Checks, Proof, Refusal};
 use adkos_tpm::{Hash, certificate, manufacturers};
 
 use crate::{MAX_MESSAGE, Patience, Registers, sleep};
@@ -407,6 +407,9 @@ pub const fn may_be_a_chip(argument: u64) -> bool {
 pub const NO_CERTIFICATE: Failure = "no certificate";
 /// The TPM did not give its endorsement key's certificate as asked.
 pub const UNREADABLE_CERTIFICATE: Failure = "certificate unreadable";
+/// The EK certificate is a manufacturer's, but not that of a TPM built into
+/// the processor, so the TPM is a chip of its own.
+pub const SEPARATE_CHIP: Failure = "separate chip";
 
 /// The certificate of the ECC P-256 endorsement key, read through `call`
 /// in pieces as large as the TPM gives, without any padding after it
@@ -446,9 +449,29 @@ pub fn read_certificate(
 /// CA the store may lack.
 #[must_use]
 pub fn chain_report(der: &[u8]) -> (Failure, Option<String>) {
-    let shown = genuine::certified_point(der).and_then(|point| {
-        genuine::check(der, &point, manufacturers::CAS, &[], Checks::AlsoUnproven)
-    });
+    chain_report_against(der, (manufacturers::CAS, manufacturers::PROCESSOR_CAS))
+}
+
+/// [`chain_report`] against the CAs `all`, and `processor`, those of TPMs
+/// built into the processor, as [`endorsement_proof`] takes them.
+fn chain_report_against(
+    der: &[u8],
+    (all, processor): (Cas<'_>, Cas<'_>),
+) -> (Failure, Option<String>) {
+    let point = match genuine::certified_point(der) {
+        Ok(point) => point,
+        Err(refused) => return chain_report_of(der, Err(refused)),
+    };
+    let shown = genuine::check(der, &point, all, &[], Checks::AlsoUnproven);
+    let in_processor = || genuine::check(der, &point, processor, &[], Checks::Proven).is_ok();
+    if shown == Ok(Proof::Proven) && !in_processor() {
+        return (SEPARATE_CHIP, genuine::issuer_name(der).map(issuer_text));
+    }
+    chain_report_of(der, shown)
+}
+
+/// [`chain_report`] once the chain of `der` was `shown`.
+fn chain_report_of(der: &[u8], shown: Result<Proof, Refusal>) -> (Failure, Option<String>) {
     let chain = match shown {
         Ok(Proof::Proven) => return ("proven", None),
         Ok(Proof::Unproven) => "unproven",
@@ -523,6 +546,28 @@ pub fn installed_mode(measured: Mode, named: Option<Mode>) -> Result<Mode, Failu
     }
 }
 
+/// What the EK certificate `der` shows of the P-256 EK `point`, checked
+/// against the CAs `all` with the code `mode` allows. In `strict` the chain
+/// must also reach `processor`, the CAs of TPMs built into the processor:
+/// any other TPM that may be a chip is one of its own, whose bus a device
+/// can block, and `strict` takes none ([`SEPARATE_CHIP`]). The other modes
+/// take any manufacturer's TPM, and warn on every boot.
+pub fn endorsement_proof(
+    der: &[u8],
+    point: &[u8; 64],
+    (all, processor): (Cas<'_>, Cas<'_>),
+    mode: Mode,
+) -> Result<Proof, Failure> {
+    let checks = certificate_checks(mode);
+    let proof = genuine::check(der, point, all, &[], checks).map_err(refusal_reason)?;
+    match mode {
+        Mode::Strict => {
+            genuine::check(der, point, processor, &[], checks).map_err(|_| SEPARATE_CHIP)
+        }
+        Mode::NoIommu | Mode::UnprovenTpm => Ok(proof),
+    }
+}
+
 /// Whether a first seal may go to a TPM, in `mode`, once its EK
 /// certificate `shown` the [`Proof`] that it is a manufacturer's, or why it
 /// did not. Proved code's proof seals as is (`Ok(None)`). For a TPM that
@@ -581,7 +626,7 @@ mod tests {
     use adkos_gpt::installed::Mode;
     use adkos_tpm::Hash;
     use adkos_tpm::certificate;
-    use adkos_tpm::genuine::{Checks, Proof, Refusal};
+    use adkos_tpm::genuine::{Cas, Checks, Proof, Refusal};
 
     use super::{
         ACPI_STARTED_TPM, CONTROL_SHIFT, CRB_TPM, FIFO_TPM, certificate_checks, crb_locality,
@@ -591,6 +636,7 @@ mod tests {
         Failure, NO_CERTIFICATE, UNREADABLE_CERTIFICATE, chain_report, issuer_text,
         read_certificate,
     };
+    use super::{SEPARATE_CHIP, chain_report_against, endorsement_proof};
 
     #[test]
     fn each_mode_is_known_by_what_it_extends_and_boot_options_match_none() {
@@ -704,6 +750,53 @@ mod tests {
         for (index, reason) in reasons.iter().enumerate() {
             assert!(reasons[..index].iter().all(|other| other != reason));
         }
+    }
+
+    /// The test manufacturer's CAs, or none.
+    fn store(trusted: bool) -> Cas<'static> {
+        const ROOT: &[&[u8]] = &[include_bytes!(
+            "../../libs/tpm/src/genuine/vectors/root.bin"
+        )];
+        const CA: &[&[u8]] = &[include_bytes!(
+            "../../libs/tpm/src/genuine/vectors/intermediate.bin"
+        )];
+        if trusted {
+            Cas {
+                anchors: ROOT,
+                intermediates: CA,
+            }
+        } else {
+            Cas {
+                anchors: &[],
+                intermediates: &[],
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "checks the chain a dozen times, minutes each under Miri, where adkos-tpm's tests check it"
+    )]
+    fn strict_takes_only_a_tpm_built_into_the_processor() {
+        let ek = include_bytes!("../../libs/tpm/src/genuine/vectors/ek.bin");
+        let point = include_bytes!("../../libs/tpm/src/genuine/vectors/ek-point.bin");
+        let proof =
+            |processor, mode| endorsement_proof(ek, point, (store(true), store(processor)), mode);
+        assert_eq!(proof(true, Mode::Strict), Ok(Proof::Proven));
+        assert_eq!(proof(false, Mode::Strict), Err(SEPARATE_CHIP));
+        assert_eq!(
+            verdict(true, Mode::Strict, proof(false, Mode::Strict)),
+            Err(SEPARATE_CHIP)
+        );
+        for mode in [Mode::NoIommu, Mode::UnprovenTpm] {
+            assert_eq!(proof(false, mode), Ok(Proof::Proven));
+        }
+        let untrusted = endorsement_proof(ek, point, (store(false), store(true)), Mode::Strict);
+        assert_eq!(untrusted, Err("certificate untrusted"));
+        let report = |processor| chain_report_against(ek, (store(true), store(processor))).0;
+        assert_eq!(report(true), "proven");
+        assert_eq!(report(false), SEPARATE_CHIP);
     }
 
     #[test]
