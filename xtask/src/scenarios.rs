@@ -145,6 +145,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "keeps_late_dma_out_of_new_memory_without_an_iommu",
+        keeps_late_dma_out_of_new_memory_without_an_iommu,
+    ),
+    (
         "keeps_no_registers_in_the_entry_pages",
         keeps_no_registers_in_the_entry_pages,
     ),
@@ -3700,6 +3704,34 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     session.expect("shell ready, type help")?;
     session.reject("dma refused")?;
     Ok(())
+}
+
+/// A driver that dies while its network card can still write to its memory,
+/// on a machine without an IOMMU to hold the card back, is started again. A
+/// packet sent before the new driver resets the card lands in no memory given
+/// out since, and one sent after lands where the new driver asked.
+fn keeps_late_dma_out_of_new_memory_without_an_iommu(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let network = TcpListener::bind("127.0.0.1:0")?;
+    let connect = format!("socket,id=late,connect={}", network.local_addr()?).leak();
+    let mut session = Machine::new(esp.to_path_buf())
+        .iommu(None)
+        .option("-netdev", connect)
+        .option("-device", "rtl8139,netdev=late,romfile=")
+        .boot()?;
+    session.sees("adkos: process 6 restarted 1 of 3")?;
+    let (mut card, _) = network.accept()?;
+    let mut packet = u32::to_be_bytes(60).to_vec();
+    packet.resize(64, 0xff);
+    for ready in ["a late packet", "a new packet"] {
+        session.sees(&format!("adkos: process 6 says ready for {ready}"))?;
+        card.write_all(&packet)?;
+    }
+    let landed = session.sees("adkos: process 6 says late dma ")?;
+    if !landed.ends_with("late dma held back, new dma ok") {
+        return Err(landed.into());
+    }
+    session.reject("panic")
 }
 
 /// In test mode the `nvme` driver only shows the IOMMU blocking its

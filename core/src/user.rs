@@ -337,11 +337,10 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
         loop {
             let (run, cleared) = run(id, image.bytes(), argument);
             adkos_kernel::wipe_stack::<RUN_STACK>();
-            let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
             let mut events = Events::borrow();
             let (restart, testing) = {
                 let mut system = SYSTEM.lock();
-                let restart = system.restart(id, killed);
+                let restart = system.restart(id, killed(&run));
                 events.gather(&mut system);
                 (restart, system.testing())
             };
@@ -470,17 +469,30 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
             "adkos: process {id} user root differs from its root"
         );
     }
-    if cleared {
-        (run.frames, run.released) = space.release(crate::free_frame);
+    let reachable = if !cleared {
+        Some("iommu could not clear its domain")
+    } else if killed(&run) && device.is_some_and(|pci| crate::iommu::leaves_free(&pci)) {
+        Some("no iommu holds its device back")
     } else {
+        None
+    };
+    if let Some(why) = reachable {
         (run.frames, _) = space.release(|_| {});
         let _guard = OUTPUT.lock();
         say!(
             Serial::console(),
-            "adkos: process {id} keeps its frames: iommu could not clear its domain"
+            "adkos: process {id} keeps its frames: {why}"
         );
+    } else {
+        (run.frames, run.released) = space.release(crate::free_frame);
     }
     (run, cleared)
+}
+
+/// Whether the run may be followed by another, which gets bus mastering back
+/// before it resets the device.
+const fn killed(run: &UserRun) -> bool {
+    matches!(run.outcome, Some(UserOutcome::Killed { .. }))
 }
 
 /// Maps a page at each end of one top-level entry, 512 GiB of address space,
