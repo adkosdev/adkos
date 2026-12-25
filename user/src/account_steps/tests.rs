@@ -331,10 +331,8 @@ fn one_account_at_a_time_is_unlocked() {
     assert_eq!(*users.ended.borrow(), [7]);
     assert_eq!((unlocked.of("ana"), unlocked.of("bob")), (None, Some(8)));
     for (grant, session) in [
-        (Some("~/notes"), Some(8)),
-        (Some("~"), None),
-        (Some("/net"), None),
-        (Some("/file/notes"), None),
+        (Some(Grant::Item("notes")), Some(8)),
+        (Some(Grant::Network), None),
         (None, None),
     ] {
         assert_eq!(unlocked.of_grant(grant), session, "{grant:?}");
@@ -350,7 +348,7 @@ fn one_account_at_a_time_is_unlocked() {
     assert_eq!(run(&mut unlocked, lock, &[]).seen, "locked bob\n");
     assert_eq!(*users.ended.borrow(), [7, 8]);
     assert_eq!(unlocked.of("bob"), None);
-    assert_eq!(unlocked.of_grant(Some("~/notes")), None);
+    assert_eq!(unlocked.of_grant(Some(Grant::Item("notes"))), None);
 }
 
 #[test]

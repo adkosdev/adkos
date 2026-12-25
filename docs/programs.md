@@ -5,7 +5,7 @@ A program is a `no_std` Rust binary on the `adkos` library, such as those in
 point with `adkos::entry!`. The shell starts it with two handles: `0`, the
 console, and `1`, a channel back to the shell. It can touch nothing else until
 the shell lends it something, and the person lends that by naming it in
-`run <program> [number] with <path>`.
+`run <program> [number] with <path>|net|~/<file>`.
 
 Launching is one call, `spawn` (a test program from the boot archive, only
 in test mode) or `load` (a signed
@@ -29,10 +29,10 @@ program can watch its own pressure with `adkos::pressure()`.
 | Call | What it does |
 |---|---|
 | `say!(...)` | writes a formatted line to the console |
-| `file::read()`, `file::write(bytes)` | read the first 3 KiB of, and replace, the file lent with `with /file/...` or `with ~/...` |
-| `file::map()` | a snapshot of a file lent from `/file` (up to 1 MiB), copied into shared memory of the program's own and read with `read_bytes`, with the file's size |
+| `file::read()`, `file::write(bytes)` | read the first 3 KiB of, and replace, the file lent with `with <path>` or `with ~/...` |
+| `file::map()` | a snapshot of a file lent by its path (up to 1 MiB), copied into shared memory of the program's own and read with `read_bytes`, with the file's size |
 | `file::read_at(offset)`, `file::write_at(offset, bytes)` | read up to 3 KiB from `offset`, or write any length there in 2 KiB pieces (not atomic across pieces); a file lent from `~` holds at most 256 bytes and must stay UTF-8 text without NUL bytes |
-| `Network::ask()` | asks for the network lent with `with /net`; refused otherwise |
+| `Network::ask()` | asks for the network lent with `with net`; refused otherwise |
 | `network.resolve(name)` | resolves a name through DNS |
 | `network.connect(address, port)` | opens a TCP stream, closed when dropped |
 | `stream.write_all(bytes)`, `stream.read_to_end()` | sends and receives on that stream |

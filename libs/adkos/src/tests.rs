@@ -264,7 +264,7 @@ fn every_network_fault_says_what_happened() {
         assert!(!texts[..index].contains(text), "{text} is said twice");
         assert!(text.is_ascii() && !text.contains('\n'), "{text}");
     }
-    assert!(explain(Fault::Failed(Failure::NotFound)).contains("/net/dns"));
+    assert!(explain(Fault::Failed(Failure::NotFound)).contains("set net dns server="));
 }
 
 #[test]

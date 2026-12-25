@@ -69,7 +69,7 @@ pub const fn explain(fault: Fault) -> &'static str {
             "the connection did not open in time: no route, no answer, or no connection left; check the address and port"
         }
         Fault::Failed(Failure::NotFound) => {
-            "the name has no address, or no DNS server is known; set /net/dns <address>:<port>"
+            "the name has no address, or no DNS server is known; type set net dns server=<address>:<port>"
         }
         Fault::Failed(Failure::TimedOut) => "nothing came back in time; try again",
         Fault::Failed(_) | Fault::Status(_) => {
