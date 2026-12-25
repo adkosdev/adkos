@@ -382,10 +382,11 @@ While `files` waits for its answer, `users` serves the shell, which asks
   old password's slot is dropped, since it needs the old secret. When the TPM
   still holds the boot counter, the volume is checked against it as on any
   boot, so an older copy of the disk is refused; a new or cleared TPM, or one
-  that lost its counter, defines a new one, and the volume adopts its value
-  (`adopt`). A counter that is there but cannot be read is left where it is
-  and fails the reseal, to be tried again on the next boot. `files` mounts the volume, records the adopted epoch, then
-  writes the header over the older copy of the header (`files replaced
+  that refuses the seal and lost its counter too, defines a new one, and the
+  volume adopts its value (`adopt`). A counter that is there but cannot be
+  read is left where it is and fails the reseal, to be tried again on the next
+  boot. `files` mounts the volume, records the adopted epoch, then writes
+  the header over the older copy of the header (`files replaced
   the volume header`), so a power loss before it leaves the old header,
   which is sealed again on the next boot; a header it cannot write refuses
   the disk for that boot. The shell prints `disk open and sealed again`. A
