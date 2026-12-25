@@ -48,6 +48,12 @@ Part of the [guarantees](../guarantees.md).
   `libs/report/src/tests.rs::only_a_driver_whose_stray_dma_was_blocked_is_crashed`,
   `scenario shows_every_check_in_selftest`,
   `scenario saves_the_report_without_an_iommu_in_test_mode`.
+- Test mode shows that the machine computes the cryptography of a disk's data
+  and keys right, over data and keys that are part of the code: known answers,
+  and a sealed volume in memory that does not open under another seal key and
+  never gives back altered data; signatures are not covered:
+  `user/src/vectors.rs::every_known_answer_and_the_sealed_volume_hold`,
+  `scenario shows_every_check_in_selftest`.
 - Apart from the `no-iommu` install mode ([Install modes](install-modes.md)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its

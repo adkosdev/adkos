@@ -16,7 +16,9 @@ use adkos_kernel::random::Pool;
 use adkos_kernel::{Use, UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
-use crate::arch::{self, AddressSpace, Arch, Caching, Context, Cpu, LARGE, MAX_CPUS, PAGE, Timer};
+use crate::arch::{
+    self, AddressSpace, Arch, Caching, Context, Cpu, LARGE, MAX_CPUS, PAGE, Paging, Timer,
+};
 use crate::console::Serial;
 use crate::scheduler::{self, UserThread};
 use crate::sync::{SpinLock, SpinLocks};
@@ -110,7 +112,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
-        crate::screen::release(physical, size, crate::arch::unmap_page);
+        crate::screen::release(physical, size, Arch::unmap_page);
         self.map_physical(physical, size, (false, Caching::WriteCombining))
     }
 

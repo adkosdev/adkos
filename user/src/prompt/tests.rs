@@ -2,6 +2,8 @@ use alloc::collections::VecDeque;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use adkos_shell::steps::Asks;
+
 use super::*;
 
 /// A person who types `lines`, one at each prompt, and what the console
@@ -10,6 +12,8 @@ use super::*;
 pub struct Person {
     lines: VecDeque<String>,
     pub seen: String,
+    /// The lines written to the log alone.
+    pub logged: String,
     /// For each line typed, whether it was echoed.
     pub shown: Vec<bool>,
     /// How many times the keys typed ahead were dropped.
@@ -44,6 +48,16 @@ impl Write for Person {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         self.seen.push_str(text);
         Ok(())
+    }
+}
+
+impl Asks for Person {
+    fn confirmed(&mut self, question: &str) -> Result<bool, fmt::Error> {
+        confirmed(question, self)
+    }
+
+    fn log(&mut self, line: fmt::Arguments<'_>) -> fmt::Result {
+        writeln!(self.logged, "{line}")
     }
 }
 

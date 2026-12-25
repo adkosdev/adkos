@@ -18,12 +18,8 @@ fn each_line_reaches_its_own_step() {
         |asked| matches!(asked, Asked::User(user) if user.request.action == Account::Unlock),
     );
     reaches(
-        "do /user/ana unlock",
-        |asked| matches!(asked, Asked::OldUser(user, Some(_)) if user.name == "ana"),
-    );
-    reaches(
-        "get /user/ana/note",
-        |asked| matches!(asked, Asked::OldUser(user, None) if user.action == Account::Get),
+        "get ~/note",
+        |asked| matches!(asked, Asked::Home(request) if request.item == "note"),
     );
     reaches("do /net/tcp/10.0.2.2:7 send hello", |asked| {
         *asked == Asked::Send((Host::Address([10, 0, 2, 2]), 7), "hello")
@@ -69,14 +65,12 @@ fn a_line_that_does_not_follow_its_step_is_refused_there() {
     for line in ["unlock user", "run user", "install user"] {
         refused(line, |why| matches!(why, Refused::User(_)));
     }
-    for line in ["run /user/ana/x", "help /user/ana"] {
-        refused(line, |why| {
-            *why == Refused::Form(Error::BadArguments, "/user/")
-        });
+    for line in ["get ~", "new ~/note text=words", "set ~/note words"] {
+        refused(line, |why| matches!(why, Refused::Home(_)));
     }
-    refused("get /user/", |why| {
-        *why == Refused::Form(Error::BadArguments, "/user/")
-    });
+    for line in ["ls ~", "cp ~/note a.txt", "cd ~/docs"] {
+        refused(line, |why| *why == Refused::File(files::Refused::Home));
+    }
     refused("do nothing", |why| {
         *why == Refused::Form(Error::BadArguments, "/net/tcp/")
     });

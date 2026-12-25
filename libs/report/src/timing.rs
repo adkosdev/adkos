@@ -38,6 +38,7 @@ pub const TIMING_KEYS: &[&str] = &[
     "syscall-ns",
     "unlock-ns",
     "xhci-restart-ms",
+    "xts-4k-ns",
     "ipc-rtt-ns",
     "ipc-busy-rtt-ns",
     "ipc-ping-entries",

@@ -87,7 +87,7 @@ fn removing_is_destructive_on_a_file_and_irreversible_on_a_user() {
     assert_eq!(level(&FILES, "ls [path]"), Some(Level::Normal));
     let all = Help::All.to_string();
     assert!(all.contains("  cp <from> <to>: copies a file, or what a * pattern matches (destructive when it replaces a file)\n"));
-    assert!(all.contains("  rm /user/<name>/<item>: erases an item; asks first (destructive)\n"));
+    assert!(all.contains("  rm ~/<name>: erases it (destructive)\n"));
 }
 
 #[test]
@@ -112,6 +112,6 @@ fn a_line_off_its_form_is_shown_every_form_of_its_kind() {
         found("install disk"),
         ["install disk <name> [--dry] [--no-iommu]"]
     );
-    assert_eq!(found("/user/").len(), 4);
+    assert_eq!(found("~/").len(), 3);
     assert!(found("/net/tcp/")[0].starts_with("do /net/tcp/"));
 }
