@@ -16,7 +16,7 @@ use adkos_kernel::random::Pool;
 use adkos_kernel::{Use, UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
-use crate::arch::{self, AddressSpace, Arch, Caching, Cpu, LARGE, MAX_CPUS, PAGE, Timer};
+use crate::arch::{self, AddressSpace, Arch, Caching, Context, Cpu, LARGE, MAX_CPUS, PAGE, Timer};
 use crate::console::Serial;
 use crate::scheduler::{self, UserThread};
 use crate::sync::{SpinLock, SpinLocks};
@@ -630,7 +630,7 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
     arch::set_root(Some(roots));
     if let Some(user) = scheduler::user() {
         // SAFETY: interrupts are disabled, the process root is loaded and the thread's user state outlives user mode.
-        unsafe { arch::enter_user(&raw mut (*user).kernel_stack, entry, stack, argument) };
+        unsafe { Arch::enter_user(&raw mut (*user).kernel_stack, entry, stack, argument) };
         #[cfg(kasan)]
         crate::kasan::forget_dead_frames();
     }
@@ -643,7 +643,7 @@ fn leave(user: *mut UserThread, outcome: UserOutcome) -> ! {
     // SAFETY: the session and saved kernel stack belong to the thread that entered user mode, which is the one running here.
     unsafe {
         (*(*user).session.cast::<Session<'_>>()).outcome = Some(outcome);
-        arch::leave_user((*user).kernel_stack)
+        Arch::leave_user((*user).kernel_stack)
     }
 }
 
