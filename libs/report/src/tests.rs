@@ -1139,6 +1139,8 @@ fn a_forged_interrupt_counts_only_when_its_own_driver_says_it_was_blocked() {
     for unseen in ["no", "elsewhere", "yes?"] {
         assert!(proof(&said(17, unseen)).unwrap().starts_with("untested: "));
     }
+    let elsewhere = proof(&said(17, "elsewhere")).unwrap();
+    assert!(elsewhere.ends_with("another address was logged as blocked"));
     assert_eq!(proof(&said(26, "yes")), None);
     assert_eq!(
         proof("adkos: process 17 says xhci iommu blocked-dma=yes\n"),
