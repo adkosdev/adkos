@@ -131,6 +131,11 @@ pub fn install_disk(
     let confirmation = console.ask(&mut typed, true)?;
     match ask_install(installer, request, Some(confirmation), console) {
         Ok(()) => writeln!(console, "installed on {}", request.disk),
+        Err(Fault::Channel(_)) => writeln!(
+            console,
+            "error: the install service stopped answering; {} may be partly written, install again",
+            request.disk
+        ),
         Err(fault) => install_fault(fault, console),
     }
 }

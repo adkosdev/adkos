@@ -116,7 +116,10 @@ fn a_disk_is_erased_only_with_what_the_person_types_after_seeing_it() {
         ("", "Fast", "its model as ls disk shows it"),
         ("", "", "its name"),
     ] {
-        let machine = machine(&[disk("sata0", "Z", ""), disk("nvme0", serial, model)]);
+        let machine = machine(&[
+            disk("sata0", "Z", "").with_sectors(20),
+            disk("nvme0", serial, model),
+        ]);
         let person = run(&machine, &wanted(InstallMode::Strict), &["typed"]);
         assert_eq!(
             person.seen,
@@ -223,6 +226,24 @@ fn a_step_that_fails_stops_the_install_and_says_why() {
         assert!(!person.seen.contains("installed on"), "{}", person.seen);
         assert_eq!(machine.calls.borrow().len(), calls);
     }
+}
+
+#[test]
+fn an_install_cut_short_says_the_disk_may_be_partly_written() {
+    let mut machine = machine(&[disk("nvme0", "A1B2", "")]);
+    machine.faults[2] = Some(Fault::Channel(Error::NoMemory));
+    let person = run(&machine, &wanted(InstallMode::Strict), &["A1B2"]);
+    let partly = "error: the install service stopped answering; nvme0 may be partly written, install again\n";
+    assert!(person.seen.ends_with(partly), "{}", person.seen);
+}
+
+#[test]
+fn a_console_lost_at_the_question_installs_nothing() {
+    let machine = machine(&[disk("nvme0", "A1B2", "")]);
+    let mut person = Person::default();
+    let installed = install_disk(&machine, &wanted(InstallMode::Strict), &mut person);
+    assert_eq!(installed, Err(fmt::Error));
+    assert_eq!(machine.calls.borrow().len(), 2);
 }
 
 #[test]
