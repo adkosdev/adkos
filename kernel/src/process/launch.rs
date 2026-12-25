@@ -140,7 +140,7 @@ impl<L: Locks> System<L> {
             .saturating_sub(2) as u64;
         let quota = Quota {
             pages: if asked.pages == 0 {
-                remaining.min(free)
+                (remaining / LAUNCH_SHARE).min(free)
             } else {
                 asked.pages
             },
