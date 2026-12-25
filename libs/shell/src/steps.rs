@@ -10,10 +10,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
+use crate::Escaped;
 use crate::danger::{Care, Go, Level, decide};
 use crate::files::{Action, MAX_PATH, Place, Request, resolve};
 use crate::grammar::Save;
-use crate::{Command, Escaped, Verb};
 
 /// The most entries of one directory the shell reads, for `ls` and `cd`.
 const MAX_LISTED: u32 = 4096;
@@ -81,23 +81,6 @@ pub trait Asks: Write {
 pub trait Person<F>: Asks {
     /// Says why the files service did not do what was asked.
     fn fault(&mut self, fault: F) -> fmt::Result;
-}
-
-/// What a file command answers: the records of a listing or the bytes of a file.
-pub fn answer<S: Files>(store: &S, command: &Command<'_>, path: &str) -> Result<String, S::Fault> {
-    let mut records = String::new();
-    match command.verb {
-        Verb::Help | Verb::Ls => records = listing(store, path)?,
-        Verb::Get => {
-            let bytes = store.read(path)?;
-            records = String::from_utf8(bytes).unwrap_or_default();
-        }
-        Verb::New => store.make(path, command.directory())?,
-        Verb::Set => store.set(path, command.text().as_bytes())?,
-        Verb::Remove => store.remove(path)?,
-        Verb::Move => store.rename(path, command.text())?,
-    }
-    Ok(records)
 }
 
 /// The records of the entries of `path`, `name kind size`, or of the file

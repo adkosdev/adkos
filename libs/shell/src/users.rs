@@ -157,8 +157,8 @@ pub fn is_plain(name: &str) -> bool {
 }
 
 /// Writes what may be shown of `text`, a line on a user: its first word,
-/// its second, the name when [`is_plain`] and a known word after it, and
-/// nothing else.
+/// and when the second may be `user`, also that one, the name when
+/// [`is_plain`] and a known word after it, and nothing else.
 ///
 /// # Errors
 ///
@@ -167,6 +167,9 @@ pub fn write_shown(text: &str, out: &mut impl fmt::Write) -> fmt::Result {
     let mut words = text.split_whitespace();
     let first = words.next().unwrap_or_default();
     let kind = words.next().unwrap_or_default();
+    if !may_be_user(kind) {
+        return out.write_str(first);
+    }
     write!(out, "{first} {kind}")?;
     let Some(name) = words.next().filter(|name| is_plain(name)) else {
         return Ok(());
@@ -178,9 +181,16 @@ pub fn write_shown(text: &str, out: &mut impl fmt::Write) -> fmt::Result {
     }
 }
 
+/// Whether `word` is `user`, or starts as it does and names no file.
+fn may_be_user(word: &str) -> bool {
+    word.starts_with("us") && !word.contains(['.', '/'])
+}
+
 /// Whether `text` is, or may be a mistyped, line on a user, whose echo
-/// [`write_shown`] writes: a verb on users or `ls` before `user`, or
-/// before a word that starts as `user` does and names no file.
+/// [`write_shown`] writes: any line with `user` as its second word, a verb
+/// on users or `ls` before a word that starts as `user` does, every `lock` and
+/// `unlock`, which act on nothing else, and a verb on users with `password`
+/// or `recovery` after a word that is no kind and no path.
 #[must_use]
 pub fn is_on_a_user(text: &str) -> bool {
     let mut words = text.split_whitespace();
@@ -188,9 +198,12 @@ pub fn is_on_a_user(text: &str) -> bool {
     let Some(second) = words.next() else {
         return false;
     };
-    let verb = first == "ls" || FORMS.iter().any(|&(verb, _, _)| verb == first);
+    let on_users = FORMS.iter().any(|&(verb, _, _)| verb == first);
+    let no_object = Kind::named(second).is_none() && !second.contains(['.', '/']);
     second == Kind::User.word()
-        || (verb && second.starts_with("us") && !second.contains(['.', '/']))
+        || matches!(first, "lock" | "unlock")
+        || ((on_users || first == "ls") && may_be_user(second))
+        || (on_users && no_object && words.any(|word| SHOWN.contains(&word)))
 }
 
 #[cfg(test)]

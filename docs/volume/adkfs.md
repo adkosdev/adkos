@@ -117,7 +117,7 @@ Block 0, encrypted like any other:
   inode is free. A handle to a file names both, so a handle kept from a
   deleted file never opens the file that took its place.
 - An inode has one name: there are no hard links.
-- There is no owner field: a file under `/user/<name>` belongs to the account
+- There is no owner field: a user's own file, `~/<name>`, belongs to the account
   whose key holds it ([escrow](../volume.md#escrow-for-an-organization)), and
   every other file to the system.
 
@@ -199,7 +199,7 @@ it was written with, as APFS does, so a clone never needs its source's key.
 - Lookups compare bytes, and the directory hash is over the bytes. Finding a
   name whatever its case or form is left to the program that asks, such as a
   file picker.
-- The names of `/user/<name>` are encrypted under the account key
+- The names below `~` are encrypted under the account key
   ([escrow](../volume.md#escrow-for-an-organization)). There the rule above and
   the 255-byte limit apply to the name in clear, once the account key opens it;
   the stored name is bytes, longer than the name in clear, with a larger
