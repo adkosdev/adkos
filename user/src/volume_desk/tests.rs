@@ -461,17 +461,45 @@ fn a_volume_out_of_step_with_the_boot_counter_is_not_opened() {
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_counter_that_is_gone_is_made_again_only_by_a_reseal() {
     let (world, recovery) = ready();
+    let lockout = world.chip.borrow().lockout;
     world.chip.borrow_mut().counter = None;
     let mut desk = world.boot();
-    assert_eq!(start(&mut desk, PASSWORD), Err("counter replaced"));
+    assert_eq!(start(&mut desk, WRONG_PASSWORD), Err(WRONG));
+    assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
+    assert_eq!(state(&mut desk), State::Locked);
+    assert!(!world.disk.serving.get());
+    assert!(reseal(&mut desk, &recovery, OTHER_PASSWORD).is_ok());
+    assert_eq!(unlock(&mut desk), Ok(()));
+    assert_eq!(world.disk.epoch.get(), world.chip.borrow().counter.unwrap());
+    world.chip.borrow_mut().lockout = None;
+    assert_eq!(opens(&world, OTHER_PASSWORD), Ok(()));
+    assert_eq!(world.chip.borrow().lockout, lockout);
 
+    world.chip.borrow_mut().counter = None;
     let (writer, _) = world.chip.borrow_mut().index.take().unwrap();
     let mut desk = world.boot();
-    assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
-    assert!(reseal(&mut desk, &recovery, OTHER_PASSWORD).is_ok());
+    assert_eq!(start(&mut desk, OTHER_PASSWORD), Err("reseal"));
+    assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
     assert!(world.chip.borrow().counter.is_some());
     assert_ne!(world.chip.borrow().index.as_ref().unwrap().0, writer);
-    assert_eq!(start(&mut world.boot(), OTHER_PASSWORD), Ok(()));
+    assert_eq!(opens(&world, PASSWORD), Err("tpm changed"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_missing_counter_is_not_replaced_when_the_disk_may_not_be_sealed_again() {
+    let (world, _) = ready();
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    world.chip.borrow_mut().counter = None;
+    world.fail("define_counter", "counter refused");
+    assert_eq!(opens(&world, PASSWORD), Err("counter replaced"));
+    assert_eq!(world.disk.refused.get(), 1);
+    world.mend();
+
+    world.kernel.enforced.set(Some((1, 1)));
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("counter replaced"));
+    assert_eq!(state(&mut desk), State::Failed);
 }
 
 #[test]

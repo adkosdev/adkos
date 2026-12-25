@@ -113,7 +113,7 @@ struct Locked {
     /// The seal of the disk prompt's slot (see [`sealing::kept`]).
     sealed: Vec<u8>,
     /// Whether the recovery code may seal the disk again: the TPM refuses
-    /// the secret as changed, and this boot is the one the header records
+    /// the secret as changed or lost the boot counter, and this boot is the one the header records
     /// or the first after enrolment (see [`VolumeDesk::reseal`]).
     resealable: bool,
     /// The machine secret, or why the TPM did not release it; [`PENDING`]
@@ -593,12 +593,12 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         Ok(NewSecret { factor, random })
     }
 
-    /// Makes `header`, of the volume with `key`, the one of a new machine
-    /// secret: its `seal`, a single password slot for the disk `secret` with
+    /// Makes `header`, of the volume with `key`, the one of a machine
+    /// secret sealed again: its `seal`, a single password slot for the disk `secret` with
     /// the machine secret (with the TPM when there is one) and, with a TPM,
     /// the record of this boot and the Secure Boot key that writes the
-    /// release index the seal requires. What the old machine secret kept, the
-    /// other password slots and the TPM's lockout auth, is dropped.
+    /// release index the seal requires. The other password slots are dropped,
+    /// and so is the TPM's lockout auth when another machine secret kept it.
     fn fill_header(
         &mut self,
         header: &mut Header,
@@ -607,12 +607,16 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         seal: &Seal,
     ) -> Result<(), Failure> {
         header.remove_password_slots();
+        let lockout = header
+            .record(RecordKind::LockoutAuth, 0)
+            .filter(|_| header.lockout_auth(&seal.machine).is_some())
+            .map(Vec::from);
         let blob = &seal.sealed.blob;
         let profile = sealing::profile(blob).and_then(|profile| profile.encode());
         let writer = seal.writer.as_ref();
         let mode = (seal.mode != Mode::Strict).then(|| alloc::vec![seal.mode.value()]);
         for (kind, body) in [
-            (RecordKind::LockoutAuth, None),
+            (RecordKind::LockoutAuth, lockout),
             (RecordKind::TpmProfile, profile),
             (RecordKind::Boot, self.boot_record(blob)?),
             (RecordKind::Writer, writer.map(|writer| writer.name.clone())),
@@ -651,11 +655,12 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     }
 
     /// Opens a locked disk whose TPM changed with its recovery `code`, seals
-    /// a new machine secret and answers `files` with the volume key and a
+    /// a new machine secret, or the one a TPM that only lost the boot counter
+    /// released, and answers `files` with the volume key and a
     /// header whose disk secret is `password`, or a new server secret when it
     /// is empty, which it answers (the shell never sends an empty one; it is
     /// kept for the advanced install). The slot for the old disk secret is
-    /// dropped: it needs the old machine secret.
+    /// dropped: its seal is replaced.
     ///
     /// Only the boot the header records, which its MAC under the volume key
     /// covers, seals again: a new or cleared TPM in the same machine. A new
@@ -692,10 +697,17 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             return Err(release::NEWER_SEEN);
         }
         self.derive_keys(&opened.header, opened.key.expose());
-        let resealed = match self.resealed_volume(&opened, &locked.stored, server, password) {
+        let Locked {
+            request,
+            stored,
+            machine,
+            ..
+        } = locked;
+        let resealed = self.resealed_volume(&opened, &stored, machine.ok(), server, password);
+        let resealed = match resealed {
             Ok(resealed) => resealed,
             Err(failure) => {
-                answers::refuse(&self.desk.files, &locked.request);
+                answers::refuse(&self.desk.files, &request);
                 return self.fail(failure);
             }
         };
@@ -704,7 +716,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             .with_epoch(resealed.epoch)
             .with_adopt(resealed.adopt);
         let stored = Some(&resealed.stored);
-        let answered = answers::answer_open(&self.desk.files, &locked.request, response, stored)
+        let answered = answers::answer_open(&self.desk.files, &request, response, stored)
             .and_then(|()| self.answer_advance(false))
             .and_then(|_| self.desk.files.serving());
         if let Err(failure) = answered {
@@ -757,8 +769,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         })
     }
 
-    /// A new machine secret and the header of the volume `opened` sealed to
-    /// it, to replace the one `stored`, with its recovery slot and `password`
+    /// The machine secret the TPM `released`, so that every account keeps its
+    /// binding, or else a new one, and the header of the volume `opened` sealed
+    /// to it, to replace the one `stored`, with its recovery slot and `password`
     /// or a new server secret, and the boot counter: the one the TPM holds, or
     /// a new one the volume adopts. The seal keeps the release index the old
     /// seal's writer writes, and so the Secure Boot key in the volume, while this TPM
@@ -767,6 +780,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         &mut self,
         opened: &Opened,
         stored: &Stored,
+        released: Option<MachineSecret>,
         server: bool,
         password: &str,
     ) -> Result<Resealed, Failure> {
@@ -774,7 +788,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let pin = secret.as_ref().map_or(password, |secret| secret.expose());
         let typed = self.new_secret(pin.as_bytes())?;
         let auth = typed.factor.auth();
-        let machine = self.new_machine_secret()?;
+        let machine = released.map_or_else(|| self.new_machine_secret(), Ok)?;
         let record = |kind| opened.header.record(kind, 0).ok_or("tampered");
         let old = OldSeal {
             sealed: &opened.sealed,
@@ -961,13 +975,25 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// volume. A disk opened by the recovery code while the
     /// TPM does not release the secret, but cannot be sealed again (see
     /// [`Locked::resealable`]), is not checked against the counter, and its
-    /// accounts stay unavailable.
-    fn open_volume(&mut self, locked: Locked, unlocked: &Unlocked) -> Result<Answer, Failure> {
+    /// accounts stay unavailable. A TPM that releases the secret but lost the
+    /// counter answers `reseal`, and the disk stays locked until the recovery
+    /// code seals it again with a new counter.
+    fn open_volume(&mut self, mut locked: Locked, unlocked: &Unlocked) -> Result<Answer, Failure> {
         let key = unlocked.key.expose();
         let copies = locked.stored.read()?;
         let proved = copies.prove_ready(key).ok_or("tampered")?;
         self.derive_keys(proved.header(), key);
         let older = self.older_than_seen(proved.header());
+        let epoch = match (&mut self.tpm, &locked.machine, &self.pinned) {
+            (Some(tpm), Ok(_), Some(pinned)) => tpm.epoch(pinned),
+            (Some(_), Ok(_), None) => Err("counter unreadable"),
+            _ => Ok(0),
+        };
+        if epoch.is_err() && !older && self.may_replace_counter(copies.claims()) {
+            locked.resealable = true;
+            self.disk = Disk::Locked(locked);
+            return Err("reseal");
+        }
         let raised = if older {
             Ok(None)
         } else {
@@ -975,11 +1001,6 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         };
         self.release_lags = raised.is_err();
         let raised = raised.ok().flatten();
-        let epoch = match (&mut self.tpm, &locked.machine, &self.pinned) {
-            (Some(tpm), Ok(_), Some(pinned)) => tpm.epoch(pinned),
-            (Some(_), Ok(_), None) => Err("counter unreadable"),
-            _ => Ok(0),
-        };
         let checked = !matches!(epoch, Ok(0)) || self.tpm.is_none();
         let repaired = || {
             proved
@@ -1032,6 +1053,17 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         self.raise = raise;
         self.finish(Disk::Open(header), machine);
         Ok(Answer::Done)
+    }
+
+    /// Whether the boot counter, which could not be read, holds no value and
+    /// this boot may seal the disk again, by what its header `claims`: the
+    /// reseal then makes a new counter (see [`counter_for_reseal`]). One that
+    /// is there but fails is left for the next boot.
+    fn may_replace_counter(&mut self, claims: Claims<'_>) -> bool {
+        self.tpm
+            .as_mut()
+            .is_some_and(|tpm| tpm.define_counter() == Ok(true))
+            && self.may_reseal_as(claims)
     }
 
     /// Leaves the disk closed for good after `failure`.

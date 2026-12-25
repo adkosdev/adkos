@@ -4731,7 +4731,7 @@ const NO_IOMMU_WARNING: &str =
 const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM need not \
 prove it is genuine, so a device on its bus could read the disk's secret or block its writes";
 /// What the shell asks when the TPM changed and the disk can be sealed again.
-const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user then needs their recovery key";
+const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user may then need their recovery key";
 
 /// What the shell asks when the disk is locked.
 const LOCKED_PROMPT: &str = "adkos: process 9 says disk locked: type its password or recovery code";

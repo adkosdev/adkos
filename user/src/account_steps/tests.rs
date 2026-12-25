@@ -539,7 +539,7 @@ fn a_changed_tpm_takes_the_recovery_code_and_a_new_password() {
         "pass", "code", "", "", "pass", "code", "new", "now", "pass", "code", "new", "new",
     ];
     let person = open(&users, &typed);
-    let asked = "disk locked: type its password or recovery code\ntpm changed: type the disk recovery code; each user then needs their recovery key\nnew disk password:\ntype it again:\n";
+    let asked = "disk locked: type its password or recovery code\ntpm changed: type the disk recovery code; each user may then need their recovery key\nnew disk password:\ntype it again:\n";
     assert_eq!(
         person.seen,
         format!(

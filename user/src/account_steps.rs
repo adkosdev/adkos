@@ -399,7 +399,7 @@ impl<U: Users> Unlocked<U> {
         let code = ask_secret(
             console,
             format_args!(
-                "tpm changed: type the disk recovery code; each user then needs their recovery key"
+                "tpm changed: type the disk recovery code; each user may then need their recovery key"
             ),
             &mut code,
         )?;
