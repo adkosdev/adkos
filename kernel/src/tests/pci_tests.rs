@@ -81,6 +81,14 @@ fn enumerate_lists_functions_and_only_probes_multifunction_devices() {
 }
 
 #[test]
+fn refusing_dma_clears_only_bus_mastering_and_decoding() {
+    let pci = function(1, 2, 3);
+    let mut platform = config_space(&[(pci, 0x04, 0x0547, 0)]);
+    pci::refuse_dma(&mut platform, &pci);
+    assert_eq!(platform.config[&at(&pci, 0x04)], 0x0540);
+}
+
+#[test]
 fn bus_master_sets_or_clears_only_its_bit() {
     let pci = function(1, 2, 3);
     for (on, before, written) in [
