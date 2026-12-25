@@ -1,7 +1,7 @@
 //! How each guarantee was checked on this boot: by an attack the base
 //! stopped (`attack`), by a computation over real data (`computed`), only by
-//! reading what the kernel set (`read`), or not at all (`untested`), each
-//! with what it covers, so that a report never claims more than it showed.
+//! reading what the kernel set (`read`), or not at all (`untested`), or that
+//! the guarantee did not hold (`failed`), each with what it covers, so that a report never claims more than it showed.
 //!
 //! Attack: none, formats values the system measured itself into the test-mode
 //! report
@@ -13,15 +13,16 @@ use alloc::vec::Vec;
 use crate::devices::is_address;
 
 /// The keys of the proofs section.
-pub const PROOF_KEYS: &[&str] = &["memory", "dma", "boot-log", "interrupts", "cpu"];
+pub const PROOF_KEYS: &[&str] = &["memory", "dma", "boot-log", "interrupts", "cpu", "restart"];
 
 /// The kernel's lines for the checks that attack memory isolation.
 const MEMORY_CHECKS: &[&str] = &["adkos: check page-tables ok", "adkos: check user-mode ok"];
 
-/// How each guarantee was checked, from the boot `log` and the TPM section's
-/// `tpm` fields.
+/// How each guarantee was checked, from the boot `log`, the TPM section's
+/// `tpm` fields and how the crash of a driver went (`restart`, see
+/// [`crash()`](crate::crash())).
 #[must_use]
-pub fn proofs(log: &str, tpm: &[(&str, String)]) -> Vec<(&'static str, String)> {
+pub fn proofs(log: &str, tpm: &[(&str, String)], restart: &str) -> Vec<(&'static str, String)> {
     Vec::from([
         ("memory", memory(log)),
         ("dma", dma(log)),
@@ -34,6 +35,7 @@ pub fn proofs(log: &str, tpm: &[(&str, String)]) -> Vec<(&'static str, String)> 
             "cpu",
             String::from("read: protections as the kernel set them, leaks not tested"),
         ),
+        ("restart", String::from(restart)),
     ])
 }
 
@@ -93,7 +95,7 @@ fn dma(log: &str) -> String {
 
 /// What the driver whose lines start with `said` saw of its stray DMA: the
 /// value of `blocked-dma=` on its first `iommu` line.
-fn blocked_dma<'a>(log: &'a str, said: &str) -> Option<&'a str> {
+pub(crate) fn blocked_dma<'a>(log: &'a str, said: &str) -> Option<&'a str> {
     log.lines()
         .filter_map(|line| line.strip_prefix(said)?.strip_prefix("iommu "))
         .find_map(|rest| {
@@ -103,21 +105,26 @@ fn blocked_dma<'a>(log: &'a str, said: &str) -> Option<&'a str> {
 }
 
 /// Each device driver's kind and line prefix, `adkos: process <id> says
-/// <kind> `, from the kernel's `adkos: driver <kind> for <address>
-/// process=<id>` lines.
+/// <kind> `.
 fn drivers(log: &str) -> Vec<(&str, String)> {
-    log.lines()
-        .filter_map(|line| {
-            let rest = line.strip_prefix("adkos: driver ")?;
-            let (kind, rest) = rest.split_once(" for ")?;
-            let (address, rest) = rest.split_once(' ')?;
-            let process = rest
-                .split(' ')
-                .find_map(|word| word.strip_prefix("process="))?;
-            let named = !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_lowercase());
-            (named && is_address(address)).then_some((kind, crate::said_by(process, kind)?))
-        })
+    started(log)
+        .filter_map(|(kind, process)| Some((kind, crate::said_by(process, kind)?)))
         .collect()
+}
+
+/// Each device driver's kind and process id, from the kernel's
+/// `adkos: driver <kind> for <address> process=<id>` lines.
+pub(crate) fn started(log: &str) -> impl Iterator<Item = (&str, &str)> {
+    log.lines().filter_map(|line| {
+        let rest = line.strip_prefix("adkos: driver ")?;
+        let (kind, rest) = rest.split_once(" for ")?;
+        let (address, rest) = rest.split_once(' ')?;
+        let process = rest
+            .split(' ')
+            .find_map(|word| word.strip_prefix("process="))?;
+        let named = !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_lowercase());
+        (named && is_address(address)).then_some((kind, process))
+    })
 }
 
 /// Whether the TPM event log replayed to the PCRs the TPM holds.

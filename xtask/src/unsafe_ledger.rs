@@ -62,12 +62,13 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ("core/src/screen.rs", 1, BOOTS),
     ("core/src/sync/lock.rs", 3, CPUS),
     ("core/src/user.rs", 5, PROGRAMS),
+    ("core/src/arch/traits.rs", 4, PROGRAMS),
     (
         "core/src/arch/x86_64/apic.rs",
         6,
         "scenario uses_x2apic_when_the_cpu_has_it",
     ),
-    ("core/src/arch/x86_64/context.rs", 4, PROGRAMS),
+    ("core/src/arch/x86_64/context.rs", 10, PROGRAMS),
     ("core/src/arch/x86_64/entry.rs", 2, PROGRAMS),
     (
         "core/src/arch/x86_64/gdt.rs",
@@ -108,10 +109,10 @@ const LEDGER: &[(&str, usize, &str)] = &[
         1,
         "scenario stays_idle_on_a_starved_host",
     ),
-    ("core/src/arch/x86_64/trampoline.rs", 4, CPUS),
+    ("core/src/arch/x86_64/trampoline.rs", 2, CPUS),
     (
         "core/src/arch/x86_64/user.rs",
-        22,
+        18,
         "scenario isolates_user_mode_with_smep_smap_and_umip",
     ),
     ("libs/adkos/src/arch/x86_64.rs", 3, PROGRAMS),

@@ -1,6 +1,7 @@
 //! Raises the fault its argument names, or with [`SPIN`] keeps its CPU in user
 //! mode until it is killed, or with [`FILL`] fills its memory with
-//! [`FILLED`] times that number, gives half back and ends, for the boot
+//! [`FILLED`] times that number, gives half back and ends, or with
+//! [`LATE_DMA`] dies while its device can still write to its memory, for the boot
 //! scenarios.
 //!
 //! Attack: pending LF-9, test programs leave the release image
@@ -11,9 +12,9 @@
 
 extern crate alloc;
 
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 
-use adkos_user::Fault;
+use adkos_user::{Dma, Error, Fault, Registers, log, sleep};
 
 adkos_user::entry!(main);
 
@@ -23,6 +24,24 @@ const FILL: u64 = 6;
 const WORDS: usize = 1 << 15;
 /// Odd, so that no other number gives the same words.
 const FILLED: u64 = 0x9e37_79b9_7f4a_7c15;
+/// The handles of [`LATE_DMA`], those of any driver, and the registers of
+/// QEMU's `rtl8139` network card, which writes each packet it receives to the
+/// buffer whose address it holds.
+const LATE_DMA: u64 = 9;
+const REGISTERS: u64 = 0;
+const MEMORY: u64 = 1;
+const CONSOLE: u64 = 2;
+const BUFFER: usize = 0x30;
+const COMMAND: usize = 0x37;
+/// How many bytes of the buffer the card has filled.
+const FILLED_UP_TO: usize = 0x3a;
+const ACCEPT: usize = 0x44;
+const RESET: u8 = 1 << 4;
+const RECEIVE: u8 = 1 << 3;
+const BROADCASTS: u32 = 1 << 3;
+/// The pages the driver started again takes, to be given the dead one's if
+/// the kernel freed it.
+const PAGES: usize = 12;
 
 fn main(start: u64) -> u64 {
     let number = adkos_user::number(start).unwrap_or(start);
@@ -43,8 +62,69 @@ fn main(start: u64) -> u64 {
             core::mem::forget(core::hint::black_box(kept));
             return 0;
         }
+        LATE_DMA => match late_dma() {
+            Ok(true) => Fault::WriteCode,
+            Ok(false) => return 0,
+            Err(_) => return 1,
+        },
         _ => return 1,
     };
     adkos_user::fault(kind);
     number
+}
+
+/// Has the card write packets to this program's memory and returns `true`,
+/// for it to die so. The program started again in its place finds the card
+/// still set, takes memory, waits for a packet and says whether the dead
+/// program's page was given out again or the packet landed in any page; then
+/// it resets the card, as a driver does, and checks that the next packet
+/// lands where it asked. It says when it is ready for each packet, and
+/// returns `false`.
+fn late_dma() -> Result<bool, Error> {
+    let mut card = Registers::map(REGISTERS)?;
+    let mut own = Dma::allocate(MEMORY, 1)?;
+    let old = u64::from(card.read(BUFFER));
+    if old == 0 {
+        receive(&mut card, &own)?;
+        return Ok(true);
+    }
+    let mut pages = Vec::new();
+    for _ in 0..PAGES {
+        pages.push(own);
+        own = Dma::allocate(MEMORY, 1)?;
+    }
+    log(CONSOLE, b"ready for a late packet");
+    wait_for_a_packet(&card);
+    let landed = |page: &Dma| page.word(0) != Some(0);
+    let late = pages
+        .iter()
+        .chain([&own])
+        .any(|page| page.physical() == old || landed(page));
+    card.write_byte(COMMAND, RESET);
+    receive(&mut card, &own)?;
+    log(CONSOLE, b"ready for a new packet");
+    wait_for_a_packet(&card);
+    log(
+        CONSOLE,
+        match (late, landed(&own)) {
+            (true, _) => b"late dma reached new memory",
+            (false, true) => b"late dma held back, new dma ok",
+            (false, false) => b"late dma held back, no new dma",
+        },
+    );
+    Ok(false)
+}
+
+fn receive(card: &mut Registers, page: &Dma) -> Result<(), Error> {
+    let address = u32::try_from(page.physical()).map_err(|_| Error::BadAddress)?;
+    card.write(BUFFER, address);
+    card.write_byte(COMMAND, RECEIVE);
+    card.write(ACCEPT, BROADCASTS);
+    Ok(())
+}
+
+fn wait_for_a_packet(card: &Registers) {
+    while card.read_u16(FILLED_UP_TO) == 0 {
+        sleep(1);
+    }
 }
