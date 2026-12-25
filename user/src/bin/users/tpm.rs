@@ -411,17 +411,15 @@ impl Tpm {
     }
 
     /// Checks the certificate of the endorsement key `key` against the
-    /// manufacturers' CAs, with the code `mode` allows, when the TPM may be
-    /// a chip of its own.
+    /// manufacturers' CAs as `mode` asks ([`tpm::endorsement_proof`]), when
+    /// the TPM may be a chip of its own.
     fn check_endorsement(&mut self, key: &adkos_tpm::Primary, mode: Mode) -> Result<(), Failure> {
         if !self.may_be_a_chip {
             return Ok(());
         }
-        let shown = tpm::read_certificate(|command| self.call(command))?.and_then(|der| {
-            let checks = tpm::certificate_checks(mode);
-            genuine::check(&der, &key.point, manufacturers::CAS, &[], checks)
-                .map_err(tpm::refusal_reason)
-        });
+        let stores = (manufacturers::CAS, manufacturers::PROCESSOR_CAS);
+        let shown = tpm::read_certificate(|command| self.call(command))?
+            .and_then(|der| tpm::endorsement_proof(&der, &key.point, stores, mode));
         self.judge(mode, shown)
     }
 
@@ -1063,35 +1061,43 @@ impl Tpm {
         })
     }
 
-    /// Defines the boot counter if it is missing and moves it on once, so
-    /// it holds a value; answers that value and whether it was missing.
-    pub(super) fn create_counter(&mut self, pinned: &Pinned) -> Result<(u64, bool), Failure> {
-        let was_missing = match adkos_tpm::done(&self.call(&adkos_tpm::define_counter())?) {
-            Ok(()) => true,
-            Err(adkos_tpm::DEFINED) => false,
-            Err(_) => return Err("counter refused"),
-        };
-        Ok((self.advance(pinned)?, was_missing))
+    /// Defines the boot counter if it is missing; whether it holds no value
+    /// yet, as when it was missing or the power went before it was moved on.
+    pub(super) fn define_counter(&mut self) -> Result<bool, Failure> {
+        match adkos_tpm::done(&self.call(&adkos_tpm::define_counter())?) {
+            Ok(()) => Ok(true),
+            Err(adkos_tpm::DEFINED) => {
+                let public = self.call(&adkos_tpm::read_counter_public())?;
+                adkos_tpm::counter_is_new(&public).map_err(|_| "counter unreadable")
+            }
+            Err(_) => Err("counter refused"),
+        }
     }
 
     /// The boot counter for a volume sealed again, and whether the volume
     /// adopts its value: a counter of a TPM that `is_new` to the volume says
     /// nothing about it, not even one a setup cut short left there, and on
-    /// the volume's own TPM only a counter that is gone is made again.
+    /// the volume's own TPM only a counter that is gone is made again. One that
+    /// is there but cannot be read is not moved on: the volume would not follow
+    /// it, and would be out of step on every boot after.
     pub(super) fn counter_for_reseal(
         &mut self,
         pinned: &Pinned,
         is_new: bool,
     ) -> Result<(u64, bool), Failure> {
         if is_new {
-            return Ok((self.create_counter(pinned)?.0, true));
+            self.define_counter()?;
+        } else {
+            match self.epoch(pinned) {
+                Ok(epoch) => return Ok((epoch, false)),
+                Err(failure) => {
+                    if !self.define_counter()? {
+                        return Err(failure);
+                    }
+                }
+            }
         }
-        self.epoch(pinned)
-            .map(|epoch| (epoch, false))
-            .or_else(|failure| match self.create_counter(pinned)? {
-                (epoch, true) => Ok((epoch, true)),
-                (_, false) => Err(failure),
-            })
+        Ok((self.advance(pinned)?, true))
     }
 
     /// Refuses an index that someone else defined in place of the counter.

@@ -31,6 +31,8 @@ fn main(start: u64) -> u64 {
         2 => Fault::Privileged,
         3 => Fault::WriteCode,
         4 => Fault::ReadCounter,
+        7 => Fault::Vector,
+        8 => Fault::FloatingPoint,
         SPIN => loop {
             core::hint::spin_loop();
         },

@@ -87,6 +87,7 @@
 39 adkos-kernel process::tests::a_channel_end_keeps_no_room_for_waiters_that_left
 480 adkos-kernel process::tests::a_process_maps_and_unmaps_shared_memory_without_end
 50 adkos-kernel process::tests::an_exit_collects_exactly_the_channels_no_survivor_reaches
+101 adkos-kernel process::tests::extreme::a_sender_with_an_unbounded_quota_still_queues_only_the_channel_depth
 128 adkos-kernel process::tests::quotas::ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room
 36 adkos-kernel random::tests::a_counter_without_jitter_gives_no_layout_word
 63 adkos-kernel random::tests::layout_words_never_repeat_with_or_without_cpu_generators
