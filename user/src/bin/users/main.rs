@@ -342,9 +342,7 @@ impl Service {
         if let (true, Disk::Open(header)) = (lags, &self.disk) {
             release::warn_of_failed_raises(header);
         }
-        if let Some(key) = self.prepare_signing_key() {
-            self.stage_enrolment(&key);
-        }
+        self.certify_and_stage();
         if matches!(self.disk, Disk::Open(_)) {
             self.warn_of_secure_boot();
         }

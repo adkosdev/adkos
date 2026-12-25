@@ -58,6 +58,7 @@ examine_globs = [
     "user/src/install_steps.rs",
     "user/src/lending.rs",
     "user/src/net_steps.rs",
+    "user/src/own_key.rs",
     "user/src/prompt.rs",
     "user/src/run_steps.rs",
     "user/src/shell_loop.rs",
