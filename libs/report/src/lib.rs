@@ -24,6 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 mod cpu;
+mod crash;
 mod devices;
 mod display;
 mod evidence;
@@ -37,6 +38,7 @@ mod usb;
 mod verdict;
 
 pub use cpu::{CPU_KEYS, cpu};
+pub use crash::{CRASH_FOLLOWS, NOT_CRASHED, came_back, crash, crashable};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
 pub use evidence::{PROOF_KEYS, proofs};
@@ -378,7 +380,7 @@ pub const SLOWER_PERCENT: u64 = 25;
 impl Change<'_> {
     /// Whether the change is a regression: a check that was `ok` and no
     /// longer is, an install mode the verdict no longer allows, a guarantee
-    /// a boot proved that a later one left untested, more failed
+    /// a boot proved that a later one left untested, one that newly failed, more failed
     /// checks, or a time in milliseconds (a key
     /// ending in `-ms`) or the memory the base uses (`base-used-kib`) more
     /// than `SLOWER_PERCENT` larger.
@@ -390,11 +392,14 @@ impl Change<'_> {
             ("verdict", _, _) if self.key == "dma-refused" => self.before.is_none(),
             ("verdict", _, _) => self.before == Some("yes") && self.after == Some("no"),
             ("proofs", _, _) => {
-                self.after
-                    .is_some_and(|after| after.starts_with("untested"))
-                    && self
-                        .before
-                        .is_some_and(|before| !before.starts_with("untested"))
+                let starts =
+                    |value: Option<&str>, word| value.is_some_and(|value| value.starts_with(word));
+                let failed = |value| starts(value, "failed");
+                let shown = self.before.is_some()
+                    && !starts(self.before, "untested")
+                    && !failed(self.before);
+                failed(self.after) && !failed(self.before)
+                    || starts(self.after, "untested") && shown
             }
             ("totals", Some(before), Some(after)) if self.key == "failed" => after > before,
             (_, Some(before), Some(after))

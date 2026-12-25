@@ -98,7 +98,7 @@ mode for` lines, the first ones within 23 bytes, then a count of the rest;
 a comparison counts it as worse when it appears). A CPU without no-execute
 pages or whose microcode leaves the kernel open never gets a verdict: the loader or the kernel stops first. `selftest` also shows
 the verdict and the fixes on the screen. `[proofs]` says how this boot checked each guarantee, as
-`attack:`, `computed:`, `read:` or `untested:` followed by what it covers
+`attack:`, `computed:`, `read:`, `untested:` or `failed:` followed by what it covers
 (`adkos_report::proofs`): `memory` is an attack when the kernel's own
 `user-mode` check passed, as its `fault` programs try to read the kernel,
 run a privileged instruction, write their own code and read a performance
@@ -112,8 +112,10 @@ IOMMU block the DMA they were told to make outside their memory, as
 `boot-log` is computed when the TPM event log replays to the PCRs, and
 otherwise gives the `replay` or `event-log` value that stopped it;
 `interrupts` and `cpu` are only read, since no forged interrupt is sent and
-no speculative leak is tried. A comparison counts a guarantee a boot proved
-and a later one left untested as worse. `[cpu]` decodes the kernel's `adkos: processor` line
+no speculative leak is tried; `restart` is an attack when a USB driver
+crashed on purpose came back ([below](#a-driver-crashed-on-purpose)). A
+comparison counts a guarantee a boot proved and a later one left untested, or
+one that newly failed, as worse. `[cpu]` decodes the kernel's `adkos: processor` line
 (`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),
 `family`, `model`, `stepping` and `microcode` in hexadecimal, `features`
 (such as `x2apic`, `invariant-tsc`, `aes-ni`, `avx2`, `la57`),
@@ -159,6 +161,8 @@ counter; left out on an architecture without one): the counter's rate against th
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
 `syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
+how long the USB driver crashed on purpose took to serve its stick again,
+once (`xhci-restart-ms`, left out when none came back),
 and the key unwrap of an account unlock, timed 10 times in the same form
 (`unlock-ns`): Argon2id over a password at the cost a real account uses,
 then the unwrap, on a throwaway record `selftest` wraps itself, so no
@@ -302,6 +306,32 @@ SATA disk, and `proves_virtio_dma_blocked_in_test_mode` and
 whose DMA goes through the IOMMU (`block 2/2`, the ESP and the scratch disk)
 and around it.
 
+### A driver crashed on purpose
+
+Once the report is saved, `selftest` checks that a driver that crashes comes
+back alone. It sends the `xhci` that serves the stick `crash`
+(`adkos_user::driver::CRASH`) on the reports channel, which that driver
+serves only in test mode, and the driver reads the kernel's memory, so the
+kernel kills it, clears its DMA and starts it again as after any crash (the
+[supervisor](drivers.md#drivers-in-user-space)). The new `xhci` resets the
+controller, finds the stick and serves the same channel. `selftest` reads the
+log until the kernel says it restarted that process and the driver says it
+serves the zone again, 60 seconds at most, then opens the zone anew and looks
+for the first report there, and adds a second report, the same but for the
+`restart` proof, `xhci-restart-ms` and the log's new lines. `restart` is
+`attack:` when the driver came back, its stick gave the first report and no
+other process ended meanwhile, and `failed:` with what went wrong otherwise
+(`adkos_report::crash`). The first report says that a later one follows, so a
+machine whose driver does not come back still keeps it, and the console's
+summary says `failed:`.
+
+Only a driver that said `blocked-dma=yes` is crashed: while it is down the
+controller may still run, and only an IOMMU seen to block it keeps it from
+the memory the driver gave back. Without a stick, or without such a driver,
+`restart` is `untested:`. The other drivers are not crashed.
+
+### Reports on the stick
+
 The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`
 (`adkos_gpt::REPORTS`), the reports zone, which the tool that writes the
@@ -347,9 +377,10 @@ zone refuses the new one.
 
 The `shows_every_check_in_selftest` scenario boots with the option and a USB
 stick that has a reports zone, expects every check, a summary without
-failures, `report saved`, the summary on the console and then `shell ready`,
-checks that `files` and `users` never ran, and reads the report back from
-the stick's image with `adkos_report::parse`, expecting every header,
+failures, `report saved`, the USB driver crashed and back, a second report
+saved, the summary on the console and then `shell ready`,
+checks that `files` and `users` never ran, and reads both reports back from
+the stick's image, the second with `adkos_report::parse`, expecting every header,
 timing and memory key, every check passed and the log. It keeps the report as `target/reports/selftest.txt`, and
 `ci-full` uploads it as the artifact `selftest-report-<profile>`.
 

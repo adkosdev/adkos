@@ -14,6 +14,10 @@
 //! first controller that has one, and says whether it did. It writes the
 //! summary to the console between `adkos_report::BEGIN` and `END`, then
 //! tells the shell, which waits for it in test mode.
+//! Between the two it has the USB driver that serves the stick crash
+//! (`adkos_user::driver::CRASH`), once its IOMMU was seen to block its stray
+//! DMA, and adds a second report that says whether the kernel brought it
+//! back; the first stays when it did not.
 //!
 //! Attack: pending LF-9, test programs leave the release image
 #![no_std]
@@ -35,7 +39,7 @@ use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::report::{self, BootPcrs, Fault, Marks};
 use adkos_user::{ARCH, Error, MAX_MESSAGE, clock, entropy, log, read_record, screen, send, sleep};
-use adkos_user::{measure, tpm};
+use adkos_user::{driver, measure, tpm};
 
 adkos_user::entry!(main);
 
@@ -50,8 +54,11 @@ const FIELD: u64 = 0xffff;
 const TPM_SHIFT: u32 = 32;
 /// How long the log must stay unchanged before the report is saved.
 const QUIET: u64 = 3000;
-/// The longest the report waits for the log to go quiet.
+/// The longest the report waits for the log to go quiet, and a crashed
+/// driver to come back.
 const MOST: u64 = 60_000;
+/// How often the log is read for the crashed driver's return.
+const RETURN_POLL: u64 = 10;
 const GREEN: &str = "\x1b[32m";
 const RED: &str = "\x1b[31m";
 const PLAIN: &str = "\x1b[0m";
@@ -113,7 +120,9 @@ fn main(argument: u64) -> u64 {
     show(screen, "saving the report");
     let quiet = quiet_log();
     let described = quiet.as_deref().unwrap_or(&log);
-    let mut stick = reports.clone().find_map(stick);
+    let mut stick = reports
+        .enumerate()
+        .find_map(|(index, channel)| stick(index, channel));
     let marks = stick
         .as_mut()
         .zip(pcrs)
@@ -121,20 +130,38 @@ fn main(argument: u64) -> u64 {
     if let Some((_, [pcr4, pcr7])) = marks {
         tpm.extend([("pcr4", String::from(pcr4)), ("pcr7", String::from(pcr7))]);
     }
-    let summary = report::scrub(summary(described, &tally, time, tpm, &verdict).as_bytes());
-    let marks = marks.map(|(marks, _)| marks);
-    let saved = quiet
-        .map_err(|_| Saving::Log)
-        .and_then(|quiet| save(&summary, &quiet, shell, stick, marks.as_ref()));
-    let saved = match saved {
-        Ok(()) => "report saved",
-        Err(Saving::NoStick) => "report not saved: no stick with a reports zone",
-        Err(Saving::Report(Fault::Full)) => "report not saved: the reports zone is full",
-        Err(Saving::Report(Fault::TooLong)) => "report not saved: the log is too long",
-        Err(Saving::Report(Fault::Disk)) => "report not saved: the stick failed",
-        Err(Saving::Log) => "report not saved: the log could not be read",
+    let boot = Boot {
+        log: described,
+        tally: &tally,
+        time,
+        tpm,
+        verdict: &verdict,
+        measured: measure(),
     };
-    show(screen, saved);
+    let marks = marks.map(|(marks, _)| marks);
+    let crashing = stick
+        .as_ref()
+        .and_then(|stick| Some(((stick.index, stick.channel), stick.driver(described)?)));
+    let before = if crashing.is_some() {
+        adkos_report::CRASH_FOLLOWS
+    } else {
+        adkos_report::NOT_CRASHED
+    };
+    let mut summary = boot.summary(before, None);
+    let saved = match &quiet {
+        Ok(quiet) => save(&summary, quiet, shell, stick, marks.as_ref()),
+        Err(_) => Err(Saving::Log),
+    };
+    show(screen, outcome(&saved));
+    if let (Ok(()), Ok(quiet), Some((served, process))) = (saved, &quiet, crashing) {
+        show(screen, "crashing the USB driver to see it come back");
+        let crash = crash(served, process, quiet.len());
+        show(screen, &format!("restart {}", crash.proof));
+        summary = boot.summary(&crash.proof, crash.milliseconds);
+        let log = [&quiet[..], &crash.log].concat();
+        let saved = save(&summary, &log, shell, crash.stick, marks.as_ref());
+        show(screen, &format!("after the crash: {}", outcome(&saved)));
+    }
     print_summary(&summary);
     #[expect(
         clippy::let_underscore_must_use,
@@ -154,17 +181,91 @@ enum Saving {
     Report(Fault),
 }
 
-/// The summary of this boot: the header, each check, the totals, the
+/// How saving a report went, for the person at the screen.
+const fn outcome(saved: &Result<(), Saving>) -> &'static str {
+    match saved {
+        Ok(()) => "report saved",
+        Err(Saving::NoStick) => "report not saved: no stick with a reports zone",
+        Err(Saving::Report(Fault::Full)) => "report not saved: the reports zone is full",
+        Err(Saving::Report(Fault::TooLong)) => "report not saved: the log is too long",
+        Err(Saving::Report(Fault::Disk)) => "report not saved: the stick failed",
+        Err(Saving::Log) => "report not saved: the log could not be read",
+    }
+}
+
+/// What the crash of the USB driver showed.
+struct Crash {
+    /// The report's `restart` proof.
+    proof: String,
+    /// How long the driver took to serve its reports zone again.
+    milliseconds: Option<u64>,
+    /// The log from the crash on.
+    log: Vec<u8>,
+    /// The reports zone the driver serves again.
+    stick: Option<Stick>,
+}
+
+/// Has the USB driver that runs as `process`, the `index`th, and serves
+/// `channel` crash,
+/// waits until the log, `before` bytes long until then, says it serves its
+/// reports zone again, and reads there the report saved before. A driver
+/// that does not come back is never asked for the zone, which would wait
+/// for it for ever.
+fn crash((index, channel): (usize, u64), process: &str, before: usize) -> Crash {
+    let asked = clock();
+    let sent = send(channel, driver::CRASH, None).is_ok();
+    let since = || read_from(LOG, before).unwrap_or_default();
+    let back = |log: &[u8]| adkos_report::came_back(&String::from_utf8_lossy(log), process);
+    let mut log = since();
+    while sent && !back(&log) && clock().saturating_sub(asked) < MOST {
+        sleep(RETURN_POLL);
+        log = since();
+    }
+    let milliseconds = back(&log).then(|| clock().saturating_sub(asked));
+    let mut stick = milliseconds.and_then(|_| stick(index, channel));
+    let read_again = stick
+        .as_mut()
+        .is_some_and(|stick| matches!(report::record(stick, 0), Ok(Some(_))));
+    let log = since();
+    Crash {
+        proof: adkos_report::crash(&String::from_utf8_lossy(&log), process, read_again),
+        milliseconds,
+        log,
+        stick,
+    }
+}
+
+/// What the reports of this boot are written from.
+struct Boot<'a> {
+    log: &'a [u8],
+    tally: &'a Tally,
+    time: u64,
+    tpm: Fields,
+    verdict: &'a [(&'static str, String)],
+    measured: Fields,
+}
+
+impl Boot<'_> {
+    /// The summary, with network addresses scrubbed, given how the crash of
+    /// a driver went and how long that driver took to come back.
+    fn summary(&self, restart: &str, milliseconds: Option<u64>) -> Vec<u8> {
+        report::scrub(summary(self, restart, milliseconds).as_bytes())
+    }
+}
+
+/// The summary of `boot`: the header, each check, the totals, the
 /// verdict, the processor, the boot's timing and memory, the TPM, the devices, the USB devices,
 /// the screen and the devices without a driver. A key a section does not
 /// allow is left out.
-fn summary(
-    log: &[u8],
-    tally: &Tally,
-    time: u64,
-    tpm: Vec<(&'static str, String)>,
-    verdict: &[(&'static str, String)],
-) -> String {
+fn summary(boot: &Boot<'_>, restart: &str, milliseconds: Option<u64>) -> String {
+    let Boot {
+        log,
+        tally,
+        time,
+        ref tpm,
+        verdict,
+        ref measured,
+    } = *boot;
     let mut summary = Summary::new();
     open(&mut summary, Section::Header);
     let build = [
@@ -195,20 +296,21 @@ fn summary(
     add(
         &mut summary,
         Section::Proofs,
-        adkos_report::proofs(&log, &tpm),
+        adkos_report::proofs(&log, tpm, restart),
     );
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
     let timing = adkos_report::timing(&log)
         .into_iter()
         .chain(adkos_report::round_trips(&log))
-        .chain(measure());
+        .chain(measured.iter().cloned())
+        .chain(milliseconds.map(|taken| ("xhci-restart-ms", format!("{taken}"))));
     add(&mut summary, Section::Timing, timing.collect());
     add(&mut summary, Section::Memory, adkos_report::memory(&log));
     let interface = adkos_report::tpm_interface(&log).map(|interface| ("interface", interface));
     add(
         &mut summary,
         Section::Tpm,
-        interface.into_iter().chain(tpm).collect(),
+        interface.into_iter().chain(tpm.iter().cloned()).collect(),
     );
     devices(&mut summary, &log);
     String::from(summary.text())
@@ -485,11 +587,17 @@ fn mark(stick: &mut Stick, log: &[u8], values: &BootPcrs) -> Option<(Marks, [&'s
     Some((now, report::compared(before.as_ref(), &now)))
 }
 
-/// The reports zone served on `channel`, unless its driver found none.
-fn stick(channel: u64) -> Option<Stick> {
+/// The reports zone served on `channel`, that of the `index`th USB driver,
+/// unless the driver found none.
+fn stick(index: usize, channel: u64) -> Option<Stick> {
     let client = Client::open(channel).ok()?;
     let sectors = client.sectors()?;
-    Some(Stick { client, sectors })
+    Some(Stick {
+        client,
+        sectors,
+        index,
+        channel,
+    })
 }
 
 /// The boot log once it has not changed for `QUIET` milliseconds and the
@@ -521,6 +629,17 @@ fn display_said(log: &[u8]) -> bool {
 struct Stick {
     client: Client,
     sectors: u64,
+    /// Which of the USB drivers serves it, and on which channel.
+    index: usize,
+    channel: u64,
+}
+
+impl Stick {
+    /// The process id of its driver, when the boot `log` shows it is safe
+    /// to crash.
+    fn driver<'log>(&self, log: &'log [u8]) -> Option<&'log str> {
+        adkos_report::crashable(core::str::from_utf8(log).ok()?, self.index)
+    }
 }
 
 impl Disk for Stick {
@@ -548,9 +667,15 @@ impl Disk for Stick {
 /// The whole boot record at handle `record`: the boot log or the TPM event
 /// log.
 fn read_all(record: u64) -> Result<Vec<u8>, Error> {
+    read_from(record, 0)
+}
+
+/// The boot record at handle `record` from `offset` on.
+fn read_from(record: u64, offset: usize) -> Result<Vec<u8>, Error> {
     let (mut log, mut chunk) = (Vec::new(), [0; MAX_MESSAGE]);
     loop {
-        let read = read_record(record, log.len() as u64, &mut chunk)?;
+        let at = offset.saturating_add(log.len());
+        let read = read_record(record, at as u64, &mut chunk)?;
         if read == 0 {
             return Ok(log);
         }
