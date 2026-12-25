@@ -21,6 +21,7 @@ pub mod install;
 pub mod install_steps;
 pub mod lending;
 pub mod measure;
+pub mod net_steps;
 pub mod prompt;
 pub mod refusal;
 pub mod report;

@@ -14,27 +14,26 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_bytes::le;
 use adkos_console::{Ahead, Editor, MAX_LINE, STOP, printable};
 use adkos_crypto::Secret;
 use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
-use adkos_wire::{self as wire, Bytes, Text};
+use adkos_wire as wire;
 
 use adkos_shell::danger::Care;
 use adkos_shell::files::{self, Place};
 use adkos_shell::grammar;
 use adkos_shell::help;
-use adkos_shell::steps::{Failed, LARGEST, answer, deliver, on_file};
+use adkos_shell::steps::{Failed, answer, deliver, on_file};
 use adkos_shell::system::{self, Query};
 use adkos_shell::users;
 use adkos_shell::{
-    Command, Echo, Host, Launch, Names, Peer, Verb, account, checks_the_machine, connection,
-    install, launch, names,
+    Command, Echo, Launch, Verb, account, checks_the_machine, connection, install, launch, names,
 };
 use adkos_user::account_steps::{Unlocked, Users};
 use adkos_user::install_steps::{self, Installer};
 use adkos_user::lending::{Lender, Lent};
+use adkos_user::net_steps::{self, Network};
 use adkos_user::prompt::{self, confirmed};
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
@@ -59,7 +58,6 @@ const SCREEN: u64 = 8;
 const LINE: usize = MAX_LINE;
 const _: () = assert!(users::MAX_NAME == adkos_protocols::account::MAX_NAME);
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
-const PATIENCE: u32 = 5000;
 const PAGES_PER_MIB: u64 = 256;
 
 struct Console {
@@ -284,7 +282,7 @@ impl Lender for Child {
     }
 
     fn network(&self) -> Option<u64> {
-        network()
+        net_steps::share(&Net)
     }
 
     fn release(&self, handle: u64) {
@@ -310,132 +308,29 @@ fn start(name: &str, options: &Options<'_>) -> Result<adkos_user::Child, &'stati
     load(LAUNCHER, &image, options).map_err(adkos_user::unstarted)
 }
 
-/// The connections and ports a program gets of the shell's share.
-const LENT: (u8, u8) = (4, 4);
+/// The network service, on the shell's channel to it.
+struct Net;
 
-/// A new channel to the network service, lent with a share of the shell's.
-fn network() -> Option<u64> {
-    let (near, far) = channel().ok()?;
-    let request = socket::Request::Open(
-        socket::OpenRequest::default()
-            .with_connections(LENT.0)
-            .with_ports(LENT.1)
-            .with_channel(wire::Handle::new(far)),
-    );
-    if net_call::<socket::OpenResponse>(&request).is_ok() {
-        Some(near)
-    } else {
-        release(near);
-        None
+impl Network for Net {
+    fn call<'b, T: wire::Wire<'b>>(
+        &self,
+        request: &socket::Request<'_>,
+        reply: &'b mut [u8; MAX_MESSAGE],
+        slot: &'b mut u64,
+    ) -> Result<T, socket::Fault> {
+        socket::call(NET, request, reply, slot)
     }
-}
 
-fn net_call<T: for<'b> wire::Wire<'b>>(request: &socket::Request<'_>) -> Result<T, socket::Fault> {
-    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-    socket::call(NET, request, &mut buffer, &mut slot)
-}
-
-fn resolve(name: &str) -> Result<[u8; 4], socket::Fault> {
-    let request = socket::Request::Resolve(
-        socket::ResolveRequest::default()
-            .with_name(Text(name))
-            .with_patience(PATIENCE),
-    );
-    net_call::<socket::ResolveResponse>(&request).map(|found| found.address.to_le_bytes())
-}
-
-fn lookup(found: Names<'_>, console: &mut Console) -> fmt::Result {
-    match found {
-        Names::Lookup(name) => match resolve(name) {
-            Ok([a, b, c, d]) => writeln!(console, "{name} {a}.{b}.{c}.{d}"),
-            Err(fault) => writeln!(console, "error: {}", socket::explain(fault)),
-        },
-        Names::Server(address, port) => {
-            let request = socket::Request::Server(
-                socket::ServerRequest::default()
-                    .with_address(le::u32(address))
-                    .with_port(port),
-            );
-            match net_call::<socket::ServerResponse>(&request) {
-                Ok(_) => writeln!(console, "ok"),
-                Err(fault) => writeln!(console, "error: {}", socket::explain(fault)),
-            }
-        }
+    fn clock(&self) -> u64 {
+        clock()
     }
-}
 
-fn exchange((host, port): Peer<'_>, text: &str) -> Result<Vec<u8>, socket::Fault> {
-    let address = match host {
-        Host::Address(address) => address,
-        Host::Name(name) => resolve(name)?,
-    };
-    let deadline = adkos_user::deadline(u64::from(PATIENCE));
-    let request = socket::Request::Connect(
-        socket::ConnectRequest::default()
-            .with_address(le::u32(address))
-            .with_port(port)
-            .with_patience(PATIENCE),
-    );
-    let id = net_call::<socket::ConnectResponse>(&request)?.id;
-    let result = talk(id, text, deadline);
-    let close = socket::Request::Close(socket::CloseRequest::default().with_id(id));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "what the exchange gave is what counts, and a connection that cannot be closed is gone or ends with the shell"
-    )]
-    let _ = net_call::<socket::CloseResponse>(&close);
-    result
-}
-
-fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
-    let mut message = Vec::from(text.as_bytes());
-    message.push(b'\n');
-    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-    let mut rest = &message[..];
-    while !rest.is_empty() {
-        let chunk = rest.get(..socket::MAX_DATA).unwrap_or(rest);
-        let request = socket::Request::Write(
-            socket::WriteRequest::default()
-                .with_id(id)
-                .with_data(Bytes(chunk)),
-        );
-        let written = usize::from(net_call::<socket::WriteResponse>(&request)?.written);
-        if written > chunk.len() {
-            return Err(socket::Fault::Channel(Error::BadAddress));
-        }
-        let (_, unsent) = rest.split_at(written);
-        rest = unsent;
-        if !rest.is_empty() {
-            let left = u32::try_from(deadline.saturating_sub(clock())).unwrap_or(PATIENCE);
-            let request = socket::Request::Writable(
-                socket::WritableRequest::default()
-                    .with_id(id)
-                    .with_patience(left),
-            );
-            if net_call::<socket::WritableResponse>(&request)?.room == 0 {
-                return Err(socket::Fault::Failed(socket::Failure::TimedOut));
-            }
-        }
+    fn channel(&self) -> Option<(u64, u64)> {
+        channel().ok()
     }
-    let mut received = Vec::new();
-    loop {
-        let left = u32::try_from(deadline.saturating_sub(clock())).unwrap_or(PATIENCE);
-        let request = socket::Request::Read(
-            socket::ReadRequest::default()
-                .with_id(id)
-                .with_patience(left),
-        );
-        match socket::call::<socket::ReadResponse<'_>>(NET, &request, &mut buffer, &mut slot) {
-            Ok(read) if read.data.0.is_empty() => {
-                return Err(socket::Fault::Failed(socket::Failure::TimedOut));
-            }
-            Ok(read) if read.data.0.len() <= LARGEST.saturating_sub(received.len()) => {
-                received.extend_from_slice(read.data.0);
-            }
-            Ok(_) => return Err(socket::Fault::Channel(Error::NoMemory)),
-            Err(socket::Fault::Failed(socket::Failure::Closed)) => return Ok(received),
-            Err(fault) => return Err(fault),
-        }
+
+    fn release(&self, handle: u64) {
+        release(handle);
     }
 }
 
@@ -524,26 +419,13 @@ fn execute(
     }
     match connection(line) {
         Some(Ok((peer, text))) => {
-            return match exchange(peer, text) {
-                Ok(bytes) => {
-                    let text = core::str::from_utf8(&bytes).unwrap_or("<binary reply>");
-                    for line in text.lines() {
-                        writeln!(console, "{line}")?;
-                    }
-                    Ok(())
-                }
-                Err(socket::Fault::Channel(Error::NoMemory)) => writeln!(
-                    console,
-                    "error: the answer does not fit in the 1 MiB the shell holds for it"
-                ),
-                Err(fault) => writeln!(console, "error: {}", socket::explain(fault)),
-            };
+            return net_steps::send(&Net, peer, text, console);
         }
         Some(Err(error)) => return not_followed(error, "/net/tcp/", console),
         None => {}
     }
     match names(line) {
-        Some(Ok(found)) => return lookup(found, console),
+        Some(Ok(found)) => return net_steps::names(&Net, found, console),
         Some(Err(error)) => return not_followed(error, "/net/dns", console),
         None => {}
     }
