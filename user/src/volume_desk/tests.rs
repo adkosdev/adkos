@@ -354,12 +354,14 @@ fn a_raise_that_fails_withholds_the_accounts_until_it_is_done() {
         assert_eq!(opens(&world, PASSWORD), Err(NOT_RAISED), "{call}");
         assert_eq!(values(&world), (3, 5));
         assert!(world.told("users release kept reason=refused"));
+        assert!(world.told("release index lags"), "{call}");
         world.mend();
 
         world.kernel.enforced.set(Some((3, 5)));
         assert_eq!(opens(&world, PASSWORD), Err(NEWER_SEEN), "{call}");
         world.kernel.enforced.set(Some((3, 6)));
         assert_eq!(opens(&world, PASSWORD), Ok(()), "{call}");
+        assert!(!world.told("release index lags"), "{call}");
         assert_eq!(values(&world), (3, 6));
     }
 }
