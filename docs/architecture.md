@@ -145,8 +145,8 @@ on the one below:
    architecture means implementing these traits and nothing else. The traits
    live in `core/src/arch/traits.rs`, and each architecture implements them
    on its own `Arch` type; `Entropy`, `Timer`, `Cpu`, `EarlyConsole`,
-   `Context` and the kernel half of `Paging` (its own mappings, which
-   every process shares) are there today, and the others replace the layer's `x86_64` functions
+   `Context` and `Paging` (the kernel's own mappings, which every process
+   shares, and each process's page tables through `ProcessSpace`) are there today, and the others replace the layer's `x86_64` functions
    one by one. Starting the timer and the clock still takes `x86_64`
    inputs (the ACPI power management timer, the counter's reported rate),
    so those stay layer functions until boot information reaches the layer in one form for

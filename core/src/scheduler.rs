@@ -392,7 +392,7 @@ fn schedule(after: After) {
         (*cpu).after = if current == home { After::Keep } else { after };
         (*cpu).current = next;
         let user = (*next).user;
-        arch::set_root(user.map(|user| user.roots));
+        Arch::set_root(user.map(|user| user.roots));
         if let Some(user) = user {
             Arch::set_kernel_stack(user.kernel_stack);
         }

@@ -17,7 +17,8 @@ use adkos_kernel::{Use, UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
 use crate::arch::{
-    self, AddressSpace, Arch, Caching, Context, Cpu, LARGE, MAX_CPUS, PAGE, Paging, Timer,
+    self, AddressSpace, Arch, Caching, Context, Cpu, LARGE, MAX_CPUS, PAGE, Paging, ProcessSpace,
+    Timer,
 };
 use crate::console::Serial;
 use crate::scheduler::{self, UserThread};
@@ -145,7 +146,7 @@ impl UserAccess for Access<'_> {
         let align = if size >= LARGE { LARGE } else { PAGE };
         let free = |start: u64| {
             let end = start.checked_add(size)?;
-            self.space.free(start, end).then_some((start, end))
+            self.space.is_unmapped(start, end).then_some((start, end))
         };
         let (start, end) = match place {
             Some(start) => free(start)?,
@@ -537,7 +538,7 @@ pub fn check_page_tables() -> bool {
         && !space.protect(kernel & !(PAGE - 1));
     let top = space.top_entries();
     let interrupts = Arch::disable_interrupts();
-    arch::set_root(Some(space.roots()));
+    Arch::set_root(Some(space.roots()));
     let tops = pages.map(|page| {
         let unmapped = space.unmap_heap(page, 1, crate::free_frame);
         space.top_entries().filter(|_| unmapped)
@@ -562,7 +563,7 @@ pub fn check_page_tables() -> bool {
             && space.release_shared(TOP, 1, crate::free_frame)
             && space.top_entries() == Some(0)
     });
-    arch::set_root(None);
+    Arch::set_root(None);
     Arch::restore_interrupts(interrupts);
     if let Some(frame) = borrowed {
         crate::free_frame(frame);
@@ -648,7 +649,7 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
         kernel_stack: 0,
         session: core::ptr::from_mut(session).cast(),
     }));
-    arch::set_root(Some(roots));
+    Arch::set_root(Some(roots));
     if let Some(user) = scheduler::user() {
         // SAFETY: interrupts are disabled, the process root is loaded and the thread's user state outlives user mode.
         unsafe { Arch::enter_user(&raw mut (*user).kernel_stack, entry, stack, argument) };
@@ -656,7 +657,7 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
         crate::kasan::forget_dead_frames();
     }
     scheduler::set_user(None);
-    arch::set_root(None);
+    Arch::set_root(None);
     Arch::restore_interrupts(interrupts);
 }
 
