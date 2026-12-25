@@ -40,6 +40,7 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
         "",
         "get",
         "ls ~",
+        "shout ~/notes",
         "cp ~/notes a.txt",
         "get ./~notes",
         "get notes",
