@@ -2223,13 +2223,17 @@ fn stops_a_program(session: &mut Session) -> Result {
 }
 
 fn runs_programs(session: &mut Session) -> Result {
-    session.type_serial("run hello\rrun fault 1\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
+    session.type_serial("run hello\rrun fault 1\rrun fault 7\rrun fault 8\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
     for line in [
         "process 9 says > run hello",
         "process 100 says hello from user mode",
         "process 9 says exited code=0",
         "process 9 says > run fault 1",
         "process 9 says killed page-fault",
+        "process 9 says > run fault 7",
+        "process 9 says killed invalid-opcode",
+        "process 9 says > run fault 8",
+        "process 9 says killed device-not-available",
         "process 9 says > run net",
         "process 9 says error: no program of that name may be run from the boot archive",
         "process 9 says > run fault x",
@@ -4643,7 +4647,7 @@ const NO_IOMMU_WARNING: &str =
 /// What the kernel says at every boot of a disk installed in `unproven-tpm`
 /// mode.
 const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM need not \
-prove it is genuine, so a device on its bus could have read the disk's secret at install";
+prove it is genuine, so a device on its bus could read the disk's secret or block its writes";
 /// What the shell asks when the TPM changed and the disk can be sealed again.
 const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user then needs their recovery key";
 

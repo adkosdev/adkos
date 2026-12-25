@@ -22,7 +22,9 @@ use untrusted::{Input, Reader};
 use webpki::anchor_from_trusted_cert;
 
 use super::list::{ISSUERS, ISSUERS_NAMES};
-use super::{ANCHORS_NAMES, CAS, INTERMEDIATES_NAMES, names_anchor, signed_by_store};
+use super::{
+    ANCHORS_NAMES, CAS, INTERMEDIATES_NAMES, PROCESSOR_CAS, names_anchor, signed_by_store,
+};
 use crate::genuine::{ALL, PROVEN};
 
 const README: &str = include_str!("../../manufacturers/README.md");
@@ -110,6 +112,27 @@ fn the_scenarios_test_ca_is_not_trusted() {
     let test_ca: &[u8] = include_bytes!("../../manufacturers/scenarios/ek-ca.bin");
     assert_eq!(CAS.anchors.len(), ANCHORS_NAMES.len());
     assert!(!CAS.anchors.contains(&test_ca));
+    assert!(!PROCESSOR_CAS.anchors.contains(&test_ca));
+}
+
+/// The processor's CAs are Intel's on-die root, and only it, among the
+/// CAs the store trusts.
+#[test]
+fn only_intels_on_die_root_is_a_processors() {
+    let on_die = ANCHORS_NAMES
+        .iter()
+        .position(|name| *name == "intel-ondie-root-ca")
+        .map(|index| CAS.anchors[index]);
+    assert_eq!(on_die, Some(PROCESSOR_CAS.anchors[0]));
+    let shipped = PROCESSOR_CAS.anchors.len() - usize::from(cfg!(feature = "test-manufacturer"));
+    assert_eq!(shipped, 1);
+    assert!(
+        PROCESSOR_CAS
+            .anchors
+            .iter()
+            .all(|der| CAS.anchors.contains(der))
+    );
+    assert_eq!(PROCESSOR_CAS.intermediates, CAS.intermediates);
 }
 
 #[test]

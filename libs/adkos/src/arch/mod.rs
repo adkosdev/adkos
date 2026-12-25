@@ -15,6 +15,7 @@ pub use x86_64::{NAME, barrier, cycles, fault};
 
 /// A fault a test program raises on purpose, to show the kernel kills it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Fault {
     /// Reads the first byte of the kernel half.
     ReadKernel,
@@ -25,6 +26,11 @@ pub enum Fault {
     ReadCounter,
     /// Writes to this process's own code.
     WriteCode,
+    /// Uses the CPU's vector registers, whose state the kernel neither
+    /// saves nor clears between processes, so it keeps them off.
+    Vector,
+    /// Uses the CPU's floating-point unit, kept off for the same reason.
+    FloatingPoint,
 }
 
 /// No cycle counter is read on this architecture yet, so test mode leaves
