@@ -32,7 +32,7 @@ Pieces that make this safe and fast:
   [hardware minimums](FOUNDATIONS.md#hardware-target): a machine without one
   gives no driver DMA. A device handed to a driver
   keeps bus mastering off when it cannot be isolated or while interrupts are
-  not remapped. The kernel's first step turns off
+  not remapped, and otherwise until its driver takes DMA memory. The kernel's first step turns off
   the bus mastering the firmware left on every PCI endpoint, and every unit then
   blocks DMA until a device is isolated, except the few kinds listed in
   [boot](boot/drivers.md#dma-at-the-handover).

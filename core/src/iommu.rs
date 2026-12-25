@@ -542,20 +542,25 @@ pub fn tables(pci: &Pci) -> u64 {
     found.map_or(0, |&(_, count)| count)
 }
 
+/// Empties `pci`'s domain. One that cannot be emptied no longer counts as
+/// isolating the device, which gets no DMA again.
 #[must_use]
 pub fn clear(pci: &Pci) -> bool {
-    IOMMU
-        .lock()
-        .tables
-        .retain(|(owner, _)| *owner != source(pci));
-    with_domain(pci, |iommu, unit| iommu.clear(unit, source(pci))).is_none_or(|done| done.is_ok())
+    let source = source(pci);
+    IOMMU.lock().tables.retain(|(owner, _)| *owner != source);
+    let cleared =
+        with_domain(pci, |iommu, unit| iommu.clear(unit, source)).is_none_or(|done| done.is_ok());
+    if !cleared {
+        give_back(pci);
+    }
+    cleared
 }
 
 pub type ProbeFailure = (&'static str, u64);
 
-/// Leaves the probe in its own domain, emptied, with its command register
-/// as it was before the probe, but no longer counted as isolated, so a
-/// device of its group can still get a domain of its own.
+/// No longer counts `pci` as isolated, though it stays in its own domain: a
+/// device whose domain could not be emptied, or the probe once it is done, so
+/// a device of its group can still get a domain of its own.
 fn give_back(pci: &Pci) {
     IOMMU.lock().isolated.retain(|&owner| owner != source(pci));
 }

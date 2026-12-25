@@ -211,13 +211,12 @@ without ACPI tables has segment 0 alone.
    `bus mastering stopped functions=N`. Without an ECAM region it sees no
    function, so a machine without ACPI stops none. Bridges keep forwarding for the
    endpoints below them. Three kinds keep it: the AMD-Vi function (class
-   `0x0806`), which reads its own tables; USB controllers (class `0x0c03`),
-   for the `xhci` driver and because the firmware may still emulate the PS/2
-   keyboard that `input` reads through an OHCI or UHCI controller, which the
-   loader does not take; and, while the boot
+   `0x0806`), which reads its own tables; OHCI and UHCI controllers, which the
+   loader does not take, because the firmware may still emulate through one
+   the PS/2 keyboard that `input` reads; and, while the boot
    framebuffer is shown, display controllers, which may scan it out of
    memory. A driver's device gets bus mastering back only once an IOMMU
-   isolates it (see "PCI and disks"), and
+   isolates it and its driver takes DMA memory (see "PCI and disks"), and
    the isolation probe turns it on only for its own check. The probe runs
    only in an image built for the boot scenarios, never in one that ships,
    when QEMU's `edu` device (1234:11e8) is present, before any driver gets
@@ -285,9 +284,10 @@ claim it as a BAR.
   reusing memory the device may still reach, and leaves bus mastering off.
   Then it starts the same program again, up to three times, with the same
   handle table: its channel ends never close, so its peers keep their
-  handles and simply wait. Bus mastering comes back for the new instance,
-  which resets its device before using it. Until that reset the device may
-  still finish what the dead driver asked of it. Behind an IOMMU such a
+  handles and simply wait. Bus mastering comes back once the new instance
+  takes DMA memory, which every driver does only after it has reset its
+  device. If one did not, the device could still finish what the dead driver
+  asked of it. Behind an IOMMU such a
   late write can only reach memory the new instance has mapped for the device
   itself. Where
   no IOMMU holds the device back (`no-iommu` or test mode) the kernel keeps
@@ -350,7 +350,11 @@ claim it as a BAR.
   disk that test mode or a closed boot leaves off as `adkos: driver <name>
   for <address> off`.
 - **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
-  once an IOMMU has isolated it and interrupts are remapped; a machine
+  once an IOMMU has isolated it and interrupts are remapped, and only when
+  its driver first maps DMA memory. A driver resets or stops its device
+  before that, so a device the firmware left active never writes to the
+  addresses the firmware gave it, which the kernel has given out again
+  (`stops_a_device_the_firmware_left_active`). A machine
   without an IOMMU gives no driver DMA. Otherwise the kernel turns its bus
   mastering, memory and I/O decoding off, prints
   `dma refused` with its address, and the driver gets no DMA. A DMAR or IVRS

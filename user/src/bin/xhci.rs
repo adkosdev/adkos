@@ -296,6 +296,19 @@ fn deadline(milliseconds: u64) -> u64 {
     clock().saturating_add(milliseconds)
 }
 
+/// Halts and resets the controller whose operational registers lie at
+/// `operational`.
+fn halt_and_reset(registers: &mut Registers, operational: usize) -> Result<(), Error> {
+    let command = operational.saturating_add(COMMAND);
+    let status = operational.saturating_add(STATUS);
+    registers.write(command, 0);
+    wait(None, LIMIT, || registers.read(status) & HALTED != 0)?;
+    registers.write(command, RESET);
+    wait(None, LIMIT, || {
+        registers.read(command) & RESET == 0 && registers.read(status) & NOT_READY == 0
+    })
+}
+
 impl Controller {
     fn open(interrupts: bool, test_mode: bool) -> Result<Self, Failure> {
         let mut registers = Registers::map(REGISTERS).step("registers")?;
@@ -309,6 +322,7 @@ impl Controller {
         if extended != 0 {
             take_ownership(&mut registers, extended).step("firmware handoff")?;
         }
+        halt_and_reset(&mut registers, operational).step("reset")?;
         let memory = Dma::allocate(MEMORY, BASE_PAGES).step("memory")?;
         let sizes = registers.read(operational.saturating_add(PAGE_SIZES));
         let buffers = scratchpad(scratch, sizes).step("scratchpad")?;
@@ -334,6 +348,7 @@ impl Controller {
         if test_mode {
             let blocked = driver::prove_blocked_dma(&mut controller);
             driver::say_blocked(CONSOLE, "xhci", blocked);
+            halt_and_reset(&mut controller.registers, operational).step("reset")?;
         }
         controller
             .start(
@@ -390,7 +405,6 @@ impl Controller {
     }
 
     fn start(&mut self, slots: u32, scratch: &[Dma]) -> Result<(), Error> {
-        self.halt_and_reset()?;
         if !scratch.is_empty() {
             let pages = scratch.iter().flat_map(|buffer| {
                 (0..buffer.len())
@@ -422,17 +436,6 @@ impl Controller {
             .write(self.interrupter_at(0), PENDING | ENABLED);
         self.operational(COMMAND, RUN | INTERRUPTS_ON);
         wait(None, LIMIT, || self.status() & HALTED == 0)
-    }
-
-    /// Halts and resets the controller.
-    fn halt_and_reset(&mut self) -> Result<(), Error> {
-        self.operational(COMMAND, 0);
-        wait(None, LIMIT, || self.status() & HALTED != 0)?;
-        self.operational(COMMAND, RESET);
-        wait(None, LIMIT, || {
-            self.registers.read(self.operational_at(COMMAND)) & RESET == 0
-                && self.status() & NOT_READY == 0
-        })
     }
 
     fn doorbell(&mut self, slot: u32, target: u32) {
@@ -1362,10 +1365,10 @@ fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) ->
 }
 
 /// Test mode's stray DMA: a command ring at [`driver::STRAY`], run and rung.
-/// [`Controller::start`] resets the controller again after it.
+/// [`Controller::open`] resets the controller again after it.
 impl driver::StrayDma for Controller {
     fn reset(&mut self) -> Result<(), Error> {
-        self.halt_and_reset()
+        halt_and_reset(&mut self.registers, self.operational)
     }
 
     fn stray(&mut self) {

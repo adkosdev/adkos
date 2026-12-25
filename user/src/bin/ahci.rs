@@ -11,7 +11,7 @@ use adkos_user::{
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
     blocked_dma,
     driver::{self, Failure, Step},
-    pause, write,
+    pause, sleep, write,
 };
 
 adkos_user::entry!(main);
@@ -32,6 +32,7 @@ const IMPLEMENTED: usize = 0x0c;
 const CAPABILITIES_2: usize = 0x24;
 const HANDOFF: usize = 0x28;
 const AHCI_ENABLE: u32 = 1 << 31;
+const CONTROLLER_RESET: u32 = 1;
 const WIDE_ADDRESSES: u32 = 1 << 31;
 /// `CAP.FBSS`: the controller supports FIS-based switching.
 const FIS_SWITCHING: u32 = 1 << 16;
@@ -53,6 +54,7 @@ const STATUS: usize = 0x28;
 const ERRORS: usize = 0x30;
 const ISSUED: usize = 0x38;
 const START: u32 = 1;
+const SPIN_UP: u32 = 1 << 1;
 const RECEIVE: u32 = 1 << 4;
 const RECEIVING: u32 = 1 << 14;
 const RUNNING: u32 = 1 << 15;
@@ -154,7 +156,6 @@ impl Port {
     }
 
     fn start(&mut self) -> Result<(), Error> {
-        halt(&mut self.registers, self.index)?;
         let (list, received) = (self.address(LIST_AT)?, self.address(RECEIVED_AT)?);
         point(&mut self.registers, self.index, list, received);
         self.write(ERRORS, u32::MAX);
@@ -271,8 +272,11 @@ impl block::Disk for Port {
     }
 }
 
-/// Takes the controller from the firmware and turns AHCI on; returns its
-/// registers and the global control it set.
+/// Takes the controller from the firmware, turns AHCI on and stops every
+/// port, so that none writes where the firmware pointed it once the driver
+/// takes DMA memory; returns its registers and the global control it set. A
+/// port that does not stop has the whole controller reset (AHCI 1.3.1,
+/// 10.4.3).
 fn take_controller() -> Result<(Registers, u32), Failure> {
     let mut registers = Registers::map(REGISTERS).step("registers")?;
     if registers.read(CAPABILITIES_2) & HANDOFF_SUPPORTED != 0 {
@@ -285,15 +289,39 @@ fn take_controller() -> Result<(Registers, u32), Failure> {
     }
     let control = registers.read(CONTROL) | AHCI_ENABLE;
     registers.write(CONTROL, control);
-    Ok((registers, control))
+    if implemented_ports(&registers).all(|port| halt(&mut registers, port).is_ok()) {
+        return Ok((registers, control));
+    }
+    reset(&mut registers).step("controller reset")?;
+    Ok((registers, AHCI_ENABLE))
+}
+
+/// Resets the controller, which stops every port, turns the ports on again
+/// and gives the disks a while to come back.
+fn reset(registers: &mut Registers) -> Result<(), Error> {
+    registers.write(CONTROL, AHCI_ENABLE | CONTROLLER_RESET);
+    wait(None, SETTLE, || {
+        registers.read(CONTROL) & CONTROLLER_RESET == 0
+    })?;
+    registers.write(CONTROL, AHCI_ENABLE);
+    for port in implemented_ports(registers) {
+        let at = port_register(port, COMMAND);
+        let command = registers.read(at);
+        registers.write(at, command | SPIN_UP);
+    }
+    sleep(SETTLE);
+    Ok(())
+}
+
+fn implemented_ports(registers: &Registers) -> impl Iterator<Item = u32> + use<> {
+    let implemented = registers.read(IMPLEMENTED);
+    (0..32).filter(move |port| implemented & 1 << port != 0)
 }
 
 /// The implemented ports on a live link, one bit each. Which holds an ATA
 /// disk shows only once a port's FIS receive is on ([`NO_SIGNATURE`]).
 fn linked_ports(registers: &Registers) -> u32 {
-    let implemented = registers.read(IMPLEMENTED);
-    (0..32)
-        .filter(|port| implemented & 1 << port != 0)
+    implemented_ports(registers)
         .filter(|&port| ahci::link_up(registers.read(port_register(port, STATUS))))
         .fold(0, |linked, port| linked | 1 << port)
 }
