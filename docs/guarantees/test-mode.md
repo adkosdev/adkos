@@ -56,8 +56,9 @@ Part of the [guarantees](../guarantees.md).
   `scenario shows_every_check_in_selftest`.
 - Test mode shows the kernel refusing a program that abuses its handles:
   forged, moved, closed and expired ones, wider rights, another kind of
-  object, and more messages or handles than its limits; the memory and
-  program quotas are not tried:
+  object, more messages than one channel holds and more handles than it may
+  hold; the size of the handle quota and the message, memory and program
+  quotas are not tried:
   `scenario shows_every_check_in_selftest`.
 - Apart from the `no-iommu` install mode ([Install modes](install-modes.md)),
   only test mode relaxes the DMA rules, and the report names each device
