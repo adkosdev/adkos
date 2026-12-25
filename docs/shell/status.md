@@ -4,11 +4,9 @@ Part of [the adkos shell](../shell.md). What is built and what is not.
 
 ## Status
 
-The shell built so far still uses the first spelling of this contract: a
-slash before the system kinds (`/net`) and `do <path> <action>`
-for actions. It moves to
-the grammar above in small steps, one kind at a time. Every command in this
-section is written as the shell accepts it today, not in the grammar above.
+Every command below is written in the grammar. The first spelling of a few
+of them, with a slash before the system kinds (`/sys`), still works and says
+what to type instead.
 
 The grammar above, but for the script keywords, is already parsed, without
 running anything, by `libs/shell/src/grammar.rs`: it splits a line into its
@@ -37,9 +35,10 @@ spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
 with the line to type instead, until it is removed.
 
 `help` lists every step built, each with its level of danger: on files,
-on `proc`, `sys` and `dev`, and the lines still in their first spelling,
-then the filters, the options and what each level asks; `help user` and
-`help disk` list the steps on accounts and disks the same way. `help` on
+on `proc`, `sys` and `dev` and on programs,
+then the filters, the options and what each level asks; `help user`,
+`help disk` and `help net` list the steps on accounts, disks and the network
+the same way. `help` on
 `proc`, `sys`, `dev` or a path names the fields of their records, and
 `help` with anything else is refused. The table it reads lives in
 `libs/shell/src/help.rs`.
@@ -103,7 +102,7 @@ as on `proc`. Not built yet: `cp` of a directory,
 options other than `--append`, `--dry`, `--force` and `--json` on `ls`,
 readable sizes and times in the table, `--all`, the levels of other
 kinds and the current directory in the
-prompt. Paths below `/file`, `/net`, `/proc`,
+prompt. Paths below `/file`, `/proc`,
 `/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`
 still runs, followed by a note with the line to type instead (`ls /notes`).
 
@@ -114,18 +113,20 @@ handle that only the shell holds, and reports `exited code=N` or `killed
 <fault>`. Ctrl+C, on a PS/2 or USB keyboard or over serial, kills the program,
 which reports `stopped`, and forgets the keys typed before it, unless the program ends first; other keys
 wait for the next line, up to 640 of them, and a line past that is dropped
-whole. `run <program> ... memory <MiB>` sets the page budget it lends the
+whole. `run <program> ... memory=<size>`, such as `memory=4M`, sets the page budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
 from the file system and starts it only if the signature verifies (see
-[boot.md](../boot/loader.md#signed-programs)). `run <program> with /net` lends the
+[boot.md](../boot/loader.md#signed-programs)). `run <program> with net` lends the
 program its own channel to the network service, created with the `channel`
 call, so it opens sockets under its own name; the service frees them when the
 program ends. The channel carries a grant of 4 connections and 4 ports taken
 out of the shell's own (16 and 32), returned when the program ends; a program
-that opens a channel of its own can lend at most what it holds. `do /net/tcp/<host>:<port> send <text>` sends a line to a TCP
-peer, by address or by name, and prints its answer. `get /net/dns/<name>`
-resolves a name through the DNS server the DHCP lease names, and `set /net/dns
-<address>:<port>` replaces that server.
+that opens a channel of its own can lend at most what it holds. `ping <host>:<port>` connects to a TCP
+peer, by address or by name, prints how long it took to answer and sends it
+nothing. `get net dns <name>`
+resolves a name through the DNS server the DHCP lease names, and `set net dns
+server=<address>:<port>` replaces that server. The rest of `net` is not built
+yet, and the shell says which lines are.
 Before `shell ready`, the shell sets up or opens an encrypted disk: on a new
 one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code

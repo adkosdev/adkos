@@ -146,7 +146,7 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
         "ls /file/notes",
         "rm /file/notes",
         "set /file/a.txt",
-        "ls /net",
+        "ls net",
         "ls /proc",
         "get /sys/mem free",
         "help /dev",

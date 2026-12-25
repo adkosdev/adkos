@@ -3,14 +3,20 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
+use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use super::*;
+use crate::Error;
+use crate::socket::Failure;
 
 const NEAR: u64 = 10;
 const FAR: u64 = 11;
 const LEVEL: u32 = socket::SINCE;
-const PEER: Peer<'static> = (Host::Address([10, 0, 2, 2]), 80);
+const PEER: Peer<'static> = Peer {
+    host: Host::Address([10, 0, 2, 2]),
+    port: 80,
+};
 
 /// Writes an answer over the call, as the service does, or fails.
 type Answer = Box<dyn Fn(&mut [u8]) -> Result<usize, Fault>>;
@@ -74,40 +80,18 @@ fn connected() -> Answer {
     answer(socket::ConnectResponse::default().with_id(3))
 }
 
-fn wrote(written: u16) -> Answer {
-    answer(socket::WriteResponse::default().with_written(written))
-}
-
 fn room(room: u16) -> Answer {
     answer(socket::WritableResponse::default().with_room(room))
-}
-
-fn sends(data: Vec<u8>) -> Answer {
-    Box::new(move |bytes| {
-        let read = socket::ReadResponse::default().with_data(Bytes(&data));
-        Ok(adkos_wire::encode(&read, LEVEL, bytes, &mut []).unwrap().0)
-    })
 }
 
 fn closed() -> Answer {
     answer(socket::CloseResponse::default())
 }
 
-/// The call that closes the connection every exchange here opens.
-fn closes() -> String {
-    let close = socket::CloseRequest::default().with_id(3);
-    format!("{:?}", socket::Request::Close(close))
-}
-
-/// What `network` makes the shell print for a text sent to `peer`, which
-/// takes every answer and closes the connection it opened last.
-fn sent(network: &Scripted, peer: Peer<'_>, text: &str) -> String {
+/// What the shell says after it asks `network` what a line asks.
+fn said(network: &Scripted, asked: Ask<'_>) -> String {
     let mut seen = String::new();
-    send(network, peer, text, &mut seen).unwrap();
-    assert!(
-        network.answers.borrow().is_empty(),
-        "an answer was not read"
-    );
+    on_net(network, asked, &mut seen).unwrap();
     seen
 }
 
@@ -153,7 +137,7 @@ fn a_name_is_looked_up_and_a_server_set() {
     let found = || answer(socket::ResolveResponse::default().with_address(address));
     for (found, answer, call, expected) in [
         (
-            Names::Lookup("adkos.test"),
+            Ask::Lookup("adkos.test"),
             found(),
             socket::Request::Resolve(
                 socket::ResolveRequest::default()
@@ -163,7 +147,7 @@ fn a_name_is_looked_up_and_a_server_set() {
             String::from("adkos.test 10.0.2.2\n"),
         ),
         (
-            Names::Lookup("adkos.test"),
+            Ask::Lookup("adkos.test"),
             failed(Failure::NotFound),
             socket::Request::Resolve(
                 socket::ResolveRequest::default()
@@ -173,7 +157,10 @@ fn a_name_is_looked_up_and_a_server_set() {
             error(Fault::Failed(Failure::NotFound)),
         ),
         (
-            Names::Server([10, 0, 2, 2], 53),
+            Ask::Server {
+                address: [10, 0, 2, 2],
+                port: 53,
+            },
             answer(socket::ServerResponse::default()),
             socket::Request::Server(
                 socket::ServerRequest::default()
@@ -183,7 +170,10 @@ fn a_name_is_looked_up_and_a_server_set() {
             String::from("ok\n"),
         ),
         (
-            Names::Server([10, 0, 2, 2], 53),
+            Ask::Server {
+                address: [10, 0, 2, 2],
+                port: 53,
+            },
             failed(Failure::Refused),
             socket::Request::Server(
                 socket::ServerRequest::default()
@@ -194,183 +184,92 @@ fn a_name_is_looked_up_and_a_server_set() {
         ),
     ] {
         let network = scripted([answer]);
-        let mut seen = String::new();
-        names(&network, found, &mut seen).unwrap();
-        assert_eq!(seen, expected);
+        assert_eq!(said(&network, found), expected);
         assert_eq!(*network.calls.borrow(), [format!("{call:?}")]);
     }
 }
 
-#[test]
-fn a_text_is_sent_and_the_answer_printed_until_the_peer_closes() {
-    let network = scripted([
-        connected(),
-        wrote(5),
-        sends(b"one\ntw".to_vec()),
-        sends(b"o".to_vec()),
-        failed(Failure::Closed),
-        closed(),
-    ]);
-    assert_eq!(sent(&network, PEER, "hola"), "one\ntwo\n");
+/// The calls of a `ping` that starts with `left` milliseconds, on a clock
+/// that each call moves by `step`.
+fn pinged(left: u32, step: u16) -> [String; 3] {
     let connect = socket::ConnectRequest::default()
         .with_address(le::u32([10, 0, 2, 2]))
         .with_port(80)
-        .with_patience(5000);
-    let write = socket::WriteRequest::default()
+        .with_patience(left);
+    let taken = socket::WritableRequest::default()
         .with_id(3)
-        .with_data(Bytes(b"hola\n"));
-    let read = socket::ReadRequest::default()
-        .with_id(3)
-        .with_patience(5000);
-    let read = format!("{:?}", socket::Request::Read(read));
-    assert_eq!(
-        *network.calls.borrow(),
-        [
-            format!("{:?}", socket::Request::Connect(connect)),
-            format!("{:?}", socket::Request::Write(write)),
-            read.clone(),
-            read.clone(),
-            read,
-            closes(),
-        ]
-    );
+        .with_patience(left.strict_sub(step.into()));
+    [
+        socket::Request::Connect(connect),
+        socket::Request::Writable(taken),
+        socket::Request::Close(socket::CloseRequest::default().with_id(3)),
+    ]
+    .map(|call| format!("{call:?}"))
 }
 
 #[test]
-fn a_peer_with_a_name_is_looked_up_first() {
-    let address = le::u32([10, 0, 2, 9]);
-    let network = Scripted {
-        step: 2000,
-        ..scripted([
-            answer(socket::ResolveResponse::default().with_address(address)),
-            failed(Failure::Unreachable),
-        ])
-    };
-    let peer = (Host::Name("adkos.test"), 80);
-    let unreachable = error(Fault::Failed(Failure::Unreachable));
-    assert_eq!(sent(&network, peer, "hola"), unreachable);
-    let connect = socket::ConnectRequest::default()
-        .with_address(address)
-        .with_port(80)
-        .with_patience(3000);
-    let connect = format!("{:?}", socket::Request::Connect(connect));
-    assert_eq!(network.calls.borrow()[1], connect);
-
-    let network = scripted([failed(Failure::NotFound)]);
-    let unknown = error(Fault::Failed(Failure::NotFound));
-    assert_eq!(sent(&network, peer, "hola"), unknown);
-}
-
-#[test]
-fn a_long_text_goes_in_pieces_as_the_connection_takes_them() {
-    let text: String = ('a'..='z').cycle().take(socket::MAX_DATA + 9).collect();
-    let network = scripted([
-        connected(),
-        wrote(6),
-        room(1),
-        wrote(4000),
-        room(1),
-        wrote(4),
-        failed(Failure::Closed),
-        closed(),
-    ]);
-    assert_eq!(sent(&network, PEER, &text), "");
-    let whole = format!("{text}\n").into_bytes();
-    let pieces = [&whole[..4000], &whole[6..4006], &whole[4006..]];
-    let calls = network.calls.borrow();
-    for (call, piece) in calls.iter().skip(1).step_by(2).zip(pieces) {
-        let write = socket::WriteRequest::default()
-            .with_id(3)
-            .with_data(Bytes(piece));
-        assert_eq!(*call, format!("{:?}", socket::Request::Write(write)));
+fn a_port_that_answers_is_timed_and_closed() {
+    let resolved = answer(socket::ResolveResponse::default().with_address(le::u32([10, 0, 2, 2])));
+    for (host, answers, looked_up) in [
+        (PEER.host, vec![connected(), room(1), closed()], 0),
+        (
+            Host::Name("adkos.test"),
+            vec![resolved, connected(), room(1), closed()],
+            1,
+        ),
+    ] {
+        let network = Scripted {
+            step: 7,
+            ..scripted(answers)
+        };
+        let peer = Peer { host, ..PEER };
+        assert_eq!(
+            said(&network, Ask::Ping(peer)),
+            "port 80 answered in 14 ms\n"
+        );
+        let calls = network.calls.borrow();
+        let left = PATIENCE - 7 * u32::try_from(looked_up).unwrap();
+        assert_eq!(calls[looked_up..], pinged(left, 7));
     }
-    let room = socket::WritableRequest::default()
-        .with_id(3)
-        .with_patience(5000);
-    assert_eq!(calls[2], format!("{:?}", socket::Request::Writable(room)));
 }
 
 #[test]
-fn the_whole_exchange_gives_up_at_its_deadline() {
-    let timed_out = error(Fault::Failed(Failure::TimedOut));
-    // With nothing written, a connection that always has room is asked for
-    // it only while there is time left.
+fn a_ping_waits_no_longer_than_its_patience_in_all() {
     let network = Scripted {
-        step: 2000,
-        ..scripted([connected(), wrote(0), room(1), wrote(0), closed()])
+        step: PATIENCE.into(),
+        ..scripted([connected(), closed()])
     };
-    assert_eq!(sent(&network, PEER, "hola"), timed_out);
-    assert!(network.calls.borrow()[2].contains("patience: 1000"));
+    let seen = said(&network, Ask::Ping(PEER));
+    assert_eq!(seen, error(TIMED_OUT));
+    assert!(network.answers.borrow().is_empty());
+}
 
-    for answers in [
-        vec![connected(), wrote(0), room(0), closed()],
-        vec![connected(), wrote(5), sends(Vec::new()), closed()],
+#[test]
+fn a_port_that_does_not_answer_says_why() {
+    for (answers, failure) in [
+        (vec![failed(Failure::TimedOut)], Failure::TimedOut),
+        (vec![failed(Failure::Closed)], Failure::Closed),
+        (
+            vec![connected(), failed(Failure::Closed), closed()],
+            Failure::Closed,
+        ),
+        (vec![connected(), room(0), closed()], Failure::TimedOut),
+        (
+            vec![connected(), room(1), failed(Failure::Closed)],
+            Failure::Closed,
+        ),
     ] {
         let network = scripted(answers);
-        assert_eq!(sent(&network, PEER, "hola"), timed_out);
-        assert_eq!(network.calls.borrow().last(), Some(&closes()));
+        let seen = said(&network, Ask::Ping(PEER));
+        assert_eq!(seen, error(Fault::Failed(failure)));
+        assert!(network.answers.borrow().is_empty());
     }
-
-    // A peer that never stops sending is read only while there is time.
-    let network = Scripted {
-        step: 1000,
-        ..scripted([
-            connected(),
-            wrote(5),
-            sends(b"a".to_vec()),
-            sends(b"b".to_vec()),
-            sends(b"c".to_vec()),
-            closed(),
-        ])
+    let network = scripted([failed(Failure::TimedOut)]);
+    let named = Peer {
+        host: Host::Name("adkos.test"),
+        ..PEER
     };
-    assert_eq!(sent(&network, PEER, "hola"), timed_out);
-    let calls = network.calls.borrow();
-    for (call, patience) in calls.iter().skip(2).zip([3000, 2000, 1000]) {
-        assert!(call.contains(&format!("patience: {patience}")));
-    }
-}
-
-#[test]
-fn an_answer_that_makes_no_sense_ends_the_exchange() {
-    let network = scripted([connected(), wrote(6), closed()]);
-    let nonsense = error(Fault::Channel(Error::BadAddress));
-    assert_eq!(sent(&network, PEER, "hola"), nonsense);
-
-    let network = scripted([connected(), wrote(5), failed(Failure::Refused), closed()]);
-    let refused = error(Fault::Failed(Failure::Refused));
-    assert_eq!(sent(&network, PEER, "hola"), refused);
-
-    let network = scripted([
-        connected(),
-        wrote(5),
-        sends(vec![0xff]),
-        failed(Failure::Closed),
-        failed(Failure::Closed),
-    ]);
-    assert_eq!(sent(&network, PEER, "hola"), "<binary reply>\n");
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "a whole MiB takes too long")]
-fn an_answer_is_kept_up_to_the_largest_the_shell_holds() {
-    let exchange = |last: usize| {
-        let full = LARGEST / socket::MAX_DATA;
-        let mut answers = vec![connected(), wrote(5)];
-        answers.extend((0..full).map(|_| sends(vec![b'a'; socket::MAX_DATA])));
-        answers.push(sends(vec![b'a'; last]));
-        answers
-    };
-    let rest = LARGEST % socket::MAX_DATA;
-    let mut answers = exchange(rest);
-    answers.extend([failed(Failure::Closed), closed()]);
-    let network = scripted(answers);
-    assert_eq!(sent(&network, PEER, "hola").len(), LARGEST + 1);
-
-    let mut answers = exchange(rest + 1);
-    answers.push(closed());
-    let network = scripted(answers);
-    assert_eq!(
-        sent(&network, PEER, "hola"),
-        "error: the answer does not fit in the 1 MiB the shell holds for it\n"
-    );
+    let seen = said(&network, Ask::Ping(named));
+    assert_eq!(seen, error(Fault::Failed(Failure::TimedOut)));
+    assert_eq!(network.calls.borrow().len(), 1);
 }

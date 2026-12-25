@@ -9,10 +9,9 @@ use crate::files::{self, Place};
 use crate::grammar::Line;
 use crate::help::{self, Help};
 use crate::home;
-use crate::{
-    Command, Error, Install, Launch, Names, Peer, checks_the_machine, connection, install, launch,
-    names, system, users,
-};
+use crate::net;
+use crate::run;
+use crate::{Command, Error, Install, checks_the_machine, install, system, users};
 
 /// What a line asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,13 +23,11 @@ pub enum Asked<'a> {
     User(users::Asked<'a>),
     /// A file of the user unlocked.
     Home(home::Request<'a>),
-    /// A text for a peer on the network.
-    Send(Peer<'a>, &'a str),
-    Names(Names<'a>),
+    Net(net::Ask<'a>),
     /// Whether adkos can be installed on this machine.
     Check,
     Install(Install<'a>),
-    Run(Launch<'a>),
+    Run(run::Launch<'a>),
     Help(Help),
     Kernel(system::Query<'a>),
     File(files::Request<'a>),
@@ -50,6 +47,8 @@ pub struct Instead<'a> {
 pub enum Refused<'a> {
     User(users::Refused),
     Home(home::Refused),
+    Net(net::Refused<'a>),
+    Run(run::Refused<'a>),
     Help(help::Refused),
     Kernel(system::Refused<'a>),
     File(files::Refused<'a>),
@@ -66,12 +65,8 @@ pub fn asked<'a>(line: &'a str, here: &Place) -> Result<Asked<'a>, Refused<'a>> 
     if let Some(asked) = home::ask(line) {
         return asked.map(Asked::Home).map_err(Refused::Home);
     }
-    if let Some(asked) = connection(line) {
-        let send = |(peer, text)| Asked::Send(peer, text);
-        return asked.map(send).map_err(form("/net/tcp/"));
-    }
-    if let Some(asked) = names(line) {
-        return asked.map(Asked::Names).map_err(form("/net/dns"));
+    if let Some(asked) = net::ask(line) {
+        return asked.map(Asked::Net).map_err(Refused::Net);
     }
     if checks_the_machine(line) {
         return Ok(Asked::Check);
@@ -79,8 +74,8 @@ pub fn asked<'a>(line: &'a str, here: &Place) -> Result<Asked<'a>, Refused<'a>> 
     if let Some(asked) = install(line) {
         return asked.map(Asked::Install).map_err(form("install disk"));
     }
-    if let Some(asked) = launch(line) {
-        return asked.map(Asked::Run).map_err(form("run "));
+    if let Some(asked) = run::ask(line, here) {
+        return asked.map(Asked::Run).map_err(Refused::Run);
     }
     if let Some(asked) = help_of(line) {
         return asked.map(Asked::Help).map_err(Refused::Help);
@@ -129,6 +124,8 @@ impl Display for Refused<'_> {
         match self {
             Self::User(refused) => refused.fmt(f),
             Self::Home(refused) => refused.fmt(f),
+            Self::Net(refused) => refused.fmt(f),
+            Self::Run(refused) => refused.fmt(f),
             Self::Help(refused) => refused.fmt(f),
             Self::Kernel(refused) => refused.fmt(f),
             Self::File(refused) => refused.fmt(f),

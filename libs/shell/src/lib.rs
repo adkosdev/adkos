@@ -17,7 +17,9 @@ pub mod files;
 pub mod grammar;
 pub mod help;
 pub mod home;
+pub mod net;
 pub mod records;
+pub mod run;
 pub mod steps;
 pub mod system;
 pub mod units;
@@ -50,125 +52,6 @@ pub enum Error {
     NoField,
     ReadOnly,
     Output,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Launch<'a> {
-    pub name: &'a str,
-    pub argument: u64,
-    pub grant: Option<&'a str>,
-    pub memory: u64,
-}
-
-#[must_use]
-pub fn launch(line: &str) -> Option<Result<Launch<'_>, Error>> {
-    if line.split_whitespace().next() != Some("run") {
-        return None;
-    }
-    let (line, memory) = match line.trim_end().rsplit_once(" memory ") {
-        Some((rest, size)) => match size.trim().parse::<u64>() {
-            Ok(mebibytes) if (1..=1 << 20).contains(&mebibytes) => (rest, mebibytes),
-            _ => return Some(Err(Error::BadArguments)),
-        },
-        None => (line, 0),
-    };
-    let mut words = line.split_whitespace();
-    words.next();
-    let words: [Option<&str>; 4] = core::array::from_fn(|_| words.next());
-    let parsed = match words {
-        [Some(name), argument, None, None] => Ok((name, argument, None)),
-        [Some(name), Some("with"), Some(path), None] => Ok((name, None, Some(path))),
-        [Some(name), argument, Some("with"), Some(path)] => Ok((name, argument, Some(path))),
-        _ => Err(Error::BadArguments),
-    };
-    let more = line.split_whitespace().nth(5).is_some();
-    Some(parsed.and_then(|(name, argument, grant)| {
-        let argument = argument
-            .map_or(Ok(0), str::parse)
-            .map_err(|_| Error::BadArguments)?;
-        let granted = grant.is_none_or(|path| {
-            path == "/net" || path.starts_with("/file/") || home::item(path).is_some()
-        });
-        if more || !granted {
-            return Err(Error::BadArguments);
-        }
-        Ok(Launch {
-            name,
-            argument,
-            grant,
-            memory,
-        })
-    }))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Host<'a> {
-    Address([u8; 4]),
-    Name(&'a str),
-}
-
-pub type Peer<'a> = (Host<'a>, u16);
-
-fn address(text: &str) -> Option<[u8; 4]> {
-    let mut octets = text.split('.').map(str::parse::<u8>);
-    let mut address = [0; 4];
-    for octet in &mut address {
-        *octet = octets.next()?.ok()?;
-    }
-    octets.next().is_none().then_some(address)
-}
-
-fn host(text: &str) -> Option<Host<'_>> {
-    if text
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || byte == b'.')
-    {
-        return address(text).map(Host::Address);
-    }
-    (!text.contains('/')).then_some(Host::Name(text))
-}
-
-fn endpoint(text: &str) -> Option<([u8; 4], u16)> {
-    let (ip, port) = text.split_once(':')?;
-    Some((address(ip)?, port.parse().ok().filter(|&port| port != 0)?))
-}
-
-#[must_use]
-pub fn connection(line: &str) -> Option<Result<(Peer<'_>, &str), Error>> {
-    let rest = line.trim_start().strip_prefix("do ")?.trim_start();
-    let parsed = rest
-        .strip_prefix("/net/tcp/")
-        .and_then(|rest| rest.split_once(' '))
-        .and_then(|(peer, rest)| {
-            let text = rest.trim_start().strip_prefix("send ")?.trim();
-            let (name, port) = peer.split_once(':')?;
-            let port = port.parse().ok().filter(|&port| port != 0)?;
-            (!text.is_empty()).then_some(((host(name)?, port), text))
-        });
-    Some(parsed.ok_or(Error::BadArguments))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Names<'a> {
-    Lookup(&'a str),
-    Server([u8; 4], u16),
-}
-
-#[must_use]
-pub fn names(line: &str) -> Option<Result<Names<'_>, Error>> {
-    let mut words = line.split_whitespace();
-    let parsed = match (words.next(), words.next(), words.next(), words.next()) {
-        (Some("get"), Some(path), None, None) => {
-            let name = path.strip_prefix("/net/dns/")?;
-            (!name.is_empty() && !name.contains('/')).then_some(Names::Lookup(name))
-        }
-        (Some("set"), Some("/net/dns"), Some(server), None) => {
-            endpoint(server).map(|(address, port)| Names::Server(address, port))
-        }
-        (Some("set"), Some("/net/dns"), ..) => None,
-        _ => return None,
-    };
-    Some(parsed.ok_or(Error::BadArguments))
 }
 
 /// `install disk <name>`, which installs adkos on that disk once the person

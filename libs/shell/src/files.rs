@@ -4,7 +4,7 @@
 //! otherwise. `.` and `..` are resolved here, so the files service always
 //! gets a whole path from the root, and `..` at the root stays there.
 //!
-//! Paths below `/file`, `/net`, `/proc`, `/sys` and `/dev` are
+//! Paths below `/file`, `/proc`, `/sys` and `/dev` are
 //! left to the first spelling until it goes.
 //!
 //! A file's text is its field `text`: `new a.txt text="hola"` creates it
@@ -24,7 +24,7 @@ use crate::records::{self, Form};
 
 /// The branches of the first spelling, which its own parser still runs:
 /// a path below them is not taken as a file.
-const FIRST_SPELLING: &[&str] = &["/file", "/net", "/proc", "/sys", "/dev"];
+const FIRST_SPELLING: &[&str] = &["/file", "/proc", "/sys", "/dev"];
 
 /// The longest path from the root, the files service's own limit.
 pub const MAX_PATH: usize = 512;
@@ -435,7 +435,7 @@ fn with_name_like<'a>(
 }
 
 /// `path` unless it holds a `*`: a target or a saved file names one file.
-fn without_pattern(path: &str) -> Result<&str, Refused<'_>> {
+pub(crate) fn without_pattern(path: &str) -> Result<&str, Refused<'_>> {
     if path.contains('*') {
         return Err(Refused::OneFile(path));
     }

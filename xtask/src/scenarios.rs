@@ -2172,8 +2172,8 @@ fn uses_the_console(session: &mut Session) -> Result {
         "fields: name kind base count",
         "> get dev display width",
         width.as_str(),
-        "> ls /net",
-        "error: the kernel has no such record; ls proc, ls sys and ls dev show what it has",
+        "> ls net",
+        "error: only get net dns <name>, set net dns server=<address>:<port> and ping <host>:<port> are built",
         "> rm /",
         "error: the root cannot be moved or removed",
         "> new notes kind=dir",
@@ -2206,7 +2206,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     for line in &lines[1..8] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
-    session.type_serial("help dev\rget dev display width\rls /net\rrm /\r")?;
+    session.type_serial("help dev\rget dev display width\rls net\rrm /\r")?;
     session.type_serial(
         "new notes kind=dir\rset notes/a.txt text=\"hola adkos\"\rcd notes\rget a.txt\r",
     )?;
@@ -2252,9 +2252,9 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says > run fault 8",
         "process 9 says killed device-not-available",
         "process 9 says > run net",
-        "process 9 says error: no program of that name may be run from the boot archive",
+        "process 9 says error: no command or program has that name",
         "process 9 says > run fault x",
-        "process 9 says error: the line does not follow its command's form; type run <program>",
+        "process 9 says error: a program takes one number for now, as in run hello 3",
         "process 9 says > run /bin/hello",
         "says hello from user mode",
         "process 9 says exited code=0",
@@ -2266,18 +2266,19 @@ fn runs_programs(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
-    session.type_serial("run hello memory 1\r")?;
+    session.type_serial("run hello memory=1M\r")?;
     for line in [
-        "process 9 says > run hello memory 1",
+        "process 9 says > run hello memory=1M",
         "exceeded its memory budget",
         "process 9 says exited code=255",
     ] {
         session.expect(line)?;
     }
-    session.type_serial("set /file/shout.txt hola\rrun shout with /file/shout.txt\rget /file/shout.txt\rrun shout\r")?;
+    session.type_serial(
+        "set /shout.txt text=hola\rrun shout with /shout.txt\rget /shout.txt\rrun shout\r",
+    )?;
     for line in [
-        "process 9 says note: type set /shout.txt text=\"hola\"; the form with /file goes away",
-        "process 9 says > run shout with /file/shout.txt",
+        "process 9 says > run shout with /shout.txt",
         "says shout cannot reach other files",
         "says shout mapped a copy of its file",
         "says shout wrote its file",
@@ -3053,30 +3054,28 @@ fn kilobits_per_second(bytes: usize, during: Duration) -> u64 {
     u64::try_from(kbit).unwrap_or(u64::MAX)
 }
 
+/// A port of the host that listens answers a `ping`, and one that does not
+/// is refused.
 fn connects_out(session: &mut Session) -> Result {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let host = thread::spawn(move || -> std::io::Result<Vec<u8>> {
         let (mut stream, _) = listener.accept()?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-        let mut asked = Vec::new();
-        let mut byte = [0];
-        while asked.last() != Some(&b'\n') && stream.read(&mut byte)? == 1 {
-            asked.push(byte[0]);
-        }
-        stream.write_all(b"hello from the host\n")?;
-        Ok(asked)
+        let mut sent = Vec::new();
+        stream.read_to_end(&mut sent)?;
+        Ok(sent)
     });
-    session.type_serial(&format!("do /net/tcp/10.0.2.2:{port} send hola adkos\r"))?;
+    session.type_serial(&format!("ping 10.0.2.2:{port}\r"))?;
     session.sees(&format!(
         "adkos: process 15 says net tcp 10.0.2.2:{port} connected"
     ))?;
-    session.sees("adkos: process 9 says hello from the host")?;
-    let asked = host.join().map_err(|_| "host server panicked")??;
-    if asked != b"hola adkos\n" {
-        return Err(format!("the guest sent {asked:?}").into());
+    session.sees(&format!("adkos: process 9 says port {port} answered in "))?;
+    let sent = host.join().map_err(|_| "host server panicked")??;
+    if !sent.is_empty() {
+        return Err(format!("a ping sent {sent:?}").into());
     }
-    session.type_serial("do /net/tcp/10.0.2.2:1 send x\r")?;
+    session.type_serial("ping 10.0.2.2:1\r")?;
     session.sees("adkos: process 9 says error: the peer closed the connection")?;
     Ok(())
 }
@@ -3137,22 +3136,24 @@ fn resolves_and_lends(session: &mut Session) -> Result {
             while asked.last() != Some(&b'\n') && stream.read(&mut byte)? == 1 {
                 asked.push(byte[0]);
             }
-            stream.write_all(b"hello ")?;
-            stream.write_all(&asked)?;
+            if !asked.is_empty() {
+                stream.write_all(b"hello ")?;
+                stream.write_all(&asked)?;
+            }
         }
         Ok(())
     });
     session.type_serial(&format!(
-        "set /net/dns 10.0.2.2:{dns_port}\rget /net/dns/adkos.test\rget /net/dns/nowhere.test\r"
+        "set net dns server=10.0.2.2:{dns_port}\rget net dns adkos.test\rget net dns nowhere.test\r"
     ))?;
     session.type_serial(&format!(
-        "do /net/tcp/adkos.test:{port} send hola\rrun fetch {port} with /net\rrun fetch {port}\r"
+        "ping adkos.test:{port}\rrun fetch {port} with net\rrun fetch {port}\r"
     ))?;
     for line in [
         "process 9 says ok",
         "process 9 says adkos.test 10.0.2.2",
         "process 9 says error: the name has no address",
-        "process 9 says hello hola",
+        &format!("process 9 says port {port} answered in "),
         "says fetch resolved adkos.test to 10.0.2.2",
         "says fetch got hello fetch",
         "process 9 says exited code=0",
@@ -3193,7 +3194,7 @@ fn serves_program_after_program(session: &mut Session, port: u16) -> Result {
         &held(session)?,
         NETWORK_PROGRAMS - LIFECYCLE_WARM_ROUNDS,
     )?;
-    session.type_serial(&format!("run fetch {port} with /net\r"))?;
+    session.type_serial(&format!("run fetch {port} with net\r"))?;
     session.expect("says fetch got hello fetch")?;
     session.expect("process 9 says exited code=0")?;
     Ok(())
@@ -3201,7 +3202,7 @@ fn serves_program_after_program(session: &mut Session, port: u16) -> Result {
 
 /// Runs `fetch` against a closed port, which ends it with code 2.
 fn fetches_from_a_closed_port(session: &mut Session, round: u32) -> Result {
-    session.type_serial("run fetch 1 with /net\r")?;
+    session.type_serial("run fetch 1 with net\r")?;
     let line = session.expect("process 9 says exited code=")?;
     if !line.contains("code=2") {
         return Err(format!("network program {round} ended with {line}").into());
@@ -3232,7 +3233,7 @@ fn refuses_a_crowd_cleanly(session: &mut Session) -> Result {
 /// Runs `crowd` with `asks` and returns how many channels it held, once it
 /// checked that the rest were refused.
 fn crowd(session: &mut Session, asks: u32) -> Result<u32> {
-    session.type_serial(&format!("run crowd {asks} with /net memory 4\r"))?;
+    session.type_serial(&format!("run crowd {asks} memory=4M with net\r"))?;
     let line = session.expect("says crowd held ")?;
     let said = line.split_once("crowd held ").map_or("", |(_, said)| said);
     let counts: Vec<u32> = said
@@ -5713,11 +5714,11 @@ fn gives_back_what_every_lifecycle_takes(esp: &Path) -> Result {
 
 /// One round of [`gives_back_what_every_lifecycle_takes`].
 fn lives_once(session: &mut Session) -> Result {
-    session.type_serial("set /file/lifecycle.txt hola\rrun shout with /file/lifecycle.txt\r")?;
+    session.type_serial("set /lifecycle.txt text=hola --force\rrun shout with /lifecycle.txt\r")?;
     session.expect("process 9 says ok")?;
     session.expect("says shout mapped a copy of its file")?;
     session.expect("process 9 says exited code=0")?;
-    session.type_serial("new /file/lifecycle dir\rrm /file/lifecycle\r")?;
+    session.type_serial("new /lifecycle kind=dir\rrm /lifecycle --force\r")?;
     session.expect("process 9 says ok")?;
     session.expect("process 9 says ok")?;
     session.reject("process 9 says error")
