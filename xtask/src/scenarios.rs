@@ -4635,8 +4635,7 @@ const NO_IOMMU_WARNING: &str =
 /// What the kernel says at every boot of a disk installed in `unproven-tpm`
 /// mode.
 const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM need not \
-prove it is genuine, so a device on its bus could have read the disk's secret at install, \
-or can block its writes so that an older release boots";
+prove it is genuine, so a device on its bus could read the disk's secret or block its writes";
 /// What the shell asks when the TPM changed and the disk can be sealed again.
 const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user then needs their recovery key";
 
