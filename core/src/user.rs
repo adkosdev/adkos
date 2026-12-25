@@ -16,7 +16,10 @@ use adkos_kernel::random::Pool;
 use adkos_kernel::{Use, UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
-use crate::arch::{self, AddressSpace, Arch, Caching, Context, Cpu, LARGE, MAX_CPUS, PAGE, Timer};
+use crate::arch::{
+    self, AddressSpace, Arch, Caching, Context, Cpu, LARGE, MAX_CPUS, PAGE, Paging, ProcessSpace,
+    Timer,
+};
 use crate::console::Serial;
 use crate::scheduler::{self, UserThread};
 use crate::sync::{SpinLock, SpinLocks};
@@ -96,6 +99,7 @@ impl Access<'_> {
 }
 
 impl UserAccess for Access<'_> {
+    const USER_END: u64 = crate::arch::layout::USER_END;
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         self.space.read(address, len)
     }
@@ -109,7 +113,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
-        crate::screen::release(physical, size, crate::arch::unmap_page);
+        crate::screen::release(physical, size, Arch::unmap_page);
         self.map_physical(physical, size, (false, Caching::WriteCombining))
     }
 
@@ -132,10 +136,15 @@ impl UserAccess for Access<'_> {
             }
             return Err(false);
         };
-        device
-            .is_none_or(|pci| crate::iommu::map(&pci, physical, pages))
-            .then_some((address, physical))
-            .ok_or(true)
+        if let Some(pci) = device {
+            if !crate::iommu::map(&pci, physical, pages) {
+                return Err(true);
+            }
+            if crate::iommu::allows_dma(&pci) {
+                bus_master(&pci, true);
+            }
+        }
+        Ok((address, physical))
     }
 
     fn map_heap(&mut self, pages: u64, place: Option<u64>) -> Option<u64> {
@@ -143,7 +152,7 @@ impl UserAccess for Access<'_> {
         let align = if size >= LARGE { LARGE } else { PAGE };
         let free = |start: u64| {
             let end = start.checked_add(size)?;
-            self.space.free(start, end).then_some((start, end))
+            self.space.is_unmapped(start, end).then_some((start, end))
         };
         let (start, end) = match place {
             Some(start) => free(start)?,
@@ -332,13 +341,10 @@ fn random_page(start: u64) -> Option<u64> {
 /// than the program's system calls and interrupts use of it.
 const RUN_STACK: usize = 4 * 1024 * crate::STACK_SCALE;
 
-/// Runs program `id`, and again each time it is killed while the supervisor
-/// lets it. Once it is not run again its device loses bus mastering: `run`
-/// may have ended before the program started, with it still on.
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
     scheduler::spawn(Box::new(move |_| {
         loop {
-            let (run, cleared) = run(id, image.bytes(), argument);
+            let run = run(id, image.bytes(), argument);
             adkos_kernel::wipe_stack::<RUN_STACK>();
             let mut events = Events::borrow();
             let (restart, testing) = {
@@ -350,22 +356,12 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
             events.apply();
             if let Some((attempt, attempts)) = restart {
                 report(id, &run, testing);
-                if let Some(pci) = SYSTEM.lock().device(id)
-                    && cleared
-                    && crate::iommu::allows_dma(&pci)
-                {
-                    bus_master(&pci, true);
-                }
                 let _guard = OUTPUT.lock();
                 say!(
                     Serial::console(),
                     "adkos: process {id} restarted {attempt} of {attempts}"
                 );
                 continue;
-            }
-            let device = SYSTEM.lock().device(id);
-            if let Some(pci) = device {
-                bus_master(&pci, false);
             }
             events = Events::borrow();
             let finished = {
@@ -398,7 +394,7 @@ fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
 }
 
 #[inline(never)]
-fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
+fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
     let executable = Executable::parse(image, Machine::X86_64)
         .ok()
         .filter(Executable::relocatable);
@@ -410,7 +406,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
             Serial::console(),
             "adkos: process {id} no randomness for its layout"
         );
-        return (UserRun::default(), true);
+        return UserRun::default();
     };
     let size = executable.map_or(0, |executable| executable.span().1);
     let mut run = UserRun {
@@ -422,7 +418,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         released: 0,
     };
     let Some(mut space) = AddressSpace::new(crate::allocate_table, crate::free_frame) else {
-        return (run, true);
+        return run;
     };
     let loaded = executable.is_some_and(|executable| load(&mut space, &executable, code))
         && (0..STACK_PAGES).all(|page| {
@@ -493,11 +489,11 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     } else {
         (run.frames, run.released) = space.release(crate::free_frame);
     }
-    (run, cleared)
+    run
 }
 
-/// Whether the run may be followed by another, which gets bus mastering back
-/// before it resets the device.
+/// Whether the run may be followed by another, whose device gets bus mastering
+/// back.
 const fn killed(run: &UserRun) -> bool {
     matches!(run.outcome, Some(UserOutcome::Killed { .. }))
 }
@@ -535,7 +531,7 @@ pub fn check_page_tables() -> bool {
         && !space.protect(kernel & !(PAGE - 1));
     let top = space.top_entries();
     let interrupts = Arch::disable_interrupts();
-    arch::set_root(Some(space.roots()));
+    Arch::set_root(Some(space.roots()));
     let tops = pages.map(|page| {
         let unmapped = space.unmap_heap(page, 1, crate::free_frame);
         space.top_entries().filter(|_| unmapped)
@@ -560,7 +556,7 @@ pub fn check_page_tables() -> bool {
             && space.release_shared(TOP, 1, crate::free_frame)
             && space.top_entries() == Some(0)
     });
-    arch::set_root(None);
+    Arch::set_root(None);
     Arch::restore_interrupts(interrupts);
     if let Some(frame) = borrowed {
         crate::free_frame(frame);
@@ -646,7 +642,7 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
         kernel_stack: 0,
         session: core::ptr::from_mut(session).cast(),
     }));
-    arch::set_root(Some(roots));
+    Arch::set_root(Some(roots));
     if let Some(user) = scheduler::user() {
         // SAFETY: interrupts are disabled, the process root is loaded and the thread's user state outlives user mode.
         unsafe { Arch::enter_user(&raw mut (*user).kernel_stack, entry, stack, argument) };
@@ -654,7 +650,7 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
         crate::kasan::forget_dead_frames();
     }
     scheduler::set_user(None);
-    arch::set_root(None);
+    Arch::set_root(None);
     Arch::restore_interrupts(interrupts);
 }
 

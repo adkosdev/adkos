@@ -7,12 +7,12 @@
 use alloc::vec::Vec;
 
 use adkos_user::account_desk::System;
-use adkos_user::client::{Client, Message};
+use adkos_user::client::Client;
 use adkos_user::own_key::Boot;
-use adkos_user::volume_desk::{Channels, Machine};
+use adkos_user::volume_desk::Machine;
 use adkos_user::{
-    Error, FOREVER, MAX_MESSAGE, Text, block, boot_records, channel, clock, entropy, log, protocol,
-    query, read_record, release, send, wait_any,
+    Error, MAX_MESSAGE, Text, block, boot_records, channel, clock, entropy, log, query,
+    read_record, release, send,
 };
 
 type Failure = &'static str;
@@ -103,26 +103,6 @@ impl Machine for Kernel {
 
     fn named_mode(&self) -> Option<u64> {
         sys_field("sys/machine", "mode")
-    }
-}
-
-impl Channels for Kernel {
-    type Channel = Channel;
-
-    fn channel(&self, handle: u64) -> Channel {
-        Channel(handle)
-    }
-
-    fn ready(&self, channels: &[u64]) -> Result<usize, Error> {
-        wait_any(channels, FOREVER)
-    }
-
-    fn receive<'b>(
-        &self,
-        channel: u64,
-        buffer: &'b mut [u8; MAX_MESSAGE],
-    ) -> Result<Message<'b>, Error> {
-        protocol::wait_message(channel, buffer)
     }
 }
 

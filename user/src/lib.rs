@@ -21,6 +21,7 @@ pub mod checks;
 pub mod chip;
 pub mod client;
 pub mod driver;
+pub mod handles;
 pub mod headers;
 pub mod install;
 pub mod install_steps;
@@ -38,6 +39,7 @@ pub mod storage;
 pub mod terminal;
 pub mod tpm;
 pub mod tpm_chip;
+pub mod vectors;
 pub mod virtio;
 pub mod volume_desk;
 

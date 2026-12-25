@@ -11,6 +11,7 @@
 //! logic
 
 use adkos_acpi::spcr::Uart;
+use alloc::vec::Vec;
 
 /// The CPU's own sources of randomness, which feed the kernel's pools.
 pub trait Entropy {
@@ -145,4 +146,222 @@ pub trait Context {
     /// `stack_top` is zero or the stack top that `enter_user` saved for a
     /// thread that is not running, and interrupts are masked.
     unsafe fn set_kernel_stack(stack_top: u64);
+}
+
+/// The address space. Its functions are the kernel half: the pages the
+/// kernel maps for itself, which every process's root shares, each for the
+/// kernel only, never reachable from user mode, never executable, and not
+/// global or tagged with an address space id, so loading a root drops a
+/// stale translation. A process's own half is a [`Paging::Space`], which
+/// [`Paging::set_root`] loads.
+pub trait Paging {
+    /// The page tables of one process, its own half of the address space.
+    type Space: ProcessSpace<Roots = Self::Roots>;
+    /// What [`Paging::set_root`] loads to run a process: its root tables.
+    type Roots: Copy + core::fmt::Debug;
+
+    /// Loads the roots of a process on this CPU, or the kernel's for `None`,
+    /// with interrupts masked. Loading a process's roots also keeps what
+    /// the previous process taught the branch predictors from steering it,
+    /// and no translation of the previous space survives.
+    fn set_root(roots: Option<Self::Roots>);
+
+    /// Maps a frame of `allocate` at `virtual_address`, writable
+    /// and cached, with the page tables missing above it from `tables`.
+    /// True if a page is mapped there afterwards, this one or one that
+    /// already was, which is kept; false if a table or the frame cannot be
+    /// had, or a large page covers the address.
+    fn map_page(
+        virtual_address: u64,
+        tables: impl FnMut() -> Option<u64>,
+        allocate: impl FnOnce() -> Option<u64>,
+    ) -> bool;
+
+    /// Maps the page of device registers at `physical` at
+    /// `virtual_address`, writable and uncached, in the strictest order the
+    /// architecture has for devices. False if anything is mapped there
+    /// already or a table from `tables` cannot be had.
+    fn map_registers(
+        virtual_address: u64,
+        physical: u64,
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool;
+
+    /// Maps a page of the firmware's framebuffer at `physical` at
+    /// `virtual_address`, writable, uncached and with writes combined.
+    /// A CPU touches the page only once its memory types are set up, which
+    /// the layer does as it starts each CPU. False if anything is mapped there
+    /// already or a table from `tables` cannot be had.
+    fn map_framebuffer(
+        virtual_address: u64,
+        physical: u64,
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool;
+
+    /// Maps `physical` read-only at `virtual_address`, unless something is
+    /// mapped there; false if a table from `tables` cannot be had. KASAN
+    /// maps its shadow of memory it never checks this way.
+    #[cfg(kasan)]
+    fn map_read_only(
+        virtual_address: u64,
+        physical: u64,
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool;
+
+    /// Unmaps a page of the kernel half that nothing uses any more. False
+    /// if a table above it is missing or a large page covers the address.
+    /// Another CPU may keep the translation until it next loads a root.
+    fn unmap_page(virtual_address: u64) -> bool;
+
+    /// Gives the kernel root a table for every top-level entry the kernel
+    /// may still map something under, so every process's root shares the
+    /// kernel half. Called once, before any process's root is made.
+    fn share_kernel_half(tables: impl FnMut() -> Option<u64>) -> bool;
+
+    /// Whether the running page tables map every page from `start` to `end`
+    /// and the kernel itself cannot write any of them, there or through the
+    /// physical window; other mappings of the same frames are not checked,
+    /// and a page inside a large page counts as writable. It only reads the
+    /// tables.
+    fn is_read_only(start: u64, end: u64) -> bool;
+}
+
+/// How the CPU caches a mapping of physical memory.
+#[derive(Debug, Clone, Copy)]
+pub enum Caching {
+    /// Memory: cached as usual.
+    WriteBack,
+    /// A framebuffer: uncached, with writes gathered and sent in bursts.
+    WriteCombining,
+    /// Device registers: every access reaches the device, in order.
+    Uncached,
+}
+
+/// A process's own half of the address space: its page tables and the
+/// frames they hold. Every page here is reachable from user mode, at
+/// addresses below the layer's user end (`layout::USER_END`); anything
+/// else is refused. A page is the space's own (its frames came from the
+/// kernel's allocators, are zeroed when mapped and freed with the space)
+/// or borrowed (from another space, the kernel or a device, and never
+/// freed here). The kernel copies only through memory mapped write-back.
+/// The allocators a method takes give frames for page tables (`tables`)
+/// and for the pages themselves (`allocate`), not zeroed; `free` takes
+/// back each frame the space lets go of. Methods that change a space
+/// another CPU may have run refuse unless it is loaded on the running CPU,
+/// and drop this CPU's stale translations of each page they change.
+pub trait ProcessSpace: Sized {
+    /// What [`Paging::set_root`] loads to run this space.
+    type Roots;
+
+    /// An empty space that shares the kernel half, or `None` if its roots
+    /// cannot be had; what it took is given back to `free` then.
+    fn new(tables: impl FnMut() -> Option<u64>, free: impl FnOnce(u64)) -> Option<Self>;
+
+    /// Its roots, to load with [`Paging::set_root`].
+    fn roots(&self) -> Self::Roots;
+
+    /// The top-level entries in use, or `None` if the roots disagree on any
+    /// of them: a check that the space is consistent.
+    fn top_entries(&mut self) -> Option<usize>;
+
+    /// Pages this space owns, its page tables apart.
+    fn held(&self) -> u64;
+
+    /// Its page tables, the roots included.
+    fn tables(&self) -> u64;
+
+    /// Large pages it has mapped.
+    fn large_pages(&self) -> u64;
+
+    /// Maps a frame of `allocate`, zeroed, at the page `address` with the
+    /// given access, as the space's own, and answers its bytes for the
+    /// kernel to fill. `None` if the address is not a user page, something
+    /// is mapped or reserved there, or a table or the frame cannot be had.
+    fn map(
+        &mut self,
+        address: u64,
+        writable: bool,
+        executable: bool,
+        tables: impl FnMut() -> Option<u64>,
+        allocate: impl FnOnce() -> Option<u64>,
+    ) -> Option<&mut [u8]>;
+
+    /// Makes the page at `address` read only; false if this space maps no
+    /// small page of its own there. No CPU may have run the space yet.
+    fn protect(&mut self, address: u64) -> bool;
+
+    /// Maps the frames from `physical`, aligned to a large page and handed
+    /// to this space, zeroed, as one writable, never executable large page
+    /// of its own at `address`. False if either is not aligned, the range
+    /// is not free user space, or a table cannot be had.
+    fn map_large(
+        &mut self,
+        address: u64,
+        physical: u64,
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool;
+
+    /// The `len` bytes at `address`, if every one is in a user page mapped
+    /// write-back; `None` otherwise or if the buffer cannot be had.
+    fn read(&self, address: u64, len: usize) -> Option<Vec<u8>>;
+
+    /// Fills `buffer` from `address`, without allocating; false if any of
+    /// it is not in a user page mapped write-back.
+    fn read_into(&self, address: u64, buffer: &mut [u8]) -> bool;
+
+    /// Copies `bytes` to `address`; false, with nothing written, if any of
+    /// it is not in a writable user page mapped write-back.
+    fn write(&self, address: u64, bytes: &[u8]) -> bool;
+
+    /// Whether `end` is at most the user end and nothing is mapped or
+    /// reserved from `address` to it.
+    fn is_unmapped(&self, address: u64, end: u64) -> bool;
+
+    /// Maps `size` bytes of physical memory from the page-aligned
+    /// `physical` at `address`, writable and never executable. `kind` is
+    /// `(owned, caching)`: the space's own (zeroed) if `owned`, else
+    /// borrowed from a device. False if the range is not free user space or
+    /// a table cannot be had.
+    fn map_physical(
+        &mut self,
+        address: u64,
+        physical: u64,
+        size: u64,
+        kind: (bool, Caching),
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool;
+
+    /// Maps `frames`, borrowed from another space or the kernel, at
+    /// `address`, never executable; they stay their owner's. False if the
+    /// range is not free user space or a table cannot be had.
+    fn map_shared(
+        &mut self,
+        address: u64,
+        frames: &[u64],
+        writable: bool,
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool;
+
+    /// Unmaps borrowed pages and leaves them reserved, so that an access
+    /// faults instead of reaching memory mapped there later. False, with
+    /// nothing changed, unless the space is loaded here and every page is
+    /// borrowed.
+    fn reserve_shared(&mut self, address: u64, pages: u64) -> bool;
+
+    /// Unmaps borrowed pages, or pages [`ProcessSpace::reserve_shared`]
+    /// left reserved, so that the range can be mapped again, and frees the
+    /// page tables left empty. False, with nothing changed, unless the
+    /// space is loaded here and every page is borrowed or reserved.
+    fn release_shared(&mut self, address: u64, pages: u64, free: impl FnMut(u64)) -> bool;
+
+    /// Unmaps `pages` of the space's own memory from `address` and frees
+    /// them and the page tables left empty; only while this space is loaded
+    /// on the running CPU, and false, with nothing changed, if any of the
+    /// range is not its own memory.
+    fn unmap_heap(&mut self, address: u64, pages: u64, free: impl FnMut(u64)) -> bool;
+
+    /// Frees every frame of its own and every table, once no CPU has its
+    /// roots loaded; borrowed and reserved pages are left alone. Answers
+    /// the frames it held and those it gave to `free`.
+    fn release(self, free: impl FnMut(u64)) -> (u64, u64);
 }

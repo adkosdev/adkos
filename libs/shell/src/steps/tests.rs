@@ -8,9 +8,9 @@ use std::vec::Vec;
 
 use core::fmt::{self, Write};
 
-use super::{Entry, Failed, Files, Kind, LARGEST, LEFT_BEHIND, Person, answer, deliver, on_file};
-use crate::Command;
+use super::{Asks, Entry, Failed, Files, Kind, LARGEST, LEFT_BEHIND, Person, deliver, on_file};
 use crate::files::{self, MAX_PATH, Place};
+use crate::grammar::Line;
 
 /// Why a call on [`Memory`] failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,7 +230,7 @@ impl Write for Typist {
     }
 }
 
-impl Person<Fault> for Typist {
+impl Asks for Typist {
     fn confirmed(&mut self, question: &str) -> Result<bool, fmt::Error> {
         self.asked.push(question.to_string());
         Ok(self.says_yes)
@@ -242,14 +242,17 @@ impl Person<Fault> for Typist {
         }
         writeln!(self.logged, "{line}")
     }
+}
 
+impl Person<Fault> for Typist {
     fn fault(&mut self, fault: Fault) -> fmt::Result {
         writeln!(self.seen, "fault: {fault:?}")
     }
 }
 
 fn run_by(memory: &Memory, line: &str, here: &mut Place, person: &mut Typist) {
-    let asked = files::ask(line, here)
+    let parsed = Line::parse(line).unwrap_or_else(|error| panic!("{line}: {error}"));
+    let asked = files::request(&parsed, here)
         .unwrap_or_else(|| panic!("{line}: not on files"))
         .unwrap_or_else(|error| panic!("{line}: {error}"));
     on_file(memory, &asked, here, person).unwrap();
@@ -518,7 +521,7 @@ impl Write for Raced<'_> {
     }
 }
 
-impl Person<Fault> for Raced<'_> {
+impl Asks for Raced<'_> {
     fn confirmed(&mut self, _: &str) -> Result<bool, fmt::Error> {
         let theirs = Some(b"theirs".to_vec());
         self.0.held.borrow_mut().insert("/d/b".into(), theirs);
@@ -528,7 +531,9 @@ impl Person<Fault> for Raced<'_> {
     fn log(&mut self, line: fmt::Arguments<'_>) -> fmt::Result {
         self.1.log(line)
     }
+}
 
+impl Person<Fault> for Raced<'_> {
     fn fault(&mut self, fault: Fault) -> fmt::Result {
         self.1.fault(fault)
     }
@@ -545,7 +550,9 @@ fn a_file_that_appears_after_the_question_is_not_replaced() {
             .held
             .borrow_mut()
             .insert("/d/d".into(), Some(Vec::new()));
-        let asked = files::ask(&line, &here).unwrap().unwrap();
+        let asked = files::request(&Line::parse(&line).unwrap(), &here)
+            .unwrap()
+            .unwrap();
         let mut person = Raced(&memory, Typist::default());
         on_file(&memory, &asked, &mut here, &mut person).unwrap();
         assert!(
@@ -673,7 +680,9 @@ fn an_answer_too_large_to_save_writes_nothing() {
             ..Typist::default()
         };
         let here = Place::root();
-        let asked = files::ask("ls > a", &here).unwrap().unwrap();
+        let asked = files::request(&Line::parse("ls > a").unwrap(), &here)
+            .unwrap()
+            .unwrap();
         deliver(&memory, asked.save, asked.care, &here, &mut person, |out| {
             out.write_str(text)
                 .map_err(|_| Failed::Shown(crate::Error::Output))
@@ -712,21 +721,4 @@ fn a_directory_with_too_many_entries_is_refused_whole() {
         assert_eq!(person.seen == "fault: NoMemory\n", !whole, "{count}");
         assert_eq!(person.seen.contains(" match\n"), whole, "{count}");
     }
-}
-
-#[test]
-fn the_old_commands_answer_from_the_same_files() {
-    let memory = some_files();
-    let run = |line: &str| {
-        let command = Command::parse(line).unwrap();
-        answer(&memory, &command, command.file().unwrap())
-    };
-    assert_eq!(run("get /file/a").unwrap(), "one\n");
-    assert_eq!(run("ls /file/d").unwrap(), "name=a kind=file size=4\n");
-    assert_eq!(run("set /file/a more").unwrap(), "");
-    assert_eq!(memory.text("/a").as_deref(), Some("more"));
-    assert_eq!(run("mv /file/a /file/c").unwrap(), "");
-    assert_eq!(memory.text("/c").as_deref(), Some("more"));
-    assert_eq!(run("rm /file/c").unwrap(), "");
-    assert_eq!(run("rm /file/c"), Err(Fault::NotFound));
 }

@@ -1,5 +1,6 @@
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec;
 use core::cell::{Cell, RefCell};
@@ -381,17 +382,15 @@ const INSTALLING: u64 = 2;
 fn each_line_goes_to_the_service_of_its_step() {
     for (line, service) in [
         ("unlock user ana\rword", "users"),
-        ("do /user/ana unlock\rword", "users"),
-        ("do /net/tcp/10.0.2.2:7 send hello", "net"),
-        ("get /net/dns/adkos.dev", "net"),
+        ("ping 10.0.2.2:7", "net"),
+        ("get net dns adkos.dev", "net"),
         ("check sys", "machine"),
         ("install disk sda --dry", "machine"),
         ("ls disk", "install"),
         ("run hello", "spawn hello after > run hello"),
         ("ls sys mem", "kernel /sys/mem"),
-        ("ls /sys/mem", "kernel /sys/mem"),
         ("ls", "files /"),
-        ("ls /file", "files /"),
+        ("ls /sys/mem", "files /sys/mem"),
     ] {
         let desk = desk(&[line]);
         desk.typed();
@@ -402,14 +401,19 @@ fn each_line_goes_to_the_service_of_its_step() {
 
 #[test]
 fn a_line_that_reaches_no_service_is_answered_by_the_shell() {
-    let desk = desk(&["help", "install", "fly away", "", "  "]);
+    let desk = desk(&["help", "install disk", "Fly away", "", "  "]);
     let seen = desk.typed();
     assert!(seen.starts_with(&Help::All.to_string()), "{seen}");
-    let install = "\nerror: the line does not follow its command's form; type install disk";
-    assert!(seen.contains(install), "{seen}");
-    assert!(seen.ends_with(&format!("\nerror: {}\n", adkos_shell::Error::UnknownVerb)));
+    assert!(
+        seen.contains("\nerror: install disk takes the name"),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("\nerror: Fly is not a command; type help"),
+        "{seen}"
+    );
     assert_eq!(desk.asked(), [""; 0]);
-    assert_eq!(desk.logged(), ["> help", "> install", "> fly away"]);
+    assert_eq!(desk.logged(), ["> help", "> install disk", "> Fly away"]);
 }
 
 #[test]
@@ -452,7 +456,7 @@ fn the_shell_ends_when_its_keys_or_its_log_do() {
         assert_eq!(ends(mode, &[], None), 2, "{mode}");
     }
     assert_eq!(ends(INSTALLING, &["", "cd /apps"], Some(1)), 3);
-    for line in ["fly away", "ls sys mem", "ls /sys/mem", "run hello"] {
+    for line in ["fly away", "ls sys mem", "ls disk", "run hello"] {
         assert_eq!(ends(INSTALLING, &[line], Some(1)), 3, "{line}");
         assert_eq!(ends(INSTALLING, &[line], Some(2)), 3, "{line}");
         assert_eq!(ends(INSTALLING, &[line], None), 2, "{line}");
@@ -470,12 +474,11 @@ fn get() -> Vec<u8> {
 }
 
 #[test]
-fn an_unlocked_account_lasts_until_it_is_locked_and_is_lent_only_by_name() {
+fn an_unlocked_account_lasts_until_it_is_locked_and_is_lent_only_with_a_file_of_theirs() {
     for (lines, reached) in [
-        (&["run hello with /user/ana/note"][..], true),
-        (&["run hello with /user/bob/note"], false),
+        (&["run hello with ~/note"][..], true),
         (&["run hello"], false),
-        (&["lock user ana", "run hello with /user/ana/note"], false),
+        (&["lock user ana", "run hello with ~/note"], false),
     ] {
         let lines = [&["unlock user ana", "word"], lines].concat();
         let desk = desk(&lines);
@@ -541,57 +544,52 @@ fn a_dry_line_changes_nothing() {
 }
 
 #[test]
-fn a_line_on_a_user_in_the_first_spelling_says_what_to_type_instead() {
-    let seen = desk(&["do /user/ana lock"]).typed();
-    assert!(seen.contains("lock user ana"), "{seen}");
+fn a_file_of_the_user_is_read_on_their_session_and_its_text_is_not_logged() {
+    let desk = desk(&[
+        "unlock user ana",
+        "word",
+        "set ~/note text=secret",
+        "rm ~/note",
+    ]);
+    desk.typed();
+    let asked = desk.asked();
+    let on_session = asked.iter().filter(|asked| *asked == "users on 40").count();
+    assert_eq!(on_session, 2, "{asked:?}");
+    let lines = desk.lines.borrow().concat();
+    assert!(lines.contains("> set ~/note"), "{lines}");
+    assert!(!lines.contains("secret"), "{lines}");
 }
 
 #[test]
 fn help_on_a_file_asks_for_no_file() {
-    let desk = desk(&["help /file/a"]);
+    let desk = desk(&["help /a"]);
     desk.typed();
     assert!(!desk.asked().concat().contains("files"));
 }
 
 #[test]
 fn records_of_the_kernel_are_shown_or_saved() {
-    let desk = desk(&[
-        "ls sys mem",
-        "ls sys mem > /mem",
-        "get /mem",
-        "get /file/mem",
-        "ls /sys/mem",
-    ]);
+    let desk = desk(&["ls sys mem", "ls sys mem > /mem", "get /mem"]);
     let seen = desk.typed();
-    assert_eq!(seen.matches("64").count(), 4, "{seen}");
+    assert_eq!(seen.matches("64").count(), 2, "{seen}");
     let saved = desk.files.borrow().get("/mem").cloned();
     assert!(saved.is_some_and(|saved| !saved.is_empty()), "{seen}");
-    let note = "note: type ls sys mem; the form with / goes away\n";
-    assert_eq!(seen.matches(note).count(), 1, "{seen}");
 }
 
 #[test]
 fn a_question_the_kernel_does_not_answer_says_why() {
     for (line, why) in [
         ("ls sys none", "error: the kernel has no such record"),
-        ("ls /sys/none", "\nerror: the kernel has no such record"),
         ("ls sys slow", "error: the kernel did not answer the query"),
-        (
-            "ls /sys/slow",
-            "\nerror: the kernel did not answer the query",
-        ),
     ] {
         let seen = desk(&[line]).typed();
         assert!(seen.contains(why), "{line}: {seen}");
     }
-    let seen = desk(&["ls /sys/long"]).typed();
-    let many = format!("\nerror: {}\n", adkos_shell::Error::TooManyRecords);
-    assert!(seen.ends_with(&many), "{seen}");
 }
 
 #[test]
 fn a_file_is_shown_whole_and_records_only_up_to_the_most() {
-    let desk = desk(&["get /file/long", "get /sys/long"]);
+    let desk = desk(&["get /long", "ls sys long"]);
     let long = "name=a\n".repeat(200);
     desk.files
         .borrow_mut()
@@ -606,7 +604,7 @@ fn a_file_is_shown_whole_and_records_only_up_to_the_most() {
 fn a_file_or_a_disk_that_is_not_there_says_why() {
     let gone = "error: not found\n";
     let explained = file::explain(file::Failure::NotFound);
-    let seen = desk(&["get /file/none"]).typed();
+    let seen = desk(&["get /none"]).typed();
     assert!(
         seen.ends_with(&gone.replace("not found", explained)),
         "{seen}"

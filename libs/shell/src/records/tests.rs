@@ -380,3 +380,28 @@ fn a_table_escapes_spaces_that_would_fake_a_column() {
         assert!(!out.contains(sly), "{out:?}");
     }
 }
+
+#[test]
+fn the_last_column_grows_to_max_last() {
+    let absurd = if cfg!(miri) { 2_000 } else { 100_000 };
+    for length in [
+        table::MAX_LAST,
+        table::MAX_LAST + 1,
+        10 * table::MAX_LAST,
+        absurd,
+    ] {
+        let long = "x".repeat(length);
+        let record = std::format!("first={long} last={long}");
+        let view = View {
+            len: 1,
+            pick: None,
+            count: false,
+        };
+        let mut out = String::new();
+        write_as(Form::Table, &[record.as_str()], view, &mut out).unwrap();
+        let row = out.lines().last().unwrap();
+        let whole = table::MAX_WIDTH + 2 + table::MAX_LAST;
+        assert_eq!(row.len(), whole, "{length}");
+        assert_eq!(row.ends_with('~'), length > table::MAX_LAST, "{length}");
+    }
+}

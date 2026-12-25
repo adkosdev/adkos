@@ -4,19 +4,23 @@
 //!
 //! Attack: `mutants user/src/account_steps.rs`
 
+use alloc::format;
 use alloc::string::String;
 use core::fmt;
 
 use adkos_console::MAX_LINE;
 use adkos_crypto::Secret;
-use adkos_shell::danger::Care;
-use adkos_shell::{Account, Escaped, Request};
+use adkos_shell::danger::{Care, Level};
+use adkos_shell::home::{self, Action};
+use adkos_shell::run::Grant;
+use adkos_shell::steps::{Asks, allowed};
+use adkos_shell::{Account, Request};
 use adkos_wire::{Text, Wire};
 use zeroize::Zeroize;
 
 use crate::account::{self as accounts, Failure, Fault};
-use crate::account_line::{ItemStep, call_for, is_item, item_step, replaces};
-use crate::prompt::{Console, ask_new, ask_secret, confirmed, removal_confirmed};
+use crate::account_line::{call_for, item_call, item_level};
+use crate::prompt::{Console, ask_new, ask_secret, removal_confirmed};
 use crate::{Error, MAX_MESSAGE};
 
 /// The users service, and the sessions it answers.
@@ -61,12 +65,17 @@ impl<U: Users> Unlocked<U> {
             .map(|&(_, handle)| handle)
     }
 
-    /// The session handle of the account a `/user/<name>/<item>` grant names,
-    /// if it is the one unlocked.
-    pub fn of_grant(&self, grant: Option<&str>) -> Option<u64> {
-        let rest = grant?.strip_prefix("/user/")?;
-        let (name, _) = rest.split_once('/')?;
-        self.of(name)
+    /// The session handle of the account unlocked, if any, when `grant` is
+    /// one of the user's files.
+    pub fn of_grant(&self, grant: Option<Grant<'_>>) -> Option<u64> {
+        matches!(grant, Some(Grant::Item(_)))
+            .then(|| self.session())
+            .flatten()
+    }
+
+    /// The session handle of the account unlocked, if any.
+    fn session(&self) -> Option<u64> {
+        self.unlocked.as_ref().map(|&(_, handle)| handle)
     }
 
     /// Makes `handle` the session of account `name`, ending the previous one,
@@ -103,17 +112,6 @@ impl<U: Users> Unlocked<U> {
         if request.action == Account::Remove && !removal_confirmed(name, care, console)? {
             return Ok(());
         }
-        let channel = if is_item(request.action) {
-            match self.of(name) {
-                Some(session) => Some(session),
-                None => return writeln!(console, "error: locked"),
-            }
-        } else {
-            None
-        };
-        if !self.item_allowed(request, channel, reply, console)? {
-            return Ok(());
-        }
         let (mut old, mut new, mut again) =
             (Secret::unfilled(), Secret::unfilled(), Secret::unfilled());
         let old = match request.action {
@@ -141,7 +139,7 @@ impl<U: Users> Unlocked<U> {
                 ),
                 &mut old,
             )?,
-            _ => "",
+            Account::Lock => "",
         };
         let new = match request.action {
             Account::Password | Account::Recover => {
@@ -160,7 +158,7 @@ impl<U: Users> Unlocked<U> {
                 writeln!(console, "error: locked")
             };
         };
-        match self.answer_account(request, &call, channel, reply, console) {
+        match self.answer_account(request, &call, reply, console) {
             Ok(written) => written,
             Err(Fault::Failed(Failure::FirstUnlock)) => {
                 self.first_unlock(name, old, reply, console)
@@ -169,37 +167,77 @@ impl<U: Users> Unlocked<U> {
         }
     }
 
-    /// Whether a line on an item goes ahead on the account's session `channel`,
-    /// as [`item_step`] and the person decide.
-    fn item_allowed(
+    /// Runs `request`, a line on a file of the user unlocked, as its `--dry`
+    /// and `--force` and the person say.
+    pub fn item(
         &self,
-        request: &Request<'_>,
-        channel: Option<u64>,
+        request: &home::Request<'_>,
         reply: &mut [u8; MAX_MESSAGE],
-        console: &mut impl Console,
-    ) -> Result<bool, fmt::Error> {
-        if !replaces(request.action) {
-            return Ok(true);
+        console: &mut impl Asks,
+    ) -> fmt::Result {
+        let Some(session) = self.session() else {
+            return writeln!(console, "error: no user is unlocked; unlock user <name>");
+        };
+        let erases = request.action == Action::Remove;
+        let level = if request.action == Action::Get {
+            Ok(Level::Normal)
+        } else {
+            item_level(erases, self.look(session, request.item, reply))
+        };
+        let level = match level {
+            Ok(level) => level,
+            Err(fault) => return refused(fault, console),
+        };
+        let question = if erases { "remove it" } else { "replace it" };
+        let path = format!("~/{}", request.item);
+        if !allowed(request.care, level, (question, &path), console, |out| {
+            writeln!(out, "{path}")
+        })? {
+            return Ok(());
         }
-        let get =
-            accounts::Request::Get(accounts::GetRequest::default().with_item(Text(request.item)));
+        self.answer_item(session, request, reply, console)
+            .unwrap_or_else(|fault| refused(fault, console))
+    }
+
+    /// Whether `item` can be read on `session`. What it holds is wiped.
+    fn look(&self, session: u64, item: &str, reply: &mut [u8; MAX_MESSAGE]) -> Result<(), Fault> {
+        let get = accounts::Request::Get(accounts::GetRequest::default().with_item(Text(item)));
         let mut slot = 0;
         let found = self
             .users
-            .call::<accounts::GetResponse<'_>>(channel, &get, reply, &mut slot)
+            .call::<accounts::GetResponse<'_>>(Some(session), &get, reply, &mut slot)
             .map(|_| ());
         reply.zeroize();
-        match item_step(request.action, found) {
-            ItemStep::Ahead => Ok(true),
-            ItemStep::Ask(question) => {
-                writeln!(console, "/user/{}/{}", request.name, Escaped(request.item))?;
-                confirmed(question, console)
+        found
+    }
+
+    /// Sends the call `request` asks for on `session` and shows its answer.
+    fn answer_item(
+        &self,
+        session: u64,
+        request: &home::Request<'_>,
+        reply: &mut [u8; MAX_MESSAGE],
+        console: &mut impl fmt::Write,
+    ) -> Result<fmt::Result, Fault> {
+        let (call, item) = (item_call(request), request.item);
+        let (session, mut slot) = (Some(session), 0);
+        let users = &self.users;
+        Ok(match request.action {
+            Action::Get => {
+                let got: accounts::GetResponse<'_> =
+                    users.call(session, &call, reply, &mut slot)?;
+                let text = core::str::from_utf8(got.data.0).unwrap_or("<binary>");
+                adkos_shell::write_text(text, console)
             }
-            ItemStep::Refuse(fault) => {
-                refused(fault, console)?;
-                Ok(false)
+            Action::Set { .. } => {
+                let set: accounts::SetResponse = users.call(session, &call, reply, &mut slot)?;
+                writeln!(console, "stored {item} sealed={}", set.sealed)
             }
-        }
+            Action::Remove => {
+                users.call::<accounts::EraseResponse>(session, &call, reply, &mut slot)?;
+                writeln!(console, "erased {item}")
+            }
+        })
     }
 
     /// The first unlock of an account the owner created: `code` is the one-use
@@ -246,17 +284,16 @@ impl<U: Users> Unlocked<U> {
         &mut self,
         request: &Request<'_>,
         call: &accounts::Request<'_>,
-        channel: Option<u64>,
         reply: &mut [u8; MAX_MESSAGE],
         console: &mut impl Console,
     ) -> Result<fmt::Result, Fault> {
-        let (name, item) = (request.name, request.item);
+        let name = request.name;
         let mut slot = 0;
         let shown = match request.action {
             Account::Create => {
                 let created = self
                     .users
-                    .call::<accounts::CreateResponse<'_>>(channel, call, reply, &mut slot)?;
+                    .call::<accounts::CreateResponse<'_>>(None, call, reply, &mut slot)?;
                 writeln!(
                     console,
                     "created {name}: at their first unlock they type this code, then their own password\nfirst unlock code {}",
@@ -266,7 +303,7 @@ impl<U: Users> Unlocked<U> {
             Account::Unlock | Account::Recover => {
                 let unlocked = self
                     .users
-                    .call::<accounts::UnlockResponse>(channel, call, reply, &mut slot)?;
+                    .call::<accounts::UnlockResponse>(None, call, reply, &mut slot)?;
                 self.start(name, unlocked.session.raw());
                 if request.action == Account::Unlock {
                     writeln!(console, "unlocked {name}")
@@ -274,41 +311,24 @@ impl<U: Users> Unlocked<U> {
                     writeln!(console, "recovered {name}")
                 }
             }
-            Account::Get => {
-                let got = self
-                    .users
-                    .call::<accounts::GetResponse<'_>>(channel, call, reply, &mut slot)?;
-                core::str::from_utf8(got.data.0)
-                    .unwrap_or("<binary>")
-                    .lines()
-                    .try_for_each(|line| writeln!(console, "{line}"))
-            }
             Account::RenewRecovery => {
                 let renewed = self
                     .users
-                    .call::<accounts::RenewRecoveryResponse<'_>>(channel, call, reply, &mut slot)?;
+                    .call::<accounts::RenewRecoveryResponse<'_>>(None, call, reply, &mut slot)?;
                 writeln!(
                     console,
                     "new recovery key for {name}, the old one no longer works\nrecovery key {}",
                     renewed.recovery.0
                 )
             }
-            Account::Set | Account::Keep => {
-                let set = self
-                    .users
-                    .call::<accounts::SetResponse>(channel, call, reply, &mut slot)?;
-                writeln!(console, "stored {item} sealed={}", set.sealed)
-            }
             action => {
                 self.users
-                    .call::<accounts::PasswordResponse>(channel, call, reply, &mut slot)?;
-                match action {
-                    Account::Remove => {
-                        self.end_for(name);
-                        writeln!(console, "removed {name}")
-                    }
-                    Account::Erase => writeln!(console, "erased {item}"),
-                    _ => writeln!(console, "password changed for {name}"),
+                    .call::<accounts::PasswordResponse>(None, call, reply, &mut slot)?;
+                if action == Account::Remove {
+                    self.end_for(name);
+                    writeln!(console, "removed {name}")
+                } else {
+                    writeln!(console, "password changed for {name}")
                 }
             }
         };
@@ -430,7 +450,7 @@ impl<U: Users> Unlocked<U> {
 
 /// Prints why `users` refused a request. A field past its maximum does not
 /// encode, so `BadCall` from the channel means a value was too long.
-fn refused(fault: Fault, console: &mut impl Console) -> fmt::Result {
+fn refused(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
     match fault {
         Fault::Failed(failure) => {
             writeln!(console, "error: {}", accounts::reason(failure))

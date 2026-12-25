@@ -7,10 +7,6 @@ use adkos_wire::{self as wire, Header, Wire};
 
 use crate::{Error, MAX_MESSAGE};
 
-/// A message in the buffer it was received into: its header, its body and the
-/// handle it carried.
-pub type Message<'b> = (Header, &'b [u8], Option<u64>);
-
 /// The other end of the channel a request came on.
 pub trait Client {
     /// Sends `message`. A `handle` that goes with it stays here when this

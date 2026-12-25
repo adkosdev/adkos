@@ -11,8 +11,12 @@ use crate::grammar::Words;
 /// The most columns a table shows; the fields past them are shown with
 /// `--json`.
 pub const MAX_COLUMNS: usize = 16;
-/// The widest a column grows; a longer value is cut and ends in `~`.
+/// The widest a column grows but the last; a longer value is cut and ends
+/// in `~`.
 pub const MAX_WIDTH: usize = 32;
+/// The widest the last column grows, which holds the longest text, as a
+/// disk's model.
+pub const MAX_LAST: usize = 160;
 /// What a record without the column's field shows.
 const MISSING: &str = "-";
 
@@ -81,12 +85,13 @@ pub fn write<'r>(records: &[&'r str], view: View<'r>, out: &mut impl Write) -> f
         };
     }
     let mut widths = [0; MAX_COLUMNS];
-    for (width, &name) in widths.iter_mut().zip(columns.names()) {
+    for (index, (width, &name)) in widths.iter_mut().zip(columns.names()).enumerate() {
+        let last = index.saturating_add(1) == columns.len;
         *width = shown
             .iter()
             .map(|record| shown_width(value_of(record, name, None).unwrap_or(MISSING)))
             .fold(shown_width(name), usize::max)
-            .min(MAX_WIDTH);
+            .min(if last { MAX_LAST } else { MAX_WIDTH });
     }
     write_row(columns.names().iter().copied(), &widths, out)?;
     for record in shown {

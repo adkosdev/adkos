@@ -190,7 +190,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        # One hosted runner takes up to 2.6 times longer than another over the
+        # same tests, and the queue waits for the slowest.
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[0,1,2,3,4,5]' || '[0,1,2,3,4,5,6,7,8,9,10,11]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -200,7 +202,7 @@ jobs:
           fetch-depth: 2
       - uses: ./.github/actions/setup
         with:
-          cache-key: ci-full-miri-${{ matrix.shard }}
+          cache-key: ci-full-miri
           save-cache: ${{ env.SAVE_CACHE }}
           nightly: "true"
           tools: cargo-nextest

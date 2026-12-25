@@ -6,19 +6,32 @@
 
 use core::fmt;
 
-use crate::{Error, Text, clock, log, sleep};
+use crate::{ARCH, Error, Text, clock, log, sleep};
 
 /// What `selftest` sends on the reports channel to have `xhci` crash, so
 /// that the report shows the kernel starting it again. The driver serves
 /// that channel only in test mode, and no request of the block protocol is
 /// this short.
 pub const CRASH: &[u8] = b"crash";
+/// What `selftest` sends on the reports channel to have `xhci` forge an
+/// interrupt with its stick, so that the IOMMU is seen to block it.
+pub const FORGE: &[u8] = b"forge";
 /// Set in a driver's argument, above its interrupt count, in test mode.
 pub const TEST_MODE: u64 = 1 << 8;
 
 /// A bus address no driver's IOMMU domain maps: the kernel never hands out
 /// the first MiB, so no DMA buffer lies there.
 pub const STRAY: u64 = 0x8_0000;
+/// Where the kernel reports an interrupt request the IOMMU blocked
+/// ([`crate::blocked_dma`]).
+const INTERRUPTS: u64 = 0xfee0_0000;
+/// Where a device writes 4 bytes to forge an x86 interrupt: a request for
+/// entry `ff00h` of the interrupt remapping table, far past those the kernel
+/// has. An AMD IOMMU takes the entry from the bytes written instead, and
+/// the first 4 of a USB device descriptor name entry `112h`, past the
+/// kernel's too; a stick that lies there reaches at most the interrupts its
+/// own controller already has.
+pub const FORGED_INTERRUPT: u64 = 0xfeef_e014;
 /// How long a device has to reach [`STRAY`] and the IOMMU to log it, in
 /// milliseconds.
 const STRAY_WAIT: u64 = 200;
@@ -137,6 +150,30 @@ pub fn prove_blocked_dma(device: &mut impl StrayDma) -> Blocked {
     seen
 }
 
+/// Test mode only, on a running `device` whose stray DMA its IOMMU was seen
+/// to block: has it `forge` an interrupt by writing to
+/// [`FORGED_INTERRUPT`], and says whether the IOMMU blocked it.
+///
+/// Tries again when nothing is logged, as [`prove_blocked_dma`] does.
+pub fn prove_blocked_interrupt<D: StrayDma>(device: &mut D, forge: impl Fn(&mut D)) -> Blocked {
+    let mut seen = Blocked::Untested;
+    for _ in 0..STRAY_ATTEMPTS {
+        if ARCH != "x86_64" || !cleared(device) {
+            break;
+        }
+        forge(device);
+        seen = match first_blocked(device) {
+            Some(INTERRUPTS) => Blocked::Yes,
+            Some(_) => Blocked::Elsewhere,
+            None => Blocked::No,
+        };
+        if seen != Blocked::No {
+            break;
+        }
+    }
+    seen
+}
+
 /// Whether reading away at most [`STALE_FAULTS`] old faults of `device`
 /// left none, which also needs an IOMMU to serve it.
 fn cleared(device: &mut impl StrayDma) -> bool {
@@ -159,8 +196,17 @@ fn first_blocked(device: &mut impl StrayDma) -> Option<u64> {
 
 /// Writes `<driver> iommu blocked-dma=<blocked>` to `console`.
 pub fn say_blocked(console: u64, driver: &str, blocked: Blocked) {
+    say(console, driver, "dma", blocked);
+}
+
+/// Writes `<driver> iommu blocked-interrupt=<blocked>` to `console`.
+pub fn say_blocked_interrupt(console: u64, driver: &str, blocked: Blocked) {
+    say(console, driver, "interrupt", blocked);
+}
+
+fn say(console: u64, driver: &str, what: &str, blocked: Blocked) {
     let mut line = Text::<96>::new();
-    let said = format_args!("{driver} iommu blocked-dma={blocked}");
+    let said = format_args!("{driver} iommu blocked-{what}={blocked}");
     if fmt::Write::write_fmt(&mut line, said).is_ok() {
         log(console, line.as_bytes());
     }
@@ -294,6 +340,36 @@ mod tests {
         device.resets_left = 1;
         assert_eq!(prove_blocked_dma(&mut device), Blocked::No);
         assert_eq!((device.strays, device.stopped), (1, 1));
+    }
+
+    #[test]
+    fn only_a_blocked_interrupt_after_the_forged_one_is_a_yes() {
+        let forged = |old: &[u64], logged: &[Option<u64>]| {
+            let mut device = Fake::new(old, logged);
+            let seen = prove_blocked_interrupt(&mut device, StrayDma::stray);
+            assert_eq!(device.stopped, 0, "the device runs on");
+            (seen, device.strays)
+        };
+        assert_eq!(forged(&[], &[Some(INTERRUPTS)]), (Blocked::Yes, 1));
+        assert_eq!(forged(&[], &[None, Some(INTERRUPTS)]), (Blocked::Yes, 2));
+        assert_eq!(forged(&[INTERRUPTS], &[None; 3]), (Blocked::No, 3));
+        assert_eq!(forged(&[], &[Some(STRAY)]), (Blocked::Elsewhere, 1));
+        let many = [STRAY; STALE_FAULTS + 1];
+        assert_eq!(forged(&many, &[Some(INTERRUPTS)]), (Blocked::Untested, 0));
+    }
+
+    #[test]
+    fn the_forged_interrupt_names_an_entry_no_table_has() {
+        const ENTRIES: u64 = 256;
+        let (remappable, with_subhandle) = (1 << 4, 1 << 3);
+        assert_eq!(FORGED_INTERRUPT >> 20, 0xfee);
+        assert_ne!(FORGED_INTERRUPT & remappable, 0);
+        assert_eq!(FORGED_INTERRUPT & with_subhandle, 0);
+        let intel = FORGED_INTERRUPT >> 5 & 0x7fff | (FORGED_INTERRUPT >> 2 & 1) << 15;
+        assert_eq!(intel, 0xff00);
+        let descriptor = 0x0200_0112_u32;
+        let amd = u64::from(descriptor & 0x7ff);
+        assert!(intel >= ENTRIES && amd >= ENTRIES);
     }
 
     #[test]

@@ -17,13 +17,13 @@ use adkos_vault::header::{
     COST_FLOOR, Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password,
     SECRET, SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
 };
-use adkos_vault::{COST, KEY, Key, Refused};
+use adkos_vault::{KEY, Key, Refused};
 use adkos_wire as wire;
 
 use crate::account_answers::Answer;
 use crate::account_desk::{Desk, Files, System, short_of_memory};
 use crate::chip::{Chip, MachineSecret, Pinned, SealedBlob};
-use crate::client::{Client, Message};
+use crate::client::Client;
 use crate::own_key::Boot;
 use crate::{MAX_MESSAGE, account, refusal, seal as sealing, volume};
 
@@ -32,11 +32,9 @@ mod lockout;
 mod release;
 mod secret;
 mod secure_boot;
-mod serving;
 
 pub use lockout::report as report_lockout;
 use secret::counter_for_reseal;
-pub use serving::Channels;
 
 const ROOT: &str = records::ROOT;
 /// The rule a disk password is accepted under, as its slot records it:
@@ -61,7 +59,10 @@ type Failure = &'static str;
 /// The files service, which holds the disk and asks `users` for its key.
 pub trait Storage: Files + Client {
     /// Waits for its next request.
-    fn wait<'b>(&self, buffer: &'b mut [u8; MAX_MESSAGE]) -> Result<Message<'b>, Failure>;
+    fn wait<'b>(
+        &self,
+        buffer: &'b mut [u8; MAX_MESSAGE],
+    ) -> Result<(wire::Header, &'b [u8], Option<u64>), Failure>;
     /// Whether it serves the volume it was answered.
     fn serving(&self) -> Result<(), Failure>;
     /// New shared memory with both `headers`, to give away.
@@ -252,13 +253,8 @@ pub struct VolumeDesk<F, S, T> {
 
 impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// The disk as `files` asks for it, before the first request and with no
-    /// TPM.
-    pub fn new(files: F, system: S) -> Self {
-        Self::with_cost(files, system, COST)
-    }
-
-    /// As [`Self::new`], with passwords that cost `cost` to check.
-    fn with_cost(files: F, system: S, cost: Cost) -> Self {
+    /// TPM; an account's password costs `cost` to check.
+    pub fn new(files: F, system: S, cost: Cost) -> Self {
         Self {
             desk: Desk::new(files, system, cost),
             tpm: None,

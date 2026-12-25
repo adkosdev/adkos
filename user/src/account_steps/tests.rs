@@ -75,8 +75,6 @@ fn scripted(answers: impl IntoIterator<Item = Answer>) -> Scripted {
 const ANA: Request<'static> = Request {
     action: Account::Unlock,
     name: "ana",
-    item: "notes",
-    text: "words",
 };
 
 /// What a person who types `typed` at the prompts sees after `request`.
@@ -124,7 +122,7 @@ fn done() -> Answer {
 
 fn got() -> Answer {
     Box::new(|bytes, handles| {
-        let got = accounts::GetResponse::default().with_data(Bytes(b"one\ntwo"));
+        let got = accounts::GetResponse::default().with_data(Bytes("one\ntwo\u{202e}".as_bytes()));
         encoded(&got, bytes, handles)
     })
 }
@@ -199,57 +197,81 @@ fn new_passwords_that_differ_ask_nothing_of_the_service() {
     }
 }
 
+const SET: Action<'static> = Action::Set {
+    text: "words",
+    keep: false,
+};
+const KEEP: Action<'static> = Action::Set {
+    text: "words",
+    keep: true,
+};
+
+const fn on_notes(action: Action<'static>) -> home::Request<'static> {
+    home::Request {
+        action,
+        item: "notes",
+        care: Care {
+            dry: false,
+            force: false,
+        },
+    }
+}
+
+/// What a person who types `typed` at the questions sees after `request` on
+/// a file of the user unlocked.
+fn run_item(unlocked: &Unlocked<&Scripted>, request: &home::Request<'_>, typed: &[&str]) -> Person {
+    let mut person = Person::typing(typed);
+    unlocked
+        .item(request, &mut [0; MAX_MESSAGE], &mut person)
+        .unwrap();
+    assert!(person.is_done(), "a line was not asked for");
+    person
+}
+
+/// The call `action` on the notes makes, on ana's session.
+fn call_on_notes(action: Action<'static>) -> (Option<u64>, String) {
+    let call = item_call(&on_notes(action));
+    (Some(7), format!("{call:?}"))
+}
+
+fn stored() -> Answer {
+    answer(accounts::SetResponse::default().with_sealed(16))
+}
+
 #[test]
-fn an_item_is_reached_only_through_its_own_unlocked_account() {
-    let items = [Account::Get, Account::Set, Account::Keep, Account::Erase];
+fn a_file_of_the_user_is_reached_only_while_one_is_unlocked() {
     let users = scripted([]);
-    for action in items {
-        let person = on_ana(&mut Unlocked::new(&users), action, &[]);
-        assert_eq!(person.seen, "error: locked\n", "{action:?}");
+    for action in [Action::Get, SET, KEEP, Action::Remove] {
+        let person = run_item(&Unlocked::new(&users), &on_notes(action), &[]);
+        assert_eq!(
+            person.seen, "error: no user is unlocked; unlock user <name>\n",
+            "{action:?}"
+        );
     }
-    let mut unlocked = opened(&users);
-    for action in items {
-        let bobs = Request {
-            action,
-            name: "bob",
-            ..ANA
-        };
-        let person = run(&mut unlocked, bobs, &[]);
-        assert_eq!(person.seen, "error: locked\n", "{action:?}");
-    }
+    let unlocked = opened(&users);
     assert!(users.calls.borrow().is_empty());
 
     users.answers.borrow_mut().push_back(got());
-    let person = on_ana(&mut unlocked, Account::Get, &[]);
-    assert_eq!(person.seen, "one\ntwo\n");
-    assert_eq!(*users.calls.borrow(), [call(Some(7), Account::Get, "", "")]);
+    let person = run_item(&unlocked, &on_notes(Action::Get), &[]);
+    assert_eq!(person.seen, "one\ntwo\\u{202e}\n");
+    assert_eq!(*users.calls.borrow(), [call_on_notes(Action::Get)]);
 }
 
 #[test]
 fn an_item_that_exists_changes_only_after_a_yes() {
-    let stored = || answer(accounts::SetResponse::default().with_sealed(16));
     for (action, question, last, said) in [
-        (
-            Account::Set,
-            "replace it",
-            stored(),
-            "stored notes sealed=16\n",
-        ),
-        (
-            Account::Keep,
-            "replace it",
-            stored(),
-            "stored notes sealed=16\n",
-        ),
-        (Account::Erase, "remove it", done(), "erased notes\n"),
+        (SET, "replace it", stored(), "stored notes sealed=16\n"),
+        (KEEP, "replace it", stored(), "stored notes sealed=16\n"),
+        (Action::Remove, "remove it", done(), "erased notes\n"),
     ] {
         let users = scripted([]);
-        let mut unlocked = opened(&users);
+        let unlocked = opened(&users);
         users.answers.borrow_mut().extend([got(), got(), last]);
-        let asked = format!("/user/ana/notes\n{question}? type yes\n");
-        let look = call(Some(7), Account::Get, "", "");
+        let asked = format!("~/notes\n{question}? type yes\n");
+        let look = call_on_notes(Action::Get);
+        let request = on_notes(action);
 
-        let person = on_ana(&mut unlocked, action, &["no"]);
+        let person = run_item(&unlocked, &request, &["no"]);
         assert_eq!(person.seen, format!("{asked}nothing changed\n"));
         assert_eq!(
             users.calls.borrow().as_slice(),
@@ -257,26 +279,45 @@ fn an_item_that_exists_changes_only_after_a_yes() {
             "{action:?}"
         );
 
-        let person = on_ana(&mut unlocked, action, &["yes"]);
+        let person = run_item(&unlocked, &request, &["yes"]);
         assert_eq!(person.seen, format!("{asked}{said}"));
-        let does = call(Some(7), action, "", "");
+        let does = call_on_notes(action);
         assert_eq!(*users.calls.borrow(), [look.clone(), look, does]);
     }
 }
 
 #[test]
+fn force_is_recorded_and_dry_changes_nothing() {
+    let users = scripted([]);
+    let unlocked = opened(&users);
+    users.answers.borrow_mut().extend([got(), done(), got()]);
+    let mut request = on_notes(Action::Remove);
+    request.care.force = true;
+    let person = run_item(&unlocked, &request, &[]);
+    assert_eq!(person.seen, "erased notes\n");
+    assert_eq!(
+        person.logged,
+        "audit: --force: remove it without asking: ~/notes\n"
+    );
+    request.care.dry = true;
+    let person = run_item(&unlocked, &request, &[]);
+    assert_eq!(person.seen, "~/notes\n--dry: nothing changed\n");
+    assert_eq!(person.logged, "");
+    assert_eq!(users.calls.borrow().len(), 3);
+}
+
+#[test]
 fn a_new_item_is_stored_without_a_question_and_a_missing_one_is_not_erased() {
     let users = scripted([]);
-    let mut unlocked = opened(&users);
-    let stored = answer(accounts::SetResponse::default().with_sealed(16));
+    let unlocked = opened(&users);
     users.answers.borrow_mut().extend([
         failed(Failure::NotFound),
-        stored,
+        stored(),
         failed(Failure::NotFound),
     ]);
-    let person = on_ana(&mut unlocked, Account::Set, &[]);
+    let person = run_item(&unlocked, &on_notes(SET), &[]);
     assert_eq!(person.seen, "stored notes sealed=16\n");
-    let person = on_ana(&mut unlocked, Account::Erase, &[]);
+    let person = run_item(&unlocked, &on_notes(Action::Remove), &[]);
     assert_eq!(person.seen, "error: not found\n");
     assert_eq!(users.calls.borrow().len(), 3);
 }
@@ -290,10 +331,8 @@ fn one_account_at_a_time_is_unlocked() {
     assert_eq!(*users.ended.borrow(), [7]);
     assert_eq!((unlocked.of("ana"), unlocked.of("bob")), (None, Some(8)));
     for (grant, session) in [
-        (Some("/user/bob/notes"), Some(8)),
-        (Some("/user/ana/notes"), None),
-        (Some("/user/bob"), None),
-        (Some("/bob/notes"), None),
+        (Some(Grant::Item("notes")), Some(8)),
+        (Some(Grant::Network), None),
         (None, None),
     ] {
         assert_eq!(unlocked.of_grant(grant), session, "{grant:?}");
@@ -309,6 +348,7 @@ fn one_account_at_a_time_is_unlocked() {
     assert_eq!(run(&mut unlocked, lock, &[]).seen, "locked bob\n");
     assert_eq!(*users.ended.borrow(), [7, 8]);
     assert_eq!(unlocked.of("bob"), None);
+    assert_eq!(unlocked.of_grant(Some(Grant::Item("notes"))), None);
 }
 
 #[test]
@@ -348,7 +388,6 @@ fn removing_another_account_keeps_the_one_that_is_open() {
     let bob = Request {
         action: Account::Remove,
         name: "bob",
-        ..ANA
     };
     let person = run(&mut unlocked, bob, &["bob", "pass"]);
     assert!(person.seen.ends_with("removed bob\n"));
@@ -378,16 +417,12 @@ fn a_dry_removal_asks_nothing() {
 #[test]
 fn an_item_read_before_the_question_is_wiped() {
     let users = scripted([]);
-    let mut unlocked = opened(&users);
+    let unlocked = opened(&users);
     users.answers.borrow_mut().push_back(got());
-    let request = Request {
-        action: Account::Set,
-        ..ANA
-    };
     let mut reply = [0; MAX_MESSAGE];
     let mut person = Person::typing(&["no"]);
     unlocked
-        .user(&request, Care::default(), &mut reply, &mut person)
+        .item(&on_notes(SET), &mut reply, &mut person)
         .unwrap();
     assert_eq!(reply, [0; MAX_MESSAGE]);
 }
@@ -576,5 +611,22 @@ fn a_refusal_says_why() {
         let mut person = Person::default();
         refused(fault, &mut person).unwrap();
         assert_eq!(person.seen, seen);
+    }
+}
+
+#[test]
+fn a_name_the_shell_takes_is_one_the_service_takes() {
+    for name in [
+        "ana",
+        "a-b_C9",
+        "notes.txt",
+        "\u{f1}",
+        "a b",
+        "",
+        "a/b",
+        ".",
+    ] {
+        let named = adkos_shell::users::is_plain(name);
+        assert_eq!(named, adkos_vault::account::valid(name), "{name}");
     }
 }

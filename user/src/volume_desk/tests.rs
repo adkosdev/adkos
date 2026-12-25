@@ -1,4 +1,3 @@
-mod serving;
 mod world;
 
 use alloc::vec;

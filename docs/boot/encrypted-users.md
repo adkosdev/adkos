@@ -452,13 +452,12 @@ one to itself:
 `new user <name>`, `unlock user <name>`, `lock user <name>`, `set user
 <name> password`, `unlock user <name> recovery`, `new user <name> recovery`
 (a new recovery key, proved by the password, replacing the old one) and
-`rm user <name>`, which asks for the name typed back first (the first
-spelling, `do /user/<name> create` and so on, still runs with a note),
-`set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
-after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
-unlock": its key stays in `users` until the user is removed or the system
-restarts, for background work, which has no reader yet) and `get
-/user/<name>/<file>`. Unlocking (and `recover` and `claim`, which unlock)
+`rm user <name>`, which asks for the name typed back first. The files of the
+user unlocked are below `~`: `set ~/<file> text=<text>` (class "only while
+unlocked": unreadable after `lock`), the same with `--keep` (class "after
+first unlock": its key stays in `users` until the user is removed or the
+system restarts, for background work, which has no reader yet), `get
+~/<file>` and `rm ~/<file>`. Unlocking (and `recover` and `claim`, which unlock)
 answers a session: a new channel to `users` on which alone that user's files
 are read and written, by item name and with no user name, so who asks is the
 handle, not text anyone can type. The shell keeps one session at a time:
@@ -471,7 +470,7 @@ user locked. Secrets never go on the command line: after
 `unlock`, `password` or `recover` the shell asks for the password, the old
 one or the recovery key, and every new password is asked for twice and
 refused when the two differ. Nothing typed at these prompts is echoed, and a
-`do` on a user is echoed only up to its action, so a password typed after it,
+line on a user is echoed only up to its action, so a password typed after it,
 or in its place, by mistake is not shown. `create` takes the owner's proof
 and nothing else: `users` makes the account with no password and no key,
 only a `pending` record that wraps a throwaway key under a one-use code
@@ -508,7 +507,7 @@ answers the first boot's questions (a weak password is refused, then the
 first user is created with a strong one), expects an encrypted format and
 `users ok tpm=yes`, stores a note,
 locks, fails with a wrong password, unlocks, reads the note back, checks that
-the shell cannot read `/file/users`, hits the attempt limit, changes the
+the shell cannot read `/users`, hits the attempt limit, changes the
 password and unlocks with the new one, and checks that neither the note, the
 file system magic, the names, the passwords nor the disk recovery code reach
 the disk, nor the passwords the console, in clear text. It then boots the
@@ -539,17 +538,17 @@ next user of that name.
 The shell is the session: it holds the only channels to `files` and `users`,
 and every program it starts gets just the console and a channel back to the
 shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
-person picks one file under `/file` or `/user/<name>`, and the shell answers
+person picks one file, by its path or under `~`, and the shell answers
 `get`, `set` and `write` from that child (`file` requests with an empty path)
-for that file only, and `map` too for a file under `/file`; for a file under
-`/user/<name>` it turns them into the `account` calls `get`, `set` and `write`
-on that user's session, only while it is the one unlocked, and `users` opens
+for that file only, and `map` too for a file outside `~`; for a file under
+`~` it turns them into the `account` calls `get`, `set` and `write`
+on the session of the user unlocked when the program started, and `users` opens
 the sealed file, writes at the offset (at most its size, at most 256 bytes in
 all) and seals it again in the same class; any request that names a path, or
 comes from a child given no file,
 answers `Denied`. `shout`, an allowed test program of the scenarios build, tries another path, then
 reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
-`/file/shout.txt`, and the TPM scenario on an encrypted note.
+`/shout.txt`, and the TPM scenario on an encrypted note.
 
 Creating and removing a user need a proof that `users` checks, not the
 shell: creating one takes the disk password or the disk recovery code (the
@@ -559,7 +558,7 @@ for the proof without echoing it, reading it from the key channel, which only th
 and serial drivers can write, after the keys it kept from there while a program ran. Wrong proofs are delayed like wrong passwords,
 and `users` logs each proof it checks as `users create|remove <name> proof
 accepted` or `refused reason=...`. `rm user <name>` deletes the user's files, key
-and counter and frees their blocks, which stay encrypted, and `rm /user/<name>/<file>` erases one
+and counter and frees their blocks, which stay encrypted, and `rm ~/<file>` erases one
 file of the user unlocked; it asks first, and so does `set` before replacing one.
 
 Not done yet: disk slots for users created after the first, disk secrets
