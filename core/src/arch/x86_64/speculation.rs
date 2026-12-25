@@ -353,7 +353,7 @@ static NOTED: [Noted; MAX_CPUS] = [const {
 
 /// A CPU reads its protection registers back at one in this many switches,
 /// so that reading them does not weigh on what test mode times.
-const SWITCHES_PER_CHECK: u64 = 256;
+const SWITCHES_PER_CHECK: u64 = 16;
 
 /// Notes, in a `selftest` boot, a switch of this CPU to a program's memory
 /// and whether [`barrier`] ran IBPB, that first: [`switches`] reads them the

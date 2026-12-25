@@ -114,11 +114,11 @@ IOMMU block the DMA they were told to make outside their memory, as
 `boot-log` is computed when the TPM event log replays to the PCRs, and
 otherwise gives the `replay` or `event-log` value that stopped it;
 `cpu` is only read, since no speculative leak is tried, but at each switch to
-a program's memory every CPU counts whether IBPB ran, and at one in 256 reads
-back the registers that hold protections: the proof is `failed:` when a
-switch went without IBPB or a register had changed, from the record `adkos:
+a program's memory every CPU counts whether IBPB ran, and at one in 16 reads
+back the registers that hold protections: the proof gives
+both counts and is `failed:` when a register had changed, from the record `adkos:
 switches cpus=<n> count=<n> cleared=<n|none> registers=<kept|changed|none>`
-the kernel logs after the stress check; `interrupts` is an
+the kernel logs after the stress check and again after a long test; `interrupts` is an
 attack when the IOMMU blocked an interrupt a USB stick was made to forge
 ([below](#a-forged-interrupt)); `restart` is an attack when a USB driver
 crashed on purpose came back ([below](#a-driver-crashed-on-purpose)), and

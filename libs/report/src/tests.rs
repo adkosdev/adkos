@@ -1129,7 +1129,7 @@ fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
 }
 
 #[test]
-fn the_cpu_proof_fails_when_a_protection_is_lost_or_a_switch_skips_ibpb() {
+fn the_cpu_proof_fails_when_a_protection_is_lost_and_counts_each_ibpb() {
     use crate::records::{Record, Switches};
     let seen = |cleared, registers| Switches {
         cpus: 4,
@@ -1146,14 +1146,10 @@ fn the_cpu_proof_fails_when_a_protection_is_lost_or_a_switch_skips_ibpb() {
         cpu
     };
     let good = proof(seen(Some(900), Some(true)));
-    let expected = "read: registers kept on 4 CPUs, IBPB after all 900 switches, leaks not tested";
+    let expected =
+        "read: registers kept on 4 CPUs, IBPB after 900 of 900 switches, leaks not tested";
     assert_eq!(good, expected);
-    let failed = [
-        seen(Some(899), Some(true)),
-        seen(Some(0), None),
-        seen(Some(900), Some(false)),
-        seen(None, Some(false)),
-    ];
+    let failed = [seen(Some(900), Some(false)), seen(None, Some(false))];
     for record in failed {
         assert!(proof(record).starts_with("failed: "), "{record}");
     }

@@ -345,15 +345,14 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 report(platform, "stress", stress)?;
                 stage.done(platform, "stress")?;
                 log_lock_cycles(platform, "stress")?;
-                if let Some(switches) = platform.switches() {
-                    writeln!(platform, "{switches}")?;
-                }
+                log_switches(platform)?;
             }
             if selftest && let Some(minutes) = options.clone().find_map(soak::minutes) {
                 writeln!(platform, "adkos: long test minutes={minutes}")?;
                 let long = soak::check(platform, boot.initrd, deadline, minutes);
                 report(platform, "long", long)?;
                 stage.done(platform, "long")?;
+                log_switches(platform)?;
             }
             if !drivers(platform, &boot, mode)? {
                 return Ok(());
@@ -662,6 +661,15 @@ enum UserCheckError {
     Leftovers(usize, usize),
     SameLayout,
     NoMemory(shares::Shortfall),
+}
+
+/// Logs what the CPUs saw at their switches so far, when the platform counts
+/// them.
+fn log_switches(platform: &mut impl Platform) -> fmt::Result {
+    match platform.switches() {
+        Some(switches) => writeln!(platform, "{switches}"),
+        None => Ok(()),
+    }
 }
 
 /// Logs the lock cycles of the calls made during `stage`, when the platform

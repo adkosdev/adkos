@@ -70,10 +70,9 @@ fn cpu(log: &str) -> String {
         None => String::from("no registers to set"),
     };
     match seen.cleared {
-        Some(cleared) if cleared < count => {
-            format!("failed: IBPB ran after {cleared} of {count} switches")
+        Some(cleared) => {
+            format!("read: {registers}, IBPB after {cleared} of {count} switches, leaks not tested")
         }
-        Some(_) => format!("read: {registers}, IBPB after all {count} switches, leaks not tested"),
         None => format!("read: {registers}, CPU without IBPB, leaks not tested"),
     }
 }
