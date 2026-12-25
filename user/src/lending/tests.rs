@@ -39,7 +39,7 @@ struct Shell {
     released: RefCell<Vec<u64>>,
 }
 
-impl Lender for &Shell {
+impl Client for &Shell {
     fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
         if self.gone {
             return Err(Error::PeerClosed);
@@ -48,6 +48,12 @@ impl Lender for &Shell {
         Ok(())
     }
 
+    fn release(&self, handle: u64) {
+        self.released.borrow_mut().push(handle);
+    }
+}
+
+impl Lender for &Shell {
     fn account<'b, T: Wire<'b>>(
         &self,
         session: u64,
@@ -90,10 +96,6 @@ impl Lender for &Shell {
 
     fn network(&self) -> Option<u64> {
         self.network
-    }
-
-    fn release(&self, handle: u64) {
-        self.released.borrow_mut().push(handle);
     }
 }
 

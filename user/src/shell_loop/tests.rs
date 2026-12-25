@@ -10,6 +10,7 @@ use adkos_shell::help::Help;
 use adkos_wire::{Handle, Header, Text, Wire};
 
 use super::*;
+use crate::client::Client;
 use crate::lending::Lender;
 use crate::run_steps::Next;
 use crate::{Ended, Options};
@@ -215,14 +216,16 @@ impl Programs for Services {
     }
 }
 
-impl Lender for Services {
+impl Client for Services {
     fn answer(&self, _: &[u8], _: Option<u64>) -> Result<(), Error> {
         self.note(String::from("answered"));
         Ok(())
     }
 
     fn release(&self, _: u64) {}
+}
 
+impl Lender for Services {
     fn account<'b, T: Wire<'b>>(
         &self,
         session: u64,

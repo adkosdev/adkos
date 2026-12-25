@@ -18,6 +18,7 @@ use adkos_vault::keyring::Keyring;
 use adkos_vault::{AFTER_FIRST_UNLOCK, FILE_RANDOM, Key, UNLOCKED};
 
 use crate::account;
+use crate::account_answers::Answer;
 use crate::protocol::Session;
 
 type Failure = &'static str;
@@ -41,29 +42,6 @@ pub trait System {
     fn channel(&self) -> Option<(u64, u64)>;
     fn release(&self, handle: u64);
     fn say(&self, line: fmt::Arguments<'_>);
-}
-
-/// What a request answers when it succeeds. Recovery codes, disk secrets
-/// and item data leave memory wiped once the answer is sent.
-#[expect(
-    missing_debug_implementations,
-    reason = "it holds secrets, which are never printed"
-)]
-pub enum Answer {
-    Done,
-    Pending(Secret<String>),
-    Claimed(Secret<String>, u64),
-    Session(u64),
-    Data(Secret<Vec<u8>>),
-    Sealed(usize),
-    Disk(account::Disk),
-    Setup {
-        recovery: Secret<String>,
-        secret: Secret<String>,
-        account: Secret<String>,
-    },
-    Resealed(Secret<String>),
-    Renewed(Secret<String>),
 }
 
 /// A session channel and the account it serves, with the protocol level

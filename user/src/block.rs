@@ -7,7 +7,7 @@
 use core::fmt::Write;
 
 pub use adkos_protocols::block::*;
-use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, message, status};
+use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, status};
 
 use super::{
     Error, Shared, Text,
@@ -297,12 +297,7 @@ impl Peer {
             return;
         }
         let mut bytes = [0; MAX_MESSAGE];
-        let header = |kind| Header { kind, ..*request };
-        let encoded = match value {
-            Ok(value) => message(header(Kind::Response), value, SINCE, &mut bytes, &mut []),
-            Err(code) => message(header(Kind::Error), &code, SINCE, &mut bytes, &mut []),
-        };
-        let Ok((len, _)) = encoded else {
+        let Ok((len, _)) = adkos_wire::answer(request, value, SINCE, &mut bytes, &mut []) else {
             return;
         };
         #[expect(
