@@ -57,7 +57,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     }
 
     /// The `machine` secret sealed with `auth` to the release index (see
-    /// [TPM hardening](../../docs/tpm.md#rollback)): the one the `old`
+    /// [TPM hardening](../../../docs/tpm.md#rollback)): the one the `old`
     /// seal's writer writes, as it stands, when this TPM holds it, or else
     /// one a [new writer](Self::new_writer) writes.
     pub(super) fn fresh(
@@ -108,7 +108,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// does not (see [`Chip::writer_release`]), so a new writer replaces it.
     /// Any other failure is answered, so the reseal fails and can be tried
     /// again rather than drop the key the firmware may trust.
-    pub(super) fn kept_writer(&mut self, old: &OldSeal<'_>) -> Result<Option<Writer>, Failure> {
+    fn kept_writer(&mut self, old: &OldSeal<'_>) -> Result<Option<Writer>, Failure> {
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         match tpm.writer_release(old.sealed, old.writer) {
             Ok(values) => Ok(Some(Writer {
@@ -125,11 +125,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// on `hash`, once the TPM proves that it holds that primary beside its
     /// endorsement key, and the primary as proved: a first seal goes to no
     /// other.
-    pub(super) fn proved_writer(
-        &mut self,
-        hash: Hash,
-        mode: Mode,
-    ) -> Result<(Writer, Pinned), Failure> {
+    fn proved_writer(&mut self, hash: Hash, mode: Mode) -> Result<(Writer, Pinned), Failure> {
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let proved = tpm.proved_primary(hash, mode)?;
         Ok((self.new_writer(&proved)?, proved))
@@ -140,7 +136,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// primary; it defines the release index again, writes it the values
     /// the loader enforced and is made persistent in place of any object at
     /// its handle.
-    pub(super) fn new_writer(&mut self, proved: &Pinned) -> Result<Writer, Failure> {
+    fn new_writer(&mut self, proved: &Pinned) -> Result<Writer, Failure> {
         let values = self
             .desk
             .system

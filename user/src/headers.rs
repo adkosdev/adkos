@@ -75,7 +75,7 @@ pub fn answer_new(
         .with_headers(Handle::new(lent))
         .with_first(first)
         .with_finished(finished);
-    answer(files, request, &response)
+    answer(files, request, &response).inspect_err(|_| files.release(lent))
 }
 
 /// Answers the `request` of `files` to open a volume with `response` and,
@@ -88,20 +88,21 @@ pub fn answer_new(
 pub fn answer_open(
     files: &impl Storage,
     request: &Header,
-    mut response: volume::OpenResponse<'_>,
+    response: volume::OpenResponse<'_>,
     stored: Option<&(usize, Vec<u8>)>,
 ) -> Result<(), &'static str> {
-    if let Some((place, header)) = stored {
-        let Some((lent, [length, _])) = lend_measured(files, [header, &[]]) else {
-            refuse(files, request);
-            return Err(NO_MEMORY);
-        };
-        response = response
-            .with_header(Some(Handle::new(lent)))
-            .with_length(length)
-            .with_place(u8::from(*place != 0));
-    }
-    answer(files, request, &response)
+    let Some((place, header)) = stored else {
+        return answer(files, request, &response);
+    };
+    let Some((lent, [length, _])) = lend_measured(files, [header, &[]]) else {
+        refuse(files, request);
+        return Err(NO_MEMORY);
+    };
+    let response = response
+        .with_header(Some(Handle::new(lent)))
+        .with_length(length)
+        .with_place(u8::from(*place != 0));
+    answer(files, request, &response).inspect_err(|_| files.release(lent))
 }
 
 /// Answers the `request` of `files` to move the boot counter on with its new
