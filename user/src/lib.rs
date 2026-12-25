@@ -27,6 +27,7 @@ pub mod refusal;
 pub mod report;
 pub mod seal;
 pub mod tpm;
+pub mod vectors;
 pub mod virtio;
 
 /// Does `work`, and then wipes three quarters of the 128 KiB of stack a
