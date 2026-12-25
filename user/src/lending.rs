@@ -262,11 +262,11 @@ impl<'g, L: Lender> Lent<'g, L> {
 
     /// Answers as [`answer`](Self::answer) with nothing to undo when it
     /// fails.
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "a program that stops draining its channel only loses its own answers"
-    )]
     fn tell<'a, T: Wire<'a>>(&self, request: &Header, result: Result<&T, u32>, level: u32) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a program that stops draining its channel only loses its own answers"
+        )]
         let _ = self.answer(request, result, level);
     }
 
