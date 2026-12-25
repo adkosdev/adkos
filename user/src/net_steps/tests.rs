@@ -351,6 +351,7 @@ fn an_answer_that_makes_no_sense_ends_the_exchange() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a whole MiB takes too long")]
 fn an_answer_is_kept_up_to_the_largest_the_shell_holds() {
     let exchange = |last: usize| {
         let full = LARGEST / socket::MAX_DATA;
