@@ -4035,7 +4035,7 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
     drop(session);
     let disk = Machine::new(esp.to_path_buf()).disk();
     slots::change_volume_header(&disk, |copies| garbled_writer_key(copies, &code))?;
-    let raise = |values, expected: &str, refused: &str, machine: &str| -> Result {
+    let raise = |values, expected: &str, refused: &str, machine: &str, warned: bool| -> Result {
         build::sign_release(esp, &build::signing_seed()?, values)?;
         slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
         let mut session = Machine::new(esp.to_path_buf())
@@ -4047,6 +4047,9 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
         session.sees(&format!("adkos: process 18 says {expected}"))?;
         session.reject(refused)?;
         session.sees(&format!("adkos: process 18 says {machine}"))?;
+        if warned {
+            session.sees("adkos: process 18 says users warning release index lags failed=")?;
+        }
         Ok(())
     };
     raise(
@@ -4054,15 +4057,17 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
         "users release raised keys=1 floor=1",
         "release kept",
         "users ok tpm=yes",
+        false,
     )?;
     let evicted = qemu::tpm_command(esp, &adkos_tpm::evict())?;
     adkos_tpm::done(&evicted).map_err(|code| format!("eviction refused: {code:#x}"))?;
-    for _ in 0..2 {
+    for warned in [false, true] {
         raise(
             (2, 2),
             "users release kept reason=",
             "release raised",
             "users unavailable reason=release not raised",
+            warned,
         )?;
     }
     Ok(())

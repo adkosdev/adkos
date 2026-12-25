@@ -134,7 +134,10 @@ the key list version, then the floor, each a big-endian `u64`.
   the index at the held values, and with the UEFI variables cleared the
   release before the update still gets past the loader, but the updated
   release never runs an account while the index lags it, and says why on
-  every boot. The first open of the update that `files` serves records its
+  every boot; when record 13 holds a release above the values the index
+  was last proved to hold, it also warns, with the raises that failed in
+  a row (`users warning release index lags failed=<n>: check the TPM's
+  bus`). The first open of the update that `files` serves records its
   values in the header, even when the index cannot be read
   ([record 13](volume.md#sealing-to-the-tpm)), so the release before it
   opens the disk but gets no machine secret either
