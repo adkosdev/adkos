@@ -95,3 +95,54 @@ pub trait EarlyConsole {
     /// waits for long on a console that stopped.
     fn write_console(bytes: &[u8]);
 }
+
+/// Threads: the first frame of a new kernel thread, switching between
+/// kernel threads, and entering and leaving user mode.
+pub trait Context {
+    /// The words a new thread's stack starts with, written from the stack
+    /// pointer [`Context::initial_frame`] returns up to its `top`.
+    type Frame: AsRef<[u64]>;
+
+    /// The frame that starts a new kernel thread on the stack below `top`,
+    /// calling the scheduler's thread entry with `argument`, and the stack
+    /// pointer to give [`Context::switch`] once the frame is written there.
+    fn initial_frame(top: u64, argument: u64) -> (Self::Frame, u64);
+
+    /// Saves this thread's registers and stack pointer at `from` and runs
+    /// the thread whose stack pointer is `to`, until another switch comes
+    /// back.
+    ///
+    /// # Safety
+    ///
+    /// `from` is writable, and `to` was saved by a switch or points at a
+    /// frame from [`Context::initial_frame`] written below its `top`.
+    unsafe fn switch(from: *mut u64, to: u64);
+
+    /// Runs user code at `entry` with the stack `stack` and `argument`,
+    /// saving the kernel stack at `saved`; returns when
+    /// [`Context::leave_user`] is called with it.
+    ///
+    /// # Safety
+    ///
+    /// Interrupts are masked, the process's page tables are loaded and
+    /// `saved` stays valid until user mode is left.
+    unsafe fn enter_user(saved: *mut u64, entry: u64, stack: u64, argument: u64);
+
+    /// Leaves user mode for good, back to where [`Context::enter_user`]
+    /// was called.
+    ///
+    /// # Safety
+    ///
+    /// `saved` is the kernel stack that `enter_user` saved for the thread
+    /// running this call.
+    unsafe fn leave_user(saved: u64) -> !;
+
+    /// Makes `stack_top` the kernel stack that interrupts and system calls
+    /// from user mode on this CPU use, for the thread about to run here.
+    ///
+    /// # Safety
+    ///
+    /// `stack_top` is zero or the stack top that `enter_user` saved for a
+    /// thread that is not running, and interrupts are masked.
+    unsafe fn set_kernel_stack(stack_top: u64);
+}
