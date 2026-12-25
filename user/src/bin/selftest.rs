@@ -30,7 +30,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use adkos_crypto::Secret;
+use adkos_crypto::{Secret, Xts};
+use adkos_fs::BLOCK;
 use adkos_report::{CRASH_FOLLOWS, NOT_SAVED, Section, Summary};
 
 use adkos_secure_boot::replay;
@@ -39,7 +40,7 @@ use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::report::{self, BootPcrs, Fault, Marks};
 use adkos_user::{ARCH, Error, MAX_MESSAGE, clock, entropy, log, read_record, screen, send, sleep};
-use adkos_user::{driver, measure, tpm};
+use adkos_user::{driver, measure, tpm, vectors};
 
 adkos_user::entry!(main);
 
@@ -140,6 +141,7 @@ fn main(argument: u64) -> u64 {
         tpm,
         verdict: &verdict,
         measured: measure(),
+        crypto: vectors::proof(),
     };
     let marks = marks.map(|(marks, _)| marks);
     let crashing = crashing(stick.as_ref(), described);
@@ -283,6 +285,8 @@ struct Boot<'a> {
     tpm: Fields,
     verdict: &'a [(&'static str, String)],
     measured: Fields,
+    /// The report's `crypto` proof.
+    crypto: String,
 }
 
 impl Boot<'_> {
@@ -305,6 +309,7 @@ fn summary(boot: &Boot<'_>, restart: &str, milliseconds: Option<u64>) -> String 
         ref tpm,
         verdict,
         ref measured,
+        ref crypto,
     } = *boot;
     let mut summary = Summary::new();
     open(&mut summary, Section::Header);
@@ -336,7 +341,7 @@ fn summary(boot: &Boot<'_>, restart: &str, milliseconds: Option<u64>) -> String 
     add(
         &mut summary,
         Section::Proofs,
-        adkos_report::proofs(&log, tpm, restart),
+        adkos_report::proofs(&log, tpm, [restart, crypto]),
     );
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
     let timing = adkos_report::timing(&log)
@@ -477,11 +482,14 @@ fn replay_fields(log: &[u8], read: Option<&BootPcrs>) -> Vec<(&'static str, Stri
 /// How many times each measurement runs its operation.
 const TRIES: usize = 10_000;
 
+/// How many 4 KiB pages are encrypted to time it.
+const PAGES: usize = 1_000;
+
 /// How many account unlocks [`unlock`] times: one is milliseconds of work.
 const UNLOCKS: usize = 10;
 
-/// The cycle counter's rate and how long an empty system call and an
-/// account unlock take, in nanoseconds; nothing on an architecture without
+/// The cycle counter's rate and how long an empty system call, encrypting
+/// 4 KiB as a disk's blocks are and an account unlock take, in nanoseconds; nothing on an architecture without
 /// a counter.
 fn measure() -> Fields {
     let Some(rate) = measure::cycles_per_microsecond() else {
@@ -492,6 +500,15 @@ fn measure() -> Fields {
         core::hint::black_box(adkos_user::version());
     }) {
         fields.push(("syscall-ns", format!("{}", syscall.nanoseconds(rate))));
+    }
+    let xts = Xts::new(&[1; 64]);
+    let mut page = [[0; BLOCK]; 4096 / BLOCK];
+    if let Some(encrypted) = measure::cycles_of(PAGES, || {
+        for (block, data) in (0..).zip(core::hint::black_box(&mut page)) {
+            xts.encrypt(block, data);
+        }
+    }) {
+        fields.push(("xts-4k-ns", format!("{}", encrypted.nanoseconds(rate))));
     }
     if let Some(unlock) = unlock() {
         fields.push(("unlock-ns", format!("{}", unlock.nanoseconds(rate))));
