@@ -1,0 +1,145 @@
+//! The steps of a program the shell runs: started from the boot archive or
+//! from a signed file, followed until it ends or Ctrl+C stops it, and how it
+//! ended.
+//!
+//! Attack: `mutants user/src/run_steps.rs`
+
+use alloc::vec::Vec;
+use core::fmt::{self, Write};
+
+use adkos_console::{Ahead, STOP};
+use adkos_shell::Launch;
+
+use crate::{Child, Ended, Error, MAX_MESSAGE, Options, Quota, Text, file, unstarted};
+
+const PAGES_PER_MIB: u64 = 256;
+
+/// Where programs come from, and what they are given.
+pub trait Programs {
+    /// A handle of its own to the shell's output, for the program.
+    fn output(&self) -> Option<u64>;
+    fn release(&self, handle: u64);
+    /// The whole file at `path` with `suffix` after it.
+    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault>;
+    /// Starts the program `name` of the boot archive.
+    fn spawn(&self, name: &str, options: &Options<'_>) -> Result<Child, Error>;
+    /// Starts `image`, a program followed by its signature.
+    fn load(&self, image: &[u8], options: &Options<'_>) -> Result<Child, Error>;
+}
+
+/// Starts the program a line asks for, or says why not.
+pub fn start(programs: &impl Programs, launch: &Launch<'_>) -> Result<Child, &'static str> {
+    let output = programs
+        .output()
+        .ok_or("no handle is left to lend the program its output")?;
+    let mut argument = Text::<20>::new();
+    argument.add(format_args!("{}", launch.argument));
+    let options = Options {
+        arguments: core::str::from_utf8(argument.as_bytes()).unwrap_or_default(),
+        handles: &[output],
+        quota: Quota {
+            pages: launch.memory.saturating_mul(PAGES_PER_MIB),
+            ..Quota::default()
+        },
+    };
+    let started = launched(programs, launch.name, &options);
+    if started.is_err() {
+        programs.release(output);
+    }
+    started
+}
+
+/// The program `name`: a signed one read from the files service when it is a
+/// path, else one of the boot archive.
+fn launched(
+    programs: &impl Programs,
+    name: &str,
+    options: &Options<'_>,
+) -> Result<Child, &'static str> {
+    if !name.starts_with('/') {
+        return programs.spawn(name, options).map_err(unstarted);
+    }
+    let image = programs
+        .read(name, b"")
+        .and_then(|mut image| {
+            image.extend(programs.read(name, b".sig")?);
+            Ok(image)
+        })
+        .map_err(|fault| match fault {
+            file::Fault::Failed(failure) => file::explain(failure),
+            _ => "the files service did not hand over the program",
+        })?;
+    programs.load(&image, options).map_err(unstarted)
+}
+
+/// What the shell waits for while a program runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// The program ended.
+    End,
+    /// A key, or `None` once there are no more.
+    Key(Option<u8>),
+    /// A request on the program's channel.
+    Request,
+}
+
+/// A program that runs in the foreground.
+pub trait Running {
+    /// Waits for what comes next. Its end comes before a key and a key
+    /// before a request, so a program that never stops asking can be stopped.
+    fn next(&mut self) -> Result<Next, Error>;
+    /// Answers the request that waits on the program's channel.
+    fn serve(&mut self, reply: &mut [u8; MAX_MESSAGE]);
+    /// Kills the program, and says whether it still ran.
+    fn kill(&mut self) -> bool;
+    /// How the program ended.
+    fn ended<'r>(&mut self, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<Ended<'r>, Error>;
+}
+
+/// How a program the shell followed ended, and whether Ctrl+C did it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Followed<'r> {
+    ended: Result<Ended<'r>, Error>,
+    stopped: bool,
+}
+
+/// Serves a program until it ends, or until Ctrl+C kills it. The other keys
+/// typed meanwhile are kept in `ahead`. Without the keys nothing else could
+/// stop the program, so losing them kills it too.
+pub fn follow<'r>(
+    program: &mut impl Running,
+    ahead: &mut Ahead,
+    reply: &'r mut [u8; MAX_MESSAGE],
+) -> Followed<'r> {
+    let mut stopped = false;
+    let ended = loop {
+        match program.next() {
+            Ok(Next::End) => break program.ended(reply),
+            Ok(Next::Key(key)) => {
+                let stops = ahead.stops(key.unwrap_or(STOP));
+                stopped = (stops && program.kill()) || stopped;
+            }
+            Ok(Next::Request) => program.serve(reply),
+            Err(error) => break Err(error),
+        }
+    };
+    Followed { ended, stopped }
+}
+
+impl Followed<'_> {
+    /// Says how the program ended.
+    pub fn say(&self, console: &mut impl Write) -> fmt::Result {
+        match self.ended {
+            Ok(Ended::Exited(code)) => writeln!(console, "exited code={code}"),
+            Ok(Ended::Killed("killed")) if self.stopped => writeln!(console, "stopped"),
+            Ok(Ended::Killed(fault)) => writeln!(console, "killed {fault}"),
+            Err(error) => writeln!(
+                console,
+                "error: the program could not be followed: {error:?}"
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

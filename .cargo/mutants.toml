@@ -57,6 +57,7 @@ examine_globs = [
     "user/src/lending.rs",
     "user/src/net_steps.rs",
     "user/src/prompt.rs",
+    "user/src/run_steps.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
 ]

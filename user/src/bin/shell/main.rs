@@ -14,7 +14,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_console::{Ahead, Editor, MAX_LINE, STOP, printable};
+use adkos_console::{Ahead, Editor, MAX_LINE};
 use adkos_crypto::Secret;
 use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
@@ -34,11 +34,12 @@ use adkos_user::account_steps::{Unlocked, Users};
 use adkos_user::install_steps::{self, Installer};
 use adkos_user::lending::{Lender, Lent};
 use adkos_user::net_steps::{self, Network};
-use adkos_user::prompt::{self, confirmed};
+use adkos_user::prompt::{self, MAX_PRINTED, Printed, confirmed};
+use adkos_user::run_steps::{self, Next, Programs, Running};
 use adkos_user::{
-    Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
-    clock, duplicate, file, input, load, protocol, query, receive, release, rights, screen, send,
-    sleep, socket, spawn, then_wiped, wait, wait_any, write,
+    Ended, Error, FOREVER, MAX_MESSAGE, Options, Text as Line, account as accounts, channel, clock,
+    duplicate, file, input, load, protocol, query, receive, release, rights, screen, send, sleep,
+    socket, spawn, then_wiped, wait, wait_any, write,
 };
 use zeroize::Zeroize;
 
@@ -58,28 +59,38 @@ const SCREEN: u64 = 8;
 const LINE: usize = MAX_LINE;
 const _: () = assert!(users::MAX_NAME == adkos_protocols::account::MAX_NAME);
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
-const PAGES_PER_MIB: u64 = 256;
 
 struct Console {
     ahead: Secret<Ahead>,
-    line: [u8; 2 * LINE],
-    len: usize,
-    cut: bool,
+    line: Printed,
     screen: bool,
 }
 
 impl Write for Console {
-    /// Ends a line at each `\n`; any other control character, which could
-    /// move the cursor or clear the screen, is kept as `?`.
+    /// Prints each line that ends to the log and the screen.
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        for character in text.chars() {
-            if character == '\n' {
-                self.end_line()?;
-            } else {
-                self.push(printable(character));
-            }
-        }
-        Ok(())
+        self.line.add(text, |line| {
+            write(CONSOLE, line).map_err(|_| fmt::Error)?;
+            self.screen = self.screen && show(line);
+            Ok(())
+        })
+    }
+}
+
+impl prompt::Keys for Console {
+    fn next(&mut self) -> Option<u8> {
+        self.ahead
+            .expose_mut()
+            .next_key(|| input::receive(INPUT))
+            .ok()
+    }
+
+    fn echo(&mut self, bytes: &[u8]) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the keys count all the same, and the next prompt finds out that the screen is gone"
+        )]
+        let _ = screen::text(SCREEN, bytes);
     }
 }
 
@@ -90,52 +101,17 @@ impl prompt::Console for Console {
     }
 
     fn ask<'l>(&mut self, line: &'l mut [u8; LINE], shown: bool) -> Result<&'l str, fmt::Error> {
-        let typed = read_line(self, line, shown).ok_or(fmt::Error)?;
+        let typed = prompt::read_line(self, line, shown).ok_or(fmt::Error)?;
         Ok(core::str::from_utf8(typed).unwrap_or_default().trim())
-    }
-}
-
-impl Console {
-    /// Adds `character` to the line; from the first one that does not fit,
-    /// the rest of the line is cut.
-    fn push(&mut self, character: char) {
-        let mut buffer = [0; 4];
-        let bytes = character.encode_utf8(&mut buffer).as_bytes();
-        let end = self.len.saturating_add(bytes.len());
-        match self.line.get_mut(self.len..end) {
-            Some(slot) if !self.cut => {
-                slot.copy_from_slice(bytes);
-                self.len = end;
-            }
-            _ => self.cut = true,
-        }
-    }
-
-    /// Writes the line to the log and the screen, then wipes it: it may
-    /// hold a recovery key, a code or an item's text.
-    fn end_line(&mut self) -> fmt::Result {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "len only grows through push, so it stays within the line"
-        )]
-        let line = &self.line[..self.len];
-        let written = write(CONSOLE, line).map_err(|_| fmt::Error);
-        if written.is_ok() {
-            self.screen = self.screen && show(line);
-        }
-        self.line.zeroize();
-        self.len = 0;
-        self.cut = false;
-        written.map(drop)
     }
 }
 
 #[expect(
     clippy::indexing_slicing,
-    reason = "the console passes at most 2 * LINE bytes, one less than the buffer"
+    reason = "the console passes at most MAX_PRINTED bytes, one less than the buffer"
 )]
 fn show(line: &[u8]) -> bool {
-    let mut text = [0; 2 * LINE + 1];
+    let mut text = [0; MAX_PRINTED + 1];
     text[..line.len()].copy_from_slice(line);
     text[line.len()] = b'\n';
     let shown = screen::text(SCREEN, &text[..=line.len()]).is_ok();
@@ -179,76 +155,84 @@ fn unanswered(error: Error) -> &'static str {
 }
 
 /// Runs a program in the foreground until it ends, or until Ctrl+C kills it.
-/// Without the keys nothing else could stop it, so losing them does.
 fn run(
-    launched: &Launch<'_>,
+    launch: &Launch<'_>,
     unlocked: &Unlocked<Accounts>,
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
-    let mut text = Line::<20>::new();
-    text.add(format_args!("{}", launched.argument));
-    let Ok(output) = duplicate(CONSOLE, rights::ALL) else {
-        return writeln!(
-            console,
-            "error: no handle is left to lend the program its output"
-        );
-    };
-    let options = Options {
-        arguments: core::str::from_utf8(text.as_bytes()).unwrap_or_default(),
-        handles: &[output],
-        quota: Quota {
-            pages: launched.memory.saturating_mul(PAGES_PER_MIB),
-            ..Quota::default()
-        },
-    };
-    let started = start(launched.name, &options);
-    let child = match started {
+    let child = match run_steps::start(&Archive, launch) {
         Ok(child) => child,
-        Err(why) => {
-            release(output);
-            return writeln!(console, "error: {why}");
-        }
+        Err(why) => return writeln!(console, "error: {why}"),
     };
-    let mut lent = Lent::new(
-        Child(child.channel),
-        launched.grant,
-        unlocked.of_grant(launched.grant),
-    );
-    let mut stopped = false;
-    let ended = loop {
-        match wait_any(&[child.process, INPUT, child.channel], FOREVER) {
-            Ok(0) => break child.ended(reply),
-            Ok(1) => {
-                let key = input::receive(INPUT).unwrap_or(STOP);
-                stopped =
-                    (console.ahead.expose_mut().stops(key) && child.kill().is_ok()) || stopped;
-            }
-            Ok(_) => serve_child(child.channel, &mut lent, reply),
-            Err(error) => break Err(error),
-        }
+    let user = unlocked.of_grant(launch.grant);
+    let mut program = Foreground {
+        child,
+        lent: Lent::new(Child(child.channel), launch.grant, user),
     };
+    let followed = run_steps::follow(&mut program, console.ahead.expose_mut(), reply);
     child.close();
-    match ended {
-        Ok(Ended::Exited(code)) => writeln!(console, "exited code={code}"),
-        Ok(Ended::Killed("killed")) if stopped => writeln!(console, "stopped"),
-        Ok(Ended::Killed(fault)) => writeln!(console, "killed {fault}"),
-        Err(error) => writeln!(
-            console,
-            "error: the program could not be followed: {error:?}"
-        ),
+    followed.say(console)
+}
+
+/// The boot archive and the files service, where programs come from.
+struct Archive;
+
+impl Programs for Archive {
+    fn output(&self) -> Option<u64> {
+        duplicate(CONSOLE, rights::ALL).ok()
+    }
+
+    fn release(&self, handle: u64) {
+        release(handle);
+    }
+
+    fn read(&self, path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault> {
+        read(path, suffix)
+    }
+
+    fn spawn(&self, name: &str, options: &Options<'_>) -> Result<adkos_user::Child, Error> {
+        spawn(LAUNCHER, name, options)
+    }
+
+    fn load(&self, image: &[u8], options: &Options<'_>) -> Result<adkos_user::Child, Error> {
+        load(LAUNCHER, image, options)
     }
 }
 
-/// Answers the request waiting on the `child`'s channel.
-fn serve_child(child: u64, lent: &mut Lent<'_, Child>, reply: &mut [u8; MAX_MESSAGE]) {
-    let Ok((len, moved)) = receive(child, reply) else {
-        sleep(1);
-        return;
-    };
-    let message = Secret::new(Vec::from(reply.get(..len).unwrap_or_default()));
-    reply.zeroize();
-    lent.serve(message.expose(), moved);
+/// The program that holds the console, and what it was lent.
+struct Foreground<'g> {
+    child: adkos_user::Child,
+    lent: Lent<'g, Child>,
+}
+
+impl Running for Foreground<'_> {
+    fn next(&mut self) -> Result<Next, Error> {
+        let handles = [self.child.process, INPUT, self.child.channel];
+        Ok(match wait_any(&handles, FOREVER)? {
+            0 => Next::End,
+            1 => Next::Key(input::receive(INPUT).ok()),
+            _ => Next::Request,
+        })
+    }
+
+    fn serve(&mut self, reply: &mut [u8; MAX_MESSAGE]) {
+        let Ok((len, moved)) = receive(self.child.channel, reply) else {
+            sleep(1);
+            return;
+        };
+        let message = Secret::new(Vec::from(reply.get(..len).unwrap_or_default()));
+        reply.zeroize();
+        self.lent.serve(message.expose(), moved);
+    }
+
+    fn kill(&mut self) -> bool {
+        self.child.kill().is_ok()
+    }
+
+    fn ended<'r>(&mut self, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<Ended<'r>, Error> {
+        self.child.ended(reply)
+    }
 }
 
 /// The channel of a program the shell runs, and the services it lends it.
@@ -288,24 +272,6 @@ impl Lender for Child {
     fn release(&self, handle: u64) {
         release(handle);
     }
-}
-
-/// Starts the program `name`: a signed one read from the files service
-/// when it is a path, else one of the boot archive; or says why not.
-fn start(name: &str, options: &Options<'_>) -> Result<adkos_user::Child, &'static str> {
-    if !name.starts_with('/') {
-        return spawn(LAUNCHER, name, options).map_err(adkos_user::unstarted);
-    }
-    let image = read(name, b"")
-        .and_then(|mut image| {
-            image.extend(read(name, b".sig")?);
-            Ok(image)
-        })
-        .map_err(|fault| match fault {
-            file::Fault::Failed(failure) => file::explain(failure),
-            _ => "the files service did not hand over the program",
-        })?;
-    load(LAUNCHER, &image, options).map_err(adkos_user::unstarted)
 }
 
 /// The network service, on the shell's channel to it.
@@ -553,9 +519,7 @@ fn not_followed(error: adkos_shell::Error, part: &str, console: &mut Console) ->
 fn main(mode: u64) -> u64 {
     let mut console = Console {
         ahead: Secret::new(Ahead::new()),
-        line: [0; 2 * LINE],
-        len: 0,
-        cut: false,
+        line: Printed::default(),
         screen: true,
     };
     let start = match mode {
@@ -577,7 +541,7 @@ fn main(mode: u64) -> u64 {
     loop {
         console.screen = console.screen && screen::text(SCREEN, PROMPT).is_ok();
         let shown = console.screen;
-        if edit(&mut console, &mut editor, shown).is_none() {
+        if prompt::type_line(&mut console, &mut editor, shown).is_none() {
             return 2;
         }
         #[expect(
@@ -608,56 +572,4 @@ fn log(line: fmt::Arguments<'_>) -> fmt::Result {
     write(CONSOLE, text.as_bytes())
         .map(drop)
         .map_err(|_| fmt::Error)
-}
-
-/// Waits for a line typed into `editor`, echoed on the screen when `shown`.
-/// A hidden line only moves the screen to the next row when it ends, and
-/// its echo is never kept.
-fn edit(console: &mut Console, editor: &mut Editor, shown: bool) -> Option<()> {
-    let mut echo = Secret::new(Vec::with_capacity(4 * LINE));
-    loop {
-        let key = console
-            .ahead
-            .expose_mut()
-            .next_key(|| input::receive(INPUT))
-            .ok()?;
-        echo.expose_mut().clear();
-        let done = editor.key(key, &mut |bytes| {
-            if shown {
-                echo.expose_mut().extend_from_slice(bytes);
-            }
-        });
-        if shown {
-            echo_keys(echo.expose());
-        } else if done {
-            echo_keys(b"\n");
-        }
-        if done {
-            return Some(());
-        }
-    }
-}
-
-/// Shows typed keys on the screen.
-fn echo_keys(keys: &[u8]) {
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the keys count all the same, and the next prompt finds out that the screen is gone"
-    )]
-    let _ = screen::text(SCREEN, keys);
-}
-
-/// Reads a line into `line`, echoed on the screen when `shown`, with no
-/// history.
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the editor keeps a line within MAX_LINE, the buffer's length"
-)]
-fn read_line<'l>(console: &mut Console, line: &'l mut [u8; LINE], shown: bool) -> Option<&'l [u8]> {
-    let mut editor = Editor::new();
-    edit(console, &mut editor, shown)?;
-    let typed = editor.line();
-    let copied = &mut line[..typed.len()];
-    copied.copy_from_slice(typed);
-    Some(copied)
 }
