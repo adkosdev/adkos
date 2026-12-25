@@ -11,6 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::devices::is_address;
+use crate::records::{self, Remapping};
 
 /// The keys of the proofs section.
 pub const PROOF_KEYS: &[&str] = &[
@@ -24,27 +25,28 @@ pub const PROOF_KEYS: &[&str] = &[
     "handles",
 ];
 
+/// The `interrupts` proof when no interrupt was forged.
+pub const NOT_FORGED: &str = "read: remapping as the kernel set it, no forged interrupt sent";
+
 /// The kernel's lines for the checks that attack memory isolation.
 const MEMORY_CHECKS: &[&str] = &["adkos: check page-tables ok", "adkos: check user-mode ok"];
 
 /// How each guarantee was checked, from the boot `log`, the TPM section's
 /// `tpm` fields, how the crash of a driver went (`restart`, see
 /// [`crash()`](crate::crash())), how the cryptography did over test data
-/// (`crypto`) and how the kernel did against abused handles (`handles`).
+/// (`crypto`), how the kernel did against abused handles (`handles`) and how
+/// a forged interrupt went (`interrupts`, see [`interrupts()`]).
 #[must_use]
 pub fn proofs(
     log: &str,
     tpm: &[(&str, String)],
-    [restart, crypto, handles]: [&str; 3],
+    [restart, crypto, handles, interrupts]: [&str; 4],
 ) -> Vec<(&'static str, String)> {
     Vec::from([
         ("memory", memory(log)),
         ("dma", dma(log)),
         ("boot-log", boot_log(tpm)),
-        (
-            "interrupts",
-            String::from("read: remapping as the kernel set it, no forged interrupt sent"),
-        ),
+        ("interrupts", String::from(interrupts)),
         (
             "cpu",
             String::from("read: protections as the kernel set them, leaks not tested"),
@@ -118,6 +120,26 @@ pub(crate) fn blocked_dma<'a>(log: &'a str, said: &str) -> Option<&'a str> {
             rest.split(' ')
                 .find_map(|word| word.strip_prefix("blocked-dma="))
         })
+}
+
+/// Whether the kernel said in the boot `log` that every IOMMU unit remaps
+/// interrupts, without which a forged one could reach a CPU.
+#[must_use]
+pub fn remaps_interrupts(log: &str) -> bool {
+    records::first::<Remapping>(log).is_some_and(|record| record.on)
+}
+
+/// How the interrupt that `xhci` as `process` forged went, from `after`, the
+/// log from then on; `None` until the driver says it.
+#[must_use]
+pub fn interrupts(after: &str, process: &str) -> Option<&'static str> {
+    let said = format!("adkos: process {process} says xhci iommu blocked-interrupt=");
+    let seen = after.lines().find_map(|line| line.strip_prefix(&said))?;
+    Some(match seen {
+        "yes" => "attack: an interrupt forged by the USB stick was blocked by the IOMMU",
+        "untested" => NOT_FORGED,
+        _ => "untested: the USB stick forged an interrupt, but no block of it was logged",
+    })
 }
 
 /// Each device driver's kind and line prefix, `adkos: process <id> says

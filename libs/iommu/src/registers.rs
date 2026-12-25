@@ -41,6 +41,13 @@ pub const fn iotlb_register(extended: u64) -> u32 {
         .saturating_add(8) as u32
 }
 
+/// Whether the high half of a fault record tells of an interrupt request:
+/// its reason (FRCD.FR, bits 39:32) is one of interrupt remapping, `20h` to
+/// `2Fh`, and its address half holds the entry asked for.
+pub const fn is_interrupt_fault(details: u64) -> bool {
+    details >> 36 & 0xf == 2
+}
+
 /// The offset of fault record `index` (FSTS.FRI), or of the last record
 /// when `index` is past it.
 pub fn fault_record(capability: u64, index: u64) -> u32 {

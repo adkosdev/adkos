@@ -641,11 +641,22 @@ impl Controller {
     /// the data buffer, cleared first so a short reply leaves no bytes of an
     /// earlier one there.
     fn request(&mut self, device: usize, setup: u64, length: u16) -> Result<(), Error> {
-        let stage = if length > 0 { IN_DATA } else { 0 };
         if length > 0 {
             put(&mut self.memory, DATA_AT, &[0; DESCRIPTORS as usize])?;
         }
-        let buffer = self.physical(DATA_AT);
+        self.request_to(self.physical(DATA_AT), device, setup, length)
+    }
+
+    /// Runs a control request on `device`, which writes up to `length` bytes
+    /// at the bus address `buffer`.
+    fn request_to(
+        &mut self,
+        buffer: u64,
+        device: usize,
+        setup: u64,
+        length: u16,
+    ) -> Result<(), Error> {
+        let stage = if length > 0 { IN_DATA } else { 0 };
         let entry = self.device_mut(device)?;
         let (memory, ring) = (&mut entry.memory, &mut entry.control);
         push(
@@ -1193,13 +1204,35 @@ impl Controller {
         self.listen(typing.device, typing.target)
     }
 
-    /// Answers a block request over the reports zone, or crashes when
-    /// `selftest` asks for it.
+    /// Has the stick's `device` write the first 4 bytes of its descriptor
+    /// where they are an interrupt request, and says whether the IOMMU
+    /// blocked it. The request may fail or not, depending on the controller.
+    fn forge_interrupt(&mut self, device: usize) {
+        let blocked = driver::prove_blocked_interrupt(self, |controller| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "only the IOMMU's log tells whether the write was blocked"
+            )]
+            let _ = controller.request_to(
+                driver::FORGED_INTERRUPT,
+                device,
+                GET_DESCRIPTOR | DEVICE << 16,
+                4,
+            );
+        });
+        driver::say_blocked_interrupt(CONSOLE, "xhci", blocked);
+    }
+
+    /// Answers a block request over the reports zone, or forges an interrupt
+    /// or crashes when `selftest` asks for it.
     fn answer(&mut self, served: &mut Zone, message: Option<&[u8]>, moved: Option<u64>) {
         if message == Some(driver::CRASH) {
             adkos_user::fault(adkos_user::Fault::ReadKernel);
         }
         let stick = served.stick;
+        if message == Some(driver::FORGE) {
+            return self.forge_interrupt(stick.device);
+        }
         let mut window = Window {
             disk: StickDisk {
                 controller: self,

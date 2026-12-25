@@ -238,6 +238,8 @@ fn page_faults_are_read_from_the_event_log_once() {
         0x20_0123,
     ]);
     fake.registers.insert(EVENT_TAIL, 48);
+    let interrupt = Some((0x10, crate::INTERRUPT_REQUESTS));
+    assert_eq!(iommu.fault(&mut fake), interrupt);
     assert_eq!(iommu.fault(&mut fake), Some((0x18, 0x20_0000)));
     assert_eq!(fake.registers[&EVENT_HEAD], 48);
     assert_eq!(iommu.fault(&mut fake), None);
