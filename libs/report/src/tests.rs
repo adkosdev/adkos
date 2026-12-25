@@ -1144,7 +1144,7 @@ fn a_forged_interrupt_counts_only_when_its_own_driver_says_it_was_blocked() {
         proof("adkos: process 17 says xhci iommu blocked-dma=yes\n"),
         None
     );
-    for seen in ["yes", "no", "untested"] {
+    for seen in ["yes", "no", "elsewhere", "untested"] {
         assert!(proof(&said(17, seen)).unwrap().len() <= MAX_VALUE);
     }
 }

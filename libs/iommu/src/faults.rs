@@ -3,7 +3,8 @@
 //!
 //! Attack: pending COB-6, mutants over the crate, every survivor killed
 
-/// A blocked DMA: the requester ID of the device and the address it used.
+/// A blocked DMA or interrupt: the requester ID of the device and the
+/// address it used, [`crate::INTERRUPT_REQUESTS`] for an interrupt.
 pub type Fault = (u16, u64);
 
 /// The most entries one [`Faults::take`] reads from the log, and the most

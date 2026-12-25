@@ -166,13 +166,16 @@ pub(super) mod command {
 /// specification, "Event Log"), or `None` for any other event. The first
 /// word holds the device ID in bits 15:0, the interrupt flag (I) in bit 51
 /// and the event code in bits 63:60; the second word holds the address. A
-/// fault on an interrupt request to the interrupt address range reads as
-/// one at [`INTERRUPT_REQUESTS`].
+/// fault on an interrupt request reads as one at [`INTERRUPT_REQUESTS`];
+/// machines log its address in the x86 interrupt range or in the
+/// `HyperTransport` one it becomes, `fffffffd_f8xxxxxx`.
 pub(super) fn page_fault(event: u64, address: u64) -> Option<(u16, u64)> {
     const PAGE_FAULT: u64 = 2;
     const INTERRUPT: u64 = 1 << 51;
-    const INTERRUPT_ADDRESSES: core::ops::Range<u64> = INTERRUPT_REQUESTS..0xfef0_0000;
-    let interrupt = event & INTERRUPT != 0 && INTERRUPT_ADDRESSES.contains(&address);
+    const X86: core::ops::Range<u64> = INTERRUPT_REQUESTS..0xfef0_0000;
+    const HYPER_TRANSPORT: core::ops::Range<u64> = 0xffff_fffd_f800_0000..0xffff_fffd_f900_0000;
+    let interrupt =
+        event & INTERRUPT != 0 && (X86.contains(&address) || HYPER_TRANSPORT.contains(&address));
     if event >> 60 != PAGE_FAULT {
         return None;
     }
@@ -233,10 +236,14 @@ mod tests {
     fn only_page_faults_are_reported_and_an_interrupts_at_one_address() {
         let fault = 2 << 60 | 0x18;
         assert_eq!(page_fault(fault, 0x20_0123), Some((0x18, 0x20_0000)));
-        assert_eq!(
-            page_fault(fault | 1 << 51, 0xfeef_e014),
-            Some((0x18, INTERRUPT_REQUESTS))
-        );
+        for at in [0xfee0_0000, 0xfeef_e014, 0xffff_fffd_f803_0000] {
+            let seen = page_fault(fault | 1 << 51, at);
+            assert_eq!(seen, Some((0x18, INTERRUPT_REQUESTS)), "{at:#x}");
+        }
+        for at in [0xfedf_f000, 0xfef0_0000, 0xffff_fffd_f900_0000] {
+            let seen = page_fault(fault | 1 << 51, at);
+            assert_ne!(seen, Some((0x18, INTERRUPT_REQUESTS)), "{at:#x}");
+        }
         assert_eq!(page_fault(fault, 0xfeef_e014), Some((0x18, 0xfeef_e000)));
         assert_eq!(
             page_fault(fault | 1 << 51, 0x20_0000),
