@@ -257,6 +257,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "reads the CPU's cycle counter, which Miri cannot")]
     fn a_page_is_timed_ten_times_or_until_refused() {
         let timed = |most: usize| {
             let mut asked = 0_usize;
