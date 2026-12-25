@@ -217,6 +217,22 @@ fn faults_are_reported_once_and_cleared() {
 }
 
 #[test]
+fn only_a_blocked_interrupt_is_reported_at_the_interrupt_address() {
+    for reason in 0..=0xff_u64 {
+        let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+        let mut iommu = Iommu::new(&mut fake).unwrap();
+        fake.registers
+            .insert(FAULT_STATUS, u64::from(PRIMARY_FAULT) | 1 << 8);
+        fake.registers.insert(RECORDS + 16, 0xff00 << 48 | 0x3_0000);
+        fake.registers
+            .insert(RECORDS + 24, FAULT_PENDING | reason << 32 | 0x18);
+        let interrupt = (0x20..0x30).contains(&reason);
+        let (_, at) = iommu.fault(&mut fake).unwrap();
+        assert_eq!(at == INTERRUPT_REQUESTS, interrupt, "{reason:#x}");
+    }
+}
+
+#[test]
 fn unsupported_hardware_missing_memory_and_hangs_are_errors() {
     assert_eq!(
         Iommu::new(&mut Fake::new(0, 0)).map(|_| ()),

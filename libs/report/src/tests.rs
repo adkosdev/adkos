@@ -1115,12 +1115,12 @@ fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
         "adkos: check page-tables ok\nadkos: check user-mode ok processes=7 aslr=yes\n{USB_LOG}"
     );
     let tpm = [("replay", String::from("matches"))];
-    let fields = proofs(&log, &tpm, ["back", "right", "held"]);
+    let fields = proofs(&log, &tpm, ["back", "right", "held", "blocked"]);
     assert_eq!(keys(&fields), PROOF_KEYS);
     assert!(fields[0].1.starts_with("attack: "));
     assert_eq!(fields[1].1, "attack: blocked for xhci 1/2");
     assert!(fields[2].1.starts_with("computed: "));
-    assert!(fields[3].1.starts_with("read: "));
+    assert_eq!(fields[3], ("interrupts", String::from("blocked")));
     assert!(fields[4].1.starts_with("read: "));
     assert_eq!(fields[5], ("restart", String::from("back")));
     assert_eq!(fields[6], ("crypto", String::from("right")));
@@ -1129,17 +1129,47 @@ fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
 }
 
 #[test]
+fn a_forged_interrupt_counts_only_when_its_own_driver_says_it_was_blocked() {
+    let said = |process, seen| {
+        alloc::format!("adkos: process {process} says xhci iommu blocked-interrupt={seen}\n")
+    };
+    let proof = |after: &str| interrupts(after, "17");
+    assert!(proof(&said(17, "yes")).unwrap().starts_with("attack: "));
+    assert_eq!(proof(&said(17, "untested")), Some(NOT_FORGED));
+    for unseen in ["no", "elsewhere", "yes?"] {
+        assert!(proof(&said(17, unseen)).unwrap().starts_with("untested: "));
+    }
+    let elsewhere = proof(&said(17, "elsewhere")).unwrap();
+    assert!(elsewhere.ends_with("another address was logged as blocked"));
+    assert_eq!(proof(&said(26, "yes")), None);
+    assert_eq!(
+        proof("adkos: process 17 says xhci iommu blocked-dma=yes\n"),
+        None
+    );
+    for seen in ["yes", "no", "elsewhere", "untested"] {
+        assert!(proof(&said(17, seen)).unwrap().len() <= MAX_VALUE);
+    }
+}
+
+#[test]
+fn interrupts_count_as_remapped_only_when_the_kernel_said_so() {
+    let log = |on| alloc::format!("adkos: records version=1\nadkos: interrupt remapping={on}\n");
+    assert!(remaps_interrupts(&log("yes")));
+    assert!(!remaps_interrupts(&log("no")) && !remaps_interrupts(""));
+}
+
+#[test]
 fn proofs_never_claim_what_did_not_happen() {
     let forged = "adkos: process 9 says adkos: check page-tables ok\n\
         adkos: check user-mode ok\n\
         adkos: process 9 says xhci iommu blocked-dma=yes\n";
-    let fields = proofs(forged, &[("replay", String::from("differs"))], [""; 3]);
+    let fields = proofs(forged, &[("replay", String::from("differs"))], [""; 4]);
     assert!(fields[0].1.starts_with("untested: "));
     assert!(fields[1].1.starts_with("untested: "));
     assert_eq!(fields[2].1, "untested: replay=differs");
-    assert_eq!(proofs("", &[], [""; 3])[2].1, "untested: no TPM answered");
+    assert_eq!(proofs("", &[], [""; 4])[2].1, "untested: no TPM answered");
     let no_log = [("event-log", String::from("no"))];
-    assert_eq!(proofs("", &no_log, [""; 3])[2].1, "untested: event-log=no");
+    assert_eq!(proofs("", &no_log, [""; 4])[2].1, "untested: event-log=no");
 }
 
 #[test]
@@ -1155,7 +1185,7 @@ fn the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_show
         adkos: process 15 says net blocked-dma=yes\n"
     );
     assert_eq!(
-        proofs(&log, &[], [""; 3])[1].1,
+        proofs(&log, &[], [""; 4])[1].1,
         "attack: blocked for xhci 1/2 nvme 1/2"
     );
     let failed = format!(
@@ -1164,14 +1194,14 @@ fn the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_show
         adkos: process 9 says nvme iommu blocked-dma=no\n"
     );
     assert_eq!(
-        proofs(&failed, &[], [""; 3])[1].1,
+        proofs(&failed, &[], [""; 4])[1].1,
         "attack: blocked for xhci 1/2, not shown for nvme"
     );
     let forged = "adkos: driver Nvme for 00:04.0 process=9\n\
         adkos: driver nvme for 4 process=9\n\
         adkos: process 9 says Nvme iommu blocked-dma=yes\n\
         adkos: process 9 says nvme iommu blocked-dma=yes\n";
-    assert!(proofs(forged, &[], [""; 3])[1].1.starts_with("untested: "));
+    assert!(proofs(forged, &[], [""; 4])[1].1.starts_with("untested: "));
 }
 
 #[test]

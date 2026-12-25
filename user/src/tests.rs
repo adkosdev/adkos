@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 
 use crate::account::{MAX_PAGES, remove_all};
 
+pub mod firmware;
+
 #[test]
 fn an_average_count_shows_two_decimals() {
     assert_eq!(crate::measure::average(2003, 1000), "2.00");

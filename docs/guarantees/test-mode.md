@@ -60,6 +60,13 @@ Part of the [guarantees](../guarantees.md).
   handles than it may hold; the size of the handle quota and the message, memory and program
   quotas are not tried:
   `scenario shows_every_check_in_selftest`.
+- A long test repeats the checks of programs for up to three days, some killed
+  and one started again, all taking the memory they may have, and fails when
+  a round loses a page or the kernel's heap keeps growing; it runs before any driver or service:
+  `kernel/src/soak.rs::a_page_lost_while_the_heap_stays_is_a_leak_and_one_the_heap_took_is_not`,
+  `kernel/src/soak.rs::only_a_heap_that_grows_in_every_part_after_the_first_leaks`,
+  `kernel/src/lib.rs::a_long_test_that_fails_says_in_which_round_and_keeps_the_log_again`,
+  `scenario repeats_the_checks_without_losing_memory_in_a_long_test`.
 - Apart from the `no-iommu` install mode ([Install modes](install-modes.md)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its

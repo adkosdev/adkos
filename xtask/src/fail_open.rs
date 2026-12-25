@@ -21,7 +21,7 @@ const TEST_ONLY: &[&str] = &["libs/fs/src/props.rs", "libs/gpt/src/power_cuts.rs
 /// of the site (see [`fail_open_sites`]), and why.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
-        "user/src/bin/users/release.rs",
+        "user/src/volume_desk/release.rs",
         "(Some(_), None) => true,",
         "`true` withholds the machine secret: a volume that recorded a release, opened by one whose values are unknown, fails closed",
     ),

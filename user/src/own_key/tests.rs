@@ -3,6 +3,7 @@ use alloc::string::{String, ToString};
 use core::cell::{Cell, RefCell};
 
 use super::*;
+use crate::tests::firmware::{CARD_ROM, at, loader, log_of};
 
 const MINE: [u8; MODULUS] = [0xab; MODULUS];
 const OTHER: [u8; MODULUS] = [0xcd; MODULUS];
@@ -12,9 +13,6 @@ const TODAY: u64 = 20_270_601_120_000;
 const TOMORROW: u64 = 20_270_602_120_000;
 const LEN: usize = 1 << 20;
 const PCR_4: [u8; 32] = [4; 32];
-/// Each byte of the hash of the driver the firmware ran from a card, which
-/// only `db` allows.
-const CARD_ROM: u8 = 6;
 
 /// What fails on the staging partition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -87,6 +85,25 @@ impl Machine {
     }
 }
 
+impl System for Machine {
+    fn clock(&self) -> u64 {
+        unreachable!("no wait is measured")
+    }
+
+    fn channel(&self) -> Option<(u64, u64)> {
+        unreachable!("no session is opened")
+    }
+
+    fn release(&self, _: u64) {}
+
+    /// As short as the console's lines are.
+    fn say(&self, line: core::fmt::Arguments<'_>) {
+        let mut text = Text::<96>::new();
+        text.add(line);
+        self.report(core::str::from_utf8(text.as_bytes()).unwrap());
+    }
+}
+
 impl Boot for Machine {
     fn secure_boot(&self) -> Option<u64> {
         self.secure_boot
@@ -134,20 +151,6 @@ impl Boot for Machine {
     fn report(&self, text: &str) {
         self.lines.borrow_mut().push(text.to_string());
     }
-
-    /// As short as the console's lines are.
-    fn say(&self, line: core::fmt::Arguments<'_>) {
-        let mut text = Text::<96>::new();
-        text.add(line);
-        self.report(core::str::from_utf8(text.as_bytes()).unwrap());
-    }
-}
-
-/// Where `sector` starts in the staging partition.
-fn at(sector: u64) -> usize {
-    usize::try_from(sector)
-        .unwrap()
-        .saturating_mul(block::SECTOR)
 }
 
 /// How many `calls` came before this one.
@@ -239,50 +242,6 @@ impl Measured for Pcrs {
         self.asked.push(staged);
         self.enrolled.copied()
     }
-}
-
-/// The smallest PE32+ image a certificate table can go into.
-fn loader() -> Vec<u8> {
-    const OPTIONAL: usize = 0x58;
-    let mut image = alloc::vec![0; 0x200];
-    let mut put = |at: usize, bytes: &[u8]| image[at..][..bytes.len()].copy_from_slice(bytes);
-    put(0, b"MZ");
-    put(0x3c, &[0x40]);
-    put(0x40, b"PE\0\0");
-    put(0x46, &[1]);
-    put(0x54, &[240]);
-    put(OPTIONAL, &[0x0b, 2]);
-    put(OPTIONAL + 60, &[0, 2]);
-    put(OPTIONAL + 108, &[16]);
-    put(OPTIONAL + 240 + 16, &[0x40]);
-    put(OPTIONAL + 240 + 20, &[0, 2]);
-    image.extend([0x55; 0x40]);
-    image
-}
-
-/// An event log where the firmware ran a driver from a card and then the
-/// image with this `hash`.
-fn log_of(hash: &[u8; 32]) -> Vec<u8> {
-    const DRIVER: [u32; 2] = [2, 0x8000_0004];
-    const APPLICATION: [u32; 2] = [4, 0x8000_0003];
-    let mut log = alloc::vec![0; 28];
-    log.extend([2, 0, 0, 0, 7, 7]);
-    let mut path = alloc::vec![0; 24];
-    path.extend(16_u64.to_le_bytes());
-    path.extend([1, 1, 6, 0, 0, 0, 4, 8, 6, 0, 0, 0, 0x7f, 0xff, 4, 0]);
-    for (event, hash, data) in [
-        (DRIVER, &[CARD_ROM; 32], &path[..]),
-        (APPLICATION, hash, &[]),
-    ] {
-        for number in event.into_iter().chain([1]) {
-            log.extend(number.to_le_bytes());
-        }
-        log.extend([0x0b, 0]);
-        log.extend(hash);
-        log.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
-        log.extend(data);
-    }
-    log
 }
 
 /// The name a TPM gives the Secure Boot key with this `modulus`.

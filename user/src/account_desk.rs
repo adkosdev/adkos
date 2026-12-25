@@ -60,7 +60,7 @@ pub struct UserSession {
 )]
 pub struct Desk<F, S> {
     pub files: F,
-    system: S,
+    pub(crate) system: S,
     /// What a password costs to try.
     cost: Cost,
     keys: Keyring,
