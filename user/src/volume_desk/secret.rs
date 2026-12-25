@@ -154,10 +154,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// Whether the TPM can release `sealed` once its auth value is known; a
     /// machine without a TPM always can.
     pub(super) fn ready(&mut self, sealed: &[u8]) -> Result<(), Failure> {
-        match &mut self.tpm {
-            Some(tpm) if !sealed.is_empty() => tpm.ready(sealed),
-            _ => Ok(()),
-        }
+        self.tpm.as_mut().map_or(Ok(()), |tpm| tpm.ready(sealed))
     }
 
     pub(super) fn release(&mut self, sealed: &[u8], auth: &[u8]) -> Result<MachineSecret, Failure> {

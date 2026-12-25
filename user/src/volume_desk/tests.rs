@@ -622,6 +622,7 @@ fn enrolled() -> (World, String) {
     world.kernel.secure_boot.set(Some(0));
     let [recovery, ..] = setup(&mut world.boot(), "ana", PASSWORD).unwrap();
     assert!(world.told("users secure boot staged generation=0"));
+    assert!(world.disk.certifies(1));
     assert_eq!(world.chip.borrow().keys, [world.disk.signing_auth()]);
     world.kernel.secure_boot.set(Some(1));
     world.chip.borrow_mut().boot[1] = 8;
