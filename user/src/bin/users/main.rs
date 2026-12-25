@@ -824,16 +824,11 @@ impl Service {
     /// the header with these `claims`; wrong attempts are delayed as at the
     /// disk prompt.
     fn open_by_code(&mut self, claims: Claims<'_>, typed: &str) -> Result<Secret<Key>, Failure> {
-        if self.disk_attempts.waiting(clock()) {
-            return Err("too many attempts, wait");
-        }
-        let key = parse_code(typed.as_bytes()).and_then(|code| claims.recover(code.expose()));
-        if key.is_some() {
-            self.disk_attempts.succeeded();
-        } else {
-            self.disk_attempts.failed(clock());
-        }
-        key.ok_or("wrong password")
+        self.disk_attempts.attempt(clock, || {
+            parse_code(typed.as_bytes())
+                .and_then(|code| claims.recover(code.expose()))
+                .ok_or(records::WRONG)
+        })
     }
 
     /// Prepares the mounted volume for accounts and caps the TPM, once the
@@ -865,22 +860,17 @@ impl Service {
             self.disk = Disk::Locked(locked);
             return Err("reseal");
         }
-        if self.disk_attempts.waiting(clock()) {
-            self.disk = Disk::Locked(locked);
-            return Err("too many attempts, wait");
-        }
-        match self.unlock(&mut locked, typed) {
+        let mut attempts = core::mem::take(&mut self.disk_attempts);
+        let unlocked = attempts.attempt(clock, || self.unlock(&mut locked, typed));
+        self.disk_attempts = attempts;
+        match unlocked {
             Ok(unlocked) => {
-                self.disk_attempts.succeeded();
                 if matches!(locked.machine, Err(PENDING)) {
                     locked.machine = Err("opened by recovery code");
                 }
                 self.open_volume(locked, &unlocked)
             }
             Err(failure) => {
-                if failure == "wrong password" {
-                    self.disk_attempts.failed(clock());
-                }
                 self.disk = Disk::Locked(locked);
                 Err(failure)
             }
@@ -1260,20 +1250,14 @@ fn prove_owner(
     let Disk::Open(header) = disk else {
         return Err("no storage");
     };
-    if attempts.waiting(clock()) {
-        return Err("too many attempts, wait");
-    }
-    match header.proves_owner(typed.as_bytes(), machine) {
-        Ok(()) => {
-            attempts.succeeded();
-            Ok(())
-        }
-        Err(Refused::NoMemory) => Err(short_of_memory(&Kernel)),
-        Err(Refused::Wrong) => {
-            attempts.failed(clock());
-            Err("wrong password")
-        }
-    }
+    attempts.attempt(clock, || {
+        header
+            .proves_owner(typed.as_bytes(), machine)
+            .map_err(|refused| match refused {
+                Refused::NoMemory => short_of_memory(&Kernel),
+                Refused::Wrong => records::WRONG,
+            })
+    })
 }
 
 /// Waits for the next request of `files`, closing any handle it carries.
