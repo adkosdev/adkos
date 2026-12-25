@@ -9,6 +9,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_bootinfo::PAGE_SIZE;
+
 use crate::{Platform, UserCheckError, check_stress, check_user};
 
 /// The most minutes a long test may run: three days.
@@ -60,13 +62,16 @@ impl Watch {
         }
     }
 
-    /// Notes what `round` left and returns how many pages it lost. A round
-    /// in which the heap grew took pages for it, so those after it are
-    /// compared with what it left.
+    /// Notes what `round` left and returns how many pages it lost. When the
+    /// heap grew it took pages, at most [`most_taken`], and later rounds are
+    /// compared with what this one left.
     fn lost(&mut self, round: u64, free: u64, heap: usize) -> u64 {
         if heap != self.heap {
+            let left = self
+                .free
+                .saturating_sub(most_taken(heap.abs_diff(self.heap)));
             self.heap = heap;
-            self.free = free;
+            self.free = left.max(free);
             self.grown.push(round);
         }
         self.free = self.free.max(free);
@@ -84,9 +89,19 @@ impl Watch {
     }
 }
 
-/// Runs the checks for `minutes`, and at least [`PARTS`] rounds of them, each within six times `timeout` ticks, and
-/// returns what the check's line says of them. The boot log keeps none of
-/// the lines the rounds write, which would fill it.
+/// The most pages the heap takes to grow by `bytes`: their own, as many
+/// again for the KASAN shadow and alignment, and the page tables of both.
+const fn most_taken(bytes: usize) -> u64 {
+    const TABLES: u64 = 16;
+    (bytes as u64 / PAGE_SIZE)
+        .saturating_mul(2)
+        .saturating_add(TABLES)
+}
+
+/// Runs the checks for `minutes`, and at least [`PARTS`] rounds of them, each
+/// check within six times `timeout` ticks, and returns what the check's line
+/// says of them. The boot log keeps none of the lines the rounds write, which
+/// would fill it.
 pub(crate) fn check(
     platform: &mut impl Platform,
     initrd: &'static [u8],
@@ -96,18 +111,23 @@ pub(crate) fn check(
     platform.keep_log(false);
     let rounds = run(platform, initrd, timeout, minutes.saturating_mul(60_000));
     platform.keep_log(true);
-    rounds.map(|rounds| format!("minutes={minutes} rounds={rounds}"))
+    rounds.map(|(rounds, grown)| {
+        let grown = grown / 1024;
+        format!("minutes={minutes} rounds={rounds} heap-grown={grown} KiB")
+    })
 }
 
+/// The rounds run and the bytes the kernel's heap grew by.
 fn run(
     platform: &mut impl Platform,
     initrd: &'static [u8],
     timeout: u64,
     duration: u64,
-) -> Result<u64, SoakError> {
+) -> Result<(u64, usize), SoakError> {
     let timeout = timeout.saturating_mul(ROUND_PATIENCE);
     let start = platform.milliseconds();
     let mut watch = Watch::start(platform);
+    let heap = watch.heap;
     let mut rounds = 0_u64;
     while rounds < PARTS || platform.milliseconds().saturating_sub(start) < duration {
         rounds = rounds.saturating_add(1);
@@ -129,7 +149,7 @@ fn run(
         let bytes = watch.heap;
         return Err(SoakError::HeapKeepsGrowing { rounds, bytes });
     }
-    Ok(rounds)
+    Ok((rounds, watch.heap.saturating_sub(heap)))
 }
 
 /// The pages still lost after `round` once its programs had time to give
@@ -138,8 +158,8 @@ fn settle(platform: &mut impl Platform, watch: &mut Watch, round: u64) -> u64 {
     let mut pages = 0;
     for _ in 0..SETTLING {
         platform.wait_for_interrupt();
-        let free = platform.free_frames().total();
-        pages = watch.lost(round, free, platform.heap_mapped());
+        let heap = platform.heap_mapped();
+        pages = watch.lost(round, platform.free_frames().total(), heap);
         if pages == 0 {
             break;
         }
@@ -181,12 +201,14 @@ mod tests {
     #[test]
     fn a_page_lost_while_the_heap_stays_is_a_leak_and_one_the_heap_took_is_not() {
         let mut watch = watch(100, 8);
-        assert_eq!(watch.lost(1, 90, 9), 0);
-        assert_eq!(watch.lost(2, 90, 9), 0);
-        assert_eq!(watch.lost(3, 89, 9), 1);
-        assert_eq!(watch.lost(3, 92, 9), 0);
-        assert_eq!(watch.lost(4, 90, 9), 2);
-        assert_eq!(watch.grown, [1]);
+        assert_eq!(watch.lost(1, 90, 4104), 0);
+        assert_eq!(watch.lost(2, 90, 4104), 0);
+        assert_eq!(watch.lost(3, 89, 4104), 1);
+        assert_eq!(watch.lost(3, 92, 4104), 0);
+        assert_eq!(watch.lost(4, 90, 4104), 2);
+        assert_eq!(watch.lost(5, 30, 8200), 44, "the heap took 18 at most");
+        assert_eq!(watch.lost(6, 30, 8200), 44);
+        assert_eq!(watch.grown, [1, 5]);
     }
 
     #[test]

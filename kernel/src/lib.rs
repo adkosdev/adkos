@@ -2923,7 +2923,7 @@ mod tests {
     fn the_long_option_repeats_the_checks_in_a_selftest_boot_only() {
         let mut platform = FakePlatform::new();
         boot(&mut platform, "selftest long=1").unwrap();
-        let line = "adkos: check long ok minutes=1 rounds=240\n";
+        let line = "adkos: check long ok minutes=1 rounds=240 heap-grown=0 KiB\n";
         assert!(platform.console.contains(line), "{}", platform.console);
         assert_eq!(platform.log_kept, [false, true]);
         let greedy = |&&(id, argument): &&(u32, u64)| (id, argument) == (20, GREEDY + 20);
