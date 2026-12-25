@@ -292,6 +292,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("rejects_tampered_initrd", rejects_tampered_initrd),
     ("rejects_truncated_kernel", rejects_truncated_kernel),
     (
+        "repeats_the_checks_without_losing_memory_in_a_long_test",
+        repeats_the_checks_without_losing_memory_in_a_long_test,
+    ),
+    (
         "reports_a_silent_tpm_in_test_mode",
         reports_a_silent_tpm_in_test_mode,
     ),
@@ -3535,6 +3539,23 @@ fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
         }
     }
     Ok(())
+}
+
+/// With `long=1` besides `selftest`, the boot repeats its checks of programs
+/// for a minute, which kill some, start one again and take all the memory
+/// they may have, and loses no page; the boot log keeps none of their
+/// lines, and `selftest` shows the outcome with the other checks.
+fn repeats_the_checks_without_losing_memory_in_a_long_test(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest long=1\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).cpus(2).boot()?;
+    session.allow(Duration::from_secs(60));
+    session.expect("adkos: long test minutes=1")?;
+    session.expect("adkos: process 4 restarted 2 of 2")?;
+    session.expect("adkos: check long ok minutes=1 rounds=")?;
+    session.expect("adkos: time long ms=")?;
+    session.expect("adkos: process 19 says ok   long")?;
+    session.expect("adkos: process 19 says selftest done checks=8 failed=0")?;
+    session.expect("says shell ready").map(drop)
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,
