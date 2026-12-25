@@ -144,7 +144,13 @@ fn a_setup_that_is_refused_can_be_tried_again() {
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_setup_the_tpm_fails_leaves_no_volume() {
-    for call in ["random", "proved_primary", "seal", "define_counter"] {
+    for call in [
+        "random",
+        "proved_primary",
+        "seal",
+        "define_counter",
+        "advance",
+    ] {
         let world = World::default();
         world.fail(call, "gone");
         let mut desk = world.boot();

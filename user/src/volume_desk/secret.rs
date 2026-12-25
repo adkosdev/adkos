@@ -226,8 +226,11 @@ pub(super) fn counter_for_reseal(
     } else {
         match tpm.epoch(pinned) {
             Ok(epoch) => return Ok((epoch, false)),
-            Err(failure) if !tpm.define_counter()? => return Err(failure),
-            Err(_) => {}
+            Err(failure) => {
+                if !tpm.define_counter()? {
+                    return Err(failure);
+                }
+            }
         }
     }
     Ok((tpm.advance(pinned)?, true))
