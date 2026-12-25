@@ -329,7 +329,8 @@ impl Service {
         self.disk = disk;
         self.machine = machine;
         self.raise_pending();
-        if core::mem::take(&mut self.release_lags) {
+        let lags = core::mem::take(&mut self.release_lags);
+        if lags {
             self.machine = Err(NOT_RAISED);
         }
         match self.machine {
@@ -338,6 +339,9 @@ impl Service {
                 if self.tpm.is_some() { "yes" } else { "no" }
             )),
             Err(failure) => say(format_args!("users unavailable reason={failure}")),
+        }
+        if let (true, Disk::Open(header)) = (lags, &self.disk) {
+            release::warn_of_failed_raises(header);
         }
         self.certify_and_stage();
         if matches!(self.disk, Disk::Open(_)) {
