@@ -315,8 +315,8 @@ serves only in test mode, and the driver reads the kernel's memory, so the
 kernel kills it, clears its DMA and starts it again as after any crash (the
 [supervisor](drivers.md#drivers-in-user-space)). The new `xhci` resets the
 controller, finds the stick and serves the same channel. `selftest` reads the
-log until the kernel says it restarted that process and the driver says it
-serves the zone again, 60 seconds at most, then opens the zone anew and looks
+log until the kernel says it restarted that process and the driver says
+whether it serves a zone, 60 seconds at most, then opens the zone anew and looks
 for the header of the first report where it was written, and adds a second
 report, the same but for the `restart` proof, `xhci-restart-ms` and the lines
 the log got from the crash on. `restart` is `attack:` when the driver crashed
@@ -324,9 +324,10 @@ once and came back, that header was there and no other process was killed
 meanwhile, `failed:` with what went wrong otherwise, and `untested:` when the
 log shows no crash (`adkos_report::crash`). The first report says that a later
 one follows, and its summary is also written to the console before the crash,
-so a machine whose driver does not come back still keeps both, and the last
-summary on the console says `failed:`. Each such boot takes the room of two
-reports in the zone.
+so a machine whose driver does not come back still keeps both; the last
+summary on the console then says `failed:`, unless the driver hangs or crashes
+again while it answers `selftest`, which then waits for ever. Each such boot takes the room of two
+reports in the zone, and the last one is the one to compare.
 
 Only a driver that said `blocked-dma=yes` is crashed: while it is down the
 controller may still run, and only an IOMMU seen to block it keeps it from

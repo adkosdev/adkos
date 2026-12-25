@@ -240,8 +240,8 @@ fn crashing<'a>(stick: Option<&Stick>, log: &'a [u8]) -> Result<Served<'a>, &'st
     }
 }
 
-/// Has the USB driver `served` crash, waits until the log says it serves
-/// its reports zone again, and looks there for the report `saved` before. A
+/// Has the USB driver `served` crash, waits until the log says it is
+/// back, and looks there for the report `saved` before. A
 /// driver that does not come back is not asked for the zone, since the
 /// answer would never come.
 fn crash(served: Served<'_>, saved: Saved) -> Crash {
@@ -260,8 +260,9 @@ fn crash(served: Served<'_>, saved: Saved) -> Crash {
         sleep(RETURN_POLL);
         log = since();
     }
-    let milliseconds = back(&log).then(|| clock().saturating_sub(asked));
-    let mut stick = milliseconds.and_then(|_| stick(index, channel));
+    let taken = clock().saturating_sub(asked);
+    let mut stick = back(&log).then(|| stick(index, channel)).flatten();
+    let milliseconds = stick.is_some().then_some(taken);
     let read_again = stick
         .as_mut()
         .is_some_and(|stick| report::record(stick, saved.sector) == Ok(Some(saved.length)));

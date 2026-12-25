@@ -391,16 +391,7 @@ impl Change<'_> {
             ("checks", _, _) => self.before == Some("ok") && self.after != Some("ok"),
             ("verdict", _, _) if self.key == "dma-refused" => self.before.is_none(),
             ("verdict", _, _) => self.before == Some("yes") && self.after == Some("no"),
-            ("proofs", _, _) => {
-                let starts =
-                    |value: Option<&str>, word| value.is_some_and(|value| value.starts_with(word));
-                let failed = |value| starts(value, "failed");
-                let shown = self.before.is_some()
-                    && !starts(self.before, "untested")
-                    && !failed(self.before);
-                failed(self.after) && !failed(self.before)
-                    || starts(self.after, "untested") && shown
-            }
+            ("proofs", _, _) => self.after.is_some() && shown(self.after) < shown(self.before),
             ("totals", Some(before), Some(after)) if self.key == "failed" => after > before,
             (_, Some(before), Some(after))
                 if self.key.ends_with("-ms") || self.key == "base-used-kib" =>
@@ -411,6 +402,16 @@ impl Change<'_> {
             }
             _ => false,
         }
+    }
+}
+
+/// How much a proof's `value` shows: least a guarantee that failed, then one
+/// that is untested or missing, then one that was checked.
+fn shown(value: Option<&str>) -> u8 {
+    match value {
+        Some(value) if value.starts_with("failed") => 0,
+        Some(value) if !value.starts_with("untested") => 2,
+        _ => 1,
     }
 }
 

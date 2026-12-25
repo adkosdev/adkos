@@ -1214,9 +1214,16 @@ fn a_crashed_driver_counts_only_once_it_is_back_with_its_stick_and_alone() {
 }
 
 #[test]
-fn a_driver_is_back_only_when_it_serves_its_zone_after_the_restart() {
+fn a_driver_is_back_only_when_it_tells_of_its_zone_after_the_restart() {
     assert!(came_back(CRASH_LOG, "26"));
     assert!(!came_back(CRASH_LOG, "6"));
+    let no_stick = CRASH_LOG.replace("reports zone sectors=32768", "found no reports zone");
+    assert!(came_back(&no_stick, "26"));
+    let outcome = crash(&no_stick, "26", false);
+    assert_eq!(
+        outcome,
+        "failed: xhci came back from a crash without its stick"
+    );
     let served_before = "adkos: process 26 says xhci reports zone sectors=32768\n\
         adkos: process 26 restarted 1 of 3\n";
     assert!(!came_back(served_before, "26"));

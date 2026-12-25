@@ -21,7 +21,8 @@ pub const NOT_SAVED: &str = "untested: xhci not crashed, as the report could not
 pub const LOG_FULL: &str = "untested: xhci not crashed, as the boot log is nearly full";
 /// The outcome when no driver could be crashed: a driver whose DMA no IOMMU
 /// was seen to block could write to memory freed while it is down.
-pub const NOT_CRASHED: &str = "untested: no xhci with a reports zone and its stray DMA blocked";
+pub const NOT_CRASHED: &str =
+    "untested: no uncrashed xhci with a reports zone and its stray DMA blocked";
 
 /// The process id of the `index`th `xhci` driver the kernel started, when
 /// its IOMMU was seen to block its stray DMA, so that crashing it is safe,
@@ -38,15 +39,17 @@ pub fn crashable(log: &str, index: usize) -> Option<&str> {
 }
 
 /// Whether `after`, the log from the crash on, has the kernel starting
-/// `xhci` as `process` again and then the driver serving its reports zone.
+/// `xhci` as `process` again and then the driver saying whether it serves a
+/// reports zone, the last it says as it starts.
 #[must_use]
 pub fn came_back(after: &str, process: &str) -> bool {
     let restarted = restart_line(process);
-    let serves = format!("adkos: process {process} says xhci reports zone ");
+    let zone = ["reports zone ", "found no reports zone"]
+        .map(|said| format!("adkos: process {process} says xhci {said}"));
     after
         .lines()
         .skip_while(|line| !line.starts_with(&restarted))
-        .any(|line| line.starts_with(&serves))
+        .any(|line| zone.iter().any(|said| line.starts_with(said)))
 }
 
 /// How the kernel's line that it started `process` again begins.
