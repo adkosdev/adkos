@@ -225,6 +225,13 @@ kernel stack of the next thread on every switch.
   and boot prints which ones are active (`adkos: protections ...`). The kernel
   never reads user memory through user addresses: it checks each page in the
   process tables and copies it through the physical window.
+- **No vector or floating-point state.** Every CPU turns x87, MMX, SSE and AVX
+  off (CR0.EM set; CR4.OSFXSR, OSXMMEXCPT and OSXSAVE clear), and with them
+  PKRU and the FS and GS base instructions (CR4.PKE and FSGSBASE clear), since
+  the kernel neither saves nor clears that state between processes: a program
+  that uses it is killed (`invalid-opcode` or `device-not-available`) instead
+  of reading what another process left, as it could on the boot CPU, where
+  the firmware had left SSE on. A boot scenario shows the x87 and SSE faults.
 - **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user
