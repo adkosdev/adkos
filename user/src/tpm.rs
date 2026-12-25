@@ -755,6 +755,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "checks the chain a dozen times, minutes each under Miri, where adkos-tpm's tests check it"
+    )]
     fn strict_takes_only_a_tpm_built_into_the_processor() {
         let ek = include_bytes!("../../libs/tpm/src/genuine/vectors/ek.bin");
         let point = include_bytes!("../../libs/tpm/src/genuine/vectors/ek-point.bin");
