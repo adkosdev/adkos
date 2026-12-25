@@ -22,7 +22,7 @@ const CONSOLE: u64 = 0;
 /// loader enforced.
 const NAMESPACE: u64 = 4;
 /// The loader's copy of the TPM event log, granted with the TPM.
-pub(super) const EVENT_LOG: u64 = 5;
+const EVENT_LOG: u64 = 5;
 /// The loader the release signature covers, granted with the TPM.
 const LOADER: u64 = 6;
 /// The staging partition, served by `files` as a disk of its own; granted
@@ -100,6 +100,10 @@ impl Machine for Kernel {
             sys_field("sys/release", "floor")?,
         ))
     }
+
+    fn named_mode(&self) -> Option<u64> {
+        sys_field("sys/machine", "mode")
+    }
 }
 
 /// The channel a request came on.
@@ -116,25 +120,25 @@ impl Client for Channel {
 }
 
 /// The whole boot record on `handle`, refused past `limit` bytes.
-pub(super) fn read_whole(handle: u64, limit: usize) -> Result<Vec<u8>, Failure> {
+fn read_whole(handle: u64, limit: usize) -> Result<Vec<u8>, Failure> {
     boot_records::read_whole(limit, |offset, chunk| {
         read_record(handle, offset, chunk).ok()
     })
 }
 
 /// The number in `field` of the kernel's record at `path`.
-pub(super) fn sys_field(path: &str, field: &str) -> Option<u64> {
+fn sys_field(path: &str, field: &str) -> Option<u64> {
     let mut reply = [0; MAX_MESSAGE];
     boot_records::field(query(NAMESPACE, path, &mut reply).ok()?, field)
 }
 
 /// Reports a line made up of parts, cut short past 96 bytes.
-pub(super) fn say(line: core::fmt::Arguments<'_>) {
+fn say(line: core::fmt::Arguments<'_>) {
     let mut text = Text::<96>::new();
     text.add(line);
     log(CONSOLE, text.as_bytes());
 }
 
-pub(super) fn report(text: &str) {
+fn report(text: &str) {
     log(CONSOLE, text.as_bytes());
 }

@@ -120,7 +120,6 @@ counts in [Known debt](debt.md#known-debt).
 | Password slots one unlock of a volume tries | `libs/vault/src/header/slots.rs::MAX_TRIES` | `libs/vault/tests/header_limits.rs::an_unlock_tries_max_tries_slots_and_no_more` |
 | TPM slots of a volume | `libs/vault/src/header/records.rs::MAX_TPM_SLOTS` | `libs/vault/tests/header_limits.rs::a_header_holds_max_tpm_slots_and_no_more` |
 | Longest wait after wrong passwords, in milliseconds | `libs/vault/src/attempts.rs::MAX_DELAY` | `libs/vault/src/attempts/limits.rs::the_wait_stops_at_max_delay_whatever_the_count`, `libs/vault/src/attempts/limits.rs::a_clock_near_its_end_waits_without_overflowing`, `libs/vault/src/attempts/limits.rs::a_million_failures_keep_only_kept_names_and_no_wait_ends_early` |
-| Wrong auth values the TPM takes before it refuses | `user/src/bin/users/tpm.rs::MAX_TRIES` | Not tested yet |
 | Users unlocked at once | `libs/vault/src/keyring.rs::MAX_UNLOCKED` | Not tested yet |
 | Bytes of a user name | `libs/vault/src/account.rs::MAX_NAME` | Not tested yet |
 | Bytes of text one sealed item holds | `libs/vault/src/items.rs::MAX_ITEM` | Not tested yet |
@@ -236,6 +235,7 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `libs/iommu/src/amd.rs::EXCLUSION_LIMIT`: the offset of an IOMMU register.
 - `kernel/src/clock/tsc.rs::MAX_DIFFERENCE_PPM`: how far the TSC rate the hardware reports may be from the loader's measure and still be kept.
 - `libs/abi/src/lib.rs::MAX_ERROR_CODE`: the largest error code, which splits error results from handles and values.
+- `user/src/tpm_chip/lockout.rs::MAX_TRIES`: the wrong auth values a TPM is told to take; the TPM counts and refuses them, as `user/src/tpm_chip/tests.rs::the_tpm_takes_max_tries_wrong_secrets_and_no_more` shows of one.
 - `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
 - `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
