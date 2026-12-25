@@ -19,7 +19,6 @@ use tape::{
     Break, Command, DONE, Exchange, FAILED, Tape, authenticated, flushes, loads, read, told_apart,
 };
 
-type Tpm<'t> = TpmChip<&'t RefCell<Tape>, &'t Kernel>;
 type Outcome = Result<(), Failure>;
 /// The name of a tape, the story on it and the tape.
 type Recorded = (&'static str, fn(&World) -> Outcome, &'static str);
@@ -129,7 +128,7 @@ impl World {
         &self,
         measures: Measures<'_>,
         release: Option<(u64, u64)>,
-    ) -> Result<Tpm<'_>, Failure> {
+    ) -> Result<impl Chip, Failure> {
         self.off()?;
         if let Some(live) = &mut self.tape.borrow_mut().live {
             live.restart();
@@ -138,19 +137,25 @@ impl World {
         tpm.startup()?;
         tpm.startup()?;
         for (pcr, event) in measures {
-            self.measure(&mut tpm, *pcr, event)?;
+            self.measure(*pcr, event)?;
         }
         if let Some((keys, floor)) = release {
             let event = [keys.to_be_bytes(), floor.to_be_bytes()].concat();
-            self.measure(&mut tpm, adkos_tpm::RELEASE_PCR, &event)?;
+            self.measure(adkos_tpm::RELEASE_PCR, &event)?;
         }
         Ok(tpm)
     }
 
-    fn measure(&self, tpm: &mut Tpm<'_>, pcr: u32, event: &[u8]) -> Outcome {
+    fn measure(&self, pcr: u32, event: &[u8]) -> Outcome {
         let mut command = adkos_tpm::extend(self.banks.get(), event);
         command[10..14].copy_from_slice(&pcr.to_be_bytes());
-        adkos_tpm::done(&tpm.call(&command)?).map_err(|_| "extend")
+        self.run(&command, "extend")
+    }
+
+    /// Has the TPM run `command`, which is not one that `users` sends.
+    fn run(&self, command: &[u8], failure: Failure) -> Outcome {
+        let answer = (&self.tape).call_within(command, PATIENCE)?;
+        adkos_tpm::done(&answer).map_err(|_| failure)
     }
 
     /// Has the TPM answer `instead`, a command's code and its answer, without
@@ -207,7 +212,7 @@ impl Made {
 }
 
 /// Seals the machine secret on `tpm` for the first time, as a setup does.
-fn set_up(tpm: &mut Tpm<'_>) -> Result<Made, Failure> {
+fn set_up(tpm: &mut impl Chip) -> Result<Made, Failure> {
     let boot = tpm.sealable()?;
     let primary = tpm.proved_primary(boot.hash, boot.mode)?;
     let blob = tpm.create_signing_key(WRITER, &primary)?;
@@ -275,7 +280,7 @@ fn a_disk_lives(world: &World) -> Outcome {
 
 /// The Secure Boot key signs to its auth value alone, from the TPM or from
 /// the header's blob.
-fn signs(world: &World, tpm: &mut Tpm<'_>, made: &Made) -> Outcome {
+fn signs(world: &World, tpm: &mut impl Chip, made: &Made) -> Outcome {
     let modulus = tpm.modulus(&made.writer)?;
     let named = adkos_tpm::names_signing_key(&made.writer.name, &modulus);
     holds(named)?;
@@ -423,7 +428,7 @@ fn a_modest_tpm_seals_with_what_it_has(world: &World) -> Outcome {
     let mut foreign = adkos_tpm::define_counter();
     let attributes = foreign.len().checked_sub(8).ok_or("no attributes")?;
     foreign[attributes] ^= NO_DA;
-    adkos_tpm::done(&tpm.call(&foreign)?).map_err(|_| "define")?;
+    world.run(&foreign, "define")?;
     same(&tpm.define_counter()?, &true)?;
     world.refused(tpm.epoch(&made.primary), "counter replaced")?;
     world.refused(tpm.advance(&made.primary), "counter replaced")
