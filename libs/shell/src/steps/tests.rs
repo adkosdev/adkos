@@ -722,3 +722,18 @@ fn a_directory_with_too_many_entries_is_refused_whole() {
         assert_eq!(person.seen.contains(" match\n"), whole, "{count}");
     }
 }
+
+#[test]
+fn a_directory_is_listed_whole_with_the_names_as_they_are() {
+    let names: Vec<String> = (0..200).map(|index| format!("/file {index}")).collect();
+    let mut entries: Vec<(&str, Option<&str>)> =
+        names.iter().map(|name| (name.as_str(), Some(""))).collect();
+    entries.push(("/x size=9", Some("four")));
+    let memory = Memory::with(&entries);
+    assert_eq!(run(&memory, "ls | count", false).seen, "count=201\n");
+    let found = run(&memory, "ls x* --json", false).seen;
+    assert_eq!(
+        found,
+        "[\n{\"name\":\"x size=9\",\"kind\":\"file\",\"size\":\"4\"}\n]\n"
+    );
+}

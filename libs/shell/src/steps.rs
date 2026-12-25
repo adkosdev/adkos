@@ -14,6 +14,7 @@ use crate::Escaped;
 use crate::danger::{Care, Go, Level, decide};
 use crate::files::{Action, MAX_PATH, Place, Request, resolve};
 use crate::grammar::Save;
+use crate::records::Row;
 
 /// The most entries of one directory the shell reads, for `ls` and `cd`.
 const MAX_LISTED: u32 = 4096;
@@ -85,19 +86,19 @@ pub trait Person<F>: Asks {
 
 /// The records of the entries of `path`, `name kind size`, or of the file
 /// itself.
-fn listing<S: Files>(store: &S, path: &str) -> Result<String, S::Fault> {
-    let mut records = String::new();
+fn listing<S: Files>(store: &S, path: &str) -> Result<Vec<Row>, S::Fault> {
+    let mut records = Vec::new();
     store.each(MAX_LISTED, path, &mut |entry| {
         let kind = if entry.kind == Kind::Directory {
             "dir"
         } else {
             "file"
         };
-        infallible(writeln!(
-            records,
-            "name={} kind={kind} size={}",
-            entry.name, entry.size
-        ));
+        records.push(Row(vec![
+            ("name", entry.name.into()),
+            ("kind", kind.into()),
+            ("size", format!("{}", entry.size)),
+        ]));
     })?;
     Ok(records)
 }
@@ -377,8 +378,8 @@ fn answer_of<S: Files>(
 ) -> Result<(), Failed<S::Fault>> {
     let path = asked.at.as_str();
     if asked.action == Action::List {
-        let records = listing(store, path)?;
-        return crate::show(&records, asked.filters.iter(), asked.form, &mut out)
+        let mut records = listing(store, path)?;
+        return crate::show(&mut records, asked.filters.iter(), asked.form, &mut out)
             .map_err(Failed::Shown);
     }
     let text = String::from_utf8(store.read(path)?).map_err(|_| Failed::NotText)?;
@@ -680,9 +681,6 @@ fn each_of<S: Files>(
         _ => Err(Failed::OneFile),
     }
 }
-
-/// Takes the result of writing to a string, which never fails.
-const fn infallible(_: fmt::Result) {}
 
 #[cfg(test)]
 mod tests;
