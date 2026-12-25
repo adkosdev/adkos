@@ -112,8 +112,9 @@ IOMMU block the DMA they were told to make outside their memory, as
 `nvme`, `ahci` and the virtio `block` try one);
 `boot-log` is computed when the TPM event log replays to the PCRs, and
 otherwise gives the `replay` or `event-log` value that stopped it;
-`interrupts` and `cpu` are only read, since no forged interrupt is sent and
-no speculative leak is tried; `restart` is an attack when a USB driver
+`cpu` is only read, since no speculative leak is tried; `interrupts` is an
+attack when the IOMMU blocked an interrupt a USB stick was made to forge
+([below](#a-forged-interrupt)); `restart` is an attack when a USB driver
 crashed on purpose came back ([below](#a-driver-crashed-on-purpose)), and
 `crypto` is computed when the cryptography of a disk's data and keys gives, on
 this machine, the known answers of AES-256, AES-256-XTS, SHA-256, SHA-384,
@@ -328,9 +329,37 @@ SATA disk, and `proves_virtio_dma_blocked_in_test_mode` and
 whose DMA goes through the IOMMU (`block 2/2`, the ESP and the scratch disk)
 and around it.
 
+### A forged interrupt
+
+A device raises an interrupt by writing to an address range the CPU listens
+on, so one that writes there on its own could forge any, unless the IOMMU
+remaps interrupts. Once the report is saved, and before the crash
+[below](#a-driver-crashed-on-purpose), `selftest` sends the `xhci` that
+serves the stick `forge` (`adkos_user::driver::FORGE`) on the same channel.
+The driver asks the stick for the first 4 bytes of its device descriptor and
+has the controller write them into that range, at an address that names an
+entry the kernel's interrupt remapping table does not have, so the IOMMU
+blocks it and no CPU sees it. An AMD IOMMU takes the entry from the bytes the
+stick sends, so a stick that lies about its descriptor reaches at most the
+interrupts its own controller already has. The driver then reads the IOMMU's log, where the
+kernel gives every blocked interrupt the address `0xfee00000`, tries up to three
+times while nothing is logged, and says
+`xhci iommu blocked-interrupt=` with `yes`, `no` (nothing logged),
+`elsewhere` (another address logged) or `untested` (it could not clear the
+log first, or the CPU is not x86-64).
+
+The `interrupts` proof of the second report is `attack:` on `yes` and
+`untested:` on `no`, on `elsewhere` and when the driver says nothing within 5
+seconds, never `failed:`, because an IOMMU may
+block without a log entry that names the controller: QEMU's Intel IOMMU logs
+the forged interrupt under source `ffff`. It stays `read:` when nothing was
+forged: in the first report, when the driver said `untested`, when nothing is
+crashed and when the kernel did not say `interrupt remapping=yes`, since the
+write could then reach a CPU.
+
 ### A driver crashed on purpose
 
-Once the report is saved, `selftest` checks that a driver that crashes comes
+Next, `selftest` checks that a driver that crashes comes
 back alone. It sends the `xhci` that serves the stick `crash`
 (`adkos_user::driver::CRASH`) on the reports channel, which that driver
 serves only in test mode, and the driver reads the kernel's memory, so the
@@ -340,8 +369,8 @@ controller, finds the stick and serves the same channel. `selftest` reads the
 log until the kernel says it restarted that process and the driver says
 whether it serves a zone, 60 seconds at most, then opens the zone anew and looks
 for the header of the first report where it was written, and adds a second
-report, the same but for the `restart` proof, `xhci-restart-ms` and the lines
-the log got from the crash on. `restart` is `attack:` when the driver crashed
+report, the same but for the `restart` and `interrupts` proofs, `xhci-restart-ms` and the lines
+the log got from the forged interrupt on. `restart` is `attack:` when the driver crashed
 once and came back, that header was there and no other process was killed
 meanwhile, `failed:` with what went wrong otherwise, and `untested:` when the
 log shows no crash (`adkos_report::crash`). The first report says that a later
