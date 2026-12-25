@@ -37,6 +37,7 @@ pub mod shell_loop;
 pub mod storage;
 pub mod terminal;
 pub mod tpm;
+pub mod vectors;
 pub mod virtio;
 pub mod volume_desk;
 

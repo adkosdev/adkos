@@ -11,9 +11,10 @@ use core::fmt::{self, Write};
 use adkos_console::Editor;
 use adkos_crypto::Secret;
 use adkos_shell::asked::{Asked, asked};
-use adkos_shell::danger::Care;
 use adkos_shell::files::Place;
-use adkos_shell::steps::{Entry, Failed, Files, Kind, LARGEST, Person, answer, deliver, on_file};
+use adkos_shell::steps::{
+    Asks, Entry, Failed, Files, Kind, LARGEST, Person, answer, deliver, on_file,
+};
 use adkos_shell::system::Query;
 use adkos_shell::{Command, Echo, Launch, Verb};
 use zeroize::Zeroize;
@@ -128,10 +129,7 @@ fn execute(
     };
     match asked {
         Asked::User(asked) => session.user(&asked.request, asked.care, reply, shell),
-        Asked::OldUser(request, instead) => {
-            session.user(&request, Care::default(), reply, shell)?;
-            instead.map_or(Ok(()), |instead| writeln!(shell, "{instead}"))
-        }
+        Asked::Home(request) => session.item(&request, reply, shell),
         Asked::Send(peer, text) => net_steps::send(&shell.device.network(), peer, text, shell),
         Asked::Names(found) => net_steps::names(&shell.device.network(), found, shell),
         Asked::Check => install_steps::check_machine(&shell.device.installer(), shell),

@@ -297,7 +297,7 @@ fn the_first_spelling_gets_the_line_to_type_instead() {
         "ls procs/7",
         "ls proc",
         "rm /proc/9",
-        "get /user/ana/notes",
+        "get ~/notes",
         "ls",
         "",
     ] {

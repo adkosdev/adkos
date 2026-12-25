@@ -6,6 +6,7 @@
 use alloc::vec::Vec;
 
 use adkos_crypto::Secret;
+use adkos_shell::home;
 use adkos_wire::control::{Accepted, Session, Speaks};
 use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, Text, Wire, status};
 
@@ -120,7 +121,7 @@ impl<'g, L: Lender> Lent<'g, L> {
         maps && served.is_ok()
     }
 
-    /// Does `request` on what the launch lent: `/user/<name>/<item>` through
+    /// Does `request` on what the launch lent: `~/<name>` through
     /// that account's session, `/file<path>` through the files service.
     fn on_grant(&self, header: &Header, request: file::Request<'_>) -> Result<(), u32> {
         let grant = self.grant.ok_or(DENIED)?;
@@ -130,10 +131,7 @@ impl<'g, L: Lender> Lent<'g, L> {
         if let Some(path) = grant.strip_prefix("/file") {
             return self.forward(header, path, request);
         }
-        let (_, item) = grant
-            .strip_prefix("/user/")
-            .and_then(|rest| rest.split_once('/'))
-            .ok_or(DENIED)?;
+        let item = home::item(grant).ok_or(DENIED)?;
         self.on_item(header, self.user.ok_or(DENIED)?, item, &request)
     }
 

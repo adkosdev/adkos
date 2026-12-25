@@ -45,7 +45,7 @@ use adkos_kernel::{
 };
 use adkos_report::records;
 use arch::layout::REGISTERS_START;
-use arch::{Arch, Cpu, Timer};
+use arch::{Arch, Cpu, Paging, Timer};
 use console::Serial;
 use user::System;
 use zeroize::Zeroize;
@@ -384,7 +384,7 @@ fn map_register_page(physical: u64) -> Option<RegisterPage> {
     let end = REGISTERS
         .load(Ordering::Relaxed)
         .saturating_add(REGISTERS_SIZE);
-    (page < end && arch::map_registers(page, physical & !(PAGE - 1), allocate_table))
+    (page < end && Arch::map_registers(page, physical & !(PAGE - 1), allocate_table))
         .then_some(RegisterPage(page.saturating_add(physical % PAGE)))
 }
 
@@ -759,7 +759,7 @@ extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
         );
         Arch::halt()
     }
-    if !arch::share_kernel_half(allocate_table) {
+    if !Arch::share_kernel_half(allocate_table) {
         say!(machine, "adkos: no memory for the kernel page tables");
         Arch::halt()
     }
@@ -767,7 +767,7 @@ extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
         .load(Ordering::Relaxed)
         .saturating_add(arch::LARGE);
     screen::start(&info.display, window, |page, physical| {
-        arch::map_framebuffer(page, physical, allocate_table)
+        Arch::map_framebuffer(page, physical, allocate_table)
     });
     #[cfg(kasan)]
     {
@@ -851,7 +851,7 @@ fn image_read_only() -> bool {
         static __image_start: u8;
         static __relro_end: u8;
     }
-    arch::read_only(
+    Arch::is_read_only(
         &raw const __image_start as usize as u64,
         &raw const __relro_end as usize as u64,
     )

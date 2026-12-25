@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use adkos_shell::steps::Person;
+use adkos_shell::steps::{Asks, Person};
 
 use super::*;
 use crate::Ended;
@@ -177,7 +177,7 @@ fn only_yes_typed_after_the_question_goes_on() {
     for (keys, goes) in [(&b"yes\r"[..], true), (b"no\r", false)] {
         let mut terminal = typing(b"yes\r");
         terminal.device.later.borrow_mut().extend(keys);
-        let asked = Person::confirmed(&mut terminal, "remove it");
+        let asked = Asks::confirmed(&mut terminal, "remove it");
         assert_eq!(asked, Ok(goes), "{keys:?}");
     }
 }
