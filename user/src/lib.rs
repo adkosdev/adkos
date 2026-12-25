@@ -17,6 +17,7 @@ pub mod account_line;
 pub mod account_steps;
 pub mod block;
 pub mod checks;
+pub mod chip;
 pub mod client;
 pub mod driver;
 pub mod headers;
@@ -33,6 +34,7 @@ pub mod run_steps;
 pub mod seal;
 pub mod tpm;
 pub mod virtio;
+pub mod volume_desk;
 
 /// Does `work`, and then wipes three quarters of the 128 KiB of stack a
 /// program has, which leaves room for the buffers of its own loop: for each

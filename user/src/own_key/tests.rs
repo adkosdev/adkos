@@ -87,6 +87,25 @@ impl Machine {
     }
 }
 
+impl System for Machine {
+    fn clock(&self) -> u64 {
+        unreachable!("no wait is measured")
+    }
+
+    fn channel(&self) -> Option<(u64, u64)> {
+        unreachable!("no session is opened")
+    }
+
+    fn release(&self, _: u64) {}
+
+    /// As short as the console's lines are.
+    fn say(&self, line: core::fmt::Arguments<'_>) {
+        let mut text = Text::<96>::new();
+        text.add(line);
+        self.report(core::str::from_utf8(text.as_bytes()).unwrap());
+    }
+}
+
 impl Boot for Machine {
     fn secure_boot(&self) -> Option<u64> {
         self.secure_boot
@@ -133,13 +152,6 @@ impl Boot for Machine {
 
     fn report(&self, text: &str) {
         self.lines.borrow_mut().push(text.to_string());
-    }
-
-    /// As short as the console's lines are.
-    fn say(&self, line: core::fmt::Arguments<'_>) {
-        let mut text = Text::<96>::new();
-        text.add(line);
-        self.report(core::str::from_utf8(text.as_bytes()).unwrap());
     }
 }
 

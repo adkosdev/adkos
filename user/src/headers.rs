@@ -9,7 +9,8 @@ use adkos_vault::account::NO_MEMORY;
 use adkos_vault::header::COPY;
 use adkos_wire::{Handle, Header, Wire};
 
-use crate::{MAX_SHARED_PAGES, Shared, protocol, release, volume};
+use crate::volume_desk::Storage;
+use crate::{MAX_SHARED_PAGES, Shared, client, release, volume};
 
 const PAGE: usize = 4096;
 
@@ -61,12 +62,12 @@ const _: () = assert!(2 * adkos_vault::header::MAX_HEADER as u64 <= MAX_SHARED_P
 ///
 /// Why `files` got no volume.
 pub fn answer_new(
-    files: u64,
+    files: &impl Storage,
     request: &Header,
     response: volume::NewResponse<'_>,
     headers: [&[u8]; 2],
 ) -> Result<(), &'static str> {
-    let Some((lent, [first, finished])) = lend_measured(headers) else {
+    let Some((lent, [first, finished])) = lend_measured(files, headers) else {
         refuse(files, request);
         return Err(NO_MEMORY);
     };
@@ -85,13 +86,13 @@ pub fn answer_new(
 ///
 /// Why `files` got no volume.
 pub fn answer_open(
-    files: u64,
+    files: &impl Storage,
     request: &Header,
     mut response: volume::OpenResponse<'_>,
     stored: Option<&(usize, Vec<u8>)>,
 ) -> Result<(), &'static str> {
     if let Some((place, header)) = stored {
-        let Some((lent, [length, _])) = lend_measured([header, &[]]) else {
+        let Some((lent, [length, _])) = lend_measured(files, [header, &[]]) else {
             refuse(files, request);
             return Err(NO_MEMORY);
         };
@@ -110,7 +111,7 @@ pub fn answer_open(
 ///
 /// That failure, or that `files` got no answer.
 pub fn answer_advance(
-    files: u64,
+    files: &impl Storage,
     request: &Header,
     epoch: Result<u64, &'static str>,
 ) -> Result<(), &'static str> {
@@ -127,24 +128,26 @@ pub fn answer_advance(
 }
 
 /// Refuses the `request` of `files`.
-pub fn refuse(files: u64, request: &Header) {
+pub fn refuse(files: &impl Storage, request: &Header) {
     let refused = volume::Failure::Refused.value();
     #[expect(
         clippy::let_underscore_must_use,
         reason = "`files` misses a refusal only once it stopped, or stopped draining its channel"
     )]
-    let _ = protocol::answer::<u32>(files, request, Err(refused), volume::SINCE);
+    let _ = client::answer::<u32>(files, request, Err(refused), volume::SINCE);
 }
 
-fn answer<'a, T: Wire<'a>>(files: u64, request: &Header, response: &T) -> Result<(), &'static str> {
-    protocol::answer(files, request, Ok(response), volume::SINCE)
-        .map(drop)
-        .map_err(|_| "no storage")
+fn answer<'a, T: Wire<'a>>(
+    files: &impl Storage,
+    request: &Header,
+    response: &T,
+) -> Result<(), &'static str> {
+    client::answer(files, request, Ok(response), volume::SINCE).map_err(|_| "no storage")
 }
 
-/// [`lend`], with the length of each header.
-fn lend_measured(headers: [&[u8]; 2]) -> Option<(u64, [u32; 2])> {
+/// [`Storage::lend`], with the length of each header.
+fn lend_measured(files: &impl Storage, headers: [&[u8]; 2]) -> Option<(u64, [u32; 2])> {
     let [first, second] = headers.map(|header| u32::try_from(header.len()).ok());
     let lens = [first?, second?];
-    Some((lend(headers)?, lens))
+    Some((files.lend(headers)?, lens))
 }

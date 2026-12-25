@@ -7,11 +7,14 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use adkos_user::{account, file};
+use adkos_user::client::Client;
+use adkos_user::volume_desk::Storage;
+use adkos_user::{Error, MAX_MESSAGE, account, file, headers, protocol, release, send};
 use adkos_vault::account::Store;
 use adkos_vault::account::manage::Homes;
+use adkos_wire::Header;
 
-use super::Failure;
+type Failure = &'static str;
 
 const LARGEST: usize = 1 << 16;
 
@@ -19,7 +22,7 @@ const LARGEST: usize = 1 << 16;
 pub(super) struct Files(pub(super) u64);
 
 impl Files {
-    pub(super) fn check<T>(result: Result<T, file::Fault>) -> Result<T, Failure> {
+    fn check<T>(result: Result<T, file::Fault>) -> Result<T, Failure> {
         result.map_err(|fault| match fault {
             file::Fault::Failed(file::Failure::NotFound) => "not found",
             file::Fault::Failed(file::Failure::Exists) => "exists",
@@ -31,7 +34,7 @@ impl Files {
         })
     }
 
-    pub(super) fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
         let mut bytes = Vec::new();
         loop {
             let offset = bytes.len() as u64;
@@ -44,14 +47,14 @@ impl Files {
         }
     }
 
-    pub(super) fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
         Self::check(file::set(self.0, path, data))
     }
 
     /// Whether `files` serves the volume it was answered: it ends, closing
     /// its channel, when the volume does not mount or is out of step with
     /// the boot counter.
-    pub(super) fn serving(&self) -> Result<(), Failure> {
+    fn serving(&self) -> Result<(), Failure> {
         match Self::check(file::list(self.0, "/", 0, |_| {})) {
             Err(failure @ "no storage") => Err(failure),
             _ => Ok(()),
@@ -100,6 +103,37 @@ impl Homes for Files {
             Ok(false) => Err("storage"),
             Err(failure) => Err(failure),
         }
+    }
+}
+
+impl Client for Files {
+    fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
+        send(self.0, message, handle).map(drop)
+    }
+
+    fn release(&self, handle: u64) {
+        release(handle);
+    }
+}
+
+impl Storage for Files {
+    fn wait<'b>(
+        &self,
+        buffer: &'b mut [u8; MAX_MESSAGE],
+    ) -> Result<(Header, &'b [u8], Option<u64>), Failure> {
+        protocol::wait_message(self.0, buffer).map_err(|_| "no storage")
+    }
+
+    fn serving(&self) -> Result<(), Failure> {
+        Self::serving(self)
+    }
+
+    fn lend(&self, headers: [&[u8]; 2]) -> Option<u64> {
+        headers::lend(headers)
+    }
+
+    fn take(&self, memory: u64, lens: [u32; 2]) -> Option<[Vec<u8>; 2]> {
+        headers::take(memory, lens)
     }
 }
 
