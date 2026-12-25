@@ -543,7 +543,7 @@ pub fn tables(pci: &Pci) -> u64 {
 }
 
 /// Empties `pci`'s domain. One that cannot be emptied no longer counts as
-/// isolating the device, which gets no DMA again.
+/// isolating the device, which gets no DMA again outside test mode.
 #[must_use]
 pub fn clear(pci: &Pci) -> bool {
     let source = source(pci);

@@ -279,7 +279,7 @@ device there then. Nothing serves the disk; the kernel then
 turns the controller's bus mastering off and clears its domain, as for any
 driver that exits. `ahci` does the same for the first port with an ATA
 disk, and touches the controller only once it knows an IOMMU serves it: it
-takes the controller from the firmware, stops the port, turns FIS-based
+takes the controller from the firmware, stops every port, turns FIS-based
 switching off, puts one `CHECK POWER MODE`, which moves no data, on a
 command list in its own memory (below 4 GiB when the controller only takes
 32-bit addresses), points the port's received FIS area at that address,

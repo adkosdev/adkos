@@ -150,6 +150,7 @@ counts in [Known debt](debt.md#known-debt).
 | Milliseconds an NVMe cache flush may take | `user/src/bin/nvme.rs::FLUSH_LIMIT` | Not tested yet |
 | Milliseconds an AHCI command may take | `user/src/bin/ahci.rs::LIMIT` | Not tested yet |
 | Milliseconds an AHCI cache flush may take | `user/src/bin/ahci.rs::FLUSH_LIMIT` | Not tested yet |
+| Milliseconds an ATA disk may stay busy after its link came up | `user/src/bin/ahci.rs::SPIN_UP_LIMIT` | Not tested yet |
 | Milliseconds a network operation may take | `user/src/bin/net.rs::LIMIT` | Not tested yet |
 | Milliseconds an xHCI command may take | `user/src/bin/xhci.rs::LIMIT` | Not tested yet |
 | Scratchpad pages given to an xHCI controller | `user/src/bin/xhci.rs::MAX_SCRATCH` | Not tested yet |

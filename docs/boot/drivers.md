@@ -281,12 +281,13 @@ claim it as a BAR.
   given, so the device can no longer write into memory that is about to be
   freed, and has the IOMMU drop the driver's mappings. If the IOMMU cannot,
   the kernel keeps every frame of that process until reboot instead of
-  reusing memory the device may still reach, and leaves bus mastering off.
+  reusing memory the device may still reach, and leaves bus mastering off
+  outside test mode.
   Then it starts the same program again, up to three times, with the same
   handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back once the new instance
-  takes DMA memory, which every driver does only after it has reset its
-  device. If one did not, the device could still finish what the dead driver
+  takes DMA memory, which every driver does only after it has reset or
+  stopped its device. If one did not, the device could still finish what the dead driver
   asked of it. Behind an IOMMU such a
   late write can only reach memory the new instance has mapped for the device
   itself. Where

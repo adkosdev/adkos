@@ -55,6 +55,7 @@ const ERRORS: usize = 0x30;
 const ISSUED: usize = 0x38;
 const START: u32 = 1;
 const SPIN_UP: u32 = 1 << 1;
+const POWER_ON: u32 = 1 << 2;
 const RECEIVE: u32 = 1 << 4;
 const RECEIVING: u32 = 1 << 14;
 const RUNNING: u32 = 1 << 15;
@@ -94,6 +95,8 @@ const FLUSH_CACHE_EXT: u8 = 0xea;
 /// some ATA disks.
 const FLUSH_LIMIT: u64 = 60_000;
 const SETTLE: u64 = 1000;
+/// How long a disk may stay busy after its link came up.
+const SPIN_UP_LIMIT: u64 = 10_000;
 const LIMIT: u64 = 5000;
 
 struct Port {
@@ -162,7 +165,7 @@ impl Port {
         self.write(PORT_INTERRUPTS, u32::MAX);
         let command = self.read(COMMAND);
         self.write(COMMAND, command | RECEIVE);
-        wait(None, SETTLE, || {
+        wait(None, SPIN_UP_LIMIT, || {
             self.read(TASK_FILE) & (BUSY | REQUEST) == 0
         })?;
         let signed = wait(None, SETTLE, || self.read(SIGNATURE) != NO_SIGNATURE);
@@ -307,7 +310,7 @@ fn reset(registers: &mut Registers) -> Result<(), Error> {
     for port in implemented_ports(registers) {
         let at = port_register(port, COMMAND);
         let command = registers.read(at);
-        registers.write(at, command | SPIN_UP);
+        registers.write(at, command | SPIN_UP | POWER_ON);
     }
     sleep(SETTLE);
     Ok(())
