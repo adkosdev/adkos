@@ -263,6 +263,14 @@ closes in item 11 in two steps:
    they can: they seal with them and say the TPM is unproven
    ([modes](installer.md#modes)). A TPM that may be a chip and refuses to
    make the EK is refused too, so that refusing it cannot skip the check.
+   `strict` also refuses a chip of its own whose certificate chains to its
+   maker's CA (`users tpm refused chip=maybe reason=separate chip`): its
+   chain must reach a CA of a TPM built into the processor
+   (`adkos_tpm::manufacturers::PROCESSOR_CAS`, Intel's on-die root), since
+   a device on a chip's bus can block every raise of the release index
+   ([debt](debt.md)). `no-iommu` and `unproven-tpm` take such a chip, and
+   the test mode report says `ek-chain=separate chip`
+   (`adkos_user::tpm::endorsement_proof`).
 
 ## Order of work
 

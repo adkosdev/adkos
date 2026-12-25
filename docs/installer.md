@@ -190,11 +190,12 @@ format, and `users` stages Secure Boot on every boot with it off.
 
 A machine is installed in one of three modes, kept for good: `strict`, the
 default, where every device sits behind an IOMMU as the base requires and
-a TPM that may be a chip of its own proves it is genuine; `no-iommu`, for
+a TPM that may be a chip proves it is genuine and built into the processor; `no-iommu`, for
 machines that have no IOMMU, which is not secure against a device or its
 driver; and `unproven-tpm`, for machines with an IOMMU whose TPM may be a
 chip but cannot prove it is genuine, such as an Intel firmware TPM older
-than the 11th generation, which `strict` refuses ([TPM hardening](tpm.md)).
+than the 11th generation, or is a chip of its own, which `strict` refuses
+([TPM hardening](tpm.md)).
 `unproven-tpm` keeps every rule of `strict` but that proof, so a device on
 the TPM's bus when the disk is first sealed could read its secret. Both
 are always shown as not fully secure: the shell warns before the confirmation
