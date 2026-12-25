@@ -274,6 +274,7 @@ fn refused(answer: Result<Answer, Failure>) -> Failure {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn an_account_is_created_by_the_owner_and_claimed_once() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -310,6 +311,7 @@ fn an_account_is_created_by_the_owner_and_claimed_once() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn unlocking_again_ends_the_session_before() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -325,6 +327,7 @@ fn unlocking_again_ends_the_session_before() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_session_that_ends_locks_its_account_and_no_other() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -344,6 +347,7 @@ fn a_session_that_ends_locks_its_account_and_no_other() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_session_without_a_channel_leaves_the_account_locked() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -367,6 +371,7 @@ fn a_claim_without_a_channel_can_be_made_again() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn an_account_too_many_is_refused_before_its_records_change() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -385,6 +390,7 @@ fn an_account_too_many_is_refused_before_its_records_change() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn an_account_too_many_is_not_recovered() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -417,6 +423,7 @@ fn a_secret_not_tried_for_want_of_memory_is_no_attempt() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn each_session_keeps_the_level_agreed_on_it() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -430,6 +437,7 @@ fn each_session_keeps_the_level_agreed_on_it() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_password_changes_only_with_the_old_one() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -449,6 +457,7 @@ fn a_password_changes_only_with_the_old_one() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_recovery_code_gives_the_account_back_until_it_is_renewed() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -483,6 +492,7 @@ fn a_recovery_code_gives_the_account_back_until_it_is_renewed() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn an_account_is_removed_by_itself_or_by_the_owner() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -515,6 +525,7 @@ fn an_account_is_removed_by_itself_or_by_the_owner() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn removing_an_account_forgets_the_keys_it_kept() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -529,6 +540,7 @@ fn removing_an_account_forgets_the_keys_it_kept() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn the_owner_removes_an_account_whose_attempts_wait() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -540,6 +552,7 @@ fn the_owner_removes_an_account_whose_attempts_wait() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn attempts_wait_by_the_systems_clock() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -556,6 +569,7 @@ fn attempts_wait_by_the_systems_clock() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_session_reads_and_changes_its_items() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -589,6 +603,7 @@ fn a_session_reads_and_changes_its_items() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn nothing_is_stored_without_fresh_randomness() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -604,6 +619,7 @@ fn nothing_is_stored_without_fresh_randomness() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn an_item_is_erased_only_while_its_account_is_unlocked() {
     let system = fake();
     let mut office = Office::open(&system);
@@ -636,6 +652,7 @@ fn a_name_that_could_leave_its_home_is_refused() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn each_channel_serves_only_its_own_requests() {
     let system = fake();
     let mut office = Office::open(&system);
