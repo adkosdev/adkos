@@ -331,7 +331,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         self.disk = disk;
         self.machine = machine;
         self.raise_pending();
-        if core::mem::take(&mut self.release_lags) {
+        let lags = core::mem::take(&mut self.release_lags);
+        if lags {
             self.machine = Err(NOT_RAISED);
         }
         match self.machine {
@@ -343,6 +344,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 .desk
                 .system
                 .say(format_args!("users unavailable reason={failure}")),
+        }
+        if let (true, Disk::Open(header)) = (lags, &self.disk) {
+            release::warn_of_failed_raises(&self.desk.system, header);
         }
         self.certify_and_stage();
         if matches!(self.disk, Disk::Open(_)) {
