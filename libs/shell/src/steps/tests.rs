@@ -8,7 +8,7 @@ use std::vec::Vec;
 
 use core::fmt::{self, Write};
 
-use super::{Entry, Files, Kind, LARGEST, LEFT_BEHIND, Person, answer, on_file};
+use super::{Entry, Failed, Files, Kind, LARGEST, LEFT_BEHIND, Person, answer, deliver, on_file};
 use crate::Command;
 use crate::files::{self, MAX_PATH, Place};
 
@@ -666,25 +666,42 @@ fn a_name_cannot_break_its_line() {
 
 #[test]
 fn an_answer_too_large_to_save_writes_nothing() {
-    let fits = format!("{}\n", "a".repeat(LARGEST - 1));
-    let memory = Memory::with(&[("/fits", Some(&fits)), ("/a", Some("old"))]);
-    run(&memory, "get fits > a", true);
-    assert_eq!(memory.text("/a"), Some(fits));
+    let saved = |text: &str| {
+        let memory = Memory::with(&[("/a", Some("old"))]);
+        let mut person = Typist {
+            says_yes: true,
+            ..Typist::default()
+        };
+        let here = Place::root();
+        let asked = files::ask("ls > a", &here).unwrap().unwrap();
+        deliver(&memory, asked.save, asked.care, &here, &mut person, |out| {
+            out.write_str(text)
+                .map_err(|_| Failed::Shown(crate::Error::Output))
+        })
+        .unwrap();
+        (memory, person.seen)
+    };
+    let fits = "a".repeat(LARGEST);
+    let (memory, seen) = saved(&fits);
+    assert_eq!(seen, "/a\nok\n");
+    assert_eq!(memory.held.borrow()["/a"].as_deref(), Some(fits.as_bytes()));
 
-    let over = "a".repeat(LARGEST);
-    let memory = Memory::with(&[("/over", Some(&over)), ("/a", Some("old"))]);
-    let person = run(&memory, "get over > a", true);
+    let (memory, seen) = saved(&"a".repeat(LARGEST + 1));
     assert_eq!(
-        person.seen,
+        seen,
         format!("error: the answer is larger than {LARGEST} bytes\n")
     );
     assert!(memory.calls.borrow().is_empty());
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "makes thousands of files, minutes under Miri")]
 fn a_directory_with_too_many_entries_is_refused_whole() {
-    let ten_times = if cfg!(miri) { 2 } else { 10 } * super::MAX_LISTED;
-    for count in [super::MAX_LISTED, super::MAX_LISTED + 1, ten_times] {
+    for count in [
+        super::MAX_LISTED,
+        super::MAX_LISTED + 1,
+        10 * super::MAX_LISTED,
+    ] {
         let memory = Memory::default();
         for number in 0..count {
             let path = format!("/{number}");
