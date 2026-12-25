@@ -1256,3 +1256,17 @@ fn a_guarantee_that_newly_failed_is_worse() {
     assert!(!worse("failed: gone", "untested: none"));
     assert!(!worse("failed: gone", "attack: back"));
 }
+
+#[test]
+fn only_an_install_mode_that_was_allowed_can_be_lost() {
+    let report = |verdict: &str| format!("{FIRST_LINE}\n[verdict]\n{verdict}\n");
+    let worse = |before: &str, after: &str| {
+        let (before, after) = (report(before), report(after));
+        let changes = compare(&parse(&before).unwrap(), &parse(&after).unwrap());
+        changes.iter().any(Change::is_worse)
+    };
+    assert!(worse("strict=yes", "strict=no"));
+    assert!(!worse("strict=no", "strict=yes"));
+    assert!(!worse("no-iommu=no", "strict=no"));
+    assert!(!worse("strict=yes", "no-iommu=yes"));
+}
