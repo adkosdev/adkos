@@ -64,12 +64,10 @@ const fn address(pci: &Pci, offset: u8) -> u32 {
         | (offset & 0xfc) as u32
 }
 
-pub fn bus_master(
-    pci: &Pci,
-    on: bool,
-    read: impl FnOnce(u32) -> u32,
-    write: impl FnOnce(u32, u32),
-) {
+/// Turns bus mastering on or off. The device answers the read that follows
+/// only after the writes to memory it had already sent, so with bus mastering
+/// off none is left on its way.
+pub fn bus_master(pci: &Pci, on: bool, read: impl Fn(u32) -> u32, write: impl FnOnce(u32, u32)) {
     let at = address(pci, COMMAND);
     let command = read(at) & 0xffff;
     write(
@@ -80,6 +78,7 @@ pub fn bus_master(
             command & !BUS_MASTER
         },
     );
+    read(at);
 }
 
 /// Turns bus mastering on, or turns it off together with memory and I/O decoding, so that a

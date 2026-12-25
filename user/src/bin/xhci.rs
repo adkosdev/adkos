@@ -1193,7 +1193,12 @@ impl Controller {
         self.listen(typing.device, typing.target)
     }
 
+    /// Answers a block request over the reports zone, or crashes when
+    /// `selftest` asks for it.
     fn answer(&mut self, served: &mut Zone, message: Option<&[u8]>, moved: Option<u64>) {
+        if message == Some(driver::CRASH) {
+            adkos_user::fault(adkos_user::Fault::ReadKernel);
+        }
         let stick = served.stick;
         let mut window = Window {
             disk: StickDisk {
