@@ -13,6 +13,7 @@ extern crate alloc;
 
 pub mod asked;
 pub mod danger;
+pub mod disk;
 pub mod files;
 pub mod grammar;
 pub mod help;
@@ -25,143 +26,16 @@ pub mod system;
 pub mod units;
 pub mod users;
 
-use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
-const FILES: &str = "/file";
-const DISKS: &str = "disk";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verb {
-    Help,
-    Ls,
-    Get,
-    New,
-    Set,
-    Remove,
-    Move,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    UnknownVerb,
-    BadArguments,
     BadFilter,
     TooManyRecords,
     NoField,
-    ReadOnly,
     Output,
-}
-
-/// `install disk <name>`, which installs adkos on that disk once the person
-/// confirms it, or with `--dry` shows what it would write. `--force` is
-/// accepted and skips nothing: the step is irreversible. `--no-iommu` and
-/// `--unproven-tpm` choose the install modes that are not fully secure
-/// ([`InstallMode`]); naming both, or one twice, is refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Install<'a> {
-    pub disk: &'a str,
-    pub dry: bool,
-    pub mode: InstallMode,
-}
-
-/// The install mode `install disk` asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstallMode {
-    /// Every device behind an IOMMU and a TPM proved genuine: the default.
-    Strict,
-    /// For machines without an IOMMU: not secure against a device or its
-    /// driver.
-    NoIommu,
-    /// With an IOMMU and a TPM that may be a chip of its own and cannot
-    /// prove it is genuine.
-    UnprovenTpm,
-}
-
-impl InstallMode {
-    /// What the person reads before confirming an install in this mode,
-    /// which is not fully secure, or `None` for `strict`.
-    #[must_use]
-    pub const fn warning(self) -> Option<&'static str> {
-        match self {
-            Self::Strict => None,
-            Self::NoIommu => {
-                Some("no-iommu mode, not secure: any device or its driver can reach all memory")
-            }
-            Self::UnprovenTpm => Some(
-                "unproven-tpm mode, not fully secure: if the TPM is a chip and not your \
-processor's own, a device on its bus could read the disk's secret now",
-            ),
-        }
-    }
-}
-
-#[must_use]
-pub fn install(line: &str) -> Option<Result<Install<'_>, Error>> {
-    let mut words = line.split_whitespace();
-    if words.next() != Some("install") {
-        return None;
-    }
-    let (Some("disk"), Some(disk)) = (words.next(), words.next()) else {
-        return Some(Err(Error::BadArguments));
-    };
-    let (mut dry, mut mode) = (false, InstallMode::Strict);
-    for flag in words {
-        let asked = match flag {
-            "--dry" => {
-                dry = true;
-                continue;
-            }
-            "--force" => continue,
-            "--no-iommu" => InstallMode::NoIommu,
-            "--unproven-tpm" => InstallMode::UnprovenTpm,
-            _ => return Some(Err(Error::BadArguments)),
-        };
-        if mode != InstallMode::Strict {
-            return Some(Err(Error::BadArguments));
-        }
-        mode = asked;
-    }
-    if disk.starts_with('-') {
-        return Some(Err(Error::BadArguments));
-    }
-    Some(Ok(Install { disk, dry, mode }))
-}
-
-/// Whether `line` is `check sys`, which says whether adkos can be installed
-/// on this machine.
-#[must_use]
-pub fn checks_the_machine(line: &str) -> bool {
-    line.split_whitespace().eq(["check", "sys"])
-}
-
-/// What stops an install on the machine that `records`, the answer to
-/// `sys/machine`, describes, in `mode`, and how to fix it. `None` when
-/// nothing does. `no-iommu` is only for a machine without an IOMMU; the
-/// other modes need one that remaps interrupts.
-#[must_use]
-pub fn machine_problem(records: &str, mode: InstallMode) -> Option<&'static str> {
-    let Some(machine) = records
-        .lines()
-        .find(|line| line.split(' ').next() == Some("name=machine"))
-    else {
-        return Some("the kernel does not say what the machine has");
-    };
-    let has = |field: &str| machine.split(' ').any(|pair| pair == field);
-    let no_iommu = mode == InstallMode::NoIommu;
-    if !has("tpm=yes") {
-        Some("no TPM 2.0: turn it on in the firmware setup, often called TPM, PTT or fTPM")
-    } else if no_iommu && has("iommu=yes") {
-        Some("this machine has an IOMMU: install without --no-iommu")
-    } else if !no_iommu && (!has("iommu=yes") || !has("remapping=yes")) {
-        Some(
-            "no IOMMU with interrupt remapping: turn on VT-d or AMD-Vi in the firmware setup, \
-or install with --no-iommu on a machine that has none",
-        )
-    } else {
-        None
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,14 +78,11 @@ impl fmt::Display for Echo<'_> {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::UnknownVerb => "no command starts with that word; type help",
-            Self::BadArguments => "the line does not follow its command's form",
             Self::BadFilter => {
                 "a filter does not follow its form: where <field> <op> <value>, sort <field> [desc], pick <field>..., count, first <n> or last <n>"
             }
             Self::TooManyRecords => "more records than the shell holds; narrow them with where",
             Self::NoField => "no record shown has that field; help names the fields",
-            Self::ReadOnly => "that place can only be read; help says what can change",
             Self::Output => "the console could not be written",
         })
     }
@@ -220,207 +91,6 @@ impl fmt::Display for Error {
 impl From<fmt::Error> for Error {
     fn from(_: fmt::Error) -> Self {
         Self::Output
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Command<'a> {
-    pub verb: Verb,
-    path: Option<&'a str>,
-    field: Option<&'a str>,
-    filters: Option<&'a str>,
-    text: &'a str,
-}
-
-impl<'a> Command<'a> {
-    pub fn parse(line: &'a str) -> Result<Self, Error> {
-        let line = line.trim_start();
-        if let Some(rest) = line.strip_prefix("set ") {
-            let rest = rest.trim_start();
-            let (path, text) = rest.split_once(' ').unwrap_or((rest, ""));
-            return Self::writing(Verb::Set, path, None, text);
-        }
-        let (head, filters) = line
-            .split_once('|')
-            .map_or((line, None), |(head, filters)| (head, Some(filters)));
-        let mut words = head.split_whitespace();
-        let verb = match words.next() {
-            Some("help") => Verb::Help,
-            Some("ls") => Verb::Ls,
-            Some("get") => Verb::Get,
-            Some("new") => Verb::New,
-            Some("rm") => Verb::Remove,
-            Some("mv") => Verb::Move,
-            _ => return Err(Error::UnknownVerb),
-        };
-        let (path, field) = (words.next(), words.next());
-        let valid = match verb {
-            Verb::Get => path.is_some(),
-            Verb::New => path.is_some() && field.is_none_or(|kind| kind == "dir"),
-            Verb::Remove => path.is_some() && field.is_none(),
-            Verb::Move => path.is_some() && field.is_some(),
-            _ => field.is_none(),
-        };
-        if !valid || words.next().is_some() {
-            return Err(Error::BadArguments);
-        }
-        match (verb, path) {
-            (Verb::New | Verb::Remove, Some(path)) if filters.is_none() => {
-                Self::writing(verb, path, field, "")
-            }
-            (Verb::Move, Some(path)) if filters.is_none() => {
-                let target = field
-                    .and_then(|target| target.strip_prefix(FILES))
-                    .filter(|target| target.starts_with('/'))
-                    .ok_or(Error::ReadOnly)?;
-                Self::writing(verb, path, None, target)
-            }
-            (Verb::New | Verb::Remove | Verb::Move, _) => Err(Error::BadArguments),
-            _ => Ok(Self {
-                verb,
-                path,
-                field,
-                filters,
-                text: "",
-            }),
-        }
-    }
-
-    fn writing(
-        verb: Verb,
-        path: &'a str,
-        field: Option<&'a str>,
-        text: &'a str,
-    ) -> Result<Self, Error> {
-        if path.is_empty() {
-            return Err(Error::BadArguments);
-        }
-        let command = Self {
-            verb,
-            path: Some(path),
-            field,
-            filters: None,
-            text,
-        };
-        command.file().map(|_| command).ok_or(Error::ReadOnly)
-    }
-
-    #[must_use]
-    pub fn file(&self) -> Option<&'a str> {
-        let rest = self.path?.strip_prefix(FILES)?;
-        match rest {
-            "" => Some("/"),
-            rest if rest.starts_with('/') => Some(rest),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn text(&self) -> &'a str {
-        self.text
-    }
-
-    #[must_use]
-    pub fn directory(&self) -> bool {
-        self.verb == Verb::New && self.field.is_some()
-    }
-
-    #[must_use]
-    pub fn query(&self) -> Option<&'a str> {
-        match self.verb {
-            Verb::Ls => Some(self.path.unwrap_or("/")),
-            Verb::Help | Verb::Get => self.path,
-            Verb::New | Verb::Set | Verb::Remove | Verb::Move => None,
-        }
-    }
-
-    /// Whether this is `ls disk`, whose records `install` answers.
-    #[must_use]
-    pub fn lists_disks(&self) -> bool {
-        self.verb == Verb::Ls && self.path == Some(DISKS)
-    }
-
-    pub fn render(&self, records: &str, out: &mut impl Write) -> Result<(), Error> {
-        let mut lines = [""; MAX_RECORDS];
-        let mut len = 0;
-        for line in records.lines().filter(|line| !line.is_empty()) {
-            *lines.get_mut(len).ok_or(Error::TooManyRecords)? = line;
-            len = len.saturating_add(1);
-        }
-        match self.verb {
-            Verb::Help => return help(lines.first().filter(|_| len > 0).copied(), out),
-            Verb::New | Verb::Set | Verb::Remove | Verb::Move => {
-                return Ok(writeln!(out, "ok")?);
-            }
-            Verb::Ls | Verb::Get => {}
-        }
-        let mut pick = None;
-        let mut stages = self
-            .filters
-            .into_iter()
-            .flat_map(|filters| filters.split('|'));
-        while let Some(stage) = stages.next() {
-            let mut words = stage.split_whitespace();
-            match (words.next(), words.next()) {
-                (Some("where"), Some(name)) => {
-                    let (Some(operator), Some(value), None) =
-                        (words.next(), words.next(), words.next())
-                    else {
-                        return Err(Error::BadFilter);
-                    };
-                    len = retain(shown(&mut lines, len), |line| {
-                        field(line, name)
-                            .map_or(Ok(false), |own| matches(operator, compare(own, value)))
-                    })?;
-                }
-                (Some("sort"), Some(name)) => {
-                    let descending = match (words.next(), words.next()) {
-                        (None, _) => false,
-                        (Some("desc"), None) => true,
-                        _ => return Err(Error::BadFilter),
-                    };
-                    shown(&mut lines, len).sort_unstable_by(|a, b| {
-                        let ordering = match (field(a, name), field(b, name)) {
-                            (Some(a), Some(b)) => compare(a, b),
-                            (a, b) => a.is_some().cmp(&b.is_some()).reverse(),
-                        };
-                        if descending {
-                            ordering.reverse()
-                        } else {
-                            ordering
-                        }
-                    });
-                }
-                (Some("first"), Some(count)) if words.next().is_none() => {
-                    len = len.min(count.parse().map_err(|_| Error::BadFilter)?);
-                }
-                (Some("pick"), Some(_)) => {
-                    pick = stage.trim_start().strip_prefix("pick").map(str::trim);
-                }
-                (Some("count"), None) if stages.next().is_none() => {
-                    writeln!(out, "count={len}")?;
-                    return Ok(());
-                }
-                _ => return Err(Error::BadFilter),
-            }
-        }
-        for line in shown(&mut lines, len).iter() {
-            match (self.field, pick) {
-                (Some(name), _) => writeln!(out, "{}", field(line, name).ok_or(Error::NoField)?)?,
-                (None, Some(names)) => {
-                    let mut separator = "";
-                    for name in names.split_whitespace() {
-                        if let Some(value) = field(line, name) {
-                            write!(out, "{separator}{name}={value}")?;
-                            separator = " ";
-                        }
-                    }
-                    writeln!(out)?;
-                }
-                (None, None) => writeln!(out, "{line}")?,
-            }
-        }
-        Ok(())
     }
 }
 
@@ -486,95 +156,6 @@ impl fmt::Display for Escaped<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         records::write_escaped(self.0, f)
     }
-}
-
-#[expect(
-    clippy::indexing_slicing,
-    reason = "`render` counts `len` while filling `lines`, so it never passes `MAX_RECORDS`"
-)]
-fn shown<'l, 'a>(lines: &'l mut [&'a str; MAX_RECORDS], len: usize) -> &'l mut [&'a str] {
-    &mut lines[..len]
-}
-
-/// Moves the lines that `keep` accepts to the front, in order, and returns how many there are.
-#[expect(
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    reason = "`kept` never passes `index`, which stays below `lines.len()`"
-)]
-fn retain(
-    lines: &mut [&str],
-    mut keep: impl FnMut(&str) -> Result<bool, Error>,
-) -> Result<usize, Error> {
-    let mut kept = 0;
-    for index in 0..lines.len() {
-        if keep(lines[index])? {
-            lines.swap(kept, index);
-            kept += 1;
-        }
-    }
-    Ok(kept)
-}
-
-fn help(record: Option<&str>, out: &mut impl Write) -> Result<(), Error> {
-    out.write_str("fields:")?;
-    for name in record
-        .unwrap_or_default()
-        .split(' ')
-        .filter_map(|pair| Some(pair.split_once('=')?.0))
-    {
-        write!(out, " {name}")?;
-    }
-    Ok(writeln!(out)?)
-}
-
-/// Writes one record of `ls disk`: `name size serial own model`, the size
-/// in bytes. A space in the end of the serial number or in the model is
-/// written as `_`, so neither can split the record into fields of its own.
-pub fn disk_record(
-    out: &mut impl Write,
-    (name, size): (&str, u64),
-    serial: &str,
-    own: bool,
-    model: &str,
-) -> fmt::Result {
-    let own = if own { "yes" } else { "no" };
-    write!(out, "name={name} size={size} serial=")?;
-    without_spaces(serial, out)?;
-    write!(out, " own={own} model=")?;
-    without_spaces(model, out)?;
-    writeln!(out)
-}
-
-fn without_spaces(text: &str, out: &mut impl Write) -> fmt::Result {
-    text.chars()
-        .try_for_each(|c| out.write_char(if c == ' ' { '_' } else { c }))
-}
-
-fn field<'a>(record: &'a str, name: &str) -> Option<&'a str> {
-    record
-        .split(' ')
-        .find_map(|pair| pair.split_once('=').filter(|&(key, _)| key == name))
-        .map(|(_, value)| value)
-}
-
-fn compare(a: &str, b: &str) -> Ordering {
-    match (a.parse::<u64>(), b.parse::<u64>()) {
-        (Ok(a), Ok(b)) => a.cmp(&b),
-        _ => a.cmp(b),
-    }
-}
-
-fn matches(operator: &str, ordering: Ordering) -> Result<bool, Error> {
-    Ok(match operator {
-        "=" => ordering.is_eq(),
-        "!=" => ordering.is_ne(),
-        "<" => ordering.is_lt(),
-        ">" => ordering.is_gt(),
-        "<=" => ordering.is_le(),
-        ">=" => ordering.is_ge(),
-        _ => return Err(Error::BadFilter),
-    })
 }
 
 #[cfg(test)]

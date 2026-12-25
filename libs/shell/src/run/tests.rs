@@ -9,7 +9,8 @@ fn place(path: &str) -> Place {
 }
 
 fn asked(line: &str) -> Option<Result<Launch<'_>, Refused<'_>>> {
-    ask(line, &place("/apps"))
+    let line = Line::parse(line).unwrap_or_else(|error| panic!("{line}: {error}"));
+    ask(&line, &place("/apps"))
 }
 
 const HELLO: Launch<'static> = Launch {
@@ -78,7 +79,7 @@ fn a_line_names_a_program_and_what_it_is_lent() {
 
 #[test]
 fn other_lines_are_left_to_the_rest_of_the_shell() {
-    for line in ["", "ls proc", "get run", "help", "net", "ls \"open"] {
+    for line in ["ls proc", "get run", "help", "net"] {
         assert_eq!(asked(line), None, "{line}");
     }
 }
@@ -90,9 +91,6 @@ fn a_line_it_cannot_take_says_what_to_type() {
         assert!(expected(&asked), "{line}: {asked:?}");
         assert!(!asked.to_string().is_empty());
     };
-    for line in ["run", "run hello with", "run hello \"open"] {
-        refuses(line, |why| matches!(why, Refused::Grammar(_)));
-    }
     for line in ["run hello x", "run hello 1 2", "run hello -1"] {
         refuses(line, |why| *why == Refused::Argument);
     }

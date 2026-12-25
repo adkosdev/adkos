@@ -2,7 +2,7 @@ extern crate std;
 
 use std::string::{String, ToString};
 
-use super::{DISKS, FILES, Help, OTHERS, QUERIES, Refused, Step, USERS, ask, forms};
+use super::{DISKS, FILES, HOME, Help, NET, OTHERS, QUERIES, Refused, Step, USERS, ask};
 use crate::danger::Level;
 use crate::grammar::Line;
 
@@ -16,12 +16,26 @@ fn help_alone_and_on_a_kind_without_records_is_answered_here() {
     assert_eq!(asked("help user"), Some(Ok(Help::Users)));
     assert_eq!(asked("help disk"), Some(Ok(Help::Disks)));
     assert_eq!(asked("help net"), Some(Ok(Help::Net)));
+    for line in ["help /srv", "help notes.txt", "help ~/note"] {
+        assert_eq!(asked(line), Some(Ok(Help::Files)), "{line}");
+    }
+    for (line, help) in [
+        ("help ping", Help::Verb("ping")),
+        ("help run", Help::Verb("run")),
+        ("help get", Help::Verb("get")),
+        ("disk", Help::Disks),
+        ("network", Help::Net),
+        ("proc", Help::Records),
+        ("system", Help::Records),
+        ("dev", Help::Records),
+    ] {
+        assert_eq!(asked(line), Some(Ok(help)), "{line}");
+    }
     for line in [
         "help proc",
         "help sys mem",
         "help dev",
-        "help /srv",
-        "help notes.txt",
+        "svc",
         "ls",
         "rm user ana",
     ] {
@@ -40,13 +54,31 @@ fn help_with_anything_more_is_refused() {
         "help svc",
         "help disk nvme0",
         "help net dns",
+        "help restart",
+        "help ping --json",
     ] {
         assert_eq!(asked(line), Some(Err(Refused)), "{line}");
     }
     assert_eq!(
         Refused.to_string(),
-        "help takes nothing more, or one of user, disk, net, proc, sys, dev or a path: help user"
+        "help takes nothing more, or a verb of a step that is built, one of user, disk, net, proc, sys and dev, or a path: help ping"
     );
+}
+
+#[test]
+fn help_on_a_verb_shows_every_step_it_starts_and_no_other() {
+    let shown = |verb| {
+        let text = Help::Verb(verb).to_string();
+        text.lines().map(String::from).collect::<std::vec::Vec<_>>()
+    };
+    assert_eq!(
+        shown("ping"),
+        [std::format!("  {}: {} (normal)", NET[2].form, NET[2].does)]
+    );
+    let rm = shown("rm");
+    assert_eq!(rm.len(), 3);
+    assert!(rm.iter().all(|line| line.starts_with("  rm ")), "{rm:?}");
+    assert!(shown("run")[0].starts_with("  [run] <program>"));
 }
 
 #[test]
@@ -67,6 +99,10 @@ fn every_step_is_shown_with_its_level() {
     shown(Help::All, &FILES);
     shown(Help::All, &QUERIES);
     shown(Help::All, &OTHERS);
+    shown(Help::Files, &FILES);
+    shown(Help::Files, &HOME);
+    shown(Help::Records, &QUERIES);
+    shown(Help::Net, &NET);
     shown(Help::Users, &USERS);
     shown(Help::Disks, &DISKS);
     assert!(Help::All.to_string().contains("--force does not skip"));
@@ -83,7 +119,10 @@ fn removing_is_destructive_on_a_file_and_irreversible_on_a_user() {
     assert_eq!(level(&FILES, "rm <path>"), Some(Level::Destructive));
     assert_eq!(level(&USERS, "rm user <name>"), Some(Level::Irreversible));
     assert_eq!(
-        level(&DISKS, "install disk <name> [--dry] [--no-iommu]"),
+        level(
+            &DISKS,
+            "install disk <name> [mode=no-iommu|unproven-tpm] [--dry]"
+        ),
         Some(Level::Irreversible)
     );
     assert_eq!(level(&FILES, "ls [path]"), Some(Level::Normal));
@@ -97,15 +136,4 @@ fn the_levels_read_as_words() {
     assert_eq!(Level::Normal.to_string(), "normal");
     assert_eq!(Level::Destructive.to_string(), "destructive");
     assert_eq!(Level::Irreversible.to_string(), "irreversible");
-}
-
-#[test]
-fn a_line_off_its_form_is_shown_every_form_of_its_kind() {
-    let found = |part| forms(part).collect::<std::vec::Vec<_>>();
-    assert_eq!(
-        found("install disk"),
-        ["install disk <name> [--dry] [--no-iommu]"]
-    );
-    assert_eq!(found("~/").len(), 4);
-    assert_eq!(found(" net dns ").len(), 2);
 }

@@ -4,19 +4,15 @@ Part of [the adkos shell](../shell.md). What is built and what is not.
 
 ## Status
 
-Every command below is written in the grammar. The first spelling of a few
-of them, with a slash before the system kinds (`/sys`), still works and says
-what to type instead.
-
-The grammar above, but for the script keywords, is already parsed, without
-running anything, by `libs/shell/src/grammar.rs`: it splits a line into its
+Every line the shell takes follows [the grammar](grammar.md), all of it
+parsed but the script keywords, in `libs/shell/src/grammar.rs`: it splits a line into its
 verb or action, its object, fields, options, `with` list, filters and
 `> file`, refuses a bad line with what to type instead, and writes a line
 back in one canonical form (`ping 9.9.9.9` as `ping net 9.9.9.9`).
 `libs/shell/src/units.rs` reads sizes, durations and dates.
 `libs/shell/src/records.rs` runs the filters over records, comparing a
-value with a unit as what it measures. The commands below move onto it kind
-by kind.
+value with a unit as what it measures. A line of the grammar whose step is not built yet
+is refused, and a path such as `/proc` is a file like any other.
 
 `ls`, `get` and `help` on `proc`, `sys` and `dev` already follow the
 grammar: `ls proc | where id > 7`, `get sys mem free`, `get dev display
@@ -30,16 +26,16 @@ string, so a field never changes type from one record to the next.
 the shell shows has its control characters, line separators and
 direction marks escaped. These
 kinds take no fields, other options or `with` yet, and a pipeline does not
-end in a verb. The first
-spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
-with the line to type instead, until it is removed.
+end in a verb.
 
 `help` lists every step built, each with its level of danger: on files,
 on `proc`, `sys` and `dev` and on programs,
 then the filters, the options and what each level asks; `help user`,
 `help disk` and `help net` list the steps on accounts, disks and the network
 the same way. `help` on
-`proc`, `sys`, `dev` or a path names the fields of their records, and
+`proc`, `sys` or `dev` names the fields of their records, on a path it lists
+the steps on files, on a verb the steps it starts (`help ping`), and a kind
+written alone lists the steps on it;
 `help` with anything else is refused. The table it reads lives in
 `libs/shell/src/help.rs`.
 
@@ -48,12 +44,13 @@ line with the field names, in the order `pick` names them or else the order
 the records first show them, then one line per record, its columns lined
 up and `-` where a record lacks the field (a value that is `-` itself looks
 the same; `--json` tells them apart). When records are left but none has a
-field to show, a line says how many. A table holds 16 columns of at most 32 characters; a longer value
+field to show, a line says how many. A table holds 16 columns of at most 32 characters, the last one of at most
+160; a longer value
 is cut and ends in `~`, and a line under the table says when fields were
 left out, which `--json` shows whole. Control characters, direction marks,
 spaces other than the plain one and invisible characters are written
 escaped (`\u{3000}`), so no value can fake a column. A table saved with
-`>` is the same text. The first spelling still writes one `name=value` line per record.
+`>` is the same text.
 The columns count characters, so a wide character, such as one of Chinese,
 takes two places on the screen and shifts the columns after it.
 
@@ -62,8 +59,8 @@ type instead (`error: the directory is not empty; rm what it holds first`).
 The texts come from one `explain` per service: `libs/adkos/src/file.rs` for
 `files`, `libs/adkos/src/socket.rs` for the network, `user/src/install.rs` for
 disks, and the `Display` of the grammar's `Error` for a line the shell
-cannot read; a line that does not follow its command's form is answered
-with its forms from `help`. A fault of the channel to `files`, `install` or
+cannot read; a line that a step does not take is answered with how to
+write it. A fault of the channel to `files`, `install` or
 the kernel, which no person can act on, also names its internal cause
 after the sentence.
 
@@ -102,9 +99,7 @@ as on `proc`. Not built yet: `cp` of a directory,
 options other than `--append`, `--dry`, `--force` and `--json` on `ls`,
 readable sizes and times in the table, `--all`, the levels of other
 kinds and the current directory in the
-prompt. Paths below `/file`, `/proc`,
-`/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`
-still runs, followed by a note with the line to type instead (`ls /notes`).
+prompt.
 
 `run <program> [number]` starts an
 allowed test program from the boot archive (`hello`, `fault`, and in the

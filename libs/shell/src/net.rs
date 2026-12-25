@@ -6,7 +6,7 @@
 
 use core::fmt::{self, Display, Formatter};
 
-use crate::grammar::{self, Action, Head, Kind, Line, Object, Own, Verb};
+use crate::grammar::{Action, Head, Kind, Line, Object, Own, Verb};
 
 /// Who a line names on the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,9 +35,7 @@ pub enum Ask<'a> {
 
 /// Why a line on the network cannot run. Its text says what to type instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refused<'a> {
-    /// The line does not follow the grammar.
-    Grammar(grammar::Error<'a>),
+pub enum Refused {
     /// None of the lines on the network that are built.
     NotBuilt,
     /// `ping` without one host and port.
@@ -48,10 +46,9 @@ pub enum Refused<'a> {
     NotHere,
 }
 
-impl Display for Refused<'_> {
+impl Display for Refused {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Grammar(error) => error.fmt(f),
             Self::NotBuilt => f.write_str(
                 "only get net dns <name>, set net dns server=<address>:<port> and ping <host>:<port> are built",
             ),
@@ -66,24 +63,9 @@ impl Display for Refused<'_> {
     }
 }
 
-/// What `text` asks of the network, or `None` when it is no line on it.
+/// What `line` asks of the network, or `None` when it is no line on it.
 #[must_use]
-pub fn ask(text: &str) -> Option<Result<Ask<'_>, Refused<'_>>> {
-    match Line::parse(text) {
-        Ok(line) => request(&line),
-        Err(error) => is_on_the_net(text).then_some(Err(Refused::Grammar(error))),
-    }
-}
-
-/// Whether `text`, which the grammar refuses, is a line on the network.
-fn is_on_the_net(text: &str) -> bool {
-    let mut words = text.split_whitespace();
-    let first = words.next().unwrap_or_default();
-    let second = words.next().unwrap_or_default();
-    first == "ping" || (first != "help" && Kind::named(second) == Some(Kind::Net))
-}
-
-fn request<'a>(line: &Line<'a>) -> Option<Result<Ask<'a>, Refused<'a>>> {
+pub fn ask<'a>(line: &Line<'a>) -> Option<Result<Ask<'a>, Refused>> {
     let Some(Object::System {
         kind: Kind::Net,
         words,
@@ -99,7 +81,7 @@ fn request<'a>(line: &Line<'a>) -> Option<Result<Ask<'a>, Refused<'a>>> {
     Some(asked(line, words))
 }
 
-fn asked<'a>(line: &Line<'a>, words: [Option<&'a str>; 3]) -> Result<Ask<'a>, Refused<'a>> {
+fn asked<'a>(line: &Line<'a>, words: [Option<&'a str>; 3]) -> Result<Ask<'a>, Refused> {
     if line.options.has_other_than(&[]) || !line.filters.is_empty() || line.save.is_some() {
         return Err(Refused::NotHere);
     }
