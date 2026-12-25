@@ -18,8 +18,9 @@ const SESSIONS: [u8; 2] = [0x80, 0x02];
 const PASSWORD: u32 = 0x4000_0009;
 const HEADER: usize = 10;
 const CREATE_PRIMARY: u32 = 0x131;
-const LOAD: u32 = 0x157;
+pub(super) const LOAD: u32 = 0x157;
 const START_AUTH_SESSION: u32 = 0x176;
+pub(super) const EVICT: u32 = 0x120;
 const FLUSH: u32 = 0x165;
 /// `TPM_RC_FAILURE`.
 pub(super) const FAILED: [u8; HEADER] = [0x80, 1, 0, 0, 0, 10, 0, 0, 1, 1];
@@ -30,7 +31,8 @@ pub(super) type Answer = Result<Vec<u8>, Failure>;
 pub(super) type Exchange = (Vec<u8>, Vec<u8>);
 
 /// The code of a command and the word after it, if any: the handle, index
-/// or capability it is about.
+/// or capability it is about. For `EvictControl`, which names the owner first,
+/// it is the object.
 pub(super) type Command = (u32, u32);
 
 /// What comes in place of an answer of the tape.
@@ -187,9 +189,12 @@ fn word(bytes: &[u8], at: usize) -> u32 {
 }
 
 pub(super) fn told_apart(command: &[u8]) -> Command {
-    let about = command[HEADER..]
-        .first_chunk()
-        .map_or(0, |&word| be::u32(word));
+    let at = if code(command) == EVICT {
+        HEADER + 4
+    } else {
+        HEADER
+    };
+    let about = command[at..].first_chunk().map_or(0, |&word| be::u32(word));
     (code(command), about)
 }
 
@@ -206,7 +211,7 @@ fn closed(command: &[u8]) -> Option<u32> {
     }
     let area = match code(command) {
         0x149 => 26,
-        0x120 | 0x122 | 0x134 | 0x137 | 0x147 | 0x14e | 0x151 => 22,
+        EVICT | 0x122 | 0x134 | 0x137 | 0x147 | 0x14e | 0x151 => 22,
         _ => 18,
     };
     let session = &command[area..];

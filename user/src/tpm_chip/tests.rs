@@ -16,7 +16,8 @@ mod tape;
 
 use live::Swtpm;
 use tape::{
-    Break, Command, DONE, Exchange, FAILED, Tape, authenticated, flushes, loads, read, told_apart,
+    Break, Command, DONE, EVICT, Exchange, FAILED, LOAD, Tape, authenticated, flushes, loads, read,
+    told_apart,
 };
 
 type Outcome = Result<(), Failure>;
@@ -62,6 +63,8 @@ const GUESSES: Recorded = (
 const OWNER: u32 = 0x4000_0001;
 const CREATE: u32 = 0x153;
 const ACTIVATE: u32 = 0x147;
+const UNSEAL: u32 = 0x15e;
+const READ_RELEASE: Command = (0x14e, OWNER);
 const TEST_PARMS: u32 = 0x18a;
 const PCR_EXTEND: u32 = 0x182;
 /// The first byte of the attributes of an index whose wrong auth values do
@@ -75,13 +78,17 @@ const LOCKOUT: [u8; SECRET] = [9; SECRET];
 const FIRST: (u64, u64) = (3, 5);
 const RAISED: (u64, u64) = (4, 5);
 
-const PERSIST_WRITER: Command = (0x120, OWNER);
+/// The first object the TPM holds.
+const FIRST_LOADED: u32 = 0x8000_0000;
+const PERSIST_WRITER: Command = (EVICT, FIRST_LOADED + 1);
+const EVICT_WRITER: Command = (EVICT, adkos_tpm::WRITER_HANDLE);
 const LIMIT_TRIES: Command = (0x13a, 0x4000_000a);
 /// The commands `users` can do without the answer to: the old index is
 /// undefined in case there is one, the writer serves from its blob, and a
 /// lockout that cannot be set is told.
-const DISPENSABLE: [Command; 6] = [
+const DISPENSABLE: [Command; 7] = [
     PERSIST_WRITER,
+    EVICT_WRITER,
     (0x122, OWNER),
     LIMIT_TRIES,
     (0x169, adkos_tpm::RELEASE),
@@ -90,6 +97,8 @@ const DISPENSABLE: [Command; 6] = [
 ];
 /// Refused by a TPM that makes no endorsement key, which is judged as such.
 const CREATE_ENDORSEMENT_KEY: Command = (0x131, 0x4000_000b);
+/// The session is not salted, so its nonce is not read.
+const START_ENDORSEMENT_SESSION: Command = (0x176, 0x4000_0007);
 /// Refused by a TPM with no certificate for that key, which is judged too.
 const FIND_CERTIFICATE: Command = (0x169, 0x01c0_000a);
 /// Refused by a TPM with no AES-256: AES-128 serves. What follows its code
@@ -322,6 +331,10 @@ fn another_boot_is_refused(world: &World) -> Outcome {
         world.boot(&BOOT[1..], Some(FIRST))?.sealable(),
         "boot not measured",
     )?;
+    world.refused(
+        world.boot(&BOOT[..2], Some(FIRST))?.sealable(),
+        "boot not measured",
+    )?;
     world.kernel.named.set(Some(Mode::NoIommu));
     world.refused(world.boot(&BOOT, None)?.mode(), "mode not measured")
 }
@@ -359,7 +372,12 @@ fn a_chip_shows_a_certificate(world: &World) -> Outcome {
     signs(world, &mut tpm, &again)?;
     let first = tpm.modulus(&made.writer)?;
     holds(adkos_tpm::names_signing_key(&made.writer.name, &first))?;
-    world.told("users secure boot key not persistent reason=not the release writer")?;
+    let failure = "users secure boot key not persistent reason=not the release writer";
+    world.told(failure)?;
+    same(&tpm.modulus(&made.writer)?, &first)?;
+    let said = world.kernel.said.borrow();
+    same(&said.iter().filter(|line| *line == failure).count(), &1)?;
+    drop(said);
     released(tpm.release(&again.sealed, PASSWORD))
 }
 
@@ -475,6 +493,11 @@ struct Broken {
 }
 
 impl Broken {
+    /// The first command after the broken answer.
+    fn next(&self) -> Option<Command> {
+        self.world.tape.borrow().after.as_ref()?.first().copied()
+    }
+
     /// Whether the TPM was asked for more after the broken answer, or the
     /// story ended as if it was whole.
     fn went_on(&self) -> bool {
@@ -530,6 +553,9 @@ fn an_answer_with_another_hmac_ends_what_asked_for_it() {
     assert!(!ends.is_empty());
     for end in ends {
         assert!(!end.went_on(), "{:x?} {:?}", end.command, end.outcome);
+        if end.command.0 == UNSEAL {
+            assert_ne!(end.outcome, Err(WRONG), "no secret was tried");
+        }
     }
 }
 
@@ -547,22 +573,38 @@ fn a_command_that_fails_ends_all_but_what_can_do_without() {
     let more = [CREATE_ENDORSEMENT_KEY, FIND_CERTIFICATE, TEST_AES_256];
     let expected = DISPENSABLE.into_iter().chain(more).collect();
     assert_eq!(outlived(&ends), expected);
+    let after = |command| ends.iter().filter(move |end| end.command == command);
+    assert!(after(READ_RELEASE).all(|end| end.outcome != Err(NOT_HELD)));
+    assert!(after(EVICT_WRITER).all(|end| end.next() != Some(PERSIST_WRITER)));
     for (command, told) in [
         (PERSIST_WRITER, "users secure boot key not persistent"),
+        (EVICT_WRITER, "users secure boot key not persistent"),
         (LIMIT_TRIES, "users lockout open"),
     ] {
-        let mut broken = ends.iter().filter(|end| end.command == command);
-        assert!(broken.all(|end| end.world.told(told) == Ok(())), "{told}");
+        assert!(
+            after(command).all(|end| end.world.told(told) == Ok(())),
+            "{told}"
+        );
     }
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
-fn an_answer_cut_after_its_handle_leaves_nothing_loaded() {
+fn an_answer_cut_after_its_handle_ends_what_reads_the_rest() {
     let ends = break_each(Break::Cut, |command, answer| {
         loads(command) && adkos_tpm::done(answer).is_ok()
     });
-    assert!(!ends.is_empty());
+    let unread = [
+        CREATE_ENDORSEMENT_KEY,
+        (LOAD, FIRST_LOADED),
+        START_ENDORSEMENT_SESSION,
+    ];
+    assert_eq!(outlived(&ends), unread.into());
+    for end in ends {
+        if end.command == CREATE_ENDORSEMENT_KEY {
+            assert_eq!(end.world.told("reason=no endorsement key"), Ok(()));
+        }
+    }
 }
 
 #[test]
