@@ -25,7 +25,7 @@ pub use x86_64::{
     interrupt_controllers, keep_routing, kick, physical_window, port_in, port_out, processor,
     protections, route_legacy, speculation, speculation_left_open, start_clock,
     start_interrupt_remapping, start_iommus, start_processors, start_stolen_time, start_timer,
-    take_interrupt, write_frame,
+    switches, take_interrupt, write_frame,
 };
 
 #[cfg(all(target_arch = "x86_64", kasan))]

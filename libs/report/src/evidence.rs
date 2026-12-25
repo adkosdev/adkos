@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::devices::is_address;
-use crate::records::{self, Remapping};
+use crate::records::{self, Remapping, Switches};
 
 /// The keys of the proofs section.
 pub const PROOF_KEYS: &[&str] = &[
@@ -47,14 +47,34 @@ pub fn proofs(
         ("dma", dma(log)),
         ("boot-log", boot_log(tpm)),
         ("interrupts", String::from(interrupts)),
-        (
-            "cpu",
-            String::from("read: protections as the kernel set them, leaks not tested"),
-        ),
+        ("cpu", cpu(log)),
         ("restart", String::from(restart)),
         ("crypto", String::from(crypto)),
         ("handles", String::from(handles)),
     ])
+}
+
+/// Whether the protections against speculation were still there as the CPUs
+/// switched between programs, from the kernel's [`Switches`] record. That
+/// IBPB ran is counted; whether it leaves nothing to leak is not tested.
+fn cpu(log: &str) -> String {
+    let Some(seen) = records::last::<Switches>(log).filter(|seen| seen.count > 0) else {
+        return String::from("read: protections as the kernel set them, leaks not tested");
+    };
+    let Switches { cpus, count, .. } = seen;
+    if seen.registers == Some(false) {
+        return String::from("failed: a CPU lost a protection the kernel had set");
+    }
+    let registers = match seen.registers {
+        Some(_) => format!("registers kept on {cpus} CPUs"),
+        None => String::from("no registers to set"),
+    };
+    match seen.cleared {
+        Some(cleared) => {
+            format!("read: {registers}, IBPB after {cleared} of {count} switches, leaks not tested")
+        }
+        None => format!("read: {registers}, CPU without IBPB, leaks not tested"),
+    }
 }
 
 /// Whether the kernel's `user-mode` check stopped the `fault` programs that
