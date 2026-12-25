@@ -336,7 +336,9 @@ a code the program does not know reads as `Unknown`, never as a value.
   ends, less what the program still has out: its shared memory stays
   charged to the parent until freed, and its queued messages count against
   the parent's message quota until received. Asking for none gives a
-  quarter of the free memory, never more than the parent has left. The shell grants one with `run <program> ...
+  quarter of what the parent has left, never more than a quarter of the
+  free memory; a program too large for that ends as `not-started`. The shell grants one
+  with `run <program> ...
   memory <MiB>`. Shared memory stays charged to its creator until its
   frames are freed, and a restarted service keeps being charged for what
   its last run lent. No allocation may leave less than 8 MiB free for the

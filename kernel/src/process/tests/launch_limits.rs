@@ -14,7 +14,7 @@ const NOWHERE: u64 = 0x9000;
 /// Handles a launch grants its launcher: the child's exit and its channel.
 const GRANTED: usize = 2;
 
-/// The pages a child gets by default: one `LAUNCH_SHARE`th of the free
+/// The most pages a child gets by default: one `LAUNCH_SHARE`th of the free
 /// memory, in 4 KiB pages.
 fn page_share(user: &mut User) -> u64 {
     user.stats().free_kib / 4 / LAUNCH_SHARE
