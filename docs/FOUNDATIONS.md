@@ -130,7 +130,9 @@ The minimums, because the security model rests on each of them:
   with ACPI, or with a standard Devicetree). No legacy BIOS.
 - **An IOMMU**: Intel VT-d, AMD-Vi, an Arm SMMU or the RISC-V IOMMU, or
   virtio-iommu in a virtual machine. Without one a device can reach any memory, so a driver could not be isolated.
-- **A TPM 2.0**, discrete or in firmware, for sealed keys and measured boot.
+- **A TPM 2.0** built into the processor (a firmware TPM), for sealed keys
+  and measured boot; a TPM chip of its own only in the `unproven-tpm` and
+  `no-iommu` modes, since a device on its bus can block its writes.
 - **Current CPU microcode.** A CPU whose microcode leaves the kernel open to
   transient execution attacks runs no program until it is updated, or until
   its hypervisor exposes the branch controls; a few CPUs that no microcode
@@ -149,7 +151,7 @@ account, gives DMA there, to diagnose the machine ([boot](boot/self-test.md#self
 and the `no-iommu` install mode, chosen at install and shown as not secure
 ([modes](installer.md#modes)). The `unproven-tpm` install mode keeps the
 IOMMU and every DMA rule, and takes a TPM that may be a chip but cannot
-prove it is genuine.
+prove it is genuine or built into the processor.
 A machine without a TPM still runs today and its disk opens with its password
 alone, an entry of
 [Known debt](debt.md#known-debt), until roadmap item 11 refuses it. A CPU

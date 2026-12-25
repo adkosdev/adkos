@@ -59,6 +59,13 @@ const ANCHORS_LIST: Certificates = certificates!("anchors":
 pub const ANCHORS: &[&[u8]] = ANCHORS_LIST.ders;
 pub const ANCHORS_NAMES: &[&str] = ANCHORS_LIST.names;
 
+/// The anchors of TPMs built into the processor, each also in [`ANCHORS`].
+pub const PROCESSOR_ANCHORS: &[&[u8]] = &[
+    include_bytes!("../../manufacturers/anchors/intel-ondie-root-ca.bin"),
+    #[cfg(feature = "test-manufacturer")]
+    include_bytes!("../../manufacturers/scenarios/ek-ca.bin"),
+];
+
 const INTERMEDIATES_LIST: Certificates = certificates!("intermediates":
     "infineon-optiga-ecc-mfr-ca-003",
     "infineon-optiga-ecc-mfr-ca-007",
