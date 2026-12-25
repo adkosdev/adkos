@@ -6,13 +6,14 @@ use alloc::vec::Vec;
 
 use adkos_tpm::{Format, MODULUS};
 
-use super::{Device, Failure, SessionKind, TpmChip};
+use super::{Failure, SessionKind, TpmChip};
 use crate::chip::{Pinned, WriterKey};
 use crate::refusal::{self, NOT_HELD};
+use crate::tpm::Device;
 use crate::volume_desk::Machine;
 
 /// How long a TPM may take to make an RSA key: tens of seconds on many.
-const KEY_PATIENCE: u64 = 300_000;
+pub(super) const KEY_PATIENCE: u64 = 300_000;
 
 /// The release index's writer in the TPM: its handle and modulus, the
 /// primary that salts sessions with it, and whether it was loaded from the

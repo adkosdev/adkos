@@ -15,7 +15,7 @@ use adkos_vault::header::Secret32;
 
 use crate::chip::{Chip, MachineSecret, Pinned, Sealable, SealedBlob, WriterKey};
 use crate::own_key::{Measured, OTHER_KEYS};
-use crate::tpm::{self, PATIENCE};
+use crate::tpm::{self, Device, PATIENCE};
 use crate::volume_desk::Machine;
 
 mod counter;
@@ -25,15 +25,6 @@ mod sealing;
 mod writer;
 
 type Failure = &'static str;
-
-/// What carries commands to a TPM and brings back its answers.
-pub trait Device {
-    /// Sends `command` and waits up to `patience` milliseconds for the TPM
-    /// to finish it.
-    fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure>;
-    /// Unloads `handle`, which nothing uses any more.
-    fn flush(&mut self, handle: u32);
-}
 
 /// The TPM on `device`, and whether this boot tried to make the release index's
 /// writer persistent already, which it tries once.

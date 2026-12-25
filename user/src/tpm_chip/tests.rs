@@ -1,25 +1,30 @@
+use alloc::collections::BTreeSet;
 use core::cell::{Cell, RefCell};
 
+use adkos_secure_boot::{SecureBootKey, certificate_list};
 use adkos_tpm::Requirement;
 use adkos_vault::account::{WAIT, WRONG};
 use adkos_vault::header::SECRET;
 
 use super::*;
 use crate::refusal::NOT_HELD;
+use crate::tests::firmware::{log_of_variables, secure_boot_variables};
 use crate::tests::machine::Kernel;
 
 mod live;
 mod tape;
 
 use live::Swtpm;
-use tape::{Break, Tape, authenticated, flushes};
+use tape::{
+    Break, Command, DONE, Exchange, FAILED, Tape, authenticated, flushes, loads, read, told_apart,
+};
 
 type Tpm<'t> = TpmChip<&'t RefCell<Tape>, &'t Kernel>;
 type Outcome = Result<(), Failure>;
 /// The name of a tape, the story on it and the tape.
 type Recorded = (&'static str, fn(&World) -> Outcome, &'static str);
 
-const STORIES: [Recorded; 4] = [
+const STORIES: [Recorded; 6] = [
     ("life", a_disk_lives, include_str!("tests/life.tape")),
     (
         "refused",
@@ -36,6 +41,16 @@ const STORIES: [Recorded; 4] = [
         another_tpm_is_told_apart,
         include_str!("tests/replaced.tape"),
     ),
+    (
+        "modest",
+        a_modest_tpm_seals_with_what_it_has,
+        include_str!("tests/modest.tape"),
+    ),
+    (
+        "keys",
+        the_enrolled_key_is_read_from_the_log,
+        include_str!("tests/keys.tape"),
+    ),
 ];
 
 /// A long story, played whole but not broken answer by answer.
@@ -45,6 +60,15 @@ const GUESSES: Recorded = (
     include_str!("tests/guesses.tape"),
 );
 
+const OWNER: u32 = 0x4000_0001;
+const CREATE: u32 = 0x153;
+const ACTIVATE: u32 = 0x147;
+const TEST_PARMS: u32 = 0x18a;
+const PCR_EXTEND: u32 = 0x182;
+/// The first byte of the attributes of an index whose wrong auth values do
+/// not count.
+const NO_DA: u8 = 0x02;
+
 const MACHINE: [u8; SECRET] = [0x5a; SECRET];
 const PASSWORD: &[u8; SECRET] = &[7; SECRET];
 const WRITER: &[u8; SECRET] = &[8; SECRET];
@@ -52,6 +76,26 @@ const LOCKOUT: [u8; SECRET] = [9; SECRET];
 const FIRST: (u64, u64) = (3, 5);
 const RAISED: (u64, u64) = (4, 5);
 
+const PERSIST_WRITER: Command = (0x120, OWNER);
+const LIMIT_TRIES: Command = (0x13a, 0x4000_000a);
+/// The commands `users` can do without the answer to: the old index is
+/// undefined in case there is one, the writer serves from its blob, and a
+/// lockout that cannot be set is told.
+const DISPENSABLE: [Command; 6] = [
+    PERSIST_WRITER,
+    (0x122, OWNER),
+    LIMIT_TRIES,
+    (0x169, adkos_tpm::RELEASE),
+    (0x173, adkos_tpm::WRITER_HANDLE),
+    (0x17a, 6),
+];
+/// Refused by a TPM that makes no endorsement key, which is judged as such.
+const CREATE_ENDORSEMENT_KEY: Command = (0x131, 0x4000_000b);
+/// Refused by a TPM with no certificate for that key, which is judged too.
+const FIND_CERTIFICATE: Command = (0x169, 0x01c0_000a);
+/// Refused by a TPM with no AES-256: AES-128 serves. What follows its code
+/// is an ECC key type and AES.
+const TEST_AES_256: Command = (TEST_PARMS, 0x23_0006);
 /// What the firmware and the loader measure on a boot, by PCR.
 type Measures<'m> = &'m [(u32, &'m [u8])];
 const BOOT: [(u32, &[u8]); 3] = [
@@ -65,6 +109,8 @@ struct World {
     tape: RefCell<Tape>,
     kernel: Kernel,
     may_be_a_chip: Cell<bool>,
+    /// The banks the firmware and the loader measure into.
+    banks: Cell<&'static [Hash]>,
 }
 
 impl World {
@@ -73,6 +119,7 @@ impl World {
             tape: RefCell::new(tape),
             kernel: Kernel::default(),
             may_be_a_chip: Cell::new(false),
+            banks: Cell::new(&[Hash::Sha256, Hash::Sha384]),
         }
     }
 
@@ -91,13 +138,27 @@ impl World {
         tpm.startup()?;
         tpm.startup()?;
         for (pcr, event) in measures {
-            measure(&mut tpm, *pcr, event)?;
+            self.measure(&mut tpm, *pcr, event)?;
         }
         if let Some((keys, floor)) = release {
             let event = [keys.to_be_bytes(), floor.to_be_bytes()].concat();
-            measure(&mut tpm, adkos_tpm::RELEASE_PCR, &event)?;
+            self.measure(&mut tpm, adkos_tpm::RELEASE_PCR, &event)?;
         }
         Ok(tpm)
+    }
+
+    fn measure(&self, tpm: &mut Tpm<'_>, pcr: u32, event: &[u8]) -> Outcome {
+        let mut command = adkos_tpm::extend(self.banks.get(), event);
+        command[10..14].copy_from_slice(&pcr.to_be_bytes());
+        adkos_tpm::done(&tpm.call(&command)?).map_err(|_| "extend")
+    }
+
+    /// Has the TPM answer `instead`, a command's code and its answer, without
+    /// running that command.
+    fn answer(&self, instead: Option<(u32, Vec<u8>)>) {
+        if let Some(live) = &mut self.tape.borrow_mut().live {
+            live.instead = instead;
+        }
     }
 
     /// Nothing is left loaded in the TPM.
@@ -105,16 +166,16 @@ impl World {
         same(&self.tape.borrow().loaded.len(), &0)
     }
 
+    /// That `result` is refused for `failure`, and not for a broken answer.
+    fn refused<T>(&self, result: Result<T, Failure>, failure: Failure) -> Outcome {
+        same(&result.err(), &Some(failure))?;
+        holds(self.tape.borrow().after.is_none())
+    }
+
     fn told(&self, text: &str) -> Outcome {
         let said = self.kernel.said.borrow();
         holds(said.iter().any(|line| line.contains(text)))
     }
-}
-
-fn measure(tpm: &mut Tpm<'_>, pcr: u32, event: &[u8]) -> Outcome {
-    let mut command = adkos_tpm::extend(&[Hash::Sha256, Hash::Sha384], event);
-    command[10..14].copy_from_slice(&pcr.to_be_bytes());
-    adkos_tpm::done(&tpm.call(&command)?).map_err(|_| "extend")
 }
 
 /// That `found` is what a story expects; on a broken tape it ends there.
@@ -124,11 +185,6 @@ fn holds(found: bool) -> Outcome {
 
 fn same<T: PartialEq>(found: &T, expected: &T) -> Outcome {
     holds(found == expected)
-}
-
-/// That `result` is refused for `failure`.
-fn refused<T>(result: Result<T, Failure>, failure: Failure) -> Outcome {
-    same(&result.err(), &Some(failure))
 }
 
 /// That `result` is the machine secret.
@@ -188,9 +244,12 @@ fn a_disk_lives(world: &World) -> Outcome {
 
     let mut tpm = world.boot(&BOOT, Some(FIRST))?;
     tpm.ready(&made.sealed)?;
-    refused(tpm.release(&made.sealed, &LOCKOUT), WRONG)?;
+    let key = made.writer.blob.as_ref().ok_or("no blob")?;
+    world.refused(tpm.ready(key), "corrupt seal")?;
+    world.refused(tpm.release(key, WRITER), "corrupt seal")?;
+    world.refused(tpm.release(&made.sealed, &LOCKOUT), WRONG)?;
     released(tpm.release(&made.sealed, PASSWORD))?;
-    signs(&mut tpm, &made)?;
+    signs(world, &mut tpm, &made)?;
     let held = tpm.writer_release(&made.sealed, &made.writer.name)?;
     same(&held, &FIRST)?;
     let boot = tpm.sealable()?;
@@ -202,26 +261,26 @@ fn a_disk_lives(world: &World) -> Outcome {
     let held = tpm.writer_release(&made.sealed, &made.writer.name)?;
     same(&held, &RAISED)?;
     tpm.cap(&either.blob, PASSWORD)?;
-    refused(tpm.release(&either.blob, PASSWORD), "locked")?;
-    refused(tpm.sealable(), "pcr 15 in use")?;
+    world.refused(tpm.release(&either.blob, PASSWORD), "locked")?;
+    world.refused(tpm.sealable(), "pcr 15 in use")?;
     same(&tpm.define_counter()?, &false)?;
     same(&tpm.epoch(&made.primary)?, &counted)?;
     let next = counted.checked_add(1);
     same(&Some(tpm.advance(&made.primary)?), &next)?;
 
     let mut tpm = world.boot(&BOOT, Some(RAISED))?;
-    refused(tpm.release(&made.sealed, PASSWORD), "locked")?;
+    world.refused(tpm.release(&made.sealed, PASSWORD), "locked")?;
     released(tpm.release(&either.blob, PASSWORD))
 }
 
 /// The Secure Boot key signs to its auth value alone, from the TPM or from
 /// the header's blob.
-fn signs(tpm: &mut Tpm<'_>, made: &Made) -> Outcome {
+fn signs(world: &World, tpm: &mut Tpm<'_>, made: &Made) -> Outcome {
     let modulus = tpm.modulus(&made.writer)?;
     let named = adkos_tpm::names_signing_key(&made.writer.name, &modulus);
     holds(named)?;
     tpm.sign(&made.writer, WRITER, &[1; 32])?;
-    refused(tpm.sign(&made.writer, PASSWORD, &[1; 32]), "refused")
+    world.refused(tpm.sign(&made.writer, PASSWORD, &[1; 32]), "refused")
 }
 
 /// Boots other than the one a disk was sealed on open nothing.
@@ -237,29 +296,29 @@ fn another_boot_is_refused(world: &World) -> Outcome {
         database: &[],
         exchange_key: &[],
     };
-    refused(tpm.enrolled_key(&staged), "event log unproven")?;
+    world.refused(tpm.enrolled_key(&staged), "event log unproven")?;
 
     let mut other = BOOT;
     other[0].1 = b"another loader";
     let mut tpm = world.boot(&other, Some(FIRST))?;
     tpm.ready(&made.sealed)?;
-    refused(tpm.release(&made.sealed, PASSWORD), "locked")?;
+    world.refused(tpm.release(&made.sealed, PASSWORD), "locked")?;
     holds(tpm.boot_record(Hash::Sha384)? != record)?;
 
     let options: &[u8] = b"an option";
     let options = [&BOOT[..], &[(adkos_tpm::OPTIONS, options)]].concat();
     let mut tpm = world.boot(&options, Some(FIRST))?;
-    refused(tpm.ready(&made.sealed), "boot options")?;
-    refused(tpm.release(&made.sealed, PASSWORD), "boot options")?;
-    refused(tpm.mode(), "boot options")?;
-    refused(tpm.sealable(), "boot options")?;
+    world.refused(tpm.ready(&made.sealed), "boot options")?;
+    world.refused(tpm.release(&made.sealed, PASSWORD), "boot options")?;
+    world.refused(tpm.mode(), "boot options")?;
+    world.refused(tpm.sealable(), "boot options")?;
 
-    refused(
+    world.refused(
         world.boot(&BOOT[1..], Some(FIRST))?.sealable(),
         "boot not measured",
     )?;
     world.kernel.named.set(Some(Mode::NoIommu));
-    refused(world.boot(&BOOT, None)?.mode(), "mode not measured")
+    world.refused(world.boot(&BOOT, None)?.mode(), "mode not measured")
 }
 
 /// A TPM that may be a chip on a bus, with no manufacturer's certificate, is
@@ -269,7 +328,7 @@ fn a_chip_shows_a_certificate(world: &World) -> Outcome {
     let mut tpm = world.boot(&BOOT, None)?;
     let boot = tpm.sealable()?;
     let proved = tpm.proved_primary(boot.hash, boot.mode);
-    refused(proved, "tpm unproven")?;
+    world.refused(proved, "tpm unproven")?;
     world.told("users tpm refused chip=maybe reason=no certificate")?;
 
     world.kernel.named.set(Some(Mode::NoIommu));
@@ -284,15 +343,15 @@ fn a_chip_shows_a_certificate(world: &World) -> Outcome {
     let again = set_up(&mut tpm)?;
     holds(again.writer.name != made.writer.name)?;
     let read = tpm.writer_release(&made.sealed, &made.writer.name);
-    refused(read, NOT_HELD)?;
-    refused(
+    world.refused(read, NOT_HELD)?;
+    world.refused(
         tpm.modulus(&without_blob(&made.writer)),
         "not the release writer",
     )?;
-    signs(&mut tpm, &again)?;
+    signs(world, &mut tpm, &again)?;
 
     let mut tpm = world.boot(&measures, Some(FIRST))?;
-    signs(&mut tpm, &again)?;
+    signs(world, &mut tpm, &again)?;
     let first = tpm.modulus(&made.writer)?;
     holds(adkos_tpm::names_signing_key(&made.writer.name, &first))?;
     world.told("users secure boot key not persistent reason=not the release writer")?;
@@ -305,10 +364,10 @@ fn guesses_end_in_a_lockout(world: &World) -> Outcome {
     let made = set_up(&mut world.boot(&BOOT, None)?)?;
     let mut tpm = world.boot(&BOOT, Some(FIRST))?;
     for _ in 0..lockout::MAX_TRIES {
-        refused(tpm.release(&made.sealed, WRITER), WRONG)?;
+        world.refused(tpm.release(&made.sealed, WRITER), WRONG)?;
     }
-    refused(tpm.release(&made.sealed, WRITER), WAIT)?;
-    refused(tpm.release(&made.sealed, PASSWORD), WAIT)
+    world.refused(tpm.release(&made.sealed, WRITER), WAIT)?;
+    world.refused(tpm.release(&made.sealed, PASSWORD), WAIT)
 }
 
 /// The writer of `key`'s name without its blob.
@@ -329,47 +388,115 @@ fn another_tpm_is_told_apart(world: &World) -> Outcome {
     }
     let mut tpm = world.boot(&BOOT, Some(FIRST))?;
     let changed = "tpm key changed";
-    refused(tpm.ready(&made.sealed), changed)?;
-    refused(tpm.release(&made.sealed, PASSWORD), changed)?;
+    world.refused(tpm.ready(&made.sealed), changed)?;
+    world.refused(tpm.release(&made.sealed, PASSWORD), changed)?;
     let lockout = Secret::new(LOCKOUT);
-    refused(tpm.set_lockout_auth(&made.sealed, &lockout), changed)?;
-    refused(tpm.modulus(&made.writer), changed)?;
+    world.refused(tpm.set_lockout_auth(&made.sealed, &lockout), changed)?;
+    world.refused(tpm.modulus(&made.writer), changed)?;
     let read = tpm.writer_release(&made.sealed, &made.writer.name);
-    refused(read, NOT_HELD)?;
-    refused(tpm.epoch(&made.primary), "counter replaced")?;
+    world.refused(read, NOT_HELD)?;
+    world.refused(tpm.epoch(&made.primary), "counter replaced")?;
 
     let own = set_up(&mut tpm)?;
-    refused(tpm.writer_release(&own.sealed, &made.writer.name), NOT_HELD)?;
+    world.refused(tpm.writer_release(&own.sealed, &made.writer.name), NOT_HELD)?;
     same(&tpm.define_counter()?, &true)?;
     same(&tpm.define_counter()?, &true)?;
-    refused(tpm.epoch(&own.primary), "counter unreadable")?;
-    refused(tpm.epoch(&made.primary), changed)
+    world.refused(tpm.epoch(&own.primary), "counter unreadable")?;
+    world.refused(tpm.epoch(&made.primary), changed)
 }
 
-/// Plays a `story` again, with one answer `broken`.
-fn play((_, story, tape): Recorded, broken: Option<(usize, Break)>) -> (Outcome, World) {
-    let world = World::new(Tape::read(tape, broken));
+/// A TPM the loader measured to in SHA-256 alone and with no AES-256 seals
+/// with those. One that did not close the seal at the cap is told, and so is
+/// an index that someone else defined where the counter goes.
+fn a_modest_tpm_seals_with_what_it_has(world: &World) -> Outcome {
+    world.banks.set(&[Hash::Sha256]);
+    let mut tpm = world.boot(&BOOT, None)?;
+    world.answer(Some((TEST_PARMS, FAILED.to_vec())));
+    let made = set_up(&mut tpm)?;
+    world.told("users sealed bank=sha256 aes=128")?;
+
+    let mut tpm = world.boot(&BOOT, Some(FIRST))?;
+    released(tpm.release(&made.sealed, PASSWORD))?;
+    world.answer(Some((PCR_EXTEND, DONE.to_vec())));
+    world.refused(tpm.cap(&made.sealed, PASSWORD), "not capped")?;
+
+    let mut foreign = adkos_tpm::define_counter();
+    let attributes = foreign.len().checked_sub(8).ok_or("no attributes")?;
+    foreign[attributes] ^= NO_DA;
+    adkos_tpm::done(&tpm.call(&foreign)?).map_err(|_| "define")?;
+    same(&tpm.define_counter()?, &true)?;
+    world.refused(tpm.epoch(&made.primary), "counter replaced")?;
+    world.refused(tpm.advance(&made.primary), "counter replaced")
+}
+
+/// The Secure Boot key in use is the one of the event log this TPM vouches
+/// for, and only under the keys that were staged.
+fn the_enrolled_key_is_read_from_the_log(world: &World) -> Outcome {
+    const KEY: [u8; MODULUS] = [0xab; MODULUS];
+    let certificate = SecureBootKey::new(KEY).certificate(&[0x5a; MODULUS]);
+    let keys = certificate_list(&certificate).ok_or("no list")?;
+    let variables = secure_boot_variables(&keys);
+    world.kernel.log.replace(log_of_variables(&variables));
+    let secure_boot = variables
+        .iter()
+        .map(|data| (adkos_tpm::SECURE_BOOT, &data[..]));
+    let measures: Vec<_> = [BOOT[0], BOOT[2]].into_iter().chain(secure_boot).collect();
+
+    let mut tpm = world.boot(&measures, None)?;
+    let mut staged = measured::StagedKeys {
+        database: &keys,
+        exchange_key: &keys,
+    };
+    same(&tpm.enrolled_key(&staged)?, &KEY)?;
+    staged.database = &[];
+    world.refused(tpm.enrolled_key(&staged), OTHER_KEYS)
+}
+
+/// Plays a `story` again from `exchanges`, with one answer `broken`.
+fn play(
+    story: fn(&World) -> Outcome,
+    exchanges: &[Exchange],
+    broken: Option<(usize, Break)>,
+) -> (Outcome, World) {
+    let world = World::new(Tape::new(exchanges.to_vec(), broken));
     (story(&world), world)
 }
 
-/// Breaks in turn, as `how` says, each answer of `story` that `picked` picks,
-/// and answers how it ended each time: whatever goes wrong, all it had loaded
-/// is flushed.
-fn break_each(story: Recorded, how: Break, picked: fn(&[u8], &[u8]) -> bool) -> Vec<Outcome> {
-    let exchanges = Tape::read(story.2, None).exchanges;
-    let chosen = |(at, (command, answer)): (usize, &(Vec<u8>, Vec<u8>))| {
-        picked(command, answer).then_some(at)
-    };
-    exchanges
-        .iter()
-        .enumerate()
-        .filter_map(chosen)
-        .map(|at| {
-            let (outcome, world) = play(story, Some((at, how)));
-            assert_eq!(world.off(), Ok(()), "{} {at} {how:?}", story.0);
-            outcome
-        })
-        .collect()
+/// How a story ended once the answer to a command was broken.
+struct Broken {
+    command: Command,
+    outcome: Outcome,
+    world: World,
+}
+
+impl Broken {
+    /// Whether the TPM was asked for more after the broken answer, or the
+    /// story ended as if it was whole.
+    fn went_on(&self) -> bool {
+        self.outcome.is_ok() || self.world.tape.borrow().after != Some(Vec::new())
+    }
+}
+
+/// Breaks in turn, as `how` does, each answer of the stories that
+/// `picked` picks: however a story ends, all it had loaded is flushed.
+fn break_each(how: Break, picked: fn(&[u8], &[u8]) -> bool) -> Vec<Broken> {
+    let mut all = Vec::new();
+    for (name, story, tape) in STORIES {
+        let exchanges = read(tape);
+        for (at, (command, answer)) in exchanges.iter().enumerate() {
+            if !picked(command, answer) {
+                continue;
+            }
+            let (outcome, world) = play(story, &exchanges, Some((at, how)));
+            assert_eq!(world.off(), Ok(()), "{name} {at} {how:?}");
+            all.push(Broken {
+                command: told_apart(command),
+                outcome,
+                world,
+            });
+        }
+    }
+    all
 }
 
 #[test]
@@ -384,37 +511,81 @@ fn the_tpm_takes_max_tries_wrong_secrets_and_no_more() {
     ends_as_recorded(GUESSES);
 }
 
-fn ends_as_recorded(story: Recorded) {
-    let (outcome, world) = play(story, None);
-    assert_eq!(outcome, Ok(()), "{}", story.0);
+fn ends_as_recorded((name, story, tape): Recorded) {
+    let (outcome, world) = play(story, &read(tape), None);
+    assert_eq!(outcome, Ok(()), "{name}");
     assert!(world.tape.borrow().ended());
-    assert_eq!(world.off(), Ok(()), "{}", story.0);
+    assert_eq!(world.off(), Ok(()), "{name}");
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
-fn an_answer_with_another_hmac_ends_every_story() {
-    for story in STORIES {
-        let ends = break_each(story, Break::Forged, authenticated);
+fn an_answer_with_another_hmac_ends_what_asked_for_it() {
+    let ends = break_each(Break::Forged, authenticated);
+    assert!(!ends.is_empty());
+    for end in ends {
+        assert!(!end.went_on(), "{:x?} {:?}", end.command, end.outcome);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
+fn a_command_with_no_answer_ends_all_but_what_can_do_without() {
+    let ends = break_each(Break::Gone, |command, _| !flushes(command));
+    assert_eq!(outlived(&ends), DISPENSABLE.into());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
+fn a_command_that_fails_ends_all_but_what_can_do_without() {
+    let ends = break_each(Break::Failed, |command, _| !flushes(command));
+    let more = [CREATE_ENDORSEMENT_KEY, FIND_CERTIFICATE, TEST_AES_256];
+    let expected = DISPENSABLE.into_iter().chain(more).collect();
+    assert_eq!(outlived(&ends), expected);
+    for (command, told) in [
+        (PERSIST_WRITER, "users secure boot key not persistent"),
+        (LIMIT_TRIES, "users lockout open"),
+    ] {
+        let mut broken = ends.iter().filter(|end| end.command == command);
+        assert!(broken.all(|end| end.world.told(told) == Ok(())), "{told}");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
+fn an_answer_cut_after_its_handle_leaves_nothing_loaded() {
+    let ends = break_each(Break::Cut, |command, answer| {
+        loads(command) && adkos_tpm::done(answer).is_ok()
+    });
+    assert!(!ends.is_empty());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
+fn a_tpm_that_does_not_open_the_credential_is_not_genuine() {
+    for how in [Break::OtherCredential, Break::Failed] {
+        let ends = break_each(how, |command, _| told_apart(command).0 == ACTIVATE);
         assert!(!ends.is_empty());
-        assert!(ends.iter().all(Result::is_err), "{}: {ends:?}", story.0);
+        for end in ends {
+            assert_eq!(end.outcome, Err("tpm not genuine"));
+            assert!(!end.went_on());
+        }
     }
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
-fn a_tpm_that_fails_a_command_is_left_with_nothing_loaded() {
-    for story in STORIES {
-        break_each(story, Break::Failed, |command, _| !flushes(command));
-    }
+fn only_the_key_is_waited_for_longer() {
+    let (_, story, tape) = STORIES[0];
+    let (_, world) = play(story, &read(tape), None);
+    let patient = &world.tape.borrow().patient;
+    assert_eq!(patient[..], [(CREATE, writer::KEY_PATIENCE)]);
 }
 
-#[test]
-#[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
-fn a_tpm_that_answers_nothing_once_is_left_with_nothing_loaded() {
-    for story in STORIES {
-        break_each(story, Break::Gone, |command, _| !flushes(command));
-    }
+/// The commands some story went on after.
+fn outlived(ends: &[Broken]) -> BTreeSet<Command> {
+    let outlived = ends.iter().filter(|end| end.went_on());
+    outlived.map(|end| end.command).collect()
 }
 
 /// Records every tape again from swtpm. The commands on them change with the

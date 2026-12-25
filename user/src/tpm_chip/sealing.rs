@@ -10,9 +10,9 @@ use adkos_tpm::{Format, Hash};
 use adkos_vault::account::{WAIT, WRONG};
 use adkos_vault::header::SECRET;
 
-use super::{Device, Failure, SessionKind, TpmChip};
+use super::{Failure, SessionKind, TpmChip};
 use crate::chip::{MachineSecret, Pinned, Sealable, SealedBlob};
-use crate::tpm::PATIENCE;
+use crate::tpm::{Device, PATIENCE};
 use crate::volume_desk::Machine;
 
 const RELEASED: &[u8] = b"adkos users released the machine secret";

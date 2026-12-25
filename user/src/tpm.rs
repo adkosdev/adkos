@@ -13,7 +13,6 @@ use adkos_gpt::installed::Mode;
 use adkos_tpm::genuine::{self, Checks, Proof, Refusal};
 use adkos_tpm::{Hash, certificate, manufacturers};
 
-use crate::tpm_chip::Device;
 use crate::{MAX_MESSAGE, Patience, Registers, sleep};
 
 /// Milliseconds a TPM may take to answer an ordinary command.
@@ -336,6 +335,15 @@ impl Tpm {
         self.0.write_byte(STATUS, READY);
         Ok(response)
     }
+}
+
+/// What carries commands to a TPM and brings back its answers.
+pub trait Device {
+    /// Sends `command` and waits up to `patience` milliseconds for the TPM
+    /// to finish it.
+    fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure>;
+    /// Unloads `handle`, which nothing uses any more.
+    fn flush(&mut self, handle: u32);
 }
 
 impl Device for Tpm {

@@ -8,9 +8,9 @@ use alloc::vec::Vec;
 use adkos_gpt::installed::Mode;
 use adkos_tpm::{Hash, endorsement, genuine, manufacturers};
 
-use super::{Device, Failure, TpmChip};
+use super::{Failure, TpmChip};
 use crate::chip::Pinned;
-use crate::tpm;
+use crate::tpm::{self, Device};
 use crate::volume_desk::Machine;
 
 /// The TPM did not give back a credential made for its endorsement key and

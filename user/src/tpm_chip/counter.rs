@@ -4,8 +4,9 @@
 
 use adkos_tpm::Hash;
 
-use super::{Device, Failure, SessionKind, TpmChip};
+use super::{Failure, SessionKind, TpmChip};
 use crate::chip::Pinned;
+use crate::tpm::Device;
 use crate::volume_desk::Machine;
 
 impl<D: Device, S: Machine> TpmChip<D, S> {

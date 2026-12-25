@@ -30,6 +30,8 @@ pub struct Kernel {
     pub named: Cell<Option<Mode>>,
     /// The bytes of the staging partition.
     pub staging: RefCell<Vec<u8>>,
+    /// The event log the firmware left.
+    pub log: RefCell<Vec<u8>>,
     drawn: Cell<u64>,
     channels: Cell<u64>,
     pub said: RefCell<Vec<String>>,
@@ -37,12 +39,14 @@ pub struct Kernel {
 
 impl Default for Kernel {
     fn default() -> Self {
+        let hash = adkos_secure_boot::authenticode_sha256(&firmware::loader()).unwrap();
         Self {
             now: Cell::new(1_000_000),
             enforced: Cell::new(Some((3, 5))),
             secure_boot: Cell::new(Some(1)),
             named: Cell::new(Some(Mode::Strict)),
             staging: RefCell::new(vec![0; 1 << 20]),
+            log: RefCell::new(firmware::log_of(&hash)),
             drawn: Cell::new(0),
             channels: Cell::new(10),
             said: RefCell::default(),
@@ -80,8 +84,7 @@ impl Boot for &Kernel {
     }
 
     fn event_log(&self) -> Result<Vec<u8>, Failure> {
-        let hash = adkos_secure_boot::authenticode_sha256(&firmware::loader()).unwrap();
-        Ok(firmware::log_of(&hash))
+        Ok(self.log.borrow().clone())
     }
 
     fn sectors(&self) -> Option<u64> {

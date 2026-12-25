@@ -23,18 +23,24 @@ pub(super) struct Swtpm {
     state: PathBuf,
     child: Child,
     stream: TcpStream,
+    /// The code of a command it does not run, and what it answers to it.
+    pub(super) instead: Option<(u32, Vec<u8>)>,
 }
 
 impl Swtpm {
     /// A new TPM, on, with its state in a directory of its own.
     pub(super) fn new() -> Self {
         let state = std::env::temp_dir().join("adkos-tape");
-        std::fs::create_dir_all(&state).unwrap();
+        if state.exists() {
+            std::fs::remove_dir_all(&state).unwrap();
+        }
+        std::fs::create_dir(&state).unwrap();
         let (child, stream) = start(&state);
         Self {
             state,
             child,
             stream,
+            instead: None,
         }
     }
 
@@ -59,6 +65,11 @@ impl Swtpm {
 
     /// Sends `command` until the TPM runs it, as the transport does.
     pub(super) fn call(&mut self, command: &[u8]) -> Vec<u8> {
+        if let Some((code, answer)) = &self.instead
+            && *code == super::tape::code(command)
+        {
+            return answer.clone();
+        }
         loop {
             let answer = self.send(command);
             if adkos_tpm::done(&answer) != Err(adkos_tpm::RETRY) {

@@ -6,7 +6,8 @@
 use adkos_tpm::Hash;
 use adkos_vault::header::Secret32;
 
-use super::{Device, Failure, SessionKind, TpmChip};
+use super::{Failure, SessionKind, TpmChip};
+use crate::tpm::Device;
 use crate::volume_desk::{Machine, report_lockout};
 
 /// Wrong auth values the TPM takes before it refuses: enough for typing
