@@ -752,7 +752,7 @@ impl Tpm {
     /// Makes the TPM count wrong auth values: [`MAX_TRIES`] before it
     /// refuses, one forgiven every [`FORGIVE_AFTER`] seconds. A TPM whose
     /// lockout hierarchy has an auth value is left as it is; one without is
-    /// given the value the volume header keeps (see [`lockout`]).
+    /// given the value the volume header keeps.
     fn limit_attempts(&mut self) -> Result<(), Failure> {
         if self.lockout_owned()? {
             return Ok(());
