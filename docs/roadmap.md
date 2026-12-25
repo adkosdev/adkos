@@ -86,8 +86,8 @@ Critical debt is closed before anything else is built.
    VERW against MDS and TSA, with an AMD microcode check; system call numbers
    and handle indices masked against Spectre v1; SMT siblings kept offline;
    bus mastering off from the kernel's first step on every endpoint but the
-   AMD IOMMU, USB controllers and a display showing the boot framebuffer, and
-   then only for a claimed device inside a DMA domain; every unit blocking DMA
+   AMD IOMMU, OHCI and UHCI controllers and a display showing the boot framebuffer, and
+   then only for a claimed device inside a DMA domain once its driver takes DMA memory; every unit blocking DMA
    from boot; ATS never enabled; frames of a domain that could not
    be cleared kept out of use; devices that may reach each other without the
    IOMMU grouped, with DMA for only one of them; interrupt remapping when

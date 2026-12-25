@@ -77,6 +77,16 @@ pub const FILES: [Step; 9] = [
     replacing("... > <file> [--append]", "saves what ls or get shows"),
 ];
 
+/// The steps on the files of the user unlocked.
+pub const HOME: [Step; 3] = [
+    step("get ~/<name>", "shows its text", Level::Normal),
+    replacing(
+        "set ~/<name> text=<text> [--keep]",
+        "writes its text; --keep seals it in the after first unlock class",
+    ),
+    step("rm ~/<name>", "erases it", Level::Destructive),
+];
+
 /// The steps on `user`.
 pub const USERS: [Step; 7] = [
     step(
@@ -147,7 +157,7 @@ pub const QUERIES: [Step; 3] = [
 
 /// The lines that keep their first spelling until their kinds move onto
 /// the grammar.
-pub const OTHERS: [Step; 9] = [
+pub const OTHERS: [Step; 5] = [
     step(
         "run <program> [number] [memory <MiB>] [with <path>]",
         "starts a program from the boot archive or a signed one; Ctrl+C stops it",
@@ -169,32 +179,13 @@ pub const OTHERS: [Step; 9] = [
         "replaces the DNS server",
         Level::Normal,
     ),
-    step(
-        "get /user/<name>/<item>",
-        "shows an item of the user unlocked",
-        Level::Normal,
-    ),
-    step(
-        "set [--keep] /user/<name>/<item> <text>",
-        "writes an item; asks before replacing one",
-        Level::Destructive,
-    ),
-    step(
-        "rm /user/<name>/<item>",
-        "erases an item; asks first",
-        Level::Destructive,
-    ),
-    step(
-        "do /user/<name> <action>",
-        "the first spelling of the lines on user",
-        Level::Normal,
-    ),
 ];
 
 /// The forms of the steps whose line holds `part`, as `help` lists them.
 pub fn forms(part: &str) -> impl Iterator<Item = &'static str> + '_ {
     FILES
         .iter()
+        .chain(&HOME)
         .chain(&USERS)
         .chain(&DISKS)
         .chain(&QUERIES)
@@ -269,6 +260,8 @@ impl Display for Help {
             Self::All => {
                 f.write_str("files, named by a path:\n")?;
                 write_steps(&FILES, f)?;
+                f.write_str("files of the user unlocked, sealed with their key:\n")?;
+                write_steps(&HOME, f)?;
                 f.write_str("proc, sys and dev, the kernel's records:\n")?;
                 write_steps(&QUERIES, f)?;
                 f.write_str("lines in their first spelling, for now:\n")?;

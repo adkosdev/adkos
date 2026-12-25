@@ -6,11 +6,13 @@
 //! whole paths from the root, without `.`, `..` or empty parts, from any
 //! current directory, and a pattern acts only on entries of its own
 //! directory, whatever names the files service lists. A line on a user
-//! shows at most its first two words, a plain name and one known word.
+//! shows at most its first two words, a plain name and one known word. A line
+//! that writes a file below `~` shows at most its first word and that file,
+//! and one that runs names a plain file.
 #![no_main]
 
 use adkos_shell::files::{self, MAX_PATH, Place};
-use adkos_shell::{grammar::Line, help, system, units, users};
+use adkos_shell::{grammar::Line, help, home, system, units, users};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -35,7 +37,17 @@ fuzz_target!(|data: &[u8]| {
             let _ = refused.to_string();
         }
     }
-    let _ = users::old_form(text).map(|instead| instead.to_string());
+    if home::hides(text) {
+        let mut shown = String::new();
+        let _ = home::write_shown(text, &mut shown);
+        let path = shown.split_once(' ').map_or(shown.as_str(), |(_, path)| path);
+        assert!(path == "~" || home::item(path).is_some(), "{text:?} showed {shown:?}");
+    }
+    match home::ask(text) {
+        Some(Ok(asked)) => assert!(users::is_plain(asked.item), "{text:?} names {asked:?}"),
+        Some(Err(refused)) => _ = refused.to_string(),
+        None => {}
+    }
     let here = Place::root().join(text).unwrap_or_default();
     assert_whole(here.as_str(), text);
     if let Some(instead) = system::old_form(text) {
