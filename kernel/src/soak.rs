@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use adkos_bootinfo::PAGE_SIZE;
 
-use crate::{Platform, UserCheckError, check_stress, check_user};
+use crate::{Platform, UserCheckError, check_user, stress};
 
 /// The most minutes a long test may run: three days.
 pub(crate) const MOST_MINUTES: u64 = 3 * 24 * 60;
@@ -132,7 +132,7 @@ fn run(
     while rounds < PARTS || platform.milliseconds().saturating_sub(start) < duration {
         rounds = rounds.saturating_add(1);
         check_user(platform, initrd, timeout, 0)
-            .and_then(|_| check_stress(platform, initrd, timeout, true))
+            .and_then(|_| stress::check(platform, initrd, timeout, true))
             .map_err(|error| SoakError::Failed {
                 round: rounds,
                 error,

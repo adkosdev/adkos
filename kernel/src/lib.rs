@@ -20,6 +20,7 @@ pub mod random;
 mod shares;
 mod soak;
 pub mod speculation;
+mod stress;
 mod supervisor;
 mod terminal;
 pub mod topology;
@@ -335,7 +336,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
             log_lock_cycles(platform, "user-mode")?;
             let asked = options.clone().any(|option| option == STRESS_OPTION);
             if selftest || (asked && testing(mode)) {
-                let stress = check_stress(platform, boot.initrd, deadline, false)
+                let stress = stress::check(platform, boot.initrd, deadline, false)
                     .map(|count| format!("processes={count}"));
                 report(platform, "stress", stress)?;
                 stage.done(platform, "stress")?;
@@ -696,28 +697,16 @@ const PROCESSES: &[(u32, &str, u64, Expected)] = &[
         Expected::Fault("general-protection", 0, None),
     ),
 ];
-/// The boot option that runs [`check_stress`] while [`testing`]; the boot
+/// The boot option that runs [`stress::check`] while [`testing`]; the boot
 /// scenarios set it.
 const STRESS_OPTION: &str = "stress";
-/// The boot option that runs every check, [`check_stress`] among them, keeps
+/// The boot option that runs every check, [`stress::check`] among them, keeps
 /// the boot log and starts `selftest`, which shows the results.
 const SELFTEST_OPTION: &str = "selftest";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a
 /// network card, in an image built for the boot scenarios
 /// ([`serves_echo`]); they set it to test the network.
 const ECHO_OPTION: &str = "echo";
-/// More processes than a four-CPU machine has CPUs, so that they migrate.
-const STRESS: &[(u32, &str, u64, Expected)] = &[
-    (20, "stress", 20, Expected::Exit),
-    (21, "stress", 21, Expected::Exit),
-    (22, "stress", 22, Expected::Exit),
-    (23, "stress", 23, Expected::Exit),
-    (24, "stress", 24, Expected::Exit),
-    (25, "stress", 25, Expected::Exit),
-];
-/// Set in the argument of `stress`, above its seed, to have it first take all
-/// the memory it may have and give it back.
-const GREEDY: u64 = 1 << 32;
 const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
 const SERVICE: process::Quota = process::Quota {
@@ -1689,32 +1678,6 @@ fn check_user(
     distinct
         .then_some(runs.len())
         .ok_or(UserCheckError::SameLayout)
-}
-
-/// Runs the `stress` processes, which make system calls in a loop and check
-/// their own state while the timer preempts them and moves them between CPUs,
-/// and first, when `greedy`, take all the memory they may have.
-fn check_stress(
-    platform: &mut impl Platform,
-    initrd: &'static [u8],
-    timeout: u64,
-    greedy: bool,
-) -> Result<usize, UserCheckError> {
-    let images = images(initrd, STRESS)?;
-    let ids: Vec<u32> = STRESS.iter().map(|&(id, ..)| id).collect();
-    let free = platform.free_frames();
-    platform.system(&mut |system| {
-        for &id in &ids {
-            shares::create(system, free, &ids, id);
-            system.watch(id);
-        }
-    });
-    let greed = if greedy { GREEDY } else { 0 };
-    let processes: Vec<_> = STRESS
-        .iter()
-        .map(|&(id, name, seed, expected)| (id, name, seed | greed, expected))
-        .collect();
-    run_user(platform, &processes, images, timeout).map(|runs| runs.len())
 }
 
 fn images(
@@ -2897,16 +2860,19 @@ mod tests {
     #[test]
     fn stress_check_detects_a_failed_process_and_a_missing_program() {
         let mut platform = FakePlatform::new();
-        assert_eq!(check_stress(&mut platform, initrd(), 10, false).unwrap(), 6);
+        assert_eq!(
+            stress::check(&mut platform, initrd(), 10, false).unwrap(),
+            6
+        );
         assert_eq!(platform.launched[0], (20, 20));
         platform.user_flaw = Some(UserFlaw::Wrong(22));
         assert!(matches!(
-            check_stress(&mut platform, initrd(), 10, false),
+            stress::check(&mut platform, initrd(), 10, false),
             Err(UserCheckError::Unexpected(22, Some(UserOutcome::Exited(1))))
         ));
         let missing = keep(adkos_initrd::archive(&[("hello", b"x")]).unwrap());
         assert!(matches!(
-            check_stress(&mut FakePlatform::new(), missing, 10, false),
+            stress::check(&mut FakePlatform::new(), missing, 10, false),
             Err(UserCheckError::MissingProgram("stress"))
         ));
     }
@@ -2918,7 +2884,7 @@ mod tests {
         let line = "adkos: check long ok minutes=1 rounds=240 heap-grown=0 KiB\n";
         assert!(platform.console.contains(line), "{}", platform.console);
         assert_eq!(platform.log_kept, [false, true]);
-        let greedy = |&&(id, argument): &&(u32, u64)| (id, argument) == (20, GREEDY + 20);
+        let greedy = |&&(id, argument): &&(u32, u64)| (id, argument) == (20, stress::GREEDY + 20);
         assert_eq!(platform.launched.iter().filter(greedy).count(), 240);
         assert!(!platform.console.contains("unknown boot option"));
 
@@ -3466,7 +3432,7 @@ mod tests {
 
     #[test]
     fn usb_ids_take_no_other_fixed_id_or_a_launched_one() {
-        let fixed = PROCESSES.iter().chain(STRESS).map(|entry| entry.0);
+        let fixed = PROCESSES.iter().chain(stress::STRESS).map(|entry| entry.0);
         let services = [DISPLAY, INPUT, SHELL, FILES, NET, ECHO, USERS, SELFTEST];
         let mut taken: Vec<u32> = fixed.chain(services).collect();
         taken.extend((BLOCK..).take(MAX_BLOCKS));
