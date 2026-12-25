@@ -1,0 +1,105 @@
+//! The loop in which `users` answers the shell and the open sessions.
+//!
+//! Attack: `mutants user/src/volume_desk/serving.rs`
+
+use alloc::vec::Vec;
+
+use adkos_protocols::account::Request;
+use zeroize::Zeroize;
+
+use super::{Failure, Machine, Storage, VolumeDesk};
+use crate::account_answers::{Answer, answer_message};
+use crate::chip::Chip;
+use crate::client::Client;
+use crate::{Error, MAX_MESSAGE, protocol, then_wiped};
+
+/// The channels requests come on.
+pub trait Channels {
+    /// One of them, which takes the answers.
+    type Channel: Client;
+    fn channel(&self, handle: u64) -> Self::Channel;
+    /// Waits until one of `channels` holds a message or is closed, and says
+    /// which.
+    fn ready(&self, channels: &[u64]) -> Result<usize, Error>;
+    /// The next message on `channel`, with the handle it carried.
+    fn receive<'b>(
+        &self,
+        channel: u64,
+        buffer: &'b mut [u8; MAX_MESSAGE],
+    ) -> Result<(adkos_wire::Header, &'b [u8], Option<u64>), Error>;
+}
+
+impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
+    /// Serves the channel of the `shell` and every open session until the
+    /// shell's fails. A session whose peer closed it ends, which locks its
+    /// account. The buffer is wiped after each message, which may carry a
+    /// password or an item's text, and so is the stack that answering it
+    /// used, where keys were moved and hashed.
+    pub fn serve(&mut self, channels: &impl Channels, shell: u64) {
+        let mut buffer = [0; MAX_MESSAGE];
+        let mut wire = protocol::Session::default();
+        loop {
+            let sessions = self.desk.sessions().iter().map(|session| session.channel);
+            let open: Vec<_> = core::iter::once(shell).chain(sessions).collect();
+            let Ok(ready) = channels.ready(&open) else {
+                return;
+            };
+            let served = then_wiped(|| match ready.checked_sub(1) {
+                None => {
+                    let serve = |desk: &mut Self, request: &Request<'_>| desk.handle(request);
+                    self.serve_one(channels, shell, (&mut wire, &mut buffer), serve)
+                }
+                Some(session) => {
+                    self.serve_session(channels, session, &mut buffer);
+                    Ok(())
+                }
+            });
+            buffer.zeroize();
+            if served.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Answers one message of the open session `at`, or ends it when its
+    /// channel failed.
+    fn serve_session(
+        &mut self,
+        channels: &impl Channels,
+        at: usize,
+        buffer: &mut [u8; MAX_MESSAGE],
+    ) {
+        let Some(session) = self.desk.sessions().get(at) else {
+            return;
+        };
+        let (channel, name, mut wire) = (session.channel, session.name.clone(), session.wire);
+        let served = self.serve_one(channels, channel, (&mut wire, buffer), |desk, request| {
+            desk.handle_session(&name, request)
+        });
+        if served.is_ok() {
+            self.desk.agree(channel, wire);
+        } else {
+            self.desk.end_session(channel);
+        }
+    }
+
+    /// Answers one message on `channel` with what `serve` answers it; an
+    /// error means the channel failed. No request carries a handle, so one
+    /// that does has it closed.
+    fn serve_one(
+        &mut self,
+        channels: &impl Channels,
+        channel: u64,
+        (wire, buffer): (&mut protocol::Session, &mut [u8; MAX_MESSAGE]),
+        serve: impl FnOnce(&mut Self, &Request<'_>) -> Result<Answer, Failure>,
+    ) -> Result<(), Error> {
+        let (header, body, handle) = channels.receive(channel, buffer)?;
+        let client = channels.channel(channel);
+        if let Some(handle) = handle {
+            client.release(handle);
+        }
+        answer_message(&client, wire, (&header, body), |request| {
+            serve(self, request)
+        })
+    }
+}

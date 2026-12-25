@@ -32,9 +32,11 @@ mod lockout;
 mod release;
 mod secret;
 mod secure_boot;
+mod serving;
 
 pub use lockout::report as report_lockout;
 use secret::counter_for_reseal;
+pub use serving::Channels;
 
 const ROOT: &str = records::ROOT;
 /// The rule a disk password is accepted under, as its slot records it:

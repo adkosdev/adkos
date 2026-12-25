@@ -1,3 +1,4 @@
+mod serving;
 mod world;
 
 use adkos_vault::attempts;
