@@ -19,7 +19,7 @@ use adkos_console::{Ahead, Editor, MAX_LINE, STOP, printable};
 use adkos_crypto::Secret;
 use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
-use adkos_wire::{self as wire, Bytes, Text, status};
+use adkos_wire::{self as wire, Bytes, Text};
 
 use adkos_shell::danger::Care;
 use adkos_shell::files::{self, Place};
@@ -34,6 +34,7 @@ use adkos_shell::{
 };
 use adkos_user::account_steps::{Unlocked, Users};
 use adkos_user::install_steps::{self, Installer};
+use adkos_user::lending::{Lender, Lent};
 use adkos_user::prompt::{self, confirmed};
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
@@ -187,7 +188,6 @@ fn run(
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
-    let user_session = unlocked.of_grant(launched.grant);
     let mut text = Line::<20>::new();
     text.add(format_args!("{}", launched.argument));
     let Ok(output) = duplicate(CONSOLE, rights::ALL) else {
@@ -212,7 +212,11 @@ fn run(
             return writeln!(console, "error: {why}");
         }
     };
-    let mut sessions = Sessions::default();
+    let mut lent = Lent::new(
+        Child(child.channel),
+        launched.grant,
+        unlocked.of_grant(launched.grant),
+    );
     let mut stopped = false;
     let ended = loop {
         match wait_any(&[child.process, INPUT, child.channel], FOREVER) {
@@ -222,12 +226,7 @@ fn run(
                 stopped =
                     (console.ahead.expose_mut().stops(key) && child.kill().is_ok()) || stopped;
             }
-            Ok(_) => serve_child(
-                child.channel,
-                (launched.grant, user_session),
-                &mut sessions,
-                reply,
-            ),
+            Ok(_) => serve_child(child.channel, &mut lent, reply),
             Err(error) => break Err(error),
         }
     };
@@ -243,63 +242,53 @@ fn run(
     }
 }
 
-/// What the child agreed to speak with each service the shell lends it.
-#[derive(Default)]
-struct Sessions {
-    files: protocol::Session,
-    sockets: protocol::Session,
-}
-
-/// Answers the request waiting on the `child`'s channel, with no more than
-/// its `grant` allows.
-fn serve_child(
-    child: u64,
-    (grant, user_session): (Option<&str>, Option<u64>),
-    sessions: &mut Sessions,
-    reply: &mut [u8; MAX_MESSAGE],
-) {
+/// Answers the request waiting on the `child`'s channel.
+fn serve_child(child: u64, lent: &mut Lent<'_, Child>, reply: &mut [u8; MAX_MESSAGE]) {
     let Ok((len, moved)) = receive(child, reply) else {
         sleep(1);
         return;
     };
-    let request = reply
-        .get(..len)
-        .and_then(|message| wire::Header::decode(message).ok())
-        .filter(|(header, _)| header.kind == wire::Kind::Request);
-    let carried =
-        moved.filter(|_| matches!(request, Some((header, _)) if header.protocol == file::PROTOCOL));
-    if let Some(moved) = moved.filter(|_| carried.is_none()) {
-        release(moved);
-    }
-    let Some((header, body)) = request else {
-        return;
-    };
-    let copy = Secret::new(Vec::from(body));
+    let message = Secret::new(Vec::from(reply.get(..len).unwrap_or_default()));
     reply.zeroize();
-    let body = copy.expose().as_slice();
-    let (session, levels) = match header.protocol {
-        file::PROTOCOL => (
-            &mut sessions.files,
-            protocol::Speaks::levels(file::SINCE, file::SINCE),
-        ),
-        socket::PROTOCOL => (
-            &mut sessions.sockets,
-            protocol::Speaks::levels(socket::SINCE, socket::SINCE),
-        ),
-        _ => return,
-    };
-    let accepted = protocol::accept(child, session, &header, body, levels);
-    let Ok(Some(level)) = accepted else {
-        if let Some(moved) = carried {
-            release(moved);
-        }
-        return;
-    };
-    if header.protocol == file::PROTOCOL {
-        let lent = (grant, user_session);
-        granted(child, lent, &header, (body, level, carried));
-    } else {
-        lend(child, grant, &header, (body, level));
+    lent.serve(message.expose(), moved);
+}
+
+/// The channel of a program the shell runs, and the services it lends it.
+struct Child(u64);
+
+impl Lender for Child {
+    fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
+        send(self.0, message, handle).map(drop)
+    }
+
+    fn account<'b, T: wire::Wire<'b>>(
+        &self,
+        session: u64,
+        request: &accounts::Request<'_>,
+        reply: &'b mut [u8; MAX_MESSAGE],
+        slot: &'b mut u64,
+    ) -> Result<T, accounts::Fault> {
+        accounts::call(session, request, reply, slot)
+    }
+
+    fn files<'b>(
+        &self,
+        request: &FileRequest<'_>,
+        reply: &'b mut [u8; MAX_MESSAGE],
+    ) -> Result<(wire::Header, &'b [u8], Option<u64>), Error> {
+        protocol::call(
+            FILES,
+            |bytes, handles| request.encode(protocol::CALL, file::SINCE, bytes, handles),
+            reply,
+        )
+    }
+
+    fn network(&self) -> Option<u64> {
+        network()
+    }
+
+    fn release(&self, handle: u64) {
+        release(handle);
     }
 }
 
@@ -319,193 +308,6 @@ fn start(name: &str, options: &Options<'_>) -> Result<adkos_user::Child, &'stati
             _ => "the files service did not hand over the program",
         })?;
     load(LAUNCHER, &image, options).map_err(adkos_user::unstarted)
-}
-
-/// Answers a child's file request on the file its launch lent it, if any:
-/// `/user/<name>/<item>` through that account's session, while it is the one
-/// unlocked, `/file<path>` through files. A handle the child moved goes on to
-/// files with `map`, or is closed.
-fn granted(
-    child: u64,
-    (grant, user_session): (Option<&str>, Option<u64>),
-    header: &wire::Header,
-    (body, level, moved): (&[u8], u32, Option<u64>),
-) {
-    let mut reply = [0; MAX_MESSAGE];
-    let request = FileRequest::decode(header, body, moved.as_slice(), level);
-    let maps = matches!(request, Ok(FileRequest::Map(_)));
-    let forwarded = match (grant, request) {
-        (Some(grant), Ok(request)) if adkos_serve::file::path(&request).is_empty() => {
-            if let Some(rest) = grant.strip_prefix("/user/") {
-                let item = rest.split_once('/').map(|(_, item)| item);
-                match (user_session, item) {
-                    (Some(session), Some(item)) => {
-                        account_item(child, header, (session, item), &request)
-                    }
-                    _ => Err(file::Failure::Denied.value()),
-                }
-            } else if let Some(path) = grant.strip_prefix("/file") {
-                forward(child, header, path, request, &mut reply)
-            } else {
-                Err(file::Failure::Denied.value())
-            }
-        }
-        (_, Err(wire::Error::Method)) => Err(status::UNKNOWN_METHOD),
-        (_, Err(_)) => Err(status::BAD_MESSAGE),
-        _ => Err(file::Failure::Denied.value()),
-    };
-    if let Some(moved) = moved.filter(|_| !maps || forwarded.is_err()) {
-        release(moved);
-    }
-    if let Err(code) = forwarded
-        && header.transaction != 0
-    {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a child that stops draining its channel only loses its own answers"
-        )]
-        let _ = protocol::answer::<u32>(child, header, Err(code), file::SINCE);
-    }
-}
-
-/// Text a child writes to an account item: UTF-8 without NUL bytes.
-fn text<const N: usize>(data: &[u8]) -> Result<Text<'_, N>, u32> {
-    match core::str::from_utf8(data) {
-        Ok(text) if !text.contains('\0') => Ok(Text(text)),
-        _ => Err(file::Failure::Denied.value()),
-    }
-}
-
-/// Reads, sets or writes an account item for a child, which sees it as a
-/// file, through the account's `session`.
-fn account_item(
-    child: u64,
-    header: &wire::Header,
-    (session, item): (u64, &str),
-    request: &FileRequest<'_>,
-) -> Result<(), u32> {
-    let denied = file::Failure::Denied.value();
-    let item = Text(item);
-    let call = match request {
-        FileRequest::Get(_) => {
-            accounts::Request::Get(accounts::GetRequest::default().with_item(item))
-        }
-        FileRequest::Set(set) => accounts::Request::Set(
-            accounts::SetRequest::default()
-                .with_item(item)
-                .with_text(text(set.data.0)?),
-        ),
-        FileRequest::Write(write) => accounts::Request::Write(
-            accounts::WriteRequest::default()
-                .with_item(item)
-                .with_offset(write.offset)
-                .with_text(text(write.data.0)?),
-        ),
-        _ => return Err(denied),
-    };
-    let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
-    let (reply, mut slot) = (buffer.expose_mut(), 0);
-    let sent = if let FileRequest::Get(get) = request {
-        let got = accounts::call::<accounts::GetResponse<'_>>(session, &call, reply, &mut slot)
-            .map_err(|_| denied)?;
-        let bytes = got.data.0;
-        let rest = usize::try_from(get.offset)
-            .ok()
-            .and_then(|start| bytes.get(start..))
-            .ok_or(file::Failure::TooLarge.value())?;
-        if header.transaction == 0 {
-            return Ok(());
-        }
-        let data = rest.get(..file::MAX_DATA).unwrap_or(rest);
-        let response = file::GetResponse::default().with_data(Bytes(data));
-        protocol::answer(child, header, Ok(&response), file::SINCE)
-    } else {
-        accounts::call::<accounts::SetResponse>(session, &call, reply, &mut slot)
-            .map_err(|_| denied)?;
-        if header.transaction == 0 {
-            return Ok(());
-        }
-        protocol::answer(
-            child,
-            header,
-            Ok(&file::SetResponse::default()),
-            file::SINCE,
-        )
-    };
-    sent.map(drop).map_err(|_| denied)
-}
-
-/// Passes a child's request on to files with the lent path in place of its
-/// empty one, and its answer back with the child's transaction.
-fn forward(
-    child: u64,
-    header: &wire::Header,
-    path: &str,
-    request: FileRequest<'_>,
-    reply: &mut [u8; MAX_MESSAGE],
-) -> Result<(), u32> {
-    let path = Text(path);
-    let request = match request {
-        FileRequest::Get(get) => FileRequest::Get(get.with_path(path)),
-        FileRequest::Set(set) => FileRequest::Set(set.with_path(path)),
-        FileRequest::Write(write) => FileRequest::Write(write.with_path(path)),
-        FileRequest::Map(map) => FileRequest::Map(map.with_path(path)),
-        _ => return Err(file::Failure::Denied.value()),
-    };
-    let (answer, body, handle) = protocol::call(
-        FILES,
-        |bytes, handles| request.encode(protocol::CALL, file::SINCE, bytes, handles),
-        reply,
-    )
-    .map_err(|_| file::Failure::Device.value())?;
-    let relayed = wire::Header {
-        transaction: header.transaction,
-        ..answer
-    };
-    let sent = (header.transaction != 0).then(|| {
-        let mut message = Vec::from(relayed.encode());
-        message.extend_from_slice(body);
-        send(child, &message, handle)
-    });
-    if !matches!(sent, Some(Ok(_)))
-        && let Some(handle) = handle
-    {
-        release(handle);
-    }
-    Ok(())
-}
-
-/// Answers a child's `socket` request: `network` gets a channel of its own
-/// to the network service when the child was granted `/net`.
-fn lend(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (&[u8], u32)) {
-    let answer = match socket::Request::decode(header, body, &[], level) {
-        Ok(socket::Request::Network(_)) if grant == Some("/net") => {
-            network().ok_or(socket::Failure::Refused.value())
-        }
-        Ok(_) => Err(socket::Failure::Refused.value()),
-        Err(wire::Error::Method) => Err(status::UNKNOWN_METHOD),
-        Err(_) => Err(status::BAD_MESSAGE),
-    };
-    if header.transaction == 0 {
-        if let Ok(channel) = answer {
-            release(channel);
-        }
-        return;
-    }
-    let sent = match answer {
-        Ok(channel) => protocol::answer(
-            child,
-            header,
-            Ok(&socket::NetworkResponse::default().with_channel(wire::Handle::new(channel))),
-            socket::SINCE,
-        ),
-        Err(code) => protocol::answer::<u32>(child, header, Err(code), socket::SINCE),
-    };
-    if sent.is_err()
-        && let Ok(channel) = answer
-    {
-        release(channel);
-    }
 }
 
 /// The connections and ports a program gets of the shell's share.

@@ -19,6 +19,7 @@ pub mod driver;
 pub mod headers;
 pub mod install;
 pub mod install_steps;
+pub mod lending;
 pub mod measure;
 pub mod prompt;
 pub mod refusal;
