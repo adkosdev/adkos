@@ -2223,13 +2223,17 @@ fn stops_a_program(session: &mut Session) -> Result {
 }
 
 fn runs_programs(session: &mut Session) -> Result {
-    session.type_serial("run hello\rrun fault 1\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
+    session.type_serial("run hello\rrun fault 1\rrun fault 7\rrun fault 8\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
     for line in [
         "process 9 says > run hello",
         "process 100 says hello from user mode",
         "process 9 says exited code=0",
         "process 9 says > run fault 1",
         "process 9 says killed page-fault",
+        "process 9 says > run fault 7",
+        "process 9 says killed invalid-opcode",
+        "process 9 says > run fault 8",
+        "process 9 says killed device-not-available",
         "process 9 says > run net",
         "process 9 says error: no program of that name may be run from the boot archive",
         "process 9 says > run fault x",
