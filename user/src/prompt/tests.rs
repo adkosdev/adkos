@@ -1,0 +1,131 @@
+use alloc::collections::VecDeque;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use super::*;
+
+/// A person who types `lines`, one at each prompt, and what the console
+/// showed them.
+#[derive(Default)]
+pub struct Person {
+    lines: VecDeque<String>,
+    pub seen: String,
+    /// For each line typed, whether it was echoed.
+    pub shown: Vec<bool>,
+    /// How many times the keys typed ahead were dropped.
+    dropped: Vec<()>,
+    drop_fails: bool,
+}
+
+impl Person {
+    pub fn typing(lines: &[&str]) -> Self {
+        Self {
+            lines: lines.iter().map(ToString::to_string).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether every line was asked for.
+    pub fn is_done(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
+impl Write for Person {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.seen.push_str(text);
+        Ok(())
+    }
+}
+
+impl Console for Person {
+    fn drop_pending(&mut self) -> Result<(), Error> {
+        if self.drop_fails {
+            return Err(Error::BadHandle);
+        }
+        self.dropped.push(());
+        Ok(())
+    }
+
+    fn ask<'l>(
+        &mut self,
+        line: &'l mut [u8; MAX_LINE],
+        shown: bool,
+    ) -> Result<&'l str, fmt::Error> {
+        let typed = self.lines.pop_front().ok_or(fmt::Error)?;
+        self.shown.push(shown);
+        let held = line.get_mut(..typed.len()).unwrap();
+        held.copy_from_slice(typed.as_bytes());
+        Ok(core::str::from_utf8(held).unwrap())
+    }
+}
+
+#[test]
+fn only_yes_typed_after_the_question_confirms() {
+    for (typed, goes) in [("yes", true), ("y", false), ("YES", false), ("", false)] {
+        let mut person = Person::typing(&[typed]);
+        assert_eq!(confirmed("remove it", &mut person), Ok(goes), "{typed}");
+        let after = if goes { "" } else { "nothing changed\n" };
+        assert_eq!(person.seen, alloc::format!("remove it? type yes\n{after}"));
+        assert_eq!((person.dropped.len(), &*person.shown), (1, &[true][..]));
+    }
+}
+
+#[test]
+fn a_question_is_not_asked_while_older_keys_could_answer_it() {
+    let keys = "error: the keys typed before could not be dropped; nothing changed\n";
+    let stuck = || Person {
+        drop_fails: true,
+        ..Person::typing(&["yes", "ana"])
+    };
+    let mut person = stuck();
+    assert_eq!(confirmed("remove it", &mut person), Ok(false));
+    assert_eq!((&*person.seen, person.is_done()), (keys, false));
+    let mut person = stuck();
+    let removed = removal_confirmed("yes", Care::default(), &mut person);
+    assert_eq!(removed, Ok(false));
+    assert_eq!((&*person.seen, person.is_done()), (keys, false));
+}
+
+#[test]
+fn an_account_is_removed_only_once_its_name_is_typed_back() {
+    let asked = "removing ana cannot be undone; type its name to go on:\n";
+    let forced = Care {
+        force: true,
+        ..Care::default()
+    };
+    for care in [Care::default(), forced] {
+        for (typed, goes) in [("ana", true), ("yes", false), ("Ana", false), ("", false)] {
+            let mut person = Person::typing(&[typed]);
+            assert_eq!(removal_confirmed("ana", care, &mut person), Ok(goes));
+            let after = if goes { "" } else { "nothing changed\n" };
+            assert_eq!(person.seen, alloc::format!("{asked}{after}"), "{typed}");
+            assert_eq!(person.dropped.len(), 1);
+        }
+    }
+    let dry = Care {
+        dry: true,
+        ..forced
+    };
+    let mut person = Person::typing(&["ana"]);
+    assert_eq!(removal_confirmed("ana", dry, &mut person), Ok(false));
+    assert_eq!(person.seen, "user ana\n--dry: nothing changed\n");
+    assert!(!person.is_done());
+}
+
+#[test]
+fn a_new_secret_is_typed_twice_and_never_echoed() {
+    for (again, kept) in [("secret", Some("secret")), ("secrey", None), ("", None)] {
+        let mut person = Person::typing(&["secret", again]);
+        let (mut new, mut second) = (Secret::unfilled(), Secret::unfilled());
+        let asked = ask_new(
+            &mut person,
+            format_args!("new password:"),
+            &mut new,
+            &mut second,
+        );
+        assert_eq!(asked, Ok(kept));
+        assert_eq!(person.seen, "new password:\ntype it again:\n");
+        assert_eq!(person.shown, [false, false]);
+    }
+}
