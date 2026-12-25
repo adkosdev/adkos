@@ -83,10 +83,29 @@ pub enum Next {
     Request,
 }
 
+impl Next {
+    /// The handles to wait on for what comes next, the first of them that is
+    /// ready first: the end of `child` comes before a key of `input`, and a
+    /// key before a request, so a program that never stops asking can be
+    /// stopped.
+    #[must_use]
+    pub const fn awaited(child: &Child, input: u64) -> [u64; 3] {
+        [child.process, input, child.channel]
+    }
+
+    /// What came when the handle at `ready` among [`Self::awaited`] is.
+    pub fn of(ready: usize, key: impl FnOnce() -> Option<u8>) -> Self {
+        match ready {
+            0 => Self::End,
+            1 => Self::Key(key()),
+            _ => Self::Request,
+        }
+    }
+}
+
 /// A program that runs in the foreground.
 pub trait Running {
-    /// Waits for what comes next. Its end comes before a key and a key
-    /// before a request, so a program that never stops asking can be stopped.
+    /// Waits for what comes next, as [`Next::awaited`] orders it.
     fn next(&mut self) -> Result<Next, Error>;
     /// Answers the request that waits on the program's channel.
     fn serve(&mut self, reply: &mut [u8; MAX_MESSAGE]);

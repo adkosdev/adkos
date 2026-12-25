@@ -33,6 +33,7 @@ pub mod refusal;
 pub mod report;
 pub mod run_steps;
 pub mod seal;
+pub mod shell_loop;
 pub mod storage;
 pub mod tpm;
 pub mod tpm_chip;

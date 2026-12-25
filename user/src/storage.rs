@@ -68,18 +68,26 @@ fn unless(done: Failure, result: Result<(), Fault>) -> Result<(), Failure> {
     }
 }
 
+/// All that `get` appends from each offset on until it appends nothing;
+/// `None` once that is more than `most` bytes.
+pub fn whole(
+    most: usize,
+    mut get: impl FnMut(u64, &mut Vec<u8>) -> Result<usize, Fault>,
+) -> Result<Option<Vec<u8>>, Fault> {
+    let mut bytes = Vec::new();
+    while get(bytes.len() as u64, &mut bytes)? > 0 {
+        if bytes.len() > most {
+            return Ok(None);
+        }
+    }
+    Ok(Some(bytes))
+}
+
 impl<F: Service> Store for Storage<F> {
     fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
-        let mut bytes = Vec::new();
-        loop {
-            let offset = bytes.len() as u64;
-            if self.0.get(path, offset, &mut bytes).map_err(reason)? == 0 {
-                return Ok(bytes);
-            }
-            if bytes.len() > LARGEST {
-                return Err("too large");
-            }
-        }
+        whole(LARGEST, |offset, into| self.0.get(path, offset, into))
+            .map_err(reason)?
+            .ok_or("too large")
     }
 
     fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
