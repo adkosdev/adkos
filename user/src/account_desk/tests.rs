@@ -5,6 +5,7 @@ use core::cell::{Cell, RefCell};
 
 use adkos_vault::account::Store;
 use adkos_vault::attempts::delay;
+use adkos_vault::keyring::MAX_UNLOCKED;
 use adkos_wire::Text;
 
 use super::*;
@@ -302,9 +303,10 @@ fn an_account_is_created_by_the_owner_and_claimed_once() {
     let Ok(Answer::Claimed(_, session)) = office.ask(&claim("ana", &code, "pw")) else {
         panic!("not claimed");
     };
-    assert_eq!((office.channels(), session), (vec![10], 11));
+    assert_eq!(*system.released.borrow(), [10, 11]);
+    assert_eq!((office.channels(), session), (vec![12], 13));
     assert_eq!(refused(office.ask(&claim("ana", &code, "x"))), "exists");
-    assert_eq!(office.unlock("ana", "pw"), Ok(13));
+    assert_eq!(office.unlock("ana", "pw"), Ok(17));
 }
 
 #[test]
@@ -351,6 +353,67 @@ fn a_session_without_a_channel_leaves_the_account_locked() {
     assert_eq!(office.unlock("ana", "pw"), Err("no memory"));
     assert!(office.channels().is_empty());
     assert_eq!(office.get("ana", "note"), Err("locked"));
+}
+
+#[test]
+fn a_claim_without_a_channel_can_be_made_again() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    let code = pending(office.ask(&create("ana", ROOT_PASSWORD)));
+    system.full.set(true);
+    assert_eq!(refused(office.ask(&claim("ana", &code, "pw"))), "no memory");
+    system.full.set(false);
+    assert!(office.ask(&claim("ana", &code, "pw")).is_ok());
+}
+
+#[test]
+fn an_account_too_many_is_refused_before_its_records_change() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    for number in 0..MAX_UNLOCKED {
+        office.with(&format!("user{number}"), "pw");
+    }
+    let full = "too many unlocked";
+    let code = pending(office.ask(&create("ana", ROOT_PASSWORD)));
+    assert_eq!(refused(office.ask(&claim("ana", &code, "pw"))), full);
+    assert_eq!(office.unlock("ana", &code), Err("first unlock"));
+    // Both ends of the channel its session would have had.
+    assert_eq!(system.released.borrow().len(), 2);
+
+    office.ask(&remove("user0", "pw")).ok().unwrap();
+    assert!(office.ask(&claim("ana", &code, "pw")).is_ok());
+}
+
+#[test]
+fn an_account_too_many_is_not_recovered() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    let (recovery, _) = office.with("ana", "pw");
+    // A new start of the service, which keeps no key.
+    let files = core::mem::take(&mut office.desk.files);
+    office.desk = Desk::new(files, &system, CHEAP);
+    for number in 0..MAX_UNLOCKED {
+        office.with(&format!("user{number}"), "pw");
+    }
+    let recovered = office.ask(&recover("ana", &recovery, "new"));
+    assert_eq!(refused(recovered), "too many unlocked");
+    office.ask(&remove("user0", "pw")).ok().unwrap();
+    assert!(office.unlock("ana", "pw").is_ok());
+}
+
+#[test]
+fn a_secret_not_tried_for_want_of_memory_is_no_attempt() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    office.owner_asked = 0;
+    system.said.borrow_mut().clear();
+    office.desk.cost.memory_kib = u32::MAX;
+    assert_eq!(office.unlock("ana", "pw"), Err("no memory"));
+    let line = "users had no memory to check the secret; it counts as no attempt, try again";
+    assert_eq!(*system.said.borrow(), [line]);
+    assert_eq!(refused(office.ask(&remove("ana", "guess"))), "no memory");
+    assert_eq!(office.owner_asked, 0);
 }
 
 #[test]

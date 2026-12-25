@@ -68,7 +68,7 @@ pub enum Answer {
 
 /// A session channel and the account it serves, with the protocol level
 /// agreed on it.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct UserSession {
     pub channel: u64,
     pub name: String,
@@ -171,9 +171,16 @@ impl<F: Files, S: System> Desk<F, S> {
                 self.open_session(name, &key).map(Answer::Session)
             }
             Request::Claim(claim) if !claim.password.0.is_empty() => {
-                let (code, key) = self.claim(owner(claim.password.0), claim.code.0, random)?;
-                let session = self.open_session(name, &key)?;
-                Ok(Answer::Claimed(code, session))
+                let ends = self.system.channel().ok_or(NO_MEMORY)?;
+                match self.claim(owner(claim.password.0), claim.code.0, random) {
+                    Ok((code, key)) => self
+                        .start_session(name, &key, ends)
+                        .map(|session| Answer::Claimed(code, session)),
+                    Err(failure) => {
+                        self.close(ends);
+                        Err(failure)
+                    }
+                }
             }
             Request::Password(change) if !change.new.0.is_empty() => {
                 let key = self.check(owner(change.old.0), Record::Key)?;
@@ -334,17 +341,34 @@ impl<F: Files, S: System> Desk<F, S> {
     /// session channel for it. A session the account already had ends.
     fn open_session(&mut self, name: &str, key: &Secret<Key>) -> Result<u64, Failure> {
         self.end_sessions(name);
-        self.keys.unlock(name, key)?;
-        let Some((near, far)) = self.system.channel() else {
-            self.keys.lock(name);
-            return Err("no memory");
-        };
+        let ends = self.system.channel().ok_or(NO_MEMORY)?;
+        self.start_session(name, key, ends)
+    }
+
+    /// Unlocks account `name`, which has no session, with `key` and serves it
+    /// on the first of the `ends` of a channel; answers the other.
+    fn start_session(
+        &mut self,
+        name: &str,
+        key: &Secret<Key>,
+        ends: (u64, u64),
+    ) -> Result<u64, Failure> {
+        if let Err(failure) = self.keys.unlock(name, key) {
+            self.close(ends);
+            return Err(failure);
+        }
+        let (channel, far) = ends;
         self.sessions.push(UserSession {
-            channel: near,
+            channel,
             name: String::from(name),
             wire: Session::default(),
         });
         Ok(far)
+    }
+
+    fn close(&self, (near, far): (u64, u64)) {
+        self.system.release(near);
+        self.system.release(far);
     }
 
     /// Ends the session on `channel`, and locks its account unless another
