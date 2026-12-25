@@ -145,6 +145,14 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "keeps_late_dma_out_of_new_memory_without_an_iommu",
+        keeps_late_dma_out_of_new_memory_without_an_iommu,
+    ),
+    (
+        "keeps_no_frames_of_a_driver_killed_behind_an_iommu",
+        keeps_no_frames_of_a_driver_killed_behind_an_iommu,
+    ),
+    (
         "keeps_no_registers_in_the_entry_pages",
         keeps_no_registers_in_the_entry_pages,
     ),
@@ -657,12 +665,17 @@ fn scenarios_at_once(cores: usize, kvm: bool) -> usize {
 
 /// The image that ships never runs the DMA probe, even with QEMU's `edu`
 /// present: the probe writes to the registers a device declares, and any
-/// device can report `edu`'s IDs.
+/// device can report `edu`'s IDs. Nor does it give the `rtl8139` card to the
+/// driver of the late DMA scenarios, even in test mode, where they do.
 fn runs_no_dma_probe(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let mut session = Machine::new(esp.to_path_buf())
         .option("-device", "edu")
+        .option("-device", "rtl8139,romfile=")
         .boot()?;
+    session.sees("adkos: test mode, not secure")?;
     session.expect("adkos: drivers started")?;
+    session.reject("adkos: driver fault for")?;
     session.reject("adkos: iommu mapped dma")?;
     session.reject("adkos: iommu probe")
 }
@@ -3569,6 +3582,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: process 26 says xhci iommu blocked-dma=yes")?;
     session.reject("says block ")?;
     session.expect("adkos: process 19 says report saved")?;
+    session.expect("adkos: process 26 restarted 1 of 3")?;
+    session.expect("adkos: process 19 says restart attack: ")?;
+    session.expect("adkos: process 19 says after the crash: report saved")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::BEGIN))?;
     session.expect("adkos: process 19 says arch=x86_64")?;
     session.expect("adkos: process 19 says stress=ok")?;
@@ -3582,18 +3598,36 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     no_echo(&session)?;
     session.reject("panic")?;
     let image = fs::read(&stick)?;
-    let zone = &image[REPORTS_ZONE.start * adkos_gpt::BLOCK..];
-    let (header, text) = zone.split_at(adkos_gpt::BLOCK);
-    let length = usize::try_from(le::u64(header[16..24].try_into()?))?;
-    let report = String::from_utf8_lossy(text.get(..length).ok_or("report runs past the zone")?);
+    let reports = saved_reports(&image[REPORTS_ZONE.start * adkos_gpt::BLOCK..])?;
+    let [first, report] = &reports[..] else {
+        return Err(format!("the stick holds {} reports, not 2", reports.len()).into());
+    };
+    if !first.contains(&format!("\nrestart={}\n", adkos_report::CRASH_FOLLOWS)) {
+        return Err(format!("the first report tells the crash:\n{first}").into());
+    }
     let kept = build::target_directory().join("reports");
     fs::create_dir_all(&kept)?;
     fs::write(kept.join("selftest.txt"), report.as_bytes())?;
-    let header_ok = header[..16] == *b"adkos-report-1\0\0";
-    if !header_ok || !summarizes_this_boot(&report) {
+    if !summarizes_this_boot(report) {
         return Err(format!("the stick holds no report of this boot:\n{report}").into());
     }
     Ok(())
+}
+
+/// The texts of the records in the reports `zone`, in order.
+fn saved_reports(mut zone: &[u8]) -> Result<Vec<String>> {
+    let mut reports = Vec::new();
+    while let Some((header, text)) = zone.split_at_checked(adkos_gpt::BLOCK)
+        && header.starts_with(b"adkos-report-1\0\0")
+    {
+        let length = usize::try_from(le::u64(header[16..24].try_into()?))?;
+        let report = text.get(..length).ok_or("report runs past the zone")?;
+        reports.push(String::from_utf8_lossy(report).into_owned());
+        zone = text
+            .get(length.next_multiple_of(adkos_gpt::BLOCK)..)
+            .unwrap_or_default();
+    }
+    Ok(reports)
 }
 
 /// Whether `report` is in the report format, has every header, timing and
@@ -3606,7 +3640,8 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 /// the screen and how long drawing on it took, the processor's vendor and
 /// protections, how long the drivers took to start, its timings each split
 /// into ten repetitions, the kernel entries of a round trip, the heap
-/// allocations of a system call, the memory the base uses, no TPM and so a verdict that misses only it, and the display as
+/// allocations of a system call, the memory the base uses, the stick's
+/// driver back from a crash, no TPM and so a verdict that misses only it, and the display as
 /// missing a driver, and ends with the boot log.
 fn summarizes_this_boot(report: &str) -> bool {
     let Some(parsed) = adkos_report::parse(report) else {
@@ -3669,6 +3704,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("verdict", "strict") == Some("no")
         && field("proofs", "memory").is_some_and(|memory| memory.starts_with("attack:"))
         && field("proofs", "interrupts").is_some_and(|read| read.starts_with("read:"))
+        && field("proofs", "restart").is_some_and(|restart| restart.starts_with("attack:"))
         && field("verdict", "tpm").is_some()
         && field("verdict", "iommu").is_none()
         && parsed.log.contains("adkos: machine QEMU ")
@@ -3685,7 +3721,8 @@ fn ten_repetitions(spread: &str) -> bool {
 }
 
 /// Test mode reaches machines the base does not support: without an IOMMU
-/// the USB controller still gets DMA, and the report is saved.
+/// the USB controller still gets DMA, and the report is saved. Its driver
+/// is not crashed, since nothing would hold its DMA while it is down.
 fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let machine = Machine::new(esp.to_path_buf())
@@ -3697,9 +3734,54 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     session.expect("adkos: test mode, not secure: for diagnosis only")?;
     session.expect("adkos: dma only-in-test-mode=")?;
     session.expect("adkos: process 19 says report saved")?;
+    session.expect(&format!(
+        "adkos: process 19 says restart={}",
+        adkos_report::NOT_CRASHED
+    ))?;
     session.expect("shell ready, type help")?;
+    session.reject("adkos: process 17 restarted")?;
     session.reject("dma refused")?;
     Ok(())
+}
+
+/// A driver that dies while its network card can still write to its memory,
+/// on a machine without an IOMMU to hold the card back, is started again. A
+/// packet sent before the new driver resets the card lands in no memory given
+/// out since, and one sent after lands where the new driver asked.
+fn keeps_late_dma_out_of_new_memory_without_an_iommu(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let network = TcpListener::bind("127.0.0.1:0")?;
+    let connect = format!("socket,id=late,connect={}", network.local_addr()?).leak();
+    let mut session = Machine::new(esp.to_path_buf())
+        .iommu(None)
+        .option("-netdev", connect)
+        .option("-device", "rtl8139,netdev=late,romfile=")
+        .boot()?;
+    session.sees("adkos: process 6 restarted 1 of 3")?;
+    let (mut card, _) = network.accept()?;
+    let mut packet = u32::to_be_bytes(60).to_vec();
+    packet.resize(64, 0xff);
+    for ready in ["a late packet", "a new packet"] {
+        session.sees(&format!("adkos: process 6 says ready for {ready}"))?;
+        card.write_all(&packet)?;
+    }
+    let landed = session.sees("adkos: process 6 says late dma ")?;
+    if !landed.ends_with("late dma held back, new dma ok") {
+        return Err(landed.into());
+    }
+    session.reject("panic")
+}
+
+/// Behind an IOMMU the kernel does not set the frames of a killed driver
+/// aside: only a device nothing holds back costs the machine that memory.
+fn keeps_no_frames_of_a_driver_killed_behind_an_iommu(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "rtl8139,romfile=")
+        .boot()?;
+    session.sees("adkos: process 6 restarted 1 of 3")?;
+    session.reject("keeps its frames")?;
+    session.reject("panic")
 }
 
 /// In test mode the `nvme` driver only shows the IOMMU blocking its

@@ -38,7 +38,6 @@ pub use apic::{
     start_timer, x2apic,
 };
 pub use clock::start as start_clock;
-pub use context::{initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use ioapic::{
     CHIPSET, driven_interrupt_controllers, interrupt_controllers, keep_routing, route_legacy,
@@ -50,9 +49,8 @@ pub use speculation::{
     barrier_costs, left_open as speculation_left_open, report_line as speculation,
 };
 pub use steal::start as start_stolen_time;
-pub use trampoline::set_thread_top as set_kernel_stack;
 pub use tsc::rate as counter_rate;
-pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
+pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, set_root};
 
 /// `x86_64`, the architecture the kernel is built for: the type that
 /// implements the traits of [`crate::arch`] it has so far.

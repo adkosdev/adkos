@@ -85,16 +85,19 @@ fn bus_master_sets_or_clears_only_its_bit() {
     let pci = function(1, 2, 3);
     for (on, expected) in [(true, 0x0000_0006), (false, 0x0000_0002)] {
         let written = Cell::new((0, 0));
+        let flushed = Cell::new(false);
         pci::bus_master(
             &pci,
             on,
             |address| {
                 assert_eq!(address, at(&pci, 0x04));
+                flushed.set(written.get() != (0, 0));
                 0x0010_0006
             },
             |address, value| written.set((address, value)),
         );
         assert_eq!(written.get(), (at(&pci, 0x04), expected));
+        assert!(flushed.get());
     }
 }
 
