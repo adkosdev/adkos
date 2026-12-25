@@ -70,7 +70,7 @@ shows on the pull request instead of failing its queue entry and every entry
 behind it. The scenarios under KASAN, coverage, the full Miri, Loom and Kani
 run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
-and a full `ci-full` takes about 20 of them, so running it on every push of
+which gives 20 at once, and a full `ci-full` has about 24 jobs, so running it on every push of
 every pull request left jobs waiting longer than they ran. Outside pull
 requests every job but the summary asks for its runner as the run starts, and
 cancelling a run frees its runners once any report upload ends: only the
@@ -108,7 +108,10 @@ pull request that reaches it and each has to be queued again afterwards.
 GitHub's queue has no pause of its own. An issue opened from outside the
 project does not count, whatever its labels.
 
-Each Miri runner takes an equal part of the tests by time: `cargo xtask miri`
+The slowest Miri runner decides how long a queue run takes, and one hosted
+runner takes up to 2.6 times longer than another over the same tests, so the
+queue cuts Miri into twelve parts. A few jobs then wait for a runner, but the
+short ones free theirs within minutes. Each Miri runner takes an equal part of the tests by time: `cargo xtask miri`
 gives the longest test to the runner with the least time so far, using the
 times in `xtask/miri-times.txt` and 4 seconds for a test not listed there.
 Every Miri job uploads its cargo-nextest JUnit report (`miri-junit-<n>`);
