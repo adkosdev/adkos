@@ -8,6 +8,11 @@ use core::fmt;
 
 use crate::{Error, Text, clock, log, sleep};
 
+/// What `selftest` sends on the reports channel to have `xhci` crash, so
+/// that the report shows the kernel starting it again. The driver serves
+/// that channel only in test mode, and no request of the block protocol is
+/// this short.
+pub const CRASH: &[u8] = b"crash";
 /// Set in a driver's argument, above its interrupt count, in test mode.
 pub const TEST_MODE: u64 = 1 << 8;
 

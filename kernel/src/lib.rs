@@ -9,6 +9,7 @@ extern crate alloc;
 pub mod clock;
 pub mod cores;
 pub mod cpu_time;
+mod late_dma;
 pub mod lock;
 mod lock_times;
 mod log;
@@ -18,6 +19,7 @@ pub mod process;
 pub mod random;
 mod shares;
 pub mod speculation;
+mod supervisor;
 mod terminal;
 pub mod topology;
 pub mod tpm;
@@ -699,15 +701,6 @@ const STRESS: &[(u32, &str, u64, Expected)] = &[
 ];
 const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
-const DRIVER_RESTARTS: u8 = 3;
-
-/// How many times the kernel restarts `id` after it is killed. `users`
-/// counts wrong disk secrets and owner proofs in its memory, so a restart
-/// would give back the attempts a crash made it forget: it is never
-/// restarted, and its accounts stay closed until the next boot.
-const fn restarts(id: u32) -> u8 {
-    if id == USERS { 0 } else { DRIVER_RESTARTS }
-}
 const SERVICE: process::Quota = process::Quota {
     pages: 0,
     handles: 1024,
@@ -851,6 +844,7 @@ fn is_disk(id: u32) -> bool {
 
 fn driver(id: u32, pci: &process::Pci) -> &'static str {
     match pci.class {
+        _ if id == late_dma::PROCESS => "fault",
         NVME_CLASS => "nvme",
         AHCI_CLASS => "ahci",
         _ if id == NET => "net",
@@ -958,7 +952,10 @@ fn start_drivers(
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
     let trusted = claim_probe(platform, &mut claims, &functions)
         .is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
-    let (hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
+    let late = cfg!(feature = "scenarios")
+        .then(|| late_dma::claim(platform, &mut claims, &functions, mode));
+    let (mut hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
+    hardware.extend(late.flatten());
     let echo = serves_echo(cfg!(feature = "scenarios"), net, boot.command_line);
     let drivers = services(&hardware, display.is_some(), echo, mode);
     let images = drivers
@@ -1015,13 +1012,7 @@ fn start_drivers(
         for (&id, &zone) in usb.iter().zip(&zones) {
             system.grant(id, zone, both);
         }
-        for &(id, _) in &drivers {
-            let device = hardware
-                .iter()
-                .find(|entry| entry.0 == id)
-                .map(|entry| entry.2);
-            system.supervise(id, device, restarts(id));
-        }
+        supervisor::supervise(system, &drivers, &hardware);
     });
     let driver = |id| driver_argument(interrupts.iter().filter(|e| e.0 == id).count(), mode);
     let mut arguments = Vec::from([
@@ -1029,6 +1020,7 @@ fn start_drivers(
         (USERS, tpm.map_or(0, |tpm| tpm.argument())),
         (DISPLAY, driver(DISPLAY)),
         (SHELL, mode as u64),
+        (late_dma::PROCESS, late_dma::ARGUMENT),
     ]);
     arguments.extend(hardware.iter().map(|entry| (entry.0, driver(entry.0))));
     arguments.push((SELFTEST, selftest_argument(usb.len(), tpm.ok())));
@@ -2609,18 +2601,6 @@ mod tests {
     }
 
     #[test]
-    fn a_killed_users_is_not_restarted_but_other_services_are() {
-        let mut system = process::System::<lock::host::Host>::new();
-        for id in [USERS, FILES, SHELL] {
-            system.create(id, SERVICE);
-            system.supervise(id, None, restarts(id));
-        }
-        assert_eq!(system.restart(USERS, true), None);
-        assert_eq!(system.restart(FILES, true), Some((1, DRIVER_RESTARTS)));
-        assert_eq!(system.restart(SHELL, true), Some((1, DRIVER_RESTARTS)));
-    }
-
-    #[test]
     fn only_a_normal_boot_gives_files_its_channels_to_users() {
         let mut system = process::System::<lock::host::Host>::new();
         assert!(users(&mut system, None, Mode::Normal).is_some());
@@ -4190,6 +4170,36 @@ mod tests {
         );
         assert!(platform.config[&command] & 4 != 0);
         assert!(platform.dma == DmaRules::WithoutIommu);
+    }
+
+    #[test]
+    fn a_driver_dies_with_a_live_device_only_in_test_mode() {
+        let card = process::Pci {
+            vendor: 0x10ec,
+            id: 0x8139,
+            ..dma_probe_at(5)
+        };
+        let other = dma_probe_at(4);
+        for (mode, driven) in [
+            (Mode::SelfTest, true),
+            (Mode::Normal, false),
+            (Mode::Install, false),
+            (Mode::Closed, false),
+        ] {
+            let mut platform = FakePlatform::new();
+            platform.config.insert(0x8000_2814, 0xfea0_0000);
+            platform.masks.insert(0x8000_2814, 0xffff_ff00);
+            let registers = process::Object::Registers {
+                base: 0xfea0_0000,
+                size: PAGE_SIZE,
+            };
+            let claims = &mut pci::Claims::new(&[], Vec::new());
+            assert_eq!(
+                late_dma::claim(&mut platform, claims, &[other, card], mode),
+                driven.then_some((late_dma::PROCESS, registers, card))
+            );
+        }
+        assert_eq!(driver(late_dma::PROCESS, &card), "fault");
     }
 
     /// A virtio device whose DMA bypasses the IOMMU is never counted or
