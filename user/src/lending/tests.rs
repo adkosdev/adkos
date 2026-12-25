@@ -25,13 +25,15 @@ const fn denied() -> u32 {
 struct Shell {
     /// The program ended: nothing reaches it.
     gone: bool,
-    /// The files service is there, and gives this handle with its answers.
-    files: Option<Option<u64>>,
+    files: bool,
+    /// The handle the files service gives with its answers.
+    gives: Option<u64>,
     /// The files service answers with an error.
     fails: bool,
     /// The bytes of the item, while the users service answers.
     item: Option<&'static [u8]>,
-    networked: bool,
+    /// The channel the network service gives.
+    network: Option<u64>,
     sent: RefCell<Vec<(Vec<u8>, Option<u64>)>>,
     asked: RefCell<Vec<String>>,
     released: RefCell<Vec<u64>>,
@@ -75,17 +77,19 @@ impl Lender for &Shell {
         reply: &'b mut [u8; MAX_MESSAGE],
     ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
         self.asked.borrow_mut().push(format!("{request:?}"));
-        let handle = self.files.ok_or(Error::PeerClosed)?;
+        if !self.files {
+            return Err(Error::PeerClosed);
+        }
         reply[..5].copy_from_slice(b"bytes");
         let header = Header {
             transaction: 1,
             ..answered(self.files_kind(), file::PROTOCOL, 3)
         };
-        Ok((header, &reply[..5], handle))
+        Ok((header, &reply[..5], self.gives))
     }
 
     fn network(&self) -> Option<u64> {
-        self.networked.then_some(NETWORK)
+        self.network
     }
 
     fn release(&self, handle: u64) {
@@ -123,7 +127,7 @@ impl Shell {
 /// With the files service, which gives no handle.
 fn with_files() -> Shell {
     Shell {
-        files: Some(None),
+        files: true,
         ..Shell::default()
     }
 }
@@ -186,7 +190,7 @@ const ITEM: Option<&str> = Some("/user/ana/notes");
 fn a_program_lent_nothing_or_something_else_reaches_no_file() {
     for grant in [None, Some("/net"), Some("/user/ana"), Some("/sys/mem")] {
         let shell = Shell {
-            files: Some(None),
+            files: true,
             item: Some(b"words"),
             ..Shell::default()
         };
@@ -200,7 +204,7 @@ fn a_program_lent_nothing_or_something_else_reaches_no_file() {
 fn a_program_names_no_file_of_its_own() {
     for grant in [FILE, ITEM] {
         let shell = Shell {
-            files: Some(None),
+            files: true,
             item: Some(b"words"),
             ..Shell::default()
         };
@@ -239,7 +243,7 @@ fn only_reading_writing_and_mapping_a_lent_file_are_allowed() {
             file::Request::Rename(file::RenameRequest::default()),
         ] {
             let shell = Shell {
-                files: Some(None),
+                files: true,
                 item: Some(b"words"),
                 ..Shell::default()
             };
@@ -283,7 +287,8 @@ fn a_handle_goes_on_only_with_a_map_the_files_service_took() {
 fn a_handle_the_files_service_gives_reaches_the_program_or_is_closed() {
     let gives = |gone| Shell {
         gone,
-        files: Some(Some(GIVEN)),
+        files: true,
+        gives: Some(GIVEN),
         ..Shell::default()
     };
     let shell = gives(false);
@@ -375,7 +380,7 @@ fn a_request_that_wants_no_answer_is_done_without_one() {
     for (grant, asked) in [(FILE, 1), (ITEM, 1), (None, 0)] {
         for request in [get(0), set(b"new")] {
             let shell = Shell {
-                files: Some(None),
+                files: true,
                 item: Some(b"words"),
                 ..Shell::default()
             };
@@ -401,7 +406,7 @@ fn network_request(shell: &Shell, grant: Option<&str>, transaction: u32) {
 fn the_network_is_lent_only_with_its_grant() {
     let refused = socket::Failure::Refused.value();
     let networked = || Shell {
-        networked: true,
+        network: Some(NETWORK),
         ..Shell::default()
     };
     let shell = networked();
@@ -433,7 +438,7 @@ fn a_network_channel_that_reaches_no_program_is_closed() {
     for (gone, transaction) in [(true, ASKED), (false, 0)] {
         let shell = Shell {
             gone,
-            networked: true,
+            network: Some(NETWORK),
             ..Shell::default()
         };
         network_request(&shell, Some("/net"), transaction);
@@ -445,7 +450,7 @@ fn a_network_channel_that_reaches_no_program_is_closed() {
 #[test]
 fn only_the_network_is_asked_of_the_shell_through_sockets() {
     let shell = Shell {
-        networked: true,
+        network: Some(NETWORK),
         ..Shell::default()
     };
     let request = socket::Request::Listen(socket::ListenRequest::default());
