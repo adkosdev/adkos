@@ -2946,6 +2946,14 @@ mod tests {
             Err(soak::SoakError::Failed { round: 1, .. })
         ));
         assert_eq!(platform.log_kept, [false, true]);
+
+        let mut growing = FakePlatform::new();
+        growing.growing_heap = true;
+        assert!(matches!(
+            soak::check(&mut growing, initrd(), 10, 1),
+            Err(soak::SoakError::HeapKeepsGrowing { rounds: 240, .. })
+        ));
+        assert_eq!(growing.log_kept, [false, true]);
     }
 
     #[test]

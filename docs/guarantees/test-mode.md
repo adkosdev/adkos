@@ -62,8 +62,9 @@ Part of the [guarantees](../guarantees.md).
   `scenario shows_every_check_in_selftest`.
 - A long test repeats the checks of programs for up to three days, some killed
   and one started again, all taking the memory they may have, and fails when
-  the kernel goes on losing memory; it runs before any driver or service:
-  `kernel/src/soak.rs::memory_kept_at_first_is_no_leak_and_memory_lost_to_the_end_is`,
+  a round loses a page or the kernel's heap keeps growing; it runs before any driver or service:
+  `kernel/src/soak.rs::a_page_lost_while_the_heap_stays_is_a_leak_and_one_the_heap_took_is_not`,
+  `kernel/src/soak.rs::only_a_heap_that_grows_in_every_part_after_the_first_leaks`,
   `kernel/src/lib.rs::a_long_test_that_fails_says_in_which_round_and_keeps_the_log_again`,
   `scenario repeats_the_checks_without_losing_memory_in_a_long_test`.
 - Apart from the `no-iommu` install mode ([Install modes](install-modes.md)),

@@ -31,6 +31,9 @@ adkos_user::entry!(main);
 const MILLISECONDS: u64 = 500;
 /// Set in the argument, above the seed, in the long test.
 const GREEDY: u64 = 1 << 32;
+/// The handles the kernel lets a program hold. Their list has its room
+/// before the memory is gone.
+const HANDLES: usize = 1024;
 
 fn main(argument: u64) -> u64 {
     if argument & GREEDY != 0 && !takes_memory_again() {
@@ -75,7 +78,7 @@ fn main(argument: u64) -> u64 {
 /// pieces and then in single pages, closes it and says whether a piece can
 /// be had again.
 fn takes_memory_again() -> bool {
-    let mut taken = Vec::new();
+    let mut taken = Vec::with_capacity(HANDLES);
     for pages in [MAX_SHARED_PAGES, 1] {
         while let Ok(handle) = share(pages) {
             taken.push((handle, pages));
