@@ -18,7 +18,7 @@ Part of the [guarantees](../guarantees.md).
   `libs/vault/tests/scarce_memory.rs::a_secret_no_memory_could_check_is_not_a_wrong_one`.
 - A killed `users` is not restarted, so a crash cannot make it forget the
   wrong disk secrets and owner proofs it counts in memory:
-  `kernel/src/lib.rs::a_killed_users_is_not_restarted_but_other_services_are`.
+  `kernel/src/supervisor.rs::a_killed_users_is_not_restarted_but_drivers_with_their_device_and_services_are`.
 - The TPM's lockout counts wrong disk secrets, and it is reached through
   salted, encrypted sessions:
   `libs/tpm/src/tests.rs::the_lockout_limits_match_the_specification_encoding`,

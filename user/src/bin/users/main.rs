@@ -13,31 +13,29 @@ use adkos_crypto::Secret;
 use adkos_gpt::installed::Mode;
 use adkos_protocols::account::Request;
 use adkos_tpm::Hash;
+use adkos_user::account_desk::{Answer, Desk, short_of_memory};
 use adkos_user::{
-    FOREVER, MAX_MESSAGE, Text, account, clock, entropy, file, headers, log, protocol,
+    FOREVER, MAX_MESSAGE, Text, account, clock, entropy, headers, log, protocol,
     refusal::{self, NOT_HELD},
     release, seal as sealing, then_wiped, volume, wait_any,
 };
-use adkos_vault::account::manage::{Homes, Owner, owner_may_remove};
-use adkos_vault::account::{self as records, DiskAttempts, NO_MEMORY, Record, valid};
-use adkos_vault::attempts::Attempts;
+use adkos_vault::account::manage::{Homes, Owner};
+use adkos_vault::account::{self as records, DiskAttempts, valid};
 use adkos_vault::disk_secret::{CODE, as_shown, code_text, parse_code, strong_pin};
 use adkos_vault::header::{
     COST_FLOOR, Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password,
     SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
 };
-use adkos_vault::items;
-use adkos_vault::keyring::Keyring;
-use adkos_vault::{AFTER_FIRST_UNLOCK, KEY, Key, Refused, UNLOCKED};
+use adkos_vault::{COST, KEY, Key, Refused};
 use adkos_wire::{self as wire, Kind, status};
 use zeroize::Zeroize;
 
-use accounts::UserSession;
 use files::Files;
+use kernel::Kernel;
 use tpm::{Pinned, SealedBlob, Tpm, WriterKey};
 
-mod accounts;
 mod files;
+mod kernel;
 mod lockout;
 mod release;
 mod secure_boot;
@@ -224,7 +222,8 @@ enum Asked {
 }
 
 struct Service {
-    files: Files,
+    /// The accounts on the volume and what is open of them.
+    desk: Desk<Files, Kernel>,
     tpm: Option<Tpm>,
     machine: Result<MachineSecret, Failure>,
     /// The primary of the seal the TPM released or made this boot, which
@@ -247,9 +246,6 @@ struct Service {
     disk: Disk,
     /// Wrong disk secrets since the last right one, and when the last came.
     disk_attempts: DiskAttempts,
-    keys: Keyring,
-    attempts: Attempts,
-    sessions: Vec<UserSession>,
 }
 
 impl Service {
@@ -503,7 +499,7 @@ impl Service {
             .with_epoch(built.epoch);
         let answered =
             headers::answer_new(FILES, &request, response, [&built.first, &built.finished])
-                .and_then(|()| self.files.serving());
+                .and_then(|()| self.desk.files.serving());
         if let Err(failure) = answered {
             return self.fail(failure);
         }
@@ -519,7 +515,9 @@ impl Service {
                     password,
                     machine: machine.expose(),
                 };
-                self.accounts()
+                let random = &mut |bytes: &mut [u8]| fill_random(&mut self.tpm, bytes);
+                self.desk
+                    .accounts(random)
                     .create(owner)
                     .map_or_else(|_| nothing_shown(), |(code, _)| code)
             }
@@ -601,8 +599,8 @@ impl Service {
     /// The disk secret `pin` stretched for a new slot.
     fn new_secret(&mut self, pin: &[u8]) -> Result<NewSecret, Failure> {
         let random = self.random::<SLOT_RANDOM>()?;
-        let factor =
-            Factor::password(pin, salt_of(&random)?, COST_FLOOR).map_err(|_| short_of_memory())?;
+        let factor = Factor::password(pin, salt_of(&random)?, COST_FLOOR)
+            .map_err(|_| short_of_memory(&Kernel))?;
         Ok(NewSecret { factor, random })
     }
 
@@ -719,7 +717,7 @@ impl Service {
         let stored = Some(&resealed.stored);
         let answered = headers::answer_open(FILES, &locked.request, response, stored)
             .and_then(|()| self.answer_advance(false))
-            .and_then(|_| self.files.serving());
+            .and_then(|_| self.desk.files.serving());
         if let Err(failure) = answered {
             return self.fail(failure);
         }
@@ -849,7 +847,7 @@ impl Service {
         machine: Result<MachineSecret, Failure>,
     ) -> Result<MachineSecret, Failure> {
         let machine = machine?;
-        self.files.directory(ROOT)?;
+        self.desk.files.directory(ROOT)?;
         self.cap(sealed, auth)?;
         Ok(machine)
     }
@@ -932,7 +930,7 @@ impl Service {
         let factor = slot
             .stretch(as_shown(typed).expose())
             .map_err(|refused| match refused {
-                Refused::NoMemory => short_of_memory(),
+                Refused::NoMemory => short_of_memory(&Kernel),
                 Refused::Wrong => "wrong password",
             })?;
         let auth = factor.auth();
@@ -1024,7 +1022,7 @@ impl Service {
                 .with_epoch(epoch);
             headers::answer_open(FILES, &locked.request, response, stored.as_ref())?;
             let kept = epoch != 0 && self.answer_advance(true)?;
-            self.files.serving().map(|()| kept)
+            self.desk.files.serving().map(|()| kept)
         });
         match answered {
             Ok(true) => {
@@ -1212,179 +1210,61 @@ impl Service {
         Ok(secret)
     }
 
-    /// Checks that `typed` is the disk password or the disk recovery code (see
-    /// [`Header::proves_owner`]); a server's own secret is not enough. Wrong attempts
-    /// are delayed as at the disk prompt.
-    fn prove_owner(&mut self, typed: &str, machine: &MachineSecret) -> Result<(), Failure> {
-        let Disk::Open(header) = &self.disk else {
-            return Err("no storage");
-        };
-        self.disk_attempts.attempt(clock, || {
-            header
-                .proves_owner(typed.as_bytes(), machine)
-                .map_err(|refused| match refused {
-                    Refused::NoMemory => short_of_memory(),
-                    Refused::Wrong => records::WRONG,
-                })
-        })
-    }
-
-    /// Checks that `typed` is the account's own password or proves the
-    /// machine's owner. The owner proof is tried even while the account's own
-    /// attempts are delayed, so a user cannot keep the owner from removing
-    /// them, and alone for an account waiting for its first unlock or whose
-    /// records are damaged.
-    fn prove_self_or_owner(
-        &mut self,
-        name: &str,
-        typed: &str,
-        machine: &MachineSecret,
-    ) -> Result<(), Failure> {
-        match self.check(name, typed, machine.expose(), Record::Key) {
-            Ok(_) => Ok(()),
-            Err(failure) if owner_may_remove(failure) => self.prove_owner(typed, machine),
-            Err(failure) => Err(failure),
-        }
-    }
-
     /// Answers a request on the shell's channel: the disk, and creating,
-    /// unlocking and managing accounts. Items are only served on a session.
+    /// unlocking and managing accounts.
     fn handle(&mut self, request: &Request<'_>) -> Result<Answer, Failure> {
         match request {
-            Request::Disk(_) => return Ok(Answer::Disk(self.disk_state())),
-            Request::Setup(setup) => return self.setup(setup.name.0, setup.password.0),
-            Request::Start(start) => return self.start(start.secret.0),
-            Request::Reseal(reseal) => return self.reseal(reseal.code.0, reseal.password.0),
-            _ => {}
-        }
-        let secret = self.machine()?;
-        let machine = secret.expose();
-        let name = account::name_of(request);
-        if !valid(name) {
-            return Err("bad name");
-        }
-        let owner = |password| Owner {
-            name,
-            password,
-            machine,
-        };
-        match request {
-            Request::Create(create) => {
-                let proved = self.prove_owner(create.proof.0, &secret);
-                record("create", name, proved)?;
-                self.accounts()
-                    .create_pending(name, machine)
-                    .map(Answer::Pending)
+            Request::Disk(_) => Ok(Answer::Disk(self.disk_state())),
+            Request::Setup(setup) => self.setup(setup.name.0, setup.password.0),
+            Request::Start(start) => self.start(start.secret.0),
+            Request::Reseal(reseal) => self.reseal(reseal.code.0, reseal.password.0),
+            _ => {
+                let machine = self.machine()?;
+                let Self {
+                    desk,
+                    tpm,
+                    disk,
+                    disk_attempts,
+                    ..
+                } = self;
+                desk.handle(
+                    request,
+                    machine.expose(),
+                    &mut |bytes| fill_random(tpm, bytes),
+                    |typed| prove_owner(disk, disk_attempts, typed, &machine),
+                )
             }
-            Request::Unlock(unlock) if self.accounts().is_pending(name)? => {
-                self.check(name, unlock.password.0, machine, Record::Pending)?;
-                Err("first unlock")
-            }
-            Request::Unlock(unlock) => {
-                let key = self.check(name, unlock.password.0, machine, Record::Key)?;
-                self.open_session(name, &key).map(Answer::Session)
-            }
-            Request::Claim(claim) if !claim.password.0.is_empty() => {
-                let (code, key) = self.claim(owner(claim.password.0), claim.code.0)?;
-                let session = self.open_session(name, &key)?;
-                Ok(Answer::Claimed(code, session))
-            }
-            Request::Password(change) if !change.new.0.is_empty() => {
-                let key = self.check(name, change.old.0, machine, Record::Key)?;
-                self.accounts()
-                    .set_password(owner(change.new.0), key.expose())?;
-                Ok(Answer::Done)
-            }
-            Request::RenewRecovery(renew) => {
-                let key = self.check(name, renew.password.0, machine, Record::Key)?;
-                self.accounts()
-                    .renew_recovery(name, machine, key.expose())
-                    .map(Answer::Renewed)
-            }
-            Request::Recover(recover) if !recover.new.0.is_empty() => {
-                let key = self.check(name, recover.code.0, machine, Record::Recovery)?;
-                self.keys.room_for(name)?;
-                self.accounts()
-                    .bind(owner(recover.new.0), recover.code.0, key.expose())?;
-                self.open_session(name, &key).map(Answer::Session)
-            }
-            Request::Remove(remove) => {
-                if !self.accounts().exists(name)? {
-                    return Err("not found");
-                }
-                let proved = self.prove_self_or_owner(name, remove.proof.0, &secret);
-                record("remove", name, proved)?;
-                self.forget(name);
-                self.accounts().remove(name)?;
-                Ok(Answer::Done)
-            }
-            _ => Err("bad request"),
         }
     }
 
     /// Answers a request on the session of account `name`: only its items.
     fn handle_session(&mut self, name: &str, request: &Request<'_>) -> Result<Answer, Failure> {
-        let item = match request {
-            Request::Get(get) => get.item.0,
-            Request::Set(set) => set.item.0,
-            Request::Erase(erase) => erase.item.0,
-            Request::Keep(keep) => keep.item.0,
-            Request::Write(write) => write.item.0,
-            _ => return Err("bad request"),
-        };
-        let at = (name, item);
-        match request {
-            Request::Erase(_) => {
-                let path = items::path(name, item)?;
-                self.keys.key(name)?;
-                Files::check(file::remove(self.files.0, &path))?;
-                Ok(Answer::Done)
-            }
-            Request::Set(set) => self
-                .store(at, (set.text.0.as_bytes(), UNLOCKED))
-                .map(Answer::Sealed),
-            Request::Keep(keep) => self
-                .store(at, (keep.text.0.as_bytes(), AFTER_FIRST_UNLOCK))
-                .map(Answer::Sealed),
-            Request::Write(write) => {
-                let offset = usize::try_from(write.offset).map_err(|_| items::PAST_THE_END)?;
-                items::write_at(
-                    &self.files,
-                    &self.keys,
-                    at,
-                    (offset, write.text.0.as_bytes()),
-                    || random_secret(&mut self.tpm),
-                )
-                .map(Answer::Sealed)
-            }
-            _ => items::load(&self.files, &self.keys, at).map(|(_, text)| Answer::Data(text)),
-        }
-    }
-
-    fn store(&mut self, at: (&str, &str), text: (&[u8], u8)) -> Result<usize, Failure> {
-        items::store(&self.files, &self.keys, at, text, || {
-            random_secret(&mut self.tpm)
-        })
+        let tpm = &mut self.tpm;
+        self.desk
+            .handle_session(name, request, &mut |bytes| fill_random(tpm, bytes))
     }
 }
 
-/// What a request answers when it succeeds. Recovery codes, disk secrets
-/// and item data leave memory wiped once the answer is sent.
-enum Answer {
-    Done,
-    Pending(Secret<String>),
-    Claimed(Secret<String>, u64),
-    Session(u64),
-    Data(Secret<Vec<u8>>),
-    Sealed(usize),
-    Disk(account::Disk),
-    Setup {
-        recovery: Secret<String>,
-        secret: Secret<String>,
-        account: Secret<String>,
-    },
-    Resealed(Secret<String>),
-    Renewed(Secret<String>),
+/// Checks that `typed` is the disk password or the disk recovery code (see
+/// [`Header::proves_owner`]); a server's own secret is not enough. Wrong attempts
+/// are delayed as at the disk prompt.
+fn prove_owner(
+    disk: &Disk,
+    attempts: &mut DiskAttempts,
+    typed: &str,
+    machine: &MachineSecret,
+) -> Result<(), Failure> {
+    let Disk::Open(header) = disk else {
+        return Err("no storage");
+    };
+    attempts.attempt(clock, || {
+        header
+            .proves_owner(typed.as_bytes(), machine)
+            .map_err(|refused| match refused {
+                Refused::NoMemory => short_of_memory(&Kernel),
+                Refused::Wrong => records::WRONG,
+            })
+    })
 }
 
 /// Waits for the next request of `files`, closing any handle it carries.
@@ -1503,25 +1383,6 @@ fn report(text: &str) {
     log(CONSOLE, text.as_bytes());
 }
 
-/// Says that a secret went unchecked for want of memory, which is neither
-/// a right nor a wrong one and counts as no attempt, and answers why.
-fn short_of_memory() -> Failure {
-    report("users had no memory to check the secret; it counts as no attempt, try again");
-    NO_MEMORY
-}
-
-/// Writes to the console log whether the proof for creating or removing an
-/// account was accepted, before the change is made, and passes the result on.
-fn record(action: &str, name: &str, proved: Result<(), Failure>) -> Result<(), Failure> {
-    match proved {
-        Ok(()) => say(format_args!("users {action} {name} proof accepted")),
-        Err(failure) => say(format_args!(
-            "users {action} {name} refused reason={failure}"
-        )),
-    }
-    proved
-}
-
 fn main(tpm: u64) -> u64 {
     let tpm = if tpm == 0 {
         Ok(None)
@@ -1529,7 +1390,7 @@ fn main(tpm: u64) -> u64 {
         Tpm::open(tpm).map(Some)
     };
     let mut service = Service {
-        files: Files(FILES),
+        desk: Desk::new(Files(FILES), Kernel, COST),
         tpm: None,
         machine: Err("starting"),
         pinned: None,
@@ -1539,9 +1400,6 @@ fn main(tpm: u64) -> u64 {
         release_lags: false,
         disk: Disk::Failed,
         disk_attempts: DiskAttempts::default(),
-        keys: Keyring::default(),
-        attempts: Attempts::new(clock()),
-        sessions: Vec::new(),
     };
     match tpm {
         Ok(tpm) => {
@@ -1562,9 +1420,10 @@ fn serve(service: &mut Service) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let mut shell = protocol::Session::default();
     loop {
-        let mut channels = Vec::with_capacity(service.sessions.len().saturating_add(1));
+        let sessions = service.desk.sessions();
+        let mut channels = Vec::with_capacity(sessions.len().saturating_add(1));
         channels.push(SHELL);
-        channels.extend(service.sessions.iter().map(|session| session.channel));
+        channels.extend(sessions.iter().map(|session| session.channel));
         let Ok(ready) = wait_any(&channels, FOREVER) else {
             return 0;
         };
@@ -1576,7 +1435,7 @@ fn serve(service: &mut Service) -> u64 {
             }
             continue;
         };
-        let Some(session) = service.sessions.get(index) else {
+        let Some(session) = service.desk.sessions().get(index) else {
             continue;
         };
         let (channel, name, mut wire) = (session.channel, session.name.clone(), session.wire);
@@ -1584,9 +1443,9 @@ fn serve(service: &mut Service) -> u64 {
             then_wiped(|| serve_one(service, channel, &mut wire, Some(&name), &mut buffer));
         buffer.zeroize();
         if served.is_err() {
-            service.end_session(channel);
-        } else if let Some(session) = service.sessions.iter_mut().find(|s| s.channel == channel) {
-            session.wire = wire;
+            service.desk.end_session(channel);
+        } else {
+            service.desk.agree(channel, wire);
         }
     }
 }

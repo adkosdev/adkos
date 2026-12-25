@@ -439,6 +439,17 @@ pub fn allows_dma(pci: &Pci) -> bool {
     state.rules.allow(state.present, state.remapping, isolated)
 }
 
+/// Whether `pci` gets DMA that no domain of its own holds back, as without an
+/// IOMMU, so it may still write to a frame of its driver once bus mastering
+/// comes back.
+pub fn unconfined(pci: &Pci) -> bool {
+    let held = {
+        let state = IOMMU.lock();
+        !state.distrusted && state.isolated.contains(&source(pci))
+    };
+    !held && allows_dma(pci)
+}
+
 /// Records that `pci`'s DMA goes around the IOMMU: it is never isolated and
 /// gets DMA only where a device the IOMMU cannot isolate would.
 pub fn bypass(pci: &Pci) {

@@ -286,7 +286,15 @@ claim it as a BAR.
   Then it starts the same program again, up to three times, with the same
   handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back for the new instance,
-  which resets its device before using it. A clean exit is never restarted,
+  which resets its device before using it. Until that reset the device may
+  still finish what the dead driver asked of it. Behind an IOMMU such a
+  late write can only reach memory the new instance has mapped for the device
+  itself. Where
+  no IOMMU holds the device back (`no-iommu` or test mode) the kernel keeps
+  every frame of a killed driver until reboot too, and says
+  `keeps its frames`, so at most the memory of four instances of each driver
+  (`keeps_late_dma_out_of_new_memory_without_an_iommu`). The kernel
+  leaves bus mastering off for a driver it does not start again. A clean exit is never restarted,
   and neither is `users`, whose count of wrong disk secrets lives in its memory.
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
