@@ -37,7 +37,7 @@ const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to wait before trying again a socket that does not listen yet.
 const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
-const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
+const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 /// How often QEMU resets the first CPU as it starts.
 const RESETS_AT_START: usize = 2;
 /// How often a reset is looked for in QEMU's log of CPU resets.
