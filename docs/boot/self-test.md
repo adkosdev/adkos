@@ -34,7 +34,8 @@ QEMU without an IOMMU and expects that line and the report saved.
 Each check the boot runs reports one line, `adkos: check <name> ok
 <details>` or `adkos: check <name> failed: <error>`: `page-tables`, `locks`,
 `memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
-`stress`, `stress`. `adkos_user::checks::parse` reads them.
+`stress`, `stress`, and in a [long test](#a-long-test) `long`.
+`adkos_user::checks::parse` reads them.
 
 With `selftest`, the kernel keeps a copy of everything written to the
 serial console from just after its page tables are set up, so that it can
@@ -328,6 +329,32 @@ SATA disk, and `proves_virtio_dma_blocked_in_test_mode` and
 `leaves_virtio_disks_around_the_iommu_off_in_test_mode` with virtio disks
 whose DMA goes through the IOMMU (`block 2/2`, the ESP and the scratch disk)
 and around it.
+
+### A long test
+
+With `long=<minutes>` besides `selftest`, from 1 to 4,320 (three days), the
+kernel repeats the `user-mode` and `stress` checks for that time before it
+starts the drivers. Each round kills the programs that attack the kernel and
+starts one of them again twice as after a crash, and each `stress` process
+first takes shared memory until the kernel refuses more, gives it all back and
+takes a piece again. The six share the free memory between them; each can take
+at most what its 1,024 handles hold, 2 GiB, so a machine with more than about 12 GiB
+is not filled. Every program must end as expected and free all its frames,
+each check within 60 seconds of timer ticks.
+
+After each round the kernel notes how many pages are free. Its heap keeps what
+the first rounds made it grow by, so it compares halves: when fewer pages were
+free at some point of the second half than ever in the first, memory is being lost.
+The line is `adkos: check long ok minutes=<n> rounds=<n>`, or `failed:` with the
+round and the error, the pages lost, or that fewer than four rounds ran, and
+`selftest` shows and reports it like any other check. The boot log, which
+the rounds would fill, keeps none of their lines, but the screen and the
+serial console show them. Without `selftest` the option does nothing but log
+`needs test mode`.
+
+It runs before the drivers and services, so it says nothing of theirs. The
+`repeats_the_checks_without_losing_memory_in_a_long_test` scenario runs one
+minute of it.
 
 ### A forged interrupt
 
