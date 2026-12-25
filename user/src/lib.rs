@@ -26,6 +26,7 @@ pub mod net_steps;
 pub mod prompt;
 pub mod refusal;
 pub mod report;
+pub mod run_steps;
 pub mod seal;
 pub mod tpm;
 pub mod vectors;

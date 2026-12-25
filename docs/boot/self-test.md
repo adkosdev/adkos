@@ -77,7 +77,8 @@ them, never from a line a program wrote. `[checks]` gives each check as
 `iommu`, `interrupt-remapping` or `tpm`, with how to fix it, such as
 turning the IOMMU on in the firmware settings (`adkos_report::verdict`),
 from the kernel's records, whether the TPM answered that the firmware
-started it, and whether a TPM that may be a chip showed `ek-chain=proven`,
+started it, and whether a TPM that may be a chip showed `ek-chain=proven`
+(a chip of its own shows `ek-chain=separate chip`),
 which only `strict` needs ([TPM hardening](../tpm.md)). A record (`adkos_report::records`) is a kernel line that the
 kernel writes and the report reads through the same type, so rewording it
 changes both sides: `adkos: iommu`, `adkos: interrupt remapping`,

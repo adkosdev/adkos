@@ -134,3 +134,124 @@ fn a_new_secret_is_typed_twice_and_never_echoed() {
         assert_eq!(person.shown, [false, false]);
     }
 }
+
+/// A keyboard with `keys` left to type, and what the screen got.
+struct Desk<'k> {
+    keys: core::slice::Iter<'k, u8>,
+    screen: Vec<u8>,
+}
+
+impl Keys for Desk<'_> {
+    fn next(&mut self) -> Option<u8> {
+        self.keys.next().copied()
+    }
+
+    fn echo(&mut self, bytes: &[u8]) {
+        self.screen.extend_from_slice(bytes);
+    }
+}
+
+fn desk(keys: &[u8]) -> Desk<'_> {
+    Desk {
+        keys: keys.iter(),
+        screen: Vec::new(),
+    }
+}
+
+#[test]
+fn a_line_is_read_up_to_its_enter_and_shown_as_typed() {
+    let mut desk = desk(b"ls\nrest");
+    let mut line = [0; MAX_LINE];
+    assert_eq!(read_line(&mut desk, &mut line, true), Some(&b"ls"[..]));
+    assert_eq!(desk.screen, b"ls\n");
+    assert_eq!(desk.keys.as_slice(), b"rest");
+}
+
+#[test]
+fn a_hidden_line_shows_only_that_it_ended() {
+    let mut desk = desk(b"pasx\x7fs\n");
+    let mut line = [0; MAX_LINE];
+    assert_eq!(read_line(&mut desk, &mut line, false), Some(&b"pass"[..]));
+    assert_eq!(desk.screen, b"\n");
+}
+
+#[test]
+fn keys_that_end_before_the_enter_give_no_line() {
+    for shown in [true, false] {
+        let mut desk = desk(b"half");
+        assert_eq!(read_line(&mut desk, &mut [0; MAX_LINE], shown), None);
+        assert_eq!(desk.screen.is_empty(), !shown);
+    }
+}
+
+#[test]
+fn a_line_fills_at_most_its_buffer() {
+    let typed = [&[b'a'; 2 * MAX_LINE][..], b"\n"].concat();
+    let mut line = [0; MAX_LINE];
+    let read = read_line(&mut desk(&typed), &mut line, false).unwrap();
+    assert!(read.iter().all(|&key| key == b'a'));
+    assert_eq!(read.len(), MAX_LINE);
+}
+
+/// The lines `texts` print, one after the other.
+fn printed(texts: &[&str]) -> Vec<String> {
+    let (mut held, mut lines) = (Printed::default(), Vec::new());
+    for text in texts {
+        held.add(text, |line| {
+            lines.push(core::str::from_utf8(line).unwrap().to_string());
+            Ok(())
+        })
+        .unwrap();
+    }
+    lines
+}
+
+#[test]
+fn a_line_is_printed_whole_once_it_ends() {
+    let lines = printed(&["on", "e\ntwo\n\nth", "ree\nnever ended"]);
+    assert_eq!(lines, ["one", "two", "", "three"]);
+}
+
+#[test]
+fn a_control_character_never_reaches_the_screen() {
+    assert_eq!(printed(&["a\x1b[2J\r\tb\u{9b}\n"]), ["a?[2J??b?"]);
+}
+
+#[test]
+fn a_long_line_is_cut_at_a_whole_character_and_the_next_is_not() {
+    let fits = "a".repeat(MAX_PRINTED - 1);
+    // `é` takes two bytes and one is left, which the `b` after it does not
+    // fill.
+    let lines = printed(&[&fits, "éb", "\nnext\n"]);
+    assert_eq!(lines, [fits.as_str(), "next"]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "a line of millions takes too long")]
+fn a_printed_line_stops_at_max_printed() {
+    assert_eq!(MAX_PRINTED, 320);
+    let full = "a".repeat(320);
+    for more in [0, 1, 320 * 9, 2_000_000] {
+        let long = "a".repeat(more);
+        let lines = printed(&[&full, &long, "\nnext\n"]);
+        assert_eq!(lines, [full.as_str(), "next"], "{more}");
+    }
+}
+
+#[test]
+fn a_line_that_could_not_be_printed_is_not_printed_later() {
+    let mut held = Printed::default();
+    assert_eq!(
+        held.add("secret\nrest", |_| Err(fmt::Error)),
+        Err(fmt::Error)
+    );
+    assert!(held.line.expose().iter().all(|&byte| byte == 0));
+    let mut lines = 0;
+    held.add("\n", |line| {
+        assert!(line.is_empty());
+        lines += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(lines, 1);
+}
