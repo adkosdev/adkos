@@ -181,6 +181,24 @@ fn release((key_list, floor): (u64, u64)) -> Release {
     Release { key_list, floor }
 }
 
+/// Says on the console when record 13 of `header` holds a release above
+/// the values the TPM's index was last proved to hold: an index that stays
+/// behind is what a device on a TPM chip's bus leaves so that the release
+/// before an update boots again. The proved values are those of the last
+/// open that read the index, so a read that fails once right after a raise
+/// warns too, which a bus that fails reads deserves.
+pub(super) fn warn_of_failed_raises(system: &impl System, header: &Header) {
+    let Some(seen) = header.release_seen() else {
+        return;
+    };
+    let index = release((seen.index_key_list, seen.index_floor));
+    if !admits(&seen, index) {
+        system.say(format_args!(
+            "users warning release index lags the release seen: check the TPM's bus"
+        ));
+    }
+}
+
 /// Tells the console that the release index stays at the values it holds,
 /// and why.
 fn report_kept(system: &impl System, failure: Failure) {
