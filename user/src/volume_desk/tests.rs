@@ -318,6 +318,10 @@ fn an_update_raises_the_release_index_and_the_seal_follows() {
     assert_eq!(opens(&world, PASSWORD), Ok(()));
     assert_eq!((values(&world), branches(&world)), ((4, 5), 2));
     assert!(world.told("users release raised keys=4 floor=5"));
+    world.fail("seal", "busy");
+    assert_eq!(opens(&world, PASSWORD), Ok(()), "both values still open it");
+    assert_eq!(branches(&world), 2);
+    world.mend();
     assert_eq!(opens(&world, PASSWORD), Ok(()));
     assert_eq!((values(&world), branches(&world)), ((4, 5), 1));
 
