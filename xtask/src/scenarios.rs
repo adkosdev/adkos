@@ -99,10 +99,6 @@ const SCENARIOS: &[(&str, Check)] = &[
         forgets_what_was_typed_as_a_secret,
     ),
     (
-        "frees_the_memory_of_a_driver_killed_behind_an_iommu",
-        frees_the_memory_of_a_driver_killed_behind_an_iommu,
-    ),
-    (
         "gives_back_what_every_lifecycle_takes",
         gives_back_what_every_lifecycle_takes,
     ),
@@ -151,6 +147,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "keeps_late_dma_out_of_new_memory_without_an_iommu",
         keeps_late_dma_out_of_new_memory_without_an_iommu,
+    ),
+    (
+        "keeps_no_frames_of_a_driver_killed_behind_an_iommu",
+        keeps_no_frames_of_a_driver_killed_behind_an_iommu,
     ),
     (
         "keeps_no_registers_in_the_entry_pages",
@@ -665,12 +665,17 @@ fn scenarios_at_once(cores: usize, kvm: bool) -> usize {
 
 /// The image that ships never runs the DMA probe, even with QEMU's `edu`
 /// present: the probe writes to the registers a device declares, and any
-/// device can report `edu`'s IDs.
+/// device can report `edu`'s IDs. Nor does it give the `rtl8139` card to the
+/// driver of the late DMA scenarios, even in test mode, where they do.
 fn runs_no_dma_probe(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let mut session = Machine::new(esp.to_path_buf())
         .option("-device", "edu")
+        .option("-device", "rtl8139,romfile=")
         .boot()?;
+    session.sees("adkos: test mode, not secure")?;
     session.expect("adkos: drivers started")?;
+    session.reject("adkos: driver fault for")?;
     session.reject("adkos: iommu mapped dma")?;
     session.reject("adkos: iommu probe")
 }
@@ -3738,9 +3743,9 @@ fn keeps_late_dma_out_of_new_memory_without_an_iommu(esp: &Path) -> Result {
     session.reject("panic")
 }
 
-/// Behind an IOMMU the memory of a killed driver is freed: only a device
-/// nothing holds back costs the machine its driver's memory.
-fn frees_the_memory_of_a_driver_killed_behind_an_iommu(esp: &Path) -> Result {
+/// Behind an IOMMU the kernel does not set the frames of a killed driver
+/// aside: only a device nothing holds back costs the machine that memory.
+fn keeps_no_frames_of_a_driver_killed_behind_an_iommu(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let mut session = Machine::new(esp.to_path_buf())
         .option("-device", "rtl8139,romfile=")

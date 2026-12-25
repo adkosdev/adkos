@@ -332,6 +332,9 @@ fn random_page(start: u64) -> Option<u64> {
 /// than the program's system calls and interrupts use of it.
 const RUN_STACK: usize = 4 * 1024 * crate::STACK_SCALE;
 
+/// Runs program `id`, and again each time it is killed while the supervisor
+/// lets it. Once it is not run again its device loses bus mastering: `run`
+/// may have ended before the program started, with it still on.
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
     scheduler::spawn(Box::new(move |_| {
         loop {
