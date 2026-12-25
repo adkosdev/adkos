@@ -215,6 +215,7 @@ impl Memory {
 }
 
 impl UserAccess for Memory {
+    const USER_END: u64 = 1 << 47;
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         self.range(address, len)
             .and_then(|range| self.0.get(range))
