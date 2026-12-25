@@ -4,7 +4,7 @@
 //! otherwise. `.` and `..` are resolved here, so the files service always
 //! gets a whole path from the root, and `..` at the root stays there.
 //!
-//! Paths below `/file`, `/user`, `/net`, `/proc`, `/sys` and `/dev` are
+//! Paths below `/file`, `/net`, `/proc`, `/sys` and `/dev` are
 //! left to the first spelling until it goes.
 //!
 //! A file's text is its field `text`: `new a.txt text="hola"` creates it
@@ -19,11 +19,12 @@ use crate::danger::Care;
 use crate::grammar::{
     self, Compare, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Save, Verb,
 };
+use crate::home;
 use crate::records::{self, Form};
 
 /// The branches of the first spelling, which its own parser still runs:
 /// a path below them is not taken as a file.
-const FIRST_SPELLING: &[&str] = &["/file", "/user", "/net", "/proc", "/sys", "/dev"];
+const FIRST_SPELLING: &[&str] = &["/file", "/net", "/proc", "/sys", "/dev"];
 
 /// The longest path from the root, the files service's own limit.
 pub const MAX_PATH: usize = 512;
@@ -221,7 +222,7 @@ pub enum Refused<'a> {
     OneFile(&'a str),
     /// A pattern after `ls` with every filter already taken.
     TooManyFilters,
-    /// `~`, which needs the session's own home.
+    /// `~`, whose files [`home`] takes.
     Home,
     /// A part of the grammar this verb does not take yet.
     NotHere(&'static str),
@@ -257,7 +258,9 @@ impl Display for Refused<'_> {
                 f,
                 "a pattern takes one of the {MAX_FILTERS} filters; write it as | where name like"
             ),
-            Self::Home => f.write_str("~ is not built yet; write the path from /"),
+            Self::Home => f.write_str(
+                "a file of the user, ~/<name>, takes only get, set and rm; for a file named ~x write ./~x",
+            ),
             Self::NotHere(part) => write!(f, "{part} does not go with this command yet"),
             Self::BadField(field) => {
                 records::write_escaped(field, f)?;
@@ -439,14 +442,14 @@ fn without_pattern(path: &str) -> Result<&str, Refused<'_>> {
     Ok(path)
 }
 
-/// `path` as typed, read from `here`; `~` is refused until the session has a
-/// home.
+/// `path` as typed, read from `here`; `~` is refused, since the files service
+/// has none of its files.
 ///
 /// # Errors
 ///
-/// Fails on `~` and on a path longer than [`MAX_PATH`].
+/// Fails on a path below `~` and on one longer than [`MAX_PATH`].
 pub fn resolve<'p>(here: &Place, path: &'p str) -> Result<Place, Refused<'p>> {
-    if path == "~" || path.starts_with("~/") {
+    if home::is_below(path) {
         return Err(Refused::Home);
     }
     here.join(path)
