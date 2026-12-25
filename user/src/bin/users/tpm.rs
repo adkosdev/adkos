@@ -412,17 +412,15 @@ impl Tpm {
     }
 
     /// Checks the certificate of the endorsement key `key` against the
-    /// manufacturers' CAs, with the code `mode` allows, when the TPM may be
-    /// a chip of its own.
+    /// manufacturers' CAs as `mode` asks ([`tpm::endorsement_proof`]), when
+    /// the TPM may be a chip of its own.
     fn check_endorsement(&mut self, key: &adkos_tpm::Primary, mode: Mode) -> Result<(), Failure> {
         if !self.may_be_a_chip {
             return Ok(());
         }
-        let shown = tpm::read_certificate(|command| self.call(command))?.and_then(|der| {
-            let checks = tpm::certificate_checks(mode);
-            genuine::check(&der, &key.point, manufacturers::CAS, &[], checks)
-                .map_err(tpm::refusal_reason)
-        });
+        let stores = (manufacturers::CAS, manufacturers::PROCESSOR_CAS);
+        let shown = tpm::read_certificate(|command| self.call(command))?
+            .and_then(|der| tpm::endorsement_proof(&der, &key.point, stores, mode));
         self.judge(mode, shown)
     }
 
