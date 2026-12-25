@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use adkos_user::{account, file};
 use adkos_vault::account::Store;
+use adkos_vault::account::manage::Homes;
 
 use super::Failure;
 
@@ -47,7 +48,36 @@ impl Files {
         Self::check(file::set(self.0, path, data))
     }
 
-    pub(super) fn remove(&self, path: &str) -> Result<(), Failure> {
+    /// Whether `files` serves the volume it was answered: it ends, closing
+    /// its channel, when the volume does not mount or is out of step with
+    /// the boot counter.
+    pub(super) fn serving(&self) -> Result<(), Failure> {
+        match Self::check(file::list(self.0, "/", 0, |_| {})) {
+            Err(failure @ "no storage") => Err(failure),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Store for Files {
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        Self::read(self, path)
+    }
+
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+        Self::write(self, path, data)
+    }
+}
+
+impl Homes for Files {
+    fn directory(&self, path: &str) -> Result<(), Failure> {
+        match Self::check(file::new(self.0, path, true)) {
+            Ok(()) | Err("exists") => Ok(()),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    fn remove(&self, path: &str) -> Result<(), Failure> {
         match Self::check(file::remove(self.0, path)) {
             Ok(()) | Err("not found") => Ok(()),
             Err(failure) => Err(failure),
@@ -56,7 +86,7 @@ impl Files {
 
     /// Removes everything in the directory `path`, which holds only files and
     /// may be gone already, after a removal cut short.
-    pub(super) fn empty(&self, path: &str) -> Result<(), Failure> {
+    fn empty(&self, path: &str) -> Result<(), Failure> {
         let first = || {
             let mut names = Vec::new();
             let more = Self::check(file::list(self.0, path, 0, |entry| {
@@ -70,32 +100,5 @@ impl Files {
             Ok(false) => Err("storage"),
             Err(failure) => Err(failure),
         }
-    }
-
-    /// Whether `files` serves the volume it was answered: it ends, closing
-    /// its channel, when the volume does not mount or is out of step with
-    /// the boot counter.
-    pub(super) fn serving(&self) -> Result<(), Failure> {
-        match Self::check(file::list(self.0, "/", 0, |_| {})) {
-            Err(failure @ "no storage") => Err(failure),
-            _ => Ok(()),
-        }
-    }
-
-    pub(super) fn directory(&self, path: &str) -> Result<(), Failure> {
-        match Self::check(file::new(self.0, path, true)) {
-            Ok(()) | Err("exists") => Ok(()),
-            Err(failure) => Err(failure),
-        }
-    }
-}
-
-impl Store for Files {
-    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
-        Self::read(self, path)
-    }
-
-    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
-        Self::write(self, path, data)
     }
 }
