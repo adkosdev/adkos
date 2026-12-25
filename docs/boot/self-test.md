@@ -118,7 +118,7 @@ crashed on purpose came back ([below](#a-driver-crashed-on-purpose)), and
 this machine, the known answers of AES-256, AES-256-XTS, SHA-256, SHA-384,
 HMAC-SHA-512, BLAKE2b and Argon2id, and an encrypted, sealed `adkfs` volume in
 memory, under keys that are part of the code, stores the first bytes of its
-file nowhere in the clear, opens under no other key, gives the file back, and
+file nowhere in the clear, does not open under another seal key, gives the file back, and
 with a bit changed in any one block it wrote, or that block as it was before
 the last write, gives back that text or an error, never another
 (`adkos_user::vectors`); `failed:` names

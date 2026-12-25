@@ -1,7 +1,7 @@
 //! Test mode's proof that this machine computes the cryptography of a
 //! disk's data and keys right: the known answers of the algorithms it uses,
 //! then an encrypted, sealed `adkfs` volume in memory, under keys written
-//! here, that must open under no other key, give back what was written and
+//! here, that must not open under another seal key, give back what was written and
 //! never anything else once a block of it changes. No disk, account or key
 //! of the machine is touched. The signatures and the algorithms only the TPM
 //! needs are not covered.
@@ -153,7 +153,7 @@ impl Device for Memory<'_> {
 }
 
 /// Whether a sealed volume in memory gives back the file written to it,
-/// stores none of its first bytes in the clear, opens under no other key
+/// stores none of its first bytes in the clear, does not open under another seal key
 /// and, with a bit changed in any one block it wrote or that block as it was
 /// before the last write, never gives back another text and refuses at
 /// least one change of each kind.
