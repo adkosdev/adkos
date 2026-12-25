@@ -438,7 +438,7 @@ const SCREEN_FILLING_ASKS: usize = 12;
 /// Programs that use the network one after another: ten times the 64
 /// mappings a process may hold at once, so that `net` must let go of each
 /// one's lane, and a slot kept by each would run out ten times over.
-const NETWORK_PROGRAMS: u32 = 18;
+const NETWORK_PROGRAMS: u32 = 640;
 /// The time each of those programs adds to the session.
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
 /// Channels to `net` that `crowd` asks for at once: more than ten times the
