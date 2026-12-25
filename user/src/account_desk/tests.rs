@@ -1,0 +1,587 @@
+use alloc::collections::BTreeMap;
+use alloc::string::ToString;
+use alloc::{format, vec};
+use core::cell::{Cell, RefCell};
+
+use adkos_vault::account::Store;
+use adkos_vault::attempts::delay;
+use adkos_wire::Text;
+
+use super::*;
+use crate::account::{
+    ClaimRequest, CreateRequest, DiskRequest, EraseRequest, GetRequest, KeepRequest,
+    PasswordRequest, RecoverRequest, RemoveRequest, RenewRecoveryRequest, SetRequest,
+    UnlockRequest, WriteRequest,
+};
+
+const CHEAP: Cost = Cost {
+    memory_kib: 8,
+    passes: 1,
+    lanes: 1,
+};
+const MACHINE: [u8; 32] = [3; 32];
+const ROOT_PASSWORD: &str = "the owner's";
+const BOOT: u64 = 1_000_000;
+
+/// Files and directories in memory, the latter without content.
+#[derive(Default)]
+struct Shelf {
+    entries: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
+}
+
+impl Store for Shelf {
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        let entries = self.entries.borrow();
+        entries.get(path).cloned().flatten().ok_or("not found")
+    }
+
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+        let (parent, _) = path.rsplit_once('/').unwrap();
+        let mut entries = self.entries.borrow_mut();
+        assert_eq!(entries.get(parent), Some(&None), "{parent} is a directory");
+        entries.insert(path.to_string(), Some(Vec::from(data)));
+        Ok(())
+    }
+}
+
+impl Homes for Shelf {
+    fn directory(&self, path: &str) -> Result<(), Failure> {
+        self.entries.borrow_mut().insert(path.to_string(), None);
+        Ok(())
+    }
+
+    fn remove(&self, path: &str) -> Result<(), Failure> {
+        self.entries.borrow_mut().remove(path);
+        Ok(())
+    }
+
+    fn empty(&self, path: &str) -> Result<(), Failure> {
+        let inside = format!("{path}/");
+        let mut entries = self.entries.borrow_mut();
+        entries.retain(|name, _| !name.starts_with(&inside));
+        Ok(())
+    }
+}
+
+impl Files for Shelf {
+    fn erase(&self, path: &str) -> Result<(), Failure> {
+        let removed = self.entries.borrow_mut().remove(path);
+        removed.map(drop).ok_or("not found")
+    }
+}
+
+/// A kernel that numbers channels, on a clock that stands still unless it is
+/// moved.
+struct Fake {
+    now: Cell<u64>,
+    next: Cell<u64>,
+    /// No channel is left.
+    full: Cell<bool>,
+    released: RefCell<Vec<u64>>,
+    said: RefCell<Vec<String>>,
+}
+
+impl System for &Fake {
+    fn clock(&self) -> u64 {
+        self.now.get()
+    }
+
+    fn channel(&self) -> Option<(u64, u64)> {
+        let near = self.next.get();
+        self.next.set(near.checked_add(2).unwrap());
+        (!self.full.get()).then(|| (near, near.checked_add(1).unwrap()))
+    }
+
+    fn release(&self, handle: u64) {
+        self.released.borrow_mut().push(handle);
+    }
+
+    fn say(&self, line: fmt::Arguments<'_>) {
+        self.said.borrow_mut().push(line.to_string());
+    }
+}
+
+const fn fake() -> Fake {
+    Fake {
+        now: Cell::new(BOOT),
+        next: Cell::new(10),
+        full: Cell::new(false),
+        released: RefCell::new(Vec::new()),
+        said: RefCell::new(Vec::new()),
+    }
+}
+
+/// A desk with no accounts, and a counter its random bytes come from.
+struct Office<'s> {
+    desk: Desk<Shelf, &'s Fake>,
+    drawn: u8,
+    /// How often the owner's secret was asked for.
+    owner_asked: usize,
+}
+
+impl<'s> Office<'s> {
+    fn open(system: &'s Fake) -> Self {
+        let desk = Desk::new(Shelf::default(), system, CHEAP);
+        desk.files.directory(records::ROOT).unwrap();
+        Self {
+            desk,
+            drawn: 0,
+            owner_asked: 0,
+        }
+    }
+
+    fn ask(&mut self, request: &Request<'_>) -> Result<Answer, Failure> {
+        self.ask_with(request, &MACHINE)
+    }
+
+    fn ask_with(&mut self, request: &Request<'_>, machine: &[u8]) -> Result<Answer, Failure> {
+        let (drawn, asked) = (&mut self.drawn, &mut self.owner_asked);
+        self.desk
+            .handle(request, machine, &mut |bytes| draw(drawn, bytes), |typed| {
+                *asked = asked.checked_add(1).unwrap();
+                (typed == ROOT_PASSWORD)
+                    .then_some(())
+                    .ok_or("wrong password")
+            })
+    }
+
+    fn on_item(&mut self, name: &str, request: &Request<'_>) -> Result<Answer, Failure> {
+        let drawn = &mut self.drawn;
+        self.desk
+            .handle_session(name, request, &mut |bytes| draw(drawn, bytes))
+    }
+
+    /// Account `name` created and claimed with `password`; answers its
+    /// recovery code and session.
+    fn with(&mut self, name: &str, password: &str) -> (String, u64) {
+        let code = pending(self.ask(&create(name, ROOT_PASSWORD)));
+        match self.ask(&claim(name, &code, password)) {
+            Ok(Answer::Claimed(recovery, session)) => (recovery.expose().clone(), session),
+            _ => panic!("{name} was not claimed"),
+        }
+    }
+
+    fn unlock(&mut self, name: &str, password: &str) -> Result<u64, Failure> {
+        session(self.ask(&unlock(name, password)))
+    }
+
+    fn get(&mut self, name: &str, item: &str) -> Result<Vec<u8>, Failure> {
+        let get = Request::Get(GetRequest::default().with_item(Text(item)));
+        match self.on_item(name, &get)? {
+            Answer::Data(data) => Ok(data.expose().clone()),
+            _ => panic!("no data"),
+        }
+    }
+
+    fn channels(&self) -> Vec<u64> {
+        self.desk.sessions().iter().map(|s| s.channel).collect()
+    }
+}
+
+/// Bytes that differ from every byte drawn before, until there are none left.
+fn draw(drawn: &mut u8, bytes: &mut [u8]) -> Result<(), Failure> {
+    *drawn = drawn.checked_add(1).ok_or("entropy")?;
+    bytes.fill(*drawn);
+    Ok(())
+}
+
+fn create<'a>(name: &'a str, proof: &'a str) -> Request<'a> {
+    Request::Create(
+        CreateRequest::default()
+            .with_name(Text(name))
+            .with_proof(Text(proof)),
+    )
+}
+
+fn claim<'a>(name: &'a str, code: &'a str, password: &'a str) -> Request<'a> {
+    Request::Claim(
+        ClaimRequest::default()
+            .with_name(Text(name))
+            .with_code(Text(code))
+            .with_password(Text(password)),
+    )
+}
+
+fn unlock<'a>(name: &'a str, password: &'a str) -> Request<'a> {
+    Request::Unlock(
+        UnlockRequest::default()
+            .with_name(Text(name))
+            .with_password(Text(password)),
+    )
+}
+
+fn password<'a>(name: &'a str, old: &'a str, new: &'a str) -> Request<'a> {
+    Request::Password(
+        PasswordRequest::default()
+            .with_name(Text(name))
+            .with_old(Text(old))
+            .with_new(Text(new)),
+    )
+}
+
+fn recover<'a>(name: &'a str, code: &'a str, new: &'a str) -> Request<'a> {
+    Request::Recover(
+        RecoverRequest::default()
+            .with_name(Text(name))
+            .with_code(Text(code))
+            .with_new(Text(new)),
+    )
+}
+
+fn remove<'a>(name: &'a str, proof: &'a str) -> Request<'a> {
+    Request::Remove(
+        RemoveRequest::default()
+            .with_name(Text(name))
+            .with_proof(Text(proof)),
+    )
+}
+
+fn set<'a>(item: &'a str, text: &'a str) -> Request<'a> {
+    Request::Set(
+        SetRequest::default()
+            .with_item(Text(item))
+            .with_text(Text(text)),
+    )
+}
+
+fn keep<'a>(item: &'a str, text: &'a str) -> Request<'a> {
+    Request::Keep(
+        KeepRequest::default()
+            .with_item(Text(item))
+            .with_text(Text(text)),
+    )
+}
+
+fn pending(answer: Result<Answer, Failure>) -> String {
+    match answer {
+        Ok(Answer::Pending(code)) => code.expose().clone(),
+        Err(failure) => panic!("{failure}"),
+        Ok(_) => panic!("another answer"),
+    }
+}
+
+fn session(answer: Result<Answer, Failure>) -> Result<u64, Failure> {
+    match answer? {
+        Answer::Session(session) => Ok(session),
+        _ => panic!("another answer"),
+    }
+}
+
+/// Why a request was refused.
+fn refused(answer: Result<Answer, Failure>) -> Failure {
+    answer.err().expect("it was refused")
+}
+
+#[test]
+fn an_account_is_created_by_the_owner_and_claimed_once() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    assert_eq!(
+        refused(office.ask(&create("ana", "guess"))),
+        "wrong password"
+    );
+    let code = pending(office.ask(&create("ana", ROOT_PASSWORD)));
+    assert_eq!(
+        *system.said.borrow(),
+        [
+            "users create ana refused reason=wrong password",
+            "users create ana proof accepted"
+        ]
+    );
+    assert_eq!(refused(office.ask(&create("ana", ROOT_PASSWORD))), "exists");
+
+    assert_eq!(office.unlock("ana", "guess"), Err("wrong password"));
+    assert_eq!(office.unlock("ana", &code), Err("first unlock"));
+    assert_eq!(refused(office.ask(&claim("ana", &code, ""))), "bad request");
+    assert_eq!(
+        refused(office.ask(&claim("ana", "no", "pw"))),
+        "wrong password"
+    );
+    assert!(office.channels().is_empty());
+
+    let Ok(Answer::Claimed(_, session)) = office.ask(&claim("ana", &code, "pw")) else {
+        panic!("not claimed");
+    };
+    assert_eq!((office.channels(), session), (vec![10], 11));
+    assert_eq!(refused(office.ask(&claim("ana", &code, "x"))), "exists");
+    assert_eq!(office.unlock("ana", "pw"), Ok(13));
+}
+
+#[test]
+fn unlocking_again_ends_the_session_before() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    office.with("bob", "pw");
+    assert_eq!(office.channels(), [10, 12]);
+    assert_eq!(office.unlock("ana", "pw"), Ok(15));
+    assert_eq!(office.channels(), [12, 14]);
+    assert_eq!(*system.released.borrow(), [10]);
+    assert_eq!(office.unlock("ana", "guess"), Err("wrong password"));
+    assert_eq!(office.unlock("eve", "pw"), Err("not found"));
+    assert_eq!(office.channels(), [12, 14]);
+}
+
+#[test]
+fn a_session_that_ends_locks_its_account_and_no_other() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    for name in ["ana", "bob"] {
+        office.with(name, "pw");
+        office.on_item(name, &set("note", name)).ok().unwrap();
+        office.on_item(name, &keep("late", name)).ok().unwrap();
+    }
+    office.desk.end_session(99);
+    assert_eq!(office.channels(), [10, 12]);
+    office.desk.end_session(10);
+    assert_eq!(office.channels(), [12]);
+    assert_eq!(*system.released.borrow(), [10]);
+    assert_eq!(office.get("ana", "note"), Err("locked"));
+    assert_eq!(office.get("ana", "late").as_deref(), Ok(&b"ana"[..]));
+    assert_eq!(office.get("bob", "note").as_deref(), Ok(&b"bob"[..]));
+}
+
+#[test]
+fn a_session_without_a_channel_leaves_the_account_locked() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    office.on_item("ana", &set("note", "x")).ok().unwrap();
+    system.full.set(true);
+    assert_eq!(office.unlock("ana", "pw"), Err("no memory"));
+    assert!(office.channels().is_empty());
+    assert_eq!(office.get("ana", "note"), Err("locked"));
+}
+
+#[test]
+fn each_session_keeps_the_level_agreed_on_it() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    office.with("bob", "pw");
+    let mut agreed = Session::default();
+    agreed.speak(crate::protocol::Speaks::levels(0, 0));
+    office.desk.agree(12, agreed);
+    let levels: Vec<_> = office.desk.sessions().iter().map(|s| s.wire).collect();
+    assert_eq!(levels, [Session::default(), agreed]);
+}
+
+#[test]
+fn a_password_changes_only_with_the_old_one() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    let wrong = office.ask(&password("ana", "guess", "new"));
+    assert_eq!(refused(wrong), "wrong password");
+    assert_eq!(
+        refused(office.ask(&password("ana", "pw", ""))),
+        "bad request"
+    );
+    assert!(matches!(
+        office.ask(&password("ana", "pw", "new")),
+        Ok(Answer::Done)
+    ));
+    assert_eq!(office.unlock("ana", "pw"), Err("wrong password"));
+    assert!(office.unlock("ana", "new").is_ok());
+}
+
+#[test]
+fn a_recovery_code_gives_the_account_back_until_it_is_renewed() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    let (first, _) = office.with("ana", "pw");
+    office.on_item("ana", &set("note", "kept")).ok().unwrap();
+    assert_eq!(
+        refused(office.ask(&recover("ana", &first, ""))),
+        "bad request"
+    );
+
+    let renew = |typed| {
+        Request::RenewRecovery(
+            RenewRecoveryRequest::default()
+                .with_name(Text("ana"))
+                .with_password(Text(typed)),
+        )
+    };
+    assert_eq!(refused(office.ask(&renew("guess"))), "wrong password");
+    let Ok(Answer::Renewed(second)) = office.ask(&renew("pw")) else {
+        panic!("not renewed");
+    };
+    let old = office.ask(&recover("ana", &first, "new"));
+    assert_eq!(refused(old), "wrong password");
+
+    let elsewhere = office.ask_with(&unlock("ana", "pw"), &[4; 32]);
+    assert_eq!(refused(elsewhere), "tpm changed");
+    let recovered = office.ask_with(&recover("ana", second.expose(), "new"), &[4; 32]);
+    assert!(session(recovered).is_ok());
+    assert_eq!(office.get("ana", "note").as_deref(), Ok(&b"kept"[..]));
+    let again = office.ask_with(&unlock("ana", "new"), &[4; 32]);
+    assert!(session(again).is_ok());
+}
+
+#[test]
+fn an_account_is_removed_by_itself_or_by_the_owner() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    for (proof, asked) in [("pw", 0), (ROOT_PASSWORD, 1)] {
+        office.with("ana", "pw");
+        office.on_item("ana", &keep("late", "x")).ok().unwrap();
+        office.owner_asked = 0;
+        assert_eq!(
+            refused(office.ask(&remove("ana", "guess"))),
+            "wrong password"
+        );
+        assert_eq!(office.owner_asked, 1);
+        assert_eq!(office.channels().len(), 1);
+
+        office.owner_asked = 0;
+        assert!(matches!(
+            office.ask(&remove("ana", proof)),
+            Ok(Answer::Done)
+        ));
+        assert_eq!(office.owner_asked, asked);
+        assert!(office.channels().is_empty());
+        assert_eq!(office.get("ana", "late"), Err("not found"));
+        assert_eq!(refused(office.ask(&remove("ana", proof))), "not found");
+        let entries = office.desk.files.entries.borrow();
+        assert_eq!(entries.keys().collect::<Vec<_>>(), ["/users"]);
+    }
+    let said = system.said.borrow();
+    assert!(said.contains(&"users remove ana refused reason=wrong password".to_string()));
+    assert_eq!(said.last().unwrap(), "users remove ana proof accepted");
+}
+
+#[test]
+fn removing_an_account_forgets_the_keys_it_kept() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    office.on_item("ana", &keep("late", "x")).ok().unwrap();
+    let sealed = office.desk.files.read("/users/ana/files/late").unwrap();
+    office.ask(&remove("ana", "pw")).ok().unwrap();
+    office.desk.files.directory("/users/ana/files").unwrap();
+    let files = &office.desk.files;
+    files.write("/users/ana/files/late", &sealed).unwrap();
+    assert_eq!(office.get("ana", "late"), Err("locked"));
+}
+
+#[test]
+fn the_owner_removes_an_account_whose_attempts_wait() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    while office.unlock("ana", "guess") == Err("wrong password") {}
+    assert_eq!(office.unlock("ana", "pw"), Err("too many attempts, wait"));
+    let owned = office.ask(&remove("ana", ROOT_PASSWORD));
+    assert!(matches!(owned, Ok(Answer::Done)));
+}
+
+#[test]
+fn attempts_wait_by_the_systems_clock() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    let mut wrong = 0;
+    while office.unlock("ana", "guess") == Err("wrong password") {
+        wrong += 1;
+    }
+    let ready = BOOT.checked_add(delay(wrong)).unwrap();
+    system.now.set(ready.checked_sub(1).unwrap());
+    assert_eq!(office.unlock("ana", "pw"), Err("too many attempts, wait"));
+    system.now.set(ready);
+    assert!(office.unlock("ana", "pw").is_ok());
+}
+
+#[test]
+fn a_session_reads_and_changes_its_items() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    let Ok(Answer::Sealed(size)) = office.on_item("ana", &set("note", "words")) else {
+        panic!("not stored");
+    };
+    let stored = office.desk.files.read("/users/ana/files/note").unwrap();
+    assert_eq!(stored.len(), size);
+    let write = |offset| {
+        Request::Write(
+            WriteRequest::default()
+                .with_item(Text("note"))
+                .with_offset(offset)
+                .with_text(Text("ks!")),
+        )
+    };
+    office.on_item("ana", &write(3)).ok().unwrap();
+    assert_eq!(office.get("ana", "note").as_deref(), Ok(&b"works!"[..]));
+    for offset in [7, u64::MAX] {
+        assert_eq!(
+            refused(office.on_item("ana", &write(offset))),
+            "past the end"
+        );
+    }
+
+    let erase = Request::Erase(EraseRequest::default().with_item(Text("note")));
+    assert!(matches!(office.on_item("ana", &erase), Ok(Answer::Done)));
+    assert_eq!(refused(office.on_item("ana", &erase)), "not found");
+    assert_eq!(office.get("ana", "note"), Err("not found"));
+}
+
+#[test]
+fn nothing_is_stored_without_fresh_randomness() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    office.drawn = u8::MAX;
+    assert_eq!(refused(office.on_item("ana", &set("note", "x"))), "entropy");
+    assert_eq!(office.get("ana", "note"), Err("not found"));
+    assert_eq!(
+        refused(office.ask(&create("bob", ROOT_PASSWORD))),
+        "entropy"
+    );
+    assert_eq!(office.unlock("bob", ""), Err("not found"));
+}
+
+#[test]
+fn an_item_is_erased_only_while_its_account_is_unlocked() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    office.on_item("ana", &set("note", "words")).ok().unwrap();
+    office.desk.end_session(10);
+    let erase = Request::Erase(EraseRequest::default().with_item(Text("note")));
+    assert_eq!(refused(office.on_item("ana", &erase)), "locked");
+    assert!(office.desk.files.read("/users/ana/files/note").is_ok());
+}
+
+#[test]
+fn a_name_that_could_leave_its_home_is_refused() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    for name in ["", "../ana", "a/b"] {
+        for request in [
+            create(name, ROOT_PASSWORD),
+            unlock(name, "pw"),
+            remove(name, ROOT_PASSWORD),
+        ] {
+            assert_eq!(refused(office.ask(&request)), "bad name");
+        }
+        let erase = Request::Erase(EraseRequest::default().with_item(Text(name)));
+        assert_eq!(refused(office.on_item("ana", &erase)), "bad name");
+        assert_eq!(office.get("ana", name), Err("bad name"));
+    }
+    assert_eq!(office.owner_asked, 1);
+}
+
+#[test]
+fn each_channel_serves_only_its_own_requests() {
+    let system = fake();
+    let mut office = Office::open(&system);
+    office.with("ana", "pw");
+    let disk = Request::Disk(DiskRequest::default());
+    assert_eq!(
+        refused(office.on_item("ana", &unlock("ana", "pw"))),
+        "bad request"
+    );
+    assert_eq!(refused(office.on_item("ana", &disk)), "bad request");
+    assert_eq!(refused(office.ask(&set("note", "x"))), "bad name");
+}

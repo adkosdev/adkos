@@ -268,7 +268,6 @@ const STARTING_PENDING: &[&str] = &[
     "user/src/bin/shell/main.rs",
     "user/src/bin/shout.rs",
     "user/src/bin/stress.rs",
-    "user/src/bin/users/accounts.rs",
     "user/src/bin/users/files.rs",
     "user/src/bin/users/main.rs",
     "user/src/bin/users/secure_boot.rs",
