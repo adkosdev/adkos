@@ -99,6 +99,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         forgets_what_was_typed_as_a_secret,
     ),
     (
+        "frees_the_memory_of_a_driver_killed_behind_an_iommu",
+        frees_the_memory_of_a_driver_killed_behind_an_iommu,
+    ),
+    (
         "gives_back_what_every_lifecycle_takes",
         gives_back_what_every_lifecycle_takes,
     ),
@@ -3731,6 +3735,18 @@ fn keeps_late_dma_out_of_new_memory_without_an_iommu(esp: &Path) -> Result {
     if !landed.ends_with("late dma held back, new dma ok") {
         return Err(landed.into());
     }
+    session.reject("panic")
+}
+
+/// Behind an IOMMU the memory of a killed driver is freed: only a device
+/// nothing holds back costs the machine its driver's memory.
+fn frees_the_memory_of_a_driver_killed_behind_an_iommu(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "rtl8139,romfile=")
+        .boot()?;
+    session.sees("adkos: process 6 restarted 1 of 3")?;
+    session.reject("keeps its frames")?;
     session.reject("panic")
 }
 

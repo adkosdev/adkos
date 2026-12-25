@@ -952,9 +952,10 @@ fn start_drivers(
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
     let trusted = claim_probe(platform, &mut claims, &functions)
         .is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
-    let late = late_dma::claim(platform, &mut claims, &functions, mode);
+    let late = cfg!(feature = "scenarios")
+        .then(|| late_dma::claim(platform, &mut claims, &functions, mode));
     let (mut hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
-    hardware.extend(late);
+    hardware.extend(late.flatten());
     let echo = serves_echo(cfg!(feature = "scenarios"), net, boot.command_line);
     let drivers = services(&hardware, display.is_some(), echo, mode);
     let images = drivers
@@ -4172,23 +4173,20 @@ mod tests {
     }
 
     #[test]
-    fn a_driver_dies_with_a_live_device_only_in_scenarios_without_an_iommu() {
+    fn a_driver_dies_with_a_live_device_only_in_test_mode() {
         let card = process::Pci {
             vendor: 0x10ec,
             id: 0x8139,
             ..dma_probe_at(5)
         };
         let other = dma_probe_at(4);
-        for (mode, iommu, driven) in [
-            (Mode::SelfTest, None, true),
-            (Mode::SelfTest, Some(vec![]), false),
-            (Mode::Normal, None, false),
-            (Mode::Install, None, false),
+        for (mode, driven) in [
+            (Mode::SelfTest, true),
+            (Mode::Normal, false),
+            (Mode::Install, false),
+            (Mode::Closed, false),
         ] {
-            let mut platform = FakePlatform {
-                iommu,
-                ..FakePlatform::new()
-            };
+            let mut platform = FakePlatform::new();
             platform.config.insert(0x8000_2814, 0xfea0_0000);
             platform.masks.insert(0x8000_2814, 0xffff_ff00);
             let registers = process::Object::Registers {
@@ -4198,11 +4196,7 @@ mod tests {
             let claims = &mut pci::Claims::new(&[], Vec::new());
             assert_eq!(
                 late_dma::claim(&mut platform, claims, &[other, card], mode),
-                (driven && cfg!(feature = "scenarios")).then_some((
-                    late_dma::PROCESS,
-                    registers,
-                    card
-                ))
+                driven.then_some((late_dma::PROCESS, registers, card))
             );
         }
         assert_eq!(driver(late_dma::PROCESS, &card), "fault");

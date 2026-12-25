@@ -126,7 +126,8 @@ Part of the [guarantees](../guarantees.md).
   `libs/iommu/src/tests.rs::clearing_a_domain_cuts_its_device_off_and_frees_its_tables`.
 - Where no IOMMU holds a device back, its killed driver keeps its frames until
   reboot, so what the device still writes reaches no memory given out since:
-  `scenario keeps_late_dma_out_of_new_memory_without_an_iommu`.
+  `scenario keeps_late_dma_out_of_new_memory_without_an_iommu`,
+  `scenario frees_the_memory_of_a_driver_killed_behind_an_iommu`.
 - A frame a program gives back, or leaves when it ends, is wiped before it is
   free, and again before another program gets it:
   `scenario wipes_the_memory_of_a_program_that_ended`.

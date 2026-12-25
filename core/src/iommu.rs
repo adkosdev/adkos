@@ -442,7 +442,7 @@ pub fn allows_dma(pci: &Pci) -> bool {
 /// Whether `pci` gets DMA that no domain of its own holds back, as without an
 /// IOMMU, so it may still write to a frame of its driver once bus mastering
 /// comes back.
-pub fn leaves_free(pci: &Pci) -> bool {
+pub fn unconfined(pci: &Pci) -> bool {
     let held = {
         let state = IOMMU.lock();
         !state.distrusted && state.isolated.contains(&source(pci))

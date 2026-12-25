@@ -1,6 +1,6 @@
 //! The driver of the boot scenarios that dies while its device can still
-//! write to its memory, on a machine without an IOMMU: `fault` with QEMU's
-//! `rtl8139` network card, which writes whenever the host sends it a packet.
+//! write to its memory: `fault` with QEMU's `rtl8139` network card, which
+//! writes whenever the host sends it a packet.
 //!
 //! Attack: none, only images built for the boot scenarios drive the card
 
@@ -15,14 +15,14 @@ pub const PROCESS: u32 = crate::PONG;
 pub const ARGUMENT: u64 = 9;
 
 /// The card with its registers claimed as any driver's, in test mode, which
-/// gives it DMA without an IOMMU.
+/// gives it DMA even without an IOMMU.
 pub fn claim(
     platform: &mut impl Platform,
     claims: &mut pci::Claims,
     functions: &[process::Pci],
     mode: Mode,
 ) -> Option<Driven> {
-    if !cfg!(feature = "scenarios") || mode != Mode::SelfTest || platform.iommu().0 {
+    if mode != Mode::SelfTest {
         return None;
     }
     let pci = functions.iter().find(|pci| (pci.vendor, pci.id) == CARD)?;

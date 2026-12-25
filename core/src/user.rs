@@ -360,6 +360,10 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
                 );
                 continue;
             }
+            let device = SYSTEM.lock().device(id);
+            if let Some(pci) = device {
+                bus_master(&pci, false);
+            }
             events = Events::borrow();
             let finished = {
                 let mut system = SYSTEM.lock();
@@ -471,7 +475,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     }
     let reachable = if !cleared {
         Some("iommu could not clear its domain")
-    } else if killed(&run) && device.is_some_and(|pci| crate::iommu::leaves_free(&pci)) {
+    } else if killed(&run) && device.is_some_and(|pci| crate::iommu::unconfined(&pci)) {
         Some("no iommu holds its device back")
     } else {
         None
