@@ -184,13 +184,21 @@ the same kernel entry every program uses, timed 10,000 times, as
 `syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
 encrypting the eight 512-byte blocks of 4 KiB with AES-256-XTS, timed 1,000 times
 in the same form (`xts-4k-ns`),
+mapping a page of shared memory and unmapping it, timed 1,000 times in the
+same form (`memory-map-ns`),
 how long the USB driver crashed on purpose took to serve its stick again,
 once (`xhci-restart-ms`, left out when none came back),
 and the key unwrap of an account unlock, timed 10 times in the same form
 (`unlock-ns`): Argon2id over a password at the cost a real account uses,
 then the unwrap, on a throwaway record `selftest` wraps itself, so no
 account is read; each try also takes and gives back Argon2id's memory, and
-the field is left out when that memory is not there.
+the field is left out when that memory is not there. `dma-map-cycles` is what the first disk driver whose stray DMA the IOMMU
+blocked measured before it ended, in cycles: the kernel giving it one page of
+memory its device may use, up to 40 times, mapped for the driver and in the
+IOMMU (`none` when no driver did). Such a page is only taken back with all the
+driver's when the driver ends, so no cost of unmapping one is given. The kernel
+maps every page when a program asks for it, never at a page fault, so none is
+timed.
 Every timing splits its tries, in the order they were taken, into ten
 repetitions (`r`; one a try when there are fewer than ten), each worth the
 median of its tries: `min`, `avg`, `p90` and `max` are the fastest, the

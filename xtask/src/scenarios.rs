@@ -3703,6 +3703,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "stress-allocations").is_some_and(ten_repetitions)
         && field("timing", "user-mode-wake-here").is_some_and(|wait| wait != "none")
         && field("timing", "verw-cycles").is_some_and(ten_repetitions)
+        && field("timing", "memory-map-ns").is_some_and(ten_repetitions)
         && field("timing", "cr3-cycles").is_some_and(ten_repetitions)
         && field("timing", "bhi-cycles").is_some_and(ten_repetitions)
         && field("timing", "user-mode-lock-hold").is_some_and(ten_repetitions)
@@ -3847,6 +3848,7 @@ fn proves_nvme_dma_blocked_in_test_mode(esp: &Path) -> Result {
     let machine = Machine::new(esp.to_path_buf()).nvme_behind_a_root_port();
     disk_in_test_mode(machine, "nvme iommu blocked-dma=yes", |session| {
         session.sees("dma=attack: blocked for nvme 1/1")?;
+        session.sees("dma-map-cycles=min:")?;
         Ok(())
     })
 }
@@ -3868,6 +3870,7 @@ fn proves_ahci_dma_blocked_in_test_mode(esp: &Path) -> Result {
     let machine = Machine::new(esp.to_path_buf()).sata();
     disk_in_test_mode(machine, "ahci iommu blocked-dma=yes", |session| {
         session.sees("dma=attack: blocked for ahci 1/1")?;
+        session.sees("dma-map-cycles=min:")?;
         Ok(())
     })
 }
@@ -3894,6 +3897,7 @@ fn proves_virtio_dma_blocked_in_test_mode(esp: &Path) -> Result {
         if !shown.contains("block 2/2") {
             return Err(format!("not every virtio disk showed it: {shown:?}").into());
         }
+        session.sees("dma-map-cycles=min:")?;
         Ok(())
     })
 }

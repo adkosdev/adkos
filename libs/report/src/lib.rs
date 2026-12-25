@@ -43,7 +43,7 @@ pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
 pub use evidence::{NOT_FORGED, PROOF_KEYS, interrupts, proofs, remaps_interrupts};
 pub use spread::{MOST_SHOWN, NEAR_PERCENT, REPETITIONS, SLOW_TIMES, Spread};
-pub use timing::{MEMORY_KEYS, TIMING_KEYS, memory, round_trips, timing};
+pub use timing::{MEMORY_KEYS, TIMING_KEYS, dma_map, memory, round_trips, timing};
 pub use tpm::{TPM_KEYS, tpm_interface};
 pub use usb::usb;
 pub use verdict::{VERDICT_KEYS, verdict};
