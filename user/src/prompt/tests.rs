@@ -25,6 +25,15 @@ impl Person {
         }
     }
 
+    /// As [`typing`](Self::typing), with keys typed before that cannot be
+    /// dropped.
+    pub fn stuck(lines: &[&str]) -> Self {
+        Self {
+            drop_fails: true,
+            ..Self::typing(lines)
+        }
+    }
+
     /// Whether every line was asked for.
     pub fn is_done(&self) -> bool {
         self.lines.is_empty()
@@ -74,14 +83,10 @@ fn only_yes_typed_after_the_question_confirms() {
 #[test]
 fn a_question_is_not_asked_while_older_keys_could_answer_it() {
     let keys = "error: the keys typed before could not be dropped; nothing changed\n";
-    let stuck = || Person {
-        drop_fails: true,
-        ..Person::typing(&["yes", "ana"])
-    };
-    let mut person = stuck();
+    let mut person = Person::stuck(&["yes"]);
     assert_eq!(confirmed("remove it", &mut person), Ok(false));
     assert_eq!((&*person.seen, person.is_done()), (keys, false));
-    let mut person = stuck();
+    let mut person = Person::stuck(&["yes"]);
     let removed = removal_confirmed("yes", Care::default(), &mut person);
     assert_eq!(removed, Ok(false));
     assert_eq!((&*person.seen, person.is_done()), (keys, false));

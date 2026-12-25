@@ -29,11 +29,12 @@ use adkos_shell::steps::{Failed, LARGEST, answer, deliver, on_file};
 use adkos_shell::system::{self, Query};
 use adkos_shell::users;
 use adkos_shell::{
-    Command, Echo, Host, Install, InstallMode, Launch, Names, Peer, Verb, account,
-    checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
+    Command, Echo, Host, Launch, Names, Peer, Verb, account, checks_the_machine, connection,
+    install, launch, names,
 };
 use adkos_user::account_steps::{Unlocked, Users};
-use adkos_user::prompt::{self, Console as _, confirmed};
+use adkos_user::install_steps::{self, Installer};
+use adkos_user::prompt::{self, confirmed};
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
     clock, duplicate, file, input, load, protocol, query, receive, release, rights, screen, send,
@@ -58,9 +59,7 @@ const LINE: usize = MAX_LINE;
 const _: () = assert!(users::MAX_NAME == adkos_protocols::account::MAX_NAME);
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 const PATIENCE: u32 = 5000;
-const UNLISTED: &str = "the install service did not list the disks";
 const PAGES_PER_MIB: u64 = 256;
-const SECTOR: u64 = adkos_protocols::block::SECTOR as u64;
 
 struct Console {
     ahead: Secret<Ahead>,
@@ -145,116 +144,28 @@ fn show(line: &[u8]) -> bool {
     shown
 }
 
-/// The records of `ls disk`, one per disk, which `install` answers in
-/// install mode.
-fn disks() -> Result<String, protocol::Fault<()>> {
-    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
-    let answer = ask_disks(&mut reply, &mut slot)?;
-    let mut records = String::new();
-    for disk in answer.disks.as_slice() {
-        let size = disk.sectors.saturating_mul(SECTOR);
-        infallible(disk_record(
-            &mut records,
-            (disk.name.0, size),
-            disk.serial.0,
-            disk.own,
-            disk.model.0,
-        ));
-    }
-    Ok(records)
-}
+/// The install service, which takes the place of files in install mode.
+struct Installs;
 
-fn ask_disks<'r>(
-    reply: &'r mut [u8; MAX_MESSAGE],
-    slot: &'r mut u64,
-) -> Result<install::DisksResponse<'r>, protocol::Fault<()>> {
-    let request = install::Request::Disks(install::DisksRequest::default());
-    protocol::ask(
-        FILES,
-        |bytes, handles| request.encode(protocol::CALL, install::SINCE, bytes, handles),
-        (reply, slot),
-        install::SINCE,
-        |_| None,
-    )
-}
+impl Installer for Installs {
+    fn machine<'r>(&self, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<&'r str, Error> {
+        query(NAMESPACE, "/sys/machine", reply)
+            .map(|records| core::str::from_utf8(records).unwrap_or_default())
+    }
 
-/// The kernel's `sys/machine` record, which says whether the machine has
-/// the TPM and the IOMMU the base requires.
-fn machine(reply: &mut [u8; MAX_MESSAGE]) -> Result<&str, Error> {
-    query(NAMESPACE, "/sys/machine", reply)
-        .map(|records| core::str::from_utf8(records).unwrap_or_default())
-}
-
-/// `install disk`: stops on a machine without what its mode needs (see
-/// [`machine_problem`]), shows the partitions `install` would write, and unless
-/// `--dry` asks the person to type back what names the disk for good and
-/// installs.
-fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
-    let mut reply = [0; MAX_MESSAGE];
-    match machine(&mut reply).map(|records| machine_problem(records, request.mode)) {
-        Ok(None) => {}
-        Ok(Some(problem)) => return writeln!(console, "error: {problem}"),
-        Err(error) => return writeln!(console, "error: {}", unread_machine(error)),
-    }
-    if let Err(fault) = ask_install(request, None, console) {
-        return install_fault(fault, console);
-    }
-    if request.dry {
-        return Ok(());
-    }
-    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
-    let Ok(listed) = ask_disks(&mut reply, &mut slot) else {
-        return writeln!(console, "error: {UNLISTED}");
-    };
-    let Some(disk) = listed
-        .disks
-        .as_slice()
-        .iter()
-        .find(|disk| disk.name.0 == request.disk)
-    else {
-        return install_fault(protocol::Fault::Failed(install::Failure::NotFound), console);
-    };
-    let what = match (disk.serial.0.is_empty(), disk.model.0.is_empty()) {
-        (false, _) => "the end of its serial number that ls disk shows",
-        (true, false) => "its model as ls disk shows it",
-        (true, true) => "its name",
-    };
-    let size = disk.sectors.saturating_mul(SECTOR);
-    if let Some(warning) = request.mode.warning() {
-        writeln!(console, "{warning}")?;
-    }
-    if console.drop_pending().is_err() {
-        return writeln!(console, "error: the keys typed before could not be dropped");
-    }
-    writeln!(
-        console,
-        "this erases {} ({size} bytes); to go on, type {what}:",
-        request.disk
-    )?;
-    let mut typed = [0; LINE];
-    let confirmation = console.ask(&mut typed, true)?;
-    match ask_install(request, Some(confirmation), console) {
-        Ok(()) => writeln!(console, "installed on {}", request.disk),
-        Err(fault) => install_fault(fault, console),
-    }
-}
-
-/// Writes why `install` refused a step.
-fn install_fault(fault: protocol::Fault<install::Failure>, console: &mut Console) -> fmt::Result {
-    match fault {
-        protocol::Fault::Failed(failure) => {
-            writeln!(console, "error: {}", adkos_user::install::explain(failure))
-        }
-        protocol::Fault::Status(_) => {
-            writeln!(
-                console,
-                "error: only the install image installs; this one does not"
-            )
-        }
-        protocol::Fault::Channel(error) => writeln!(
-            console,
-            "error: the install service could not be reached: {error:?}"
-        ),
+    fn call<'b, T: wire::Wire<'b>>(
+        &self,
+        request: &install::Request<'_>,
+        reply: &'b mut [u8; MAX_MESSAGE],
+        slot: &'b mut u64,
+    ) -> Result<T, protocol::Fault<install::Failure>> {
+        protocol::ask(
+            FILES,
+            |bytes, handles| request.encode(protocol::CALL, install::SINCE, bytes, handles),
+            (reply, slot),
+            install::SINCE,
+            install::Failure::from_value,
+        )
     }
 }
 
@@ -266,63 +177,6 @@ fn unanswered(error: Error) -> &'static str {
         }
         _ => "the kernel did not answer the query",
     }
-}
-
-/// Why the kernel's machine record could not be read.
-fn unread_machine(error: Error) -> &'static str {
-    match error {
-        Error::AccessDenied => {
-            "the shell may not read sys machine, so it cannot tell whether adkos fits here"
-        }
-        Error::NotFound => {
-            "the kernel has no sys machine record, so it cannot tell whether adkos fits here"
-        }
-        _ => "the kernel did not answer sys machine",
-    }
-}
-
-/// Asks `install` to install as `request` says once `confirmation` names
-/// the disk, or without one only for the partitions it would write, and
-/// shows those.
-fn ask_install(
-    request: &Install<'_>,
-    confirmation: Option<&str>,
-    console: &mut Console,
-) -> Result<(), protocol::Fault<install::Failure>> {
-    let mode = match request.mode {
-        InstallMode::Strict => install::Mode::Strict,
-        InstallMode::NoIommu => install::Mode::NoIommu,
-        InstallMode::UnprovenTpm => install::Mode::UnprovenTpm,
-    };
-    let call = install::Request::Install(
-        install::InstallRequest::default()
-            .with_name(Text(request.disk))
-            .with_confirmation(Text(confirmation.unwrap_or_default()))
-            .with_dry(confirmation.is_none())
-            .with_mode(mode),
-    );
-    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
-    let planned: install::InstallResponse<'_> = protocol::ask(
-        FILES,
-        |bytes, handles| call.encode(protocol::CALL, install::SINCE, bytes, handles),
-        (&mut reply, &mut slot),
-        install::SINCE,
-        install::Failure::from_value,
-    )?;
-    if confirmation.is_none() {
-        for part in planned.partitions.as_slice() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the disk is erased only after a question on the same console, whose failure stops the install"
-            )]
-            let _ = writeln!(
-                console,
-                "kind={} first={} sectors={}",
-                part.kind.0, part.first, part.sectors
-            );
-        }
-    }
-    Ok(())
 }
 
 /// Runs a program in the foreground until it ends, or until Ctrl+C kills it.
@@ -892,14 +746,10 @@ fn execute(
         None => {}
     }
     if checks_the_machine(line) {
-        return match machine(reply).map(|records| machine_problem(records, InstallMode::Strict)) {
-            Ok(None) => writeln!(console, "the machine can be installed on"),
-            Ok(Some(problem)) => writeln!(console, "error: {problem}"),
-            Err(error) => writeln!(console, "error: {}", unread_machine(error)),
-        };
+        return install_steps::check_machine(&Installs, console);
     }
     match install(line) {
-        Some(Ok(request)) => return install_disk(&request, console),
+        Some(Ok(request)) => return install_steps::install_disk(&Installs, &request, console),
         Some(Err(error)) => return not_followed(error, "install disk", console),
         None => {}
     }
@@ -944,10 +794,10 @@ fn execute(
             Ok(records) => records,
             Err(fault) => return file_fault(fault, console),
         },
-        None if command.lists_disks() => match disks() {
+        None if command.lists_disks() => match install_steps::disks(&Installs) {
             Ok(records) => records,
             Err(_) => {
-                return writeln!(console, "error: {UNLISTED}");
+                return writeln!(console, "error: {}", install_steps::UNLISTED);
             }
         },
         None => match command.query().map(|path| query(NAMESPACE, path, reply)) {
@@ -1103,9 +953,6 @@ fn edit(console: &mut Console, editor: &mut Editor, shown: bool) -> Option<()> {
         }
     }
 }
-
-/// Takes the result of writing to a string, which never fails.
-const fn infallible(_: fmt::Result) {}
 
 /// Shows typed keys on the screen.
 fn echo_keys(keys: &[u8]) {
