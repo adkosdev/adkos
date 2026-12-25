@@ -118,6 +118,9 @@ fn what_the_screen_already_shows_goes_to_the_log_alone() {
     let mut terminal = typing(b"");
     terminal.log(format_args!("> {}", "ls")).unwrap();
     assert_eq!(terminal.seen(), pair("> ls|", ""));
+    let widest = "x".repeat(2 * MAX_LINE);
+    assert_eq!(terminal.log(format_args!("{widest}")), Ok(()));
+    assert_eq!(terminal.log(format_args!("{widest}x")), Err(fmt::Error));
 }
 
 #[test]

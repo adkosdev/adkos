@@ -4,6 +4,7 @@ use alloc::string::ToString;
 use alloc::vec;
 use core::cell::{Cell, RefCell};
 
+use adkos_console::STOP;
 use adkos_protocols::{account, install, socket};
 use adkos_shell::help::Help;
 use adkos_wire::{Handle, Header, Text, Wire};
@@ -30,6 +31,10 @@ struct Services {
     screen: Rc<RefCell<Vec<u8>>>,
     /// The messages the next program sends; one with no bytes is not received.
     sends: Rc<RefCell<VecDeque<Vec<u8>>>>,
+    /// Whether Ctrl+C is typed while the next program runs.
+    stops: Rc<Cell<bool>>,
+    /// Whether the kernel kills a program when asked to.
+    kills: Rc<Cell<bool>>,
 }
 
 impl Services {
@@ -247,6 +252,9 @@ impl Lender for Services {
 
 impl Program for Services {
     fn next(&self) -> Result<Next, Error> {
+        if self.stops.take() {
+            return Ok(Next::Key(Some(STOP)));
+        }
         let ended = self.sends.borrow().is_empty();
         Ok(if ended { Next::End } else { Next::Request })
     }
@@ -265,13 +273,23 @@ impl Program for Services {
     }
 
     fn kill(&self) -> Result<u64, Error> {
-        panic!("nobody stops it")
+        self.note(String::from("kill"));
+        if self.kills.get() { Ok(0) } else { Err(GONE) }
     }
 
     fn ended<'r>(&self, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<Ended<'r>, Error> {
         assert!(reply.iter().all(|byte| *byte == 0));
         reply.fill(7);
-        Ok(Ended::Exited(3))
+        let stopped = self
+            .asked
+            .borrow()
+            .last()
+            .is_some_and(|last| last == "kill");
+        Ok(if stopped {
+            Ended::Killed("killed")
+        } else {
+            Ended::Exited(3)
+        })
     }
 
     fn close(&self) {
@@ -481,6 +499,17 @@ fn a_program_is_served_until_it_ends_and_then_closed() {
 }
 
 #[test]
+fn a_program_is_said_to_be_stopped_only_when_the_shell_killed_it() {
+    for (kills, said) in [(true, "stopped\n"), (false, "killed killed\n")] {
+        let desk = desk(&["run hello"]);
+        desk.stops.set(true);
+        desk.kills.set(kills);
+        assert_eq!(desk.typed(), said);
+        assert_eq!(desk.asked()[1..], ["kill", "close"]);
+    }
+}
+
+#[test]
 fn a_secret_typed_on_a_line_reaches_neither_the_log_nor_the_history() {
     const UP: &str = "\x1b[A";
     let desk = desk(&["run hello", "unlock user ana hunter2", UP]);
@@ -556,6 +585,19 @@ fn a_question_the_kernel_does_not_answer_says_why() {
         assert!(seen.contains(why), "{line}: {seen}");
     }
     let seen = desk(&["ls /sys/long"]).typed();
+    let many = format!("\nerror: {}\n", adkos_shell::Error::TooManyRecords);
+    assert!(seen.ends_with(&many), "{seen}");
+}
+
+#[test]
+fn a_file_is_shown_whole_and_records_only_up_to_the_most() {
+    let desk = desk(&["get /file/long", "get /sys/long"]);
+    let long = "name=a\n".repeat(200);
+    desk.files
+        .borrow_mut()
+        .insert(String::from("/long"), Vec::from(long.as_bytes()));
+    let seen = desk.typed();
+    assert_eq!(seen.matches("name=a\n").count(), 200, "{seen}");
     let many = format!("\nerror: {}\n", adkos_shell::Error::TooManyRecords);
     assert!(seen.ends_with(&many), "{seen}");
 }
