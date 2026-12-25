@@ -339,6 +339,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("stays_idle_on_a_starved_host", stays_idle_on_a_starved_host),
     (
+        "stops_a_device_the_firmware_left_active",
+        stops_a_device_the_firmware_left_active,
+    ),
+    (
         "stops_on_a_pci_segment_other_than_0",
         stops_on_a_pci_segment_other_than_0,
     ),
@@ -3751,25 +3755,71 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
 /// packet sent before the new driver resets the card lands in no memory given
 /// out since, and one sent after lands where the new driver asked.
 fn keeps_late_dma_out_of_new_memory_without_an_iommu(esp: &Path) -> Result {
-    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
-    let network = TcpListener::bind("127.0.0.1:0")?;
-    let connect = format!("socket,id=late,connect={}", network.local_addr()?).leak();
-    let mut session = Machine::new(esp.to_path_buf())
-        .iommu(None)
-        .option("-netdev", connect)
-        .option("-device", "rtl8139,netdev=late,romfile=")
-        .boot()?;
+    let (mut session, network) = boot_with_a_late_card(esp)?;
     session.sees("adkos: process 6 restarted 1 of 3")?;
     let (mut card, _) = network.accept()?;
-    let mut packet = u32::to_be_bytes(60).to_vec();
-    packet.resize(64, 0xff);
-    for ready in ["a late packet", "a new packet"] {
+    for ready in ["an early packet", "a late packet", "a new packet"] {
         session.sees(&format!("adkos: process 6 says ready for {ready}"))?;
-        card.write_all(&packet)?;
+        card.write_all(&broadcast())?;
     }
     let landed = session.sees("adkos: process 6 says late dma ")?;
     if !landed.ends_with("late dma held back, new dma ok") {
         return Err(landed.into());
+    }
+    session.reject("panic")
+}
+
+/// A machine without an IOMMU whose network card only gets the packets the
+/// scenario sends, once it accepts the card's connection.
+fn boot_with_a_late_card(esp: &Path) -> Result<(Session, TcpListener)> {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let network = TcpListener::bind("127.0.0.1:0")?;
+    let connect = format!("socket,id=late,connect={}", network.local_addr()?).leak();
+    let session = Machine::new(esp.to_path_buf())
+        .iommu(None)
+        .option("-netdev", connect)
+        .option("-device", "rtl8139,netdev=late,romfile=")
+        .boot()?;
+    Ok((session, network))
+}
+
+/// A packet every card receives, as QEMU's socket network takes it: its
+/// length, then its bytes.
+fn broadcast() -> Vec<u8> {
+    let mut packet = u32::to_be_bytes(60).to_vec();
+    packet.resize(64, 0xff);
+    packet
+}
+
+/// Where the firmware left the card writing: free memory once the system
+/// runs.
+const FIRMWARE_BUFFER: u32 = 0x300_0000;
+
+/// A card the firmware left receiving, as after a network boot, on a machine
+/// without an IOMMU, writes nothing to memory before its driver takes any.
+fn stops_a_device_the_firmware_left_active(esp: &Path) -> Result {
+    let (mut session, network) = boot_with_a_late_card(esp)?;
+    session.sees("adkos-boot: loading")?;
+    let devices = session.monitor("info pci")?;
+    let ports = devices
+        .split_once("10ec:8139")
+        .and_then(|(_, card)| card.split_once("BAR0: I/O at 0x"))
+        .and_then(|(_, base)| u16::from_str_radix(base.split(' ').next()?, 16).ok())
+        .ok_or("the card has no ports")?;
+    for (register, size, value) in [
+        (0x30, 'w', FIRMWARE_BUFFER),
+        (0x37, 'b', 1 << 3),
+        (0x44, 'w', 1 << 3),
+    ] {
+        session.monitor(&format!("o /{size} {:#x} {value:#x}", ports + register))?;
+    }
+    session.sees("adkos: process 6 says ready for an early packet")?;
+    let (mut card, _) = network.accept()?;
+    card.write_all(&broadcast())?;
+    session.sees("adkos: process 6 says ready for a late packet")?;
+    let memory = session.monitor(&format!("xp /4wx {FIRMWARE_BUFFER:#x}"))?;
+    if memory.contains("0xffffffff 0xffffffff") {
+        return Err("the card wrote the packet to memory before its driver took any".into());
     }
     session.reject("panic")
 }

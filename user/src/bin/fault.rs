@@ -74,27 +74,31 @@ fn main(start: u64) -> u64 {
 }
 
 /// Has the card write packets to this program's memory and returns `true`,
-/// for it to die so. The program started again in its place finds the card
-/// still set, takes memory, waits for a packet and says whether the dead
+/// for it to die so. A program that finds the card already set, by the dead
+/// one or by the firmware, waits for a packet before it takes any memory, then
+/// takes some, waits for a packet and says whether the dead
 /// program's page was given out again or the packet landed in any page; then
 /// it resets the card, as a driver does, and checks that the next packet
 /// lands where it asked. It says when it is ready for each packet, and
 /// returns `false`.
 fn late_dma() -> Result<bool, Error> {
     let mut card = Registers::map(REGISTERS)?;
-    let mut own = Dma::allocate(MEMORY, 1)?;
     let old = u64::from(card.read(BUFFER));
     if old == 0 {
-        receive(&mut card, &own)?;
+        receive(&mut card, &Dma::allocate(MEMORY, 1)?)?;
         return Ok(true);
     }
+    log(CONSOLE, b"ready for an early packet");
+    wait_for_a_packet(&card, 0);
+    let filled = card.read_u16(FILLED_UP_TO);
+    let mut own = Dma::allocate(MEMORY, 1)?;
     let mut pages = Vec::new();
     for _ in 0..PAGES {
         pages.push(own);
         own = Dma::allocate(MEMORY, 1)?;
     }
     log(CONSOLE, b"ready for a late packet");
-    wait_for_a_packet(&card);
+    wait_for_a_packet(&card, filled);
     let landed = |page: &Dma| page.word(0) != Some(0);
     let late = pages
         .iter()
@@ -103,7 +107,7 @@ fn late_dma() -> Result<bool, Error> {
     card.write_byte(COMMAND, RESET);
     receive(&mut card, &own)?;
     log(CONSOLE, b"ready for a new packet");
-    wait_for_a_packet(&card);
+    wait_for_a_packet(&card, 0);
     log(
         CONSOLE,
         match (late, landed(&own)) {
@@ -123,8 +127,9 @@ fn receive(card: &mut Registers, page: &Dma) -> Result<(), Error> {
     Ok(())
 }
 
-fn wait_for_a_packet(card: &Registers) {
-    while card.read_u16(FILLED_UP_TO) == 0 {
+/// Waits until the card has filled more than the `filled` bytes it had.
+fn wait_for_a_packet(card: &Registers, filled: u16) {
+    while card.read_u16(FILLED_UP_TO) == filled {
         sleep(1);
     }
 }

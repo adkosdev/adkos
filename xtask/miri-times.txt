@@ -102,7 +102,7 @@
 33 adkos-kernel tests::more_than_four_usb_controllers_are_driven
 134 adkos-kernel tests::only_a_selftest_boot_asks_ping_to_time_round_trips
 101 adkos-kernel tests::outside_test_mode_the_serial_port_takes_no_keys
-54 adkos-kernel tests::pci_tests::bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display
+54 adkos-kernel tests::pci_tests::bus_mastering_stops_on_endpoints_except_the_iommu_old_usb_and_a_shown_display
 55 adkos-kernel tests::pci_tests::bus_mastering_stops_past_a_gap_that_drivers_are_not_offered
 72 adkos-kernel tests::refuses_a_tpm_whose_buffers_reach_the_kernel_s_registers
 115 adkos-kernel tests::start_reports_memory_and_checks_frames

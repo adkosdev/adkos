@@ -52,7 +52,7 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/process/tests.rs::reads_the_boot_log_only_through_a_log_handle_with_the_read_right`,
   `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`.
 - Bus mastering is off on every endpoint but those that need it:
-  `kernel/src/tests/pci_tests.rs::bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display`,
+  `kernel/src/tests/pci_tests.rs::bus_mastering_stops_on_endpoints_except_the_iommu_old_usb_and_a_shown_display`,
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_past_a_gap_that_drivers_are_not_offered`.
 - A system call never copies through a page of device registers or the
   framebuffer, so a driver cannot make the kernel touch device memory
@@ -124,6 +124,10 @@ Part of the [guarantees](../guarantees.md).
   `libs/iommu/src/tests.rs::a_domain_that_cannot_be_cleared_keeps_its_tables`,
   `libs/iommu/src/amd/tests.rs::a_domain_that_cannot_be_cleared_keeps_its_tables`,
   `libs/iommu/src/tests.rs::clearing_a_domain_cuts_its_device_off_and_frees_its_tables`.
+- A device the firmware left active writes nothing before its driver takes
+  DMA memory; that each driver stops its device before that is only reviewed
+  ([Known debt](../debt.md#known-debt)):
+  `scenario stops_a_device_the_firmware_left_active`.
 - Where no IOMMU holds a device back, its killed driver keeps its frames until
   reboot, so what the device still writes reaches no memory given out since:
   `scenario keeps_late_dma_out_of_new_memory_without_an_iommu`. Behind an

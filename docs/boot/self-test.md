@@ -264,7 +264,7 @@ that arrives while another device's is unread, so the proof runs the fetch
 up to three times. It says `xhci iommu blocked-dma=yes` when
 the fault names that address, `elsewhere` when it names another (QEMU's
 AMD-Vi logs address 0), `no` without a fault within 200 ms in any try, or `untested`
-when the controller did not reset or no IOMMU serves it, without ringing,
+when the controller did not reset again after it started or no IOMMU serves it, without ringing,
 since the controller would then run whatever lies at that address; it
 first reads away the faults its device left before. It then resets the
 controller and starts it as in a normal boot.
@@ -291,7 +291,7 @@ device there then. Nothing serves the disk; the kernel then
 turns the controller's bus mastering off and clears its domain, as for any
 driver that exits. `ahci` does the same for the first port with an ATA
 disk, and touches the controller only once it knows an IOMMU serves it: it
-takes the controller from the firmware, stops the port, turns FIS-based
+takes the controller from the firmware, stops every port, turns FIS-based
 switching off, puts one `CHECK POWER MODE`, which moves no data, on a
 command list in its own memory (below 4 GiB when the controller only takes
 32-bit addresses), points the port's received FIS area at that address,
