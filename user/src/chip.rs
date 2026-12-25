@@ -147,9 +147,9 @@ pub trait Chip: Measured {
         auth: &[u8],
         values: (u64, u64),
     ) -> Result<(), Failure>;
-    /// Defines the boot counter if it is missing and moves it on once;
-    /// answers its value and whether it was missing.
-    fn create_counter(&mut self, pinned: &Pinned) -> Result<(u64, bool), Failure>;
+    /// Defines the boot counter if it is missing; whether it holds no value
+    /// yet, which moving it on gives it.
+    fn define_counter(&mut self) -> Result<bool, Failure>;
     /// The value of the boot counter.
     fn epoch(&mut self, pinned: &Pinned) -> Result<u64, Failure>;
     /// Moves the boot counter on and answers its new value.

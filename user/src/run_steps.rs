@@ -8,8 +8,11 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_console::{Ahead, STOP};
+use adkos_crypto::Secret;
 use adkos_shell::Launch;
+use zeroize::Zeroize;
 
+use crate::lending::{Lender, Lent};
 use crate::{Child, Ended, Error, MAX_MESSAGE, Options, Quota, Text, file, unstarted};
 
 const PAGES_PER_MIB: u64 = 256;
@@ -83,10 +86,29 @@ pub enum Next {
     Request,
 }
 
+impl Next {
+    /// The handles to wait on for what comes next, the first of them that is
+    /// ready first: the end of `child` comes before a key of `input`, and a
+    /// key before a request, so a program that never stops asking can be
+    /// stopped.
+    #[must_use]
+    pub const fn awaited(child: &Child, input: u64) -> [u64; 3] {
+        [child.process, input, child.channel]
+    }
+
+    /// What came when the handle at `ready` among [`Self::awaited`] is.
+    pub fn of(ready: usize, key: impl FnOnce() -> Option<u8>) -> Self {
+        match ready {
+            0 => Self::End,
+            1 => Self::Key(key()),
+            _ => Self::Request,
+        }
+    }
+}
+
 /// A program that runs in the foreground.
 pub trait Running {
-    /// Waits for what comes next. Its end comes before a key and a key
-    /// before a request, so a program that never stops asking can be stopped.
+    /// Waits for what comes next, as [`Next::awaited`] orders it.
     fn next(&mut self) -> Result<Next, Error>;
     /// Answers the request that waits on the program's channel.
     fn serve(&mut self, reply: &mut [u8; MAX_MESSAGE]);
@@ -94,6 +116,48 @@ pub trait Running {
     fn kill(&mut self) -> bool;
     /// How the program ended.
     fn ended<'r>(&mut self, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<Ended<'r>, Error>;
+}
+
+/// A program the shell started, and the services it reaches for it.
+pub trait Program: Lender {
+    /// Waits for what comes next, as [`Next::awaited`] orders it.
+    fn next(&self) -> Result<Next, Error>;
+    /// The length of the next message on the program's channel, written over
+    /// `message`, and the handle that came with it.
+    fn receive(&self, message: &mut [u8; MAX_MESSAGE]) -> Result<(usize, Option<u64>), Error>;
+    /// Waits a moment.
+    fn pause(&self);
+    fn kill(&self) -> Result<u64, Error>;
+    /// How the program ended.
+    fn ended<'r>(&self, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<Ended<'r>, Error>;
+    /// Closes the handles to the program.
+    fn close(&self);
+}
+
+impl<P: Program> Running for Lent<'_, P> {
+    fn next(&mut self) -> Result<Next, Error> {
+        self.lender().next()
+    }
+
+    /// Answers it within what the program was lent. A channel that gives no
+    /// message, such as that of a program about to end, is left a moment.
+    fn serve(&mut self, reply: &mut [u8; MAX_MESSAGE]) {
+        let Ok((len, moved)) = self.lender().receive(reply) else {
+            self.lender().pause();
+            return;
+        };
+        let message = Secret::new(Vec::from(reply.get(..len).unwrap_or_default()));
+        reply.zeroize();
+        Lent::serve(self, message.expose(), moved);
+    }
+
+    fn kill(&mut self) -> bool {
+        self.lender().kill().is_ok()
+    }
+
+    fn ended<'r>(&mut self, reply: &'r mut [u8; MAX_MESSAGE]) -> Result<Ended<'r>, Error> {
+        self.lender().ended(reply)
+    }
 }
 
 /// How a program the shell followed ended, and whether Ctrl+C did it.

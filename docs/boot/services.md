@@ -285,7 +285,8 @@ others, the input channel, the console and a namespace handle with the read
 right. Its logic is in `libs/shell` and, in `user/src/`, in
 `account_steps.rs` (users and the disk), `install_steps.rs` (installing),
 `lending.rs` (what a program is lent), `net_steps.rs` (the network),
-`prompt.rs` (typed and printed lines) and `run_steps.rs` (running programs).
+`prompt.rs` and `terminal.rs` (typed and printed lines), `run_steps.rs`
+(running programs) and `shell_loop.rs` (the loop from one line to the next).
 It reads a line, sends the path to the kernel with `query` and
 prints the records that come back, following [shell.md](../shell.md).
 

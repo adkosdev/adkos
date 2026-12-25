@@ -210,19 +210,25 @@ fn same_mode(boot: Sealable, recorded: Option<u8>) -> Result<Sealable, Failure> 
 /// The boot counter for a volume sealed again, and whether the volume
 /// adopts its value: a counter of a TPM that `is_new` to the volume says
 /// nothing about it, not even one a setup cut short left there, and on
-/// the volume's own TPM only a counter that is gone is made again.
+/// the volume's own TPM only a counter that is gone is made again. One that
+/// is there but cannot be read is not moved on: the volume would not follow
+/// it, and would be out of step on every boot after.
 pub(super) fn counter_for_reseal(
     tpm: &mut impl Chip,
     pinned: &Pinned,
     is_new: bool,
 ) -> Result<(u64, bool), Failure> {
     if is_new {
-        return Ok((tpm.create_counter(pinned)?.0, true));
+        tpm.define_counter()?;
+    } else {
+        match tpm.epoch(pinned) {
+            Ok(epoch) => return Ok((epoch, false)),
+            Err(failure) => {
+                if !tpm.define_counter()? {
+                    return Err(failure);
+                }
+            }
+        }
     }
-    tpm.epoch(pinned)
-        .map(|epoch| (epoch, false))
-        .or_else(|failure| match tpm.create_counter(pinned)? {
-            (epoch, true) => Ok((epoch, true)),
-            (_, false) => Err(failure),
-        })
+    Ok((tpm.advance(pinned)?, true))
 }
