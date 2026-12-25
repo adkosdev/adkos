@@ -264,8 +264,6 @@ const STARTING_PENDING: &[&str] = &[
     "user/src/bin/ping.rs",
     "user/src/bin/pong.rs",
     "user/src/bin/selftest.rs",
-    "user/src/bin/shell/file_steps.rs",
-    "user/src/bin/shell/main.rs",
     "user/src/bin/shout.rs",
     "user/src/bin/stress.rs",
     "user/src/bin/users/accounts.rs",
