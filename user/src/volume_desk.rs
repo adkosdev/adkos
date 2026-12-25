@@ -113,8 +113,9 @@ struct Locked {
     /// The seal of the disk prompt's slot (see [`sealing::kept`]).
     sealed: Vec<u8>,
     /// Whether the recovery code may seal the disk again: the TPM refuses
-    /// the secret as changed or lost the boot counter, and this boot is the one the header records
-    /// or the first after enrolment (see [`VolumeDesk::reseal`]).
+    /// the secret as changed or lost the boot counter, and this boot is the
+    /// one the header records or the first after enrolment (see
+    /// [`VolumeDesk::reseal`]).
     resealable: bool,
     /// The machine secret, or why the TPM did not release it; [`PENDING`]
     /// until the disk secret is typed, which the seal's auth value needs.
@@ -594,9 +595,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     }
 
     /// Makes `header`, of the volume with `key`, the one of a machine
-    /// secret sealed again: its `seal`, a single password slot for the disk `secret` with
-    /// the machine secret (with the TPM when there is one) and, with a TPM,
-    /// the record of this boot and the Secure Boot key that writes the
+    /// secret sealed again: its `seal`, a single password slot for the disk
+    /// `secret` with the machine secret (with the TPM when there is one) and,
+    /// with a TPM, the record of this boot and the Secure Boot key that writes the
     /// release index the seal requires. The other password slots are dropped,
     /// and so is the TPM's lockout auth when another machine secret kept it.
     fn fill_header(
@@ -770,7 +771,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     }
 
     /// The machine secret the TPM `released`, so that every account keeps its
-    /// binding, or else a new one, and the header of the volume `opened` sealed
+    /// binding, when it is the one of the proved header (what released it was
+    /// read from a header not proved yet), or else a new one, and the header of the volume `opened` sealed
     /// to it, to replace the one `stored`, with its recovery slot and `password`
     /// or a new server secret, and the boot counter: the one the TPM holds, or
     /// a new one the volume adopts. The seal keeps the release index the old
@@ -788,7 +790,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let pin = secret.as_ref().map_or(password, |secret| secret.expose());
         let typed = self.new_secret(pin.as_bytes())?;
         let auth = typed.factor.auth();
-        let machine = released.map_or_else(|| self.new_machine_secret(), Ok)?;
+        let machine = released
+            .filter(|machine| keeps_auth(&opened.header, machine))
+            .map_or_else(|| self.new_machine_secret(), Ok)?;
         let record = |kind| opened.header.record(kind, 0).ok_or("tampered");
         let old = OldSeal {
             sealed: &opened.sealed,
@@ -803,7 +807,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             .read()?
             .prove_ready(key)
             .ok_or("tampered")?
-            .replace(&header, key);
+            .replace(&header, key)
+            .ok_or("too large")?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
         let is_new = !sealing::same_tpm(&opened.header, &header);
@@ -814,7 +819,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             machine: seal.machine,
             sealed: seal.sealed.blob,
             header,
-            stored: replaced.ok_or("too large")?,
+            stored: replaced,
             epoch,
             adopt,
             lockout,
@@ -1055,15 +1060,16 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         Ok(Answer::Done)
     }
 
-    /// Whether the boot counter, which could not be read, holds no value and
-    /// this boot may seal the disk again, by what its header `claims`: the
-    /// reseal then makes a new counter (see [`counter_for_reseal`]). One that
-    /// is there but fails is left for the next boot.
+    /// Whether this boot may seal the disk again, by what its header `claims`,
+    /// and the boot counter, which could not be read, holds no value: it is
+    /// then defined, for the reseal to move on (see [`counter_for_reseal`]).
+    /// One that is there but fails is left for the next boot.
     fn may_replace_counter(&mut self, claims: Claims<'_>) -> bool {
-        self.tpm
-            .as_mut()
-            .is_some_and(|tpm| tpm.define_counter() == Ok(true))
-            && self.may_reseal_as(claims)
+        self.may_reseal_as(claims)
+            && self
+                .tpm
+                .as_mut()
+                .is_some_and(|tpm| tpm.define_counter() == Ok(true))
     }
 
     /// Leaves the disk closed for good after `failure`.
@@ -1180,6 +1186,14 @@ fn prove_owner(
                 })
         },
     )
+}
+
+/// Whether `machine` is the secret that the disk prompt's slot of a proved
+/// `header` was sealed with: it opens the auth value the header keeps.
+fn keeps_auth(header: &Header, machine: &MachineSecret) -> bool {
+    header
+        .disk_slot()
+        .is_some_and(|slot| header.slot_auth(slot.id(), machine).is_some())
 }
 
 /// The salt at the start of what a new slot is made with.

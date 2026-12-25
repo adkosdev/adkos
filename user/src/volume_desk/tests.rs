@@ -487,6 +487,28 @@ fn a_counter_that_is_gone_is_made_again_only_by_a_reseal() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_forged_header_does_not_choose_the_secret_a_reseal_keeps() {
+    let (world, recovery) = ready();
+    let mut unsealed = world.disk.header();
+    unsealed.remove_password_slots();
+    let (to, forged) = {
+        let copies = world.disk.copies.borrow();
+        let [first, second] = copies.as_ref().unwrap();
+        let copies = read([first, second], PARTITION).unwrap();
+        let proved = copies.prove_ready(&world.disk.key()).unwrap();
+        proved.replace(&unsealed, &[9; KEY]).unwrap()
+    };
+    world.disk.copies.borrow_mut().as_mut().unwrap()[to] = forged;
+    world.chip.borrow_mut().counter = None;
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err(WRONG));
+    assert_eq!(start(&mut desk, &recovery), Err("reseal"));
+    assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
+    assert_ne!(desk.machine().unwrap().expose(), &[0; SECRET]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_missing_counter_is_not_replaced_when_the_disk_may_not_be_sealed_again() {
     let (world, _) = ready();
     assert_eq!(opens(&world, PASSWORD), Ok(()));

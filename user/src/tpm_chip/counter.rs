@@ -2,6 +2,8 @@
 //!
 //! Attack: `fuzz tpm_responses`, `mutants user/src/tpm_chip/counter.rs`
 
+use alloc::vec::Vec;
+
 use adkos_tpm::Hash;
 
 use super::{Failure, SessionKind, TpmChip};
@@ -16,18 +18,19 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         match adkos_tpm::done(&self.call(&adkos_tpm::define_counter())?) {
             Ok(()) => Ok(true),
             Err(adkos_tpm::DEFINED) => {
-                let public = self.call(&adkos_tpm::read_counter_public())?;
+                let public = self.genuine_counter()?;
                 adkos_tpm::counter_is_new(&public).map_err(|_| "counter unreadable")
             }
             Err(_) => Err("counter refused"),
         }
     }
 
-    /// Refuses an index that someone else defined in place of the counter.
-    fn check_counter(&mut self) -> Result<(), Failure> {
+    /// The answer with the counter's public area; an index that someone else
+    /// defined in its place is refused.
+    fn genuine_counter(&mut self) -> Result<Vec<u8>, Failure> {
         let public = self.call(&adkos_tpm::read_counter_public())?;
         match adkos_tpm::counter_is_genuine(&public) {
-            Ok(true) => Ok(()),
+            Ok(true) => Ok(public),
             _ => Err("counter replaced"),
         }
     }
@@ -64,12 +67,12 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
     }
 
     pub(super) fn epoch(&mut self, pinned: &Pinned) -> Result<u64, Failure> {
-        self.check_counter()?;
+        self.genuine_counter()?;
         self.read_counter(pinned)
     }
 
     pub(super) fn advance(&mut self, pinned: &Pinned) -> Result<u64, Failure> {
-        self.check_counter()?;
+        self.genuine_counter()?;
         let answer = self.call(&adkos_tpm::increment_counter())?;
         adkos_tpm::done(&answer).map_err(|_| "counter refused")?;
         self.read_counter(pinned)

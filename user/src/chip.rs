@@ -148,7 +148,8 @@ pub trait Chip: Measured {
         values: (u64, u64),
     ) -> Result<(), Failure>;
     /// Defines the boot counter if it is missing; whether it holds no value
-    /// yet, which moving it on gives it.
+    /// yet, which moving it on gives it. Another index in its place is
+    /// refused.
     fn define_counter(&mut self) -> Result<bool, Failure>;
     /// The value of the boot counter.
     fn epoch(&mut self, pinned: &Pinned) -> Result<u64, Failure>;

@@ -163,7 +163,7 @@ impl Disk {
         }
     }
 
-    fn key(&self) -> Key {
+    pub(super) fn key(&self) -> Key {
         self.key.borrow()[..].try_into().unwrap()
     }
 
