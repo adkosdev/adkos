@@ -2223,13 +2223,17 @@ fn stops_a_program(session: &mut Session) -> Result {
 }
 
 fn runs_programs(session: &mut Session) -> Result {
-    session.type_serial("run hello\rrun fault 1\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
+    session.type_serial("run hello\rrun fault 1\rrun fault 7\rrun fault 8\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
     for line in [
         "process 9 says > run hello",
         "process 100 says hello from user mode",
         "process 9 says exited code=0",
         "process 9 says > run fault 1",
         "process 9 says killed page-fault",
+        "process 9 says > run fault 7",
+        "process 9 says killed invalid-opcode",
+        "process 9 says > run fault 8",
+        "process 9 says killed device-not-available",
         "process 9 says > run net",
         "process 9 says error: no program of that name may be run from the boot archive",
         "process 9 says > run fault x",
@@ -3565,6 +3569,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: process 26 says xhci iommu blocked-dma=yes")?;
     session.reject("says block ")?;
     session.expect("adkos: process 19 says report saved")?;
+    session.expect("adkos: process 26 restarted 1 of 3")?;
+    session.expect("adkos: process 19 says restart attack: ")?;
+    session.expect("adkos: process 19 says after the crash: report saved")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::BEGIN))?;
     session.expect("adkos: process 19 says arch=x86_64")?;
     session.expect("adkos: process 19 says stress=ok")?;
@@ -3578,18 +3585,36 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     no_echo(&session)?;
     session.reject("panic")?;
     let image = fs::read(&stick)?;
-    let zone = &image[REPORTS_ZONE.start * adkos_gpt::BLOCK..];
-    let (header, text) = zone.split_at(adkos_gpt::BLOCK);
-    let length = usize::try_from(le::u64(header[16..24].try_into()?))?;
-    let report = String::from_utf8_lossy(text.get(..length).ok_or("report runs past the zone")?);
+    let reports = saved_reports(&image[REPORTS_ZONE.start * adkos_gpt::BLOCK..])?;
+    let [first, report] = &reports[..] else {
+        return Err(format!("the stick holds {} reports, not 2", reports.len()).into());
+    };
+    if !first.contains(&format!("\nrestart={}\n", adkos_report::CRASH_FOLLOWS)) {
+        return Err(format!("the first report tells the crash:\n{first}").into());
+    }
     let kept = build::target_directory().join("reports");
     fs::create_dir_all(&kept)?;
     fs::write(kept.join("selftest.txt"), report.as_bytes())?;
-    let header_ok = header[..16] == *b"adkos-report-1\0\0";
-    if !header_ok || !summarizes_this_boot(&report) {
+    if !summarizes_this_boot(report) {
         return Err(format!("the stick holds no report of this boot:\n{report}").into());
     }
     Ok(())
+}
+
+/// The texts of the records in the reports `zone`, in order.
+fn saved_reports(mut zone: &[u8]) -> Result<Vec<String>> {
+    let mut reports = Vec::new();
+    while let Some((header, text)) = zone.split_at_checked(adkos_gpt::BLOCK)
+        && header.starts_with(b"adkos-report-1\0\0")
+    {
+        let length = usize::try_from(le::u64(header[16..24].try_into()?))?;
+        let report = text.get(..length).ok_or("report runs past the zone")?;
+        reports.push(String::from_utf8_lossy(report).into_owned());
+        zone = text
+            .get(length.next_multiple_of(adkos_gpt::BLOCK)..)
+            .unwrap_or_default();
+    }
+    Ok(reports)
 }
 
 /// Whether `report` is in the report format, has every header, timing and
@@ -3602,7 +3627,8 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 /// the screen and how long drawing on it took, the processor's vendor and
 /// protections, how long the drivers took to start, its timings each split
 /// into ten repetitions, the kernel entries of a round trip, the heap
-/// allocations of a system call, the memory the base uses, no TPM and so a verdict that misses only it, and the display as
+/// allocations of a system call, the memory the base uses, the stick's
+/// driver back from a crash, no TPM and so a verdict that misses only it, and the display as
 /// missing a driver, and ends with the boot log.
 fn summarizes_this_boot(report: &str) -> bool {
     let Some(parsed) = adkos_report::parse(report) else {
@@ -3665,6 +3691,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("verdict", "strict") == Some("no")
         && field("proofs", "memory").is_some_and(|memory| memory.starts_with("attack:"))
         && field("proofs", "interrupts").is_some_and(|read| read.starts_with("read:"))
+        && field("proofs", "restart").is_some_and(|restart| restart.starts_with("attack:"))
         && field("verdict", "tpm").is_some()
         && field("verdict", "iommu").is_none()
         && parsed.log.contains("adkos: machine QEMU ")
@@ -3681,7 +3708,8 @@ fn ten_repetitions(spread: &str) -> bool {
 }
 
 /// Test mode reaches machines the base does not support: without an IOMMU
-/// the USB controller still gets DMA, and the report is saved.
+/// the USB controller still gets DMA, and the report is saved. Its driver
+/// is not crashed, since nothing would hold its DMA while it is down.
 fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let machine = Machine::new(esp.to_path_buf())
@@ -3693,7 +3721,12 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     session.expect("adkos: test mode, not secure: for diagnosis only")?;
     session.expect("adkos: dma only-in-test-mode=")?;
     session.expect("adkos: process 19 says report saved")?;
+    session.expect(&format!(
+        "adkos: process 19 says restart={}",
+        adkos_report::NOT_CRASHED
+    ))?;
     session.expect("shell ready, type help")?;
+    session.reject("adkos: process 17 restarted")?;
     session.reject("dma refused")?;
     Ok(())
 }
@@ -4035,7 +4068,7 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
     drop(session);
     let disk = Machine::new(esp.to_path_buf()).disk();
     slots::change_volume_header(&disk, |copies| garbled_writer_key(copies, &code))?;
-    let raise = |values, expected: &str, refused: &str, machine: &str| -> Result {
+    let raise = |values, expected: &str, refused: &str, machine: &str, lags: bool| -> Result {
         build::sign_release(esp, &build::signing_seed()?, values)?;
         slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
         let mut session = Machine::new(esp.to_path_buf())
@@ -4047,6 +4080,12 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
         session.sees(&format!("adkos: process 18 says {expected}"))?;
         session.reject(refused)?;
         session.sees(&format!("adkos: process 18 says {machine}"))?;
+        let warning = "users warning release index lags the release seen";
+        if lags {
+            session.sees(&format!("adkos: process 18 says {warning}"))?;
+        } else {
+            session.reject(warning)?;
+        }
         Ok(())
     };
     raise(
@@ -4054,6 +4093,7 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
         "users release raised keys=1 floor=1",
         "release kept",
         "users ok tpm=yes",
+        false,
     )?;
     let evicted = qemu::tpm_command(esp, &adkos_tpm::evict())?;
     adkos_tpm::done(&evicted).map_err(|code| format!("eviction refused: {code:#x}"))?;
@@ -4063,6 +4103,7 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
             "users release kept reason=",
             "release raised",
             "users unavailable reason=release not raised",
+            true,
         )?;
     }
     Ok(())
@@ -4635,7 +4676,7 @@ const NO_IOMMU_WARNING: &str =
 /// What the kernel says at every boot of a disk installed in `unproven-tpm`
 /// mode.
 const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM need not \
-prove it is genuine, so a device on its bus could have read the disk's secret at install";
+prove it is genuine, so a device on its bus could read the disk's secret or block its writes";
 /// What the shell asks when the TPM changed and the disk can be sealed again.
 const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user then needs their recovery key";
 
