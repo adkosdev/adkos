@@ -122,7 +122,7 @@ impl<D: Device> Console for Terminal<D> {
     }
 }
 
-impl<D: Device> steps::Person<file::Fault> for Terminal<D> {
+impl<D: Device> steps::Asks for Terminal<D> {
     fn confirmed(&mut self, question: &str) -> Result<bool, fmt::Error> {
         confirmed(question, self)
     }
@@ -133,7 +133,9 @@ impl<D: Device> steps::Person<file::Fault> for Terminal<D> {
         text.write_fmt(line)?;
         self.device.log(text.as_bytes()).map_err(|_| fmt::Error)
     }
+}
 
+impl<D: Device> steps::Person<file::Fault> for Terminal<D> {
     fn fault(&mut self, fault: file::Fault) -> fmt::Result {
         write!(self, "error: ")?;
         match fault {

@@ -8,7 +8,9 @@ use std::vec::Vec;
 
 use core::fmt::{self, Write};
 
-use super::{Entry, Failed, Files, Kind, LARGEST, LEFT_BEHIND, Person, answer, deliver, on_file};
+use super::{
+    Asks, Entry, Failed, Files, Kind, LARGEST, LEFT_BEHIND, Person, answer, deliver, on_file,
+};
 use crate::Command;
 use crate::files::{self, MAX_PATH, Place};
 
@@ -230,7 +232,7 @@ impl Write for Typist {
     }
 }
 
-impl Person<Fault> for Typist {
+impl Asks for Typist {
     fn confirmed(&mut self, question: &str) -> Result<bool, fmt::Error> {
         self.asked.push(question.to_string());
         Ok(self.says_yes)
@@ -242,7 +244,9 @@ impl Person<Fault> for Typist {
         }
         writeln!(self.logged, "{line}")
     }
+}
 
+impl Person<Fault> for Typist {
     fn fault(&mut self, fault: Fault) -> fmt::Result {
         writeln!(self.seen, "fault: {fault:?}")
     }
@@ -518,7 +522,7 @@ impl Write for Raced<'_> {
     }
 }
 
-impl Person<Fault> for Raced<'_> {
+impl Asks for Raced<'_> {
     fn confirmed(&mut self, _: &str) -> Result<bool, fmt::Error> {
         let theirs = Some(b"theirs".to_vec());
         self.0.held.borrow_mut().insert("/d/b".into(), theirs);
@@ -528,7 +532,9 @@ impl Person<Fault> for Raced<'_> {
     fn log(&mut self, line: fmt::Arguments<'_>) -> fmt::Result {
         self.1.log(line)
     }
+}
 
+impl Person<Fault> for Raced<'_> {
     fn fault(&mut self, fault: Fault) -> fmt::Result {
         self.1.fault(fault)
     }

@@ -8,9 +8,10 @@ use core::fmt::{self, Display, Formatter};
 use crate::files::{self, Place};
 use crate::grammar::Line;
 use crate::help::{self, Help};
+use crate::home;
 use crate::{
-    Command, Error, Install, Launch, Names, Peer, Request, account, checks_the_machine, connection,
-    install, launch, names, system, users,
+    Command, Error, Install, Launch, Names, Peer, checks_the_machine, connection, install, launch,
+    names, system, users,
 };
 
 /// What a line asks for.
@@ -21,8 +22,8 @@ use crate::{
 )]
 pub enum Asked<'a> {
     User(users::Asked<'a>),
-    /// A line on a user in the first spelling, and the line to type instead.
-    OldUser(Request<'a>, Option<users::NewForm<'a>>),
+    /// A file of the user unlocked.
+    Home(home::Request<'a>),
     /// A text for a peer on the network.
     Send(Peer<'a>, &'a str),
     Names(Names<'a>),
@@ -48,6 +49,7 @@ pub struct Instead<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused<'a> {
     User(users::Refused),
+    Home(home::Refused),
     Help(help::Refused),
     Kernel(system::Refused<'a>),
     File(files::Refused<'a>),
@@ -61,9 +63,8 @@ pub fn asked<'a>(line: &'a str, here: &Place) -> Result<Asked<'a>, Refused<'a>> 
     if let Some(asked) = users::ask(line) {
         return asked.map(Asked::User).map_err(Refused::User);
     }
-    if let Some(asked) = account(line) {
-        let old = |request| Asked::OldUser(request, users::old_form(line));
-        return asked.map(old).map_err(form("/user/"));
+    if let Some(asked) = home::ask(line) {
+        return asked.map(Asked::Home).map_err(Refused::Home);
     }
     if let Some(asked) = connection(line) {
         let send = |(peer, text)| Asked::Send(peer, text);
@@ -127,6 +128,7 @@ impl Display for Refused<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::User(refused) => refused.fmt(f),
+            Self::Home(refused) => refused.fmt(f),
             Self::Help(refused) => refused.fmt(f),
             Self::Kernel(refused) => refused.fmt(f),
             Self::File(refused) => refused.fmt(f),

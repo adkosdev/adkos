@@ -184,11 +184,11 @@ fn map() -> file::Request<'static> {
 }
 
 const FILE: Option<&str> = Some("/file/docs/a");
-const ITEM: Option<&str> = Some("/user/ana/notes");
+const ITEM: Option<&str> = Some("~/notes");
 
 #[test]
 fn a_program_lent_nothing_or_something_else_reaches_no_file() {
-    for grant in [None, Some("/net"), Some("/user/ana"), Some("/sys/mem")] {
+    for grant in [None, Some("/net"), Some("~"), Some("/sys/mem")] {
         let shell = Shell {
             files: true,
             item: Some(b"words"),

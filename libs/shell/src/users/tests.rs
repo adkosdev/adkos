@@ -2,7 +2,7 @@ extern crate std;
 
 use std::string::{String, ToString};
 
-use super::{MAX_NAME, Refused, ask, is_on_a_user, old_form, write_shown};
+use super::{MAX_NAME, Refused, ask, is_on_a_user, write_shown};
 use crate::Account;
 
 fn shown(text: &str) -> String {
@@ -29,7 +29,6 @@ fn each_line_on_a_user_names_its_step() {
             (action, "ana"),
             "{line}"
         );
-        assert_eq!((asked.request.item, asked.request.text), ("", ""));
     }
     assert!(ask("rm user ana --dry").unwrap().unwrap().care.dry);
     assert!(ask("rm user ana --force").unwrap().unwrap().care.force);
@@ -41,8 +40,7 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
         "",
         "user",
         "ls proc",
-        "do /user/ana unlock",
-        "get /user/ana/notes",
+        "get ~/notes",
         "new users",
         "help user",
         "help user ana",
@@ -134,39 +132,6 @@ fn only_the_verb_the_name_and_a_known_word_are_shown() {
 }
 
 #[test]
-fn the_first_spelling_gets_the_line_to_type_instead() {
-    for (line, instead) in [
-        ("do /user/ana create", "new user ana"),
-        ("do /user/ana new-recovery", "new user ana recovery"),
-        ("do /user/ana unlock", "unlock user ana"),
-        ("do /user/ana recover", "unlock user ana recovery"),
-        ("do /user/ana lock", "lock user ana"),
-        ("do /user/ana password", "set user ana password"),
-        ("do /user/ana remove", "rm user ana"),
-    ] {
-        assert_eq!(
-            old_form(line).unwrap().to_string(),
-            std::format!("note: type {instead}; the form with do goes away"),
-        );
-    }
-    for line in [
-        "do /user/ana",
-        "do /user/ana hunter2",
-        "do /user/ana/notes lock",
-        "do /user/ unlock",
-        "set /user/ana/a x",
-    ] {
-        assert_eq!(old_form(line), None, "{line}");
-    }
-    assert!(
-        old_form("do /user/a\u{1b}b lock")
-            .unwrap()
-            .to_string()
-            .contains("a\\u{1b}b")
-    );
-}
-
-#[test]
 fn names_are_held_to_their_limit() {
     let at_limit = "a".repeat(MAX_NAME);
     let line = std::format!("unlock user {at_limit}");
@@ -198,7 +163,7 @@ fn a_refusal_says_what_to_type() {
         ),
         (
             Refused::Name,
-            "a user's name has 1 to 32 letters, digits, -, _ and .",
+            "a user's name has 1 to 32 letters a to z, digits, - and _",
         ),
     ] {
         assert_eq!(refused.to_string(), text);

@@ -69,12 +69,16 @@ pub trait Files {
     fn rename(&self, path: &str, to: &str) -> Result<(), Self::Fault>;
 }
 
-/// The console and the person at it, told of a fault `F` of the files.
-pub trait Person<F>: Write {
+/// The console and the person at it, who agrees to a step or not.
+pub trait Asks: Write {
     /// Asks `question`, and whether the person typed yes.
     fn confirmed(&mut self, question: &str) -> Result<bool, fmt::Error>;
     /// Writes `line` to the console log alone.
     fn log(&mut self, line: fmt::Arguments<'_>) -> fmt::Result;
+}
+
+/// A person told of a fault `F` of the files.
+pub trait Person<F>: Asks {
     /// Says why the files service did not do what was asked.
     fn fault(&mut self, fault: F) -> fmt::Result;
 }
@@ -281,7 +285,7 @@ fn copy_to<S: Files>(store: &S, at: &Place, to: &Place, put: Put) -> Result<(), 
 /// person decide. `touched` shows what it touches before a question or
 /// after `--dry`; `question` is what the person confirms, as `remove it`.
 /// A step that cannot ask or record a `--force` does not go ahead.
-fn allowed<F, P: Person<F>>(
+pub fn allowed<P: Asks>(
     care: Care,
     level: Level,
     (question, subject): (&str, &str),
