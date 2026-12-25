@@ -398,18 +398,19 @@ pub trait InterruptController {
 }
 
 /// The IOMMUs that hold each device's DMA to the memory the kernel maps for
-/// it. Finding and starting the units still takes the `x86_64` firmware's
-/// tables, so that stays a layer function until boot information reaches the
-/// layer in one form for every architecture.
+/// it. Finding and starting the units is still a layer function
+/// (`docs/debt.md`).
 pub trait Iommu {
     /// One unit's translation, working on the registers and frames of the
     /// unit the kernel found.
     type Engine: DeviceIsolation;
 }
 
-/// One IOMMU unit's translation of device DMA. A device is named by its
-/// requester ID (`source`). Every change is in force, with no stale
-/// translation left in the unit, when the call returns `Ok`.
+/// One IOMMU unit's translation of device DMA. A device is named by a
+/// requester ID (`source`), and its DMA reaches only the pages mapped for
+/// it. A change is in force, with no stale translation left in the unit,
+/// when the call returns `Ok`. A refused call may be retried: `Ok` on a
+/// later call means the change is then in force.
 pub trait DeviceIsolation {
     /// Why the unit refused a change.
     type Error: core::fmt::Debug;
@@ -417,20 +418,20 @@ pub trait DeviceIsolation {
     /// Gives `source` its own domain with an empty table, so that its DMA is
     /// blocked until [`DeviceIsolation::map`]; `Ok` with nothing changed if
     /// it has one already. Refused if the unit has no domain left, or if
-    /// `source` is a requester ID [`DeviceIsolation::alias`] gave to another
-    /// device.
+    /// `source` is a requester ID another device's domain already holds.
     fn attach(&mut self, unit: &mut Unit, source: u16) -> Result<(), Self::Error>;
 
     /// Translates through the unit's own tables, which block every device not
-    /// attached; `Ok` if it already does. Translation the firmware left on
-    /// is never turned off on the way.
+    /// attached, and drops what the unit cached before; `Ok` once it does.
     fn enable(&mut self, unit: &mut Unit) -> Result<(), Self::Error>;
 
-    /// Lets `source` read and write the `pages` pages at `physical` through
-    /// device address `address`, replacing what those addresses translated
-    /// to. Refused if `source` has no domain or the range leaves the unit's
-    /// address width. Refused for want of memory, it may leave part of the
-    /// range mapped and the unit still translating it as before.
+    /// Lets `source` read and write the `pages` pages of 4 KiB at `physical`
+    /// through device address `address`, replacing what those addresses
+    /// translated to. Refused if `source` has no domain, if either address
+    /// is not page-aligned, or if the range leaves the unit's address width
+    /// or the frames a page entry can name. Refused for want of memory, any
+    /// page of the range may translate to its old frame or its new one until
+    /// [`DeviceIsolation::clear`] returns `Ok`, so neither may be reused.
     fn map(
         &mut self,
         unit: &mut Unit,
@@ -440,26 +441,33 @@ pub trait DeviceIsolation {
         pages: u64,
     ) -> Result<(), Self::Error>;
 
-    /// Whether [`DeviceIsolation::alias`] must also be given the requester
-    /// IDs the bridges above a device use for its DMA; when it is false the
-    /// unit already knows them from the firmware.
+    /// Whether the kernel must give [`DeviceIsolation::alias`] the requester
+    /// IDs the bridges above a device use for its DMA. When it is false, no
+    /// bridge's ID is pointed at a device's domain: DMA that carries one
+    /// reaches what the domain of the device with that ID reaches, if any.
     fn takes_aliases(&self) -> bool;
 
     /// Points `alias`, a requester ID bridges give to `source`'s DMA, at
-    /// `source`'s domain. Refused where [`DeviceIsolation::takes_aliases`]
-    /// is false.
+    /// `source`'s domain; `Ok` if it already is. Refused if `source` has no
+    /// domain, if another device's domain holds `alias`, or where
+    /// [`DeviceIsolation::takes_aliases`] is false.
     fn alias(&mut self, unit: &mut Unit, source: u16, alias: u16) -> Result<(), Self::Error>;
 
     /// Points `source`, and its aliases, at a fresh empty table, so that its
-    /// DMA is blocked again, and frees the old one; `Ok` if it has no domain.
+    /// DMA is blocked again, and frees every table [`DeviceIsolation::map`]
+    /// added; `Ok` if it has no domain. Refused, `source` may still reach
+    /// every page it was mapped, so none of them may be reused.
     fn clear(&mut self, unit: &mut Unit, source: u16) -> Result<(), Self::Error>;
 
-    /// The requester ID and address of the next request the unit blocked,
-    /// taking it from the unit's log; `None` if there is none.
+    /// The requester ID, as the unit saw it, and the address of the next
+    /// request the unit blocked, taken from the unit's log; `None` if there
+    /// is none. A blocked interrupt may be reported at the address
+    /// interrupts are written to.
     fn fault(&mut self, unit: &mut Unit) -> Option<(u16, u64)>;
 
     /// Whether `fault`, as [`DeviceIsolation::fault`] gave it, is the one a
-    /// blocked write by `source` to `address` raises on this unit.
+    /// blocked write by `source` to `address` raises on this unit. A unit
+    /// that logs no address matches on `source` alone.
     fn is_fault_at(&self, fault: Option<(u16, u64)>, source: u16, address: u64) -> bool;
 
     /// Whether devices behind the unit may need memory regions the firmware

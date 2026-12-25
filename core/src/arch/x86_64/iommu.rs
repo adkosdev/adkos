@@ -61,9 +61,8 @@ impl DeviceIsolation for Engine {
         }
     }
 
-    /// Whether the domain of a device must also be given the requester IDs
-    /// the bridges above it use for its DMA. AMD-Vi's firmware tables
-    /// already name them, as ranges of the unit's scope.
+    /// AMD-Vi takes no alias: its firmware's alias entries only widen a
+    /// unit's scope (`docs/debt.md`).
     fn takes_aliases(&self) -> bool {
         matches!(self.kind, Kind::Intel(_))
     }
@@ -89,7 +88,6 @@ impl DeviceIsolation for Engine {
         }
     }
 
-    /// Whether `fault` is the one a blocked write by `source` to `address` raises.
     fn is_fault_at(&self, fault: Option<(u16, u64)>, source: u16, address: u64) -> bool {
         match self.kind {
             Kind::Intel(_) => fault == Some((source, address)),
@@ -99,9 +97,6 @@ impl DeviceIsolation for Engine {
         }
     }
 
-    /// Whether devices behind the unit may need the reserved memory regions
-    /// the firmware lists for them (VT-d's RMRR), which the kernel does not
-    /// map yet.
     fn needs_reserved_regions(&self) -> bool {
         matches!(self.kind, Kind::Intel(_))
     }
