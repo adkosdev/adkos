@@ -186,7 +186,7 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   then the connection is dropped. Segments for unknown connections get a
   reset, and a reset only counts when its sequence number is the expected one.
 - **DNS.** Names of up to 253 bytes resolve to an IPv4 address (A records)
-  through the server the DHCP lease names, which `set /net/dns` can replace.
+  through the server the DHCP lease names, which `set net dns` can replace.
 
 **Sockets.** `net` serves the socket protocol of `idl/socket.adl` to any
 program the shell hands a network channel, one request and one answer at a
@@ -226,10 +226,9 @@ connection it accepts and closes. The boot scenarios set `echo` and attach a
 QEMU user network that forwards a host UDP and a host TCP port to port 7.
 They expect the lease, the router, an echoed datagram, and 100 000 bytes sent
 over TCP to come back intact before the connection closes. Then the shell runs
-`do /net/tcp/10.0.2.2:<port> send hola adkos` against a TCP server on the
-host: the host must receive the line, and the shell must print the host's
-answer. The same command to a closed host port must end with `error:
-PeerClosed`. The self-test scenario sets no `echo` and checks that a datagram
+`ping 10.0.2.2:<port>` against a TCP server on the host, which must see the
+connection, and the shell must print how long the answer took. The same
+command to a closed host port must end with an error. The self-test scenario sets no `echo` and checks that a datagram
 to port 7 gets no answer.
 
 Timeouts use the `clock` call (one second before a retransmission, two
@@ -328,11 +327,11 @@ the QEMU monitor, then `help`, `get`, an unknown branch and an unknown verb on
 the serial line, then create, write, read, list and remove files, moving
 into a directory with `cd`, and check every answer.
 
-`do /net/tcp/<address>:<port> send <text>` opens a TCP connection, sends the
-text and a newline, prints what comes back until the peer closes (at most
-five seconds in all), and closes. The `/user` branch is described under
+`ping <host>:<port>` opens a TCP connection, prints how long the peer took to
+accept it and closes it without sending anything. The user's own files, `~`,
+are described under
 [Encrypted users and the TPM](encrypted-users.md#encrypted-users-and-the-tpm).
 
-Not done yet: `watch`, the other `do` actions and the other branches wait for the services behind them,
+Not done yet: `watch` and the kinds without a service wait for the services behind them,
 records print as `field=value` lines instead of tables, and `--json` and the
 other common options are not parsed.

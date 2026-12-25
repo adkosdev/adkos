@@ -378,8 +378,8 @@ const INSTALLING: u64 = 2;
 fn each_line_goes_to_the_service_of_its_step() {
     for (line, service) in [
         ("unlock user ana\rword", "users"),
-        ("do /net/tcp/10.0.2.2:7 send hello", "net"),
-        ("get /net/dns/adkos.dev", "net"),
+        ("ping 10.0.2.2:7", "net"),
+        ("get net dns adkos.dev", "net"),
         ("check sys", "machine"),
         ("install disk sda --dry", "machine"),
         ("ls disk", "install"),
@@ -398,14 +398,14 @@ fn each_line_goes_to_the_service_of_its_step() {
 
 #[test]
 fn a_line_that_reaches_no_service_is_answered_by_the_shell() {
-    let desk = desk(&["help", "install", "fly away", "", "  "]);
+    let desk = desk(&["help", "install", "Fly away", "", "  "]);
     let seen = desk.typed();
     assert!(seen.starts_with(&Help::All.to_string()), "{seen}");
     let install = "\nerror: the line does not follow its command's form; type install disk";
     assert!(seen.contains(install), "{seen}");
     assert!(seen.ends_with(&format!("\nerror: {}\n", adkos_shell::Error::UnknownVerb)));
     assert_eq!(desk.asked(), [""; 0]);
-    assert_eq!(desk.logged(), ["> help", "> install", "> fly away"]);
+    assert_eq!(desk.logged(), ["> help", "> install", "> Fly away"]);
 }
 
 #[test]

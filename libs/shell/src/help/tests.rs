@@ -43,7 +43,7 @@ fn help_with_anything_more_is_refused() {
     }
     assert_eq!(
         Refused.to_string(),
-        "help takes nothing more, or one of user, disk, proc, sys, dev or a path: help user"
+        "help takes nothing more, or one of user, disk, net, proc, sys, dev or a path: help user"
     );
 }
 
@@ -101,17 +101,9 @@ fn the_levels_read_as_words() {
 fn a_line_off_its_form_is_shown_every_form_of_its_kind() {
     let found = |part| forms(part).collect::<std::vec::Vec<_>>();
     assert_eq!(
-        found("run "),
-        ["run <program> [number] [memory <MiB>] [with <path>]"]
-    );
-    assert_eq!(
-        found("/net/dns"),
-        ["get /net/dns/<name>", "set /net/dns <address>:<port>"]
-    );
-    assert_eq!(
         found("install disk"),
         ["install disk <name> [--dry] [--no-iommu]"]
     );
-    assert_eq!(found("~/").len(), 3);
-    assert!(found("/net/tcp/")[0].starts_with("do /net/tcp/"));
+    assert_eq!(found("~/").len(), 4);
+    assert_eq!(found(" net dns ").len(), 2);
 }

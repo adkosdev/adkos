@@ -162,11 +162,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "libs/shell/src/lib.rs",
-        "grant.is_none_or(|path|",
-        "a launch with no grant asks for nothing",
-    ),
-    (
-        "libs/shell/src/lib.rs",
         "field.is_none_or(|kind| kind == \"dir\")",
         "new without a kind makes a directory",
     ),

@@ -3,8 +3,7 @@ extern crate std;
 use std::string::{String, ToString};
 
 use super::{
-    Command, Echo, Error, Host, Install, InstallMode, Launch, Names, Verb, checks_the_machine,
-    connection, install, launch, machine_problem, names,
+    Command, Echo, Error, Install, InstallMode, Verb, checks_the_machine, install, machine_problem,
 };
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
@@ -135,95 +134,6 @@ fn file_commands_name_their_path_and_text() {
         assert_eq!(parse(line), Err(error), "{line}");
     }
     assert_eq!(run("set /file/a b", "").unwrap(), "ok\n");
-}
-
-#[test]
-fn run_takes_a_program_and_an_optional_number() {
-    assert_eq!(launch("ls /proc"), None);
-    let run = |name, argument, grant| {
-        Some(Ok(Launch {
-            name,
-            argument,
-            grant,
-            memory: 0,
-        }))
-    };
-    assert_eq!(launch("  run hello "), run("hello", 0, None));
-    assert_eq!(launch("run fault 2"), run("fault", 2, None));
-    assert_eq!(
-        launch("run shout with /file/a"),
-        run("shout", 0, Some("/file/a"))
-    );
-    assert_eq!(launch("run shout 4 with ~/b"), run("shout", 4, Some("~/b")));
-    assert_eq!(
-        launch("run fetch 80 with /net"),
-        run("fetch", 80, Some("/net"))
-    );
-    for line in [
-        "run",
-        "run fault x",
-        "run a 1 2",
-        "run a with /sys/mem",
-        "run a with ~",
-        "run a with ~/a/b",
-        "run a with /user/ana/b",
-        "run a with",
-        "run a 1 with /file/a b",
-        "run a 1 by /file/a",
-    ] {
-        assert_eq!(launch(line), Some(Err(Error::BadArguments)));
-    }
-}
-
-#[test]
-fn do_sends_text_to_a_tcp_peer() {
-    assert_eq!(connection("run hello"), None);
-    assert_eq!(
-        connection(" do /net/tcp/10.0.2.2:8080 send hola adkos "),
-        Some(Ok(((Host::Address([10, 0, 2, 2]), 8080), "hola adkos")))
-    );
-    assert_eq!(
-        connection("do /net/tcp/adkos.test:7 send x"),
-        Some(Ok(((Host::Name("adkos.test"), 7), "x")))
-    );
-    for line in [
-        "do /net/tcp/10.0.2.2:8080",
-        "do /net/tcp/10.0.2.2:0 send x",
-        "do /net/tcp/10.0.2:80 send x",
-        "do /net/tcp/10.0.2.2.1:80 send x",
-        "do /net/tcp/10.0.2.300:80 send x",
-        "do /net/udp/10.0.2.2:80 send x",
-        "do /net/tcp/10.0.2.2:80 get x",
-        "do /net/tcp/10.0.2.2:80 send ",
-        "do /net/tcp/a/b:80 send x",
-    ] {
-        assert_eq!(connection(line), Some(Err(Error::BadArguments)), "{line}");
-    }
-}
-
-#[test]
-fn dns_lookups_and_the_server_are_set_through_net_dns() {
-    assert_eq!(names("get /file/a"), None);
-    assert_eq!(names("ls /net/dns"), None);
-    assert_eq!(
-        names(" get /net/dns/adkos.test "),
-        Some(Ok(Names::Lookup("adkos.test")))
-    );
-    assert_eq!(
-        names("set /net/dns 10.0.2.2:5353"),
-        Some(Ok(Names::Server([10, 0, 2, 2], 5353)))
-    );
-    for line in [
-        "get /net/dns/",
-        "get /net/dns/a/b",
-        "set /net/dns 10.0.2.2",
-        "set /net/dns 10.0.2.2:0",
-        "set /net/dns x:53",
-        "set /net/dns",
-        "set /net/dns 1.2.3.4:53 more",
-    ] {
-        assert_eq!(names(line), Some(Err(Error::BadArguments)), "{line}");
-    }
 }
 
 #[test]

@@ -155,28 +155,31 @@ pub const QUERIES: [Step; 3] = [
     ),
 ];
 
-/// The lines that keep their first spelling until their kinds move onto
-/// the grammar.
-pub const OTHERS: [Step; 5] = [
+/// The steps on `net`.
+pub const NET: [Step; 3] = [
+    step("get net dns <name>", "looks a name up", Level::Normal),
     step(
-        "run <program> [number] [memory <MiB>] [with <path>]",
-        "starts a program from the boot archive or a signed one; Ctrl+C stops it",
+        "set net dns server=<address>:<port>",
+        "replaces the DNS server",
+        Level::Normal,
+    ),
+    step(
+        "ping <host>:<port>",
+        "checks that a TCP port answers",
+        Level::Normal,
+    ),
+];
+
+/// The steps on programs and on the machine.
+pub const OTHERS: [Step; 2] = [
+    step(
+        "[run] <program> [number] [memory=<size>] [with <path>|~/<name>|net]",
+        "starts a program of the boot archive or, by its path, a signed one; Ctrl+C stops it",
         Level::Normal,
     ),
     step(
         "check sys",
         "says whether adkos can be installed here",
-        Level::Normal,
-    ),
-    step(
-        "do /net/tcp/<host>:<port> send <text>",
-        "sends a line and shows the answer",
-        Level::Normal,
-    ),
-    step("get /net/dns/<name>", "resolves a name", Level::Normal),
-    step(
-        "set /net/dns <address>:<port>",
-        "replaces the DNS server",
         Level::Normal,
     ),
 ];
@@ -189,6 +192,7 @@ pub fn forms(part: &str) -> impl Iterator<Item = &'static str> + '_ {
         .chain(&USERS)
         .chain(&DISKS)
         .chain(&QUERIES)
+        .chain(&NET)
         .chain(&OTHERS)
         .map(|step| step.form)
         .filter(move |form| form.contains(part))
@@ -203,6 +207,8 @@ pub enum Help {
     Users,
     /// `help disk`.
     Disks,
+    /// `help net`.
+    Net,
 }
 
 /// Why a `help` line cannot be answered.
@@ -212,7 +218,7 @@ pub struct Refused;
 impl Display for Refused {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(
-            "help takes nothing more, or one of user, disk, proc, sys, dev or a path: help user",
+            "help takes nothing more, or one of user, disk, net, proc, sys, dev or a path: help user",
         )
     }
 }
@@ -235,6 +241,10 @@ pub fn ask(line: &Line<'_>) -> Option<Result<Help, Refused>> {
             kind: Kind::Disk,
             words,
         }) if words.is_empty() => Help::Disks,
+        Some(Object::System {
+            kind: Kind::Net,
+            words,
+        }) if words.is_empty() => Help::Net,
         Some(
             Object::System {
                 kind: Kind::Proc | Kind::Sys | Kind::Dev,
@@ -264,10 +274,10 @@ impl Display for Help {
                 write_steps(&HOME, f)?;
                 f.write_str("proc, sys and dev, the kernel's records:\n")?;
                 write_steps(&QUERIES, f)?;
-                f.write_str("lines in their first spelling, for now:\n")?;
+                f.write_str("programs and the machine:\n")?;
                 write_steps(&OTHERS, f)?;
                 f.write_str(
-                    "kinds with steps of their own: help user, help disk\n\
+                    "kinds with steps of their own: help user, help disk, help net\n\
                      filters, after |: where sort pick count first last\n\
                      options: --json on ls and get, --dry and --force on a step \
                      that is not normal, --append after >\n\
@@ -288,6 +298,10 @@ impl Display for Help {
             Self::Disks => {
                 f.write_str("disk, a disk of the machine:\n")?;
                 write_steps(&DISKS, f)
+            }
+            Self::Net => {
+                f.write_str("net, the network:\n")?;
+                write_steps(&NET, f)
             }
         }
     }
