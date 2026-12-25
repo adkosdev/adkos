@@ -5,7 +5,7 @@ use core::ptr::{null_mut, with_exposed_provenance_mut};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::layout::{HEAP_END, HEAP_START};
-use crate::arch::{self, Arch, Cpu, MAX_CPUS};
+use crate::arch::{self, Arch, Cpu, MAX_CPUS, Paging};
 use crate::sync::SpinLock;
 
 /// How far the heap start may slide: half the heap range.
@@ -128,7 +128,7 @@ impl Heap {
         }
         if !(start..end)
             .step_by(PAGE)
-            .all(|page| arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
+            .all(|page| Arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
         {
             return false;
         }

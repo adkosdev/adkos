@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use adkos_kernel::Work;
 
 use crate::arch::layout::{STACKS_END, STACKS_START};
-use crate::arch::{self, Arch, Context, Cpu, MAX_CPUS, PAGE, Timer};
+use crate::arch::{self, Arch, Context, Cpu, MAX_CPUS, PAGE, Paging, Timer};
 use crate::sync::SpinLock;
 
 /// How far the stacks may slide: half their range.
@@ -202,7 +202,7 @@ fn allocate_stack() -> Option<u64> {
     }
     (base..top)
         .step_by(PAGE as usize)
-        .all(|page| arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
+        .all(|page| Arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
         .then(|| {
             stacks.next = top;
             fresh(top)
