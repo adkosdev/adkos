@@ -1,8 +1,7 @@
 //! How long the boot stages took and how memory is spent, from the
 //! kernel's own lines in a boot log. Of the lines programs wrote, which
-//! start with `adkos: process <id> says`, only two are read: `ping`'s round
-//! trip times, by the fixed process id the kernel's user-mode check gives
-//! `ping`, and what a page of DMA memory cost a driver, by the process id the
+//! start with `adkos: process <id> says`, only these are read: `ping`'s and
+//! `pong`'s, by the fixed process ids the kernel's user-mode check gives them, and what a page of DMA memory cost a driver, by the process id the
 //! kernel says it started the driver as.
 //!
 //! Attack: none, formats values the system measured itself into the test-mode
@@ -15,7 +14,7 @@ use alloc::vec::Vec;
 use crate::evidence;
 
 /// The keys of the timing section: the kernel's clock and stages, then
-/// what the kernel, `ping` and `selftest` measure with the CPU's cycle
+/// what the kernel, `ping`, a disk driver and `selftest` measure with the CPU's cycle
 /// counter.
 pub const TIMING_KEYS: &[&str] = &[
     "clock",

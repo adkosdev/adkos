@@ -5,10 +5,9 @@
 //! Attack: none, a driver's start-up handshake with the kernel
 
 use alloc::format;
-use alloc::vec::Vec;
 use core::fmt;
 
-use crate::{ARCH, Error, Text, clock, cycles, log, measure, sleep};
+use crate::{ARCH, Error, Text, clock, log, measure, sleep};
 
 /// What `selftest` sends on the reports channel to have `xhci` crash, so
 /// that the report shows the kernel starting it again. The driver serves
@@ -44,8 +43,10 @@ const STALE_FAULTS: usize = 16;
 /// `no`: a unit whose few fault records another device's faults fill drops
 /// this device's, so one attempt alone can miss it.
 const STRAY_ATTEMPTS: usize = 3;
-/// The most pages of DMA memory a driver takes to time one.
-const TIMED_TAKES: usize = 40;
+/// How many pages of DMA memory a driver takes to time one: each at a random
+/// address, so with up to three page tables of its own, which the smallest
+/// share of table memory still holds.
+const TIMED_TAKES: usize = measure::REPETITIONS;
 
 /// The step of a driver's start-up that failed, and the error it returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +215,7 @@ pub fn say_blocked_interrupt(console: u64, driver: &str, blocked: Blocked) {
 /// `<driver> dma map-cycles=<spread>`, and always what [`say_blocked`]
 /// does, which readers of the log wait for.
 ///
-/// `take` keeps the page, up to 40 of them, and says whether it got one.
+/// `take` keeps the page, ten of them, and says whether it got one.
 pub fn say_disk_proof(console: u64, driver: &str, blocked: Blocked, take: impl FnMut() -> bool) {
     if blocked == Blocked::Yes
         && let Some(spread) = cost(take)
@@ -225,21 +226,12 @@ pub fn say_disk_proof(console: u64, driver: &str, blocked: Blocked, take: impl F
     say_blocked(console, driver, blocked);
 }
 
-/// How the cycles each `take` needed spread, until it refuses or was tried
-/// [`TIMED_TAKES`] times; `None` without a cycle counter or with too few to
-/// split into [`measure::REPETITIONS`].
+/// How the cycles each of [`TIMED_TAKES`] calls of `take` needed spread;
+/// `None` without a cycle counter or once one is refused, the last tried.
 fn cost(mut take: impl FnMut() -> bool) -> Option<measure::Spread> {
-    let mut samples = Vec::with_capacity(TIMED_TAKES);
-    while samples.len() < TIMED_TAKES {
-        let start = cycles()?;
-        if !take() {
-            break;
-        }
-        samples.push(cycles()?.saturating_sub(start));
-    }
-    (samples.len() >= measure::REPETITIONS)
-        .then(|| measure::Spread::of(&mut samples))
-        .flatten()
+    let mut taken = true;
+    let spread = measure::cycles_of(TIMED_TAKES, || taken = taken && take());
+    spread.filter(|_| taken)
 }
 
 fn say(console: u64, driver: &str, what: &str, blocked: Blocked) {
@@ -265,19 +257,20 @@ mod tests {
     }
 
     #[test]
-    fn a_page_is_timed_until_refused_or_forty_were_taken() {
-        let taken = |most: usize| {
-            let mut left = most;
+    fn a_page_is_timed_ten_times_or_until_refused() {
+        let timed = |most: usize| {
+            let mut asked = 0_usize;
             let spread = cost(|| {
-                let took = left > 0;
-                left = left.saturating_sub(1);
-                took
+                asked = asked.saturating_add(1);
+                asked <= most
             });
-            (spread.is_some(), most.saturating_sub(left))
+            (spread.is_some(), asked)
         };
-        assert_eq!(taken(9), (false, 9));
-        assert_eq!(taken(10), (cycles().is_some(), 10));
-        assert_eq!(taken(41), (cycles().is_some(), 40));
+        if crate::cycles().is_some() {
+            assert_eq!(timed(3), (false, 4));
+            assert_eq!(timed(9), (false, 10));
+            assert_eq!(timed(10), (true, 10));
+        }
     }
 
     /// A device whose IOMMU logs, after each stray, the next of `logged`.

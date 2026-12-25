@@ -722,7 +722,9 @@ fn reads_the_cost_of_a_dma_page_only_from_a_started_driver() {
         adkos: process 11 says nvme iommu map-cycles=min:3\n";
     let none = ("dma-map-cycles", String::from("none"));
     assert_eq!(dma_map(&format!("{started}{others}")), none);
-    let said = "adkos: process 11 says nvme dma map-cycles=min:900,avg:950\n";
+    let said = "adkos: driver ahci for 00:06.0 process=13 isolated=yes\n\
+        adkos: process 13 says ahci dma map-cycles=min:7\n\
+        adkos: process 11 says nvme dma map-cycles=min:900,avg:950\n";
     assert_eq!(
         dma_map(&format!("{started}{others}{said}")),
         ("dma-map-cycles", String::from("min:900,avg:950"))
