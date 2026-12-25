@@ -261,13 +261,24 @@ closes in item 11 in two steps:
    ACPI is taken as inside the processor, as AMD's firmware TPMs are,
    though no specification ties that start to them. Intel's firmware TPMs
    from the 11th generation on carry their certificate, under Intel's
-   on-die CA. Older ones, with no certificate in the TPM, are left out of
-   the `strict` mode until the chipset can show that the TPM is Intel's
-   own ([debt](debt.md)); the `unproven-tpm` mode, for machines with an
+   on-die CA, through a CA each processor holds that `users` does not read
+   yet; older ones hold no certificate in the TPM. Both are left out of
+   the `strict` mode until that chain is read, or the chipset can show
+   that the TPM is Intel's own ([debt](debt.md)); the `unproven-tpm` mode, for machines with an
    IOMMU, and the `no-iommu` mode, for those without, give what security
    they can: they seal with them and say the TPM is unproven
    ([modes](installer.md#modes)). A TPM that may be a chip and refuses to
    make the EK is refused too, so that refusing it cannot skip the check.
+   `strict` also refuses a chip of its own whose certificate chains to its
+   maker's CA (`users tpm refused chip=maybe reason=separate chip`): its
+   chain must reach a CA of a TPM built into the processor
+   (`adkos_tpm::manufacturers::PROCESSOR_CAS`, Intel's on-die root, which
+   no chain reaches yet, so `strict` takes no Intel firmware TPM today;
+   see [debt](debt.md)), since
+   a device on a chip's bus can block every raise of the release index
+   ([debt](debt.md)). `no-iommu` and `unproven-tpm` take such a chip, and
+   the test mode report says `ek-chain=separate chip`
+   (`adkos_user::tpm::endorsement_proof`).
 
 ## Order of work
 

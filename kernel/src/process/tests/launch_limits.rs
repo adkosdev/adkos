@@ -14,7 +14,7 @@ const NOWHERE: u64 = 0x9000;
 /// Handles a launch grants its launcher: the child's exit and its channel.
 const GRANTED: usize = 2;
 
-/// The pages a child gets by default: one `LAUNCH_SHARE`th of the free
+/// The most pages a child gets by default: one `LAUNCH_SHARE`th of the free
 /// memory, in 4 KiB pages.
 fn page_share(user: &mut User) -> u64 {
     user.stats().free_kib / 4 / LAUNCH_SHARE
@@ -151,6 +151,30 @@ fn a_launcher_in_a_loop_takes_no_more_than_its_share() {
     assert!(system.processes[A].messages > 0);
     assert!(system.processes[A].handles.with(|handles| handles.spare()) > GRANTED);
     let allocated = call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]);
+    assert!(Error::decode(allocated).is_ok());
+}
+
+/// On a small machine the launcher's budget is under a quarter of the free
+/// memory, and a launch that names no pages must not take all of it.
+#[test]
+fn a_launch_without_a_quota_leaves_a_small_launcher_most_of_its_pages() {
+    const BUDGET: u64 = 1000;
+    let (mut system, mut user, launcher) = launcher();
+    let parent = system.processes.get_mut(A).unwrap();
+    parent.budget = BUDGET;
+    assert!(BUDGET < page_share(&mut user));
+    let tables = system.processes[A].spare_tables();
+    let mut left = BUDGET;
+    for id in FIRST_LAUNCHED..FIRST_LAUNCHED + 2 {
+        let started = launch_with(&mut system, &mut user, launcher, Launch::default());
+        assert!(Error::decode(started).is_ok());
+        assert_eq!(system.processes[id].budget, left / LAUNCH_SHARE);
+        left -= left / LAUNCH_SHARE;
+        let parent = &system.processes[A];
+        assert_eq!(parent.budget - parent.used, left);
+        assert!(parent.spare_tables() >= tables / LAUNCH_SHARE);
+    }
+    let allocated = call(&mut system, &mut user, A, call::ALLOCATE, [16, 0, 0, 0]);
     assert!(Error::decode(allocated).is_ok());
 }
 
