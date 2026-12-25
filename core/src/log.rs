@@ -11,7 +11,7 @@
 mod kept;
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use kept::Kept;
 
@@ -30,6 +30,8 @@ const TRIES: usize = 1 << 20;
 static LOG: SpinLock<Option<Kept>> = SpinLock::new(None);
 /// Bytes no writer could add since the last one that did.
 static LOST: AtomicUsize = AtomicUsize::new(0);
+/// Whether lines are left out for now ([`keep`]).
+static PAUSED: AtomicBool = AtomicBool::new(false);
 
 fn spin() {
     core::hint::spin_loop();
@@ -49,8 +51,15 @@ pub fn start(command_line: &str) {
     }
 }
 
+/// Keeps what is written from now on, or leaves it out.
+pub fn keep(keep: bool) {
+    PAUSED.store(!keep, Ordering::Relaxed);
+}
+
 pub fn record(bytes: &[u8]) {
-    kept::record(&LOG, &LOST, bytes, TRIES);
+    if !PAUSED.load(Ordering::Relaxed) {
+        kept::record(&LOG, &LOST, bytes, TRIES);
+    }
 }
 
 /// Up to `len` bytes from `offset`; none past the end or when no log is kept.

@@ -18,6 +18,7 @@ pub mod pci;
 pub mod process;
 pub mod random;
 mod shares;
+mod soak;
 pub mod speculation;
 mod supervisor;
 mod terminal;
@@ -138,6 +139,9 @@ pub trait Platform: Write + pci::Config {
     fn free_frame(&mut self, frame: Frame);
     fn free_frames(&self) -> FreeFrames;
     fn heap_mapped(&self) -> usize;
+    /// Whether the boot log keeps what is written from now on; the console
+    /// and the screen always show it.
+    fn keep_log(&mut self, keep: bool);
     fn inject(&mut self, fault: Fault) -> !;
     fn ticks(&self) -> u64;
     /// Milliseconds of the kernel's clock.
@@ -331,11 +335,17 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
             log_lock_cycles(platform, "user-mode")?;
             let asked = options.clone().any(|option| option == STRESS_OPTION);
             if selftest || (asked && testing(mode)) {
-                let stress = check_stress(platform, boot.initrd, deadline)
+                let stress = check_stress(platform, boot.initrd, deadline, false)
                     .map(|count| format!("processes={count}"));
                 report(platform, "stress", stress)?;
                 stage.done(platform, "stress")?;
                 log_lock_cycles(platform, "stress")?;
+            }
+            if selftest && let Some(minutes) = options.clone().find_map(soak::minutes) {
+                writeln!(platform, "adkos: long test minutes={minutes}")?;
+                let long = soak::check(platform, boot.initrd, deadline, minutes);
+                report(platform, "long", long)?;
+                stage.done(platform, "long")?;
             }
             if !drivers(platform, &boot, mode)? {
                 return Ok(());
@@ -346,6 +356,12 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     }
     let known = [STRESS_OPTION, SELFTEST_OPTION, ECHO_OPTION];
     for option in options.filter(|option| !known.contains(option)) {
+        if soak::minutes(option).is_some() {
+            if !selftest {
+                writeln!(platform, "adkos: {option} needs test mode")?;
+            }
+            continue;
+        }
         match option.strip_prefix("fault=").and_then(Fault::parse) {
             Some(_) if !testing(mode) => writeln!(platform, "adkos: {option} needs test mode")?,
             Some(fault) => {
@@ -699,6 +715,9 @@ const STRESS: &[(u32, &str, u64, Expected)] = &[
     (24, "stress", 24, Expected::Exit),
     (25, "stress", 25, Expected::Exit),
 ];
+/// Set in the argument of `stress`, above its seed, to have it first take all
+/// the memory it may have and give it back.
+const GREEDY: u64 = 1 << 32;
 const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
 const SERVICE: process::Quota = process::Quota {
@@ -1673,11 +1692,13 @@ fn check_user(
 }
 
 /// Runs the `stress` processes, which make system calls in a loop and check
-/// their own state while the timer preempts them and moves them between CPUs.
+/// their own state while the timer preempts them and moves them between CPUs,
+/// and first, when `greedy`, take all the memory they may have.
 fn check_stress(
     platform: &mut impl Platform,
     initrd: &'static [u8],
     timeout: u64,
+    greedy: bool,
 ) -> Result<usize, UserCheckError> {
     let images = images(initrd, STRESS)?;
     let ids: Vec<u32> = STRESS.iter().map(|&(id, ..)| id).collect();
@@ -1688,7 +1709,12 @@ fn check_stress(
             system.watch(id);
         }
     });
-    run_user(platform, STRESS, images, timeout).map(|runs| runs.len())
+    let greed = if greedy { GREEDY } else { 0 };
+    let processes: Vec<_> = STRESS
+        .iter()
+        .map(|&(id, name, seed, expected)| (id, name, seed | greed, expected))
+        .collect();
+    run_user(platform, &processes, images, timeout).map(|runs| runs.len())
 }
 
 fn images(
@@ -1907,6 +1933,8 @@ mod tests {
         memory: HashMap<u64, Box<[u8; FRAME_SIZE]>>,
         forgetful: bool,
         injected: Option<Fault>,
+        /// Each time the boot log was told to keep lines or not.
+        log_kept: Vec<bool>,
         ticks: u64,
         frames: KeptFrames,
         growing_heap: bool,
@@ -2101,6 +2129,10 @@ mod tests {
                 self.heap_reads.set(self.heap_reads.get().saturating_add(1));
             }
             self.heap_reads.get().saturating_mul(4096)
+        }
+
+        fn keep_log(&mut self, keep: bool) {
+            self.log_kept.push(keep);
         }
 
         fn inject(&mut self, fault: Fault) -> ! {
@@ -2865,18 +2897,63 @@ mod tests {
     #[test]
     fn stress_check_detects_a_failed_process_and_a_missing_program() {
         let mut platform = FakePlatform::new();
-        assert_eq!(check_stress(&mut platform, initrd(), 10).unwrap(), 6);
+        assert_eq!(check_stress(&mut platform, initrd(), 10, false).unwrap(), 6);
         assert_eq!(platform.launched[0], (20, 20));
         platform.user_flaw = Some(UserFlaw::Wrong(22));
         assert!(matches!(
-            check_stress(&mut platform, initrd(), 10),
+            check_stress(&mut platform, initrd(), 10, false),
             Err(UserCheckError::Unexpected(22, Some(UserOutcome::Exited(1))))
         ));
         let missing = keep(adkos_initrd::archive(&[("hello", b"x")]).unwrap());
         assert!(matches!(
-            check_stress(&mut FakePlatform::new(), missing, 10),
+            check_stress(&mut FakePlatform::new(), missing, 10, false),
             Err(UserCheckError::MissingProgram("stress"))
         ));
+    }
+
+    #[test]
+    fn the_long_option_repeats_the_checks_in_a_selftest_boot_only() {
+        let mut platform = FakePlatform::new();
+        boot(&mut platform, "selftest long=1").unwrap();
+        let line = "adkos: check long ok minutes=1 rounds=240 heap-grown=0 KiB\n";
+        assert!(platform.console.contains(line), "{}", platform.console);
+        assert_eq!(platform.log_kept, [false, true]);
+        let greedy = |&&(id, argument): &&(u32, u64)| (id, argument) == (20, GREEDY + 20);
+        assert_eq!(platform.launched.iter().filter(greedy).count(), 240);
+        assert!(!platform.console.contains("unknown boot option"));
+
+        let mut normal = FakePlatform::new();
+        boot(&mut normal, "long=1").unwrap();
+        assert!(normal.console.contains("adkos: long=1 needs test mode\n"));
+        assert!(normal.log_kept.is_empty());
+        let mut absurd = FakePlatform::new();
+        boot(&mut absurd, "selftest long=0").unwrap();
+        assert!(
+            absurd
+                .console
+                .contains("adkos: unknown boot option long=0\n")
+        );
+        assert!(absurd.log_kept.is_empty());
+    }
+
+    #[test]
+    fn a_long_test_that_fails_says_in_which_round_and_keeps_the_log_again() {
+        let mut platform = FakePlatform::new();
+        platform.user_flaw = Some(UserFlaw::Wrong(22));
+        let failed = soak::check(&mut platform, initrd(), 10, 1);
+        assert!(matches!(
+            failed,
+            Err(soak::SoakError::Failed { round: 1, .. })
+        ));
+        assert_eq!(platform.log_kept, [false, true]);
+
+        let mut growing = FakePlatform::new();
+        growing.growing_heap = true;
+        assert!(matches!(
+            soak::check(&mut growing, initrd(), 10, 1),
+            Err(soak::SoakError::HeapKeepsGrowing { rounds: 240, .. })
+        ));
+        assert_eq!(growing.log_kept, [false, true]);
     }
 
     #[test]
