@@ -422,7 +422,7 @@ fn branch((keys, floor): (u64, u64)) -> Vec<u8> {
 }
 
 fn modulus(number: u8) -> [u8; MODULUS] {
-    [number; MODULUS]
+    [0xa0 | number; MODULUS]
 }
 
 impl Measured for &Chips {
