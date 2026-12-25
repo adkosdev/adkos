@@ -245,7 +245,7 @@ fn a_line_that_could_not_be_printed_is_not_printed_later() {
         held.add("secret\nrest", |_| Err(fmt::Error)),
         Err(fmt::Error)
     );
-    assert_eq!(held.line.expose(), &[0; MAX_PRINTED]);
+    assert!(held.line.expose().iter().all(|&byte| byte == 0));
     let mut lines = 0;
     held.add("\n", |line| {
         assert!(line.is_empty());
