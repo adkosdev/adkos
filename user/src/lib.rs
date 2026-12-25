@@ -16,7 +16,9 @@ pub mod account_desk;
 pub mod account_line;
 pub mod account_steps;
 pub mod block;
+pub mod boot_records;
 pub mod checks;
+pub mod chip;
 pub mod client;
 pub mod driver;
 pub mod handles;
@@ -38,6 +40,7 @@ pub mod terminal;
 pub mod tpm;
 pub mod vectors;
 pub mod virtio;
+pub mod volume_desk;
 
 /// Does `work`, and then wipes three quarters of the 128 KiB of stack a
 /// program has, which leaves room for the buffers of its own loop: for each

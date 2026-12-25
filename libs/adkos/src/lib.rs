@@ -345,7 +345,7 @@ pub fn spawn(launcher: u64, name: &str, options: &Options<'_>) -> Result<Child, 
 pub const fn unstarted(error: Error) -> &'static str {
     match error {
         Error::NotFound => {
-            "no program of that name may be run from the boot archive; give the path of a signed one"
+            "no command or program has that name; type help, or run <path> for a signed program"
         }
         Error::AccessDenied => "the program's signature does not verify, so it does not run",
         Error::NoMemory => {
@@ -436,7 +436,8 @@ pub fn read_record(handle: u64, offset: u64, buffer: &mut [u8]) -> Result<usize,
 }
 
 /// The address of the next DMA of the caller's device that its IOMMU
-/// blocked, read through the DMA `handle`, which needs the read right
+/// blocked, or `0xfee0_0000` for an interrupt request it blocked, read
+/// through the DMA `handle`, which needs the read right
 /// (granted in test mode only); `None` when there is none, and
 /// `Error::NotFound` when no IOMMU serves the device.
 pub fn blocked_dma(handle: u64) -> Result<Option<u64>, Error> {

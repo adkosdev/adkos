@@ -9,13 +9,14 @@ use core::fmt::{self, Write};
 
 use adkos_console::{Ahead, STOP};
 use adkos_crypto::Secret;
-use adkos_shell::Launch;
+use adkos_shell::run::{self, Launch};
 use zeroize::Zeroize;
 
 use crate::lending::{Lender, Lent};
 use crate::{Child, Ended, Error, MAX_MESSAGE, Options, Quota, Text, file, unstarted};
 
-const PAGES_PER_MIB: u64 = 256;
+/// The bytes of one page of memory.
+const PAGE: u64 = 4096;
 
 /// Where programs come from, and what they are given.
 pub trait Programs {
@@ -41,31 +42,33 @@ pub fn start(programs: &impl Programs, launch: &Launch<'_>) -> Result<Child, &'s
         arguments: core::str::from_utf8(argument.as_bytes()).unwrap_or_default(),
         handles: &[output],
         quota: Quota {
-            pages: launch.memory.saturating_mul(PAGES_PER_MIB),
+            pages: launch.memory.div_ceil(PAGE),
             ..Quota::default()
         },
     };
-    let started = launched(programs, launch.name, &options);
+    let started = launched(programs, &launch.program, &options);
     if started.is_err() {
         programs.release(output);
     }
     started
 }
 
-/// The program `name`: a signed one read from the files service when it is a
-/// path, else one of the boot archive.
+/// Starts `program`: one of the boot archive, or a signed one read from the
+/// files service.
 fn launched(
     programs: &impl Programs,
-    name: &str,
+    program: &run::Program<'_>,
     options: &Options<'_>,
 ) -> Result<Child, &'static str> {
-    if !name.starts_with('/') {
-        return programs.spawn(name, options).map_err(unstarted);
-    }
+    let place = match program {
+        run::Program::Named(name) => return programs.spawn(name, options).map_err(unstarted),
+        run::Program::File(place) => place,
+    };
+    let path = place.as_str();
     let image = programs
-        .read(name, b"")
+        .read(path, b"")
         .and_then(|mut image| {
-            image.extend(programs.read(name, b".sig")?);
+            image.extend(programs.read(path, b".sig")?);
             Ok(image)
         })
         .map_err(|fault| match fault {

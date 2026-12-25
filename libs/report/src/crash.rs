@@ -38,7 +38,7 @@ pub fn crashable(log: &str, index: usize) -> Option<&str> {
     (!crashed && evidence::blocked_dma(log, &said) == Some("yes")).then_some(process)
 }
 
-/// Whether `after`, the log from the crash on, has the kernel starting
+/// Whether `after`, the log from just before the crash on, has the kernel starting
 /// `xhci` as `process` again and then the driver saying whether it serves a
 /// reports zone, the last it says as it starts.
 #[must_use]

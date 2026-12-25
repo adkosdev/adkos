@@ -12,6 +12,7 @@ use adkos_console::MAX_LINE;
 use adkos_crypto::Secret;
 use adkos_shell::danger::{Care, Level};
 use adkos_shell::home::{self, Action};
+use adkos_shell::run::Grant;
 use adkos_shell::steps::{Asks, allowed};
 use adkos_shell::{Account, Request};
 use adkos_wire::{Text, Wire};
@@ -66,9 +67,10 @@ impl<U: Users> Unlocked<U> {
 
     /// The session handle of the account unlocked, if any, when `grant` is
     /// one of the user's files.
-    pub fn of_grant(&self, grant: Option<&str>) -> Option<u64> {
-        home::item(grant?)?;
-        self.session()
+    pub fn of_grant(&self, grant: Option<Grant<'_>>) -> Option<u64> {
+        matches!(grant, Some(Grant::Item(_)))
+            .then(|| self.session())
+            .flatten()
     }
 
     /// The session handle of the account unlocked, if any.

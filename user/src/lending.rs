@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 
 use adkos_crypto::Secret;
-use adkos_shell::home;
+use adkos_shell::run::Grant;
 use adkos_wire::control::{Accepted, Session, Speaks};
 use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, Text, Wire, status};
 
@@ -43,7 +43,7 @@ pub trait Lender: Client {
 #[derive(Debug)]
 pub struct Lent<'g, L> {
     lender: L,
-    grant: Option<&'g str>,
+    grant: Option<Grant<'g>>,
     /// The session of the account `grant` names, while it is unlocked.
     user: Option<u64>,
     files: Session,
@@ -53,7 +53,7 @@ pub struct Lent<'g, L> {
 impl<'g, L: Lender> Lent<'g, L> {
     /// Nothing asked yet by a program lent `grant`, whose item, if it is
     /// one, is reached through the account's session `user`.
-    pub fn new(lender: L, grant: Option<&'g str>, user: Option<u64>) -> Self {
+    pub fn new(lender: L, grant: Option<Grant<'g>>, user: Option<u64>) -> Self {
         Self {
             lender,
             grant,
@@ -122,17 +122,18 @@ impl<'g, L: Lender> Lent<'g, L> {
     }
 
     /// Does `request` on what the launch lent: `~/<name>` through
-    /// that account's session, `/file<path>` through the files service.
+    /// the account's session, another file through the files service.
     fn on_grant(&self, header: &Header, request: file::Request<'_>) -> Result<(), u32> {
-        let grant = self.grant.ok_or(DENIED)?;
         if !adkos_serve::file::path(&request).is_empty() {
             return Err(DENIED);
         }
-        if let Some(path) = grant.strip_prefix("/file") {
-            return self.forward(header, path, request);
+        match (self.grant, self.user) {
+            (Some(Grant::File(place)), _) => self.forward(header, place.as_str(), request),
+            (Some(Grant::Item(item)), Some(session)) => {
+                self.on_item(header, session, item, &request)
+            }
+            _ => Err(DENIED),
         }
-        let item = home::item(grant).ok_or(DENIED)?;
-        self.on_item(header, self.user.ok_or(DENIED)?, item, &request)
     }
 
     /// Reads, sets or writes an account's `item`, which the program sees as
@@ -220,11 +221,11 @@ impl<'g, L: Lender> Lent<'g, L> {
     }
 
     /// Answers a `socket` request: `network` gets a channel of its own to
-    /// the network service when the program was lent `/net`.
+    /// the network service when the program was lent it.
     fn serve_socket(&self, header: &Header, body: &[u8], level: u32) {
         let refused = socket::Failure::Refused.value();
         let lent = match socket::Request::decode(header, body, &[], level) {
-            Ok(socket::Request::Network(_)) if self.grant == Some("/net") => {
+            Ok(socket::Request::Network(_)) if self.grant == Some(Grant::Network) => {
                 self.lender.network().ok_or(refused)
             }
             Ok(_) => Err(refused),
