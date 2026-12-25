@@ -145,7 +145,7 @@ struct NewSecret {
     random: [u8; SLOT_RANDOM],
 }
 
-/// A new machine secret, its seal (empty without a TPM), and the name of the
+/// A machine secret, its seal (empty without a TPM), and the name of the
 /// Secure Boot key that writes the release index the seal requires.
 struct Seal {
     machine: MachineSecret,
@@ -188,7 +188,7 @@ struct Unlocked {
 }
 
 /// A volume sealed again to a changed TPM: the server's new secret, if any,
-/// the new machine secret with its sealed blob, the new header, and the boot
+/// the machine secret with its new sealed blob, the new header, and the boot
 /// counter with whether the volume adopts it.
 struct Resealed {
     secret: Option<Secret<String>>,
@@ -670,8 +670,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// whatever now runs first; the one exception is Secure Boot turned on
     /// under exactly the keys the machine staged to enrol its own (see
     /// [`Self::boot_under_staged_keys`]). A corrupt seal is not one either,
-    /// so whoever can write the disk cannot make the owner seal it again and
-    /// drop every account's machine binding.
+    /// so whoever can only write the disk cannot make the owner seal it again
+    /// and drop every account's machine binding.
     fn reseal(&mut self, code: &str, password: &str) -> Result<Answer, Failure> {
         let locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
             Disk::Locked(locked) if locked.resealable => locked,
@@ -770,14 +770,19 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         })
     }
 
-    /// The machine secret the TPM `released`, so that every account keeps its
-    /// binding, when it is the one of the proved header (what released it was
-    /// read from a header not proved yet), or else a new one, and the header of the volume `opened` sealed
-    /// to it, to replace the one `stored`, with its recovery slot and `password`
-    /// or a new server secret, and the boot counter: the one the TPM holds, or
-    /// a new one the volume adopts. The seal keeps the release index the old
-    /// seal's writer writes, and so the Secure Boot key in the volume, while this TPM
-    /// holds that index.
+    /// The volume `opened`, sealed again: its header, to replace the one
+    /// `stored`, keeps the recovery slot and takes `password` or a new server
+    /// secret.
+    ///
+    /// The machine secret is the one the TPM `released`, so that every account
+    /// keeps its binding, or else a new one. A header not proved yet may have
+    /// named the seal it came from, so it must be the proved header's own (see
+    /// [`keeps_auth`]).
+    ///
+    /// The boot counter is the one the TPM holds, or a new one the volume
+    /// adopts. The seal keeps the release index the old seal's writer writes,
+    /// and so the Secure Boot key in the volume, while this TPM holds that
+    /// index.
     fn resealed_volume(
         &mut self,
         opened: &Opened,
@@ -989,12 +994,11 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let proved = copies.prove_ready(key).ok_or("tampered")?;
         self.derive_keys(proved.header(), key);
         let older = self.older_than_seen(proved.header());
-        let epoch = match (&mut self.tpm, &locked.machine, &self.pinned) {
-            (Some(tpm), Ok(_), Some(pinned)) => tpm.epoch(pinned),
-            (Some(_), Ok(_), None) => Err("counter unreadable"),
-            _ => Ok(0),
+        let epoch = match locked.machine {
+            Ok(_) => self.epoch(),
+            Err(_) => Ok(0),
         };
-        if epoch.is_err() && !older && self.may_replace_counter(copies.claims()) {
+        if epoch.is_err() && !older && self.may_replace_counter(proved.header(), key) {
             locked.resealable = true;
             self.disk = Disk::Locked(locked);
             return Err("reseal");
@@ -1060,12 +1064,25 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         Ok(Answer::Done)
     }
 
-    /// Whether this boot may seal the disk again, by what its header `claims`,
-    /// and the boot counter, which could not be read, holds no value: it is
-    /// then defined, for the reseal to move on (see [`counter_for_reseal`]).
-    /// One that is there but fails is left for the next boot.
-    fn may_replace_counter(&mut self, claims: Claims<'_>) -> bool {
-        self.may_reseal_as(claims)
+    /// The value of the boot counter, 0 without a TPM.
+    fn epoch(&mut self) -> Result<u64, Failure> {
+        let Some(tpm) = &mut self.tpm else {
+            return Ok(0);
+        };
+        tpm.epoch(self.pinned.as_ref().ok_or("counter unreadable")?)
+    }
+
+    /// Whether this boot may seal the disk again, by its proved `header` and
+    /// the volume `key`, and the boot counter, which could not be read, holds
+    /// no value: it is then defined, for the reseal to move on (see
+    /// [`counter_for_reseal`]). One that is there but fails is left for the
+    /// next boot.
+    fn may_replace_counter(&mut self, header: &Header, key: &Key) -> bool {
+        let staging_key = header.staging_key(key);
+        let boot = header.record(RecordKind::Boot, 0);
+        header
+            .record(RecordKind::Writer, 0)
+            .is_some_and(|writer| self.may_reseal(boot, writer, Some(staging_key.expose())))
             && self
                 .tpm
                 .as_mut()

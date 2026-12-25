@@ -392,15 +392,17 @@ While `files` waits for its answer, `users` serves the shell, which asks
   on the next boot. `files` mounts the volume, records the adopted epoch, then writes
   the header over the older copy of the header (`files replaced
   the volume header`), so a power loss before it leaves the old header,
-  which is sealed again on the next boot, or, when only the counter was lost,
-  opens with the old password; a header it cannot write refuses
+  which is sealed again on the next boot, or, when only the counter was lost
+  and the volume recorded the new one, opens with the old password (before that
+  record it is out of step, see [Known debt](../debt.md#known-debt)); a header it cannot write refuses
   the disk for that boot. The shell prints `disk open and sealed again`. A
   seal that is corrupt or from an earlier release, or a disk in the previous
   format, which cannot take a new header, is not sealed again: the shell
   prints `tpm changed, type the recovery code`, the recovery code opens the
   disk unchecked against the boot counter, and the accounts stay unavailable
-  (`users unavailable reason=...`), as before. So whoever can write the disk
-  cannot make its owner seal it again and drop every account's binding.
+  (`users unavailable reason=...`), as before. So whoever can only write the disk
+  cannot make its owner seal it again and drop every account's binding; it
+  takes the boot counter gone too, as when another system deleted it.
 
   Each account records a tag of the machine secret it is bound to (`machine`
   in its directory, a key derived from the secret, which reveals nothing of
