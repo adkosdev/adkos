@@ -237,14 +237,16 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "Argon2id and a sealed volume take too long")]
     fn every_known_answer_and_the_sealed_volume_hold() {
         let failed: Vec<_> = known_answers()
             .into_iter()
             .filter(|(_, held)| !held)
             .collect();
         assert_eq!(failed, []);
-        assert!(proof().starts_with("computed: "), "{}", proof());
-        assert!(proof().len() <= adkos_report::MAX_VALUE);
+        let proof = proof();
+        assert!(proof.starts_with("computed: "), "{proof}");
+        assert!(proof.len() <= adkos_report::MAX_VALUE);
     }
 
     #[test]
