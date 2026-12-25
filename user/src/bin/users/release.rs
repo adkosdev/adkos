@@ -163,19 +163,19 @@ pub(super) fn record_running(
 }
 
 /// Says on the console when record 13 of `header` holds a release above
-/// the values the TPM's index was last proved to hold, with the raises
-/// counted as failed in a row: an index that stays behind is what a device
-/// on a TPM chip's bus leaves so that the release before an update boots
-/// again.
+/// the values the TPM's index was last proved to hold: an index that stays
+/// behind is what a device on a TPM chip's bus leaves so that the release
+/// before an update boots again. The proved values are those of the last
+/// open that read the index, so a read that fails once right after a raise
+/// warns too, which a bus that fails reads deserves.
 pub(super) fn warn_of_failed_raises(header: &Header) {
     let Some(seen) = header.release_seen() else {
         return;
     };
     let index = release((seen.index_key_list, seen.index_floor));
     if !admits(&seen, index) {
-        let failed = seen.failed_raises;
         super::say(format_args!(
-            "users warning release index lags failed={failed}: check the TPM's bus"
+            "users warning release index lags the release seen: check the TPM's bus"
         ));
     }
 }
