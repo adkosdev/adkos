@@ -70,7 +70,7 @@ pub struct View<'a> {
 pub enum Form {
     /// A header line of field names, then one line per record, in columns
     /// ([`table::MAX_COLUMNS`] of at most [`table::MAX_WIDTH`] characters,
-    /// the last one [`table::MAX_LAST`]).
+    /// the last one and `path` [`table::MAX_LAST`]).
     Table,
     /// A JSON array of objects, or `{"count":N}` after `count`.
     Json,

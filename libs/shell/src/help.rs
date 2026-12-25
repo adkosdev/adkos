@@ -51,13 +51,18 @@ const fn replacing(form: &'static str, does: &'static str) -> Step {
 }
 
 /// The steps on files, the object a path names.
-pub const FILES: [Step; 9] = [
+pub const FILES: [Step; 10] = [
     step(
-        "ls [path]",
-        "lists a directory, or what a * pattern matches",
+        "ls [path] [--deep]",
+        "lists a directory, or what a * pattern matches; --deep, all below",
         Level::Normal,
     ),
     step("get <file>", "shows a file's text", Level::Normal),
+    step(
+        "grep <text> [path] [--deep]",
+        "finds the lines that hold a text",
+        Level::Normal,
+    ),
     step(
         "cd [dir]",
         "enters a directory; alone, the root",
@@ -82,7 +87,10 @@ pub const FILES: [Step; 9] = [
         "removes a file, an empty directory, or what a * pattern matches",
         Level::Destructive,
     ),
-    replacing("... > <file> [--append]", "saves what ls or get shows"),
+    replacing(
+        "... > <file> [--append]",
+        "saves what ls, get or grep shows",
+    ),
 ];
 
 /// The steps on the files of the user unlocked.
@@ -294,7 +302,7 @@ impl Display for Help {
                 f.write_str(
                     "kinds with steps of their own: help user, help disk, help net\n\
                      filters, after |: where sort pick count first last\n\
-                     options: --json on ls and get, --dry and --force on a step \
+                     options: --json on ls, get and grep, --dry and --force on a step \
                      that is not normal, --append after >\n\
                      levels: normal runs at once; destructive asks for yes, \
                      which --force skips; irreversible asks for the name, or the \

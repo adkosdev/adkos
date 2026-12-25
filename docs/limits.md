@@ -170,7 +170,9 @@ counts in [Known debt](debt.md#known-debt).
 | Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 1 MiB above what was measured; the scenarios `opens_the_disk_with_the_least_memory` and `lacks_memory_cleanly_below_the_least` boot at it and below it, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
 | Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
 | Pending keys dropped in one call before a question | `libs/adkos/src/input.rs::MAX_DROPPED` | Not tested yet |
-| Entries of one directory the shell reads | `libs/shell/src/steps.rs::MAX_LISTED` | `libs/shell/src/steps/tests.rs::a_directory_with_too_many_entries_is_refused_whole` |
+| Entries the shell reads for one line, of a directory or of all below it | `libs/shell/src/steps.rs::MAX_LISTED` | `libs/shell/src/steps/tests.rs::a_directory_with_too_many_entries_is_refused_whole`, `libs/shell/src/steps/tests.rs::a_walk_ends_at_the_most_entries_whatever_their_depth` |
+| Bytes of the files one `grep` reads | `libs/shell/src/steps.rs::MAX_SEARCHED` | `libs/shell/src/steps/tests.rs::grep_reads_at_most_max_searched_bytes` |
+| Lines `grep` finds | `libs/shell/src/steps.rs::MAX_FOUND` | `libs/shell/src/steps/tests.rs::grep_finds_at_most_max_found_lines` |
 | Bytes of a shell path from the root | `libs/shell/src/files.rs::MAX_PATH` | Not tested yet |
 | Words of a system object, a program's arguments or a filter | `libs/shell/src/grammar.rs::MAX_WORDS` | Not tested yet |
 | `field=value` arguments of a shell line | `libs/shell/src/grammar.rs::MAX_FIELDS` | Not tested yet |

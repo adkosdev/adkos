@@ -60,6 +60,9 @@ impl Printed {
                 self.push(printable(character));
                 continue;
             }
+            if self.cut {
+                self.mark_cut();
+            }
             let line = self.line.expose().get(..self.len).unwrap_or_default();
             let printed = print(line);
             self.line.expose_mut().zeroize();
@@ -71,7 +74,7 @@ impl Printed {
     }
 
     /// Adds `character`; from the first one that does not fit, the rest of
-    /// the line is cut.
+    /// the line is cut, which [`Self::mark_cut`] shows.
     fn push(&mut self, character: char) {
         let mut buffer = [0; 4];
         let bytes = character.encode_utf8(&mut buffer).as_bytes();
@@ -82,6 +85,20 @@ impl Printed {
                 self.len = end;
             }
             _ => self.cut = true,
+        }
+    }
+
+    /// Ends a line that was cut in `~`, in place of its last character when
+    /// there is no room after it.
+    fn mark_cut(&mut self) {
+        let line = self.line.expose_mut();
+        let held = line.get(..self.len).unwrap_or_default();
+        let end = core::str::from_utf8(held)
+            .unwrap_or_default()
+            .floor_char_boundary(MAX_PRINTED - 1);
+        if let Some(slot) = line.get_mut(end) {
+            *slot = b'~';
+            self.len = end.saturating_add(1);
         }
     }
 }

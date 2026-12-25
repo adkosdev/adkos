@@ -173,7 +173,12 @@ fn a_line_files_cannot_take_says_what_to_type() {
         ("cp a.txt", Refused::NoTarget(Verb::Cp)),
         ("rm a > b", Refused::NotHere("> after this verb")),
         ("cd a > b", Refused::NotHere("> after this verb")),
-        ("ls a --deep > b", Refused::NotHere("an --option")),
+        ("ls a --all > b", Refused::NotHere("an --option")),
+        ("rm a --deep", Refused::NotHere("--deep")),
+        ("grep x ~/a", Refused::Home),
+        ("grep x a*/b", Refused::Pattern("a*/b")),
+        ("grep x > *.log", Refused::OneFile("*.log")),
+        ("grep x a=b", Refused::NotHere("field=value")),
         ("set a.txt", Refused::NoText),
         ("get *.log", Refused::OneFile("*.log")),
         ("cd lo*", Refused::OneFile("lo*")),
@@ -193,7 +198,6 @@ fn a_line_files_cannot_take_says_what_to_type() {
         ("mv a ~/b", Refused::Home),
         ("get a.txt extra", Refused::Extra("extra")),
         ("rm a.txt b.txt", Refused::Extra("b.txt")),
-        ("ls a --deep", Refused::NotHere("an --option")),
         ("rm a --json", Refused::NotHere("--json")),
         (
             "ls --json --append > a.json",
@@ -351,4 +355,35 @@ fn a_step_that_changes_something_takes_dry_and_force() {
         let care = ran(line, "/").care;
         assert_eq!((care.dry, care.force), (dry, force), "{line}");
     }
+}
+
+#[test]
+fn grep_names_a_text_and_where_to_look() {
+    for (line, text, at, pattern, deep) in [
+        ("grep timeout", "timeout", "/srv", None, false),
+        (
+            "grep \"disk full\" /logs --deep",
+            "disk full",
+            "/logs",
+            None,
+            true,
+        ),
+        ("grep a *.conf", "a", "/srv", Some("*.conf"), false),
+        ("grep proc net", "proc", "/srv/net", None, false),
+    ] {
+        let asked = ran(line, "/srv");
+        assert_eq!(asked.action, Action::Search { text }, "{line}");
+        assert_eq!(asked.at, place(at), "{line}");
+        assert_eq!((asked.pattern, asked.deep), (pattern, deep), "{line}");
+    }
+    assert!(ran("ls --deep", "/srv").deep && !ran("ls", "/srv").deep);
+}
+
+#[test]
+fn a_child_is_one_plain_name_below_a_place() {
+    assert_eq!(place("/a").child("b c"), Some(place("/a/b c")));
+    for name in ["", ".", "..", "a/b", "/"] {
+        assert_eq!(place("/a").child(name), None, "{name}");
+    }
+    assert_eq!(place("/a").child(&"b".repeat(MAX_PATH)), None);
 }

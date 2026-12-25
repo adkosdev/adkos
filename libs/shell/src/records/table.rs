@@ -14,8 +14,8 @@ pub const MAX_COLUMNS: usize = 16;
 /// The widest a column grows but the last; a longer value is cut and ends
 /// in `~`.
 pub const MAX_WIDTH: usize = 32;
-/// The widest the last column grows, which holds the longest text, as a
-/// disk's model.
+/// The widest the last column grows, and one named `path`: they hold the
+/// longest texts, and two paths often differ only at their ends.
 pub const MAX_LAST: usize = 160;
 /// What a record without the column's field shows.
 const MISSING: &str = "-";
@@ -87,11 +87,16 @@ pub fn write<'r>(records: &'r [impl Record], view: View<'r>, out: &mut impl Writ
     let mut widths = [0; MAX_COLUMNS];
     for (index, (width, &name)) in widths.iter_mut().zip(columns.names()).enumerate() {
         let last = index.saturating_add(1) == columns.len;
+        let widest = if last || name == "path" {
+            MAX_LAST
+        } else {
+            MAX_WIDTH
+        };
         *width = shown
             .iter()
             .map(|record| shown_width(value_of(record, name, None).unwrap_or(MISSING), last))
             .fold(shown_width(name, last), usize::max)
-            .min(if last { MAX_LAST } else { MAX_WIDTH });
+            .min(widest);
     }
     let widths = widths.get(..columns.len).unwrap_or_default();
     write_row(columns.names().iter().copied(), widths, out)?;

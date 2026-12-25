@@ -421,6 +421,8 @@ pub enum Error<'a> {
     /// An option or `with` that does not belong to this command.
     NotHere(&'a str),
     BadField(&'a str),
+    /// A text for `grep` that reads as a field.
+    Unquoted(&'a str),
     /// A part written after one that must follow it.
     OutOfOrder(&'a str),
     /// More words, fields, objects or filters than a line holds.
@@ -481,6 +483,10 @@ impl Display for Error<'_> {
             Self::BadField(word) => write!(
                 f,
                 "{word}: a field is written name=value, the name in lowercase"
+            ),
+            Self::Unquoted(word) => write!(
+                f,
+                "{word}: quote a text to search that holds an =, as in grep \"a=b\""
             ),
             Self::OutOfOrder(word) => write!(
                 f,
@@ -757,6 +763,9 @@ impl<'a> Line<'a> {
             return self.start_with();
         }
         if word.contains('=') && !word.starts_with('"') {
+            if self.head == Head::Own(Own::Grep) && self.word.is_none() {
+                return Err(Error::Unquoted(word));
+            }
             if stage > Stage::Fields {
                 return Err(Error::OutOfOrder(word));
             }

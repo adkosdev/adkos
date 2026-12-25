@@ -16,8 +16,16 @@ use crate::files::{Action, MAX_PATH, Place, Request, resolve};
 use crate::grammar::Save;
 use crate::records::Row;
 
-/// The most entries of one directory the shell reads, for `ls` and `cd`.
+/// The most entries the shell reads for one line, of a directory or, for
+/// `ls --deep` and `grep --deep`, of all below it.
 const MAX_LISTED: u32 = 4096;
+
+/// The most lines `grep` finds.
+const MAX_FOUND: usize = 4096;
+
+/// The most bytes the files of one `grep` hold in all, so a search ends in
+/// seconds: nothing stops one halfway.
+const MAX_SEARCHED: u64 = 64 << 20;
 
 /// The most bytes of one file the shell reads or of an answer it saves.
 pub const LARGEST: usize = 1 << 20;
@@ -84,23 +92,211 @@ pub trait Person<F>: Asks {
     fn fault(&mut self, fault: F) -> fmt::Result;
 }
 
-/// The records of the entries of `path`, `name kind size`, or of the file
-/// itself.
-fn listing<S: Files>(store: &S, path: &str) -> Result<Vec<Row>, S::Fault> {
-    let mut records = Vec::new();
-    store.each(MAX_LISTED, path, &mut |entry| {
-        let kind = if entry.kind == Kind::Directory {
-            "dir"
-        } else {
-            "file"
+/// The records of what `asked` lists: `name kind size` of the entries of its
+/// directory or of the file itself, and after `--deep` also the `path` of
+/// each, for every directory below too. The size of a directory
+/// is 0, not what its table takes, so sorting by it finds the largest files.
+fn listing<S: Files>(store: &S, asked: &Request<'_>) -> Result<Found, Failed<S::Fault>> {
+    let mut found = Found::default();
+    let mut add = |entry: Entry<'_>, path: Option<Place>| {
+        let (kind, size) = match entry.kind {
+            Kind::Directory => ("dir", 0),
+            Kind::File => ("file", entry.size),
         };
-        records.push(Row(vec![
+        let mut fields = vec![
             ("name", entry.name.into()),
             ("kind", kind.into()),
-            ("size", format!("{}", entry.size)),
-        ]));
+            ("size", format!("{size}")),
+        ];
+        if let Some(path) = path {
+            fields.push(("path", path.as_str().into()));
+        }
+        found.records.push(Row(fields));
+    };
+    if asked.deep {
+        found.unread = walk(store, &asked.at, true, &mut add)?;
+    } else {
+        each_up_to(MAX_LISTED, store, asked.at.as_str(), &mut |entry| {
+            add(entry, None);
+        })?;
+    }
+    Ok(found)
+}
+
+/// Calls `each` with every entry of `path`, or with the file itself, and
+/// gives how many there were. With more than `most` it fails, also when the
+/// service gives a fault for them: it is asked for one entry more to know.
+fn each_up_to<S: Files>(
+    most: u32,
+    store: &S,
+    path: &str,
+    each: &mut dyn FnMut(Entry<'_>),
+) -> Result<u32, Failed<S::Fault>> {
+    let mut found = 0_u32;
+    let listed = store.each(most.saturating_add(1), path, &mut |entry| {
+        found = found.saturating_add(1);
+        each(entry);
+    });
+    if found > most {
+        return Err(Failed::TooManyEntries);
+    }
+    listed?;
+    Ok(found)
+}
+
+/// Calls `each` with every entry of the directory `at`, or with the file
+/// itself, and with `deep` goes into every directory below. It gives each
+/// entry's path but for one whose name is no plain name or that is too long
+/// to reach, which no step can act on. It fails past [`MAX_LISTED`] entries
+/// in all, so a damaged volume whose directories hold each other ends too.
+/// Gives how many directories below it could not go into.
+fn walk<S: Files>(
+    store: &S,
+    at: &Place,
+    deep: bool,
+    each: &mut dyn FnMut(Entry<'_>, Option<Place>),
+) -> Result<usize, Failed<S::Fault>> {
+    if !is_directory(store, at)? {
+        store.each(1, at.as_str(), &mut |entry| each(entry, Some(*at)))?;
+        return Ok(0);
+    }
+    let (mut left, mut closed) = (MAX_LISTED, 0_usize);
+    let mut directories = vec![String::from(at.as_str())];
+    while let Some(directory) = directories.pop() {
+        let place = Place::root().join(&directory).unwrap_or_default();
+        let known = directories.len();
+        let listed = each_up_to(left, store, &directory, &mut |entry| {
+            let path = place.child(entry.name);
+            if deep && entry.kind == Kind::Directory {
+                match path {
+                    Some(below) => directories.push(below.as_str().into()),
+                    None => closed = closed.saturating_add(1),
+                }
+            }
+            each(entry, path);
+        });
+        match listed {
+            Ok(found) => left = left.saturating_sub(found),
+            Err(Failed::Fault(_)) if directory != at.as_str() => {
+                closed = closed.saturating_add(1);
+            }
+            Err(failure) => return Err(failure),
+        }
+        directories.get_mut(known..).unwrap_or_default().reverse();
+    }
+    Ok(closed)
+}
+
+/// What `ls` or `grep` found, and what was left out.
+#[derive(Default)]
+struct Found {
+    records: Vec<Row>,
+    /// How many directories and files could not be read.
+    unread: usize,
+}
+
+/// The files `asked` names, by their paths, and how many more cannot be
+/// read: those larger than [`LARGEST`] or that no path reaches, and those of
+/// a directory closed to the shell. A file that the line names itself is
+/// among them whatever its size, so reading it says why it cannot be read.
+/// Fails when they hold over [`MAX_SEARCHED`] bytes.
+fn searched<S: Files>(
+    store: &S,
+    asked: &Request<'_>,
+) -> Result<(Vec<String>, usize), Failed<S::Fault>> {
+    let (mut files, mut unread, mut bytes) = (Vec::new(), 0_usize, 0_u64);
+    let closed = walk(store, &asked.at, asked.deep, &mut |entry, path| {
+        let named = asked.pattern.is_none() || asked.matches(entry.name);
+        if !named || entry.kind != Kind::File {
+            return;
+        }
+        let fits = usize::try_from(entry.size).is_ok_and(|size| size <= LARGEST)
+            || path.is_some_and(|path| path == asked.at);
+        match path.filter(|_| fits) {
+            Some(path) => {
+                bytes = bytes.saturating_add(entry.size);
+                files.push(String::from(path.as_str()));
+            }
+            None => unread = unread.saturating_add(1),
+        }
     })?;
-    Ok(records)
+    if bytes > MAX_SEARCHED {
+        return Err(Failed::TooMuch);
+    }
+    Ok((files, unread.saturating_add(closed)))
+}
+
+/// The records `path line text` of the lines that hold `text` in the files
+/// `asked` names. A line that is not UTF-8 holds none, so the text inside
+/// another file of bytes is still found.
+fn search<S: Files>(store: &S, asked: &Request<'_>, text: &str) -> Result<Found, Failed<S::Fault>> {
+    let (files, unread) = searched(store, asked)?;
+    let mut found = Found {
+        records: Vec::new(),
+        unread,
+    };
+    let mut room = LARGEST;
+    for path in files {
+        let bytes = match store.read(&path) {
+            Ok(bytes) => bytes,
+            Err(fault) if path == asked.at.as_str() => return Err(fault.into()),
+            Err(_) => {
+                found.unread = found.unread.saturating_add(1);
+                continue;
+            }
+        };
+        let lines = bytes.split(|&byte| byte == b'\n').zip(1_u64..);
+        for (line, number) in lines {
+            let Ok(line) = core::str::from_utf8(line) else {
+                continue;
+            };
+            if !line.contains(text) {
+                continue;
+            }
+            let size = path.len().saturating_add(line.len());
+            room = room.checked_sub(size).ok_or(Failed::TooLarge)?;
+            if found.records.len() >= MAX_FOUND {
+                return Err(Failed::TooMany);
+            }
+            found.records.push(Row(vec![
+                ("path", path.clone()),
+                ("line", format!("{number}")),
+                ("text", line.trim_end_matches('\r').into()),
+            ]));
+        }
+    }
+    Ok(found)
+}
+
+/// Shows or saves what `ls` or `grep` found, through the filters, and says
+/// how much was not read.
+fn on_found<S: Files, P: Person<S::Fault>>(
+    store: &S,
+    asked: &Request<'_>,
+    found: Result<Found, Failed<S::Fault>>,
+    here: &Place,
+    console: &mut P,
+) -> fmt::Result {
+    let mut found = match found {
+        Ok(found) => found,
+        Err(failure) => return failed(failure, console),
+    };
+    deliver(store, asked.save, asked.care, here, console, |mut out| {
+        crate::show(
+            &mut found.records,
+            asked.filters.iter(),
+            asked.form,
+            &mut out,
+        )
+        .map_err(Failed::Shown)
+    })?;
+    match found.unread {
+        0 => Ok(()),
+        unread => writeln!(
+            console,
+            "note: {unread} not read: closed to the shell, damaged, over {LARGEST} bytes or too deep"
+        ),
+    }
 }
 
 /// The kind and size of the entry at `at`, from its parent's listing, or
@@ -147,8 +343,14 @@ pub enum Failed<F> {
     Same,
     /// A pattern after a verb that takes one file.
     OneFile,
-    /// An answer to save that is larger than [`LARGEST`].
+    /// An answer larger than [`LARGEST`].
     TooLarge,
+    /// Over `MAX_LISTED` entries to list or search.
+    TooManyEntries,
+    /// A `grep` that finds over `MAX_FOUND` lines.
+    TooMany,
+    /// A `grep` of files that hold over `MAX_SEARCHED` bytes.
+    TooMuch,
 }
 
 impl<F> From<F> for Failed<F> {
@@ -180,6 +382,18 @@ fn failed<F, P: Person<F>>(failure: Failed<F>, console: &mut P) -> fmt::Result {
         ),
         Failed::TooLong => writeln!(console, "error: the path is longer than {MAX_PATH} bytes"),
         Failed::TooLarge => writeln!(console, "error: the answer is larger than {LARGEST} bytes"),
+        Failed::TooManyEntries => writeln!(
+            console,
+            "error: more than {MAX_LISTED} entries; name a smaller directory"
+        ),
+        Failed::TooMany => writeln!(
+            console,
+            "error: more than {MAX_FOUND} lines hold it; search a longer text or a smaller directory"
+        ),
+        Failed::TooMuch => writeln!(
+            console,
+            "error: the files to search hold over {MAX_SEARCHED} bytes; name a smaller directory or a pattern"
+        ),
     }
 }
 
@@ -369,20 +583,13 @@ fn put_of<S: Files>(store: &S, at: &Place, append: bool) -> Result<Put, Failed<S
     }
 }
 
-/// What `ls` or `get` on a file gives: its listing through the filters, or
-/// its text.
-fn answer_of<S: Files>(
+/// The text `get` on a file gives.
+fn text_of<S: Files>(
     store: &S,
     asked: &Request<'_>,
     mut out: &mut dyn Write,
 ) -> Result<(), Failed<S::Fault>> {
-    let path = asked.at.as_str();
-    if asked.action == Action::List {
-        let mut records = listing(store, path)?;
-        return crate::show(&mut records, asked.filters.iter(), asked.form, &mut out)
-            .map_err(Failed::Shown);
-    }
-    let text = String::from_utf8(store.read(path)?).map_err(|_| Failed::NotText)?;
+    let text = String::from_utf8(store.read(asked.at.as_str())?).map_err(|_| Failed::NotText)?;
     crate::write_text(&text, &mut out).map_err(|_| Failed::Shown(crate::Error::Output))
 }
 
@@ -394,15 +601,20 @@ pub fn on_file<S: Files, P: Person<S::Fault>>(
     here: &mut Place,
     console: &mut P,
 ) -> fmt::Result {
+    if let Action::Search { text } = asked.action {
+        return on_found(store, asked, search(store, asked, text), here, console);
+    }
     if asked.pattern.is_some() {
         return on_pattern(store, asked, console);
     }
     match asked.action {
-        Action::List | Action::Read => {
-            deliver(store, asked.save, asked.care, here, console, |out| {
-                answer_of(store, asked, out)
-            })
+        Action::List => {
+            let found = listing(store, asked);
+            on_found(store, asked, found, here, console)
         }
+        Action::Read => deliver(store, asked.save, asked.care, here, console, |out| {
+            text_of(store, asked, out)
+        }),
         Action::Enter => match is_directory(store, &asked.at) {
             Ok(true) => {
                 *here = asked.at;
@@ -518,7 +730,7 @@ fn change<S: Files>(store: &S, asked: &Request<'_>, step: &Step) -> Result<(), F
         Action::Move => move_to(store, &asked.at, &step.touched, put),
         Action::Copy => copy_to(store, &asked.at, &step.touched, put),
         Action::Remove => store.remove(path).map_err(Failed::from),
-        Action::List | Action::Read | Action::Enter => Ok(()),
+        Action::List | Action::Read | Action::Enter | Action::Search { .. } => Ok(()),
     }
 }
 

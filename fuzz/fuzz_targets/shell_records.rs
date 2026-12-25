@@ -139,7 +139,7 @@ fuzz_target!(|data: &[u8]| {
         table.chars().all(|c| c == '\n' || !records::is_hidden(c)),
         "{table:?}"
     );
-    let widest = records::table::MAX_COLUMNS * (records::table::MAX_WIDTH + 2) + records::table::MAX_LAST;
+    let widest = records::table::MAX_COLUMNS * (records::table::MAX_WIDTH + 2) + 2 * records::table::MAX_LAST;
     assert!(table.lines().all(|row| row.chars().count() <= widest), "{table:?}");
     assert!(table.lines().all(|row| !row.ends_with(' ')), "{table:?}");
     if !view.count && !table.starts_with('(') && !table.is_empty() {
