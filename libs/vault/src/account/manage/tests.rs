@@ -186,6 +186,7 @@ fn an_account_is_not_made_over_another() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_pending_account_is_claimed_once_with_its_code() {
     let disk = Disk::new();
     let code = accounts(&disk, 1).create_pending("ana", &MACHINE).unwrap();
@@ -216,6 +217,7 @@ fn an_account_that_is_not_there_is_not_claimed() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_claim_cut_short_is_claimed_again_or_has_its_recovery() {
     let disk = Disk::new();
     let code = accounts(&disk, 1).create_pending("ana", &MACHINE).unwrap();
@@ -241,6 +243,7 @@ fn a_claim_cut_short_is_claimed_again_or_has_its_recovery() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn an_account_cut_short_as_it_is_made_is_made_again() {
     Disk::new().cut_at_each_change(
         |disk| {
@@ -262,6 +265,7 @@ fn an_account_cut_short_as_it_is_made_is_made_again() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_removal_cut_short_leaves_nothing_that_opens_the_next_account() {
     let disk = Disk::new();
     let code = accounts(&disk, 1).create_pending("ana", &MACHINE).unwrap();
@@ -314,6 +318,7 @@ fn a_recovery_record_left_alone_opens_no_new_account() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn an_account_cut_short_as_it_is_created_is_whole_or_made_again() {
     Disk::new().cut_at_each_change(
         |disk| accounts(disk, 1).create(owner("right")).map(|_| ()),
@@ -330,6 +335,7 @@ fn an_account_cut_short_as_it_is_created_is_whole_or_made_again() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_recovery_cut_short_is_done_again_with_the_same_code() {
     let disk = Disk::new();
     let (code, key) = accounts(&disk, 1).create(owner("lost")).unwrap();
@@ -376,6 +382,7 @@ fn the_owner_removes_an_account_whose_records_no_password_opens() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_new_password_or_code_replaces_only_its_own() {
     let disk = Disk::new();
     let (code, key) = accounts(&disk, 1).create(owner("first")).unwrap();
