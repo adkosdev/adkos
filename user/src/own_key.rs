@@ -10,6 +10,7 @@ use adkos_secure_boot::{SecureBootKey, Time, enrol, measured, staging};
 use adkos_tpm::{Hash, MODULUS};
 use adkos_vault::account::Store;
 
+use crate::account_desk::System;
 use crate::{Text, block};
 
 type Failure = &'static str;
@@ -30,7 +31,7 @@ const OTHER_KEYS_WARNING: &str =
 const SIGNING_CERTIFICATE: &str = "/users/.secure-boot-certificate";
 
 /// What this boot was started with, the staging partition and the console.
-pub trait Boot {
+pub trait Boot: System {
     /// Whether the kernel saw Secure Boot on: 1 or 0.
     fn secure_boot(&self) -> Option<u64>;
     /// When this boot started, as the digits of a date and time (see
@@ -51,8 +52,6 @@ pub trait Boot {
     fn flush(&self) -> bool;
     /// Tells the console `text`, of any length.
     fn report(&self, text: &str);
-    /// Tells the console a short `line`: a part past its end is left out.
-    fn say(&self, line: core::fmt::Arguments<'_>);
 }
 
 /// The TPM's PCRs, which vouch for what this boot measured.
