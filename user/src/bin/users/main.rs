@@ -572,7 +572,10 @@ impl Service {
             .finish(&first, partition, key.expose())
             .ok_or("too large")?;
         let epoch = match (&mut self.tpm, &self.pinned) {
-            (Some(tpm), Some(pinned)) => tpm.create_counter(pinned)?.0,
+            (Some(tpm), Some(pinned)) => {
+                tpm.define_counter()?;
+                tpm.advance(pinned)?
+            }
             (Some(_), None) => return Err("counter unreadable"),
             (None, _) => 0,
         };
