@@ -401,6 +401,10 @@ fn only_our_counter_is_genuine_and_its_value_is_read() {
     assert_eq!(counter_is_genuine(&public(ours | 1 << 26, 8)), Ok(false));
     assert_eq!(counter_is_genuine(&public(ours, 16)), Ok(false));
     assert_eq!(counter_is_genuine(&response(0x18b, &[])), Err(0x18b));
+    assert_eq!(counter_is_new(&public(ours, 8)), Ok(true));
+    assert_eq!(counter_is_new(&public(ours | 1 << 29, 8)), Ok(false));
+    assert_eq!(counter_is_new(&response(0x18b, &[])), Err(0x18b));
+    assert_eq!(counter_is_new(&response(0, &[0, 0])), Err(MALFORMED));
 
     let session = test_session(Hash::Sha256);
     let read = hex(COUNTER_READ);

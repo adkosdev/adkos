@@ -185,8 +185,10 @@ sealed from now on, as far as the TPM allows:
    HMAC, which only the TPM can make. While gap 2 is open, an attacker who
    unseals the machine secret can still build a disk header whose seal pins a
    primary of their own, and answer for it. Saying that no counter exists
-   gains such a device nothing: every volume is encrypted, so `files` never
-   mounts a plain one.
+   opens nothing, as every volume is encrypted, but when the owner seals the
+   disk again with the recovery code, the volume takes a new counter's value
+   that once, whatever the age of the copy on the disk (see
+   [Known debt](debt.md)).
 
 A device already on the bus when the disk is first set up, placed by someone
 who had the machine before it was installed, can still answer for the TPM
