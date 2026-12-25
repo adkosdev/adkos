@@ -47,11 +47,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "core/src/user.rs",
-        "is_none_or(|pci| crate::iommu::map",
-        "memory for no device needs no IOMMU mapping",
-    ),
-    (
-        "core/src/user.rs",
         "let cleared = device.is_none_or",
         "a process with no device has no IOMMU domain to clear",
     ),
@@ -62,7 +57,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "core/src/iommu.rs",
-        "iommu.clear(unit, source(pci))).is_none_or",
+        "iommu.clear(unit, source)).is_none_or",
         "a device no unit serves has no domain; its bus mastering is already off",
     ),
     (
@@ -159,11 +154,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "libs/shell/src/grammar.rs",
         "self.items.first().is_none_or(",
         "no first item: the list is empty",
-    ),
-    (
-        "libs/shell/src/lib.rs",
-        "grant.is_none_or(|path|",
-        "a launch with no grant asks for nothing",
     ),
     (
         "libs/shell/src/lib.rs",

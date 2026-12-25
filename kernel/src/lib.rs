@@ -812,7 +812,7 @@ fn drivable(
                 && !platform.bypasses_iommu(&entry.2))
     });
     for (id, _, pci) in &off {
-        pci::allow_dma(platform, pci, false);
+        pci::refuse_dma(platform, pci);
         let (name, address) = (driver(*id, pci), Address(pci));
         say!(platform, "adkos: driver {name} for {address} off");
     }
@@ -889,7 +889,7 @@ fn claim_common(
     pci: &process::Pci,
 ) -> Option<process::Object> {
     let Some((bar, offset, length)) = pci::virtio_common(platform, pci) else {
-        pci::allow_dma(platform, pci, false);
+        pci::refuse_dma(platform, pci);
         return None;
     };
     let registers = claim_registers(platform, claims, pci, bar)?;
@@ -904,12 +904,12 @@ fn claim_common(
             .is_some_and(|end| end <= size)
         && select % PAGE_SIZE <= PAGE_SIZE - 8;
     if !fits {
-        pci::allow_dma(platform, pci, false);
+        pci::refuse_dma(platform, pci);
         return None;
     }
     match platform.read_indexed_register(select, 1) {
         Some(u32::MAX) | None => {
-            pci::allow_dma(platform, pci, false);
+            pci::refuse_dma(platform, pci);
             return None;
         }
         Some(features) if features & ACCESS_PLATFORM == 0 => platform.bypass_iommu(pci),
@@ -1288,7 +1288,7 @@ fn claim_registers(
         pci::decode_memory(platform, pci);
         return Some(process::Object::Registers { base, size });
     }
-    pci::allow_dma(platform, pci, false);
+    pci::refuse_dma(platform, pci);
     say!(platform, "adkos: registers refused for {}", Address(pci));
     None
 }
@@ -1458,12 +1458,12 @@ fn protect(
             "adkos: driver {name} for {address} process={id} isolated={alone}"
         );
         let allowed = platform.allows_dma(pci);
-        pci::allow_dma(platform, pci, allowed);
         if allowed && platform.only_relaxed(pci) {
             let device = records::Function::new(pci.bus, pci.device, pci.function);
             say!(platform, "{}", records::DmaOnlyInTestMode { device });
         }
         if !allowed {
+            pci::refuse_dma(platform, pci);
             say!(platform, "adkos: dma refused for {address}");
         }
     }
@@ -3873,7 +3873,7 @@ mod tests {
                 true,
                 (true, None),
             );
-            assert_eq!(platform.config[&command] & 4 != 0, allowed);
+            assert_eq!(platform.config[&command] & 2 != 0, allowed);
             assert_eq!(
                 platform.console.contains("dma only-in-test-mode=00:04.0"),
                 allowed
@@ -3946,7 +3946,7 @@ mod tests {
                 true,
                 (true, None),
             );
-            assert_eq!(platform.config[&command] & 4 != 0, allowed);
+            assert_eq!(platform.config[&command] & 2 != 0, allowed);
             assert!(!platform.console.contains("test mode"));
             assert!(!platform.console.contains("only-in-test-mode"));
         }
@@ -4126,7 +4126,7 @@ mod tests {
                 (true, None),
             );
             let distrusted = probed.is_none_or(|(_, blocked)| !blocked);
-            assert_eq!(platform.config[&command] & 4 != 0, allowed);
+            assert_eq!(platform.config[&command] & 2 != 0, allowed);
             assert_eq!(isolated, usize::from(!distrusted));
             assert_eq!(
                 platform.console.contains("dma refused for 00:04.0"),
@@ -4168,7 +4168,7 @@ mod tests {
             trusted,
             (true, None),
         );
-        assert!(platform.config[&command] & 4 != 0);
+        assert!(platform.config[&command] & 2 != 0);
         assert!(platform.dma == DmaRules::WithoutIommu);
     }
 
@@ -4229,7 +4229,7 @@ mod tests {
                 dma,
                 ..FakePlatform::new()
             };
-            platform.config.insert(0x8000_2004, 0);
+            platform.config.insert(0x8000_2004, 0b10);
             if bypasses {
                 platform.bypass_iommu(&disk);
             }
@@ -4243,7 +4243,7 @@ mod tests {
             );
             assert!(platform.console.contains(&line), "{}", platform.console);
             assert!(platform.console.contains(said), "{}", platform.console);
-            assert_eq!(platform.config[&0x8000_2004] & 4 != 0, !bypasses || relaxed);
+            assert_eq!(platform.config[&0x8000_2004] & 2 != 0, !bypasses || relaxed);
         }
     }
 
@@ -4276,8 +4276,9 @@ mod tests {
                 true,
                 (true, None),
             );
-            assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(platform.config[&command] & 2 != 0, allowed);
+            let left_on = if allowed { firmware & 4 } else { 0 };
+            assert_eq!(platform.config[&command] & 4, left_on);
             assert_eq!(
                 platform.console.contains("dma refused for 00:04.0"),
                 !allowed

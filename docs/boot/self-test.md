@@ -114,7 +114,26 @@ IOMMU block the DMA they were told to make outside their memory, as
 otherwise gives the `replay` or `event-log` value that stopped it;
 `interrupts` and `cpu` are only read, since no forged interrupt is sent and
 no speculative leak is tried; `restart` is an attack when a USB driver
-crashed on purpose came back ([below](#a-driver-crashed-on-purpose)). A
+crashed on purpose came back ([below](#a-driver-crashed-on-purpose)), and
+`crypto` is computed when the cryptography of a disk's data and keys gives, on
+this machine, the known answers of AES-256, AES-256-XTS, SHA-256, SHA-384,
+HMAC-SHA-512, BLAKE2b and Argon2id, and an encrypted, sealed `adkfs` volume in
+memory, under keys that are part of the code, stores the first bytes of its
+file nowhere in the clear, does not open under another seal key, gives the file back, and
+with a bit changed in any one block it wrote, or that block as it was before
+the last write, gives back that text or an error, never another
+(`adkos_user::vectors`); `failed:` names
+the first that does not hold. No disk, account or key of the machine is
+opened; the signatures and the algorithms only the TPM needs are not covered.
+`handles` is an attack when the kernel refused, with the error the interface
+gives for it, what `selftest` tried on a channel and a page of memory of its
+own: a handle it was never given, one it had moved, closed or let expire, more
+rights than a handle has, a channel used as memory and memory as a channel,
+more messages than one sender may queue in a channel and more handles than it
+may hold, where one freed made room for one; and when a copy asked to outlive
+its handle ended with it (`adkos_user::handles`); `failed:`
+names the first it did not refuse. How large the handle quota is, and the
+message, memory and program quotas, are not tried. A
 comparison counts a guarantee a boot proved and a later one left untested, or
 one that newly failed, as worse. `[cpu]` decodes the kernel's `adkos: processor` line
 (`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),
@@ -162,6 +181,8 @@ counter; left out on an architecture without one): the counter's rate against th
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
 `syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
+encrypting the eight 512-byte blocks of 4 KiB with AES-256-XTS, timed 1,000 times
+in the same form (`xts-4k-ns`),
 how long the USB driver crashed on purpose took to serve its stick again,
 once (`xhci-restart-ms`, left out when none came back),
 and the key unwrap of an account unlock, timed 10 times in the same form
@@ -252,7 +273,7 @@ that arrives while another device's is unread, so the proof runs the fetch
 up to three times. It says `xhci iommu blocked-dma=yes` when
 the fault names that address, `elsewhere` when it names another (QEMU's
 AMD-Vi logs address 0), `no` without a fault within 200 ms in any try, or `untested`
-when the controller did not reset or no IOMMU serves it, without ringing,
+when the controller did not reset again after it started or no IOMMU serves it, without ringing,
 since the controller would then run whatever lies at that address; it
 first reads away the faults its device left before. It then resets the
 controller and starts it as in a normal boot.
@@ -279,7 +300,7 @@ device there then. Nothing serves the disk; the kernel then
 turns the controller's bus mastering off and clears its domain, as for any
 driver that exits. `ahci` does the same for the first port with an ATA
 disk, and touches the controller only once it knows an IOMMU serves it: it
-takes the controller from the firmware, stops the port, turns FIS-based
+takes the controller from the firmware, stops every port, turns FIS-based
 switching off, puts one `CHECK POWER MODE`, which moves no data, on a
 command list in its own memory (below 4 GiB when the controller only takes
 32-bit addresses), points the port's received FIS area at that address,

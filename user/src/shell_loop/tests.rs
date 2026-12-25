@@ -381,9 +381,8 @@ const INSTALLING: u64 = 2;
 fn each_line_goes_to_the_service_of_its_step() {
     for (line, service) in [
         ("unlock user ana\rword", "users"),
-        ("do /user/ana unlock\rword", "users"),
-        ("do /net/tcp/10.0.2.2:7 send hello", "net"),
-        ("get /net/dns/adkos.dev", "net"),
+        ("ping 10.0.2.2:7", "net"),
+        ("get net dns adkos.dev", "net"),
         ("check sys", "machine"),
         ("install disk sda --dry", "machine"),
         ("ls disk", "install"),
@@ -402,14 +401,14 @@ fn each_line_goes_to_the_service_of_its_step() {
 
 #[test]
 fn a_line_that_reaches_no_service_is_answered_by_the_shell() {
-    let desk = desk(&["help", "install", "fly away", "", "  "]);
+    let desk = desk(&["help", "install", "Fly away", "", "  "]);
     let seen = desk.typed();
     assert!(seen.starts_with(&Help::All.to_string()), "{seen}");
     let install = "\nerror: the line does not follow its command's form; type install disk";
     assert!(seen.contains(install), "{seen}");
     assert!(seen.ends_with(&format!("\nerror: {}\n", adkos_shell::Error::UnknownVerb)));
     assert_eq!(desk.asked(), [""; 0]);
-    assert_eq!(desk.logged(), ["> help", "> install", "> fly away"]);
+    assert_eq!(desk.logged(), ["> help", "> install", "> Fly away"]);
 }
 
 #[test]
@@ -470,12 +469,11 @@ fn get() -> Vec<u8> {
 }
 
 #[test]
-fn an_unlocked_account_lasts_until_it_is_locked_and_is_lent_only_by_name() {
+fn an_unlocked_account_lasts_until_it_is_locked_and_is_lent_only_with_a_file_of_theirs() {
     for (lines, reached) in [
-        (&["run hello with /user/ana/note"][..], true),
-        (&["run hello with /user/bob/note"], false),
+        (&["run hello with ~/note"][..], true),
         (&["run hello"], false),
-        (&["lock user ana", "run hello with /user/ana/note"], false),
+        (&["lock user ana", "run hello with ~/note"], false),
     ] {
         let lines = [&["unlock user ana", "word"], lines].concat();
         let desk = desk(&lines);
@@ -541,9 +539,20 @@ fn a_dry_line_changes_nothing() {
 }
 
 #[test]
-fn a_line_on_a_user_in_the_first_spelling_says_what_to_type_instead() {
-    let seen = desk(&["do /user/ana lock"]).typed();
-    assert!(seen.contains("lock user ana"), "{seen}");
+fn a_file_of_the_user_is_read_on_their_session_and_its_text_is_not_logged() {
+    let desk = desk(&[
+        "unlock user ana",
+        "word",
+        "set ~/note text=secret",
+        "rm ~/note",
+    ]);
+    desk.typed();
+    let asked = desk.asked();
+    let on_session = asked.iter().filter(|asked| *asked == "users on 40").count();
+    assert_eq!(on_session, 2, "{asked:?}");
+    let lines = desk.lines.borrow().concat();
+    assert!(lines.contains("> set ~/note"), "{lines}");
+    assert!(!lines.contains("secret"), "{lines}");
 }
 
 #[test]

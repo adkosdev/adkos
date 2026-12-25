@@ -13,16 +13,30 @@ use alloc::vec::Vec;
 use crate::devices::is_address;
 
 /// The keys of the proofs section.
-pub const PROOF_KEYS: &[&str] = &["memory", "dma", "boot-log", "interrupts", "cpu", "restart"];
+pub const PROOF_KEYS: &[&str] = &[
+    "memory",
+    "dma",
+    "boot-log",
+    "interrupts",
+    "cpu",
+    "restart",
+    "crypto",
+    "handles",
+];
 
 /// The kernel's lines for the checks that attack memory isolation.
 const MEMORY_CHECKS: &[&str] = &["adkos: check page-tables ok", "adkos: check user-mode ok"];
 
 /// How each guarantee was checked, from the boot `log`, the TPM section's
-/// `tpm` fields and how the crash of a driver went (`restart`, see
-/// [`crash()`](crate::crash())).
+/// `tpm` fields, how the crash of a driver went (`restart`, see
+/// [`crash()`](crate::crash())), how the cryptography did over test data
+/// (`crypto`) and how the kernel did against abused handles (`handles`).
 #[must_use]
-pub fn proofs(log: &str, tpm: &[(&str, String)], restart: &str) -> Vec<(&'static str, String)> {
+pub fn proofs(
+    log: &str,
+    tpm: &[(&str, String)],
+    [restart, crypto, handles]: [&str; 3],
+) -> Vec<(&'static str, String)> {
     Vec::from([
         ("memory", memory(log)),
         ("dma", dma(log)),
@@ -36,6 +50,8 @@ pub fn proofs(log: &str, tpm: &[(&str, String)], restart: &str) -> Vec<(&'static
             String::from("read: protections as the kernel set them, leaks not tested"),
         ),
         ("restart", String::from(restart)),
+        ("crypto", String::from(crypto)),
+        ("handles", String::from(handles)),
     ])
 }
 

@@ -11,11 +11,13 @@ use core::fmt::{self, Write};
 use adkos_console::Editor;
 use adkos_crypto::Secret;
 use adkos_shell::asked::{Asked, asked};
-use adkos_shell::danger::Care;
 use adkos_shell::files::Place;
-use adkos_shell::steps::{Entry, Failed, Files, Kind, LARGEST, Person, answer, deliver, on_file};
+use adkos_shell::run::Launch;
+use adkos_shell::steps::{
+    Asks, Entry, Failed, Files, Kind, LARGEST, Person, answer, deliver, on_file,
+};
 use adkos_shell::system::Query;
-use adkos_shell::{Command, Echo, Launch, Verb};
+use adkos_shell::{Command, Echo, Verb};
 use zeroize::Zeroize;
 
 use crate::account_steps::{Unlocked, Users};
@@ -128,12 +130,8 @@ fn execute(
     };
     match asked {
         Asked::User(asked) => session.user(&asked.request, asked.care, reply, shell),
-        Asked::OldUser(request, instead) => {
-            session.user(&request, Care::default(), reply, shell)?;
-            instead.map_or(Ok(()), |instead| writeln!(shell, "{instead}"))
-        }
-        Asked::Send(peer, text) => net_steps::send(&shell.device.network(), peer, text, shell),
-        Asked::Names(found) => net_steps::names(&shell.device.network(), found, shell),
+        Asked::Home(request) => session.item(&request, reply, shell),
+        Asked::Net(asked) => net_steps::on_net(&shell.device.network(), asked, shell),
         Asked::Check => install_steps::check_machine(&shell.device.installer(), shell),
         Asked::Install(install) => {
             install_steps::install_disk(&shell.device.installer(), &install, shell)

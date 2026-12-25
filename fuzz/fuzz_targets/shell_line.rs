@@ -6,11 +6,14 @@
 //! whole paths from the root, without `.`, `..` or empty parts, from any
 //! current directory, and a pattern acts only on entries of its own
 //! directory, whatever names the files service lists. A line on a user
-//! shows at most its first two words, a plain name and one known word.
+//! shows at most its first two words, a plain name and one known word. A line
+//! that writes a file below `~` shows at most its first word and that file,
+//! and one that runs names a plain file. A line that starts a program names
+//! it, and a file it lends, by a whole path.
 #![no_main]
 
 use adkos_shell::files::{self, MAX_PATH, Place};
-use adkos_shell::{grammar::Line, help, system, units, users};
+use adkos_shell::{grammar::Line, help, home, net, run, system, units, users};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -35,7 +38,17 @@ fuzz_target!(|data: &[u8]| {
             let _ = refused.to_string();
         }
     }
-    let _ = users::old_form(text).map(|instead| instead.to_string());
+    if home::hides(text) {
+        let mut shown = String::new();
+        let _ = home::write_shown(text, &mut shown);
+        let path = shown.split_once(' ').map_or(shown.as_str(), |(_, path)| path);
+        assert!(path == "~" || home::item(path).is_some(), "{text:?} showed {shown:?}");
+    }
+    match home::ask(text) {
+        Some(Ok(asked)) => assert!(users::is_plain(asked.item), "{text:?} names {asked:?}"),
+        Some(Err(refused)) => _ = refused.to_string(),
+        None => {}
+    }
     let here = Place::root().join(text).unwrap_or_default();
     assert_whole(here.as_str(), text);
     if let Some(instead) = system::old_form(text) {
@@ -47,6 +60,25 @@ fuzz_target!(|data: &[u8]| {
     let Ok(line) = Line::parse(text) else {
         return;
     };
+    if let Some(Err(refused)) = net::ask(text) {
+        let _ = refused.to_string();
+    }
+    match run::ask(text, &here) {
+        Some(Ok(launch)) => {
+            if let run::Program::File(place) = launch.program {
+                assert_whole(place.as_str(), text);
+            }
+            match launch.grant {
+                Some(run::Grant::File(place)) => assert_whole(place.as_str(), text),
+                Some(run::Grant::Item(name)) => {
+                    assert!(users::is_plain(name), "{text:?} lends {name:?}");
+                }
+                Some(run::Grant::Network) | None => {}
+            }
+        }
+        Some(Err(refused)) => _ = refused.to_string(),
+        None => {}
+    }
     if let Some(Ok(asked)) = help::ask(&line) {
         let _ = asked.to_string();
     }

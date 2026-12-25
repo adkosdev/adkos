@@ -190,12 +190,18 @@ impl driver::StrayDma for Stray {
     }
 }
 
-/// Test mode: says whether the IOMMU blocked the device's stray DMA, and
-/// leaves the device reset; it reads no sector.
+/// Test mode: says whether the IOMMU blocked the device's stray DMA,
+/// `untested` without an IOMMU, and leaves a device it touched reset; it
+/// reads no sector.
 fn prove_blocked_dma() -> u64 {
+    if blocked_dma(MEMORY).is_err() {
+        driver::say_blocked(CONSOLE, "block", driver::Blocked::Untested);
+        return 0;
+    }
     let opened = Device::open(DEVICE, CONFIG)
         .step("device")
-        .and_then(|device| {
+        .and_then(|mut device| {
+            device.reset().step("reset")?;
             let buffer = Dma::allocate(MEMORY, 2).step("memory")?;
             Ok(Stray {
                 device,

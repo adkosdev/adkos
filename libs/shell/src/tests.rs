@@ -3,8 +3,7 @@ extern crate std;
 use std::string::{String, ToString};
 
 use super::{
-    Account, Command, Echo, Error, Host, Install, InstallMode, Launch, Names, Request, Verb,
-    account, checks_the_machine, connection, install, launch, machine_problem, names,
+    Command, Echo, Error, Install, InstallMode, Verb, checks_the_machine, install, machine_problem,
 };
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
@@ -138,242 +137,18 @@ fn file_commands_name_their_path_and_text() {
 }
 
 #[test]
-fn run_takes_a_program_and_an_optional_number() {
-    assert_eq!(launch("ls /proc"), None);
-    let run = |name, argument, grant| {
-        Some(Ok(Launch {
-            name,
-            argument,
-            grant,
-            memory: 0,
-        }))
-    };
-    assert_eq!(launch("  run hello "), run("hello", 0, None));
-    assert_eq!(launch("run fault 2"), run("fault", 2, None));
-    assert_eq!(
-        launch("run shout with /file/a"),
-        run("shout", 0, Some("/file/a"))
-    );
-    assert_eq!(
-        launch("run shout 4 with /user/ana/b"),
-        run("shout", 4, Some("/user/ana/b"))
-    );
-    assert_eq!(
-        launch("run fetch 80 with /net"),
-        run("fetch", 80, Some("/net"))
-    );
-    for line in [
-        "run",
-        "run fault x",
-        "run a 1 2",
-        "run a with /sys/mem",
-        "run a with",
-        "run a 1 with /file/a b",
-        "run a 1 by /file/a",
-    ] {
-        assert_eq!(launch(line), Some(Err(Error::BadArguments)));
-    }
-}
-
-#[test]
-fn do_sends_text_to_a_tcp_peer() {
-    assert_eq!(connection("run hello"), None);
-    assert_eq!(
-        connection(" do /net/tcp/10.0.2.2:8080 send hola adkos "),
-        Some(Ok(((Host::Address([10, 0, 2, 2]), 8080), "hola adkos")))
-    );
-    assert_eq!(
-        connection("do /net/tcp/adkos.test:7 send x"),
-        Some(Ok(((Host::Name("adkos.test"), 7), "x")))
-    );
-    for line in [
-        "do /net/tcp/10.0.2.2:8080",
-        "do /net/tcp/10.0.2.2:0 send x",
-        "do /net/tcp/10.0.2:80 send x",
-        "do /net/tcp/10.0.2.2.1:80 send x",
-        "do /net/tcp/10.0.2.300:80 send x",
-        "do /net/udp/10.0.2.2:80 send x",
-        "do /net/tcp/10.0.2.2:80 get x",
-        "do /net/tcp/10.0.2.2:80 send ",
-        "do /net/tcp/a/b:80 send x",
-    ] {
-        assert_eq!(connection(line), Some(Err(Error::BadArguments)), "{line}");
-    }
-}
-
-#[test]
-fn dns_lookups_and_the_server_are_set_through_net_dns() {
-    assert_eq!(names("get /file/a"), None);
-    assert_eq!(names("ls /net/dns"), None);
-    assert_eq!(
-        names(" get /net/dns/adkos.test "),
-        Some(Ok(Names::Lookup("adkos.test")))
-    );
-    assert_eq!(
-        names("set /net/dns 10.0.2.2:5353"),
-        Some(Ok(Names::Server([10, 0, 2, 2], 5353)))
-    );
-    for line in [
-        "get /net/dns/",
-        "get /net/dns/a/b",
-        "set /net/dns 10.0.2.2",
-        "set /net/dns 10.0.2.2:0",
-        "set /net/dns x:53",
-        "set /net/dns",
-        "set /net/dns 1.2.3.4:53 more",
-    ] {
-        assert_eq!(names(line), Some(Err(Error::BadArguments)), "{line}");
-    }
-}
-
-#[test]
-fn user_commands_name_the_user_the_item_and_hide_passwords() {
-    let request = |action, name, item, text| {
-        Some(Ok(Request {
-            action,
-            name,
-            item,
-            text,
-        }))
-    };
-    assert_eq!(
-        account("do /user/ana create"),
-        request(Account::Create, "ana", "", "")
-    );
-    assert_eq!(
-        account("do /user/ana unlock"),
-        request(Account::Unlock, "ana", "", "")
-    );
-    assert_eq!(
-        account("do /user/ana lock"),
-        request(Account::Lock, "ana", "", "")
-    );
-    assert_eq!(
-        account("set /user/ana/notes hello  there"),
-        request(Account::Set, "ana", "notes", "hello  there")
-    );
-    assert_eq!(
-        account("get /user/ana/notes"),
-        request(Account::Get, "ana", "notes", "")
-    );
-    assert_eq!(
-        account("set --keep /user/ana/token abc"),
-        request(Account::Keep, "ana", "token", "abc")
-    );
-    assert_eq!(
-        account("keep /user/ana/token abc"),
-        Some(Err(Error::BadArguments))
-    );
-    assert_eq!(
-        account("get --keep /user/ana/token"),
-        Some(Err(Error::BadArguments))
-    );
-    assert_eq!(
-        account("set --keep /file/token abc"),
-        Some(Err(Error::BadArguments))
-    );
-    assert_eq!(account("set /file/token abc"), None);
-    assert_eq!(
-        account("set  --keep  /user/ana/token abc"),
-        request(Account::Keep, "ana", "token", "abc")
-    );
-    assert_eq!(
-        account("set --keep /user/ana"),
-        Some(Err(Error::BadArguments))
-    );
-    assert_eq!(
-        account("do --keep /user/ana lock"),
-        Some(Err(Error::BadArguments))
-    );
-    assert_eq!(
-        account("do /user/ana recover"),
-        request(Account::Recover, "ana", "", "")
-    );
-    assert_eq!(
-        account("do /user/ana password"),
-        request(Account::Password, "ana", "", "")
-    );
-    assert_eq!(
-        account("do /user/ana new-recovery"),
-        request(Account::RenewRecovery, "ana", "", "")
-    );
-    assert_eq!(
-        account("do /user/ana recover 12ab-34cd new"),
-        Some(Err(Error::BadArguments))
-    );
-    assert_eq!(
-        account("do /user/ana/notes lock"),
-        Some(Err(Error::BadArguments))
-    );
-    assert_eq!(
-        account("do /user/ana create two words"),
-        Some(Err(Error::BadArguments))
-    );
-    assert_eq!(
-        account("do /user/ana unlock pw"),
-        Some(Err(Error::BadArguments))
-    );
-    assert_eq!(
-        account("do /user/ana password old new"),
-        Some(Err(Error::BadArguments))
-    );
-    assert_eq!(
-        account("do /user/ana lock now"),
-        Some(Err(Error::BadArguments))
-    );
-    assert_eq!(account("get /user/ana"), Some(Err(Error::BadArguments)));
-    assert_eq!(account("get /user//notes"), Some(Err(Error::BadArguments)));
-    assert_eq!(account("get /file/notes"), None);
-    assert_eq!(account("help"), None);
-}
-
-#[test]
-fn echo_never_shows_what_follows_a_user_action() {
-    let echo = |line| Echo(line).to_string();
-    assert_eq!(echo("do /user/ana unlock hunter2"), "do /user/ana unlock");
-    assert_eq!(
-        echo("do  /user/ana   password a b"),
-        "do /user/ana password"
-    );
-    assert_eq!(echo("do --keep /user/ana unlock pw"), "do --keep");
-    assert_eq!(echo("do /user/ana hunter2"), "do /user/ana");
-    assert_eq!(echo("do /user/ana lock"), "do /user/ana lock");
-    assert_eq!(echo("set /user/ana/notes hi there"), "set /user/ana/notes");
-    assert_eq!(echo("set /svc/usb/speed 2"), "set /svc/usb/speed 2");
-    assert_eq!(
-        echo("set /file/to-do ask /user/ana"),
-        "set /file/to-do ask /user/ana"
-    );
-    assert_eq!(echo("set  /user/ana/pin   4321 "), "set /user/ana/pin");
-    assert_eq!(
-        echo("set --keep --keep /user/ana/pin 4321"),
-        "set --keep --keep"
-    );
-    assert_eq!(echo("set /user/"), "set /user/");
-    assert_eq!(echo("do /svc/usb restart now"), "do /svc/usb restart now");
-}
-
-#[test]
-fn an_items_text_is_neither_echoed_nor_remembered() {
-    let remembered = |line: &str| {
-        Echo(line)
-            .to_string()
-            .split_whitespace()
-            .eq(line.split_whitespace())
-    };
+fn the_echo_of_a_line_hides_what_may_be_a_secret() {
     for (line, shown) in [
-        ("set /user/ana/pin 4321", "set /user/ana/pin"),
+        ("unlock user ana hunter2", "unlock user ana"),
+        ("set ~/pin text=4321", "set ~/pin"),
         (
-            "set --keep /user/ana/card 5500 0000 0000 0004",
-            "set --keep /user/ana/card",
+            "set notes.txt text=\"see ~/pin\"",
+            "set notes.txt text=\"see ~/pin\"",
         ),
+        ("get ~/pin", "get ~/pin"),
+        ("ls proc | count", "ls proc | count"),
     ] {
-        let Some(Ok(request)) = account(line) else {
-            panic!("{line} is not an item write");
-        };
-        assert!(!request.text.is_empty());
         assert_eq!(Echo(line).to_string(), shown);
-        assert!(!remembered(line), "{line} would stay in the history");
     }
 }
 

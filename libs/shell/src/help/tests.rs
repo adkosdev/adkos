@@ -15,6 +15,7 @@ fn help_alone_and_on_a_kind_without_records_is_answered_here() {
     assert_eq!(asked("help"), Some(Ok(Help::All)));
     assert_eq!(asked("help user"), Some(Ok(Help::Users)));
     assert_eq!(asked("help disk"), Some(Ok(Help::Disks)));
+    assert_eq!(asked("help net"), Some(Ok(Help::Net)));
     for line in [
         "help proc",
         "help sys mem",
@@ -38,12 +39,13 @@ fn help_with_anything_more_is_refused() {
         "help > help.txt",
         "help svc",
         "help disk nvme0",
+        "help net dns",
     ] {
         assert_eq!(asked(line), Some(Err(Refused)), "{line}");
     }
     assert_eq!(
         Refused.to_string(),
-        "help takes nothing more, or one of user, disk, proc, sys, dev or a path: help user"
+        "help takes nothing more, or one of user, disk, net, proc, sys, dev or a path: help user"
     );
 }
 
@@ -87,7 +89,7 @@ fn removing_is_destructive_on_a_file_and_irreversible_on_a_user() {
     assert_eq!(level(&FILES, "ls [path]"), Some(Level::Normal));
     let all = Help::All.to_string();
     assert!(all.contains("  cp <from> <to>: copies a file, or what a * pattern matches (destructive when it replaces a file)\n"));
-    assert!(all.contains("  rm /user/<name>/<item>: erases an item; asks first (destructive)\n"));
+    assert!(all.contains("  rm ~/<name>: erases it (destructive)\n"));
 }
 
 #[test]
@@ -101,17 +103,9 @@ fn the_levels_read_as_words() {
 fn a_line_off_its_form_is_shown_every_form_of_its_kind() {
     let found = |part| forms(part).collect::<std::vec::Vec<_>>();
     assert_eq!(
-        found("run "),
-        ["run <program> [number] [memory <MiB>] [with <path>]"]
-    );
-    assert_eq!(
-        found("/net/dns"),
-        ["get /net/dns/<name>", "set /net/dns <address>:<port>"]
-    );
-    assert_eq!(
         found("install disk"),
         ["install disk <name> [--dry] [--no-iommu]"]
     );
-    assert_eq!(found("/user/").len(), 4);
-    assert!(found("/net/tcp/")[0].starts_with("do /net/tcp/"));
+    assert_eq!(found("~/").len(), 4);
+    assert_eq!(found(" net dns ").len(), 2);
 }

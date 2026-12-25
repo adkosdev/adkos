@@ -102,7 +102,7 @@
 33 adkos-kernel tests::more_than_four_usb_controllers_are_driven
 134 adkos-kernel tests::only_a_selftest_boot_asks_ping_to_time_round_trips
 101 adkos-kernel tests::outside_test_mode_the_serial_port_takes_no_keys
-54 adkos-kernel tests::pci_tests::bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display
+54 adkos-kernel tests::pci_tests::bus_mastering_stops_on_endpoints_except_the_iommu_old_usb_and_a_shown_display
 55 adkos-kernel tests::pci_tests::bus_mastering_stops_past_a_gap_that_drivers_are_not_offered
 72 adkos-kernel tests::refuses_a_tpm_whose_buffers_reach_the_kernel_s_registers
 115 adkos-kernel tests::start_reports_memory_and_checks_frames
@@ -151,6 +151,7 @@
 38 adkos-tpm manufacturers::tests::anchors_have_names_of_their_own
 360 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification_with_sha256
 360 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification_with_sha384
+109 adkos-user own_key::tests::nothing_is_staged_without_all_it_takes
 93 adkos-user own_key::tests::the_key_is_certified_once_and_staged_for_the_day
 90 adkos-user own_key::tests::what_is_staged_is_flushed_before_the_header_that_names_it
 41 adkos-user report::tests::finds_the_reports_zone_in_the_partition_table

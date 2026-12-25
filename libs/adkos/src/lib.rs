@@ -345,7 +345,7 @@ pub fn spawn(launcher: u64, name: &str, options: &Options<'_>) -> Result<Child, 
 pub const fn unstarted(error: Error) -> &'static str {
     match error {
         Error::NotFound => {
-            "no program of that name may be run from the boot archive; give the path of a signed one"
+            "no command or program has that name; type help, or run <path> for a signed program"
         }
         Error::AccessDenied => "the program's signature does not verify, so it does not run",
         Error::NoMemory => {

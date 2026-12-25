@@ -4,11 +4,9 @@ Part of [the adkos shell](../shell.md). What is built and what is not.
 
 ## Status
 
-The shell built so far still uses the first spelling of this contract: a
-slash before the system kinds (`/net`, `/user`) and `do <path> <action>`
-for actions. It moves to
-the grammar above in small steps, one kind at a time. Every command in this
-section is written as the shell accepts it today, not in the grammar above.
+Every command below is written in the grammar. The first spelling of a few
+of them, with a slash before the system kinds (`/sys`), still works and says
+what to type instead.
 
 The grammar above, but for the script keywords, is already parsed, without
 running anything, by `libs/shell/src/grammar.rs`: it splits a line into its
@@ -37,9 +35,10 @@ spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
 with the line to type instead, until it is removed.
 
 `help` lists every step built, each with its level of danger: on files,
-on `proc`, `sys` and `dev`, and the lines still in their first spelling,
-then the filters, the options and what each level asks; `help user` and
-`help disk` list the steps on accounts and disks the same way. `help` on
+on `proc`, `sys` and `dev` and on programs,
+then the filters, the options and what each level asks; `help user`,
+`help disk` and `help net` list the steps on accounts, disks and the network
+the same way. `help` on
 `proc`, `sys`, `dev` or a path names the fields of their records, and
 `help` with anything else is refused. The table it reads lives in
 `libs/shell/src/help.rs`.
@@ -99,11 +98,11 @@ before the last name is refused, and so is one where a single file is
 named: after `get`, `cd`, `new` and `set`, in the target of `cp` and `mv`
 and after `>`. A directory of more than 4096 entries, the most a listing
 reads, is refused as a whole. `ls --json` writes the entries as JSON,
-as on `proc`. Not built yet: `~`, `cp` of a directory,
+as on `proc`. Not built yet: `cp` of a directory,
 options other than `--append`, `--dry`, `--force` and `--json` on `ls`,
 readable sizes and times in the table, `--all`, the levels of other
 kinds and the current directory in the
-prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
+prompt. Paths below `/file`, `/proc`,
 `/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`
 still runs, followed by a note with the line to type instead (`ls /notes`).
 
@@ -114,18 +113,20 @@ handle that only the shell holds, and reports `exited code=N` or `killed
 <fault>`. Ctrl+C, on a PS/2 or USB keyboard or over serial, kills the program,
 which reports `stopped`, and forgets the keys typed before it, unless the program ends first; other keys
 wait for the next line, up to 640 of them, and a line past that is dropped
-whole. `run <program> ... memory <MiB>` sets the page budget it lends the
+whole. `run <program> ... memory=<size>`, such as `memory=4M`, sets the page budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
 from the file system and starts it only if the signature verifies (see
-[boot.md](../boot/loader.md#signed-programs)). `run <program> with /net` lends the
+[boot.md](../boot/loader.md#signed-programs)). `run <program> with net` lends the
 program its own channel to the network service, created with the `channel`
 call, so it opens sockets under its own name; the service frees them when the
 program ends. The channel carries a grant of 4 connections and 4 ports taken
 out of the shell's own (16 and 32), returned when the program ends; a program
-that opens a channel of its own can lend at most what it holds. `do /net/tcp/<host>:<port> send <text>` sends a line to a TCP
-peer, by address or by name, and prints its answer. `get /net/dns/<name>`
-resolves a name through the DNS server the DHCP lease names, and `set /net/dns
-<address>:<port>` replaces that server.
+that opens a channel of its own can lend at most what it holds. `ping <host>:<port>` connects to a TCP
+peer, by address or by name, prints how long it took to answer and sends it
+nothing. `get net dns <name>`
+resolves a name through the DNS server the DHCP lease names, and `set net dns
+server=<address>:<port>` replaces that server. The rest of `net` is not built
+yet, and the shell says which lines are.
 Before `shell ready`, the shell sets up or opens an encrypted disk: on a new
 one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code
@@ -138,23 +139,24 @@ recovery` takes the user's password and shows a new recovery key, after
 which the old one no longer works, and `rm user <name>` removes it. `rm
 user` is irreversible: the shell asks the person to type the name back,
 `--force` does not skip that, and `--dry` only shows the account; the
-other lines on a user take neither. A name has 1 to 32 letters, digits, `-`,
-`_` and `.`, and a line on a user takes only its name and those words: the
+other lines on a user take neither. A name has 1 to 32 letters a to z,
+digits, `-` and `_`, and a line on a user takes only its name and those words: the
 shell never shows, logs or repeats another word, which may be a password
-typed by mistake.
-The first spelling, `do /user/<name>` with `create`, `unlock`, `lock`,
-`password`, `recover`, `new-recovery` or `remove`, still runs, followed by
-a note with the line to type instead. The shell asks for the
+typed by mistake. The shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
-command line, and for `create` and `remove` the proof `users` wants (the disk
-password or recovery code, or for `remove` also the user's own password).
-`create` prints a one-use code: the new user types it at their first
+command line, and for `new user` and `rm user` the proof `users` wants (the disk
+password or recovery code, or for `rm user` also the user's own password).
+`new user` prints a one-use code: the new user types it at their first
 `unlock` and then sets their own password, and only they see their
 recovery key ([boot.md](../boot/encrypted-users.md#encrypted-users-and-the-tpm)).
-`set` or `set --keep`, `get` and `rm` on `/user/<name>/<file>`, for the
-one user unlocked, whose session the shell holds, write (in the "only while
-unlocked" or "after first unlock" class), read and erase that user's sealed
-files, asking before replacing or erasing one (see
+The sealed files of the user unlocked, whose session the shell holds, are
+below `~`, without directories: `get ~/<name>` reads one, `set ~/<name>
+text=<text>` writes one in the "only while unlocked" class, or with `--keep`
+in the "after first unlock" one, and `rm ~/<name>` erases one. `rm`, and
+`set` over a file that exists, are destructive and take `--dry` and
+`--force`. The log and the history keep a `set` below `~` without its text.
+`ls ~`, `cp` and `mv` to or from `~`, and `|` and `>` after `get ~/<name>`
+are not built yet; a file whose name starts with `~` is written `./~name` (see
 [boot.md](../boot/encrypted-users.md#encrypted-users-and-the-tpm)). `run <program> [number] with
 <path>` is the powerbox: the program can reach that one file and no other
 ([boot.md](../boot/encrypted-users.md#sessions-the-powerbox-and-confirmations)). The other verbs

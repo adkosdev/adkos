@@ -1,7 +1,7 @@
 use alloc::string::ToString;
 
 use super::*;
-use crate::{Account, Host, Verb};
+use crate::{Account, Verb};
 
 fn ask(line: &str) -> Result<Asked<'_>, Refused<'_>> {
     asked(line, &Place::root())
@@ -18,28 +18,23 @@ fn each_line_reaches_its_own_step() {
         |asked| matches!(asked, Asked::User(user) if user.request.action == Account::Unlock),
     );
     reaches(
-        "do /user/ana unlock",
-        |asked| matches!(asked, Asked::OldUser(user, Some(_)) if user.name == "ana"),
+        "get ~/note",
+        |asked| matches!(asked, Asked::Home(request) if request.item == "note"),
     );
-    reaches(
-        "get /user/ana/note",
-        |asked| matches!(asked, Asked::OldUser(user, None) if user.action == Account::Get),
-    );
-    reaches("do /net/tcp/10.0.2.2:7 send hello", |asked| {
-        *asked == Asked::Send((Host::Address([10, 0, 2, 2]), 7), "hello")
-    });
-    reaches("get /net/dns/adkos.dev", |asked| {
-        *asked == Asked::Names(Names::Lookup("adkos.dev"))
+    reaches("get net dns adkos.dev", |asked| {
+        *asked == Asked::Net(net::Ask::Lookup("adkos.dev"))
     });
     reaches("check sys", |asked| *asked == Asked::Check);
     reaches(
         "install disk sda",
         |asked| matches!(asked, Asked::Install(install) if install.disk == "sda"),
     );
-    reaches(
-        "run hello",
-        |asked| matches!(asked, Asked::Run(launch) if launch.name == "hello"),
-    );
+    for line in ["run hello", "hello"] {
+        reaches(
+            line,
+            |asked| matches!(asked, Asked::Run(launch) if launch.program == run::Program::Named("hello")),
+        );
+    }
     reaches("help", |asked| *asked == Asked::Help(Help::All));
     reaches("help user", |asked| *asked == Asked::Help(Help::Users));
     reaches("help sys", |asked| matches!(asked, Asked::Kernel(_)));
@@ -69,25 +64,20 @@ fn a_line_that_does_not_follow_its_step_is_refused_there() {
     for line in ["unlock user", "run user", "install user"] {
         refused(line, |why| matches!(why, Refused::User(_)));
     }
-    for line in ["run /user/ana/x", "help /user/ana"] {
-        refused(line, |why| {
-            *why == Refused::Form(Error::BadArguments, "/user/")
-        });
+    for line in ["get ~", "new ~/note text=words", "set ~/note words"] {
+        refused(line, |why| matches!(why, Refused::Home(_)));
     }
-    refused("get /user/", |why| {
-        *why == Refused::Form(Error::BadArguments, "/user/")
-    });
-    refused("do nothing", |why| {
-        *why == Refused::Form(Error::BadArguments, "/net/tcp/")
-    });
-    refused("set /net/dns here", |why| {
-        *why == Refused::Form(Error::BadArguments, "/net/dns")
-    });
+    for line in ["ls ~", "cp ~/note a.txt", "cd ~/docs"] {
+        refused(line, |why| *why == Refused::File(files::Refused::Home));
+    }
+    for line in ["ping", "ls net", "set net dns here"] {
+        refused(line, |why| matches!(why, Refused::Net(_)));
+    }
+    for line in ["run", "do nothing", "hello with sys"] {
+        refused(line, |why| matches!(why, Refused::Run(_)));
+    }
     refused("install", |why| {
         *why == Refused::Form(Error::BadArguments, "install disk")
-    });
-    refused("run", |why| {
-        *why == Refused::Form(Error::BadArguments, "run ")
     });
     refused("help user ana", |why| matches!(why, Refused::Help(_)));
     refused("help \"", |why| matches!(why, Refused::Help(_)));
@@ -111,7 +101,7 @@ fn a_line_of_the_first_spelling_says_what_to_type_instead() {
         note,
         "note: type get /a.txt; the form with /file goes away\n"
     );
-    let (command, note) = instead("fly away");
+    let (command, note) = instead("Fly away");
     assert_eq!(command, Err(Refused::Form(Error::UnknownVerb, "help")));
     assert_eq!(note, "");
 }

@@ -16,7 +16,10 @@ pub mod danger;
 pub mod files;
 pub mod grammar;
 pub mod help;
+pub mod home;
+pub mod net;
 pub mod records;
+pub mod run;
 pub mod steps;
 pub mod system;
 pub mod units;
@@ -27,8 +30,6 @@ use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
 const FILES: &str = "/file";
-const USERS: &str = "/user/";
-const KEEP: &str = "--keep ";
 const DISKS: &str = "disk";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,125 +52,6 @@ pub enum Error {
     NoField,
     ReadOnly,
     Output,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Launch<'a> {
-    pub name: &'a str,
-    pub argument: u64,
-    pub grant: Option<&'a str>,
-    pub memory: u64,
-}
-
-#[must_use]
-pub fn launch(line: &str) -> Option<Result<Launch<'_>, Error>> {
-    if line.split_whitespace().next() != Some("run") {
-        return None;
-    }
-    let (line, memory) = match line.trim_end().rsplit_once(" memory ") {
-        Some((rest, size)) => match size.trim().parse::<u64>() {
-            Ok(mebibytes) if (1..=1 << 20).contains(&mebibytes) => (rest, mebibytes),
-            _ => return Some(Err(Error::BadArguments)),
-        },
-        None => (line, 0),
-    };
-    let mut words = line.split_whitespace();
-    words.next();
-    let words: [Option<&str>; 4] = core::array::from_fn(|_| words.next());
-    let parsed = match words {
-        [Some(name), argument, None, None] => Ok((name, argument, None)),
-        [Some(name), Some("with"), Some(path), None] => Ok((name, None, Some(path))),
-        [Some(name), argument, Some("with"), Some(path)] => Ok((name, argument, Some(path))),
-        _ => Err(Error::BadArguments),
-    };
-    let more = line.split_whitespace().nth(5).is_some();
-    Some(parsed.and_then(|(name, argument, grant)| {
-        let argument = argument
-            .map_or(Ok(0), str::parse)
-            .map_err(|_| Error::BadArguments)?;
-        let granted = grant.is_none_or(|path| {
-            path == "/net" || path.starts_with("/file/") || path.starts_with(USERS)
-        });
-        if more || !granted {
-            return Err(Error::BadArguments);
-        }
-        Ok(Launch {
-            name,
-            argument,
-            grant,
-            memory,
-        })
-    }))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Host<'a> {
-    Address([u8; 4]),
-    Name(&'a str),
-}
-
-pub type Peer<'a> = (Host<'a>, u16);
-
-fn address(text: &str) -> Option<[u8; 4]> {
-    let mut octets = text.split('.').map(str::parse::<u8>);
-    let mut address = [0; 4];
-    for octet in &mut address {
-        *octet = octets.next()?.ok()?;
-    }
-    octets.next().is_none().then_some(address)
-}
-
-fn host(text: &str) -> Option<Host<'_>> {
-    if text
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || byte == b'.')
-    {
-        return address(text).map(Host::Address);
-    }
-    (!text.contains('/')).then_some(Host::Name(text))
-}
-
-fn endpoint(text: &str) -> Option<([u8; 4], u16)> {
-    let (ip, port) = text.split_once(':')?;
-    Some((address(ip)?, port.parse().ok().filter(|&port| port != 0)?))
-}
-
-#[must_use]
-pub fn connection(line: &str) -> Option<Result<(Peer<'_>, &str), Error>> {
-    let rest = line.trim_start().strip_prefix("do ")?.trim_start();
-    let parsed = rest
-        .strip_prefix("/net/tcp/")
-        .and_then(|rest| rest.split_once(' '))
-        .and_then(|(peer, rest)| {
-            let text = rest.trim_start().strip_prefix("send ")?.trim();
-            let (name, port) = peer.split_once(':')?;
-            let port = port.parse().ok().filter(|&port| port != 0)?;
-            (!text.is_empty()).then_some(((host(name)?, port), text))
-        });
-    Some(parsed.ok_or(Error::BadArguments))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Names<'a> {
-    Lookup(&'a str),
-    Server([u8; 4], u16),
-}
-
-#[must_use]
-pub fn names(line: &str) -> Option<Result<Names<'_>, Error>> {
-    let mut words = line.split_whitespace();
-    let parsed = match (words.next(), words.next(), words.next(), words.next()) {
-        (Some("get"), Some(path), None, None) => {
-            let name = path.strip_prefix("/net/dns/")?;
-            (!name.is_empty() && !name.contains('/')).then_some(Names::Lookup(name))
-        }
-        (Some("set"), Some("/net/dns"), Some(server), None) => {
-            endpoint(server).map(|(address, port)| Names::Server(address, port))
-        }
-        (Some("set"), Some("/net/dns"), ..) => None,
-        _ => return None,
-    };
-    Some(parsed.ok_or(Error::BadArguments))
 }
 
 /// `install disk <name>`, which installs adkos on that disk once the person
@@ -289,10 +171,6 @@ pub enum Account {
     Lock,
     Password,
     Remove,
-    Erase,
-    Get,
-    Set,
-    Keep,
     Recover,
     /// Replaces the recovery key, proved by the account's password.
     RenewRecovery,
@@ -302,114 +180,25 @@ pub enum Account {
 pub struct Request<'a> {
     pub action: Account,
     pub name: &'a str,
-    pub item: &'a str,
-    pub text: &'a str,
 }
 
-/// The actions `do /user/<name> <action>` takes, by the word that names them.
-const ACTIONS: &[(&str, Account)] = &[
-    ("create", Account::Create),
-    ("unlock", Account::Unlock),
-    ("lock", Account::Lock),
-    ("remove", Account::Remove),
-    ("password", Account::Password),
-    ("recover", Account::Recover),
-    ("new-recovery", Account::RenewRecovery),
-];
-
-fn action(word: &str) -> Option<Account> {
-    ACTIONS
-        .iter()
-        .find(|(name, _)| *name == word)
-        .map(|&(_, action)| action)
-}
-
-/// What the shell echoes of a typed line. A line on a user, as `unlock
-/// user ana`, shows only what [`users::write_shown`] does. A `do` on a user takes no
-/// arguments, since its secrets are asked for afterwards, so only its verb,
-/// its path and a known action are shown: any other word may be a password
-/// typed by mistake. A `set` on a user shows its path but not the text it
-/// seals, so the log and the history never keep an account's item; a `set`
-/// on another path is shown whole, even when its text names a user.
+/// What the shell echoes of a typed line, which the log and the history
+/// keep. A line on a user, as `unlock user ana`, shows only what
+/// [`users::write_shown`] does, and one that writes a text below `~` only
+/// what [`home::write_shown`] does: any other word may be a secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Echo<'a>(pub &'a str);
 
 impl fmt::Display for Echo<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         if users::is_on_a_user(self.0) {
-            return users::write_shown(self.0, out);
-        }
-        let mut words = self.0.split_whitespace();
-        let verb = words.next();
-        if !self.0.contains(USERS) {
-            return out.write_str(self.0);
-        }
-        if verb == Some("set") {
-            return write_set(self.0, words, out);
-        }
-        if verb != Some("do") {
-            return out.write_str(self.0);
-        }
-        write!(out, "do {}", words.next().unwrap_or_default())?;
-        match words.next().filter(|word| action(word).is_some()) {
-            Some(word) => write!(out, " {word}"),
-            None => Ok(()),
+            users::write_shown(self.0, out)
+        } else if home::hides(self.0) {
+            home::write_shown(self.0, out)
+        } else {
+            out.write_str(self.0)
         }
     }
-}
-
-/// Writes `line`, a `set` followed by `words`, whole when its path lies
-/// outside `/user/`, and otherwise without its text: an account's item, or
-/// what follows a word typed in place of the path.
-fn write_set<'a>(
-    line: &str,
-    mut words: impl Iterator<Item = &'a str>,
-    out: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    let mut path = words.next().unwrap_or_default();
-    let mut keep = "";
-    if path == KEEP.trim_end() {
-        keep = KEEP;
-        path = words.next().unwrap_or_default();
-    }
-    if path.starts_with('/') && !path.starts_with(USERS) {
-        return out.write_str(line);
-    }
-    write!(out, "set {keep}{path}")
-}
-
-#[must_use]
-pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
-    let (verb, rest) = line.trim_start().split_once(' ')?;
-    let rest = rest.trim_start();
-    let (keep, rest) = rest
-        .strip_prefix(KEEP)
-        .map_or((false, rest), |rest| (true, rest));
-    let Some(rest) = rest.trim_start().strip_prefix(USERS) else {
-        return keep.then_some(Err(Error::BadArguments));
-    };
-    let (path, text) = rest.split_once(' ').unwrap_or((rest, ""));
-    let (name, item) = path.split_once('/').unwrap_or((path, ""));
-    let (action, text) = match (verb, keep, item.is_empty()) {
-        ("get", false, false) if text.trim().is_empty() => (Account::Get, ""),
-        ("set", false, false) => (Account::Set, text),
-        ("set", true, false) => (Account::Keep, text),
-        ("rm", false, false) if text.trim().is_empty() => (Account::Erase, ""),
-        ("do", false, true) => match action(text.trim()) {
-            Some(action) => (action, ""),
-            None => return Some(Err(Error::BadArguments)),
-        },
-        _ => return Some(Err(Error::BadArguments)),
-    };
-    if name.is_empty() {
-        return Some(Err(Error::BadArguments));
-    }
-    Some(Ok(Request {
-        action,
-        name,
-        item,
-        text,
-    }))
 }
 
 impl fmt::Display for Error {
