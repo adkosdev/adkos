@@ -93,7 +93,25 @@ const INTERRUPT_FLAG: u64 = 1 << 9;
 
 const CPU_INDEX: u32 = 0xc000_0102;
 
+/// CR0.EM: x87, MMX and SSE instructions fault, since no register state
+/// of them is saved or cleared between processes.
+const EMULATE_FLOATING_POINT: u64 = 1 << 2;
+/// CR0.MP, cleared as the manual asks when CR0.EM says there is no FPU.
+const MONITOR_COPROCESSOR: u64 = 1 << 1;
 const CR4_PCE: u64 = 1 << 8;
+/// CR4.OSFXSR and CR4.OSXMMEXCPT: SSE instructions run.
+const CR4_SSE: u64 = 0b11 << 9;
+/// CR4.FSGSBASE: programs read and write their FS and GS bases, which the
+/// kernel does not keep per process.
+const CR4_FSGSBASE: u64 = 1 << 16;
+/// CR4.OSXSAVE: `XGETBV` and the AVX instructions run.
+const CR4_OSXSAVE: u64 = 1 << 18;
+/// CR4.PKE: programs read and write the PKRU register, which the kernel
+/// does not keep per process.
+const CR4_PKE: u64 = 1 << 22;
+/// Every CR4 bit that would give programs state the kernel neither saves
+/// nor clears between processes.
+const CR4_PER_PROCESS_STATE: u64 = CR4_SSE | CR4_FSGSBASE | CR4_OSXSAVE | CR4_PKE;
 const CR4_UMIP: u64 = 1 << 11;
 const CR4_SMEP: u64 = 1 << 20;
 const CR4_SMAP: u64 = 1 << 21;
@@ -140,10 +158,20 @@ fn protect() -> bool {
         .filter(|(register, bit, _)| register & bit != 0)
         .fold(0, |flags, (_, _, flag)| flags | flag)
     });
-    let cr4 = (control_register_4() & !CR4_PCE) | wanted;
-    // SAFETY: only protections that the CPU reports are enabled, the kernel never touches user pages through user addresses, and a clear PCE only makes `rdpmc` fault in user mode.
-    unsafe { asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    let cr4 = (control_register_4() & !(CR4_PCE | CR4_PER_PROCESS_STATE)) | wanted;
+    let cr0 = (control_register_0() & !MONITOR_COPROCESSOR) | EMULATE_FLOATING_POINT;
+    // SAFETY: only protections that the CPU reports are enabled, the kernel never touches user pages through user addresses, a clear PCE only makes `rdpmc` fault in user mode, and the kernel is built without x87, MMX or SSE code and never reads its FS or GS base or PKRU, so turning those off only makes them fault in user mode.
+    unsafe {
+        asm!("mov cr4, {}", "mov cr0, {}", in(reg) cr4, in(reg) cr0, options(nomem, nostack, preserves_flags));
+    }
     speculation::apply()
+}
+
+fn control_register_0() -> u64 {
+    let cr0: u64;
+    // SAFETY: reading CR0 has no side effects.
+    unsafe { asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags)) };
+    cr0
 }
 
 fn control_register_4() -> u64 {
@@ -168,11 +196,8 @@ pub fn protections() -> [(&'static str, bool); 4] {
 /// physical window. It only reads the tables: an allocator that answers
 /// `None` stops the walk at a missing table instead of adding one.
 pub fn read_only(start: u64, end: u64) -> bool {
-    let cr0: u64;
-    // SAFETY: reading CR0 has no side effects.
-    unsafe { asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags)) };
     let first = start & !(PAGE - 1);
-    cr0 & WRITE_PROTECT != 0
+    control_register_0() & WRITE_PROTECT != 0
         && start < end
         && (first..end).step_by(PAGE as usize).all(|page| {
             read_only_frame(page)
