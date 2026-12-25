@@ -300,7 +300,8 @@ pub trait UserAccess {
     fn tables(&mut self) -> u64;
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool;
     /// The address of the next DMA of `device` that its IOMMU blocked, if
-    /// any, from its unit's fault log; faults of other devices read on the
+    /// any, from its unit's fault log, or `0xfee0_0000` for an interrupt it
+    /// blocked; faults of other devices read on the
     /// way are dropped. `Error::NotFound` when no IOMMU unit serves
     /// `device`.
     fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error>;
