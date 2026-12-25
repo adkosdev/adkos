@@ -130,6 +130,9 @@ fn a_disk_set_up_opens_with_its_password_on_every_boot() {
         assert!(world.disk.holds_no_memory());
         assert!(world.told("users secure boot key"));
         assert_eq!(world.disk.stored.get(), 1, "only the release seen");
+        let seen = world.disk.header().release_seen().unwrap();
+        assert_eq!((seen.key_list, seen.floor), (3, 5));
+        assert_eq!((seen.index_key_list, seen.index_floor), (3, 5));
     }
 }
 
