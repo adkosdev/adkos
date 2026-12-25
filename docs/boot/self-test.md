@@ -114,14 +114,16 @@ otherwise gives the `replay` or `event-log` value that stopped it;
 `interrupts` and `cpu` are only read, since no forged interrupt is sent and
 no speculative leak is tried; `restart` is an attack when a USB driver
 crashed on purpose came back ([below](#a-driver-crashed-on-purpose)), and
-`crypto` is computed when the base's cryptography gives, on this machine,
-the known answers of AES-256, AES-256-XTS, SHA-256, SHA-384, HMAC-SHA-512,
-BLAKE2b and Argon2id, and an encrypted, sealed `adkfs` volume in memory, under
-keys that are part of the code, stores its file's text nowhere in the clear,
-gives it back, and with a bit changed in any one block it wrote gives back
-that text or an error, never another (`adkos_user::vectors`); `failed:` names
+`crypto` is computed when the cryptography of a disk's data and keys gives, on
+this machine, the known answers of AES-256, AES-256-XTS, SHA-256, SHA-384,
+HMAC-SHA-512, BLAKE2b and Argon2id, and an encrypted, sealed `adkfs` volume in
+memory, under keys that are part of the code, stores the first bytes of its
+file nowhere in the clear, opens under no other key, gives the file back, and
+with a bit changed in any one block it wrote, or that block as it was before
+the last write, gives back that text or an error, never another
+(`adkos_user::vectors`); `failed:` names
 the first that does not hold. No disk, account or key of the machine is
-opened, and it does not cover the signatures. A
+opened; the signatures and the algorithms only the TPM needs are not covered. A
 comparison counts a guarantee a boot proved and a later one left untested, or
 one that newly failed, as worse. `[cpu]` decodes the kernel's `adkos: processor` line
 (`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),
@@ -169,7 +171,7 @@ counter; left out on an architecture without one): the counter's rate against th
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
 `syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
-encrypting 4 KiB with AES-256-XTS as a disk's blocks are, timed 1,000 times
+encrypting the eight 512-byte blocks of 4 KiB with AES-256-XTS, timed 1,000 times
 in the same form (`xts-4k-ns`),
 how long the USB driver crashed on purpose took to serve its stick again,
 once (`xhci-restart-ms`, left out when none came back),

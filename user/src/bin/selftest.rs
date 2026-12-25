@@ -31,6 +31,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos_crypto::{Secret, Xts};
+use adkos_fs::BLOCK;
 use adkos_report::{CRASH_FOLLOWS, NOT_SAVED, Section, Summary};
 
 use adkos_secure_boot::replay;
@@ -501,9 +502,11 @@ fn measure() -> Fields {
         fields.push(("syscall-ns", format!("{}", syscall.nanoseconds(rate))));
     }
     let xts = Xts::new(&[1; 64]);
-    let mut page = [0; 4096];
+    let mut page = [[0; BLOCK]; 4096 / BLOCK];
     if let Some(encrypted) = measure::cycles_of(PAGES, || {
-        xts.encrypt(0, core::hint::black_box(&mut page));
+        for (block, data) in (0..).zip(core::hint::black_box(&mut page)) {
+            xts.encrypt(block, data);
+        }
     }) {
         fields.push(("xts-4k-ns", format!("{}", encrypted.nanoseconds(rate))));
     }

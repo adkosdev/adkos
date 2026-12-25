@@ -1,12 +1,12 @@
-//! Test mode's proof that this machine computes the base's cryptography
-//! right: known answers for each algorithm, then an encrypted, sealed
-//! `adkfs` volume in memory, under keys written here, that must give back
-//! what was written and never anything else once a bit of it changes. No
-//! disk, account or key of the machine is touched. The signatures of the
-//! base are not covered: making one takes more stack than a program has, and
-//! the loader checks the kernel's with the same code at every boot.
+//! Test mode's proof that this machine computes the cryptography of a
+//! disk's data and keys right: the known answers of the algorithms it uses,
+//! then an encrypted, sealed `adkfs` volume in memory, under keys written
+//! here, that must open under no other key, give back what was written and
+//! never anything else once a block of it changes. No disk, account or key
+//! of the machine is touched. The signatures and the algorithms only the TPM
+//! needs are not covered.
 //!
-//! Attack: none, runs fixed inputs written here
+//! Attack: `fuzz fs_image`
 
 use alloc::format;
 use alloc::string::String;
@@ -16,8 +16,11 @@ use adkos_crypto::{Aes256, Cost, Xts, argon2id, blake2b_keyed, hmac, sha256, sha
 use adkos_fs::{BLOCK, Device, Error, Fs, SEAL_KEY};
 
 /// The blocks of the volume in memory.
-const BLOCKS: u64 = 1024;
+const BLOCKS: usize = 1024;
+type Volume = Vec<[u8; BLOCK]>;
 const FILE: &str = "secret";
+/// What the file holds before [`TEXT`].
+const OLD: &[u8] = b"an older line of the same file, which must not come back";
 /// What the file holds; its first bytes must not show in the stored volume.
 const TEXT: &[u8] = b"adkos test mode writes this line, and no other, in its volume";
 
@@ -25,7 +28,14 @@ const TEXT: &[u8] = b"adkos test mode writes this line, and no other, in its vol
 /// names the first algorithm or property that did not hold.
 #[must_use]
 pub fn proof() -> String {
-    match checks().into_iter().find(|(_, passed)| !passed) {
+    let (Some(blocks), Some(before), Some(altered)) = (zeros(), zeros(), zeros()) else {
+        return String::from("untested: not enough memory for a volume");
+    };
+    let volume = volume_holds(blocks, before, altered) == Ok(true);
+    let checks = known_answers()
+        .into_iter()
+        .chain([("sealed volume", volume)]);
+    match checks.into_iter().find(|(_, held)| !held) {
         Some((name, _)) => format!("failed: {name}"),
         None => String::from(
             "computed: known answers right; a sealed volume in memory never gave altered data",
@@ -33,10 +43,10 @@ pub fn proof() -> String {
     }
 }
 
-/// Each algorithm or property with whether it held.
-fn checks() -> [(&'static str, bool); 8] {
+/// Each algorithm with whether it gave its known answer.
+fn known_answers() -> [(&'static str, bool); 7] {
     let key = counting();
-    let block = core::array::from_fn(|index| (index as u8).wrapping_mul(0x11));
+    let block = counting::<16>().map(|byte| byte.wrapping_mul(0x11));
     let mut keyed = [0; 32];
     blake2b_keyed(&mut keyed, &key, &[b"abc"]);
     [
@@ -47,7 +57,6 @@ fn checks() -> [(&'static str, bool); 8] {
         ("HMAC-SHA-512", is(&hmac(b"key", &[FOX]), HMAC)),
         ("BLAKE2b", is(&keyed, BLAKE2B)),
         ("Argon2id", argon2id_holds()),
-        ("sealed volume", volume_holds() == Ok(true)),
     ]
 }
 
@@ -71,14 +80,23 @@ const BLAKE2B: &str = "d63a32d3e44738d7907f964316c241adaba0abfeabc32349677578a15
 /// From the reference implementation.
 const ARGON2ID: &str = "bf7ad7469cd5eefee7cae06c8166c1fd805dd32295d5f4e7fc3cee83cb41ee82";
 
+/// The bytes 0, 1, 2 and so on, starting again after 255.
 fn counting<const N: usize>() -> [u8; N] {
-    core::array::from_fn(|index| index as u8)
+    let mut bytes = [0; N];
+    for (byte, value) in bytes.iter_mut().zip((0..=u8::MAX).cycle()) {
+        *byte = value;
+    }
+    bytes
 }
 
 /// Whether `bytes` are those `hex` writes.
 fn is(bytes: &[u8], hex: &str) -> bool {
-    let written: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    written == hex
+    let pairs = hex.as_bytes().as_chunks::<2>().0;
+    bytes.len() == pairs.len()
+        && bytes
+            .iter()
+            .zip(pairs)
+            .all(|(byte, pair)| format!("{byte:02x}").as_bytes() == pair)
 }
 
 fn xts_holds() -> bool {
@@ -135,47 +153,78 @@ impl Device for Memory<'_> {
 }
 
 /// Whether a sealed volume in memory gives back the file written to it,
-/// stores none of its text in the clear and, with one bit changed in any
-/// block it wrote, never gives back another text, and refuses at least one change.
-fn volume_holds() -> Result<bool, Error> {
+/// stores none of its first bytes in the clear, opens under no other key
+/// and, with a bit changed in any one block it wrote or that block as it was
+/// before the last write, never gives back another text and refuses at
+/// least one change of each kind.
+fn volume_holds(
+    mut blocks: Volume,
+    mut before: Volume,
+    mut altered: Volume,
+) -> Result<bool, Error> {
     let cipher = Xts::new(&counting());
-    let mut blocks = alloc::vec![[0; BLOCK]; BLOCKS as usize];
-    let mut volume = Fs::format_sealed(
-        Memory {
-            blocks: &mut blocks,
-            cipher: &cipher,
-        },
-        BLOCKS,
-        counting(),
-        counting::<SEAL_KEY>(),
-    )?;
-    volume.create_file(FILE, TEXT)?;
+    let seal = counting::<SEAL_KEY>();
+    let disk = Memory {
+        blocks: &mut blocks,
+        cipher: &cipher,
+    };
+    let mut volume = Fs::format_sealed(disk, BLOCKS as u64, counting(), seal)?;
+    volume.create_file(FILE, OLD)?;
+    drop(volume);
+    before.copy_from_slice(&blocks);
+    let mut volume = mounted(&mut blocks, &cipher, seal)?;
+    let (file, _, _) = volume.lookup(FILE)?;
+    volume.write(file, TEXT)?;
     drop(volume);
     let hidden = !blocks
         .iter()
         .any(|block| block.windows(16).any(|part| TEXT.starts_with(part)));
     let whole = read_back(&mut blocks, &cipher)? == TEXT;
-    let mut refused = 0_u32;
-    for at in 0..blocks.len() {
-        if blocks.get(at) == Some(&[0; BLOCK]) {
-            continue;
-        }
-        let mut changed = blocks.clone();
-        if let Some(byte) = changed.get_mut(at).and_then(|block| block.first_mut()) {
+    let locked = mounted(&mut blocks, &cipher, [1; SEAL_KEY]).is_err();
+    let (mut flips, mut replays) = (0_u32, 0_u32);
+    for (at, (now, old)) in blocks.iter().zip(&before).enumerate() {
+        let mut flipped = *now;
+        if let Some(byte) = flipped.first_mut() {
             *byte ^= 1;
         }
-        match read_back(&mut changed, &cipher) {
-            Ok(text) if text == TEXT => {}
-            Ok(_) => return Ok(false),
-            Err(_) => refused = refused.saturating_add(1),
+        for (other, refused) in [(&flipped, &mut flips), (old, &mut replays)] {
+            if *now == [0; BLOCK] || now == other {
+                continue;
+            }
+            altered.copy_from_slice(&blocks);
+            if let Some(block) = altered.get_mut(at) {
+                *block = *other;
+            }
+            match read_back(&mut altered, &cipher) {
+                Ok(text) if text == TEXT => {}
+                Ok(_) => return Ok(false),
+                Err(_) => *refused = refused.saturating_add(1),
+            }
         }
     }
-    Ok(hidden && whole && refused > 0)
+    Ok(hidden && whole && locked && flips > 0 && replays > 0)
+}
+
+/// The volume in `blocks`, mounted under the key `seal`.
+fn mounted<'a>(
+    blocks: &'a mut [[u8; BLOCK]],
+    cipher: &'a Xts,
+    seal: [u8; SEAL_KEY],
+) -> Result<Fs<Memory<'a>>, Error> {
+    Fs::mount_sealed(Memory { blocks, cipher }, seal)
+}
+
+/// [`BLOCKS`] blocks of zeros, or `None` without the memory for them.
+fn zeros() -> Option<Volume> {
+    let mut blocks = Vec::new();
+    blocks.try_reserve_exact(BLOCKS).ok()?;
+    blocks.resize(BLOCKS, [0; BLOCK]);
+    Some(blocks)
 }
 
 /// The file of the volume in `blocks`, mounted anew.
 fn read_back(blocks: &mut [[u8; BLOCK]], cipher: &Xts) -> Result<Vec<u8>, Error> {
-    let mut volume = Fs::mount_sealed(Memory { blocks, cipher }, counting::<SEAL_KEY>())?;
+    let mut volume = mounted(blocks, cipher, counting())?;
     let (file, _, _) = volume.lookup(FILE)?;
     let mut text = [0; 2 * TEXT.len()];
     let read = volume.read(file, 0, &mut text)?;
@@ -188,9 +237,19 @@ mod tests {
 
     #[test]
     fn every_known_answer_and_the_sealed_volume_hold() {
-        let failed: Vec<_> = checks().into_iter().filter(|(_, held)| !held).collect();
+        let failed: Vec<_> = known_answers()
+            .into_iter()
+            .filter(|(_, held)| !held)
+            .collect();
         assert_eq!(failed, []);
-        assert!(proof().starts_with("computed: "));
+        assert!(proof().starts_with("computed: "), "{}", proof());
         assert!(proof().len() <= adkos_report::MAX_VALUE);
+    }
+
+    #[test]
+    fn a_wrong_answer_is_not_taken_for_a_known_one() {
+        assert!(is(&[0x0a, 0xff], "0aff"));
+        assert!(!is(&[0x0a, 0xfe], "0aff"));
+        assert!(!is(&[0x0a], "0aff") && !is(&[0x0a, 0xff], "0a"));
     }
 }

@@ -1115,13 +1115,15 @@ fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
         "adkos: check page-tables ok\nadkos: check user-mode ok processes=7 aslr=yes\n{USB_LOG}"
     );
     let tpm = [("replay", String::from("matches"))];
-    let fields = proofs(&log, &tpm, ["", ""]);
+    let fields = proofs(&log, &tpm, ["back", "right"]);
     assert_eq!(keys(&fields), PROOF_KEYS);
     assert!(fields[0].1.starts_with("attack: "));
     assert_eq!(fields[1].1, "attack: blocked for xhci 1/2");
     assert!(fields[2].1.starts_with("computed: "));
     assert!(fields[3].1.starts_with("read: "));
     assert!(fields[4].1.starts_with("read: "));
+    assert_eq!(fields[5], ("restart", String::from("back")));
+    assert_eq!(fields[6], ("crypto", String::from("right")));
     assert!(fields.iter().all(|(_, value)| value.len() <= MAX_VALUE));
 }
 
