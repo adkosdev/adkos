@@ -6,6 +6,8 @@
 //! of the machine is touched. The signatures and the algorithms only the TPM
 //! needs are not covered.
 //!
+//! Crypto: wraps adkos-crypto
+//!
 //! Attack: `fuzz fs_image`
 
 use alloc::format;
@@ -63,11 +65,10 @@ fn known_answers() -> [(&'static str, bool); 7] {
 /// FIPS-197, appendix C.3.
 const AES: &str = "8ea2b7ca516745bfeafc49904b496089";
 /// From OpenSSL, over the bytes `0..=255` twice as sector 5: the first
-/// block, then the SHA-256 of all of it.
-const XTS: [&str; 2] = [
-    "f87ca2f29b117c1b024a6ec8e8c5994e",
-    "e42dfc0cdfba4b2167b76646959738ed3a9ed53847269fd15a7c578c7ca222cb",
-];
+/// block.
+const XTS_FIRST: &str = "f87ca2f29b117c1b024a6ec8e8c5994e";
+/// The SHA-256 of all of it.
+const XTS_WHOLE: &str = "e42dfc0cdfba4b2167b76646959738ed3a9ed53847269fd15a7c578c7ca222cb";
 /// FIPS 180-4's example, `abc`.
 const SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 /// FIPS 180-4's example, `abc`.
@@ -104,8 +105,8 @@ fn xts_holds() -> bool {
     let plain = counting::<512>();
     let mut data = plain;
     xts.encrypt(5, &mut data);
-    let encrypted = data.get(..16).is_some_and(|first| is(first, XTS[0]));
-    let whole = is(&sha256(&data), XTS[1]);
+    let encrypted = data.get(..16).is_some_and(|first| is(first, XTS_FIRST));
+    let whole = is(&sha256(&data), XTS_WHOLE);
     xts.decrypt(5, &mut data);
     encrypted && whole && data == plain
 }
