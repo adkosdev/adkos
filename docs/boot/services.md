@@ -281,9 +281,9 @@ every one of them, and without KVM the machine's speed is too.
 ## Shell
 
 The shell (`user/src/bin/shell/`, logic in `libs/shell`, and in
-`user/src/account_steps.rs`, `install_steps.rs`, `lending.rs`, `net_steps.rs`
-and `prompt.rs` beside it for users, the disk, installing, what a program is
-lent and the network) is an ordinary process that holds, among others, the input channel, the console and a
+`user/src/account_steps.rs`, `install_steps.rs`, `lending.rs`, `net_steps.rs`,
+`prompt.rs` and `run_steps.rs` beside it for users, the disk, installing, what
+a program is lent, the network, typed and printed lines and running programs) is an ordinary process that holds, among others, the input channel, the console and a
 namespace handle with the read right. It reads a line, sends the path to the kernel with `query` and
 prints the records that come back, following [shell.md](../shell.md).
 
