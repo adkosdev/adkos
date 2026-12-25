@@ -1,11 +1,11 @@
 //! Test mode's proof that this machine's kernel refuses a program that
 //! abuses its handles. `selftest` makes a channel and a page of shared
 //! memory of its own and then tries a handle it was never given, one it
-//! moved, one it closed and one that expired, more rights or time than a
-//! handle has, a handle on an object of another kind, more messages than one
-//! channel holds and more handles than it may hold, each of which must fail
-//! with the error the interface gives for it. It touches no handle it was
-//! started with. Not covered: the size of the handle quota, only that there
+//! moved, one it closed and one that expired, more rights than a handle has,
+//! a handle on an object of another kind, more messages than one sender may
+//! queue in a channel and more handles than it may hold, each of which must
+//! fail with the error the interface gives for it. A copy asked to outlive
+//! its handle must end with it. It touches no handle it was started with. Not covered: the size of the handle quota, only that there
 //! is one, and the message, memory and program quotas.
 //!
 //! Attack: `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
@@ -60,7 +60,7 @@ pub fn proof() -> String {
         ("wider rights", rights_never_widen),
         ("another kind of object", kinds_never_mix),
         (
-            "more messages than a channel holds",
+            "more messages than a sender may queue",
             messages_stay_within_depth,
         ),
         ("more handles than a limit", handles_stay_within_a_limit),
@@ -154,7 +154,7 @@ fn kinds_never_mix(own: &Own) -> bool {
         && send(own.memory, b"mixed", None) == Err(Error::WrongObject)
 }
 
-/// The channel takes its depth and no more, and takes one again once one is
+/// The channel takes its depth from one sender and no more, and takes one again once one is
 /// received.
 fn messages_stay_within_depth(own: &Own) -> bool {
     let take_all = || {
