@@ -18,7 +18,8 @@ use adkos_user::{
     refusal::{self, NOT_HELD},
     release, seal as sealing, then_wiped, volume, wait_any,
 };
-use adkos_vault::account::{self as records, DiskAttempts, NO_MEMORY, Record, recovery_tie, valid};
+use adkos_vault::account::manage::{Homes, Owner, owner_may_remove};
+use adkos_vault::account::{self as records, DiskAttempts, NO_MEMORY, Record, valid};
 use adkos_vault::attempts::Attempts;
 use adkos_vault::disk_secret::{CODE, as_shown, code_text, parse_code, strong_pin};
 use adkos_vault::header::{
@@ -508,10 +509,16 @@ impl Service {
         }
         self.finish(Disk::Open(built.header), machine);
         let account = match (server, self.machine()) {
-            (false, Ok(machine)) => match self.create(name, password, machine.expose()) {
-                Ok((code, _)) => code,
-                _ => nothing_shown(),
-            },
+            (false, Ok(machine)) => {
+                let owner = Owner {
+                    name,
+                    password,
+                    machine: machine.expose(),
+                };
+                self.accounts()
+                    .create(owner)
+                    .map_or_else(|_| nothing_shown(), |(code, _)| code)
+            }
             _ => nothing_shown(),
         };
         Ok(Answer::Setup {
@@ -1234,7 +1241,8 @@ impl Service {
     /// Checks that `typed` is the account's own password or proves the
     /// machine's owner. The owner proof is tried even while the account's own
     /// attempts are delayed, so a user cannot keep the owner from removing
-    /// them, and alone for an account waiting for its first unlock.
+    /// them, and alone for an account waiting for its first unlock or whose
+    /// records are damaged.
     fn prove_self_or_owner(
         &mut self,
         name: &str,
@@ -1243,9 +1251,7 @@ impl Service {
     ) -> Result<(), Failure> {
         match self.check(name, typed, machine.expose(), Record::Key) {
             Ok(_) => Ok(()),
-            Err("wrong password" | "too many attempts, wait" | "tpm changed" | "not found") => {
-                self.prove_owner(typed, machine)
-            }
+            Err(failure) if owner_may_remove(failure) => self.prove_owner(typed, machine),
             Err(failure) => Err(failure),
         }
     }
@@ -1266,13 +1272,20 @@ impl Service {
         if !valid(name) {
             return Err("bad name");
         }
+        let owner = |password| Owner {
+            name,
+            password,
+            machine,
+        };
         match request {
             Request::Create(create) => {
                 let proved = self.prove_owner(create.proof.0, &secret);
                 record("create", name, proved)?;
-                self.create_pending(name, machine).map(Answer::Pending)
+                self.accounts()
+                    .create_pending(name, machine)
+                    .map(Answer::Pending)
             }
-            Request::Unlock(unlock) if self.is_pending(name)? => {
+            Request::Unlock(unlock) if self.accounts().is_pending(name)? => {
                 self.check(name, unlock.password.0, machine, Record::Pending)?;
                 Err("first unlock")
             }
@@ -1281,45 +1294,37 @@ impl Service {
                 self.open_session(name, &key).map(Answer::Session)
             }
             Request::Claim(claim) if !claim.password.0.is_empty() => {
-                let (code, key) = self.claim(name, claim.code.0, claim.password.0, machine)?;
+                let (code, key) = self.claim(owner(claim.password.0), claim.code.0)?;
                 let session = self.open_session(name, &key)?;
                 Ok(Answer::Claimed(code, session))
             }
             Request::Password(change) if !change.new.0.is_empty() => {
                 let key = self.check(name, change.old.0, machine, Record::Key)?;
-                self.rewrap(name, change.new.0, machine, key.expose(), Record::Key)?;
+                self.accounts()
+                    .set_password(owner(change.new.0), key.expose())?;
                 Ok(Answer::Done)
             }
             Request::RenewRecovery(renew) => {
                 let key = self.check(name, renew.password.0, machine, Record::Key)?;
-                let code = self.new_code()?;
-                let tie = recovery_tie(records::bound_to(&self.files, name, machine)?, machine);
-                self.rewrap(name, code.expose(), tie, key.expose(), Record::Recovery)?;
-                Ok(Answer::Renewed(code))
+                self.accounts()
+                    .renew_recovery(name, machine, key.expose())
+                    .map(Answer::Renewed)
             }
             Request::Recover(recover) if !recover.new.0.is_empty() => {
                 let key = self.check(name, recover.code.0, machine, Record::Recovery)?;
                 self.keys.room_for(name)?;
-                self.bind(name, recover.new.0, recover.code.0, machine, key.expose())?;
+                self.accounts()
+                    .bind(owner(recover.new.0), recover.code.0, key.expose())?;
                 self.open_session(name, &key).map(Answer::Session)
             }
             Request::Remove(remove) => {
-                let home = alloc::format!("{ROOT}/{name}");
-                if !self.exists(name)? {
+                if !self.accounts().exists(name)? {
                     return Err("not found");
                 }
                 let proved = self.prove_self_or_owner(name, remove.proof.0, &secret);
                 record("remove", name, proved)?;
                 self.forget(name);
-                self.files.empty(&alloc::format!("{home}/files"))?;
-                self.files.remove(&alloc::format!("{home}/files"))?;
-                for part in ["key", "recovery", "pending", "failures", "machine"] {
-                    match self.files.remove(&alloc::format!("{home}/{part}")) {
-                        Ok(()) | Err("not found") => {}
-                        Err(failure) => return Err(failure),
-                    }
-                }
-                self.files.remove(&home)?;
+                self.accounts().remove(name)?;
                 Ok(Answer::Done)
             }
             _ => Err("bad request"),

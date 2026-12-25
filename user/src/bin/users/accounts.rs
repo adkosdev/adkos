@@ -9,10 +9,14 @@ use alloc::string::String;
 
 use adkos_crypto::Secret;
 use adkos_user::{channel, clock, protocol, release};
-use adkos_vault::account::{self as records, Attempt, NO_MEMORY, Record, machine_tag, path};
-use adkos_vault::{COST, KEY, Key, RECOVERY, WRAP_RANDOM};
+use adkos_vault::account::manage::{Accounts, Owner};
+use adkos_vault::account::{self as records, Attempt, NO_MEMORY, Record};
+use adkos_vault::attempts::Attempts;
+use adkos_vault::{COST, Key};
 
-use super::{Failure, ROOT, Service, short_of_memory, shown};
+use super::files::Files;
+use super::tpm::Tpm;
+use super::{Failure, Service, fill_random, short_of_memory};
 
 /// A session channel and the account it serves, with the protocol level
 /// agreed on it.
@@ -20,6 +24,33 @@ pub(super) struct UserSession {
     pub(super) channel: u64,
     pub(super) name: String,
     pub(super) wire: protocol::Session,
+}
+
+fn on_disk<'a>(
+    files: &'a Files,
+    tpm: &'a mut Option<Tpm>,
+) -> Accounts<'a, Files, impl FnMut(&mut [u8]) -> Result<(), Failure>> {
+    Accounts {
+        store: files,
+        random: |bytes: &mut [u8]| fill_random(tpm, bytes),
+        cost: COST,
+    }
+}
+
+/// The key `attempt` opens, told apart on the console when there was no
+/// memory to try it.
+fn check(
+    files: &Files,
+    attempts: &mut Attempts,
+    attempt: Attempt<'_>,
+) -> Result<Secret<Key>, Failure> {
+    records::check(files, attempts, clock, attempt, COST).map_err(|failure| {
+        if failure == NO_MEMORY {
+            short_of_memory()
+        } else {
+            failure
+        }
+    })
 }
 
 impl Service {
@@ -36,50 +67,7 @@ impl Service {
             password: password.as_bytes(),
             machine,
         };
-        records::check(&self.files, &mut self.attempts, clock, attempt, COST).map_err(|failure| {
-            if failure == NO_MEMORY {
-                short_of_memory()
-            } else {
-                failure
-            }
-        })
-    }
-
-    /// Wraps `key` under `password` with `machine` and under the recovery
-    /// `code` alone, and records the machine, so the code still recovers the
-    /// account once the TPM releases a new machine secret. The `key` record
-    /// is written last, as it ends a first unlock (see `is_pending`): a claim
-    /// cut short before it is claimed again, never left without a recovery.
-    pub(super) fn bind(
-        &mut self,
-        name: &str,
-        password: &str,
-        code: &str,
-        machine: &[u8],
-        key: &Key,
-    ) -> Result<(), Failure> {
-        self.files
-            .write(&path(name, "machine"), &machine_tag(machine))?;
-        self.rewrap(name, code, &[], key, Record::Recovery)?;
-        self.rewrap(name, password, machine, key, Record::Key)
-    }
-
-    pub(super) fn rewrap(
-        &mut self,
-        name: &str,
-        password: &str,
-        machine: &[u8],
-        key: &Key,
-        record: Record,
-    ) -> Result<(), Failure> {
-        let random = self.random::<WRAP_RANDOM>()?;
-        let attempt = Attempt {
-            name,
-            record,
-            password: password.as_bytes(),
-            machine,
-        };
-        records::rewrap(&self.files, attempt, key, &random, COST)
+        check(&self.files, &mut self.attempts, attempt)
     }
 
     pub(super) fn forget(&mut self, name: &str) {
@@ -87,114 +75,38 @@ impl Service {
         self.keys.forget(name);
     }
 
-    /// Creates account `name`, locked; answers its recovery code and its key.
-    pub(super) fn create(
+    /// The accounts on the disk, with new keys and codes from the kernel's
+    /// entropy and the TPM's.
+    pub(super) fn accounts(
         &mut self,
-        name: &str,
-        password: &str,
-        machine: &[u8],
-    ) -> Result<(Secret<String>, Secret<Key>), Failure> {
-        self.make_home(name)?;
-        self.new_key(name, password, machine)
+    ) -> Accounts<'_, Files, impl FnMut(&mut [u8]) -> Result<(), Failure>> {
+        on_disk(&self.files, &mut self.tpm)
     }
 
-    /// Creates account `name` waiting for its first unlock: its record
-    /// `pending` wraps a throwaway key under a one-use code, so the code
-    /// proves the user at that unlock and never opens the key `claim` makes.
-    /// Answers the code.
-    pub(super) fn create_pending(
-        &mut self,
-        name: &str,
-        machine: &[u8],
-    ) -> Result<Secret<String>, Failure> {
-        self.make_home(name)?;
-        let code = self.new_code()?;
-        self.files
-            .write(&path(name, "machine"), &machine_tag(machine))?;
-        let throwaway = self.random_secret::<KEY>()?;
-        self.rewrap(
-            name,
-            code.expose(),
-            machine,
-            throwaway.expose(),
-            Record::Pending,
-        )?;
-        Ok(code)
-    }
-
-    /// The first unlock of a pending account: `code` proves its user, who
-    /// gets a new key, wrapped under `password` and a new recovery code that
-    /// only they see. Answers that recovery code and the key.
+    /// The first unlock of the pending account `owner`, which `code` proves.
+    /// Answers its recovery code and key.
     pub(super) fn claim(
         &mut self,
-        name: &str,
+        owner: Owner<'_>,
         code: &str,
-        password: &str,
-        machine: &[u8],
     ) -> Result<(Secret<String>, Secret<Key>), Failure> {
-        if !self.is_pending(name)? {
-            return Err(if self.exists(name)? {
-                "exists"
-            } else {
-                "not found"
-            });
-        }
-        self.check(name, code, machine, Record::Pending)?;
-        self.keys.room_for(name)?;
-        let claimed = self.new_key(name, password, machine)?;
-        self.files.remove(&path(name, Record::Pending.file()))?;
-        Ok(claimed)
-    }
-
-    /// Makes the home of a new account `name`, with no key yet.
-    fn make_home(&mut self, name: &str) -> Result<(), Failure> {
-        if self.exists(name)? {
-            return Err("exists");
-        }
-        self.files.directory(&alloc::format!("{ROOT}/{name}"))?;
-        self.files
-            .directory(&alloc::format!("{ROOT}/{name}/files"))?;
-        self.files
-            .write(&path(name, "failures"), &0u32.to_le_bytes())
-    }
-
-    /// Gives account `name` a new random key, bound to `password` and
-    /// `machine` and to a new recovery code; answers the code and the key.
-    fn new_key(
-        &mut self,
-        name: &str,
-        password: &str,
-        machine: &[u8],
-    ) -> Result<(Secret<String>, Secret<Key>), Failure> {
-        let key = self.random_secret::<KEY>()?;
-        let code = self.new_code()?;
-        self.bind(name, password, code.expose(), machine, key.expose())?;
-        Ok((code, key))
-    }
-
-    pub(super) fn new_code(&mut self) -> Result<Secret<String>, Failure> {
-        let random = self.random_secret::<RECOVERY>()?;
-        let code = adkos_vault::recovery_code(random.expose());
-        shown(code.expose())
-    }
-
-    /// Whether account `name` has a key or waits for its first unlock.
-    pub(super) fn exists(&self, name: &str) -> Result<bool, Failure> {
-        Ok(self.has_record(name, Record::Key)? || self.has_record(name, Record::Pending)?)
-    }
-
-    /// Whether account `name` waits for its first unlock. A `pending` record
-    /// left beside a key, by a `claim` cut short, no longer counts.
-    pub(super) fn is_pending(&self, name: &str) -> Result<bool, Failure> {
-        Ok(!self.has_record(name, Record::Key)? && self.has_record(name, Record::Pending)?)
-    }
-
-    fn has_record(&self, name: &str, record: Record) -> Result<bool, Failure> {
-        match self.files.read(&path(name, record.file())) {
-            Ok(_) => Ok(true),
-            Err("not found") => Ok(false),
-            Err(failure) => Err(failure),
-        }
+        let Self {
+            files,
+            tpm,
+            attempts,
+            keys,
+            ..
+        } = self;
+        let attempt = Attempt {
+            name: owner.name,
+            record: Record::Pending,
+            password: code.as_bytes(),
+            machine: owner.machine,
+        };
+        on_disk(files, tpm).claim(owner, || {
+            check(files, attempts, attempt)?;
+            keys.room_for(owner.name)
+        })
     }
 
     /// Unlocks account `name` with `key` and answers the far end of a new
