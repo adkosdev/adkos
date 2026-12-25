@@ -15,17 +15,10 @@ use crate::account::{
     self, ClaimResponse, CreateResponse, DiskResponse, GetResponse, PasswordResponse,
     RenewRecoveryResponse, ResealResponse, SetResponse, SetupResponse, UnlockResponse,
 };
-use crate::{Error, MAX_MESSAGE, refusal};
+use crate::client::{self, Client};
+use crate::{Error, refusal};
 
 type Failure = &'static str;
-
-/// The other end of the channel a message came on.
-pub trait Client {
-    /// Sends `message`. A `handle` that goes with it stays with the service
-    /// when this fails.
-    fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error>;
-    fn release(&self, handle: u64);
-}
 
 /// What a request answers when it succeeds. Recovery codes, disk secrets
 /// and item data leave memory wiped once the answer is sent.
@@ -157,20 +150,12 @@ fn fail(client: &impl Client, request: &Header, code: u32) -> Result<(), Error> 
     send::<u32>(client, request, Err(code))
 }
 
-/// Sends `result` as the answer to `request`, and wipes the message, which
-/// may hold a code or an item's text.
 fn send<'a, T: Wire<'a>>(
     client: &impl Client,
     request: &Header,
     result: Result<&T, u32>,
 ) -> Result<(), Error> {
-    let mut message: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
-    let mut handles = [0; 1];
-    let (bytes, level) = (message.expose_mut(), account::SINCE);
-    let (len, count) =
-        wire::answer(request, result, level, bytes, &mut handles).map_err(|_| Error::BadCall)?;
-    let message = message.expose().get(..len).ok_or(Error::BadCall)?;
-    client.answer(message, (count == 1).then_some(handles[0]))
+    client::answer(client, request, result, account::SINCE)
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use core::cell::RefCell;
 use adkos_wire::control::{HELLO, Hello, Welcome};
 
 use super::*;
+use crate::MAX_MESSAGE;
 use crate::account::{Disk, DiskRequest, UnlockRequest};
 
 const ASKED: u32 = 9;
@@ -146,6 +147,23 @@ fn each_answer_reaches_the_client_whole() {
         assert_eq!(asker.only(), (Kind::Response, expected, handle));
         assert!(asker.released.borrow().is_empty());
     }
+}
+
+#[test]
+fn a_request_is_served_with_all_it_says() {
+    let unlock = UnlockRequest::default()
+        .with_name(Text("ana"))
+        .with_password(Text("a long password"));
+    let request = Request::Unlock(unlock);
+    let header = header(Kind::Request, request.method(), ASKED);
+    let asker = Asker::default();
+    let mut session = Session::default();
+    let served = |got: &Request<'_>| {
+        assert!(matches!(got, Request::Unlock(got) if *got == unlock));
+        Ok(Answer::Done)
+    };
+    answer_message(&asker, &mut session, (&header, &body(&unlock)), served).unwrap();
+    assert_eq!(asker.only().0, Kind::Response);
 }
 
 #[test]

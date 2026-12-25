@@ -334,7 +334,7 @@ fn try_at(start: u64, disk: &mut DiskAttempts, made: Result<u8, Failure>) -> Res
     disk.attempt(
         || now.get(),
         || {
-            now.set(start + 10);
+            now.set(start.saturating_add(10));
             made
         },
     )
@@ -359,9 +359,11 @@ fn the_disk_prompt_waits_after_its_free_tries() {
 #[test]
 fn only_a_wrong_secret_counts_as_an_attempt_on_the_disk() {
     let mut disk = DiskAttempts::default();
+    assert_eq!(try_at(0, &mut disk, Err(WRONG)), Err(WRONG));
+    let counted = disk;
     for failure in [NO_MEMORY, TAMPERED, TPM_CHANGED] {
         assert_eq!(try_at(10, &mut disk, Err(failure)), Err(failure));
-        assert_eq!(disk, DiskAttempts::default());
+        assert_eq!(disk, counted);
     }
 }
 

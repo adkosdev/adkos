@@ -920,7 +920,7 @@ impl Service {
         {
             return Err(refusal::unreleased(failure));
         }
-        let slot = slot.ok_or("wrong password")?;
+        let slot = slot.ok_or(WRONG)?;
         let factor = slot
             .stretch(as_shown(typed).expose())
             .map_err(|refused| match refused {
@@ -935,7 +935,7 @@ impl Service {
             .map_err(|failure| refusal::unreleased(failure))?;
         let key = slot
             .volume_key(&factor, slot.needed(machine))
-            .ok_or("wrong password")?;
+            .ok_or(WRONG)?;
         Ok(Unlocked {
             key,
             auth: Some(auth),

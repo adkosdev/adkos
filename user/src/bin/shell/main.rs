@@ -31,6 +31,7 @@ use adkos_shell::{
     Command, Echo, Launch, Verb, account, checks_the_machine, connection, install, launch, names,
 };
 use adkos_user::account_steps::{Unlocked, Users};
+use adkos_user::client::Client;
 use adkos_user::install_steps::{self, Installer};
 use adkos_user::lending::{Lender, Lent};
 use adkos_user::net_steps::{self, Network};
@@ -238,11 +239,17 @@ impl Running for Foreground<'_> {
 /// The channel of a program the shell runs, and the services it lends it.
 struct Child(u64);
 
-impl Lender for Child {
+impl Client for Child {
     fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
         send(self.0, message, handle).map(drop)
     }
 
+    fn release(&self, handle: u64) {
+        release(handle);
+    }
+}
+
+impl Lender for Child {
     fn account<'b, T: wire::Wire<'b>>(
         &self,
         session: u64,
@@ -267,10 +274,6 @@ impl Lender for Child {
 
     fn network(&self) -> Option<u64> {
         net_steps::share(&Net)
-    }
-
-    fn release(&self, handle: u64) {
-        release(handle);
     }
 }
 

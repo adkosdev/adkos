@@ -4,8 +4,8 @@
 
 #![forbid(unsafe_code)]
 
-use adkos_user::account_answers::Client;
 use adkos_user::account_desk::System;
+use adkos_user::client::Client;
 use adkos_user::{Error, channel, clock, release, send};
 
 use super::say;
