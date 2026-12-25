@@ -53,6 +53,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "the expiry of a lend, a moment on the clock",
     ),
     (
+        "libs/vault/src/account.rs",
+        "clock() < self.last.saturating_add(attempts::delay(self.failures))",
+        "the wait after wrong disk secrets, which a person sits out",
+    ),
+    (
         "kernel/src/process/ipc.rs",
         "call.user.clock() >= deadline",
         "a caller's own deadline for a blocking call",
