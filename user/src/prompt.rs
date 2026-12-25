@@ -1,14 +1,16 @@
-//! What the shell asks the person at the console: secrets, and whether to go
-//! on with a step that removes or replaces something.
+//! What the shell asks the person at the console: lines, secrets, and whether
+//! to go on with a step that removes or replaces something.
 //!
 //! Attack: `mutants user/src/prompt.rs`
 
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_console::MAX_LINE;
+use adkos_console::{Editor, MAX_LINE, printable};
 use adkos_crypto::Secret;
 use adkos_shell::Escaped;
 use adkos_shell::danger::{self, Care, Go, Level};
+use zeroize::Zeroize;
 
 use crate::Error;
 
@@ -21,6 +23,112 @@ pub trait Console: Write {
     /// empty one when it is not text.
     fn ask<'l>(&mut self, line: &'l mut [u8; MAX_LINE], shown: bool)
     -> Result<&'l str, fmt::Error>;
+}
+
+/// The most bytes of one line the console prints.
+pub const MAX_PRINTED: usize = 2 * MAX_LINE;
+
+/// The line the console is printing, held until it ends. It may hold a
+/// recovery key, a code or an item's text, so it is wiped then.
+#[expect(
+    missing_debug_implementations,
+    reason = "it may hold a secret, which is never printed"
+)]
+pub struct Printed {
+    line: Secret<[u8; MAX_PRINTED]>,
+    len: usize,
+    cut: bool,
+}
+
+impl Default for Printed {
+    fn default() -> Self {
+        Self {
+            line: Secret::unfilled(),
+            len: 0,
+            cut: false,
+        }
+    }
+}
+
+impl Printed {
+    /// Adds `text` and passes each line it ends to `print`. Any control
+    /// character other than the line's end, which could move the cursor or
+    /// clear the screen, is kept as `?`.
+    pub fn add(&mut self, text: &str, mut print: impl FnMut(&[u8]) -> fmt::Result) -> fmt::Result {
+        for character in text.chars() {
+            if character != '\n' {
+                self.push(printable(character));
+                continue;
+            }
+            let line = self.line.expose().get(..self.len).unwrap_or_default();
+            let printed = print(line);
+            self.line.expose_mut().zeroize();
+            self.len = 0;
+            self.cut = false;
+            printed?;
+        }
+        Ok(())
+    }
+
+    /// Adds `character`; from the first one that does not fit, the rest of
+    /// the line is cut.
+    fn push(&mut self, character: char) {
+        let mut buffer = [0; 4];
+        let bytes = character.encode_utf8(&mut buffer).as_bytes();
+        let end = self.len.saturating_add(bytes.len());
+        match self.line.expose_mut().get_mut(self.len..end) {
+            Some(slot) if !self.cut => {
+                slot.copy_from_slice(bytes);
+                self.len = end;
+            }
+            _ => self.cut = true,
+        }
+    }
+}
+
+/// The keys the person types, and the screen that shows them.
+pub trait Keys {
+    /// The next key; `None` once there are no more.
+    fn next(&mut self) -> Option<u8>;
+    fn echo(&mut self, bytes: &[u8]);
+}
+
+/// Waits for a line typed into `editor`, echoed when `shown`; `None` when the
+/// keys end first. A hidden line only moves the screen to the next row when
+/// it ends, and its echo is never kept.
+pub fn type_line(keys: &mut impl Keys, editor: &mut Editor, shown: bool) -> Option<()> {
+    let mut echo = Secret::new(Vec::with_capacity(4 * MAX_LINE));
+    loop {
+        let key = keys.next()?;
+        echo.expose_mut().clear();
+        let done = editor.key(key, &mut |bytes| {
+            if shown {
+                echo.expose_mut().extend_from_slice(bytes);
+            }
+        });
+        if shown {
+            keys.echo(echo.expose());
+        } else if done {
+            keys.echo(b"\n");
+        }
+        if done {
+            return Some(());
+        }
+    }
+}
+
+/// Reads a line into `line` as [`type_line`] does, with no history.
+pub fn read_line<'l>(
+    keys: &mut impl Keys,
+    line: &'l mut [u8; MAX_LINE],
+    shown: bool,
+) -> Option<&'l [u8]> {
+    let mut editor = Editor::new();
+    type_line(keys, &mut editor, shown)?;
+    let typed = editor.line();
+    let copied = line.get_mut(..typed.len())?;
+    copied.copy_from_slice(typed);
+    Some(copied)
 }
 
 /// Shows `prompt` and returns the secret typed after it, never echoed.

@@ -81,35 +81,15 @@ pub fn set_entry_roots(kernel_root: u64, user_root: u64) {
     }
 }
 
-/// Makes `stack_top` the kernel stack of the thread about to run user code on
-/// `cpu`, and points the word 8 bytes below its 16-byte aligned top at this
-/// CPU's header, so that `return_to_user!` leaves through this CPU's entry
-/// stack even if the thread last entered on another one.
-///
-/// # Safety
-///
-/// `stack_top` is zero or the stack top that `adkos_enter_user` saved for a
-/// thread that is not running, and interrupts are disabled.
-pub unsafe fn set_thread_top(cpu: usize, stack_top: u64) {
-    if stack_top == 0 {
-        return;
-    }
-    let header_word = (stack_top & !15).saturating_sub(8) as *mut u64;
-    // SAFETY: the caller passes a saved stack top, and `adkos_enter_user` reserved this word below it.
-    unsafe {
-        thread_top_slot(cpu).write(stack_top);
-        header_word.write(top(cpu));
-    }
-}
-
 /// On entry from user mode, when the interrupt frame whose code segment sits
 /// `$cs` bytes above `rsp` came from there: loads the kernel root if the
 /// header names one (moving to CR3 serializes, so nothing runs ahead with
 /// the user root), then copies every word between `rsp` and the header to
 /// the thread's kernel stack, 16 bytes below its aligned top (where
-/// `set_thread_top` keeps the header address for `return_to_user!`), zeroes
-/// them, since Meltdown can read the entry stack of every CPU, and switches
-/// to it. Keeps every register and changes only the flags.
+/// `Arch::set_kernel_stack` keeps the header address for
+/// `return_to_user!`), zeroes them, since Meltdown can read the entry stack
+/// of every CPU, and switches to it. Keeps every register and changes only
+/// the flags.
 macro_rules! enter_from_user {
     ($cs:literal) => {
         concat!(

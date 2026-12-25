@@ -10,7 +10,7 @@ use adkos_kernel::Use;
 use super::gdt::{USER_CODE, USER_DATA};
 use super::isolation;
 use super::layout::USER_END;
-use super::trampoline::{set_entry_roots, thread_top_slot};
+use super::trampoline::set_entry_roots;
 use super::{
     ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT, UNCACHED,
     USER, WRITABLE, WRITE_COMBINING, entry as table_entry, leaf, root_table, table,
@@ -117,20 +117,15 @@ global_asm!(
 );
 
 unsafe extern "sysv64" {
-    fn adkos_enter_user(saved: *mut u64, slot: *mut u64, entry: u64, stack: u64, argument: u64);
-    fn adkos_leave_user(saved: u64) -> !;
+    pub(super) fn adkos_enter_user(
+        saved: *mut u64,
+        slot: *mut u64,
+        entry: u64,
+        stack: u64,
+        argument: u64,
+    );
+    pub(super) fn adkos_leave_user(saved: u64) -> !;
     pub static adkos_syscall_stub: u8;
-}
-
-pub unsafe fn enter_user(saved: *mut u64, entry: u64, stack: u64, argument: u64) {
-    let slot = thread_top_slot(super::cpu());
-    // SAFETY: the caller keeps interrupts disabled, loads the process root and keeps `saved` alive until `leave_user`.
-    unsafe { adkos_enter_user(saved, slot, entry, stack, argument) }
-}
-
-pub unsafe fn leave_user(saved: u64) -> ! {
-    // SAFETY: the caller passes the stack saved by `enter_user` on this thread, which is still live below the user entry.
-    unsafe { adkos_leave_user(saved) }
 }
 
 /// The page tables of a process: `full` maps the whole kernel half too and

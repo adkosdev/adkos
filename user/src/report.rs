@@ -159,19 +159,19 @@ pub enum Fault {
 
 /// Adds `text` as a new record after the last one, without marks; see
 /// [`append_marked`].
-pub fn append(disk: &mut impl Disk, text: &[u8]) -> Result<(), Fault> {
+pub fn append(disk: &mut impl Disk, text: &[u8]) -> Result<u64, Fault> {
     append_marked(disk, text, None)
 }
 
-/// Adds `text` as a new record after the last one; on success it is on
-/// stable storage. The text and the zeroed sector after it are flushed
+/// Adds `text` as a new record after the last one and returns the sector it
+/// starts at; on success it is on stable storage. The text and the zeroed sector after it are flushed
 /// before the header is written, so a record cut short by a power loss is
 /// never found.
 pub fn append_marked(
     disk: &mut impl Disk,
     text: &[u8],
     marks: Option<&Marks>,
-) -> Result<(), Fault> {
+) -> Result<u64, Fault> {
     if text.len() > MAX_TEXT {
         return Err(Fault::TooLong);
     }
@@ -194,7 +194,8 @@ pub fn append_marked(
         copy_into(kept, &marks.to_bytes());
     }
     write_sector(disk, at, &header)?;
-    disk.flush().map_err(|_| Fault::Disk)
+    disk.flush().map_err(|_| Fault::Disk)?;
+    Ok(at)
 }
 
 /// `log` without the lines that the process `id` wrote to the console.

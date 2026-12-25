@@ -4,7 +4,7 @@ mod traits;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 
-pub use traits::{Cpu, EarlyConsole, Entropy, Paging, Timer};
+pub use traits::{Context, Cpu, EarlyConsole, Entropy, Paging, Timer};
 #[cfg(target_arch = "x86_64")]
 pub use x86_64::Arch;
 
@@ -14,12 +14,11 @@ pub use x86_64::layout;
 #[cfg(target_arch = "x86_64")]
 pub use x86_64::{
     AddressSpace, CHIPSET, Caching, IommuEngine, LARGE, MAX_CPUS, PAGE, Roots, barrier_costs,
-    claim_message, clear_frame, counter_rate, cpu_brand, driven_interrupt_controllers, enter_user,
-    flush_frame, initial_frame, inject, interrupt_controllers, keep_routing, kick, leave_user,
-    physical_window, port_in, port_out, processor, protections, route_legacy, set_kernel_stack,
-    set_root, speculation, speculation_left_open, start_clock, start_interrupt_remapping,
-    start_iommus, start_processors, start_stolen_time, start_timer, switch, take_interrupt,
-    write_frame,
+    claim_message, clear_frame, counter_rate, cpu_brand, driven_interrupt_controllers, flush_frame,
+    inject, interrupt_controllers, keep_routing, kick, physical_window, port_in, port_out,
+    processor, protections, route_legacy, set_root, speculation, speculation_left_open,
+    start_clock, start_interrupt_remapping, start_iommus, start_processors, start_stolen_time,
+    start_timer, take_interrupt, write_frame,
 };
 
 #[cfg(all(target_arch = "x86_64", kasan))]

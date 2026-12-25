@@ -182,6 +182,7 @@ counts in [Known debt](debt.md#known-debt).
 | Characters of a shell table column | `libs/shell/src/records/table.rs::MAX_WIDTH` | Not tested yet |
 | Bytes of one report record | `user/src/report.rs::MAX_TEXT` | Not tested yet |
 | Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | `libs/console/src/limits.rs::an_edited_line_stops_at_max_line` |
+| Bytes of a line the shell prints | `user/src/prompt.rs::MAX_PRINTED` | `user/src/prompt/tests.rs::a_printed_line_stops_at_max_printed` |
 | Keys typed while a program holds the console | `libs/console/src/ahead.rs::MAX_AHEAD` | `libs/console/src/limits.rs::keys_typed_ahead_stop_at_max_ahead` |
 | Columns of the console grid | `libs/console/src/lib.rs::MAX_COLUMNS` | `libs/console/src/limits.rs::the_grid_never_passes_max_columns_by_max_rows`, `libs/console/src/limits.rs::a_million_bytes_and_moves_stay_inside_the_grid` |
 | Rows of the console grid | `libs/console/src/lib.rs::MAX_ROWS` | `libs/console/src/limits.rs::the_grid_never_passes_max_columns_by_max_rows`, `libs/console/src/limits.rs::a_million_bytes_and_moves_stay_inside_the_grid` |

@@ -1708,6 +1708,14 @@ pub fn counter_is_genuine(response: &[u8]) -> Result<bool, u32> {
     index_is(response, &counter_public())
 }
 
+/// Whether the boot counter was never moved on since it was defined, so it
+/// holds no value, by an answer to [`read_counter_public`].
+pub fn counter_is_new(response: &[u8]) -> Result<bool, u32> {
+    let public = body(response)?.sized().ok_or(MALFORMED)?;
+    let attributes = public.get(6..).and_then(<[u8]>::first_chunk);
+    Ok(be::u32(*attributes.ok_or(MALFORMED)?) & WRITTEN == 0)
+}
+
 /// `TPM2_NV_ReadPublic` of the [`RELEASE`] index, which needs no auth value.
 #[must_use]
 pub fn read_release_public() -> Vec<u8> {

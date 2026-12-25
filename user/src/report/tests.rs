@@ -103,7 +103,7 @@ fn flushes_the_text_before_its_header() {
 fn refuses_a_report_that_does_not_fit() {
     let mut disk = Memory(vec![0; 4 * SECTOR]);
     assert_eq!(append(&mut disk, &[1; 3 * SECTOR + 1]), Err(Fault::Full));
-    assert_eq!(append(&mut disk, &[1; 3 * SECTOR]), Ok(()));
+    assert_eq!(append(&mut disk, &[1; 3 * SECTOR]), Ok(0));
     assert_eq!(append(&mut disk, b""), Err(Fault::Full));
     assert_eq!(
         append(&mut disk, &vec![0; MAX_TEXT + 1]),
