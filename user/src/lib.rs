@@ -16,6 +16,7 @@ pub mod account_steps;
 pub mod block;
 pub mod checks;
 pub mod driver;
+pub mod handles;
 pub mod headers;
 pub mod install;
 pub mod install_steps;

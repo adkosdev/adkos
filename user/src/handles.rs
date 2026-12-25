@@ -1,0 +1,178 @@
+//! Test mode's proof that this machine's kernel refuses a program that
+//! abuses its handles. `selftest` makes a channel and a page of shared
+//! memory of its own and then tries a handle it was never given, one it
+//! moved, one it closed and one that expired, more rights or time than a
+//! handle has, a handle on an object of another kind, and more handles or
+//! messages than its limits, each of which must fail with its own error. It
+//! touches no handle it was started with. Memory and program quotas are not
+//! covered: reaching them would take memory the rest of the machine needs.
+//!
+//! Attack: `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use adkos::{
+    CHANNEL_DEPTH, Error, NO_HANDLE, Shared, channel, close, deadline, duplicate, duplicate_until,
+    fill, receive, release, rights, send, share, sleep,
+};
+
+/// More handles than any program may hold.
+const MOST_TRIED: usize = 1 << 14;
+/// How long a handle lent for a moment lasts, in milliseconds, and how long
+/// to wait for the kernel to take it back, its 10 ms tick included.
+const MOMENT: u64 = 20;
+const PAST_MOMENT: u64 = 40;
+
+/// What the abuses are tried on: the two ends of a channel, which cannot be
+/// copied, and a page of memory, whose handle has every right.
+struct Own {
+    left: u64,
+    right: u64,
+    memory: u64,
+}
+
+/// Whether the kernel refused an abuse.
+type Refused = fn(&Own) -> bool;
+
+/// How the kernel did, as the report's `handles` proof: `failed:` names the
+/// first abuse it did not refuse as it should.
+#[must_use]
+pub fn proof() -> String {
+    let (Ok((left, right)), Ok(memory)) = (channel(), share(1)) else {
+        return String::from("untested: no channel or memory to try them on");
+    };
+    let own = Own {
+        left,
+        right,
+        memory,
+    };
+    let checks: [(&str, Refused); 8] = [
+        ("a forged handle", forged_is_refused),
+        ("a moved handle", moved_is_refused),
+        ("a closed handle", closed_is_refused),
+        ("an expired handle", expired_is_refused),
+        ("wider rights", rights_never_widen),
+        ("another kind of object", kinds_never_mix),
+        (
+            "more messages than a channel holds",
+            messages_stay_within_depth,
+        ),
+        ("more handles than the quota", handles_stay_within_quota),
+    ];
+    let failed = checks.into_iter().find(|(_, refused)| !refused(&own));
+    [left, right, memory].into_iter().for_each(release);
+    match failed {
+        Some((name, _)) => format!("failed: {name}"),
+        None => String::from(
+            "attack: forged, moved, closed and expired handles refused; rights and quota held",
+        ),
+    }
+}
+
+/// Whether the kernel answers that the program does not hold `handle`.
+fn is_gone(handle: u64) -> bool {
+    fill(handle, 0, b"gone") == Err(Error::BadHandle)
+}
+
+/// Whether `refused` holds for a copy of `handle` with only `rights`, which
+/// is still there to close afterwards.
+fn with(handle: u64, rights: u64, refused: impl Fn(u64) -> bool) -> bool {
+    duplicate(handle, rights).is_ok_and(|copy| {
+        let refused = refused(copy);
+        close(copy) == Ok(0) && refused
+    })
+}
+
+/// Handles past any the program holds, and one of its own with a bit set
+/// that a kernel which cut the number short would not see.
+fn forged_is_refused(own: &Own) -> bool {
+    let cut = [16, 31, 32, 63].map(|bit| own.memory | 1 << bit);
+    cut.into_iter()
+        .chain([MOST_TRIED as u64, NO_HANDLE, u64::MAX])
+        .all(is_gone)
+}
+
+/// A handle sent through a channel belongs to who receives it; here that is
+/// this program, under the number the kernel gives it on arrival. One
+/// without the right to move stays.
+fn moved_is_refused(own: &Own) -> bool {
+    let stays = with(own.memory, rights::WRITE, |kept| {
+        send(own.left, b"stays", Some(kept)) == Err(Error::AccessDenied)
+    });
+    let Ok(moved) = duplicate(own.memory, rights::WRITE | rights::TRANSFER) else {
+        return false;
+    };
+    let sent = send(own.left, b"moved", Some(moved)) == Ok(5);
+    let gone = is_gone(moved);
+    let arrived = match receive(own.right, &mut [0; 8]) {
+        Ok((5, Some(arrived))) => close(arrived) == Ok(0),
+        _ => false,
+    };
+    stays && sent && gone && arrived
+}
+
+fn closed_is_refused(own: &Own) -> bool {
+    duplicate(own.memory, rights::WRITE).is_ok_and(|handle| {
+        close(handle) == Ok(0) && is_gone(handle) && close(handle) == Err(Error::BadHandle)
+    })
+}
+
+/// A copy of a handle that expires, asked to last forever, ends with it.
+fn expired_is_refused(own: &Own) -> bool {
+    let lent = rights::WRITE | rights::DUPLICATE;
+    let Ok(brief) = duplicate_until(own.memory, lent, deadline(MOMENT)) else {
+        return false;
+    };
+    let copy = duplicate(brief, rights::WRITE);
+    sleep(PAST_MOMENT);
+    is_gone(brief) && copy.map_or_else(|error| error == Error::BadHandle, is_gone)
+}
+
+fn rights_never_widen(own: &Own) -> bool {
+    let denied = Err(Error::AccessDenied);
+    let reader = with(own.memory, rights::READ | rights::DUPLICATE, |handle| {
+        fill(handle, 0, b"denied") == denied && duplicate(handle, rights::ALL) == denied
+    });
+    let writer = with(own.memory, rights::WRITE, |handle| {
+        duplicate(handle, rights::WRITE) == denied
+            && Shared::map(handle).err() == Some(Error::AccessDenied)
+    });
+    reader && writer && duplicate(own.left, rights::WRITE) == denied
+}
+
+/// A channel is no memory, and memory no channel.
+fn kinds_never_mix(own: &Own) -> bool {
+    fill(own.left, 0, b"mixed") == Err(Error::WrongObject)
+        && send(own.memory, b"mixed", None) == Err(Error::WrongObject)
+}
+
+/// The channel takes its depth and no more, and takes one again once one is
+/// received.
+fn messages_stay_within_depth(own: &Own) -> bool {
+    let take_all = || {
+        (0..=CHANNEL_DEPTH)
+            .take_while(|_| send(own.left, b"fill", None) == Ok(4))
+            .count()
+    };
+    let filled =
+        take_all() == CHANNEL_DEPTH && send(own.left, b"over", None) == Err(Error::WouldBlock);
+    let room = receive(own.right, &mut [0; 8]) == Ok((4, None)) && take_all() == 1;
+    while receive(own.right, &mut [0; 8]).is_ok() {}
+    filled && room
+}
+
+/// Copies of a handle end in [`Error::NoMemory`], and closing one makes room
+/// for one.
+fn handles_stay_within_quota(own: &Own) -> bool {
+    let copy = || duplicate(own.memory, rights::WRITE);
+    let full = Err(Error::NoMemory);
+    let copies: Vec<u64> = (0..MOST_TRIED).map_while(|_| copy().ok()).collect();
+    let held = copy() == full;
+    let room = copies
+        .last()
+        .is_some_and(|&last| close(last) == Ok(0) && copy() == Ok(last) && copy() == full);
+    copies.into_iter().for_each(release);
+    held && room
+}

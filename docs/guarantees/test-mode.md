@@ -54,6 +54,11 @@ Part of the [guarantees](../guarantees.md).
   back altered data; signatures are not covered:
   `user/src/vectors.rs::every_known_answer_and_the_sealed_volume_hold`,
   `scenario shows_every_check_in_selftest`.
+- Test mode shows the kernel refusing a program that abuses its handles:
+  forged, moved, closed and expired ones, wider rights, another kind of
+  object, and more messages or handles than its limits; the memory and
+  program quotas are not tried:
+  `scenario shows_every_check_in_selftest`.
 - Apart from the `no-iommu` install mode ([Install modes](install-modes.md)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its
