@@ -18,11 +18,14 @@ Part of the [guarantees](../guarantees.md).
   `libs/vault/src/header/tests.rs::a_header_is_read_back_and_proved_only_by_its_key`,
   `scenario boots_the_install_image`.
 - A TPM that may be a chip of its own seals a new disk in `strict` only
-  once its endorsement key's certificate chains to a manufacturer's CA,
-  checked with proved code; `no-iommu` and `unproven-tpm` seal with a
-  warning that says why the TPM is unproven:
+  once its endorsement key's certificate chains, checked with proved code,
+  to the CA of a TPM built into the processor; `no-iommu` and
+  `unproven-tpm` take any manufacturer's, and seal with a warning that
+  says why the TPM is unproven when none proves it:
   `user/src/tpm.rs::strict_seals_only_with_a_proven_certificate`,
   `user/src/tpm.rs::the_modes_besides_strict_seal_with_a_warning_without_a_proven_certificate`,
+  `user/src/tpm.rs::strict_takes_only_a_tpm_built_into_the_processor`,
+  `libs/tpm/src/manufacturers/tests.rs::only_intels_on_die_root_is_a_processors`,
   `scenario keeps_users_encrypted_with_a_tpm`,
   `scenario refuses_a_tpm_chip_without_its_certificate`,
   `scenario boots_the_install_image`.
