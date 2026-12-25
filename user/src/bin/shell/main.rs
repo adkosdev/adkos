@@ -21,8 +21,7 @@ use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
-use adkos_shell::Escaped;
-use adkos_shell::danger::{self, Care, Go, Level};
+use adkos_shell::danger::Care;
 use adkos_shell::files::{self, Place};
 use adkos_shell::grammar;
 use adkos_shell::help;
@@ -30,10 +29,11 @@ use adkos_shell::steps::{Failed, LARGEST, answer, deliver, on_file};
 use adkos_shell::system::{self, Query};
 use adkos_shell::users;
 use adkos_shell::{
-    Account, Command, Echo, Host, Install, InstallMode, Launch, Names, Peer, Request, Verb,
-    account, checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
+    Command, Echo, Host, Install, InstallMode, Launch, Names, Peer, Verb, account,
+    checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
 };
-use adkos_user::account_line::{ItemStep, call_for, is_item, item_step, replaces};
+use adkos_user::account_steps::{Unlocked, Users};
+use adkos_user::prompt::{self, Console as _, confirmed};
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
     clock, duplicate, file, input, load, protocol, query, receive, release, rights, screen, send,
@@ -62,17 +62,6 @@ const UNLISTED: &str = "the install service did not list the disks";
 const PAGES_PER_MIB: u64 = 256;
 const SECTOR: u64 = adkos_protocols::block::SECTOR as u64;
 
-/// A buffer for a line typed at a secret prompt, wiped when dropped.
-fn secret_line() -> Secret<[u8; LINE]> {
-    Secret::unfilled()
-}
-
-/// A buffer for a reply that may carry a secret (a recovery key, a code or
-/// an item's text), wiped when dropped.
-fn wiped_reply() -> Secret<[u8; MAX_MESSAGE]> {
-    Secret::unfilled()
-}
-
 struct Console {
     ahead: Secret<Ahead>,
     line: [u8; 2 * LINE],
@@ -96,14 +85,19 @@ impl Write for Console {
     }
 }
 
-impl Console {
-    /// Drops the keys already typed, so that a confirmation reads only what
-    /// is typed after it is asked.
+impl prompt::Console for Console {
     fn drop_pending(&mut self) -> Result<(), Error> {
         self.ahead.expose_mut().zeroize();
         input::drop_pending(INPUT)
     }
 
+    fn ask<'l>(&mut self, line: &'l mut [u8; LINE], shown: bool) -> Result<&'l str, fmt::Error> {
+        let typed = read_line(self, line, shown).ok_or(fmt::Error)?;
+        Ok(core::str::from_utf8(typed).unwrap_or_default().trim())
+    }
+}
+
+impl Console {
     /// Adds `character` to the line; from the first one that does not fit,
     /// the rest of the line is cut.
     fn push(&mut self, character: char) {
@@ -238,7 +232,7 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
         request.disk
     )?;
     let mut typed = [0; LINE];
-    let confirmation = ask_line(console, &mut typed, true)?;
+    let confirmation = console.ask(&mut typed, true)?;
     match ask_install(request, Some(confirmation), console) {
         Ok(()) => writeln!(console, "installed on {}", request.disk),
         Err(fault) => install_fault(fault, console),
@@ -335,7 +329,7 @@ fn ask_install(
 /// Without the keys nothing else could stop it, so losing them does.
 fn run(
     launched: &Launch<'_>,
-    unlocked: &Unlocked,
+    unlocked: &Unlocked<Accounts>,
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
@@ -555,7 +549,7 @@ fn account_item(
         ),
         _ => return Err(denied),
     };
-    let mut buffer = wiped_reply();
+    let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
     let (reply, mut slot) = (buffer.expose_mut(), 0);
     let sent = if let FileRequest::Get(get) = request {
         let got = accounts::call::<accounts::GetResponse<'_>>(session, &call, reply, &mut slot)
@@ -789,316 +783,6 @@ fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
     }
 }
 
-/// The one account unlocked at the console, with the session `users`
-/// answered for it: its items are reached through that handle alone.
-#[derive(Default)]
-struct Unlocked {
-    unlocked: Option<(String, u64)>,
-}
-
-impl Unlocked {
-    /// The session handle of account `name`, if it is the one unlocked.
-    fn of(&self, name: &str) -> Option<u64> {
-        self.unlocked
-            .as_ref()
-            .filter(|(unlocked, _)| unlocked == name)
-            .map(|&(_, handle)| handle)
-    }
-
-    /// The session handle of the account a `/user/<name>/<item>` grant names,
-    /// if it is the one unlocked.
-    fn of_grant(&self, grant: Option<&str>) -> Option<u64> {
-        let rest = grant?.strip_prefix("/user/")?;
-        let (name, _) = rest.split_once('/')?;
-        self.of(name)
-    }
-
-    /// Makes `handle` the session of account `name`, ending the previous one,
-    /// which locks that account.
-    fn start(&mut self, name: &str, handle: u64) {
-        self.end();
-        self.unlocked = Some((String::from(name), handle));
-    }
-
-    /// Ends the session, if any, and answers whether there was one for `name`.
-    fn end_for(&mut self, name: &str) -> bool {
-        let found = self.of(name).is_some();
-        if found {
-            self.end();
-        }
-        found
-    }
-
-    /// Ends the session, if any, and clears the screen and the display's
-    /// grid, so that nothing shown while the account was open, a recovery
-    /// key among it, is left on the screen or in memory.
-    fn end(&mut self) {
-        if let Some((_, handle)) = self.unlocked.take() {
-            release(handle);
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a display that takes no text cannot be cleared, and the session is closed already"
-            )]
-            let _ = screen::text(SCREEN, b"\x1b[2J\x1b[H");
-        }
-    }
-}
-
-/// Whether the person confirms removing the account `name` for good, by
-/// typing its name back; `--dry` only shows it, and `--force` does not
-/// skip the question.
-fn removal_confirmed(name: &str, care: Care, console: &mut Console) -> Result<bool, fmt::Error> {
-    if danger::decide(Level::Irreversible, care) == Go::Dry {
-        writeln!(console, "user {}", Escaped(name))?;
-        writeln!(console, "--dry: nothing changed")?;
-        return Ok(false);
-    }
-    if console.drop_pending().is_err() {
-        writeln!(
-            console,
-            "error: the keys typed before could not be dropped; nothing changed"
-        )?;
-        return Ok(false);
-    }
-    writeln!(
-        console,
-        "removing {} cannot be undone; type its name to go on:",
-        Escaped(name)
-    )?;
-    let mut line = [0; LINE];
-    let typed = ask_line(console, &mut line, true)? == name;
-    if !typed {
-        writeln!(console, "nothing changed")?;
-    }
-    Ok(typed)
-}
-
-/// Whether a line on an item goes ahead on the account's session `channel`,
-/// as [`item_step`] and the person decide.
-fn item_allowed(
-    request: &Request<'_>,
-    channel: u64,
-    reply: &mut [u8; MAX_MESSAGE],
-    console: &mut Console,
-) -> Result<bool, fmt::Error> {
-    if !replaces(request.action) {
-        return Ok(true);
-    }
-    let get = accounts::Request::Get(accounts::GetRequest::default().with_item(Text(request.item)));
-    let mut slot = 0;
-    let found =
-        accounts::call::<accounts::GetResponse<'_>>(channel, &get, reply, &mut slot).map(|_| ());
-    reply.zeroize();
-    match item_step(request.action, found) {
-        ItemStep::Ahead => Ok(true),
-        ItemStep::Ask(question) => {
-            writeln!(console, "/user/{}/{}", request.name, Escaped(request.item))?;
-            confirmed(question, console)
-        }
-        ItemStep::Refuse(fault) => {
-            refused(fault, console)?;
-            Ok(false)
-        }
-    }
-}
-
-fn user(
-    request: &Request<'_>,
-    care: Care,
-    session: &mut Unlocked,
-    reply: &mut [u8; MAX_MESSAGE],
-    console: &mut Console,
-) -> fmt::Result {
-    let name = request.name;
-    if request.action == Account::Remove && !removal_confirmed(name, care, console)? {
-        return Ok(());
-    }
-    let channel = if is_item(request.action) {
-        match session.of(name) {
-            Some(handle) => handle,
-            None => return writeln!(console, "error: locked"),
-        }
-    } else {
-        USERS
-    };
-    if !item_allowed(request, channel, reply, console)? {
-        return Ok(());
-    }
-    let (mut old, mut new, mut again) = (secret_line(), secret_line(), secret_line());
-    let old = match request.action {
-        Account::Unlock => ask_secret(console, format_args!("password for {name}:"), &mut old)?,
-        Account::RenewRecovery => ask_secret(
-            console,
-            format_args!("to replace the recovery key of {name}, their password:"),
-            &mut old,
-        )?,
-        Account::Password => {
-            ask_secret(console, format_args!("old password for {name}:"), &mut old)?
-        }
-        Account::Recover => {
-            ask_secret(console, format_args!("recovery key for {name}:"), &mut old)?
-        }
-        Account::Create => ask_secret(
-            console,
-            format_args!("to create {name}, the disk password or recovery code:"),
-            &mut old,
-        )?,
-        Account::Remove => ask_secret(
-            console,
-            format_args!(
-                "to remove {name}, their password, or the disk password or recovery code:"
-            ),
-            &mut old,
-        )?,
-        _ => "",
-    };
-    let new = match request.action {
-        Account::Password | Account::Recover => {
-            let asked = format_args!("new password for {name}:");
-            match ask_new(console, asked, &mut new, &mut again)? {
-                Some(new) => new,
-                None => return writeln!(console, "error: passwords differ"),
-            }
-        }
-        _ => "",
-    };
-    let Some(call) = call_for(request, old, new) else {
-        return if session.end_for(name) {
-            writeln!(console, "locked {name}")
-        } else {
-            writeln!(console, "error: locked")
-        };
-    };
-    match answer_account(request, &call, channel, session, reply, console) {
-        Ok(written) => written,
-        Err(accounts::Fault::Failed(accounts::Failure::FirstUnlock)) => {
-            first_unlock(name, old, session, reply, console)
-        }
-        Err(fault) => refused(fault, console),
-    }
-}
-
-/// The first unlock of an account the owner created: `code` is the one-use
-/// code typed at the password prompt. The user sets their own password and
-/// alone sees the account's recovery key.
-fn first_unlock(
-    name: &str,
-    code: &str,
-    session: &mut Unlocked,
-    reply: &mut [u8; MAX_MESSAGE],
-    console: &mut Console,
-) -> fmt::Result {
-    let (mut new, mut again) = (secret_line(), secret_line());
-    let asked = format_args!("first unlock: your own password for {name}:");
-    let Some(password) = ask_new(console, asked, &mut new, &mut again)? else {
-        return writeln!(console, "error: passwords differ");
-    };
-    let call = accounts::Request::Claim(
-        accounts::ClaimRequest::default()
-            .with_name(Text(name))
-            .with_code(Text(code))
-            .with_password(Text(password)),
-    );
-    let mut slot = 0;
-    match accounts::call::<accounts::ClaimResponse<'_>>(USERS, &call, reply, &mut slot) {
-        Ok(claimed) => {
-            session.start(name, claimed.session.raw());
-            writeln!(
-                console,
-                "unlocked {name}\nrecovery key {}",
-                claimed.recovery.0
-            )
-        }
-        Err(fault) => refused(fault, console),
-    }
-}
-
-/// Sends `call` on `channel` and shows its answer. An unlock starts the
-/// account's session, and removing the unlocked account ends it.
-fn answer_account(
-    request: &Request<'_>,
-    call: &accounts::Request<'_>,
-    channel: u64,
-    session: &mut Unlocked,
-    reply: &mut [u8; MAX_MESSAGE],
-    console: &mut Console,
-) -> Result<fmt::Result, accounts::Fault> {
-    let (name, item) = (request.name, request.item);
-    let mut slot = 0;
-    let shown = match request.action {
-        Account::Create => {
-            let created =
-                accounts::call::<accounts::CreateResponse<'_>>(channel, call, reply, &mut slot)?;
-            writeln!(
-                console,
-                "created {name}: at their first unlock they type this code, then their own password\nfirst unlock code {}",
-                created.code.0
-            )
-        }
-        Account::Unlock | Account::Recover => {
-            let unlocked =
-                accounts::call::<accounts::UnlockResponse>(channel, call, reply, &mut slot)?;
-            session.start(name, unlocked.session.raw());
-            if request.action == Account::Unlock {
-                writeln!(console, "unlocked {name}")
-            } else {
-                writeln!(console, "recovered {name}")
-            }
-        }
-        Account::Get => {
-            let got = accounts::call::<accounts::GetResponse<'_>>(channel, call, reply, &mut slot)?;
-            core::str::from_utf8(got.data.0)
-                .unwrap_or("<binary>")
-                .lines()
-                .try_for_each(|line| writeln!(console, "{line}"))
-        }
-        Account::RenewRecovery => {
-            let renewed = accounts::call::<accounts::RenewRecoveryResponse<'_>>(
-                channel, call, reply, &mut slot,
-            )?;
-            writeln!(
-                console,
-                "new recovery key for {name}, the old one no longer works\nrecovery key {}",
-                renewed.recovery.0
-            )
-        }
-        Account::Set | Account::Keep => {
-            let set = accounts::call::<accounts::SetResponse>(channel, call, reply, &mut slot)?;
-            writeln!(console, "stored {item} sealed={}", set.sealed)
-        }
-        action => {
-            accounts::call::<accounts::PasswordResponse>(channel, call, reply, &mut slot)?;
-            match action {
-                Account::Remove => {
-                    session.end_for(name);
-                    writeln!(console, "removed {name}")
-                }
-                Account::Erase => writeln!(console, "erased {item}"),
-                _ => writeln!(console, "password changed for {name}"),
-            }
-        }
-    };
-    Ok(shown)
-}
-
-/// Prints why `users` refused a request. A field past its maximum does not
-/// encode, so `BadCall` from the channel means a value was too long.
-fn refused(fault: accounts::Fault, console: &mut Console) -> fmt::Result {
-    match fault {
-        accounts::Fault::Failed(failure) => {
-            writeln!(console, "error: {}", accounts::reason(failure))
-        }
-        accounts::Fault::Status(code) => writeln!(
-            console,
-            "error: the users service answered status {code:#x}"
-        ),
-        accounts::Fault::Channel(Error::BadCall) => writeln!(console, "error: too long"),
-        accounts::Fault::Channel(_) => {
-            writeln!(console, "error: the users service could not be reached")
-        }
-    }
-}
-
 /// Says that this is test mode and waits until `selftest` has shown every
 /// check and saved its report, or has stopped.
 fn wait_for_selftest(console: &mut Console) -> fmt::Result {
@@ -1115,183 +799,52 @@ fn wait_for_selftest(console: &mut Console) -> fmt::Result {
     Ok(())
 }
 
-/// Asks `users` what the encrypted disk needs, and has the person set it up
-/// or open it, until it is open or cannot be.
-fn open_disk(console: &mut Console) -> fmt::Result {
-    let mut reply = [0; MAX_MESSAGE];
-    let closed = loop {
-        let mut slot = 0;
-        let request = accounts::Request::Disk(accounts::DiskRequest::default());
-        let state =
-            accounts::call::<accounts::DiskResponse>(USERS, &request, &mut reply, &mut slot);
-        match state.map(|answer| answer.state) {
-            Ok(accounts::Disk::New) => set_up_disk(console)?,
-            Ok(accounts::Disk::Locked) => start_disk(console)?,
-            Err(fault) => break refused(fault, console),
-            Ok(_) => return Ok(()),
-        }
-    };
-    closed.and_then(|()| writeln!(console, "the disk stays closed"))
-}
-
-/// Shows `prompt` and returns the secret typed after it. The shell never
-/// echoes what is typed at a prompt.
-fn ask_secret<'l>(
-    console: &mut Console,
-    prompt: fmt::Arguments<'_>,
-    line: &'l mut Secret<[u8; LINE]>,
-) -> Result<&'l str, fmt::Error> {
-    writeln!(console, "{prompt}")?;
-    ask_line(console, line.expose_mut(), false)
-}
-
-/// Asks for a new password twice, so that a typing mistake cannot lock the
-/// person out. `None` when the two differ.
-fn ask_new<'l>(
-    console: &mut Console,
-    prompt: fmt::Arguments<'_>,
-    new: &'l mut Secret<[u8; LINE]>,
-    again: &mut Secret<[u8; LINE]>,
-) -> Result<Option<&'l str>, fmt::Error> {
-    let new = ask_secret(console, prompt, new)?;
-    let again = ask_secret(console, format_args!("type it again:"), again)?;
-    Ok((new == again).then_some(new))
-}
-
-/// Asks `question` once the keys typed before it are dropped, and whether
-/// the person typed yes.
-fn confirmed(question: &str, console: &mut Console) -> Result<bool, fmt::Error> {
-    if console.drop_pending().is_err() {
-        writeln!(
-            console,
-            "error: the keys typed before could not be dropped; nothing changed"
-        )?;
-        return Ok(false);
-    }
-    writeln!(console, "{question}? type yes")?;
-    let mut line = [0; LINE];
-    let yes = danger::confirms(ask_line(console, &mut line, true)?);
-    if !yes {
-        writeln!(console, "nothing changed")?;
-    }
-    Ok(yes)
-}
-
-/// A line typed by the person, trimmed; an empty one when it is not text.
-fn ask_line<'l>(
-    console: &mut Console,
-    line: &'l mut [u8; LINE],
-    shown: bool,
-) -> Result<&'l str, fmt::Error> {
-    let typed = read_line(console, line, shown).ok_or(fmt::Error)?;
-    Ok(core::str::from_utf8(typed).unwrap_or_default().trim())
-}
-
-/// Sets up a new disk with its first user, whose password also opens the
-/// disk, with the TPM: one secret, the same on every machine.
-fn set_up_disk(console: &mut Console) -> fmt::Result {
-    writeln!(console, "new disk: type the first user's name")?;
-    let mut name = [0; LINE];
-    let name = ask_line(console, &mut name, true)?;
-    if name.is_empty() {
-        return writeln!(console, "error: type a name");
-    }
-    let (mut password, mut again) = (secret_line(), secret_line());
-    let asked = format_args!("password for {name}, which also opens the disk:");
-    let Some(password) = ask_new(console, asked, &mut password, &mut again)? else {
-        return writeln!(console, "error: passwords differ");
-    };
-    let request = accounts::Request::Setup(
-        accounts::SetupRequest::default()
-            .with_name(Text(name))
-            .with_password(Text(password)),
-    );
-    let mut buffer = wiped_reply();
-    let (reply, mut slot) = (buffer.expose_mut(), 0);
-    match accounts::call::<accounts::SetupResponse<'_>>(USERS, &request, reply, &mut slot) {
-        Ok(set) => {
-            if set.account.0.is_empty() {
-                writeln!(console, "error: {name} not created")?;
-            } else {
-                writeln!(console, "created {name}\nrecovery key {}", set.account.0)?;
-            }
-            writeln!(console, "disk recovery code: {}", set.recovery.0)
-        }
-        Err(fault) => refused(fault, console),
-    }
-}
-
-/// Opens the locked disk with its password, a server's secret or the
-/// recovery code.
-fn start_disk(console: &mut Console) -> fmt::Result {
-    let asked = format_args!("disk locked: type its password or recovery code");
-    let mut line = secret_line();
-    let secret = ask_secret(console, asked, &mut line)?;
-    let request =
-        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text(secret)));
-    let mut buffer = wiped_reply();
-    let (reply, mut slot) = (buffer.expose_mut(), 0);
-    match accounts::call::<accounts::StartResponse>(USERS, &request, reply, &mut slot) {
-        Ok(_) => writeln!(console, "disk open"),
-        Err(accounts::Fault::Failed(accounts::Failure::Reseal)) => reseal_disk(console),
-        Err(fault) => refused(fault, console),
-    }
-}
-
-/// Opens a disk whose TPM no longer releases its secret with the recovery
-/// code and seals it to this machine again, with a new disk password.
-fn reseal_disk(console: &mut Console) -> fmt::Result {
-    let mut code = secret_line();
-    let code = ask_secret(
-        console,
-        format_args!(
-            "tpm changed: type the disk recovery code; each user then needs their recovery key"
-        ),
-        &mut code,
-    )?;
-    let (mut password, mut again) = (secret_line(), secret_line());
-    let asked = format_args!("new disk password:");
-    let Some(password) = ask_new(console, asked, &mut password, &mut again)? else {
-        return writeln!(console, "error: passwords differ");
-    };
-    if password.is_empty() {
-        return writeln!(console, "error: type a password");
-    }
-    let request = accounts::Request::Reseal(
-        accounts::ResealRequest::default()
-            .with_code(Text(code))
-            .with_password(Text(password)),
-    );
-    let mut buffer = wiped_reply();
-    let (reply, mut slot) = (buffer.expose_mut(), 0);
-    match accounts::call::<accounts::ResealResponse<'_>>(USERS, &request, reply, &mut slot) {
-        Ok(_) => writeln!(console, "disk open and sealed again"),
-        Err(fault) => refused(fault, console),
-    }
-}
-
 /// Runs `line` when it is on an account, in the grammar or the first
 /// spelling, which ends with a note of the line to type instead.
 fn on_account(
     line: &str,
-    session: &mut Unlocked,
+    session: &mut Unlocked<Accounts>,
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> Option<fmt::Result> {
     match users::ask(line) {
-        Some(Ok(asked)) => return Some(user(&asked.request, asked.care, session, reply, console)),
+        Some(Ok(asked)) => return Some(session.user(&asked.request, asked.care, reply, console)),
         Some(Err(refused)) => return Some(writeln!(console, "error: {refused}")),
         None => {}
     }
     Some(match account(line)? {
-        Ok(request) => user(&request, Care::default(), session, reply, console).and_then(|()| {
-            match users::old_form(line) {
+        Ok(request) => session
+            .user(&request, Care::default(), reply, console)
+            .and_then(|()| match users::old_form(line) {
                 Some(instead) => writeln!(console, "{instead}"),
                 None => Ok(()),
-            }
-        }),
+            }),
         Err(error) => not_followed(error, "/user/", console),
     })
+}
+
+/// The channel to the users service.
+struct Accounts;
+
+impl Users for Accounts {
+    fn call<'b, T: wire::Wire<'b>>(
+        &self,
+        session: Option<u64>,
+        request: &accounts::Request<'_>,
+        reply: &'b mut [u8; MAX_MESSAGE],
+        slot: &'b mut u64,
+    ) -> Result<T, accounts::Fault> {
+        accounts::call(session.unwrap_or(USERS), request, reply, slot)
+    }
+
+    fn end(&self, session: u64) {
+        release(session);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a display that takes no text cannot be cleared, and the session is closed already"
+        )]
+        let _ = screen::text(SCREEN, b"\x1b[2J\x1b[H");
+    }
 }
 
 /// The `help` a line asks for. A `help` line that does not follow the
@@ -1306,7 +859,7 @@ fn help_of(line: &str) -> Option<Result<help::Help, help::Refused>> {
 fn execute(
     line: &str,
     here: &mut Place,
-    session: &mut Unlocked,
+    session: &mut Unlocked<Accounts>,
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
@@ -1472,7 +1025,7 @@ fn main(mode: u64) -> u64 {
         screen: true,
     };
     let start = match mode {
-        0 => then_wiped(|| open_disk(&mut console)),
+        0 => then_wiped(|| Unlocked::new(Accounts).open_disk(&mut console)),
         1 => wait_for_selftest(&mut console),
         _ => Ok(()),
     };
@@ -1483,7 +1036,7 @@ fn main(mode: u64) -> u64 {
         return 1;
     }
     let mut reply = [0; MAX_MESSAGE];
-    let mut session = Unlocked::default();
+    let mut session = Unlocked::new(Accounts);
     let mut here = Place::root();
     let mut editor = Editor::new();
     let mut line = [0; LINE];

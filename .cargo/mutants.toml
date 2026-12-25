@@ -51,6 +51,8 @@ examine_globs = [
     "user/src/seal.rs",
     "libs/wire/src/lib.rs",
     "user/src/account_line.rs",
+    "user/src/account_steps.rs",
+    "user/src/prompt.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
 ]

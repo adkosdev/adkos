@@ -1,0 +1,580 @@
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use adkos_wire::{Bytes, Handle};
+
+use super::*;
+use crate::prompt::Person;
+
+const LEVEL: u32 = accounts::SINCE;
+
+/// Writes an answer over the call, as the service does, or fails.
+type Answer = Box<dyn Fn(&mut [u8], &mut [u64]) -> Result<(usize, usize), Fault>>;
+
+fn encoded<'a, T: Wire<'a>>(
+    value: &T,
+    bytes: &mut [u8],
+    handles: &mut [u64],
+) -> Result<(usize, usize), Fault> {
+    adkos_wire::encode(value, LEVEL, bytes, handles).map_err(|_| Fault::Channel(Error::BadCall))
+}
+
+fn answer<T: for<'a> Wire<'a> + 'static>(value: T) -> Answer {
+    Box::new(move |bytes, handles| encoded(&value, bytes, handles))
+}
+
+fn failed(failure: Failure) -> Answer {
+    Box::new(move |_, _| Err(Fault::Failed(failure)))
+}
+
+/// A users service that gives `answers` one after the other, and what it was
+/// asked.
+#[derive(Default)]
+struct Scripted {
+    answers: RefCell<VecDeque<Answer>>,
+    /// Each call: the session it came on, if any, and the request.
+    calls: RefCell<Vec<(Option<u64>, String)>>,
+    ended: RefCell<Vec<u64>>,
+}
+
+impl Users for &Scripted {
+    fn call<'b, T: Wire<'b>>(
+        &self,
+        session: Option<u64>,
+        request: &accounts::Request<'_>,
+        reply: &'b mut [u8; MAX_MESSAGE],
+        slot: &'b mut u64,
+    ) -> Result<T, Fault> {
+        let asked = (session, format!("{request:?}"));
+        self.calls.borrow_mut().push(asked);
+        let next = self.answers.borrow_mut().pop_front();
+        let mut handles = [0; 1];
+        let (bytes, count) = next.expect("no more answers")(reply, &mut handles)?;
+        *slot = handles[0];
+        let slot: &'b u64 = slot;
+        let handles = &core::slice::from_ref(slot)[..count];
+        Ok(adkos_wire::decode(&reply[..bytes], handles, LEVEL).unwrap())
+    }
+
+    fn end(&self, session: u64) {
+        self.ended.borrow_mut().push(session);
+    }
+}
+
+fn scripted(answers: impl IntoIterator<Item = Answer>) -> Scripted {
+    Scripted {
+        answers: RefCell::new(answers.into_iter().collect()),
+        ..Scripted::default()
+    }
+}
+
+const ANA: Request<'static> = Request {
+    action: Account::Unlock,
+    name: "ana",
+    item: "notes",
+    text: "words",
+};
+
+/// What a person who types `typed` at the prompts sees after `request`.
+fn run(unlocked: &mut Unlocked<&Scripted>, request: Request<'_>, typed: &[&str]) -> Person {
+    let mut person = Person::typing(typed);
+    let reply = &mut [0; MAX_MESSAGE];
+    unlocked
+        .user(&request, Care::default(), reply, &mut person)
+        .unwrap();
+    assert!(person.is_done(), "a line was not asked for");
+    person
+}
+
+/// `action` on ana's account or on their item.
+fn on_ana(unlocked: &mut Unlocked<&Scripted>, action: Account, typed: &[&str]) -> Person {
+    run(unlocked, Request { action, ..ANA }, typed)
+}
+
+fn session(handle: u64) -> Answer {
+    answer(accounts::UnlockResponse::default().with_session(Handle::new(handle)))
+}
+
+/// Ana's account unlocked, with 7 as its session.
+fn opened(users: &Scripted) -> Unlocked<&Scripted> {
+    users.answers.borrow_mut().push_front(session(7));
+    let mut unlocked = Unlocked::new(users);
+    let person = on_ana(&mut unlocked, Account::Unlock, &["pass"]);
+    assert_eq!(person.seen, "password for ana:\nunlocked ana\n");
+    assert_eq!(person.shown, [false]);
+    assert_eq!(unlocked.of("ana"), Some(7));
+    users.calls.borrow_mut().clear();
+    unlocked
+}
+
+/// The call `action` on ana makes, with the secrets `old` and `new`.
+fn call(session: Option<u64>, action: Account, old: &str, new: &str) -> (Option<u64>, String) {
+    let request = Request { action, ..ANA };
+    let call = call_for(&request, old, new).unwrap();
+    (session, format!("{call:?}"))
+}
+
+fn done() -> Answer {
+    answer(accounts::PasswordResponse::default())
+}
+
+fn got() -> Answer {
+    Box::new(|bytes, handles| {
+        let got = accounts::GetResponse::default().with_data(Bytes(b"one\ntwo"));
+        encoded(&got, bytes, handles)
+    })
+}
+
+#[test]
+fn each_action_asks_for_its_secrets_and_says_what_was_done() {
+    let code = "first unlock code 1234";
+    for (action, given, typed, new, seen) in [
+        (
+            Account::Create,
+            Box::new(|bytes: &mut [u8], handles: &mut [u64]| {
+                let created = accounts::CreateResponse::default().with_code(Text("1234"));
+                encoded(&created, bytes, handles)
+            }) as Answer,
+            &["disk"][..],
+            "",
+            format!(
+                "to create ana, the disk password or recovery code:\ncreated ana: at their first unlock they type this code, then their own password\n{code}\n"
+            ),
+        ),
+        (
+            Account::RenewRecovery,
+            Box::new(|bytes: &mut [u8], handles: &mut [u64]| {
+                let renewed = accounts::RenewRecoveryResponse::default().with_recovery(Text("key"));
+                encoded(&renewed, bytes, handles)
+            }) as Answer,
+            &["pass"],
+            "",
+            "to replace the recovery key of ana, their password:\nnew recovery key for ana, the old one no longer works\nrecovery key key\n".into(),
+        ),
+        (
+            Account::Password,
+            done(),
+            &["old", "fresh", "fresh"],
+            "fresh",
+            "old password for ana:\nnew password for ana:\ntype it again:\npassword changed for ana\n".into(),
+        ),
+        (
+            Account::Recover,
+            session(9),
+            &["key", "fresh", "fresh"],
+            "fresh",
+            "recovery key for ana:\nnew password for ana:\ntype it again:\nrecovered ana\n".into(),
+        ),
+    ] {
+        let users = scripted([given]);
+        let mut unlocked = Unlocked::new(&users);
+        let person = on_ana(&mut unlocked, action, typed);
+        assert_eq!(person.seen, seen, "{action:?}");
+        assert!(person.shown.iter().all(|&shown| !shown), "{action:?}");
+        assert_eq!(
+            *users.calls.borrow(),
+            [call(None, action, typed[0], new)],
+            "{action:?}"
+        );
+        let opens = (action == Account::Recover).then_some(9);
+        assert_eq!(unlocked.of("ana"), opens, "{action:?}");
+    }
+}
+
+#[test]
+fn new_passwords_that_differ_ask_nothing_of_the_service() {
+    for action in [Account::Password, Account::Recover] {
+        let users = scripted([]);
+        let person = on_ana(
+            &mut Unlocked::new(&users),
+            action,
+            &["old", "fresh", "frosh"],
+        );
+        assert!(person.seen.ends_with("error: passwords differ\n"));
+        assert!(users.calls.borrow().is_empty());
+    }
+}
+
+#[test]
+fn an_item_is_reached_only_through_its_own_unlocked_account() {
+    let items = [Account::Get, Account::Set, Account::Keep, Account::Erase];
+    let users = scripted([]);
+    for action in items {
+        let person = on_ana(&mut Unlocked::new(&users), action, &[]);
+        assert_eq!(person.seen, "error: locked\n", "{action:?}");
+    }
+    let mut unlocked = opened(&users);
+    for action in items {
+        let bobs = Request {
+            action,
+            name: "bob",
+            ..ANA
+        };
+        let person = run(&mut unlocked, bobs, &[]);
+        assert_eq!(person.seen, "error: locked\n", "{action:?}");
+    }
+    assert!(users.calls.borrow().is_empty());
+
+    users.answers.borrow_mut().push_back(got());
+    let person = on_ana(&mut unlocked, Account::Get, &[]);
+    assert_eq!(person.seen, "one\ntwo\n");
+    assert_eq!(*users.calls.borrow(), [call(Some(7), Account::Get, "", "")]);
+}
+
+#[test]
+fn an_item_that_exists_changes_only_after_a_yes() {
+    let stored = || answer(accounts::SetResponse::default().with_sealed(16));
+    for (action, question, last, said) in [
+        (
+            Account::Set,
+            "replace it",
+            stored(),
+            "stored notes sealed=16\n",
+        ),
+        (
+            Account::Keep,
+            "replace it",
+            stored(),
+            "stored notes sealed=16\n",
+        ),
+        (Account::Erase, "remove it", done(), "erased notes\n"),
+    ] {
+        let users = scripted([]);
+        let mut unlocked = opened(&users);
+        users.answers.borrow_mut().extend([got(), got(), last]);
+        let asked = format!("/user/ana/notes\n{question}? type yes\n");
+        let look = call(Some(7), Account::Get, "", "");
+
+        let person = on_ana(&mut unlocked, action, &["no"]);
+        assert_eq!(person.seen, format!("{asked}nothing changed\n"));
+        assert_eq!(
+            users.calls.borrow().as_slice(),
+            core::slice::from_ref(&look),
+            "{action:?}"
+        );
+
+        let person = on_ana(&mut unlocked, action, &["yes"]);
+        assert_eq!(person.seen, format!("{asked}{said}"));
+        let does = call(Some(7), action, "", "");
+        assert_eq!(*users.calls.borrow(), [look.clone(), look, does]);
+    }
+}
+
+#[test]
+fn a_new_item_is_stored_without_a_question_and_a_missing_one_is_not_erased() {
+    let users = scripted([]);
+    let mut unlocked = opened(&users);
+    let stored = answer(accounts::SetResponse::default().with_sealed(16));
+    users.answers.borrow_mut().extend([
+        failed(Failure::NotFound),
+        stored,
+        failed(Failure::NotFound),
+    ]);
+    let person = on_ana(&mut unlocked, Account::Set, &[]);
+    assert_eq!(person.seen, "stored notes sealed=16\n");
+    let person = on_ana(&mut unlocked, Account::Erase, &[]);
+    assert_eq!(person.seen, "error: not found\n");
+    assert_eq!(users.calls.borrow().len(), 3);
+}
+
+#[test]
+fn one_account_at_a_time_is_unlocked() {
+    let users = scripted([session(8)]);
+    let mut unlocked = opened(&users);
+    let bob = Request { name: "bob", ..ANA };
+    run(&mut unlocked, bob, &["pass"]);
+    assert_eq!(*users.ended.borrow(), [7]);
+    assert_eq!((unlocked.of("ana"), unlocked.of("bob")), (None, Some(8)));
+    for (grant, session) in [
+        (Some("/user/bob/notes"), Some(8)),
+        (Some("/user/ana/notes"), None),
+        (Some("/user/bob"), None),
+        (Some("/bob/notes"), None),
+        (None, None),
+    ] {
+        assert_eq!(unlocked.of_grant(grant), session, "{grant:?}");
+    }
+
+    let person = on_ana(&mut unlocked, Account::Lock, &[]);
+    assert_eq!(person.seen, "error: locked\n");
+    assert_eq!(*users.ended.borrow(), [7]);
+    let lock = Request {
+        action: Account::Lock,
+        ..bob
+    };
+    assert_eq!(run(&mut unlocked, lock, &[]).seen, "locked bob\n");
+    assert_eq!(*users.ended.borrow(), [7, 8]);
+    assert_eq!(unlocked.of("bob"), None);
+}
+
+#[test]
+fn a_refused_unlock_keeps_the_account_that_was_open() {
+    let users = scripted([failed(Failure::WrongPassword)]);
+    let mut unlocked = opened(&users);
+    let bob = Request { name: "bob", ..ANA };
+    let person = run(&mut unlocked, bob, &["guess"]);
+    assert_eq!(person.seen, "password for bob:\nerror: wrong password\n");
+    assert_eq!(unlocked.of("ana"), Some(7));
+    assert!(users.ended.borrow().is_empty());
+}
+
+#[test]
+fn an_account_is_removed_after_its_name_and_a_proof() {
+    let users = scripted([failed(Failure::WrongPassword), done()]);
+    let mut unlocked = opened(&users);
+    let person = on_ana(&mut unlocked, Account::Remove, &["yes"]);
+    assert!(person.seen.ends_with("nothing changed\n"));
+    assert!(users.calls.borrow().is_empty());
+
+    let person = on_ana(&mut unlocked, Account::Remove, &["ana", "guess"]);
+    assert!(person.seen.ends_with("error: wrong password\n"));
+    assert_eq!(person.shown, [true, false]);
+    assert_eq!(unlocked.of("ana"), Some(7));
+
+    let person = on_ana(&mut unlocked, Account::Remove, &["ana", "pass"]);
+    assert!(person.seen.ends_with("removed ana\n"));
+    assert_eq!(unlocked.of("ana"), None);
+    assert_eq!(*users.ended.borrow(), [7]);
+}
+
+#[test]
+fn removing_another_account_keeps_the_one_that_is_open() {
+    let users = scripted([done()]);
+    let mut unlocked = opened(&users);
+    let bob = Request {
+        action: Account::Remove,
+        name: "bob",
+        ..ANA
+    };
+    let person = run(&mut unlocked, bob, &["bob", "pass"]);
+    assert!(person.seen.ends_with("removed bob\n"));
+    assert_eq!(unlocked.of("ana"), Some(7));
+    assert!(users.ended.borrow().is_empty());
+}
+
+#[test]
+fn a_dry_removal_asks_nothing() {
+    let users = scripted([]);
+    let request = Request {
+        action: Account::Remove,
+        ..ANA
+    };
+    let dry = Care {
+        dry: true,
+        ..Care::default()
+    };
+    let mut person = Person::default();
+    Unlocked::new(&users)
+        .user(&request, dry, &mut [0; MAX_MESSAGE], &mut person)
+        .unwrap();
+    assert_eq!(person.seen, "user ana\n--dry: nothing changed\n");
+    assert!(users.calls.borrow().is_empty());
+}
+
+#[test]
+fn an_item_read_before_the_question_is_wiped() {
+    let users = scripted([]);
+    let mut unlocked = opened(&users);
+    users.answers.borrow_mut().push_back(got());
+    let request = Request {
+        action: Account::Set,
+        ..ANA
+    };
+    let mut reply = [0; MAX_MESSAGE];
+    let mut person = Person::typing(&["no"]);
+    unlocked
+        .user(&request, Care::default(), &mut reply, &mut person)
+        .unwrap();
+    assert_eq!(reply, [0; MAX_MESSAGE]);
+}
+
+fn claimed() -> Answer {
+    Box::new(|bytes, handles| {
+        let claimed = accounts::ClaimResponse::default()
+            .with_recovery(Text("key"))
+            .with_session(Handle::new(5));
+        encoded(&claimed, bytes, handles)
+    })
+}
+
+#[test]
+fn a_first_unlock_takes_the_code_and_a_password_of_their_own() {
+    let first = || failed(Failure::FirstUnlock);
+    let users = scripted([first(), first(), claimed()]);
+    let mut unlocked = Unlocked::new(&users);
+    let person = on_ana(&mut unlocked, Account::Unlock, &["1234", "mine", "nine"]);
+    assert!(person.seen.ends_with("error: passwords differ\n"));
+    assert_eq!(unlocked.of("ana"), None);
+
+    let person = on_ana(&mut unlocked, Account::Unlock, &["1234", "mine", "mine"]);
+    assert_eq!(
+        person.seen,
+        "password for ana:\nfirst unlock: your own password for ana:\ntype it again:\nunlocked ana\nrecovery key key\n"
+    );
+    assert_eq!(person.shown, [false; 3]);
+    assert_eq!(unlocked.of("ana"), Some(5));
+    let claim = accounts::Request::Claim(
+        accounts::ClaimRequest::default()
+            .with_name(Text("ana"))
+            .with_code(Text("1234"))
+            .with_password(Text("mine")),
+    );
+    let calls = users.calls.borrow();
+    assert_eq!(calls.last(), Some(&(None, format!("{claim:?}"))));
+}
+
+#[test]
+fn a_first_unlock_locks_the_account_that_was_open() {
+    let users = scripted([failed(Failure::FirstUnlock), claimed()]);
+    let mut unlocked = opened(&users);
+    let bob = Request { name: "bob", ..ANA };
+    run(&mut unlocked, bob, &["1234", "mine", "mine"]);
+    assert_eq!(*users.ended.borrow(), [7]);
+    assert_eq!((unlocked.of("ana"), unlocked.of("bob")), (None, Some(5)));
+}
+
+fn disk(state: accounts::Disk) -> Answer {
+    answer(accounts::DiskResponse::default().with_state(state))
+}
+
+/// What a person who types `typed` sees while the disk is opened.
+fn open(users: &Scripted, typed: &[&str]) -> Person {
+    let mut person = Person::typing(typed);
+    Unlocked::new(users).open_disk(&mut person).unwrap();
+    assert!(person.is_done(), "a line was not asked for");
+    person
+}
+
+#[test]
+fn a_disk_asks_until_it_is_open() {
+    let users = scripted([
+        disk(accounts::Disk::Locked),
+        failed(Failure::WrongPassword),
+        disk(accounts::Disk::Locked),
+        answer(accounts::StartResponse::default()),
+        disk(accounts::Disk::Open),
+    ]);
+    let person = open(&users, &["guess", "right"]);
+    let asked = "disk locked: type its password or recovery code\n";
+    assert_eq!(
+        person.seen,
+        format!("{asked}error: wrong password\n{asked}disk open\n")
+    );
+    assert_eq!(person.shown, [false, false]);
+    let start =
+        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text("right")));
+    assert_eq!(users.calls.borrow()[3], (None, format!("{start:?}")));
+}
+
+#[test]
+fn a_disk_the_service_cannot_open_stays_closed() {
+    let users = scripted([failed(Failure::Unavailable)]);
+    assert_eq!(
+        open(&users, &[]).seen,
+        "error: unavailable\nthe disk stays closed\n"
+    );
+}
+
+fn set_up(account: &'static str) -> Answer {
+    Box::new(move |bytes, handles| {
+        let set = accounts::SetupResponse::default()
+            .with_recovery(Text("code"))
+            .with_account(Text(account));
+        encoded(&set, bytes, handles)
+    })
+}
+
+#[test]
+fn a_new_disk_is_set_up_with_its_first_user() {
+    for (account, said) in [
+        ("key", "created ana\nrecovery key key\n"),
+        ("", "error: ana not created\n"),
+    ] {
+        let users = scripted([
+            disk(accounts::Disk::New),
+            disk(accounts::Disk::New),
+            disk(accounts::Disk::New),
+            set_up(account),
+            disk(accounts::Disk::Open),
+        ]);
+        let person = open(&users, &["", "ana", "pass", "pess", "ana", "pass", "pass"]);
+        let name = "new disk: type the first user's name\n";
+        let twice = "password for ana, which also opens the disk:\ntype it again:\n";
+        assert_eq!(
+            person.seen,
+            format!(
+                "{name}error: type a name\n{name}{twice}error: passwords differ\n{name}{twice}{said}disk recovery code: code\n"
+            )
+        );
+        assert_eq!(person.shown, [true, true, false, false, true, false, false]);
+        let setup = accounts::Request::Setup(
+            accounts::SetupRequest::default()
+                .with_name(Text("ana"))
+                .with_password(Text("pass")),
+        );
+        assert_eq!(users.calls.borrow()[3], (None, format!("{setup:?}")));
+    }
+}
+
+#[test]
+fn a_changed_tpm_takes_the_recovery_code_and_a_new_password() {
+    let locked = || disk(accounts::Disk::Locked);
+    let reseal = || failed(Failure::Reseal);
+    let resealed = answer_resealed();
+    let users = scripted([
+        locked(),
+        reseal(),
+        locked(),
+        reseal(),
+        locked(),
+        reseal(),
+        resealed,
+        disk(accounts::Disk::Open),
+    ]);
+    let typed = [
+        "pass", "code", "", "", "pass", "code", "new", "now", "pass", "code", "new", "new",
+    ];
+    let person = open(&users, &typed);
+    let asked = "disk locked: type its password or recovery code\ntpm changed: type the disk recovery code; each user then needs their recovery key\nnew disk password:\ntype it again:\n";
+    assert_eq!(
+        person.seen,
+        format!(
+            "{asked}error: type a password\n{asked}error: passwords differ\n{asked}disk open and sealed again\n"
+        )
+    );
+    assert_eq!(person.shown, [false; 12]);
+    let seals = accounts::Request::Reseal(
+        accounts::ResealRequest::default()
+            .with_code(Text("code"))
+            .with_password(Text("new")),
+    );
+    assert_eq!(users.calls.borrow()[6], (None, format!("{seals:?}")));
+}
+
+fn answer_resealed() -> Answer {
+    Box::new(|bytes, handles| encoded(&accounts::ResealResponse::default(), bytes, handles))
+}
+
+#[test]
+fn a_refusal_says_why() {
+    for (fault, seen) in [
+        (Fault::Failed(Failure::Tampered), "error: tampered\n"),
+        (
+            Fault::Status(0x12),
+            "error: the users service answered status 0x12\n",
+        ),
+        (Fault::Channel(Error::BadCall), "error: too long\n"),
+        (
+            Fault::Channel(Error::NoMemory),
+            "error: the users service could not be reached\n",
+        ),
+    ] {
+        let mut person = Person::default();
+        refused(fault, &mut person).unwrap();
+        assert_eq!(person.seen, seen);
+    }
+}
