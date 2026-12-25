@@ -134,7 +134,10 @@ the key list version, then the floor, each a big-endian `u64`.
   the index at the held values, and with the UEFI variables cleared the
   release before the update still gets past the loader, but the updated
   release never runs an account while the index lags it, and says why on
-  every boot. The first open of the update that `files` serves records its
+  every boot; when record 13 holds a release above the values the index
+  was last proved to hold, it also warns (`users warning release index
+  lags the release seen: check the TPM's bus`), as it does after a raise
+  when the next read of the index fails. The first open of the update that `files` serves records its
   values in the header, even when the index cannot be read
   ([record 13](volume.md#sealing-to-the-tpm)), so the release before it
   opens the disk but gets no machine secret either
@@ -182,8 +185,10 @@ sealed from now on, as far as the TPM allows:
    HMAC, which only the TPM can make. While gap 2 is open, an attacker who
    unseals the machine secret can still build a disk header whose seal pins a
    primary of their own, and answer for it. Saying that no counter exists
-   gains such a device nothing: every volume is encrypted, so `files` never
-   mounts a plain one.
+   opens nothing, as every volume is encrypted, but when the owner seals the
+   disk again with the recovery code, the volume takes a new counter's value
+   that once, whatever the age of the copy on the disk (see
+   [Known debt](debt.md)).
 
 A device already on the bus when the disk is first set up, placed by someone
 who had the machine before it was installed, can still answer for the TPM
@@ -256,13 +261,24 @@ closes in item 11 in two steps:
    ACPI is taken as inside the processor, as AMD's firmware TPMs are,
    though no specification ties that start to them. Intel's firmware TPMs
    from the 11th generation on carry their certificate, under Intel's
-   on-die CA. Older ones, with no certificate in the TPM, are left out of
-   the `strict` mode until the chipset can show that the TPM is Intel's
-   own ([debt](debt.md)); the `unproven-tpm` mode, for machines with an
+   on-die CA, through a CA each processor holds that `users` does not read
+   yet; older ones hold no certificate in the TPM. Both are left out of
+   the `strict` mode until that chain is read, or the chipset can show
+   that the TPM is Intel's own ([debt](debt.md)); the `unproven-tpm` mode, for machines with an
    IOMMU, and the `no-iommu` mode, for those without, give what security
    they can: they seal with them and say the TPM is unproven
    ([modes](installer.md#modes)). A TPM that may be a chip and refuses to
    make the EK is refused too, so that refusing it cannot skip the check.
+   `strict` also refuses a chip of its own whose certificate chains to its
+   maker's CA (`users tpm refused chip=maybe reason=separate chip`): its
+   chain must reach a CA of a TPM built into the processor
+   (`adkos_tpm::manufacturers::PROCESSOR_CAS`, Intel's on-die root, which
+   no chain reaches yet, so `strict` takes no Intel firmware TPM today;
+   see [debt](debt.md)), since
+   a device on a chip's bus can block every raise of the release index
+   ([debt](debt.md)). `no-iommu` and `unproven-tpm` take such a chip, and
+   the test mode report says `ek-chain=separate chip`
+   (`adkos_user::tpm::endorsement_proof`).
 
 ## Order of work
 

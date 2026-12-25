@@ -332,7 +332,8 @@ impl Service {
         self.disk = disk;
         self.machine = machine;
         self.raise_pending();
-        if core::mem::take(&mut self.release_lags) {
+        let lags = core::mem::take(&mut self.release_lags);
+        if lags {
             self.machine = Err(NOT_RAISED);
         }
         match self.machine {
@@ -341,6 +342,9 @@ impl Service {
                 if self.tpm.is_some() { "yes" } else { "no" }
             )),
             Err(failure) => say(format_args!("users unavailable reason={failure}")),
+        }
+        if let (true, Disk::Open(header)) = (lags, &self.disk) {
+            release::warn_of_failed_raises(header);
         }
         if let Some(key) = self.prepare_signing_key() {
             self.stage_enrolment(&key);
@@ -574,7 +578,10 @@ impl Service {
             .finish(&first, partition, key.expose())
             .ok_or("too large")?;
         let epoch = match (&mut self.tpm, &self.pinned) {
-            (Some(tpm), Some(pinned)) => tpm.create_counter(pinned)?.0,
+            (Some(tpm), Some(pinned)) => {
+                tpm.define_counter()?;
+                tpm.advance(pinned)?
+            }
             (Some(_), None) => return Err("counter unreadable"),
             (None, _) => 0,
         };
