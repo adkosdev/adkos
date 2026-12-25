@@ -18,7 +18,6 @@ use super::secret::seal_slots;
 use super::{Failure, Machine, RaisedHeader, Storage, VolumeDesk, sealing};
 use crate::account_desk::System;
 use crate::chip::{Chip, MachineSecret};
-use crate::refusal::NOT_HELD;
 
 /// The loader enforced values below those the release index holds, which
 /// it refuses unless a device on the TPM bus forged its unauthenticated
@@ -55,10 +54,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let format = adkos_tpm::unpin(&sealed).ok_or("tampered")?.format;
         let read = tpm
             .writer_release(&sealed, writer)
-            .or_else(|failure| match failure {
-                NOT_HELD => Err(failure),
-                _ => tpm.writer_release(&sealed, writer),
-            })
+            .or_else(|_| tpm.writer_release(&sealed, writer))
             .and_then(|index| {
                 Ok((
                     index,

@@ -53,6 +53,8 @@ pub(super) struct Disk {
     key: RefCell<Vec<u8>>,
     /// It cannot store a header it is given.
     pub(super) worn: Cell<bool>,
+    /// The headers it stored after the setup's.
+    pub(super) stored: Cell<u32>,
     /// The power goes once it stored the first copy of a header.
     pub(super) cut: Cell<bool>,
     /// It closed its channel, so nothing answers it.
@@ -148,6 +150,7 @@ impl Disk {
                     _ => (second, first),
                 };
                 to.clone_from(&stored);
+                self.stored.set(self.stored.get().checked_add(1).unwrap());
                 if !self.cut.get() {
                     *other = stored;
                 }

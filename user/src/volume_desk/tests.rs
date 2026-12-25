@@ -112,6 +112,7 @@ fn a_disk_set_up_opens_with_its_password_on_every_boot() {
     assert!(world.told("users ok tpm=yes"));
     assert!(world.chip.borrow().capped);
 
+    assert_eq!(world.disk.stored.get(), 0);
     for _ in 0..2 {
         let counted = world.chip.borrow().counter;
         let mut desk = world.boot();
@@ -127,6 +128,7 @@ fn a_disk_set_up_opens_with_its_password_on_every_boot() {
         assert!(world.chip.borrow().capped);
         assert!(world.disk.holds_no_memory());
         assert!(world.told("users secure boot key"));
+        assert_eq!(world.disk.stored.get(), 1, "only the release seen");
     }
 }
 
@@ -765,12 +767,16 @@ fn the_counter_of_another_disk_is_adopted_with_its_tpm() {
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn an_older_release_leaves_the_lockout_as_it_is() {
-    let (world, _) = ready();
+    let world = World::default();
+    world.chip.borrow_mut().lockout = Some([9; SECRET]);
+    setup(&mut world.boot(), "ana", PASSWORD).unwrap();
     assert_eq!(opens(&world, PASSWORD), Ok(()));
     world.chip.borrow_mut().lockout = None;
     world.kernel.enforced.set(Some((3, 4)));
+    let stored = world.disk.stored.get();
     assert_eq!(opens(&world, PASSWORD), Err(NEWER_SEEN));
     assert_eq!(world.chip.borrow().lockout, None);
+    assert_eq!(world.disk.stored.get(), stored);
 }
 
 #[test]
