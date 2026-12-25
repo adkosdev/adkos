@@ -408,6 +408,7 @@ fn an_account_too_many_is_not_recovered() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "asks for 4 TiB, which Miri does not refuse")]
 fn a_secret_not_tried_for_want_of_memory_is_no_attempt() {
     let system = fake();
     let mut office = Office::open(&system);
