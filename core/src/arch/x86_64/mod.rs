@@ -51,7 +51,7 @@ pub use speculation::{
 };
 pub use steal::start as start_stolen_time;
 pub use tsc::rate as counter_rate;
-pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, set_root};
+pub use user::{LARGE, PAGE};
 
 /// `x86_64`, the architecture the kernel is built for: the type that
 /// implements the traits of [`crate::arch`] it has so far.
