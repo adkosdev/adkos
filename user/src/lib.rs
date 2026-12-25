@@ -11,6 +11,7 @@ extern crate alloc;
 pub use adkos::*;
 
 pub mod account;
+pub mod account_desk;
 pub mod account_line;
 pub mod account_steps;
 pub mod block;
