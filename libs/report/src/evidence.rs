@@ -138,6 +138,9 @@ pub fn interrupts(after: &str, process: &str) -> Option<&'static str> {
     Some(match seen {
         "yes" => "attack: an interrupt forged by the USB stick was blocked by the IOMMU",
         "untested" => NOT_FORGED,
+        "elsewhere" => {
+            "untested: the USB stick forged an interrupt, but another address was logged as blocked"
+        }
         _ => "untested: the USB stick forged an interrupt, but no block of it was logged",
     })
 }

@@ -339,14 +339,18 @@ serves the stick `forge` (`adkos_user::driver::FORGE`) on the same channel.
 The driver asks the stick for the first 4 bytes of its device descriptor and
 has the controller write them into that range, at an address that names an
 entry the kernel's interrupt remapping table does not have, so the IOMMU
-blocks it and no CPU sees it. The driver then reads the IOMMU's log, where the
-kernel gives every blocked interrupt the address `0xfee00000`, and says
+blocks it and no CPU sees it. An AMD IOMMU takes the entry from the bytes the
+stick sends, so a stick that lies about its descriptor reaches at most the
+interrupts its own controller already has. The driver then reads the IOMMU's log, where the
+kernel gives every blocked interrupt the address `0xfee00000`, tries up to three
+times while nothing is logged, and says
 `xhci iommu blocked-interrupt=` with `yes`, `no` (nothing logged),
 `elsewhere` (another address logged) or `untested` (it could not clear the
 log first, or the CPU is not x86-64).
 
 The `interrupts` proof of the second report is `attack:` on `yes` and
-`untested:` on `no` and `elsewhere`, never `failed:`, because an IOMMU may
+`untested:` on `no`, on `elsewhere` and when the driver says nothing within 5
+seconds, never `failed:`, because an IOMMU may
 block without a log entry that names the controller: QEMU's Intel IOMMU logs
 the forged interrupt under source `ffff`. It stays `read:` when nothing was
 forged: in the first report, when the driver said `untested`, when nothing is
@@ -366,7 +370,7 @@ log until the kernel says it restarted that process and the driver says
 whether it serves a zone, 60 seconds at most, then opens the zone anew and looks
 for the header of the first report where it was written, and adds a second
 report, the same but for the `restart` and `interrupts` proofs, `xhci-restart-ms` and the lines
-the log got from the crash on. `restart` is `attack:` when the driver crashed
+the log got from the forged interrupt on. `restart` is `attack:` when the driver crashed
 once and came back, that header was there and no other process was killed
 meanwhile, `failed:` with what went wrong otherwise, and `untested:` when the
 log shows no crash (`adkos_report::crash`). The first report says that a later

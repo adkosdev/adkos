@@ -14,10 +14,11 @@
 //! first controller that has one, and says whether it did. It writes the
 //! summary to the console between `adkos_report::BEGIN` and `END`, then
 //! tells the shell, which waits for it in test mode.
-//! Between the two it has the USB driver that serves the stick crash
-//! (`adkos_user::driver::CRASH`), once its IOMMU was seen to block its stray
-//! DMA, and adds a second report that says whether the kernel brought it
-//! back; the first stays when it did not.
+//! Between the two, once the IOMMU of the USB driver that serves the stick
+//! was seen to block its stray DMA, it has that driver forge an interrupt
+//! (`adkos_user::driver::FORGE`) and then crash (`CRASH`), and adds a second
+//! report that says whether the IOMMU blocked the interrupt and the kernel
+//! brought the driver back; the first stays when it did not.
 //!
 //! Attack: pending LF-9, test programs leave the release image
 #![no_std]
@@ -64,8 +65,9 @@ const MOST: u64 = 60_000;
 /// kernel keeps 256 KiB, and a driver's start takes a few.
 const FOLLOWED: usize = 192 * 1024;
 /// The longest `selftest` waits for the driver to forge an interrupt: more
-/// than the second its request may take and the wait for the IOMMU's log.
-const FORGE_WAIT: u64 = 3000;
+/// than three times the second its request may take and the wait for the
+/// IOMMU's log.
+const FORGE_WAIT: u64 = 5000;
 /// How often the log is read for what the driver does.
 const RETURN_POLL: u64 = 10;
 const GREEN: &str = "\x1b[32m";
