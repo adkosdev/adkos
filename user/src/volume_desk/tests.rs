@@ -144,7 +144,7 @@ fn a_setup_that_is_refused_can_be_tried_again() {
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_setup_the_tpm_fails_leaves_no_volume() {
-    for call in ["random", "proved_primary", "seal", "create_counter"] {
+    for call in ["random", "proved_primary", "seal", "define_counter"] {
         let world = World::default();
         world.fail(call, "gone");
         let mut desk = world.boot();
@@ -457,6 +457,21 @@ fn a_counter_that_is_gone_is_made_again_only_by_a_reseal() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_reseal_cut_before_the_new_counter_moved_is_done_again() {
+    let (world, recovery) = ready();
+    index_at(&world, (4, 5));
+    world.kernel.enforced.set(Some((4, 5)));
+    world.chip.borrow_mut().counter = None;
+    world.fail("advance", "cut");
+    assert_eq!(resealed(&world, &recovery).err(), Some("cut"));
+    assert_eq!(world.chip.borrow().counter, Some(0));
+    world.mend();
+    assert!(resealed(&world, &recovery).is_ok());
+    assert_eq!(start(&mut world.boot(), PASSWORD), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_failure_the_tpm_may_get_over_leaves_the_disk_locked() {
     let (world, _) = ready();
     let mut desk = world.boot();
@@ -547,7 +562,7 @@ fn a_reseal_on_the_same_tpm_keeps_the_index_and_its_key() {
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_busy_tpm_fails_a_reseal_and_loses_nothing() {
-    for call in ["writer_release", "seal"] {
+    for call in ["writer_release", "seal", "epoch"] {
         let (world, recovery) = ready();
         let kept = world.chip.borrow().index.clone();
         let counted = world.chip.borrow().counter;

@@ -990,15 +990,17 @@ impl Tpm {
         })
     }
 
-    /// Defines the boot counter if it is missing and moves it on once, so
-    /// it holds a value; answers that value and whether it was missing.
-    fn create_counter(&mut self, pinned: &Pinned) -> Result<(u64, bool), Failure> {
-        let was_missing = match adkos_tpm::done(&self.call(&adkos_tpm::define_counter())?) {
-            Ok(()) => true,
-            Err(adkos_tpm::DEFINED) => false,
-            Err(_) => return Err("counter refused"),
-        };
-        Ok((self.advance(pinned)?, was_missing))
+    /// Defines the boot counter if it is missing; whether it holds no value
+    /// yet, as when it was missing or the power went before it was moved on.
+    fn define_counter(&mut self) -> Result<bool, Failure> {
+        match adkos_tpm::done(&self.call(&adkos_tpm::define_counter())?) {
+            Ok(()) => Ok(true),
+            Err(adkos_tpm::DEFINED) => {
+                let public = self.call(&adkos_tpm::read_counter_public())?;
+                adkos_tpm::counter_is_new(&public).map_err(|_| "counter unreadable")
+            }
+            Err(_) => Err("counter refused"),
+        }
     }
 
     /// Refuses an index that someone else defined in place of the counter.
@@ -1158,8 +1160,8 @@ impl Chip for Tpm {
         Self::raise_release(self, key, auth, values, true)
     }
 
-    fn create_counter(&mut self, pinned: &Pinned) -> Result<(u64, bool), Failure> {
-        Self::create_counter(self, pinned)
+    fn define_counter(&mut self) -> Result<bool, Failure> {
+        Self::define_counter(self)
     }
 
     fn epoch(&mut self, pinned: &Pinned) -> Result<u64, Failure> {

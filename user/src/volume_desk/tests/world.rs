@@ -323,7 +323,10 @@ pub(super) struct ChipState {
     pub(super) enrolled: Option<u8>,
     /// The release index: its writer and values.
     pub(super) index: Option<(Vec<u8>, (u64, u64))>,
+    /// The boot counter, once defined; 0 until it is first moved on.
     pub(super) counter: Option<u64>,
+    /// The highest value a counter of this TPM had, which a new one exceeds.
+    highest: u64,
     pub(super) lockout: Option<[u8; SECRET]>,
     /// The calls that fail, by name, and what they answer.
     pub(super) broken: Vec<(&'static str, Failure)>,
@@ -341,6 +344,7 @@ impl Default for ChipState {
             enrolled: None,
             index: None,
             counter: None,
+            highest: 40,
             lockout: None,
             broken: Vec::new(),
         }
@@ -585,23 +589,31 @@ impl Chip for &Chips {
         Ok(())
     }
 
-    fn create_counter(&mut self, pinned: &Pinned) -> Result<(u64, bool), Failure> {
-        self.borrow().works("create_counter")?;
-        let missing = self.borrow().counter.is_none();
-        self.borrow_mut().counter.get_or_insert(40);
-        Ok((self.advance(pinned)?, missing))
+    fn define_counter(&mut self) -> Result<bool, Failure> {
+        self.borrow().works("define_counter")?;
+        Ok(*self.borrow_mut().counter.get_or_insert(0) == 0)
     }
 
     fn epoch(&mut self, pinned: &Pinned) -> Result<u64, Failure> {
         self.borrow().works("epoch")?;
-        self.borrow().counted(pinned)
+        match self.borrow().counted(pinned)? {
+            0 => Err("counter unreadable"),
+            counted => Ok(counted),
+        }
     }
 
     fn advance(&mut self, pinned: &Pinned) -> Result<u64, Failure> {
         self.borrow().works("advance")?;
-        let moved = self.borrow().counted(pinned)?.checked_add(1);
-        self.borrow_mut().counter = moved;
-        moved.ok_or("counter refused")
+        let counted = self.borrow().counted(pinned)?;
+        let mut chip = self.borrow_mut();
+        let moved = match counted {
+            0 => chip.highest.checked_add(1),
+            _ => counted.checked_add(1),
+        }
+        .unwrap();
+        chip.counter = Some(moved);
+        chip.highest = chip.highest.max(moved);
+        Ok(moved)
     }
 
     fn lockout_owned(&mut self) -> Result<bool, Failure> {
