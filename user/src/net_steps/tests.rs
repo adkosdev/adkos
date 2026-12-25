@@ -131,10 +131,13 @@ fn a_program_gets_its_share_on_a_channel_of_its_own() {
 #[test]
 fn a_share_that_is_refused_or_never_sent_leaves_no_end_open() {
     let unsent: Answer = Box::new(|_| Err(Fault::Channel(Error::PeerClosed)));
-    for answer in [failed(Failure::Refused), unsent] {
+    for (answer, open) in [
+        (failed(Failure::Refused), &[NEAR][..]),
+        (unsent, &[NEAR, FAR]),
+    ] {
         let network = scripted([answer]);
         assert_eq!(share(&network), None);
-        assert_eq!(*network.released.borrow(), [NEAR, FAR]);
+        assert_eq!(*network.released.borrow(), open);
     }
     let network = Scripted {
         full: true,
@@ -236,14 +239,22 @@ fn a_text_is_sent_and_the_answer_printed_until_the_peer_closes() {
 #[test]
 fn a_peer_with_a_name_is_looked_up_first() {
     let address = le::u32([10, 0, 2, 9]);
-    let network = scripted([
-        answer(socket::ResolveResponse::default().with_address(address)),
-        failed(Failure::Unreachable),
-    ]);
+    let network = Scripted {
+        step: 2000,
+        ..scripted([
+            answer(socket::ResolveResponse::default().with_address(address)),
+            failed(Failure::Unreachable),
+        ])
+    };
     let peer = (Host::Name("adkos.test"), 80);
     let unreachable = error(Fault::Failed(Failure::Unreachable));
     assert_eq!(sent(&network, peer, "hola"), unreachable);
-    assert!(network.calls.borrow()[1].contains(&format!("address: {address}")));
+    let connect = socket::ConnectRequest::default()
+        .with_address(address)
+        .with_port(80)
+        .with_patience(3000);
+    let connect = format!("{:?}", socket::Request::Connect(connect));
+    assert_eq!(network.calls.borrow()[1], connect);
 
     let network = scripted([failed(Failure::NotFound)]);
     let unknown = error(Fault::Failed(Failure::NotFound));
@@ -300,20 +311,23 @@ fn the_whole_exchange_gives_up_at_its_deadline() {
         assert_eq!(network.calls.borrow().last(), Some(&closes()));
     }
 
+    // A peer that never stops sending is read only while there is time.
     let network = Scripted {
         step: 1000,
         ..scripted([
             connected(),
             wrote(5),
             sends(b"a".to_vec()),
-            failed(Failure::Closed),
+            sends(b"b".to_vec()),
+            sends(b"c".to_vec()),
             closed(),
         ])
     };
-    assert_eq!(sent(&network, PEER, "hola"), "a\n");
+    assert_eq!(sent(&network, PEER, "hola"), timed_out);
     let calls = network.calls.borrow();
-    assert!(calls[2].contains("patience: 3000"));
-    assert!(calls[3].contains("patience: 2000"));
+    for (call, patience) in calls.iter().skip(2).zip([3000, 2000, 1000]) {
+        assert!(call.contains(&format!("patience: {patience}")));
+    }
 }
 
 #[test]

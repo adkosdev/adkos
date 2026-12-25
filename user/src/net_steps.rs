@@ -15,8 +15,11 @@ use adkos_wire::{Bytes, Handle, Text, Wire};
 use crate::socket::{self, Failure, Fault};
 use crate::{Error, MAX_MESSAGE};
 
-/// The most a whole exchange or a lookup waits, in milliseconds.
+/// The most a lookup or a whole exchange, its lookup included, waits, in
+/// milliseconds.
 const PATIENCE: u32 = 5000;
+
+const TIMED_OUT: Fault = Fault::Failed(Failure::TimedOut);
 
 /// The connections and ports a program gets of the shell's share.
 const LENT: (u8, u8) = (4, 4);
@@ -34,7 +37,7 @@ pub trait Network {
     fn clock(&self) -> u64;
     /// The two ends of a new channel.
     fn channel(&self) -> Option<(u64, u64)>;
-    /// Closes a handle; one the shell no longer holds is left alone.
+    /// Closes a handle.
     fn release(&self, handle: u64);
 }
 
@@ -46,7 +49,8 @@ fn ask<T: for<'b> Wire<'b>>(
     network.call(request, &mut [0; MAX_MESSAGE], &mut 0)
 }
 
-/// A new channel to the network service, with a share of the shell's.
+/// A new channel to the network service, with a share of the shell's. A
+/// request that did not reach the service leaves both ends with the shell.
 pub fn share(network: &impl Network) -> Option<u64> {
     let (near, far) = network.channel()?;
     let request = socket::Request::Open(
@@ -55,11 +59,13 @@ pub fn share(network: &impl Network) -> Option<u64> {
             .with_ports(LENT.1)
             .with_channel(Handle::new(far)),
     );
-    if ask::<socket::OpenResponse>(network, &request).is_ok() {
+    let Err(fault) = ask::<socket::OpenResponse>(network, &request) else {
         return Some(near);
-    }
+    };
     network.release(near);
-    network.release(far);
+    if matches!(fault, Fault::Channel(_)) {
+        network.release(far);
+    }
     None
 }
 
@@ -118,16 +124,16 @@ fn resolve(network: &impl Network, name: &str) -> Result<[u8; 4], Fault> {
 
 /// Opens a connection to the peer, talks on it and closes it.
 fn exchange(network: &impl Network, (host, port): Peer<'_>, text: &str) -> Result<Vec<u8>, Fault> {
+    let deadline = network.clock().saturating_add(u64::from(PATIENCE));
     let address = match host {
         Host::Address(address) => address,
         Host::Name(name) => resolve(network, name)?,
     };
-    let deadline = network.clock().saturating_add(u64::from(PATIENCE));
     let request = socket::Request::Connect(
         socket::ConnectRequest::default()
             .with_address(le::u32(address))
             .with_port(port)
-            .with_patience(PATIENCE),
+            .with_patience(left(network, deadline)),
     );
     let id = ask::<socket::ConnectResponse>(network, &request)?.id;
     let talk = Talk {
@@ -145,6 +151,12 @@ fn exchange(network: &impl Network, (host, port): Peer<'_>, text: &str) -> Resul
     received
 }
 
+/// The patience left until `deadline`, in milliseconds.
+fn left(network: &impl Network, deadline: u64) -> u32 {
+    let left = deadline.saturating_sub(network.clock());
+    u32::try_from(left).unwrap_or(PATIENCE)
+}
+
 /// An open connection, and the moment on the clock to give up at.
 struct Talk<'n, N> {
     network: &'n N,
@@ -153,10 +165,12 @@ struct Talk<'n, N> {
 }
 
 impl<N: Network> Talk<'_, N> {
-    /// The patience left, in milliseconds.
-    fn left(&self) -> u32 {
-        let left = self.deadline.saturating_sub(self.network.clock());
-        u32::try_from(left).unwrap_or(PATIENCE)
+    /// The patience left, or the failure once there is none.
+    fn left(&self) -> Result<u32, Fault> {
+        match left(self.network, self.deadline) {
+            0 => Err(TIMED_OUT),
+            left => Ok(left),
+        }
     }
 
     /// Sends `text` and a newline.
@@ -186,18 +200,14 @@ impl<N: Network> Talk<'_, N> {
 
     /// Waits until the connection takes more bytes.
     fn wait_for_room(&self) -> Result<(), Fault> {
-        let timed_out = Err(Fault::Failed(Failure::TimedOut));
-        let left = self.left();
-        if left == 0 {
-            return timed_out;
-        }
+        let left = self.left()?;
         let request = socket::Request::Writable(
             socket::WritableRequest::default()
                 .with_id(self.id)
                 .with_patience(left),
         );
         match ask::<socket::WritableResponse>(self.network, &request)?.room {
-            0 => timed_out,
+            0 => Err(TIMED_OUT),
             _ => Ok(()),
         }
     }
@@ -210,14 +220,12 @@ impl<N: Network> Talk<'_, N> {
             let request = socket::Request::Read(
                 socket::ReadRequest::default()
                     .with_id(self.id)
-                    .with_patience(self.left()),
+                    .with_patience(self.left()?),
             );
             let read: Result<socket::ReadResponse<'_>, _> =
                 self.network.call(&request, &mut reply, &mut slot);
             match read {
-                Ok(read) if read.data.0.is_empty() => {
-                    return Err(Fault::Failed(Failure::TimedOut));
-                }
+                Ok(read) if read.data.0.is_empty() => return Err(TIMED_OUT),
                 Ok(read) if read.data.0.len() <= LARGEST.saturating_sub(received.len()) => {
                     received.extend_from_slice(read.data.0);
                 }
