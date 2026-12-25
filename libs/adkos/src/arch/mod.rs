@@ -15,6 +15,7 @@ pub use x86_64::{NAME, barrier, cycles, fault};
 
 /// A fault a test program raises on purpose, to show the kernel kills it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Fault {
     /// Reads the first byte of the kernel half.
     ReadKernel,
