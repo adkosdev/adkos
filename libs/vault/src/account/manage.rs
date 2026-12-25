@@ -5,7 +5,7 @@
 //! recovery code, and a recovery on a new machine secret, whose account opens
 //! only with the code.
 //!
-//! Attack: `mutants libs/vault/src/account/*.rs`
+//! Attack: `mutants libs/vault/src/account/manage.rs`
 
 use alloc::format;
 use alloc::string::String;
