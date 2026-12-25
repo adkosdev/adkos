@@ -7,14 +7,13 @@
 use alloc::vec::Vec;
 
 use adkos_user::account_desk::System;
-use adkos_user::client::Client;
+use adkos_user::client::{Client, Message};
 use adkos_user::own_key::Boot;
 use adkos_user::volume_desk::{Channels, Machine};
 use adkos_user::{
     Error, FOREVER, MAX_MESSAGE, Text, block, boot_records, channel, clock, entropy, log, protocol,
     query, read_record, release, send, wait_any,
 };
-use adkos_wire::Header;
 
 type Failure = &'static str;
 
@@ -122,7 +121,7 @@ impl Channels for Kernel {
         &self,
         channel: u64,
         buffer: &'b mut [u8; MAX_MESSAGE],
-    ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
+    ) -> Result<Message<'b>, Error> {
         protocol::wait_message(channel, buffer)
     }
 }

@@ -11,7 +11,6 @@ use adkos_user::then_wiped;
 use adkos_user::tpm::{self, Tpm};
 use adkos_user::tpm_chip::TpmChip;
 use adkos_user::volume_desk::VolumeDesk;
-use adkos_vault::COST;
 
 use files::Files;
 use kernel::Kernel;
@@ -41,7 +40,7 @@ fn main(argument: u64) -> u64 {
         Tpm::open(argument, TPM_HANDLES)
             .map(|device| Some(TpmChip::new(device, Kernel, tpm::may_be_a_chip(argument))))
     };
-    let mut service = VolumeDesk::new(Storage(Files(FILES)), Kernel, COST);
+    let mut service = VolumeDesk::new(Storage(Files(FILES)), Kernel);
     then_wiped(|| service.begin(tpm));
     service.serve(&Kernel, SHELL);
     0

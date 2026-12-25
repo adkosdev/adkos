@@ -30,11 +30,14 @@ type Said = Option<(Vec<u8>, Option<u64>)>;
 #[derive(Default)]
 struct Talk {
     script: RefCell<VecDeque<(From, Said)>>,
+    /// The answers that reach no one, by their place among all.
+    lost: Cell<Option<usize>>,
     /// The channel of each answer, and its kind.
     answers: RefCell<Vec<(u64, Kind)>>,
     /// The channels it waited on last.
     waited: RefCell<Vec<u64>>,
-    released: RefCell<Vec<u64>>,
+    /// The handles closed, each with how many answers came before.
+    released: RefCell<Vec<(u64, usize)>>,
     /// The channel it said was ready.
     speaking: Cell<u64>,
 }
@@ -44,12 +47,18 @@ struct Channel<'t>(&'t Talk, u64);
 impl Client for Channel<'_> {
     fn answer(&self, message: &[u8], _: Option<u64>) -> Result<(), Error> {
         let (header, _) = Header::decode(message).unwrap();
-        self.0.answers.borrow_mut().push((self.1, header.kind));
+        let mut answers = self.0.answers.borrow_mut();
+        if self.0.lost.get() == Some(answers.len()) {
+            self.0.lost.set(None);
+            return Err(Error::PeerClosed);
+        }
+        answers.push((self.1, header.kind));
         Ok(())
     }
 
     fn release(&self, handle: u64) {
-        self.0.released.borrow_mut().push(handle);
+        let answered = self.0.answers.borrow().len();
+        self.0.released.borrow_mut().push((handle, answered));
     }
 }
 
@@ -179,7 +188,7 @@ fn the_shell_and_each_session_get_their_own_answers() {
     assert_eq!(kinds[..3], [Kind::Response; 3]);
     assert_eq!(kinds[3], Kind::Error, "the item of another account");
     assert_eq!(kinds[4], Kind::Error, "a session is not the shell");
-    assert_eq!(*talk.released.borrow(), [STRAY]);
+    assert_eq!(*talk.released.borrow(), [(STRAY, 1)]);
 }
 
 #[test]
@@ -194,10 +203,12 @@ fn a_session_that_closes_ends_and_locks_its_account_alone() {
     assert_eq!(talk.waited.borrow().len(), 2, "the shell and a session");
     assert_eq!(unlocked(&mut desk), ["eva"]);
 
+    let talk = Talk::default();
     unlocks(&talk);
-    talk.closes(From::Session(0));
+    gets(&talk, 0);
+    talk.lost.set(Some(1));
     desk.serve(&&talk, SHELL);
-    assert_eq!(unlocked(&mut desk), ["ana"]);
+    assert_eq!(unlocked(&mut desk), ["ana"], "eva got no answer");
 }
 
 /// The accounts with a session, which can keep an item.
@@ -227,6 +238,21 @@ fn it_serves_until_the_channel_of_the_shell_fails() {
     assert_eq!(*talk.answers.borrow(), [(SHELL, Kind::Response); 2]);
 }
 
+#[test]
+fn it_ends_when_the_shell_gets_no_answer() {
+    let world = World::default();
+    let mut desk = world.boot();
+    let talk = Talk::default();
+    let state = Request::Disk(DiskRequest::default());
+    for _ in 0..3 {
+        talk.says(From::Shell, &state, None);
+    }
+    talk.lost.set(Some(1));
+    desk.serve(&&talk, SHELL);
+    assert_eq!(talk.answers.borrow().len(), 1);
+    assert_eq!(talk.script.borrow().len(), 1, "what came after");
+}
+
 /// A second `hello` on a channel is refused, so the first was kept.
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
@@ -235,7 +261,7 @@ fn each_channel_agrees_on_its_level_once() {
     let mut desk = world.boot();
     two_sessions(&mut desk);
     let talk = Talk::default();
-    for from in [From::Session(0), From::Session(1)] {
+    for from in [From::Shell, From::Session(0), From::Session(1)] {
         talk.greets(from);
         talk.greets(from);
     }
@@ -247,5 +273,5 @@ fn each_channel_agrees_on_its_level_once() {
         .map(|(_, kind)| *kind)
         .collect();
     let once = [Kind::Response, Kind::Error];
-    assert_eq!(kinds, [once, once].concat());
+    assert_eq!(kinds, [once; 3].concat());
 }

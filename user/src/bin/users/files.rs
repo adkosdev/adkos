@@ -6,14 +6,14 @@
 
 use alloc::vec::Vec;
 
-use adkos_user::client::Client;
+use adkos_user::client::{Client, Message};
 use adkos_user::file::{Entry, Fault};
-use adkos_user::{Error, MAX_MESSAGE, file, headers, protocol, release, send, storage};
-use adkos_wire::Header;
+use adkos_user::storage::Service;
+use adkos_user::{Error, MAX_MESSAGE, file, headers, protocol, release, send};
 
 pub(super) struct Files(pub(super) u64);
 
-impl storage::Files for Files {
+impl Service for Files {
     fn get(&self, path: &str, offset: u64, into: &mut Vec<u8>) -> Result<usize, Fault> {
         file::get(self.0, path, offset, into)
     }
@@ -34,10 +34,7 @@ impl storage::Files for Files {
         file::list(self.0, path, 0, each)
     }
 
-    fn wait<'b>(
-        &self,
-        buffer: &'b mut [u8; MAX_MESSAGE],
-    ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
+    fn wait<'b>(&self, buffer: &'b mut [u8; MAX_MESSAGE]) -> Result<Message<'b>, Error> {
         protocol::wait_message(self.0, buffer)
     }
 

@@ -4,13 +4,14 @@
 
 use alloc::vec::Vec;
 
+use adkos_crypto::Secret;
 use adkos_protocols::account::Request;
 use zeroize::Zeroize;
 
 use super::{Failure, Machine, Storage, VolumeDesk};
 use crate::account_answers::{Answer, answer_message};
 use crate::chip::Chip;
-use crate::client::Client;
+use crate::client::{Client, Message};
 use crate::{Error, MAX_MESSAGE, protocol, then_wiped};
 
 /// The channels requests come on.
@@ -26,7 +27,7 @@ pub trait Channels {
         &self,
         channel: u64,
         buffer: &'b mut [u8; MAX_MESSAGE],
-    ) -> Result<(adkos_wire::Header, &'b [u8], Option<u64>), Error>;
+    ) -> Result<Message<'b>, Error>;
 }
 
 impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
@@ -36,7 +37,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// password or an item's text, and so is the stack that answering it
     /// used, where keys were moved and hashed.
     pub fn serve(&mut self, channels: &impl Channels, shell: u64) {
-        let mut buffer = [0; MAX_MESSAGE];
+        let mut buffer = Secret::new([0; MAX_MESSAGE]);
         let mut wire = protocol::Session::default();
         loop {
             let sessions = self.desk.sessions().iter().map(|session| session.channel);
@@ -47,14 +48,14 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             let served = then_wiped(|| match ready.checked_sub(1) {
                 None => {
                     let serve = |desk: &mut Self, request: &Request<'_>| desk.handle(request);
-                    self.serve_one(channels, shell, (&mut wire, &mut buffer), serve)
+                    self.serve_one(channels, shell, (&mut wire, buffer.expose_mut()), serve)
                 }
                 Some(session) => {
-                    self.serve_session(channels, session, &mut buffer);
+                    self.serve_session(channels, session, buffer.expose_mut());
                     Ok(())
                 }
             });
-            buffer.zeroize();
+            buffer.expose_mut().zeroize();
             if served.is_err() {
                 return;
             }

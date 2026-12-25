@@ -3,7 +3,7 @@ use alloc::string::ToString;
 use alloc::vec;
 use core::cell::{Cell, RefCell};
 
-use adkos_wire::Text;
+use adkos_wire::{Header, Kind, Text};
 
 use super::*;
 use crate::account::MAX_PAGES;
@@ -12,6 +12,13 @@ use crate::volume_desk::Storage as _;
 
 /// How much of a file an answer of [`Service`] takes.
 const PIECE: usize = 1000;
+const HANDLE: u64 = 9;
+const HEADER: Header = Header {
+    kind: Kind::Request,
+    protocol: 1,
+    method: 2,
+    transaction: 3,
+};
 /// The names on a page of a directory.
 const PAGE: usize = 2;
 
@@ -21,8 +28,12 @@ struct Service {
     kept: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
     /// Why it refuses every call.
     fault: Cell<Option<Fault>>,
-    /// The pages it listed.
+    /// The directory it listed last, and how many pages in all.
+    listed: RefCell<String>,
     pages: Cell<u32>,
+    /// What it was last given: a message or both headers.
+    given: RefCell<Vec<u8>>,
+    released: Cell<u64>,
     /// It lists pages for ever, with a name on each or none.
     endless: Option<bool>,
 }
@@ -37,7 +48,7 @@ impl Service {
     }
 }
 
-impl Files for Service {
+impl super::Service for Service {
     fn get(&self, path: &str, offset: u64, into: &mut Vec<u8>) -> Result<usize, Fault> {
         self.works()?;
         let kept = self.kept.borrow();
@@ -72,6 +83,7 @@ impl Files for Service {
 
     fn list(&self, path: &str, each: &mut dyn FnMut(&Entry<'_>)) -> Result<bool, Fault> {
         self.works()?;
+        self.listed.replace(path.to_string());
         self.pages.set(self.pages.get().checked_add(1).unwrap());
         if let Some(named) = self.endless {
             if named {
@@ -92,28 +104,33 @@ impl Files for Service {
         Ok(names.len() > PAGE)
     }
 
-    fn wait<'b>(
-        &self,
-        _: &'b mut [u8; MAX_MESSAGE],
-    ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
-        Err(Error::PeerClosed)
+    fn wait<'b>(&self, buffer: &'b mut [u8; MAX_MESSAGE]) -> Result<Message<'b>, Error> {
+        self.works().map_err(|_| Error::PeerClosed)?;
+        Ok((HEADER, &buffer[..1], Some(HANDLE)))
     }
 
-    fn lend(&self, _: [&[u8]; 2]) -> Option<u64> {
-        None
+    fn lend(&self, [first, second]: [&[u8]; 2]) -> Option<u64> {
+        self.given.replace([first, second].concat());
+        Some(HANDLE)
     }
 
-    fn take(&self, _: u64, _: [u32; 2]) -> Option<[Vec<u8>; 2]> {
-        None
+    fn take(&self, memory: u64, [first, second]: [u32; 2]) -> Option<[Vec<u8>; 2]> {
+        assert_eq!(memory, HANDLE);
+        Some([first, second].map(|len| vec![1; usize::try_from(len).unwrap()]))
     }
 }
 
 impl Client for Service {
-    fn answer(&self, _: &[u8], _: Option<u64>) -> Result<(), Error> {
+    fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
+        self.works().map_err(|_| Error::PeerClosed)?;
+        assert_eq!(handle, Some(HANDLE));
+        self.given.replace(message.to_vec());
         Ok(())
     }
 
-    fn release(&self, _: u64) {}
+    fn release(&self, handle: u64) {
+        self.released.set(handle);
+    }
 }
 
 fn storage() -> Storage<Service> {
@@ -211,11 +228,30 @@ fn each_fault_has_its_reason_in_every_call() {
 
 #[test]
 fn it_serves_the_volume_unless_its_channel_failed() {
-    assert_eq!(storage().serving(), Ok(()));
+    let storage = storage();
+    assert_eq!(storage.serving(), Ok(()));
+    assert_eq!(*storage.0.listed.borrow(), "/");
     let corrupt = failing(Fault::Failed(Refusal::Corrupt));
     assert_eq!(corrupt.serving(), Ok(()));
     let gone = failing(Fault::Channel(Error::PeerClosed));
     assert_eq!(gone.serving(), Err("no storage"));
-    let mut buffer = [0; MAX_MESSAGE];
-    assert_eq!(storage().wait(&mut buffer), Err("no storage"));
+}
+
+#[test]
+fn the_messages_and_the_headers_go_through_whole() {
+    let storage = storage();
+    let mut buffer = [7; MAX_MESSAGE];
+    let message = storage.wait(&mut buffer);
+    assert_eq!(message, Ok((HEADER, &[7][..], Some(HANDLE))));
+    assert_eq!(storage.answer(b"key", Some(HANDLE)), Ok(()));
+    assert_eq!(*storage.0.given.borrow(), b"key");
+    assert_eq!(storage.lend([b"one", b"two"]), Some(HANDLE));
+    assert_eq!(*storage.0.given.borrow(), b"onetwo");
+    assert_eq!(storage.take(HANDLE, [1, 2]), Some([vec![1], vec![1, 1]]));
+    Client::release(&storage, HANDLE);
+    assert_eq!(storage.0.released.get(), HANDLE);
+
+    let gone = failing(Fault::Channel(Error::PeerClosed));
+    assert_eq!(gone.wait(&mut buffer), Err("no storage"));
+    assert_eq!(gone.answer(b"key", Some(HANDLE)), Err(Error::PeerClosed));
 }

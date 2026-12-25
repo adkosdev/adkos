@@ -8,9 +8,8 @@ use alloc::vec::Vec;
 
 use adkos_vault::account::Store;
 use adkos_vault::account::manage::Homes;
-use adkos_wire::Header;
 
-use crate::client::Client;
+use crate::client::{Client, Message};
 use crate::file::{Entry, Failure as Refusal, Fault};
 use crate::{Error, MAX_MESSAGE, account, account_desk, volume_desk};
 
@@ -23,8 +22,8 @@ const EXISTS: Failure = "exists";
 /// The files service is gone.
 const NO_STORAGE: Failure = "no storage";
 
-/// The calls to the files service, and the memory lent to it.
-pub trait Files: Client {
+/// The files service: the calls to it, and the memory lent to it.
+pub trait Service: Client {
     /// Appends to `into` what the file at `path` holds from `offset` on, as
     /// far as an answer takes, and returns how much; 0 means the end.
     fn get(&self, path: &str, offset: u64, into: &mut Vec<u8>) -> Result<usize, Fault>;
@@ -37,17 +36,14 @@ pub trait Files: Client {
     /// `path`, and says whether more follow.
     fn list(&self, path: &str, each: &mut dyn FnMut(&Entry<'_>)) -> Result<bool, Fault>;
     /// Waits for the next message of the service.
-    fn wait<'b>(
-        &self,
-        buffer: &'b mut [u8; MAX_MESSAGE],
-    ) -> Result<(Header, &'b [u8], Option<u64>), Error>;
+    fn wait<'b>(&self, buffer: &'b mut [u8; MAX_MESSAGE]) -> Result<Message<'b>, Error>;
     /// New shared memory with both `headers`, to give away.
     fn lend(&self, headers: [&[u8]; 2]) -> Option<u64>;
     /// The headers of `lens` bytes that `memory` holds, which it closes.
     fn take(&self, memory: u64, lens: [u32; 2]) -> Option<[Vec<u8>; 2]>;
 }
 
-/// The volume that the files service `F` serves.
+/// The volume that the service `F` serves.
 #[derive(Debug)]
 pub struct Storage<F>(pub F);
 
@@ -72,7 +68,7 @@ fn unless(done: Failure, result: Result<(), Fault>) -> Result<(), Failure> {
     }
 }
 
-impl<F: Files> Store for Storage<F> {
+impl<F: Service> Store for Storage<F> {
     fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
         let mut bytes = Vec::new();
         loop {
@@ -91,7 +87,7 @@ impl<F: Files> Store for Storage<F> {
     }
 }
 
-impl<F: Files> Homes for Storage<F> {
+impl<F: Service> Homes for Storage<F> {
     fn directory(&self, path: &str) -> Result<(), Failure> {
         unless(EXISTS, self.0.new_directory(path))
     }
@@ -118,13 +114,13 @@ impl<F: Files> Homes for Storage<F> {
     }
 }
 
-impl<F: Files> account_desk::Files for Storage<F> {
+impl<F: Service> account_desk::Files for Storage<F> {
     fn erase(&self, path: &str) -> Result<(), Failure> {
         self.0.remove(path).map_err(reason)
     }
 }
 
-impl<F: Files> Client for Storage<F> {
+impl<F: Service> Client for Storage<F> {
     fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
         self.0.answer(message, handle)
     }
@@ -134,11 +130,8 @@ impl<F: Files> Client for Storage<F> {
     }
 }
 
-impl<F: Files> volume_desk::Storage for Storage<F> {
-    fn wait<'b>(
-        &self,
-        buffer: &'b mut [u8; MAX_MESSAGE],
-    ) -> Result<(Header, &'b [u8], Option<u64>), Failure> {
+impl<F: Service> volume_desk::Storage for Storage<F> {
+    fn wait<'b>(&self, buffer: &'b mut [u8; MAX_MESSAGE]) -> Result<Message<'b>, Failure> {
         self.0.wait(buffer).map_err(|_| NO_STORAGE)
     }
 

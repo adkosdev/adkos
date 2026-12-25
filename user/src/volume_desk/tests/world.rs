@@ -659,7 +659,7 @@ impl World {
     pub(super) fn begin<'w>(&'w self, tpm: Result<Option<&'w Chips>, Failure>) -> Service<'w> {
         self.chip.borrow_mut().capped = false;
         self.kernel.said.borrow_mut().clear();
-        let mut desk = VolumeDesk::new(&self.disk, &self.kernel, CHEAP);
+        let mut desk = VolumeDesk::with_cost(&self.disk, &self.kernel, CHEAP);
         desk.begin(tpm);
         desk
     }
