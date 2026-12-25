@@ -45,7 +45,7 @@ use adkos_kernel::{
 };
 use adkos_report::records;
 use arch::layout::REGISTERS_START;
-use arch::{Arch, Cpu, Paging, Timer};
+use arch::{Arch, Cpu, InterruptController, Paging, Timer};
 use console::Serial;
 use user::System;
 use zeroize::Zeroize;
@@ -337,7 +337,7 @@ impl Platform for Machine {
         owner: u32,
     ) -> Option<u32> {
         let entry = map_register_page(table)?;
-        let message = arch::claim_message(pci, owner)?;
+        let message = Arch::claim_message(pci, owner)?;
         let (address, data) = (message.address, message.data);
         let words = [address as u32, (address >> 32) as u32, data, 0];
         for (offset, word) in (0..).step_by(4).zip(words) {
@@ -347,7 +347,7 @@ impl Platform for Machine {
     }
 
     fn message(&mut self, pci: &adkos_kernel::process::Pci, owner: u32) -> Option<Message> {
-        arch::claim_message(pci, owner)
+        Arch::claim_message(pci, owner)
     }
 
     fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u32> {

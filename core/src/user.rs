@@ -17,8 +17,8 @@ use adkos_kernel::{Use, UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
 use crate::arch::{
-    self, AddressSpace, Arch, Caching, Context, Cpu, LARGE, MAX_CPUS, PAGE, Paging, ProcessSpace,
-    Timer,
+    self, AddressSpace, Arch, Caching, Context, Cpu, InterruptController, LARGE, MAX_CPUS, PAGE,
+    Paging, ProcessSpace, Timer,
 };
 use crate::console::Serial;
 use crate::scheduler::{self, UserThread};
@@ -232,7 +232,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn interrupted(&mut self, interrupt: u32) -> bool {
-        arch::take_interrupt(interrupt)
+        Arch::take_interrupt(interrupt)
     }
 
     fn share(&mut self, pages: u64) -> Option<Vec<u64>> {

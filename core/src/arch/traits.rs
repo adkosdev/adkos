@@ -11,6 +11,8 @@
 //! logic
 
 use adkos_acpi::spcr::Uart;
+use adkos_kernel::Message;
+use adkos_kernel::process::Pci;
 use alloc::vec::Vec;
 
 /// The CPU's own sources of randomness, which feed the kernel's pools.
@@ -364,4 +366,27 @@ pub trait ProcessSpace: Sized {
     /// roots loaded; borrowed and reserved pages are left alone. Answers
     /// the frames it held and those it gave to `free`.
     fn release(self, free: impl FnMut(u64)) -> (u64, u64);
+}
+
+/// How interrupts reach the kernel: the interrupts devices send, each with
+/// a number the kernel hands to the process that owns it, and the
+/// interrupts the kernel sends between CPUs.
+pub trait InterruptController {
+    /// Claims an interrupt for process `owner` and answers the message
+    /// `device` writes to raise it, with the interrupt's number; `None` if
+    /// none is free or the device cannot reach this CPU's interrupts. The
+    /// message reaches only the claimed interrupt: under interrupt
+    /// remapping, only from `device`.
+    fn claim_message(device: &Pci, owner: u32) -> Option<Message>;
+
+    /// Whether interrupt `interrupt` arrived since the last call, clearing
+    /// it. The layer acknowledges each interrupt and wakes its owner when it
+    /// arrives, so a device that raises it again before this call is seen
+    /// once.
+    fn take_interrupt(interrupt: u32) -> bool;
+
+    /// Interrupts `cpu` so that, if it is halted, it looks for a ready
+    /// thread now instead of at its next timer tick. Does nothing for a CPU
+    /// whose timer has not started.
+    fn wake_cpu(cpu: usize);
 }
