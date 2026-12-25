@@ -81,23 +81,36 @@ fn enumerate_lists_functions_and_only_probes_multifunction_devices() {
 }
 
 #[test]
+fn refusing_dma_clears_only_bus_mastering_and_decoding() {
+    let pci = function(1, 2, 3);
+    let mut platform = config_space(&[(pci, 0x04, 0x0547, 0)]);
+    pci::refuse_dma(&mut platform, &pci);
+    assert_eq!(platform.config[&at(&pci, 0x04)], 0x0540);
+}
+
+#[test]
 fn bus_master_sets_or_clears_only_its_bit() {
     let pci = function(1, 2, 3);
-    for (on, expected) in [(true, 0x0000_0006), (false, 0x0000_0002)] {
-        let written = Cell::new((0, 0));
+    for (on, before, written) in [
+        (true, 0x0010_0002, Some(0x0000_0006)),
+        (true, 0x0010_0006, None),
+        (false, 0x0010_0006, Some(0x0000_0002)),
+        (false, 0x0010_0002, None),
+    ] {
+        let write = Cell::new(None);
         let flushed = Cell::new(false);
         pci::bus_master(
             &pci,
             on,
             |address| {
                 assert_eq!(address, at(&pci, 0x04));
-                flushed.set(written.get() != (0, 0));
-                0x0010_0006
+                flushed.set(write.get().is_some());
+                before
             },
-            |address, value| written.set((address, value)),
+            |address, value| write.set(Some((address, value))),
         );
-        assert_eq!(written.get(), (at(&pci, 0x04), expected));
-        assert!(flushed.get());
+        assert_eq!(write.get(), written.map(|value| (at(&pci, 0x04), value)));
+        assert_eq!(flushed.get(), written.is_some());
     }
 }
 
@@ -340,8 +353,8 @@ fn a_capability_that_runs_past_config_space_is_not_used() {
 }
 
 #[test]
-fn bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display() {
-    let (disk, bridge, iommu, display, idle, usb, probe) = (
+fn bus_mastering_stops_on_endpoints_except_the_iommu_old_usb_and_a_shown_display() {
+    let (disk, bridge, iommu, display, idle, uhci, probe) = (
         function(0, 1, 0),
         function(0, 2, 0),
         function(0, 3, 0),
@@ -351,6 +364,7 @@ fn bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display() {
         function(0, 7, 0),
     );
     let cardbus = function(0, 8, 0);
+    let (ohci, xhci) = (function(0, 9, 0), function(0, 10, 0));
     let device = |pci, id: u32, class: u32, header: u32, command: u32| {
         [
             (pci, 0x00, id, 0),
@@ -367,11 +381,23 @@ fn bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display() {
         device(iommu, virtio, 0x0806, 0, 0x0006),
         device(display, virtio, 0x0300, 0, 0x0007),
         device(idle, virtio, 0x0200, 0, 0x0001),
-        device(usb, virtio, 0x0c03, 0, 0x0006),
+        device(uhci, virtio, 0x0c03, 0, 0x0006),
+        [
+            (ohci, 0x00, virtio, 0),
+            (ohci, 0x08, 0x0c03_1000, 0),
+            (ohci, 0x0c, 0, 0),
+            (ohci, 0x04, 0x0010_0006, 0),
+        ],
+        [
+            (xhci, 0x00, virtio, 0),
+            (xhci, 0x08, 0x0c03_3000, 0),
+            (xhci, 0x0c, 0, 0),
+            (xhci, 0x04, 0x0010_0006, 0),
+        ],
         device(probe, 0x11e8_1234, 0x00ff, 0, 0x0006),
     ]
     .concat();
-    for (framebuffer, stopped) in [(true, 2), (false, 3)] {
+    for (framebuffer, stopped) in [(true, 3), (false, 4)] {
         let mut platform = config_space(&registers);
         assert_eq!(pci::stop_dma(&mut platform, framebuffer), stopped);
         let command = |pci| platform.config[&at(&pci, 0x04)];
@@ -381,7 +407,9 @@ fn bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display() {
         assert_eq!(command(iommu), 0x0010_0006);
         assert_eq!(command(display) & 4 != 0, framebuffer);
         assert_eq!(command(idle), 0x0010_0001);
-        assert_eq!(command(usb), 0x0010_0006);
+        assert_eq!(command(uhci), 0x0010_0006);
+        assert_eq!(command(ohci), 0x0010_0006);
+        assert_eq!(command(xhci), 0x0002);
         assert_eq!(command(probe), 0x0002);
     }
 }

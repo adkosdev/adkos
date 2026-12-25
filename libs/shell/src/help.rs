@@ -22,6 +22,14 @@ pub struct Step {
     pub when: &'static str,
 }
 
+impl Step {
+    /// The first word of its line, as `run` of `[run] <program>`.
+    fn verb(&self) -> &'static str {
+        let first = self.form.split(' ').next().unwrap_or_default();
+        first.trim_matches(['[', ']'])
+    }
+}
+
 const fn step(form: &'static str, does: &'static str, level: Level) -> Step {
     Step {
         form,
@@ -77,6 +85,16 @@ pub const FILES: [Step; 9] = [
     replacing("... > <file> [--append]", "saves what ls or get shows"),
 ];
 
+/// The steps on the files of the user unlocked.
+pub const HOME: [Step; 3] = [
+    step("get ~/<name>", "shows its text", Level::Normal),
+    replacing(
+        "set ~/<name> text=<text> [--keep]",
+        "writes its text; --keep seals it in the after first unlock class",
+    ),
+    step("rm ~/<name>", "erases it", Level::Destructive),
+];
+
 /// The steps on `user`.
 pub const USERS: [Step; 7] = [
     step(
@@ -124,7 +142,7 @@ pub const DISKS: [Step; 2] = [
         Level::Normal,
     ),
     step(
-        "install disk <name> [--dry] [--no-iommu]",
+        "install disk <name> [mode=no-iommu|unproven-tpm] [--dry]",
         "installs adkos on it, from the install image",
         Level::Irreversible,
     ),
@@ -145,12 +163,26 @@ pub const QUERIES: [Step; 3] = [
     ),
 ];
 
-/// The lines that keep their first spelling until their kinds move onto
-/// the grammar.
-pub const OTHERS: [Step; 9] = [
+/// The steps on `net`.
+pub const NET: [Step; 3] = [
+    step("get net dns <name>", "looks a name up", Level::Normal),
     step(
-        "run <program> [number] [memory <MiB>] [with <path>]",
-        "starts a program from the boot archive or a signed one; Ctrl+C stops it",
+        "set net dns server=<address>:<port>",
+        "replaces the DNS server",
+        Level::Normal,
+    ),
+    step(
+        "ping <host>:<port>",
+        "checks that a TCP port answers",
+        Level::Normal,
+    ),
+];
+
+/// The steps on programs and on the machine.
+pub const OTHERS: [Step; 2] = [
+    step(
+        "[run] <program> [number] [memory=<size>] [with <path>|~/<name>|net]",
+        "starts a program of the boot archive or, by its path, a signed one; Ctrl+C stops it",
         Level::Normal,
     ),
     step(
@@ -158,60 +190,25 @@ pub const OTHERS: [Step; 9] = [
         "says whether adkos can be installed here",
         Level::Normal,
     ),
-    step(
-        "do /net/tcp/<host>:<port> send <text>",
-        "sends a line and shows the answer",
-        Level::Normal,
-    ),
-    step("get /net/dns/<name>", "resolves a name", Level::Normal),
-    step(
-        "set /net/dns <address>:<port>",
-        "replaces the DNS server",
-        Level::Normal,
-    ),
-    step(
-        "get /user/<name>/<item>",
-        "shows an item of the user unlocked",
-        Level::Normal,
-    ),
-    step(
-        "set [--keep] /user/<name>/<item> <text>",
-        "writes an item; asks before replacing one",
-        Level::Destructive,
-    ),
-    step(
-        "rm /user/<name>/<item>",
-        "erases an item; asks first",
-        Level::Destructive,
-    ),
-    step(
-        "do /user/<name> <action>",
-        "the first spelling of the lines on user",
-        Level::Normal,
-    ),
 ];
 
-/// The forms of the steps whose line holds `part`, as `help` lists them.
-pub fn forms(part: &str) -> impl Iterator<Item = &'static str> + '_ {
-    FILES
-        .iter()
-        .chain(&USERS)
-        .chain(&DISKS)
-        .chain(&QUERIES)
-        .chain(&OTHERS)
-        .map(|step| step.form)
-        .filter(move |form| form.contains(part))
-}
-
-/// What a `help` line asks for.
+/// What a `help` line, or a kind written alone, asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Help {
     /// `help` alone.
     All,
+    /// `help` on a verb.
+    Verb(&'static str),
+    /// `help` on a path.
+    Files,
     /// `help user`.
     Users,
     /// `help disk`.
     Disks,
+    /// `help net`.
+    Net,
+    /// `proc`, `sys` or `dev` alone.
+    Records,
 }
 
 /// Why a `help` line cannot be answered.
@@ -221,37 +218,29 @@ pub struct Refused;
 impl Display for Refused {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(
-            "help takes nothing more, or one of user, disk, proc, sys, dev or a path: help user",
+            "help takes nothing more, or a verb of a step that is built, one of user, disk, net, proc, sys and dev, or a path: help ping",
         )
     }
 }
 
-/// The `help` that `line` asks for, or `None` when it is no `help`, or a
-/// `help` on `proc`, `sys`, `dev` or a path, which names the fields of
-/// their records instead.
+/// The `help` that `line` asks for, or `None` when it is neither `help` nor
+/// a kind with steps written alone, or is `help` on `proc`, `sys` or `dev`,
+/// which names the fields of their records instead.
 #[must_use]
 pub fn ask(line: &Line<'_>) -> Option<Result<Help, Refused>> {
-    if line.head != Head::Own(Own::Help) {
-        return None;
-    }
-    let help = match line.object {
-        None => Help::All,
-        Some(Object::System {
-            kind: Kind::User,
-            words,
-        }) if words.is_empty() => Help::Users,
-        Some(Object::System {
-            kind: Kind::Disk,
-            words,
-        }) if words.is_empty() => Help::Disks,
-        Some(
-            Object::System {
-                kind: Kind::Proc | Kind::Sys | Kind::Dev,
-                ..
-            }
-            | Object::File { .. },
-        ) => return None,
-        Some(_) => return Some(Err(Refused)),
+    let help = match (line.head, line.object) {
+        (Head::Kind(kind), _) => of_kind(kind)?,
+        (Head::Own(Own::Help), None) => Help::All,
+        (Head::Own(Own::Help), Some(Object::File { path, .. })) => match of_word(path) {
+            Some(help) => help,
+            None => return Some(Err(Refused)),
+        },
+        (Head::Own(Own::Help), Some(Object::System { kind, words })) => match of_kind(kind) {
+            Some(Help::Records) => return None,
+            Some(help) if words.is_empty() => help,
+            _ => return Some(Err(Refused)),
+        },
+        _ => return None,
     };
     let bare = line.fields.is_empty()
         && line.filters.is_empty()
@@ -263,18 +252,47 @@ pub fn ask(line: &Line<'_>) -> Option<Result<Help, Refused>> {
     Some(if bare { Ok(help) } else { Err(Refused) })
 }
 
+/// The steps the verb `word` starts, or those on files when it is written as
+/// a path is, with a `/`, a `.` or a `~`.
+fn of_word(word: &str) -> Option<Help> {
+    match steps().map(Step::verb).find(|&verb| verb == word) {
+        Some(verb) => Some(Help::Verb(verb)),
+        None => word.contains(['/', '.', '~']).then_some(Help::Files),
+    }
+}
+
+/// Every step built.
+fn steps() -> impl Iterator<Item = &'static Step> {
+    let files = FILES.iter().chain(&HOME);
+    let kinds = files
+        .chain(&USERS)
+        .chain(&DISKS)
+        .chain(&QUERIES)
+        .chain(&NET);
+    kinds.chain(&OTHERS)
+}
+
+/// The steps on `kind`, or `None` when none is built.
+const fn of_kind(kind: Kind) -> Option<Help> {
+    match kind {
+        Kind::User => Some(Help::Users),
+        Kind::Disk => Some(Help::Disks),
+        Kind::Net => Some(Help::Net),
+        Kind::Proc | Kind::Sys | Kind::Dev => Some(Help::Records),
+        Kind::Svc | Kind::Cap | Kind::Pkg | Kind::Log => None,
+    }
+}
+
 impl Display for Help {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::All => {
-                f.write_str("files, named by a path:\n")?;
-                write_steps(&FILES, f)?;
-                f.write_str("proc, sys and dev, the kernel's records:\n")?;
-                write_steps(&QUERIES, f)?;
-                f.write_str("lines in their first spelling, for now:\n")?;
+                write!(f, "{}", Self::Files)?;
+                write!(f, "{}", Self::Records)?;
+                f.write_str("programs and the machine:\n")?;
                 write_steps(&OTHERS, f)?;
                 f.write_str(
-                    "kinds with steps of their own: help user, help disk\n\
+                    "kinds with steps of their own: help user, help disk, help net\n\
                      filters, after |: where sort pick count first last\n\
                      options: --json on ls and get, --dry and --force on a step \
                      that is not normal, --append after >\n\
@@ -284,6 +302,17 @@ impl Display for Help {
                      skip; --dry shows and changes \
                      nothing\n",
                 )
+            }
+            Self::Verb(verb) => write_steps(steps().filter(|step| step.verb() == *verb), f),
+            Self::Files => {
+                f.write_str("files, named by a path:\n")?;
+                write_steps(&FILES, f)?;
+                f.write_str("files of the user unlocked, sealed with their key:\n")?;
+                write_steps(&HOME, f)
+            }
+            Self::Records => {
+                f.write_str("proc, sys and dev, the kernel's records:\n")?;
+                write_steps(&QUERIES, f)
             }
             Self::Users => {
                 f.write_str(
@@ -296,11 +325,18 @@ impl Display for Help {
                 f.write_str("disk, a disk of the machine:\n")?;
                 write_steps(&DISKS, f)
             }
+            Self::Net => {
+                f.write_str("net, the network:\n")?;
+                write_steps(&NET, f)
+            }
         }
     }
 }
 
-fn write_steps(steps: &[Step], f: &mut Formatter<'_>) -> fmt::Result {
+fn write_steps<'s>(
+    steps: impl IntoIterator<Item = &'s Step>,
+    f: &mut Formatter<'_>,
+) -> fmt::Result {
     for step in steps {
         writeln!(
             f,

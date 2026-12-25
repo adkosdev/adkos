@@ -34,7 +34,8 @@ QEMU without an IOMMU and expects that line and the report saved.
 Each check the boot runs reports one line, `adkos: check <name> ok
 <details>` or `adkos: check <name> failed: <error>`: `page-tables`, `locks`,
 `memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
-`stress`, `stress`. `adkos_user::checks::parse` reads them.
+`stress`, `stress`, and in a [long test](#a-long-test) `long`.
+`adkos_user::checks::parse` reads them.
 
 With `selftest`, the kernel keeps a copy of everything written to the
 serial console from just after its page tables are set up, so that it can
@@ -112,9 +113,29 @@ IOMMU block the DMA they were told to make outside their memory, as
 `nvme`, `ahci` and the virtio `block` try one);
 `boot-log` is computed when the TPM event log replays to the PCRs, and
 otherwise gives the `replay` or `event-log` value that stopped it;
-`interrupts` and `cpu` are only read, since no forged interrupt is sent and
-no speculative leak is tried; `restart` is an attack when a USB driver
-crashed on purpose came back ([below](#a-driver-crashed-on-purpose)). A
+`cpu` is only read, since no speculative leak is tried; `interrupts` is an
+attack when the IOMMU blocked an interrupt a USB stick was made to forge
+([below](#a-forged-interrupt)); `restart` is an attack when a USB driver
+crashed on purpose came back ([below](#a-driver-crashed-on-purpose)), and
+`crypto` is computed when the cryptography of a disk's data and keys gives, on
+this machine, the known answers of AES-256, AES-256-XTS, SHA-256, SHA-384,
+HMAC-SHA-512, BLAKE2b and Argon2id, and an encrypted, sealed `adkfs` volume in
+memory, under keys that are part of the code, stores the first bytes of its
+file nowhere in the clear, does not open under another seal key, gives the file back, and
+with a bit changed in any one block it wrote, or that block as it was before
+the last write, gives back that text or an error, never another
+(`adkos_user::vectors`); `failed:` names
+the first that does not hold. No disk, account or key of the machine is
+opened; the signatures and the algorithms only the TPM needs are not covered.
+`handles` is an attack when the kernel refused, with the error the interface
+gives for it, what `selftest` tried on a channel and a page of memory of its
+own: a handle it was never given, one it had moved, closed or let expire, more
+rights than a handle has, a channel used as memory and memory as a channel,
+more messages than one sender may queue in a channel and more handles than it
+may hold, where one freed made room for one; and when a copy asked to outlive
+its handle ended with it (`adkos_user::handles`); `failed:`
+names the first it did not refuse. How large the handle quota is, and the
+message, memory and program quotas, are not tried. A
 comparison counts a guarantee a boot proved and a later one left untested, or
 one that newly failed, as worse. `[cpu]` decodes the kernel's `adkos: processor` line
 (`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),
@@ -162,6 +183,8 @@ counter; left out on an architecture without one): the counter's rate against th
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
 `syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
+encrypting the eight 512-byte blocks of 4 KiB with AES-256-XTS, timed 1,000 times
+in the same form (`xts-4k-ns`),
 how long the USB driver crashed on purpose took to serve its stick again,
 once (`xhci-restart-ms`, left out when none came back),
 and the key unwrap of an account unlock, timed 10 times in the same form
@@ -252,7 +275,7 @@ that arrives while another device's is unread, so the proof runs the fetch
 up to three times. It says `xhci iommu blocked-dma=yes` when
 the fault names that address, `elsewhere` when it names another (QEMU's
 AMD-Vi logs address 0), `no` without a fault within 200 ms in any try, or `untested`
-when the controller did not reset or no IOMMU serves it, without ringing,
+when the controller did not reset again after it started or no IOMMU serves it, without ringing,
 since the controller would then run whatever lies at that address; it
 first reads away the faults its device left before. It then resets the
 controller and starts it as in a normal boot.
@@ -279,7 +302,7 @@ device there then. Nothing serves the disk; the kernel then
 turns the controller's bus mastering off and clears its domain, as for any
 driver that exits. `ahci` does the same for the first port with an ATA
 disk, and touches the controller only once it knows an IOMMU serves it: it
-takes the controller from the firmware, stops the port, turns FIS-based
+takes the controller from the firmware, stops every port, turns FIS-based
 switching off, puts one `CHECK POWER MODE`, which moves no data, on a
 command list in its own memory (below 4 GiB when the controller only takes
 32-bit addresses), points the port's received FIS area at that address,
@@ -307,9 +330,37 @@ SATA disk, and `proves_virtio_dma_blocked_in_test_mode` and
 whose DMA goes through the IOMMU (`block 2/2`, the ESP and the scratch disk)
 and around it.
 
+### A forged interrupt
+
+A device raises an interrupt by writing to an address range the CPU listens
+on, so one that writes there on its own could forge any, unless the IOMMU
+remaps interrupts. Once the report is saved, and before the crash
+[below](#a-driver-crashed-on-purpose), `selftest` sends the `xhci` that
+serves the stick `forge` (`adkos_user::driver::FORGE`) on the same channel.
+The driver asks the stick for the first 4 bytes of its device descriptor and
+has the controller write them into that range, at an address that names an
+entry the kernel's interrupt remapping table does not have, so the IOMMU
+blocks it and no CPU sees it. An AMD IOMMU takes the entry from the bytes the
+stick sends, so a stick that lies about its descriptor reaches at most the
+interrupts its own controller already has. The driver then reads the IOMMU's log, where the
+kernel gives every blocked interrupt the address `0xfee00000`, tries up to three
+times while nothing is logged, and says
+`xhci iommu blocked-interrupt=` with `yes`, `no` (nothing logged),
+`elsewhere` (another address logged) or `untested` (it could not clear the
+log first, or the CPU is not x86-64).
+
+The `interrupts` proof of the second report is `attack:` on `yes` and
+`untested:` on `no`, on `elsewhere` and when the driver says nothing within 5
+seconds, never `failed:`, because an IOMMU may
+block without a log entry that names the controller: QEMU's Intel IOMMU logs
+the forged interrupt under source `ffff`. It stays `read:` when nothing was
+forged: in the first report, when the driver said `untested`, when nothing is
+crashed and when the kernel did not say `interrupt remapping=yes`, since the
+write could then reach a CPU.
+
 ### A driver crashed on purpose
 
-Once the report is saved, `selftest` checks that a driver that crashes comes
+Next, `selftest` checks that a driver that crashes comes
 back alone. It sends the `xhci` that serves the stick `crash`
 (`adkos_user::driver::CRASH`) on the reports channel, which that driver
 serves only in test mode, and the driver reads the kernel's memory, so the
@@ -319,8 +370,8 @@ controller, finds the stick and serves the same channel. `selftest` reads the
 log until the kernel says it restarted that process and the driver says
 whether it serves a zone, 60 seconds at most, then opens the zone anew and looks
 for the header of the first report where it was written, and adds a second
-report, the same but for the `restart` proof, `xhci-restart-ms` and the lines
-the log got from the crash on. `restart` is `attack:` when the driver crashed
+report, the same but for the `restart` and `interrupts` proofs, `xhci-restart-ms` and the lines
+the log got from the forged interrupt on. `restart` is `attack:` when the driver crashed
 once and came back, that header was there and no other process was killed
 meanwhile, `failed:` with what went wrong otherwise, and `untested:` when the
 log shows no crash (`adkos_report::crash`). The first report says that a later
@@ -336,6 +387,35 @@ the memory the driver gave back. Without a stick, without such a driver, when
 it had already crashed on its own, when the first report could not be saved
 or when the boot log is nearly full (past 192 KiB), nothing is crashed and
 `restart` is `untested:` with the reason. The other drivers are not crashed.
+
+### A long test
+
+With `long=<minutes>` besides `selftest`, from 1 to 4,320 (three days), the
+kernel repeats the `user-mode` and `stress` checks for that time before it
+starts the drivers. Each round kills the programs that attack the kernel and
+starts one of them again twice as after a crash, and each `stress` process
+first takes shared memory until the kernel refuses more, gives it all back and
+takes a piece again. The six share the free memory between them; each can take
+at most what its 1,024 handles hold, 2 GiB, so a machine with more than about 12 GiB
+is not filled. Every program must end as expected and free all its frames,
+each check within 60 seconds of timer ticks.
+
+After each round as many pages must be free as after the one before, less
+at most those the kernel's heap took if it grew, which it never gives back;
+otherwise the test stops there. The heap grows while it warms up and now and
+then later, so only one that grew in each of the last five sixths of the
+rounds counts as leaking. At least six rounds run, however long they take.
+The line is `adkos: check long ok minutes=<n> rounds=<n> heap-grown=<n> KiB`,
+or `failed:` with the round and what went wrong, and `selftest` shows and
+reports it like any other check. The boot log, which the rounds would fill,
+keeps none of their lines, but the screen and the serial console show them.
+Without `selftest` the option does nothing but log `needs test mode`.
+
+It runs before the drivers and services, so it says nothing of theirs, and the
+heap it leaves larger counts in the report's `free-kib` and `base-used-kib`:
+compare a long boot only with another. The
+`repeats_the_checks_without_losing_memory_in_a_long_test` scenario runs one
+minute of it.
 
 ### Reports on the stick
 

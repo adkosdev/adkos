@@ -10,10 +10,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
+use crate::Escaped;
 use crate::danger::{Care, Go, Level, decide};
 use crate::files::{Action, MAX_PATH, Place, Request, resolve};
 use crate::grammar::Save;
-use crate::{Command, Escaped, Verb};
 
 /// The most entries of one directory the shell reads, for `ls` and `cd`.
 const MAX_LISTED: u32 = 4096;
@@ -69,31 +69,18 @@ pub trait Files {
     fn rename(&self, path: &str, to: &str) -> Result<(), Self::Fault>;
 }
 
-/// The console and the person at it, told of a fault `F` of the files.
-pub trait Person<F>: Write {
+/// The console and the person at it, who agrees to a step or not.
+pub trait Asks: Write {
     /// Asks `question`, and whether the person typed yes.
     fn confirmed(&mut self, question: &str) -> Result<bool, fmt::Error>;
     /// Writes `line` to the console log alone.
     fn log(&mut self, line: fmt::Arguments<'_>) -> fmt::Result;
-    /// Says why the files service did not do what was asked.
-    fn fault(&mut self, fault: F) -> fmt::Result;
 }
 
-/// What a file command answers: the records of a listing or the bytes of a file.
-pub fn answer<S: Files>(store: &S, command: &Command<'_>, path: &str) -> Result<String, S::Fault> {
-    let mut records = String::new();
-    match command.verb {
-        Verb::Help | Verb::Ls => records = listing(store, path)?,
-        Verb::Get => {
-            let bytes = store.read(path)?;
-            records = String::from_utf8(bytes).unwrap_or_default();
-        }
-        Verb::New => store.make(path, command.directory())?,
-        Verb::Set => store.set(path, command.text().as_bytes())?,
-        Verb::Remove => store.remove(path)?,
-        Verb::Move => store.rename(path, command.text())?,
-    }
-    Ok(records)
+/// A person told of a fault `F` of the files.
+pub trait Person<F>: Asks {
+    /// Says why the files service did not do what was asked.
+    fn fault(&mut self, fault: F) -> fmt::Result;
 }
 
 /// The records of the entries of `path`, `name kind size`, or of the file
@@ -281,7 +268,7 @@ fn copy_to<S: Files>(store: &S, at: &Place, to: &Place, put: Put) -> Result<(), 
 /// person decide. `touched` shows what it touches before a question or
 /// after `--dry`; `question` is what the person confirms, as `remove it`.
 /// A step that cannot ask or record a `--force` does not go ahead.
-fn allowed<F, P: Person<F>>(
+pub fn allowed<P: Asks>(
     care: Care,
     level: Level,
     (question, subject): (&str, &str),

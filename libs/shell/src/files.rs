@@ -4,9 +4,6 @@
 //! otherwise. `.` and `..` are resolved here, so the files service always
 //! gets a whole path from the root, and `..` at the root stays there.
 //!
-//! Paths below `/file`, `/user`, `/net`, `/proc`, `/sys` and `/dev` are
-//! left to the first spelling until it goes.
-//!
 //! A file's text is its field `text`: `new a.txt text="hola"` creates it
 //! with that text, `set a.txt text="adiós"` replaces it, and `new notes
 //! kind=dir` creates a directory.
@@ -16,14 +13,9 @@
 use core::fmt::{self, Display, Formatter};
 
 use crate::danger::Care;
-use crate::grammar::{
-    self, Compare, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Save, Verb,
-};
+use crate::grammar::{Compare, Few, Filter, Head, Line, MAX_FILTERS, Object, Save, Verb};
+use crate::home;
 use crate::records::{self, Form};
-
-/// The branches of the first spelling, which its own parser still runs:
-/// a path below them is not taken as a file.
-const FIRST_SPELLING: &[&str] = &["/file", "/user", "/net", "/proc", "/sys", "/dev"];
 
 /// The longest path from the root, the files service's own limit.
 pub const MAX_PATH: usize = 512;
@@ -208,8 +200,6 @@ pub enum Action<'a> {
 /// Why a line on a file cannot run. Its text says what to type instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused<'a> {
-    /// The line does not follow the grammar.
-    Grammar(grammar::Error<'a>),
     /// A path longer than [`MAX_PATH`].
     TooLong(&'a str),
     /// `rm` or `mv` of the root.
@@ -221,7 +211,7 @@ pub enum Refused<'a> {
     OneFile(&'a str),
     /// A pattern after `ls` with every filter already taken.
     TooManyFilters,
-    /// `~`, which needs the session's own home.
+    /// `~`, whose files [`home`] takes.
     Home,
     /// A part of the grammar this verb does not take yet.
     NotHere(&'static str),
@@ -238,7 +228,6 @@ pub enum Refused<'a> {
 impl Display for Refused<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match *self {
-            Self::Grammar(error) => write!(f, "{error}"),
             Self::TooLong(path) => {
                 f.write_str("the path ")?;
                 records::write_escaped(path, f)?;
@@ -257,7 +246,9 @@ impl Display for Refused<'_> {
                 f,
                 "a pattern takes one of the {MAX_FILTERS} filters; write it as | where name like"
             ),
-            Self::Home => f.write_str("~ is not built yet; write the path from /"),
+            Self::Home => f.write_str(
+                "a file of the user, ~/<name>, takes only get, set and rm; for a file named ~x write ./~x",
+            ),
             Self::NotHere(part) => write!(f, "{part} does not go with this command yet"),
             Self::BadField(field) => {
                 records::write_escaped(field, f)?;
@@ -278,30 +269,6 @@ impl Display for Refused<'_> {
     }
 }
 
-/// The verbs that act on files here.
-const VERBS: &[&str] = &["ls", "get", "cd", "new", "set", "mv", "cp", "rm"];
-
-/// What a typed line asks of the files service from the current directory
-/// `here`, or `None` when it is not one of the eight verbs on a file. Such
-/// a line that the grammar refuses is refused here too, so it never
-/// reaches the first spelling's parser.
-#[must_use]
-pub fn ask<'a>(text: &'a str, here: &Place) -> Option<Result<Request<'a>, Refused<'a>>> {
-    match Line::parse(text) {
-        Ok(line) => request(&line, here),
-        Err(error) => names_a_file(text).then_some(Err(Refused::Grammar(error))),
-    }
-}
-
-/// Whether `text` starts with one of the eight verbs followed by a word
-/// that is neither a kind nor a path of the first spelling.
-fn names_a_file(text: &str) -> bool {
-    let mut words = text.split_whitespace();
-    let verb = words.next().is_some_and(|verb| VERBS.contains(&verb));
-    let object = words.next().unwrap_or_default();
-    verb && Kind::named(object).is_none() && !first_spelling(object)
-}
-
 /// What `line` asks of the files service from the current directory
 /// `here`, or `None` when it is not one of the eight verbs on a file. `ls`
 /// and `cd` without an object act on `here` and on the root; the grammar
@@ -312,7 +279,6 @@ pub fn request<'a>(line: &Line<'a>, here: &Place) -> Option<Result<Request<'a>, 
         return None;
     };
     let path = match line.object {
-        Some(Object::File { path, .. }) if first_spelling(path) => return None,
         Some(Object::File { path, pattern }) => Some((path, pattern)),
         None => None,
         Some(_) => return None,
@@ -321,14 +287,6 @@ pub fn request<'a>(line: &Line<'a>, here: &Place) -> Option<Result<Request<'a>, 
         return None;
     }
     Some(checked(line, verb, path, here))
-}
-
-/// Whether `path` is, or lies below, a branch of the first spelling.
-fn first_spelling(path: &str) -> bool {
-    FIRST_SPELLING.iter().any(|branch| {
-        path.strip_prefix(branch)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    })
 }
 
 fn checked<'a>(
@@ -432,21 +390,21 @@ fn with_name_like<'a>(
 }
 
 /// `path` unless it holds a `*`: a target or a saved file names one file.
-fn without_pattern(path: &str) -> Result<&str, Refused<'_>> {
+pub(crate) fn without_pattern(path: &str) -> Result<&str, Refused<'_>> {
     if path.contains('*') {
         return Err(Refused::OneFile(path));
     }
     Ok(path)
 }
 
-/// `path` as typed, read from `here`; `~` is refused until the session has a
-/// home.
+/// `path` as typed, read from `here`; `~` is refused, since the files service
+/// has none of its files.
 ///
 /// # Errors
 ///
-/// Fails on `~` and on a path longer than [`MAX_PATH`].
+/// Fails on a path below `~` and on one longer than [`MAX_PATH`].
 pub fn resolve<'p>(here: &Place, path: &'p str) -> Result<Place, Refused<'p>> {
-    if path == "~" || path.starts_with("~/") {
+    if home::is_below(path) {
         return Err(Refused::Home);
     }
     here.join(path)
@@ -523,90 +481,6 @@ fn refuse_other_parts(line: &Line<'_>, verb: Verb) -> Result<(), Refused<'static
     match parts.iter().find(|&&(found, _)| found) {
         Some(&(_, part)) => Err(Refused::NotHere(part)),
         None => Ok(()),
-    }
-}
-
-/// The line to type instead of `line` when it is `ls`, `get`, `new`,
-/// `set`, `rm` or `mv` on a path below `/file`, the first spelling, or
-/// `None` for any other line and for one that holds a `"`.
-#[must_use]
-pub fn old_form(line: &str) -> Option<NewForm<'_>> {
-    if line.contains('"') {
-        return None;
-    }
-    let mut words = line.split_whitespace();
-    let verb = words.next()?;
-    let path = below_file(words.next()?)?;
-    let rest = match verb {
-        "ls" | "get" | "rm" => Rest::None,
-        "new" => match words.next() {
-            None => Rest::None,
-            Some("dir") => Rest::Directory,
-            Some(_) => return None,
-        },
-        "mv" => Rest::Target(below_file(words.next()?)?),
-        "set" => {
-            let after_verb = line.trim_start().split_once(char::is_whitespace)?.1;
-            let text = after_verb
-                .trim_start()
-                .split_once(' ')
-                .map_or("", |(_, text)| text);
-            return Some(NewForm {
-                verb,
-                path,
-                rest: Rest::Text(text),
-            });
-        }
-        _ => return None,
-    };
-    words
-        .next()
-        .is_none()
-        .then_some(NewForm { verb, path, rest })
-}
-
-/// `path` without its `/file`, or `None` when it is not below it.
-fn below_file(path: &str) -> Option<&str> {
-    match path.strip_prefix("/file")? {
-        "" => Some("/"),
-        rest => rest.starts_with('/').then_some(rest),
-    }
-}
-
-/// A line of the first spelling on a file, written in the grammar:
-/// `set /file/a.txt hola` as `set /a.txt text="hola"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NewForm<'a> {
-    verb: &'a str,
-    path: &'a str,
-    rest: Rest<'a>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Rest<'a> {
-    None,
-    Directory,
-    Target(&'a str),
-    Text(&'a str),
-}
-
-impl Display for NewForm<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{} ", self.verb)?;
-        records::write_escaped(self.path, f)?;
-        match self.rest {
-            Rest::None => Ok(()),
-            Rest::Directory => f.write_str(" kind=dir"),
-            Rest::Target(path) => {
-                f.write_str(" ")?;
-                records::write_escaped(path, f)
-            }
-            Rest::Text(text) => {
-                f.write_str(" text=\"")?;
-                records::write_escaped(text, f)?;
-                f.write_str("\"")
-            }
-        }
     }
 }
 

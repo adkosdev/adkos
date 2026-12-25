@@ -4,18 +4,18 @@
 //! Attack: `mutants user/src/shell_loop.rs`
 
 use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_console::Editor;
 use adkos_crypto::Secret;
+use adkos_shell::Echo;
 use adkos_shell::asked::{Asked, asked};
-use adkos_shell::danger::Care;
+use adkos_shell::disk;
 use adkos_shell::files::Place;
-use adkos_shell::steps::{Entry, Failed, Files, Kind, LARGEST, Person, answer, deliver, on_file};
+use adkos_shell::run::Launch;
+use adkos_shell::steps::{Asks, Entry, Failed, Files, Kind, LARGEST, deliver, on_file};
 use adkos_shell::system::Query;
-use adkos_shell::{Command, Echo, Launch, Verb};
 use zeroize::Zeroize;
 
 use crate::account_steps::{Unlocked, Users};
@@ -128,27 +128,18 @@ fn execute(
     };
     match asked {
         Asked::User(asked) => session.user(&asked.request, asked.care, reply, shell),
-        Asked::OldUser(request, instead) => {
-            session.user(&request, Care::default(), reply, shell)?;
-            instead.map_or(Ok(()), |instead| writeln!(shell, "{instead}"))
+        Asked::Home(request) => session.item(&request, reply, shell),
+        Asked::Net(asked) => net_steps::on_net(&shell.device.network(), asked, shell),
+        Asked::Install(disk::Ask::Check) => {
+            install_steps::check_machine(&shell.device.installer(), shell)
         }
-        Asked::Send(peer, text) => net_steps::send(&shell.device.network(), peer, text, shell),
-        Asked::Names(found) => net_steps::names(&shell.device.network(), found, shell),
-        Asked::Check => install_steps::check_machine(&shell.device.installer(), shell),
-        Asked::Install(install) => {
+        Asked::Install(disk::Ask::Install(install)) => {
             install_steps::install_disk(&shell.device.installer(), &install, shell)
         }
         Asked::Run(launch) => run(&launch, session.of_grant(launch.grant), reply, shell),
         Asked::Help(help) => write!(shell, "{help}"),
-        Asked::Kernel(query) => ask_kernel(&query, here, reply, shell),
+        Asked::Records(query) => show_records(&query, here, reply, shell),
         Asked::File(request) => on_file(&shell.device.files(), &request, here, shell),
-        Asked::Old(command, instead) => {
-            write!(shell, "{instead}")?;
-            match command {
-                Ok(command) => old_command(&command, reply, shell),
-                Err(refused) => writeln!(shell, "error: {refused}"),
-            }
-        }
     }
 }
 
@@ -170,17 +161,26 @@ fn run(
     followed.say(shell)
 }
 
-/// Runs `ls`, `get` or `help` on `proc`, `sys` or `dev`.
-fn ask_kernel(
+/// Runs `ls`, `get` or `help` on a kind with records.
+fn show_records(
     asked: &Query<'_>,
     here: &Place,
     reply: &mut [u8; MAX_MESSAGE],
     shell: &mut Terminal<impl Machine>,
 ) -> fmt::Result {
-    let path = format!("{}", asked.path());
-    let records = match shell.device.query(&path, reply) {
-        Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
-        Err(error) => return writeln!(shell, "error: {}", unanswered(error)),
+    let disks;
+    let records = if asked.on_disks() {
+        disks = install_steps::disks(&shell.device.installer());
+        match &disks {
+            Ok(records) => records.as_str(),
+            Err(_) => return writeln!(shell, "error: {}", install_steps::UNLISTED),
+        }
+    } else {
+        let path = format!("{}", asked.path());
+        match shell.device.query(&path, reply) {
+            Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
+            Err(error) => return writeln!(shell, "error: {}", unanswered(error)),
+        }
     };
     deliver(
         &shell.device.files(),
@@ -190,43 +190,6 @@ fn ask_kernel(
         shell,
         |mut out| asked.answer(records, &mut out).map_err(Failed::Shown),
     )
-}
-
-/// Runs a line of the first spelling: on a file, on the disks or on the
-/// kernel's records.
-fn old_command(
-    command: &Command<'_>,
-    reply: &mut [u8; MAX_MESSAGE],
-    shell: &mut Terminal<impl Machine>,
-) -> fmt::Result {
-    let file = command.file().filter(|_| command.verb != Verb::Help);
-    let records = if let Some(path) = file {
-        match answer(&shell.device.files(), command, path) {
-            Ok(records) => records,
-            Err(fault) => return shell.fault(fault),
-        }
-    } else if command.lists_disks() {
-        match install_steps::disks(&shell.device.installer()) {
-            Ok(records) => records,
-            Err(_) => return writeln!(shell, "error: {}", install_steps::UNLISTED),
-        }
-    } else {
-        match command.query().map(|path| shell.device.query(path, reply)) {
-            None => String::new(),
-            Some(Ok(records)) => String::from(core::str::from_utf8(records).unwrap_or_default()),
-            Some(Err(error)) => return writeln!(shell, "error: {}", unanswered(error)),
-        }
-    };
-    if command.verb == Verb::Get && file.is_some() {
-        return records
-            .lines()
-            .try_for_each(|line| writeln!(shell, "{line}"));
-    }
-    match command.render(&records, shell) {
-        Ok(()) => Ok(()),
-        Err(adkos_shell::Error::Output) => Err(fmt::Error),
-        Err(error) => writeln!(shell, "error: {error}"),
-    }
 }
 
 /// An entry of a directory as the steps on files take it.

@@ -32,7 +32,7 @@ Pieces that make this safe and fast:
   [hardware minimums](FOUNDATIONS.md#hardware-target): a machine without one
   gives no driver DMA. A device handed to a driver
   keeps bus mastering off when it cannot be isolated or while interrupts are
-  not remapped. The kernel's first step turns off
+  not remapped, and otherwise until its driver takes DMA memory. The kernel's first step turns off
   the bus mastering the firmware left on every PCI endpoint, and every unit then
   blocks DMA until a device is isolated, except the few kinds listed in
   [boot](boot/drivers.md#dma-at-the-handover).
@@ -90,7 +90,7 @@ system pauses the system until it restarts, instead of crashing it.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot/loader.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
 - `x86_64` first; then `aarch64`, on QEMU `virt` from stage 2 of the roadmap and then, with roadmap item 26, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64` after the four stages (item 26).
-- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel and `libs/adkos/src/arch/<arch>` in the `adkos` library (the system call instruction and the barrier drivers put between their memory and their device's DMA). The kernel's memory map (kernel half, KASAN shadow, heap, thread stacks and device registers) is in `core/src/arch/<arch>/layout.rs`; the window where the loader maps physical memory, and where a KASAN loader keeps it below the shadow, is chosen by the loader and handed over in `libs/bootinfo`, and `layout.rs` checks at build time that the two agree. Today the kernel logic still fixes the end of the user half in `kernel/src/process.rs`, and the PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs` and the loader are also `x86_64`-only, the layer is still a set of `x86_64` functions rather than the traits below, and two system calls read and write `x86_64` ports ([Known debt](debt.md#known-debt)). `cargo xtask lint` builds the kernel logic and the libraries for `aarch64` and `riscv64` too, so new code of that kind cannot assume `x86_64`.
+- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel and `libs/adkos/src/arch/<arch>` in the `adkos` library (the system call instruction and the barrier drivers put between their memory and their device's DMA). The kernel's memory map (kernel half, KASAN shadow, heap, thread stacks and device registers) is in `core/src/arch/<arch>/layout.rs`; the window where the loader maps physical memory, and where a KASAN loader keeps it below the shadow, is chosen by the loader and handed over in `libs/bootinfo`, and `layout.rs` checks at build time that the two agree. The kernel logic takes the end of the user half from the layer through `UserAccess::USER_END`. Today the PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs` and the loader are still `x86_64`-only, the layer is still a set of `x86_64` functions rather than the traits below, and two system calls read and write `x86_64` ports ([Known debt](debt.md#known-debt)). `cargo xtask lint` builds the kernel logic and the libraries for `aarch64` and `riscv64` too, so new code of that kind cannot assume `x86_64`.
 
 ## Real hardware first
 
@@ -144,8 +144,9 @@ on the one below:
    `Iommu`, `Entropy` and `EarlyConsole`, with atomics and barriers. Adding an
    architecture means implementing these traits and nothing else. The traits
    live in `core/src/arch/traits.rs`, and each architecture implements them
-   on its own `Arch` type; `Entropy`, `Timer`, `Cpu`, `EarlyConsole`
-   and `Context` are there today, and the others replace the layer's `x86_64` functions
+   on its own `Arch` type; `Entropy`, `Timer`, `Cpu`, `EarlyConsole`,
+   `Context` and `Paging` (the kernel's own mappings, which every process
+   shares, and each process's page tables through `ProcessSpace`) are there today, and the others replace the layer's `x86_64` functions
    one by one. Starting the timer and the clock still takes `x86_64`
    inputs (the ACPI power management timer, the counter's reported rate),
    so those stay layer functions until boot information reaches the layer in one form for
@@ -283,7 +284,7 @@ it only when its owner exports them by hand.
 | Connection | Started by | What it reveals | State |
 |---|---|---|---|
 | DHCP and ARP on the local network | The first program that uses the network | The network card's address, to the local network only | Built |
-| Name lookups (DNS) | A program that asks for a name; none at boot | The name asked for, to the server the DHCP lease names or the one set in `/net/dns` | Built |
+| Name lookups (DNS) | A program that asks for a name; none at boot | The name asked for, to the server the DHCP lease names or the one set with `set net dns` | Built |
 | Signed base and package updates | The update setting, on by default, as a background task | That the machine fetches the current release; the release index, proofs of the transparency log and blobs are the same files for everyone | Planned (item 11) |
 | Store catalog | Opening the store or installing a capsule | That the catalog is read; the catalog is fetched whole, page by page, never by name, and a capsule's screenshots and long text only when someone opens its page | Planned (item 27) |
 | Driver for a new device | The first time, the person agrees on screen; after that, the setting they chose | That a driver index or catalog is read; it is fetched whole and the device is matched on the machine | Planned (item 15) |

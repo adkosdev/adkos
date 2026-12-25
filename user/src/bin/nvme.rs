@@ -120,13 +120,12 @@ impl Controller {
         } = Capabilities::read(capabilities, DEPTH)
             .ok_or(Error::WrongObject)
             .step("capabilities")?;
+        stop(&mut registers, timeout).step("reset")?;
         let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
         let (submissions, completions) = (
             memory.bus(ADMIN_SUBMISSION_AT).step("memory")?,
             memory.bus(ADMIN_COMPLETION_AT).step("memory")?,
         );
-        registers.write(CONFIGURATION, 0);
-        settle(&registers, 0, timeout).step("reset")?;
         let depths = u32::from(depth.saturating_sub(1));
         registers.write(ADMIN_DEPTHS, depths << 16 | depths);
         for (offset, address) in [
@@ -321,6 +320,12 @@ fn halves(value: u64) -> [u32; 2] {
     [low, value >> 32].map(|half| u32::try_from(half).unwrap_or_default())
 }
 
+/// Disables the controller, which then sends no DMA.
+fn stop(registers: &mut Registers, timeout: u64) -> Result<(), Error> {
+    registers.write(CONFIGURATION, 0);
+    settle(registers, 0, timeout)
+}
+
 fn settle(registers: &Registers, ready: u32, timeout: u64) -> Result<(), Error> {
     let mut patience = Patience::new(timeout);
     loop {
@@ -354,8 +359,9 @@ struct Stray {
 
 impl Stray {
     fn open() -> Result<Self, Failure> {
-        let registers = Registers::map(REGISTERS).step("registers")?;
+        let mut registers = Registers::map(REGISTERS).step("registers")?;
         let timeout = ready_timeout(u64::from(registers.read(CAPABILITIES)));
+        stop(&mut registers, timeout).step("reset")?;
         let memory = Dma::allocate(MEMORY, 1).step("memory")?;
         let submissions = memory.bus(0).step("memory")?;
         Ok(Self {
@@ -369,8 +375,7 @@ impl Stray {
 
 impl driver::StrayDma for Stray {
     fn reset(&mut self) -> Result<(), Error> {
-        self.registers.write(CONFIGURATION, 0);
-        settle(&self.registers, 0, self.timeout)?;
+        stop(&mut self.registers, self.timeout)?;
         let mut command = [0; COMMAND];
         command[0] = GET_FEATURES;
         command[40..44].copy_from_slice(&ARBITRATION.to_le_bytes());
@@ -409,12 +414,11 @@ impl driver::StrayDma for Stray {
                 pause(None, PAUSE);
             }
         }
-        self.registers.write(CONFIGURATION, 0);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "the controller is given up whether or not it settles in time"
         )]
-        let _ = settle(&self.registers, 0, self.timeout);
+        let _ = stop(&mut self.registers, self.timeout);
     }
 
     fn blocked(&mut self) -> Result<Option<u64>, Error> {
@@ -423,9 +427,13 @@ impl driver::StrayDma for Stray {
 }
 
 /// Test mode: says whether the IOMMU blocked the controller's stray DMA,
-/// and leaves the controller shut down and off; it sends no command that
-/// moves data.
+/// `untested` without an IOMMU, and leaves a controller it touched shut down
+/// and off; it sends no command that moves data.
 fn prove_blocked_dma() -> u64 {
+    if blocked_dma(MEMORY).is_err() {
+        driver::say_blocked(CONSOLE, "nvme", driver::Blocked::Untested);
+        return 0;
+    }
     let mut stray = match Stray::open() {
         Ok(opened) => opened,
         Err(failure) => {

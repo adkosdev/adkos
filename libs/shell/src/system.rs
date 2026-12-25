@@ -1,5 +1,6 @@
-//! `ls`, `get` and `help` on the kinds the kernel answers through the
-//! shell's namespace handle: `proc`, `sys` and `dev`
+//! `ls`, `get` and `help` on the kinds that hold records: `proc`, `sys` and
+//! `dev`, which the kernel answers through the shell's namespace handle, and
+//! `ls disk`, which the install service does
 //! ([docs/shell/status.md](../../../docs/shell/status.md#status)).
 //!
 //! The kernel holds two levels under each kind: the kind's records and one
@@ -8,28 +9,26 @@
 //! is refused here rather than sent. A name never holds a `/`, so a line
 //! can only ask for the kind it names.
 //!
-//! The first spelling, with a slash before the kind (`ls /proc`), still
-//! runs for now; [`old_form`] gives the line to type instead.
-//!
 //! Attack: `fuzz shell_line`
 
 use core::fmt::{self, Display, Formatter, Write};
 
 use crate::danger::Care;
-use crate::grammar::{self, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Own, Save, Verb};
+use crate::grammar::{Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Own, Save, Verb};
 use crate::records::{self, Form, View};
 use crate::{Error, MAX_RECORDS};
 
-/// The kinds the kernel answers, by the branch of its namespace and the
-/// kind's short and long words.
-const BRANCHES: &[(Kind, &str, [&str; 2])] = &[
-    (Kind::Proc, "/proc", ["proc", "process"]),
-    (Kind::Sys, "/sys", ["sys", "system"]),
-    (Kind::Dev, "/dev", ["dev", "device"]),
+/// The kinds with records and their branch: of the kernel's namespace, or
+/// [`DISKS`].
+const BRANCHES: &[(Kind, &str)] = &[
+    (Kind::Proc, "/proc"),
+    (Kind::Sys, "/sys"),
+    (Kind::Dev, "/dev"),
+    (Kind::Disk, DISKS),
 ];
 
-/// The verbs and the command this module runs.
-const ASKS: &[&str] = &["ls", "get", "help"];
+/// The branch of the disks, which the kernel does not hold.
+const DISKS: &str = "/disk";
 
 /// What a line asks of the kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +41,7 @@ pub enum Ask {
     Fields,
 }
 
-/// A line that `ls`, `get` or `help` runs on `proc`, `sys` or `dev`. Only
+/// A line that `ls`, `get` or `help` runs on a kind with records. Only
 /// [`query`] makes one, so its path never leaves its kind's branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Query<'a> {
@@ -56,12 +55,10 @@ pub struct Query<'a> {
     form: Form,
 }
 
-/// Why a line on `proc`, `sys` or `dev` cannot run. Its text says what to
+/// Why a line on a kind with records cannot run. Its text says what to
 /// type instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused<'a> {
-    /// The line does not follow the grammar.
-    Grammar(grammar::Error<'a>),
     /// `get` on a kind without a name.
     NoName(Kind),
     /// A word past what the kernel holds.
@@ -75,7 +72,6 @@ pub enum Refused<'a> {
 impl Display for Refused<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match *self {
-            Self::Grammar(error) => write!(f, "{error}"),
             Self::NoName(kind) => {
                 let kind = kind.word();
                 write!(f, "get {kind} needs a name; type ls {kind} to see them")
@@ -95,29 +91,8 @@ impl Display for Refused<'_> {
     }
 }
 
-/// The query a typed line makes of the kernel, or `None` when it is no
-/// `ls`, `get` or `help` on `proc`, `sys` or `dev`. Such a line that the
-/// grammar refuses is refused here too, so it never reaches the first
-/// spelling's parser.
-#[must_use]
-pub fn ask(text: &str) -> Option<Result<Query<'_>, Refused<'_>>> {
-    match Line::parse(text) {
-        Ok(line) => query(&line),
-        Err(error) => names_a_kind(text).then_some(Err(Refused::Grammar(error))),
-    }
-}
-
-/// Whether `text` starts with `ls`, `get` or `help` and a word of `proc`,
-/// `sys` or `dev`.
-fn names_a_kind(text: &str) -> bool {
-    let mut words = text.split_whitespace();
-    let asks = words.next().is_some_and(|verb| ASKS.contains(&verb));
-    let object = words.next().unwrap_or_default();
-    asks && BRANCHES.iter().any(|(_, _, names)| names.contains(&object))
-}
-
 /// The query a parsed line makes of the kernel, or `None` when it is no
-/// `ls`, `get` or `help` on `proc`, `sys` or `dev`.
+/// `ls`, `get` or `help` on a kind with records.
 #[must_use]
 pub fn query<'a>(line: &Line<'a>) -> Option<Result<Query<'a>, Refused<'a>>> {
     let ask = match line.head {
@@ -144,6 +119,9 @@ fn checked<'a>(
         Ask::One => words.next(),
         Ask::List | Ask::Fields => None,
     };
+    if branch == DISKS && (ask != Ask::List || name.is_some()) {
+        return Err(Refused::NotHere("get, or a disk's name,"));
+    }
     if let Some(extra) = words.next() {
         return Err(Refused::Extra(extra));
     }
@@ -216,8 +194,8 @@ fn without_slash(name: &str) -> Result<&str, Refused<'_>> {
 fn branch(kind: Kind) -> Option<&'static str> {
     BRANCHES
         .iter()
-        .find(|&&(each, _, _)| each == kind)
-        .map(|&(_, branch, _)| branch)
+        .find(|&&(each, _)| each == kind)
+        .map(|&(_, branch)| branch)
 }
 
 impl<'a> Query<'a> {
@@ -250,13 +228,19 @@ impl<'a> Query<'a> {
         self.care
     }
 
+    /// Whether the records are those of the disks and not the kernel's at [`path`](Self::path).
+    #[must_use]
+    pub fn on_disks(&self) -> bool {
+        self.branch == DISKS
+    }
+
     /// The path the kernel's namespace answers: `/proc` or `/sys/mem`.
     #[must_use]
     pub fn path(&self) -> Path<'_> {
         Path(self)
     }
 
-    /// Writes what the kernel answered, `records`, as the line asks: the
+    /// Writes the records it asked for, `records`, as the line asks: the
     /// filtered records, the field `get` names, or the names of the fields
     /// of the first record.
     ///
@@ -333,48 +317,6 @@ impl Display for Path<'_> {
             Some(name) => write!(f, "/{name}"),
             None => Ok(()),
         }
-    }
-}
-
-/// The line to type instead of `line` when it is `ls`, `get` or `help` on
-/// `/proc`, `/sys` or `/dev` or a path below them, the first spelling, or
-/// on such a path without its first `/` (`ls proc/7`); `None` for any other
-/// line.
-#[must_use]
-pub fn old_form(line: &str) -> Option<NewForm<'_>> {
-    let mut words = line.split_whitespace();
-    let verb = words.next().filter(|verb| ASKS.contains(verb))?;
-    let path = words.next()?;
-    let below = BRANCHES.iter().any(|&(_, branch, _)| {
-        let rest = path.strip_prefix(branch).or_else(|| {
-            path.strip_prefix(branch.trim_start_matches('/'))
-                .filter(|rest| !rest.is_empty())
-        });
-        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    });
-    if !below {
-        return None;
-    }
-    let (_, after) = line.split_once(path)?;
-    Some(NewForm { verb, path, after })
-}
-
-/// A line of the first spelling written in the grammar: `ls /sys/mem` as
-/// `ls sys mem`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NewForm<'a> {
-    verb: &'a str,
-    path: &'a str,
-    after: &'a str,
-}
-
-impl Display for NewForm<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(self.verb)?;
-        for part in self.path.split('/').filter(|part| !part.is_empty()) {
-            write!(f, " {part}")?;
-        }
-        f.write_str(self.after.trim_end())
     }
 }
 

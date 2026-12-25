@@ -40,16 +40,16 @@ serial number that tells it from every other disk attached; the whole serial num
 leaves the machine. `ls disk <name>` lists its partitions and volumes.
 Today only `install` answers `ls disk`, in install mode, with the records
 `name size serial own model` (`own=yes` for the install image's own disk,
-a space in the serial number's end or the model written as `_`, so
-neither can forge a field), and free space, `ls disk <name>` and
+a space, a line end or a control character in the serial number's end or the model written as `_`, so
+neither can forge a field or a record), and free space, `ls disk <name>` and
 `get disk <name> serial` come later
 ([installer](../installer.md#the-installer)). `install disk <name> --dry`
 shows the partitions it would write as records `kind first sectors`, or
 refuses a disk it could not confirm, and
 `install disk <name>` asks for the confirmation below, typed back as
 `ls disk` shows it, then writes the disk and says `installed on <name>`.
-`--no-iommu` installs in the mode for machines without an IOMMU, and
-`--unproven-tpm` in the one for machines with an IOMMU whose TPM may be a
+`mode=no-iommu` installs in the mode for machines without an IOMMU, and
+`mode=unproven-tpm` in the one for machines with an IOMMU whose TPM may be a
 chip and cannot prove it is genuine; neither is fully secure, the shell
 says so before the confirmation, and only one may be given
 ([modes](../installer.md#modes)).

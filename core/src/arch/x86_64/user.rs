@@ -15,6 +15,7 @@ use super::{
     ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT, UNCACHED,
     USER, WRITABLE, WRITE_COMBINING, entry as table_entry, leaf, root_table, table,
 };
+use crate::arch::Caching;
 
 pub const PAGE: u64 = 4096;
 /// One large page: 2 MiB, mapped by a page directory entry.
@@ -27,17 +28,6 @@ const DEVICE: u64 = 1 << 9;
 /// The kernel never copies through those pages: the physical window may not
 /// reach them, and it maps them write-back.
 const DEVICE_CACHING: u64 = UNCACHED | WRITE_COMBINING;
-
-/// How the CPU caches a physical mapping.
-#[derive(Debug, Clone, Copy)]
-pub enum Caching {
-    /// Memory: cached as usual.
-    WriteBack,
-    /// A framebuffer: writes are gathered and sent in bursts.
-    WriteCombining,
-    /// Device registers: every access reaches the device in order.
-    Uncached,
-}
 
 global_asm!(
     ".section .text.user_entry, \"ax\"",
@@ -134,12 +124,12 @@ unsafe extern "sysv64" {
 /// table isolation.
 #[derive(Debug, Clone, Copy)]
 pub struct Roots {
-    pub full: u64,
-    pub user: u64,
+    full: u64,
+    user: u64,
 }
 
 /// Loads the roots of a process, or the kernel root for `None`.
-pub fn set_root(roots: Option<Roots>) {
+pub(super) fn set_root(roots: Option<Roots>) {
     let roots = roots.unwrap_or(Roots {
         full: KERNEL_ROOT.load(Ordering::Relaxed),
         user: 0,
@@ -183,7 +173,10 @@ enum KernelSide<'a> {
 }
 
 impl AddressSpace {
-    pub fn new(mut allocate: impl FnMut() -> Option<u64>, free: impl FnOnce(u64)) -> Option<Self> {
+    pub(super) fn new(
+        mut allocate: impl FnMut() -> Option<u64>,
+        free: impl FnOnce(u64),
+    ) -> Option<Self> {
         let root = allocate()?;
         let user_root = if isolation::enabled() {
             let Some(user_root) = allocate() else {
@@ -217,7 +210,7 @@ impl AddressSpace {
         })
     }
 
-    pub const fn roots(&self) -> Roots {
+    pub(super) const fn roots(&self) -> Roots {
         Roots {
             full: self.root,
             user: self.user_root,
@@ -255,7 +248,7 @@ impl AddressSpace {
 
     /// The top-level entries in use below the kernel half, or `None` if the
     /// user root differs from the root there in anything but the accessed bit.
-    pub fn top_entries(&mut self) -> Option<usize> {
+    pub(super) fn top_entries(&mut self) -> Option<usize> {
         let (root, user) = self.lower_halves();
         let same = |(full, copy): (&u64, &u64)| full & !ACCESSED == copy & !ACCESSED;
         (user.is_empty() || root.iter().zip(user.iter()).all(same))
@@ -283,20 +276,20 @@ impl AddressSpace {
     }
 
     /// Pages this space owns, its page tables apart.
-    pub const fn held(&self) -> u64 {
+    pub(super) const fn held(&self) -> u64 {
         self.pages
     }
 
     /// Its page tables, the roots included.
-    pub const fn tables(&self) -> u64 {
+    pub(super) const fn tables(&self) -> u64 {
         self.tables
     }
 
-    pub const fn large_pages(&self) -> u64 {
+    pub(super) const fn large_pages(&self) -> u64 {
         self.large
     }
 
-    pub fn map(
+    pub(super) fn map(
         &mut self,
         address: u64,
         writable: bool,
@@ -309,7 +302,7 @@ impl AddressSpace {
         }
         let entry = self.grow(address, 0, tables)?;
         // SAFETY: `grow` returns a valid entry of this space's page tables.
-        if unsafe { *entry } & PRESENT != 0 {
+        if unsafe { *entry } != 0 {
             return None;
         }
         let frame = allocate()?;
@@ -327,11 +320,12 @@ impl AddressSpace {
     }
 
     /// Makes the page at `address` read only; false if this space maps no
-    /// 4 KiB page of its own there. No other CPU may have run the space yet.
-    pub fn protect(&mut self, address: u64) -> bool {
+    /// 4 KiB page of its own there, borrowed pages apart. No CPU may have
+    /// run the space yet.
+    pub(super) fn protect(&mut self, address: u64) -> bool {
         let own = address < USER_END && !large_at(self.root, address);
         let mapped = translate(self.root, address)
-            .filter(|entry| own && entry & (PRESENT | USER) == PRESENT | USER);
+            .filter(|entry| own && entry & (PRESENT | USER | DEVICE) == PRESENT | USER);
         if let Some(entry) = mapped {
             let end = address.saturating_add(PAGE);
             self.set_leaves(address, end, entry & !WRITABLE);
@@ -340,7 +334,7 @@ impl AddressSpace {
     }
 
     /// Maps the frames at `physical`, aligned to `LARGE` and handed to this space, as one writable large page.
-    pub fn map_large(
+    pub(super) fn map_large(
         &mut self,
         address: u64,
         physical: u64,
@@ -372,7 +366,7 @@ impl AddressSpace {
         true
     }
 
-    pub fn read(&self, address: u64, len: usize) -> Option<Vec<u8>> {
+    pub(super) fn read(&self, address: u64, len: usize) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(len).ok()?;
         bytes.resize(len, 0);
@@ -381,11 +375,11 @@ impl AddressSpace {
 
     /// Fills `buffer` from user memory at `address`, without allocating;
     /// false if any of it is not a user page.
-    pub fn read_into(&self, address: u64, buffer: &mut [u8]) -> bool {
+    pub(super) fn read_into(&self, address: u64, buffer: &mut [u8]) -> bool {
         self.copy(address, KernelSide::Fill(buffer))
     }
 
-    pub fn write(&self, address: u64, bytes: &[u8]) -> bool {
+    pub(super) fn write(&self, address: u64, bytes: &[u8]) -> bool {
         self.copy(address, KernelSide::Take(bytes))
     }
 
@@ -442,14 +436,14 @@ impl AddressSpace {
         walk(&mut visit)
     }
 
-    pub fn free(&self, address: u64, end: u64) -> bool {
+    pub(super) fn free(&self, address: u64, end: u64) -> bool {
         end <= USER_END
             && (address..end)
                 .step_by(PAGE as usize)
                 .all(|page| translate(self.root, page).is_none_or(|entry| entry == 0))
     }
 
-    pub fn map_physical(
+    pub(super) fn map_physical(
         &mut self,
         address: u64,
         physical: u64,
@@ -468,7 +462,7 @@ impl AddressSpace {
         self.map_frames(address, (frames, pages), owned, access, allocate)
     }
 
-    pub fn map_shared(
+    pub(super) fn map_shared(
         &mut self,
         address: u64,
         frames: &[u64],
@@ -486,7 +480,7 @@ impl AddressSpace {
 
     /// Unmaps borrowed pages and leaves them reserved, so that an access
     /// faults instead of reaching memory mapped there later.
-    pub fn reserve_shared(&mut self, address: u64, pages: u64) -> bool {
+    pub(super) fn reserve_shared(&mut self, address: u64, pages: u64) -> bool {
         let present = |entry| entry & (PRESENT | USER | DEVICE) == PRESENT | USER | DEVICE;
         let Some(end) = self.borrowed_range(address, pages, present) else {
             return false;
@@ -497,7 +491,12 @@ impl AddressSpace {
 
     /// Unmaps borrowed pages, or pages `reserve_shared` left reserved, so that
     /// the range can be mapped again, and frees the page tables left empty.
-    pub fn release_shared(&mut self, address: u64, pages: u64, mut free: impl FnMut(u64)) -> bool {
+    pub(super) fn release_shared(
+        &mut self,
+        address: u64,
+        pages: u64,
+        mut free: impl FnMut(u64),
+    ) -> bool {
         let borrowed =
             |entry| entry == DEVICE || entry & (PRESENT | USER | DEVICE) == PRESENT | USER | DEVICE;
         let Some(end) = self.borrowed_range(address, pages, borrowed) else {
@@ -544,7 +543,12 @@ impl AddressSpace {
         }
     }
 
-    pub fn unmap_heap(&mut self, address: u64, pages: u64, mut free: impl FnMut(u64)) -> bool {
+    pub(super) fn unmap_heap(
+        &mut self,
+        address: u64,
+        pages: u64,
+        mut free: impl FnMut(u64),
+    ) -> bool {
         let Some(end) = pages
             .checked_mul(PAGE)
             .and_then(|size| address.checked_add(size))
@@ -668,7 +672,7 @@ impl AddressSpace {
         true
     }
 
-    pub fn release(self, mut free: impl FnMut(u64)) -> (u64, u64) {
+    pub(super) fn release(self, mut free: impl FnMut(u64)) -> (u64, u64) {
         let mut released = release(self.root, 3, &mut free);
         if self.user_root != 0 {
             free(self.user_root);

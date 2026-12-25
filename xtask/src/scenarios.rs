@@ -292,6 +292,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("rejects_tampered_initrd", rejects_tampered_initrd),
     ("rejects_truncated_kernel", rejects_truncated_kernel),
     (
+        "repeats_the_checks_without_losing_memory_in_a_long_test",
+        repeats_the_checks_without_losing_memory_in_a_long_test,
+    ),
+    (
         "reports_a_silent_tpm_in_test_mode",
         reports_a_silent_tpm_in_test_mode,
     ),
@@ -338,6 +342,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         stages_its_secure_boot_key_again_on_a_later_day_with_a_tpm,
     ),
     ("stays_idle_on_a_starved_host", stays_idle_on_a_starved_host),
+    (
+        "stops_a_device_the_firmware_left_active",
+        stops_a_device_the_firmware_left_active,
+    ),
     (
         "stops_on_a_pci_segment_other_than_0",
         stops_on_a_pci_segment_other_than_0,
@@ -2168,8 +2176,8 @@ fn uses_the_console(session: &mut Session) -> Result {
         "fields: name kind base count",
         "> get dev display width",
         width.as_str(),
-        "> ls /net",
-        "error: the kernel has no such record; ls proc, ls sys and ls dev show what it has",
+        "> ls net",
+        "error: only get net dns <name>, set net dns server=<address>:<port> and ping <host>:<port> are built",
         "> rm /",
         "error: the root cannot be moved or removed",
         "> new notes kind=dir",
@@ -2202,7 +2210,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     for line in &lines[1..8] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
-    session.type_serial("help dev\rget dev display width\rls /net\rrm /\r")?;
+    session.type_serial("help dev\rget dev display width\rls net\rrm /\r")?;
     session.type_serial(
         "new notes kind=dir\rset notes/a.txt text=\"hola adkos\"\rcd notes\rget a.txt\r",
     )?;
@@ -2248,9 +2256,9 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says > run fault 8",
         "process 9 says killed device-not-available",
         "process 9 says > run net",
-        "process 9 says error: no program of that name may be run from the boot archive",
+        "process 9 says error: no command or program has that name",
         "process 9 says > run fault x",
-        "process 9 says error: the line does not follow its command's form; type run <program>",
+        "process 9 says error: a program takes one number for now, as in run hello 3",
         "process 9 says > run /bin/hello",
         "says hello from user mode",
         "process 9 says exited code=0",
@@ -2262,18 +2270,19 @@ fn runs_programs(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
-    session.type_serial("run hello memory 1\r")?;
+    session.type_serial("run hello memory=1M\r")?;
     for line in [
-        "process 9 says > run hello memory 1",
+        "process 9 says > run hello memory=1M",
         "exceeded its memory budget",
         "process 9 says exited code=255",
     ] {
         session.expect(line)?;
     }
-    session.type_serial("set /file/shout.txt hola\rrun shout with /file/shout.txt\rget /file/shout.txt\rrun shout\r")?;
+    session.type_serial(
+        "set /shout.txt text=hola\rrun shout with /shout.txt\rget /shout.txt\rrun shout\r",
+    )?;
     for line in [
-        "process 9 says note: type set /shout.txt text=\"hola\"; the form with /file goes away",
-        "process 9 says > run shout with /file/shout.txt",
+        "process 9 says > run shout with /shout.txt",
         "says shout cannot reach other files",
         "says shout mapped a copy of its file",
         "says shout wrote its file",
@@ -3049,30 +3058,28 @@ fn kilobits_per_second(bytes: usize, during: Duration) -> u64 {
     u64::try_from(kbit).unwrap_or(u64::MAX)
 }
 
+/// A port of the host that listens answers a `ping`, and one that does not
+/// is refused.
 fn connects_out(session: &mut Session) -> Result {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let host = thread::spawn(move || -> std::io::Result<Vec<u8>> {
         let (mut stream, _) = listener.accept()?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-        let mut asked = Vec::new();
-        let mut byte = [0];
-        while asked.last() != Some(&b'\n') && stream.read(&mut byte)? == 1 {
-            asked.push(byte[0]);
-        }
-        stream.write_all(b"hello from the host\n")?;
-        Ok(asked)
+        let mut sent = Vec::new();
+        stream.read_to_end(&mut sent)?;
+        Ok(sent)
     });
-    session.type_serial(&format!("do /net/tcp/10.0.2.2:{port} send hola adkos\r"))?;
+    session.type_serial(&format!("ping 10.0.2.2:{port}\r"))?;
     session.sees(&format!(
         "adkos: process 15 says net tcp 10.0.2.2:{port} connected"
     ))?;
-    session.sees("adkos: process 9 says hello from the host")?;
-    let asked = host.join().map_err(|_| "host server panicked")??;
-    if asked != b"hola adkos\n" {
-        return Err(format!("the guest sent {asked:?}").into());
+    session.sees(&format!("adkos: process 9 says port {port} answered in "))?;
+    let sent = host.join().map_err(|_| "host server panicked")??;
+    if !sent.is_empty() {
+        return Err(format!("a ping sent {sent:?}").into());
     }
-    session.type_serial("do /net/tcp/10.0.2.2:1 send x\r")?;
+    session.type_serial("ping 10.0.2.2:1\r")?;
     session.sees("adkos: process 9 says error: the peer closed the connection")?;
     Ok(())
 }
@@ -3133,22 +3140,24 @@ fn resolves_and_lends(session: &mut Session) -> Result {
             while asked.last() != Some(&b'\n') && stream.read(&mut byte)? == 1 {
                 asked.push(byte[0]);
             }
-            stream.write_all(b"hello ")?;
-            stream.write_all(&asked)?;
+            if !asked.is_empty() {
+                stream.write_all(b"hello ")?;
+                stream.write_all(&asked)?;
+            }
         }
         Ok(())
     });
     session.type_serial(&format!(
-        "set /net/dns 10.0.2.2:{dns_port}\rget /net/dns/adkos.test\rget /net/dns/nowhere.test\r"
+        "set net dns server=10.0.2.2:{dns_port}\rget net dns adkos.test\rget net dns nowhere.test\r"
     ))?;
     session.type_serial(&format!(
-        "do /net/tcp/adkos.test:{port} send hola\rrun fetch {port} with /net\rrun fetch {port}\r"
+        "ping adkos.test:{port}\rrun fetch {port} with net\rrun fetch {port}\r"
     ))?;
     for line in [
         "process 9 says ok",
         "process 9 says adkos.test 10.0.2.2",
         "process 9 says error: the name has no address",
-        "process 9 says hello hola",
+        &format!("process 9 says port {port} answered in "),
         "says fetch resolved adkos.test to 10.0.2.2",
         "says fetch got hello fetch",
         "process 9 says exited code=0",
@@ -3189,7 +3198,7 @@ fn serves_program_after_program(session: &mut Session, port: u16) -> Result {
         &held(session)?,
         NETWORK_PROGRAMS - LIFECYCLE_WARM_ROUNDS,
     )?;
-    session.type_serial(&format!("run fetch {port} with /net\r"))?;
+    session.type_serial(&format!("run fetch {port} with net\r"))?;
     session.expect("says fetch got hello fetch")?;
     session.expect("process 9 says exited code=0")?;
     Ok(())
@@ -3197,7 +3206,7 @@ fn serves_program_after_program(session: &mut Session, port: u16) -> Result {
 
 /// Runs `fetch` against a closed port, which ends it with code 2.
 fn fetches_from_a_closed_port(session: &mut Session, round: u32) -> Result {
-    session.type_serial("run fetch 1 with /net\r")?;
+    session.type_serial("run fetch 1 with net\r")?;
     let line = session.expect("process 9 says exited code=")?;
     if !line.contains("code=2") {
         return Err(format!("network program {round} ended with {line}").into());
@@ -3228,7 +3237,7 @@ fn refuses_a_crowd_cleanly(session: &mut Session) -> Result {
 /// Runs `crowd` with `asks` and returns how many channels it held, once it
 /// checked that the rest were refused.
 fn crowd(session: &mut Session, asks: u32) -> Result<u32> {
-    session.type_serial(&format!("run crowd {asks} with /net memory 4\r"))?;
+    session.type_serial(&format!("run crowd {asks} memory=4M with net\r"))?;
     let line = session.expect("says crowd held ")?;
     let said = line.split_once("crowd held ").map_or("", |(_, said)| said);
     let counts: Vec<u32> = said
@@ -3416,10 +3425,10 @@ fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
 /// driven with DMA after the kernel warns of it: no disk is opened, and the shell is ready without one.
 /// `sys/machine` says the machine has a TPM and no IOMMU, so `check sys`
 /// and `install disk` in `strict` and `unproven-tpm` modes stop, and say to install with
-/// `--no-iommu`. `ls disk`
+/// `mode=no-iommu`. `ls disk`
 /// lists both disks, the install image's own the one holding the slot the
 /// loader booted, each serial number cut to the end that tells it from the
-/// other's. `install disk --no-iommu` writes the other once confirmed, and
+/// other's. `install disk mode=no-iommu` writes the other once confirmed, and
 /// that disk then boots as an installed one, its mode measured into PCR 13
 /// and warned of by the kernel, and is set up and sealed in that mode, with
 /// a warning that its TPM, a chip with no EK certificate, is unproven; the
@@ -3446,28 +3455,32 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees(
         "adkos: process 9 says {\"name\":\"machine\",\"tpm\":\"yes\",\"iommu\":\"no\",\"remapping\":\"no\"",
     )?;
-    session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
-    session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
-    session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
-    session.sees("adkos: process 9 says name=virtio0 size=2684354560 serial=et01 own=no model=")?;
     session
-        .type_serial("check sys\rinstall disk virtio0\rinstall disk virtio0 --unproven-tpm\r")?;
+        .type_serial("ls disk --json | pick name serial own\rls disk --json | where own = no\r")?;
+    session
+        .sees("adkos: process 9 says {\"name\":\"virtio0\",\"serial\":\"et01\",\"own\":\"no\"}")?;
+    session
+        .sees("adkos: process 9 says {\"name\":\"virtio1\",\"serial\":\"dkos\",\"own\":\"yes\"}")?;
+    session.sees("adkos: process 9 says {\"name\":\"virtio0\",\"size\":\"2684354560\",\"serial\":\"et01\",\"own\":\"no\",\"model\":")?;
+    session
+        .type_serial("check sys\rinstall disk virtio0\rinstall disk virtio0 mode=unproven-tpm\r")?;
     for _ in 0..3 {
         session.expect("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
     }
-    session
-        .type_serial("install disk virtio1 --no-iommu\rinstall disk virtio0 --no-iommu --dry\r")?;
+    session.type_serial(
+        "install disk virtio1 mode=no-iommu\rinstall disk virtio0 mode=no-iommu --dry\r",
+    )?;
     session.sees("adkos: process 9 says error: that is the install image's own disk")?;
     session.sees("adkos: process 9 says kind=esp first=2048 sectors=")?;
     session.sees("adkos: process 9 says kind=data first=")?;
-    session.type_serial("install disk virtio0 --no-iommu\r")?;
+    session.type_serial("install disk virtio0 mode=no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
     session.expect(
         "adkos: process 9 says this erases virtio0 (2684354560 bytes); to go on, type the end",
     )?;
     session.type_serial("0000\r")?;
     session.sees("adkos: process 9 says error: what was typed does not name that disk")?;
-    session.type_serial("install disk virtio0 --no-iommu\r")?;
+    session.type_serial("install disk virtio0 mode=no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
     session.expect("adkos: process 9 says this erases virtio0")?;
     session.type_serial("et01\r")?;
@@ -3530,6 +3543,23 @@ fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
         }
     }
     Ok(())
+}
+
+/// With `long=1` besides `selftest`, the boot repeats its checks of programs
+/// for a minute, which kill some, start one again and take all the memory
+/// they may have, and loses no page; the boot log keeps none of their
+/// lines, and `selftest` shows the outcome with the other checks.
+fn repeats_the_checks_without_losing_memory_in_a_long_test(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest long=1\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).cpus(2).boot()?;
+    session.allow(Duration::from_secs(60));
+    session.expect("adkos: long test minutes=1")?;
+    session.expect("adkos: process 4 restarted 2 of 2")?;
+    session.expect("adkos: check long ok minutes=1 rounds=")?;
+    session.expect("adkos: time long ms=")?;
+    session.expect("adkos: process 19 says ok   long")?;
+    session.expect("adkos: process 19 says selftest done checks=8 failed=0")?;
+    session.expect("says shell ready").map(drop)
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,
@@ -3688,6 +3718,9 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
+        && field("timing", "xts-4k-ns").is_some_and(ten_repetitions)
+        && field("proofs", "crypto").is_some_and(|crypto| crypto.starts_with("computed:"))
+        && field("proofs", "handles").is_some_and(|handles| handles.starts_with("attack:"))
         && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-busy-rtt-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-ping-entries").is_some_and(entered)
@@ -3703,7 +3736,8 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
         && field("proofs", "memory").is_some_and(|memory| memory.starts_with("attack:"))
-        && field("proofs", "interrupts").is_some_and(|read| read.starts_with("read:"))
+        && field("proofs", "interrupts")
+            .is_some_and(|forged| forged.starts_with("untested: the USB stick"))
         && field("proofs", "restart").is_some_and(|restart| restart.starts_with("attack:"))
         && field("verdict", "tpm").is_some()
         && field("verdict", "iommu").is_none()
@@ -3749,25 +3783,71 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
 /// packet sent before the new driver resets the card lands in no memory given
 /// out since, and one sent after lands where the new driver asked.
 fn keeps_late_dma_out_of_new_memory_without_an_iommu(esp: &Path) -> Result {
-    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
-    let network = TcpListener::bind("127.0.0.1:0")?;
-    let connect = format!("socket,id=late,connect={}", network.local_addr()?).leak();
-    let mut session = Machine::new(esp.to_path_buf())
-        .iommu(None)
-        .option("-netdev", connect)
-        .option("-device", "rtl8139,netdev=late,romfile=")
-        .boot()?;
+    let (mut session, network) = boot_with_a_late_card(esp)?;
     session.sees("adkos: process 6 restarted 1 of 3")?;
     let (mut card, _) = network.accept()?;
-    let mut packet = u32::to_be_bytes(60).to_vec();
-    packet.resize(64, 0xff);
-    for ready in ["a late packet", "a new packet"] {
+    for ready in ["an early packet", "a late packet", "a new packet"] {
         session.sees(&format!("adkos: process 6 says ready for {ready}"))?;
-        card.write_all(&packet)?;
+        card.write_all(&broadcast())?;
     }
     let landed = session.sees("adkos: process 6 says late dma ")?;
     if !landed.ends_with("late dma held back, new dma ok") {
         return Err(landed.into());
+    }
+    session.reject("panic")
+}
+
+/// A machine without an IOMMU whose network card only gets the packets the
+/// scenario sends, once it accepts the card's connection.
+fn boot_with_a_late_card(esp: &Path) -> Result<(Session, TcpListener)> {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let network = TcpListener::bind("127.0.0.1:0")?;
+    let connect = format!("socket,id=late,connect={}", network.local_addr()?).leak();
+    let session = Machine::new(esp.to_path_buf())
+        .iommu(None)
+        .option("-netdev", connect)
+        .option("-device", "rtl8139,netdev=late,romfile=")
+        .boot()?;
+    Ok((session, network))
+}
+
+/// A packet every card receives, as QEMU's socket network takes it: its
+/// length, then its bytes.
+fn broadcast() -> Vec<u8> {
+    let mut packet = u32::to_be_bytes(60).to_vec();
+    packet.resize(64, 0xff);
+    packet
+}
+
+/// Where the firmware left the card writing: free memory once the system
+/// runs.
+const FIRMWARE_BUFFER: u32 = 0x300_0000;
+
+/// A card the firmware left receiving, as after a network boot, on a machine
+/// without an IOMMU, writes nothing to memory before its driver takes any.
+fn stops_a_device_the_firmware_left_active(esp: &Path) -> Result {
+    let (mut session, network) = boot_with_a_late_card(esp)?;
+    session.sees("adkos-boot: loading")?;
+    let devices = session.monitor("info pci")?;
+    let ports = devices
+        .split_once("10ec:8139")
+        .and_then(|(_, card)| card.split_once("BAR0: I/O at 0x"))
+        .and_then(|(_, base)| u16::from_str_radix(base.split(' ').next()?, 16).ok())
+        .ok_or("the card has no ports")?;
+    for (register, size, value) in [
+        (0x30, 'w', FIRMWARE_BUFFER),
+        (0x37, 'b', 1 << 3),
+        (0x44, 'w', 1 << 3),
+    ] {
+        session.monitor(&format!("o /{size} {:#x} {value:#x}", ports + register))?;
+    }
+    session.sees("adkos: process 6 says ready for an early packet")?;
+    let (mut card, _) = network.accept()?;
+    card.write_all(&broadcast())?;
+    session.sees("adkos: process 6 says ready for a late packet")?;
+    let memory = session.monitor(&format!("xp /4wx {FIRMWARE_BUFFER:#x}"))?;
+    if memory.contains("0xffffffff 0xffffffff") {
+        return Err("the card wrote the packet to memory before its driver took any".into());
     }
     session.reject("panic")
 }
@@ -4053,18 +4133,17 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     session.sees("adkos: process 9 says shell ready")?;
     hands_over_the_event_log(&mut session)?;
     unlocks_the_first_user(&mut session)?;
-    session.type_serial("set /user/ana/notes top secret\rset --keep /user/ana/token sync\r")?;
-    session.type_serial("do /user/ana lock\rget /user/ana/token\rget /user/ana/notes\r")?;
+    session.type_serial("set ~/notes text=\"top secret\"\rset ~/token text=sync --keep\r")?;
+    session.type_serial("lock user ana\rget ~/token\rget ~/notes\r")?;
     session.type_serial(&format!(
-        "do /user/ana recover\r{code}\rswordfish\rswordfish\r"
+        "unlock user ana recovery\r{code}\rswordfish\rswordfish\r"
     ))?;
-    session
-        .type_serial("get /user/ana/notes\rget /user/ana/token\rdo /user/ana lock\rdo /user/ana unlock\rswordfish\r")?;
+    session.type_serial("get ~/notes\rget ~/token\rlock user ana\runlock user ana\rswordfish\r")?;
     for line in [
         "locked ana",
-        "error: locked",
-        "error: locked",
-        "> do /user/ana recover",
+        "error: no user is unlocked",
+        "error: no user is unlocked",
+        "> unlock user ana recovery",
         "recovery key for ana:",
         "new password for ana:",
         "type it again:",
@@ -4284,15 +4363,13 @@ fn opens_after_a_cut_raise(esp: &Path) -> Result {
 }
 
 /// The loader read the Secure Boot state, off on the test firmware, and
-/// copied a non-empty TPM event log for the kernel. Asked in the first
-/// spelling, the shell answers and says how to write it now.
+/// copied a non-empty TPM event log for the kernel.
 fn hands_over_the_event_log(session: &mut Session) -> Result {
-    session.type_serial("get /sys/secureboot\r")?;
-    session.expect("says note: type get sys secureboot; the form with / goes away")?;
-    let line = session.expect("says name=secureboot enabled=0 setup=")?;
+    session.type_serial("get sys secureboot --json\r")?;
+    let line = session.expect("says {\"name\":\"secureboot\",\"enabled\":\"0\",\"setup\":")?;
     let log = line
-        .rsplit_once("log=")
-        .and_then(|(_, len)| len.trim().parse::<u64>().ok());
+        .rsplit_once("\"log\":\"")
+        .and_then(|(_, len)| len.split('"').next()?.parse::<u64>().ok());
     match log {
         Some(len) if len > 0 => Ok(()),
         _ => Err(format!("no TPM event log in {line:?}").into()),
@@ -4329,7 +4406,9 @@ fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
 /// Three wrong passwords for ana are refused, the fourth must wait, and the
 /// wait ends, which leaves ana unlocked.
 fn waits_after_three_wrong_passwords(session: &mut Session) -> Result {
-    session.type_serial("do /user/ana unlock\ra\rdo /user/ana unlock\rb\rdo /user/ana unlock\rc\rdo /user/ana unlock\rd\r")?;
+    session.type_serial(
+        "unlock user ana\ra\runlock user ana\rb\runlock user ana\rc\runlock user ana\rd\r",
+    )?;
     for line in [
         "error: wrong password",
         "error: wrong password",
@@ -4348,7 +4427,7 @@ fn waits_after_three_wrong_passwords(session: &mut Session) -> Result {
 fn unlocks_once_the_wait_ends(session: &mut Session) -> Result {
     session.freeze(LOCKOUT_FROZEN)?;
     thread::sleep(LOCKOUT_RUNNING);
-    session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
+    session.type_serial(&format!("unlock user ana\r{DISK_PASSWORD}\r"))?;
     session.expect("adkos: process 9 says password for ana:")?;
     let answer = session.expect("adkos: process 9 says ")?;
     if answer.ends_with("says unlocked ana") {
@@ -4361,7 +4440,7 @@ fn unlocks_once_the_wait_ends(session: &mut Session) -> Result {
 /// Unlocks the first user, whom setting up the disk leaves locked, which
 /// gives the shell their session.
 fn unlocks_the_first_user(session: &mut Session) -> Result {
-    session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
+    session.type_serial(&format!("unlock user ana\r{DISK_PASSWORD}\r"))?;
     session.expect("adkos: process 9 says unlocked ana")?;
     Ok(())
 }
@@ -4371,7 +4450,7 @@ fn unlocks_the_first_user(session: &mut Session) -> Result {
 fn claims_a_new_account(session: &mut Session, first: &str) -> Result<String> {
     let says = |line: &str| format!("adkos: process 9 says {line}");
     session.type_serial(&format!(
-        "do /user/bob unlock\rnot-the-code\rdo /user/bob unlock\r{first}\rbobpass1\rbobpass1\r"
+        "unlock user bob\rnot-the-code\runlock user bob\r{first}\rbobpass1\rbobpass1\r"
     ))?;
     for line in [
         "password for bob:",
@@ -4388,9 +4467,7 @@ fn claims_a_new_account(session: &mut Session, first: &str) -> Result<String> {
 /// is refused, and afterwards only the new key recovers the account.
 fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
     let says = |line: &str| format!("adkos: process 9 says {line}");
-    session.type_serial(
-        "do /user/bob new-recovery\rbobpass3\rdo /user/bob new-recovery\rbobpass1\r",
-    )?;
+    session.type_serial("new user bob recovery\rbobpass3\rnew user bob recovery\rbobpass1\r")?;
     for line in [
         "to replace the recovery key of bob, their password:",
         "error: wrong password",
@@ -4403,7 +4480,7 @@ fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
         return Err("the recovery key was not replaced".into());
     }
     session.type_serial(&format!(
-        "do /user/bob recover\r{old}\rbobpass3\rbobpass3\rdo /user/bob recover\r{new}\rbobpass1\rbobpass1\r"
+        "unlock user bob recovery\r{old}\rbobpass3\rbobpass3\runlock user bob recovery\r{new}\rbobpass1\rbobpass1\r"
     ))?;
     session.expect(&says("error: wrong password"))?;
     session.expect(&says("recovered bob"))?;
@@ -4509,28 +4586,28 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     unlocks_the_first_user(&mut session)?;
     session.reject("says net ok")?;
     session.type_serial(
-        "set /user/ana/notes top secret\rget /user/ana/notes\rdo /user/ana lock\rget /user/ana/notes\r",
+        "set ~/notes text=\"top secret\"\rget ~/notes\rlock user ana\rget ~/notes\r",
     )?;
     session.type_serial(&format!(
-        "do /user/ana unlock\rwrong\rdo /user/ana unlock\r{DISK_PASSWORD}\r"
+        "unlock user ana\rwrong\runlock user ana\r{DISK_PASSWORD}\r"
     ))?;
-    session.type_serial("get /user/ana/notes\rget /users/ana/key\rls / | pick name\r")?;
+    session.type_serial("get ~/notes\rget /users/ana/key\rls / | pick name\r")?;
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for line in [
-        "> set /user/ana/notes",
+        "> set ~/notes",
         "stored notes sealed=",
-        "> get /user/ana/notes",
+        "> get ~/notes",
         "top secret",
-        "> do /user/ana lock",
+        "> lock user ana",
         "locked ana",
-        "> get /user/ana/notes",
-        "error: locked",
-        "> do /user/ana unlock",
+        "> get ~/notes",
+        "error: no user is unlocked",
+        "> unlock user ana",
         "password for ana:",
         "error: wrong password",
-        "> do /user/ana unlock",
+        "> unlock user ana",
         "unlocked ana",
-        "> get /user/ana/notes",
+        "> get ~/notes",
         "top secret",
         "> get /users/ana/key",
         "error: that place is kept by the users service; the shell cannot reach it",
@@ -4539,14 +4616,14 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     ] {
         session.expect(&says(line))?;
     }
-    session.reject("> set /user/ana/notes top")?;
+    session.reject("> set ~/notes text")?;
     waits_after_three_wrong_passwords(&mut session)?;
     session.type_serial(&format!(
-        "do /user/ana password\r{DISK_PASSWORD}\rswordfish\rswordfish\rdo /user/ana lock\rdo /user/ana unlock\r{DISK_PASSWORD}\r"
+        "set user ana password\r{DISK_PASSWORD}\rswordfish\rswordfish\rlock user ana\runlock user ana\r{DISK_PASSWORD}\r"
     ))?;
-    session.type_serial("do /user/ana unlock\rswordfish\rget /user/ana/notes\r")?;
+    session.type_serial("unlock user ana\rswordfish\rget ~/notes\r")?;
     for line in [
-        "> do /user/ana password",
+        "> set user ana password",
         "old password for ana:",
         "password changed for ana",
         "locked ana",
@@ -4556,7 +4633,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     ] {
         session.expect(&says(line))?;
     }
-    session.type_serial("run shout with /user/ana/notes\rget /user/ana/notes\r")?;
+    session.type_serial("run shout with ~/notes\rget ~/notes\r")?;
     session.expect("says shout wrote its file")?;
     for line in ["exited code=0", "TOP SECRET!"] {
         session.expect(&says(line))?;
@@ -4600,27 +4677,27 @@ fn asks_before_changing_an_item(session: &mut Session) -> Result {
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for (line, question, answer, then) in [
         (
-            "set /user/ana/notes other",
+            "set ~/notes text=other",
             "replace it",
             "no",
             "nothing changed",
         ),
-        ("get /user/ana/notes", "", "", "TOP SECRET!"),
+        ("get ~/notes", "", "", "TOP SECRET!"),
         (
-            "set /user/ana/notes other",
+            "set ~/notes text=other",
             "replace it",
             "yes",
             "stored notes sealed=",
         ),
-        ("rm /user/ana/notes", "remove it", "", "nothing changed"),
-        ("get /user/ana/notes", "", "", "other"),
-        ("rm /user/ana/notes", "remove it", "yes", "erased notes"),
-        ("rm /user/ana/notes", "", "", "error: not found"),
-        ("get /user/ana/notes", "", "", "error: not found"),
+        ("rm ~/notes", "remove it", "", "nothing changed"),
+        ("get ~/notes", "", "", "other"),
+        ("rm ~/notes", "remove it", "yes", "erased notes"),
+        ("rm ~/notes", "", "", "error: not found"),
+        ("get ~/notes", "", "", "error: not found"),
     ] {
         session.type_serial(&format!("{line}\r"))?;
         if !question.is_empty() {
-            session.expect(&says("/user/ana/notes"))?;
+            session.expect(&says("~/notes"))?;
             session.expect(&says(&format!("{question}? type yes")))?;
             session.type_serial(&format!("{answer}\r"))?;
         }
@@ -4636,9 +4713,9 @@ fn asks_before_changing_an_item(session: &mut Session) -> Result {
 fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) -> Result {
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for item in 0..MORE_THAN_A_PAGE {
-        session.type_serial(&format!("set /user/ana/plan{item} secret plans\r"))?;
+        session.type_serial(&format!("set ~/plan{item} text=\"secret plans\"\r"))?;
     }
-    session.type_serial("set /user/ana/plans secret plans\r")?;
+    session.type_serial("set ~/plans text=\"secret plans\"\r")?;
     session.type_serial(&format!("new user bob\rswordfish\rnew user bob\r{code}\r"))?;
     for line in [
         "stored plans sealed=",
@@ -4651,16 +4728,8 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
     let first = shown_code(session, &says("first unlock code "), 49)?;
     let recovery = claims_a_new_account(session, &first)?;
     renews_the_recovery_key(session, &recovery)?;
-    session.type_serial(
-        "get /user/ana/plans\rrun shout with /user/ana/plans\rget /user/bob/plans\r",
-    )?;
-    for line in [
-        "> get /user/ana/plans",
-        "error: locked",
-        "exited code=1",
-        "> get /user/bob/plans",
-        "error: not found",
-    ] {
+    session.type_serial("get ~/plans\rrun shout with ~/plans\r")?;
+    for line in ["> get ~/plans", "error: not found", "exited code=1"] {
         session.expect(&says(line))?;
     }
     session.sees("says shout was given no file")?;
@@ -4678,7 +4747,7 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
     for (line, secret, outcome) in [
         ("rm user bob", "bobpass2", "error: wrong password"),
         ("rm user bob", DISK_PASSWORD, "removed bob"),
-        ("do /user/ana remove", "bobpass1", "error: wrong password"),
+        ("rm user ana", "bobpass1", "error: wrong password"),
         ("rm user ana", "swordfish", "removed ana"),
     ] {
         let name = if line.contains("bob") { "bob" } else { "ana" };
@@ -4686,9 +4755,6 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.expect(&says(&format!("to remove {name}, their password")))?;
         session.type_serial(&format!("{secret}\r"))?;
         session.expect(&says(outcome))?;
-        if line.starts_with("do ") {
-            session.expect(&says("note: type rm user ana; the form with do goes away"))?;
-        }
     }
     session.type_serial("unlock user ana\rswordfish\r")?;
     session.expect(&says("error: not found"))?;
@@ -4776,12 +4842,10 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
         return Err("the secure boot key changed on the same tpm".into());
     }
     again.sees("adkos: process 9 says shell ready")?;
-    again.type_serial(&format!("do /user/dan create\r{DISK_PASSWORD}\r"))?;
+    again.type_serial(&format!("new user dan\r{DISK_PASSWORD}\r"))?;
     again.expect("adkos: process 9 says created dan")?;
     let once = shown_code(&mut again, "adkos: process 9 says first unlock code ", 49)?;
-    again.type_serial(&format!(
-        "do /user/dan unlock\r{once}\rdanpass11\rdanpass11\r"
-    ))?;
+    again.type_serial(&format!("unlock user dan\r{once}\rdanpass11\rdanpass11\r"))?;
     again.expect("adkos: process 9 says unlocked dan")?;
     let dan = shown_code(&mut again, "adkos: process 9 says recovery key ", 49)?;
     for secret in ["hunter43", DISK_PASSWORD, "danpass11"] {
@@ -5003,7 +5067,7 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result 
     }
     other.sees("adkos: process 9 says shell ready")?;
     other.type_serial(&format!(
-        "do /user/dan unlock\rdanpass11\rdo /user/dan recover\r{dan}\rdanpass22\rdanpass22\r"
+        "unlock user dan\rdanpass11\runlock user dan recovery\r{dan}\rdanpass22\rdanpass22\r"
     ))?;
     for line in [
         "error: tpm changed, type the recovery code",
@@ -5021,7 +5085,7 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result 
     next.expect(&says("disk open"))?;
     next.sees("adkos: process 18 says users ok tpm=yes")?;
     next.sees("adkos: process 9 says shell ready")?;
-    next.type_serial("do /user/dan unlock\rdanpass22\r")?;
+    next.type_serial("unlock user dan\rdanpass22\r")?;
     next.expect(&says("unlocked dan"))?;
     Ok(())
 }
@@ -5134,7 +5198,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("do /user/eve create\rhunter2\r")?;
+    session.type_serial("new user eve\rhunter2\r")?;
     session.expect("adkos: process 9 says to create eve, the disk password or recovery code:")?;
     session.expect("adkos: process 9 says error: wrong password")?;
     if !qemu::has_tpm() {
@@ -5514,10 +5578,10 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     ];
     let [item, password, wrong] = secrets;
     session.type_serial(&format!(
-        "set /user/ana/notes {item}\rdo /user/ana password\r{DISK_PASSWORD}\r{password}\r{password}\r"
+        "set ~/notes text={item}\rset user ana password\r{DISK_PASSWORD}\r{password}\r{password}\r"
     ))?;
     session.type_serial(&format!(
-        "do /user/ana lock\rdo /user/ana unlock\r{wrong}\rdo /user/ana unlock\r{password}\rdo /user/ana lock\r"
+        "lock user ana\runlock user ana\r{wrong}\runlock user ana\r{password}\rlock user ana\r"
     ))?;
     for line in [
         "stored notes sealed=",
@@ -5669,24 +5733,24 @@ fn gives_back_what_every_lifecycle_takes(esp: &Path) -> Result {
 
 /// One round of [`gives_back_what_every_lifecycle_takes`].
 fn lives_once(session: &mut Session) -> Result {
-    session.type_serial("set /file/lifecycle.txt hola\rrun shout with /file/lifecycle.txt\r")?;
+    session.type_serial("set /lifecycle.txt text=hola --force\rrun shout with /lifecycle.txt\r")?;
     session.expect("process 9 says ok")?;
     session.expect("says shout mapped a copy of its file")?;
     session.expect("process 9 says exited code=0")?;
-    session.type_serial("new /file/lifecycle dir\rrm /file/lifecycle\r")?;
+    session.type_serial("new /lifecycle kind=dir\rrm /lifecycle --force\r")?;
     session.expect("process 9 says ok")?;
     session.expect("process 9 says ok")?;
     session.reject("process 9 says error")
 }
 
-/// Checks that `rounds` of a lifecycle gave back what they took: `ls /proc`
+/// Checks that `rounds` of a lifecycle gave back what they took: `ls proc`
 /// lists the same processes with the same handles as `before` them, and
 /// free memory is within a quarter of a page a round of it, so a handle,
 /// page or fixed table slot that each round keeps fails here.
 fn gave_back(before: &(Vec<String>, u64), after: &(Vec<String>, u64), rounds: u32) -> Result {
     if after.0 != before.0 {
         return Err(format!(
-            "after {rounds} rounds ls /proc lists {:?}, before them {:?}",
+            "after {rounds} rounds ls proc lists {:?}, before them {:?}",
             after.0, before.0
         )
         .into());
@@ -5701,25 +5765,29 @@ fn gave_back(before: &(Vec<String>, u64), after: &(Vec<String>, u64), rounds: u3
     Ok(())
 }
 
-/// The `id= handles=` line of each process `ls /proc` lists, and the
+/// The record of each process `ls proc` lists, and the
 /// kernel's free memory in KiB.
 fn held(session: &mut Session) -> Result<(Vec<String>, u64)> {
-    session.type_serial("ls /proc\rget /sys/mem\r")?;
-    session.expect("process 9 says > ls /proc")?;
+    session.type_serial("ls proc --json\rget sys mem --json\r")?;
+    session.expect("process 9 says > ls proc")?;
     let mut processes = Vec::new();
     loop {
         let line = session.expect("process 9 says ")?;
-        if let Some(free) = line.split("name=mem free=").nth(1) {
+        if let Some(free) = line.split("\"name\":\"mem\",\"free\":\"").nth(1) {
             let free = free
-                .trim()
-                .parse()
-                .map_err(|_| format!("unreadable memory line {line:?}"))?;
-            if !processes.iter().any(|line: &String| line.contains("id=9 ")) {
-                return Err(format!("ls /proc listed {processes:?}").into());
+                .split('"')
+                .next()
+                .and_then(|free| free.parse().ok())
+                .ok_or_else(|| format!("unreadable memory line {line:?}"))?;
+            if !processes
+                .iter()
+                .any(|line: &String| line.contains("\"id\":\"9\""))
+            {
+                return Err(format!("ls proc listed {processes:?}").into());
             }
             return Ok((processes, free));
         }
-        if line.contains(" handles=") {
+        if line.contains("\"handles\":") {
             processes.push(line);
         }
     }

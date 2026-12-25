@@ -176,8 +176,10 @@ counts in [Known debt](debt.md#known-debt).
 | Objects lent with `with` | `libs/shell/src/grammar.rs::MAX_LENT` | Not tested yet |
 | Filters of a pipeline | `libs/shell/src/grammar.rs::MAX_FILTERS` | Not tested yet |
 | Pages of files `users` removes with an account | `user/src/account.rs::MAX_PAGES` | `user/src/tests.rs::a_service_that_always_lists_more_is_not_asked_for_ever` |
+| Bytes of memory a line lends a program | `libs/shell/src/run.rs::MAX_MEMORY` | `libs/shell/src/run/tests.rs::a_program_is_lent_at_most_max_memory` |
 | Bytes of an account name the shell sends to `users` | `libs/shell/src/users.rs::MAX_NAME` | Not tested yet |
 | Columns a shell table shows | `libs/shell/src/records/table.rs::MAX_COLUMNS` | Not tested yet |
+| Characters of the last column of a shell table | `libs/shell/src/records/table.rs::MAX_LAST` | `libs/shell/src/records/tests.rs::the_last_column_grows_to_max_last` |
 | Characters of a shell table column | `libs/shell/src/records/table.rs::MAX_WIDTH` | Not tested yet |
 | Bytes of one report record | `user/src/report.rs::MAX_TEXT` | Not tested yet |
 | Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | `libs/console/src/limits.rs::an_edited_line_stops_at_max_line` |

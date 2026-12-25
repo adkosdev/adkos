@@ -9,8 +9,8 @@ use adkos_bytes::le;
 use crate::lock::Locks;
 
 use super::{
-    CALLS, Call, Error, FOREVER, Outcome, PAGE_BYTES, Rights, System, USER_END, UserAccess,
-    VERSION, call, queue, speculation,
+    CALLS, Call, Error, FOREVER, Outcome, PAGE_BYTES, Rights, System, UserAccess, VERSION, call,
+    queue, speculation,
 };
 
 /// The call queue a running program placed, used only by its own thread. Its
@@ -38,14 +38,14 @@ impl CallQueue {
         let result = match number {
             call::EXIT => return Outcome::Exit(arguments[0]),
             call::SUBMIT => return self.submit(user, run),
-            call::QUEUE => self.place(arguments[0]),
+            call::QUEUE => self.place::<U>(arguments[0]),
             _ => Err(Error::BadCall),
         };
         Outcome::Return(result.unwrap_or_else(Error::code))
     }
 
-    fn place(&mut self, address: u64) -> Result<u64, Error> {
-        if address == 0 || !address.is_multiple_of(PAGE_BYTES) || address >= USER_END {
+    fn place<U: UserAccess>(&mut self, address: u64) -> Result<u64, Error> {
+        if address == 0 || !address.is_multiple_of(PAGE_BYTES) || address >= U::USER_END {
             return Err(Error::BadAddress);
         }
         self.address = Some(address);
@@ -226,7 +226,7 @@ impl<L: Locks> System<L> {
 }
 
 /// The address of word `word` of the call queue at `base`, which is below
-/// `USER_END`.
+/// [`UserAccess::USER_END`].
 const fn queue_word(base: u64, word: u64) -> u64 {
     base.saturating_add(word.saturating_mul(8))
 }

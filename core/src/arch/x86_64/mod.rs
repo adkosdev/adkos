@@ -15,6 +15,7 @@ mod ioapic;
 mod iommu;
 mod isolation;
 pub mod layout;
+mod paging;
 mod port;
 mod processor;
 mod serial;
@@ -50,7 +51,7 @@ pub use speculation::{
 };
 pub use steal::start as start_stolen_time;
 pub use tsc::rate as counter_rate;
-pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, set_root};
+pub use user::{LARGE, PAGE};
 
 /// `x86_64`, the architecture the kernel is built for: the type that
 /// implements the traits of [`crate::arch`] it has so far.
@@ -193,9 +194,8 @@ pub fn protections() -> [(&'static str, bool); 4] {
 
 /// Whether the running page tables map every page from `start` to `end`
 /// and the kernel itself cannot write any of them, there or through the
-/// physical window. It only reads the tables: an allocator that answers
-/// `None` stops the walk at a missing table instead of adding one.
-pub fn read_only(start: u64, end: u64) -> bool {
+/// physical window. It only reads the tables.
+fn read_only(start: u64, end: u64) -> bool {
     let first = start & !(PAGE - 1);
     control_register_0() & WRITE_PROTECT != 0
         && start < end
@@ -227,7 +227,7 @@ const FIRST_GROWING_ENTRY: usize = if cfg!(kasan) {
 /// still map something under, so every root that copies them shares the
 /// kernel half, and builds the page table isolation template when the CPU
 /// needs it.
-pub fn share_kernel_half(mut allocate: impl FnMut() -> Option<u64>) -> bool {
+fn share_kernel_half(mut allocate: impl FnMut() -> Option<u64>) -> bool {
     let root = table(KERNEL_ROOT.load(Ordering::Relaxed));
     // SAFETY: the kernel root is mapped through the physical window and is only changed here, before any process exists.
     let entries = unsafe { &mut (&mut *root)[FIRST_GROWING_ENTRY..] };
@@ -403,7 +403,7 @@ fn entry(
 
 /// Maps a frame of `allocate` at `virtual_address`, unless something is
 /// mapped there, with the page tables missing above it from `tables`.
-pub fn map_page(
+fn map_page(
     virtual_address: u64,
     tables: impl FnMut() -> Option<u64>,
     allocate: impl FnOnce() -> Option<u64>,
@@ -470,7 +470,7 @@ pub fn frame_pointer() -> u64 {
 
 /// Maps `physical` read-only at `virtual_address`, unless something is mapped there.
 #[cfg(kasan)]
-pub fn map_read_only(
+fn map_read_only(
     virtual_address: u64,
     physical: u64,
     allocate: impl FnMut() -> Option<u64>,
@@ -487,7 +487,8 @@ pub fn map_read_only(
     true
 }
 
-pub fn map_registers(
+/// Maps the page of device registers at `physical` uncached (PAT type UC).
+fn map_registers(
     virtual_address: u64,
     physical: u64,
     allocate: impl FnMut() -> Option<u64>,
@@ -503,7 +504,7 @@ pub(super) fn set_page_attributes() {
 
 /// Maps a page of the firmware's framebuffer write-combining, as `display`
 /// maps it.
-pub fn map_framebuffer(
+fn map_framebuffer(
     virtual_address: u64,
     physical: u64,
     allocate: impl FnMut() -> Option<u64>,
@@ -533,7 +534,7 @@ fn map_device_page(
 /// Unmaps a page of the kernel's half that nothing uses any more, and says
 /// whether its table was there. Another CPU may keep the translation until
 /// it next loads a root table.
-pub fn unmap_page(virtual_address: u64) -> bool {
+fn unmap_page(virtual_address: u64) -> bool {
     let Some(entry) = leaf(root_table(), virtual_address, false, || None) else {
         return false;
     };

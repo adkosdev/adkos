@@ -14,7 +14,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::records::{self, DmaOnlyInTestMode, Function, Iommu, Remapping, Tpm, TpmInterface};
+use crate::evidence::remaps_interrupts;
+use crate::records::{self, DmaOnlyInTestMode, Function, Iommu, Tpm, TpmInterface};
 
 mod text;
 
@@ -82,7 +83,7 @@ pub(crate) fn decide(log: &str, tpm_started: Option<bool>, tpm_proven: bool) -> 
         Some(iommu) => (iommu.units != 0, iommu.active),
         None => (true, false),
     };
-    let remapping = records::first::<Remapping>(log).is_some_and(|record| record.on);
+    let remapping = remaps_interrupts(log);
     let iommu_miss = match (listed, active, remapping) {
         (false, _, _) => Some(Miss::NoIommu),
         (true, false, _) => Some(Miss::IommuStopped),

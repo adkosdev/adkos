@@ -82,6 +82,9 @@ const IOTLB_GLOBAL: u64 = 1 << 60;
 const PRIMARY_FAULT: u32 = 1 << 1;
 const FAULT_CLEAR: u32 = 0x7f;
 const FAULT_PENDING: u64 = 1 << 63;
+/// The address a blocked interrupt request of a device is reported at,
+/// whatever it asked for: the start of the range that x86 keeps for them.
+pub const INTERRUPT_REQUESTS: u64 = 0xfee0_0000;
 const THREE_LEVELS: u64 = 1 << 9;
 const FOUR_LEVELS: u64 = 1 << 10;
 const CACHING_MODE: u64 = 1 << 7;
@@ -414,6 +417,8 @@ impl Iommu {
         }
     }
 
+    /// The requester ID and address of the next request the unit blocked, a
+    /// DMA or, at [`INTERRUPT_REQUESTS`], an interrupt.
     pub fn fault(&mut self, hardware: &mut impl Hardware) -> Option<(u16, u64)> {
         let status = hardware.read(FAULT_STATUS, false) as u32;
         if status & PRIMARY_FAULT == 0 {
@@ -427,7 +432,12 @@ impl Iommu {
         );
         hardware.write(details_register, FAULT_PENDING, true);
         hardware.write(FAULT_STATUS, u64::from(FAULT_CLEAR), false);
-        (details & FAULT_PENDING != 0).then_some((details as u16, address & entry::FRAME))
+        let at = if registers::is_interrupt_fault(details) {
+            INTERRUPT_REQUESTS
+        } else {
+            address & entry::FRAME
+        };
+        (details & FAULT_PENDING != 0).then_some((details as u16, at))
     }
 
     #[must_use]

@@ -5,6 +5,7 @@ use alloc::vec;
 use core::cell::RefCell;
 
 use adkos_console::STOP;
+use adkos_shell::files::Place;
 
 use super::*;
 
@@ -65,12 +66,17 @@ impl Programs for Shelf {
     }
 }
 
-const fn launch(name: &str) -> Launch<'_> {
+fn launch(name: &str) -> Launch<'_> {
+    let program = if name.starts_with('/') {
+        run::Program::File(Place::root().join(name).unwrap())
+    } else {
+        run::Program::Named(name)
+    };
     Launch {
-        name,
+        program,
         argument: u64::MAX,
         grant: None,
-        memory: 4,
+        memory: (4 << 20) - 1,
     }
 }
 

@@ -41,7 +41,7 @@ pub use cpu::{CPU_KEYS, cpu};
 pub use crash::{CRASH_FOLLOWS, LOG_FULL, NOT_CRASHED, NOT_SAVED, came_back, crash, crashable};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
-pub use evidence::{PROOF_KEYS, proofs};
+pub use evidence::{NOT_FORGED, PROOF_KEYS, interrupts, proofs, remaps_interrupts};
 pub use spread::{MOST_SHOWN, NEAR_PERCENT, REPETITIONS, SLOW_TIMES, Spread};
 pub use timing::{MEMORY_KEYS, TIMING_KEYS, memory, round_trips, timing};
 pub use tpm::{TPM_KEYS, tpm_interface};

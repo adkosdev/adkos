@@ -48,7 +48,7 @@ pub enum Refused {
     Unknown,
     /// A verb on users that is not built yet, as `ls user`.
     NotBuilt,
-    /// A name with more than letters, digits, `-`, `_` and `.`.
+    /// A name with more than the letters a to z, digits, `-` and `_`.
     Name,
     /// A part of the grammar these lines do not take.
     NotHere(&'static str),
@@ -67,7 +67,7 @@ impl Display for Refused {
             Self::NotBuilt => f.write_str("only new, unlock, lock, set and rm on a user are built"),
             Self::Name => write!(
                 f,
-                "a user's name has 1 to {MAX_NAME} letters, digits, -, _ and ."
+                "a user's name has 1 to {MAX_NAME} letters a to z, digits, - and _"
             ),
             Self::NotHere(part) => write!(f, "{part} does not go with a user"),
         }
@@ -118,12 +118,7 @@ fn asked<'a>(first: &str, line: &Line<'a>) -> Result<Asked<'a>, Refused> {
         return Err(Refused::NotHere("--dry or --force"));
     }
     Ok(Asked {
-        request: Request {
-            action,
-            name,
-            item: "",
-            text: "",
-        },
+        request: Request { action, name },
         care: Care::of(line.options),
     })
 }
@@ -150,20 +145,20 @@ fn refuse_other_parts(line: &Line<'_>) -> Result<(), Refused> {
 /// it.
 pub const MAX_NAME: usize = 32;
 
-/// Whether `name` may name an account and be shown: at most [`MAX_NAME`]
-/// bytes of letters, digits, `-`, `_` and `.` only, so no secret can hide
-/// in it behind a `|`, `>`, `,`, `=` or a quote.
+/// Whether `name` may name an account or a user's file, as the `users`
+/// service takes them: at most [`MAX_NAME`] ASCII letters, digits, `-` and
+/// `_`, so no secret can hide in it behind a `|`, `>`, `,`, `=` or a quote.
 #[must_use]
 pub fn is_plain(name: &str) -> bool {
     (1..=MAX_NAME).contains(&name.len())
         && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 /// Writes what may be shown of `text`, a line on a user: its first word,
-/// its second, the name when [`is_plain`] and a known word after it, and
-/// nothing else.
+/// and when the second may be `user`, also that one, the name when
+/// [`is_plain`] and a known word after it, and nothing else.
 ///
 /// # Errors
 ///
@@ -172,6 +167,9 @@ pub fn write_shown(text: &str, out: &mut impl fmt::Write) -> fmt::Result {
     let mut words = text.split_whitespace();
     let first = words.next().unwrap_or_default();
     let kind = words.next().unwrap_or_default();
+    if !may_be_user(kind) {
+        return out.write_str(first);
+    }
     write!(out, "{first} {kind}")?;
     let Some(name) = words.next().filter(|name| is_plain(name)) else {
         return Ok(());
@@ -183,9 +181,16 @@ pub fn write_shown(text: &str, out: &mut impl fmt::Write) -> fmt::Result {
     }
 }
 
+/// Whether `word` is `user`, or starts as it does and names no file.
+fn may_be_user(word: &str) -> bool {
+    word.starts_with("us") && !word.contains(['.', '/'])
+}
+
 /// Whether `text` is, or may be a mistyped, line on a user, whose echo
-/// [`write_shown`] writes: a verb on users or `ls` before `user`, or
-/// before a word that starts as `user` does and names no file.
+/// [`write_shown`] writes: any line with `user` as its second word, a verb
+/// on users or `ls` before a word that starts as `user` does, every `lock` and
+/// `unlock`, which act on nothing else, and a verb on users with `password`
+/// or `recovery` after a word that is no kind and no path.
 #[must_use]
 pub fn is_on_a_user(text: &str) -> bool {
     let mut words = text.split_whitespace();
@@ -193,50 +198,12 @@ pub fn is_on_a_user(text: &str) -> bool {
     let Some(second) = words.next() else {
         return false;
     };
-    let verb = first == "ls" || FORMS.iter().any(|&(verb, _, _)| verb == first);
+    let on_users = FORMS.iter().any(|&(verb, _, _)| verb == first);
+    let no_object = Kind::named(second).is_none() && !second.contains(['.', '/']);
     second == Kind::User.word()
-        || (verb && second.starts_with("us") && !second.contains(['.', '/']))
-}
-
-/// The line to type instead of `do /user/<name> <action>`, the first
-/// spelling, or `None` for any other line.
-#[must_use]
-pub fn old_form(text: &str) -> Option<NewForm<'_>> {
-    let mut words = text.split_whitespace();
-    if words.next() != Some("do") {
-        return None;
-    }
-    let name = words.next()?.strip_prefix("/user/")?;
-    if name.is_empty() || name.contains('/') {
-        return None;
-    }
-    let spelled = match words.next()? {
-        "create" => ("new", ""),
-        "new-recovery" => ("new", " recovery"),
-        "unlock" => ("unlock", ""),
-        "recover" => ("unlock", " recovery"),
-        "lock" => ("lock", ""),
-        "password" => ("set", " password"),
-        "remove" => ("rm", ""),
-        _ => return None,
-    };
-    Some(NewForm { spelled, name })
-}
-
-/// A line of the grammar for a line of the first spelling on a user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NewForm<'a> {
-    spelled: (&'static str, &'static str),
-    name: &'a str,
-}
-
-impl Display for NewForm<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let (verb, after) = self.spelled;
-        write!(f, "note: type {verb} user ")?;
-        crate::records::write_escaped(self.name, f)?;
-        write!(f, "{after}; the form with do goes away")
-    }
+        || matches!(first, "lock" | "unlock")
+        || ((on_users || first == "ls") && may_be_user(second))
+        || (on_users && no_object && words.any(|word| SHOWN.contains(&word)))
 }
 
 #[cfg(test)]
