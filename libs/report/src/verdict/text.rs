@@ -65,7 +65,7 @@ const fn fix(miss: Miss) -> (&'static str, &'static str) {
         Miss::TpmSilent => ("tpm", "the TPM did not answer: update the firmware"),
         Miss::TpmUnproven => (
             "tpm",
-            "TPM unproven or a separate chip (see ek-chain): turn on a firmware TPM, or use unproven-tpm",
+            "TPM unproven or a separate chip (see ek-chain): only no-iommu and unproven-tpm take it",
         ),
     }
 }

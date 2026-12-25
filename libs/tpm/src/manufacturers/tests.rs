@@ -132,7 +132,7 @@ fn only_intels_on_die_root_is_a_processors() {
             .iter()
             .all(|der| CAS.anchors.contains(der))
     );
-    assert!(PROCESSOR_CAS.intermediates.is_empty());
+    assert_eq!(PROCESSOR_CAS.intermediates, CAS.intermediates);
 }
 
 #[test]

@@ -430,21 +430,22 @@ pub fn read_certificate(
 /// CA the store may lack.
 #[must_use]
 pub fn chain_report(der: &[u8]) -> (Failure, Option<String>) {
+    chain_report_against(der, (manufacturers::CAS, manufacturers::PROCESSOR_CAS))
+}
+
+/// [`chain_report`] against the CAs `all`, and `processor`, those of TPMs
+/// built into the processor, as [`endorsement_proof`] takes them.
+fn chain_report_against(
+    der: &[u8],
+    (all, processor): (Cas<'_>, Cas<'_>),
+) -> (Failure, Option<String>) {
     let point = match genuine::certified_point(der) {
         Ok(point) => point,
         Err(refused) => return chain_report_of(der, Err(refused)),
     };
-    let shown = genuine::check(der, &point, manufacturers::CAS, &[], Checks::AlsoUnproven);
-    if shown == Ok(Proof::Proven)
-        && genuine::check(
-            der,
-            &point,
-            manufacturers::PROCESSOR_CAS,
-            &[],
-            Checks::Proven,
-        )
-        .is_err()
-    {
+    let shown = genuine::check(der, &point, all, &[], Checks::AlsoUnproven);
+    let in_processor = || genuine::check(der, &point, processor, &[], Checks::Proven).is_ok();
+    if shown == Ok(Proof::Proven) && !in_processor() {
         return (SEPARATE_CHIP, genuine::issuer_name(der).map(issuer_text));
     }
     chain_report_of(der, shown)
@@ -616,7 +617,7 @@ mod tests {
         Failure, NO_CERTIFICATE, UNREADABLE_CERTIFICATE, chain_report, issuer_text,
         read_certificate,
     };
-    use super::{SEPARATE_CHIP, endorsement_proof};
+    use super::{SEPARATE_CHIP, chain_report_against, endorsement_proof};
 
     #[test]
     fn each_mode_is_known_by_what_it_extends_and_boot_options_match_none() {
@@ -770,6 +771,9 @@ mod tests {
         }
         let untrusted = endorsement_proof(ek, point, (store(false), store(true)), Mode::Strict);
         assert_eq!(untrusted, Err("certificate untrusted"));
+        let report = |processor| chain_report_against(ek, (store(true), store(processor))).0;
+        assert_eq!(report(true), "proven");
+        assert_eq!(report(false), SEPARATE_CHIP);
     }
 
     #[test]

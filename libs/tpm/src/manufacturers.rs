@@ -22,13 +22,14 @@ pub const CAS: Cas<'static> = Cas {
 };
 
 /// The CAs of TPMs built into the processor, a subset of [`CAS`]: Intel's
-/// on-die root, whose chains run through a CA each processor holds, and,
-/// in a build with the `test-manufacturer` feature, the boot scenarios'
-/// test CA, since QEMU's TPM stands for such a TPM there. A TPM whose EK
-/// chains only to the other CAs is a chip of its own.
+/// on-die root, and, in a build with the `test-manufacturer` feature, the
+/// boot scenarios' test CA, since QEMU's TPM stands for such a TPM there.
+/// A TPM whose EK chains only to the other anchors is a chip of its own.
+/// No chain reaches Intel's root yet: it runs through a CA each processor
+/// holds, which the TPM must offer, and the root is on P-384 (Known debt).
 pub const PROCESSOR_CAS: Cas<'static> = Cas {
     anchors: list::PROCESSOR_ANCHORS,
-    intermediates: &[],
+    intermediates: list::INTERMEDIATES,
 };
 
 /// Whether `signature` over `signed` is that of one of [`CAS`]'

@@ -193,8 +193,8 @@ default, where every device sits behind an IOMMU as the base requires and
 a TPM that may be a chip proves it is genuine and built into the processor; `no-iommu`, for
 machines that have no IOMMU, which is not secure against a device or its
 driver; and `unproven-tpm`, for machines with an IOMMU whose TPM may be a
-chip but cannot prove it is genuine, such as an Intel firmware TPM older
-than the 11th generation, or is a chip of its own, which `strict` refuses
+chip but cannot prove it is genuine, such as an Intel firmware TPM for
+now, or is a chip of its own, which `strict` refuses
 ([TPM hardening](tpm.md)).
 `unproven-tpm` keeps every rule of `strict` but that proof, so a device on
 the TPM's bus when the disk is first sealed could read its secret. Both
