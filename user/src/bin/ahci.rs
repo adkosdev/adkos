@@ -95,8 +95,6 @@ const FLUSH_CACHE_EXT: u8 = 0xea;
 /// some ATA disks.
 const FLUSH_LIMIT: u64 = 60_000;
 const SETTLE: u64 = 1000;
-/// How long a disk may stay busy after its link came up.
-const SPIN_UP_LIMIT: u64 = 10_000;
 const LIMIT: u64 = 5000;
 
 struct Port {
@@ -165,9 +163,7 @@ impl Port {
         self.write(PORT_INTERRUPTS, u32::MAX);
         let command = self.read(COMMAND);
         self.write(COMMAND, command | RECEIVE);
-        wait(None, SPIN_UP_LIMIT, || {
-            self.read(TASK_FILE) & (BUSY | REQUEST) == 0
-        })?;
+        wait(None, LIMIT, || self.read(TASK_FILE) & (BUSY | REQUEST) == 0)?;
         let signed = wait(None, SETTLE, || self.read(SIGNATURE) != NO_SIGNATURE);
         if signed.is_err() || self.read(SIGNATURE) != ATA_DISK {
             return Err(Error::NotFound);
