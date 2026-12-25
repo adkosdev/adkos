@@ -1,6 +1,6 @@
 //! The accounts' files, through the files service.
 //!
-//! Attack: pending AUD-2, account logic moved to a library with host tests
+//! Attack: pending AUD-2, the reading of answers moved to a library with host tests
 
 #![forbid(unsafe_code)]
 

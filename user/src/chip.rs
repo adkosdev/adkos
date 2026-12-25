@@ -83,6 +83,7 @@ pub struct Sealable {
 
 /// The TPM, as `users` uses it.
 pub trait Chip: Measured {
+    /// Starts the TPM; one the firmware started already is no failure.
     fn startup(&mut self) -> Result<(), Failure>;
     /// Mixes the TPM's randomness into `bytes`.
     fn random(&mut self, bytes: &mut [u8]) -> Result<(), Failure>;
@@ -149,6 +150,7 @@ pub trait Chip: Measured {
     /// Defines the boot counter if it is missing and moves it on once;
     /// answers its value and whether it was missing.
     fn create_counter(&mut self, pinned: &Pinned) -> Result<(u64, bool), Failure>;
+    /// The value of the boot counter.
     fn epoch(&mut self, pinned: &Pinned) -> Result<u64, Failure>;
     /// Moves the boot counter on and answers its new value.
     fn advance(&mut self, pinned: &Pinned) -> Result<u64, Failure>;

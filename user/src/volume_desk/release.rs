@@ -15,7 +15,7 @@ use adkos_vault::header::release::{NOTHING_SEEN, Release, admits, before_raise, 
 use adkos_vault::header::{Header, Kind, Proved};
 
 use super::secret::seal_slots;
-use super::{Failure, Machine, Raise, RaisedHeader, Storage, VolumeDesk, sealing};
+use super::{Failure, Machine, RaisedHeader, Storage, VolumeDesk, sealing};
 use crate::account_desk::System;
 use crate::chip::{Chip, MachineSecret};
 use crate::refusal::NOT_HELD;
@@ -32,7 +32,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// record 13 brought up to the release running and the index read (see
     /// [`on_open`]), and with every slot of the TPM sealed again: to open
     /// under either the values the TPM's release index holds or raised ones, when the loader enforced values
-    /// above those in the index (an update raised them), with the writer and
+    /// above those in the index (an update raised them), with the
     /// values to raise the index to once the volume is mounted; or to the
     /// values the index holds alone, when a raise left a seal of both and
     /// the index is raised, so the previous release reads the header again.
@@ -109,14 +109,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 return Ok(None);
             }
         };
-        let raise = raised.map(|values| Raise {
-            writer: Vec::from(writer),
-            values,
-        });
         Ok(Some(RaisedHeader {
             header,
             stored,
-            raise,
+            raise: raised,
         }))
     }
 

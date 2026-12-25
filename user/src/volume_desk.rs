@@ -25,8 +25,9 @@ use crate::account_desk::{Desk, Files, System, short_of_memory};
 use crate::chip::{Chip, MachineSecret, Pinned, SealedBlob};
 use crate::client::Client;
 use crate::own_key::Boot;
-use crate::{MAX_MESSAGE, account, headers, refusal, seal as sealing, volume};
+use crate::{MAX_MESSAGE, account, refusal, seal as sealing, volume};
 
+mod answers;
 mod lockout;
 mod release;
 mod secret;
@@ -70,7 +71,7 @@ pub trait Storage: Files + Client {
     fn take(&self, memory: u64, lens: [u32; 2]) -> Option<[Vec<u8>; 2]>;
 }
 
-/// The machine `users` runs on, besides its TPM.
+/// The machine `users` runs on, besides its TPM; a clone is the same machine.
 pub trait Machine: Boot + Clone {
     /// Fills `bytes` from the kernel's entropy.
     fn entropy(&self, bytes: &mut [u8]) -> Result<(), Failure>;
@@ -201,18 +202,12 @@ struct Resealed {
     lockout: Option<Secret32>,
 }
 
-/// The release index's writer, and the values to raise the index to.
-struct Raise {
-    writer: Vec<u8>,
-    values: (u64, u64),
-}
-
 /// A volume header sealed again for a raise, the copy to store it in first
-/// with its bytes, and the raise it waits for.
+/// with its bytes, and the values of the raise it waits for.
 struct RaisedHeader {
     header: Header,
     stored: (usize, Vec<u8>),
-    raise: Option<Raise>,
+    raise: Option<(u64, u64)>,
 }
 
 /// What `files` asks for first.
@@ -241,9 +236,9 @@ pub struct VolumeDesk<F, S, T> {
     /// The key that authenticates what `users` stages, derived with
     /// [`Self::signing_auth`] (see [`Header::staging_key`]).
     staging_key: Option<Secret<[u8; 64]>>,
-    /// The release index's writer and the values to raise it to once the
+    /// The values to raise the release index to once the
     /// volume is mounted, after the header sealed to them was answered.
-    raise: Option<Raise>,
+    raise: Option<(u64, u64)>,
     /// Set when this boot opened the volume under release values the TPM's
     /// index lags and that no raise will bring up to the loader's, so the
     /// machine secret is withheld (see [`NOT_RAISED`]).
@@ -311,7 +306,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             _ => None,
         };
         asked.ok_or_else(|| {
-            headers::refuse(files, &header);
+            answers::refuse(files, &header);
             NO_STORAGE
         })
     }
@@ -359,20 +354,17 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// writer the open volume's header names; when the raise fails, the
     /// machine secret is withheld (see [`NOT_RAISED`]).
     fn raise_pending(&mut self) {
-        let Some(Raise { writer, values }) = self.raise.take() else {
+        let Some(values) = self.raise.take() else {
             return;
         };
         if self.machine.is_err() {
             return;
         }
-        let raised = match (self.writer_key(), &mut self.tpm, self.signing_auth.as_ref()) {
-            (Ok(key), Some(tpm), Some(auth)) if key.name == writer => {
-                tpm.raise_release(&key, auth.expose(), values)
-            }
-            (Ok(_), Some(_), Some(_)) => Err("not the release writer"),
-            (Err(failure), ..) => Err(failure),
-            _ => Err("no signing key"),
-        };
+        let raised = self.writer_key().and_then(|key| {
+            let tpm = self.tpm.as_mut().ok_or("gone")?;
+            let auth = self.signing_auth.as_ref().ok_or("no signing auth")?;
+            tpm.raise_release(&key, auth.expose(), values)
+        });
         self.report_raise(raised, values);
         self.release_lags |= raised.is_err();
     }
@@ -382,7 +374,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// refused at once.
     fn lock_volume(&mut self, request: wire::Header, stored: Stored) {
         let Ok(copies) = stored.read() else {
-            headers::refuse(&self.desk.files, &request);
+            answers::refuse(&self.desk.files, &request);
             return self.finish(Disk::Failed, Err("tampered"));
         };
         let claims = copies.claims();
@@ -472,14 +464,14 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let (secret, code, built) = match built {
             Ok(built) => built,
             Err(failure) => {
-                headers::refuse(&self.desk.files, &request);
+                answers::refuse(&self.desk.files, &request);
                 return self.fail(failure);
             }
         };
         let response = volume::NewResponse::default()
             .with_key(wire::Bytes(built.key.expose()))
             .with_epoch(built.epoch);
-        let answered = headers::answer_new(
+        let answered = answers::answer_new(
             &self.desk.files,
             &request,
             response,
@@ -690,7 +682,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let resealed = match self.resealed_volume(&opened, &locked.stored, server, password) {
             Ok(resealed) => resealed,
             Err(failure) => {
-                headers::refuse(&self.desk.files, &locked.request);
+                answers::refuse(&self.desk.files, &locked.request);
                 return self.fail(failure);
             }
         };
@@ -699,7 +691,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             .with_epoch(resealed.epoch)
             .with_adopt(resealed.adopt);
         let stored = Some(&resealed.stored);
-        let answered = headers::answer_open(&self.desk.files, &locked.request, response, stored)
+        let answered = answers::answer_open(&self.desk.files, &locked.request, response, stored)
             .and_then(|()| self.answer_advance(false))
             .and_then(|_| self.desk.files.serving());
         if let Err(failure) = answered {
@@ -999,7 +991,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             let response = volume::OpenResponse::default()
                 .with_key(wire::Bytes(key))
                 .with_epoch(epoch);
-            headers::answer_open(&self.desk.files, &locked.request, response, stored.as_ref())?;
+            answers::answer_open(&self.desk.files, &locked.request, response, stored.as_ref())?;
             let kept = epoch != 0 && self.answer_advance(true)?;
             self.desk.files.serving().map(|()| kept)
         });
@@ -1012,7 +1004,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             Ok(false) => {}
             Err(failure) => {
                 if epoch.is_err() {
-                    headers::refuse(&self.desk.files, &locked.request);
+                    answers::refuse(&self.desk.files, &locked.request);
                 }
                 return self.fail(failure);
             }
@@ -1087,9 +1079,9 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 };
                 (advance.kept, epoch)
             }
-            _ => (false, Err("no storage")),
+            _ => (false, Err(NO_STORAGE)),
         };
-        headers::answer_advance(&self.desk.files, &header, epoch)?;
+        answers::answer_advance(&self.desk.files, &header, epoch)?;
         Ok(kept)
     }
 
@@ -1130,7 +1122,7 @@ fn prove_owner(
     machine: &MachineSecret,
 ) -> Result<(), Failure> {
     let Disk::Open(header) = disk else {
-        return Err("no storage");
+        return Err(NO_STORAGE);
     };
     attempts.attempt(
         || system.clock(),

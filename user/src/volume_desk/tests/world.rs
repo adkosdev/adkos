@@ -17,6 +17,7 @@ use super::*;
 use crate::chip::{Sealable, WriterKey};
 use crate::own_key::{Measured, OTHER_KEYS};
 use crate::refusal::NOT_HELD;
+use crate::tests::firmware;
 use crate::{Error, protocol};
 
 pub(super) const PARTITION: u64 = 1 << 30;
@@ -52,6 +53,12 @@ pub(super) struct Disk {
     key: RefCell<Vec<u8>>,
     /// It cannot store a header it is given.
     pub(super) worn: Cell<bool>,
+    /// The power goes once it stored the first copy of a header.
+    pub(super) cut: Cell<bool>,
+    /// It closed its channel, so nothing answers it.
+    pub(super) gone: Cell<bool>,
+    /// There is no memory to lend.
+    pub(super) full: Cell<bool>,
     /// The boot this disk serves a volume in.
     pub(super) serving: Cell<bool>,
     /// What it sent and `users` has not read.
@@ -64,13 +71,17 @@ pub(super) struct Disk {
 }
 
 impl Disk {
-    /// Sends `request`, as the files service does when it finds the disk so.
+    /// Sends `request`, as the files service does when it finds the disk so;
+    /// one to move the counter on comes with a memory nobody asked for.
     pub(super) fn ask(&self, request: &volume::Request) {
         let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; 1]);
         let (len, count) = request
             .encode(protocol::CALL, volume::SINCE, &mut bytes, &mut handles)
             .unwrap();
-        let handle = (count == 1).then_some(handles[0]);
+        let handle = match request {
+            volume::Request::Advance(_) => self.lend([&[], &[]]),
+            _ => (count == 1).then_some(handles[0]),
+        };
         self.sent
             .borrow_mut()
             .push_back((bytes[..len].to_vec(), handle));
@@ -130,7 +141,16 @@ impl Disk {
             let [stored] = self.given(header.raw(), [answer.length]);
             kept = self.worn.get();
             if !kept {
-                *self.copies.borrow_mut() = Some([stored.clone(), stored]);
+                let mut copies = self.copies.borrow_mut();
+                let [first, second] = copies.as_mut().unwrap();
+                let (to, other) = match answer.place {
+                    0 => (first, second),
+                    _ => (second, first),
+                };
+                to.clone_from(&stored);
+                if !self.cut.get() {
+                    *other = stored;
+                }
             }
         }
         if answer.epoch == 0 {
@@ -145,10 +165,27 @@ impl Disk {
         }
     }
 
+    fn key(&self) -> Key {
+        self.key.borrow()[..].try_into().unwrap()
+    }
+
+    /// The auth value of the Secure Boot key, from the volume key.
+    pub(super) fn signing_auth(&self) -> Vec<u8> {
+        let auth = self.header().secure_boot_auth(&self.key());
+        auth.expose().to_vec()
+    }
+
+    /// Whether each copy of the header is whole.
+    pub(super) fn whole(&self) -> [bool; 2] {
+        let copies = self.copies.borrow();
+        let copies = copies.as_ref().unwrap().each_ref();
+        copies.map(|copy| read([copy, copy], PARTITION).is_ok())
+    }
+
     pub(super) fn header(&self) -> Header {
         let copies = self.copies.borrow();
         let [first, second] = copies.as_ref().unwrap();
-        let key: Key = self.key.borrow()[..].try_into().unwrap();
+        let key = self.key();
         let copies = read([first, second], PARTITION).unwrap();
         copies.prove_ready(&key).unwrap().header().clone()
     }
@@ -200,6 +237,9 @@ impl Files for &Disk {
 
 impl Client for &Disk {
     fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
+        if self.gone.get() {
+            return Err(Error::PeerClosed);
+        }
         let (header, body) = wire::Header::decode(message).unwrap();
         let asked = self.asked.take().expect("an answer to no request");
         assert_eq!(header.method, asked);
@@ -242,6 +282,9 @@ impl Storage for &Disk {
     }
 
     fn lend(&self, headers: [&[u8]; 2]) -> Option<u64> {
+        if self.full.get() {
+            return None;
+        }
         let handle = next(&self.handles).checked_add(FIRST_HANDLE)?;
         let held = headers.map(Vec::from).to_vec();
         self.memories.borrow_mut().insert(handle, held);
@@ -274,7 +317,10 @@ pub(super) struct ChipState {
     pub(super) mode: Result<Mode, Failure>,
     pub(super) capped: bool,
     objects: Vec<Object>,
-    keys: u8,
+    /// The auth value of each signing key, from number 1 on.
+    pub(super) keys: Vec<Vec<u8>>,
+    /// The number of the key Secure Boot runs under.
+    pub(super) enrolled: Option<u8>,
     /// The release index: its writer and values.
     pub(super) index: Option<(Vec<u8>, (u64, u64))>,
     pub(super) counter: Option<u64>,
@@ -291,7 +337,8 @@ impl Default for ChipState {
             mode: Ok(Mode::Strict),
             capped: false,
             objects: Vec::new(),
-            keys: 0,
+            keys: Vec::new(),
+            enrolled: None,
             index: None,
             counter: None,
             lockout: None,
@@ -309,6 +356,12 @@ impl ChipState {
     fn works(&self, call: &str) -> Result<(), Failure> {
         let broken = self.broken.iter().find(|(name, _)| *name == call);
         broken.map_or(Ok(()), |(_, failure)| Err(failure))
+    }
+
+    /// PCRs 4, 7 and 12.
+    fn measured(&self) -> [Vec<u8>; 3] {
+        let [loader, secure] = self.boot;
+        [loader, secure, 12].map(|byte| vec![byte; 32])
     }
 
     /// The name of the primary, as a blob pins it.
@@ -333,6 +386,13 @@ impl ChipState {
         }
     }
 
+    /// The number of the signing `key`, which `auth` must open.
+    fn signer(&self, key: &WriterKey, auth: &[u8]) -> Result<u8, Failure> {
+        let number = self.loads(key.blob.as_ref().ok_or("gone")?)?;
+        let held = &self.keys[usize::from(number).checked_sub(1).unwrap()];
+        (held == auth).then_some(number).ok_or("wrong auth")
+    }
+
     fn counted(&self, pinned: &Pinned) -> Result<u64, Failure> {
         assert_eq!(pinned.name, self.name(), "another TPM's primary");
         self.counter.ok_or("counter replaced")
@@ -354,7 +414,7 @@ impl Measured for &Chips {
     }
 
     fn enrolled_key(&mut self, _: &StagedKeys<'_>) -> Result<[u8; MODULUS], Failure> {
-        Err(OTHER_KEYS)
+        self.borrow().enrolled.map(modulus).ok_or(OTHER_KEYS)
     }
 }
 
@@ -416,7 +476,7 @@ impl Chip for &Chips {
         assert!(!chip.capped, "sealed after the cap");
         Ok(Sealable {
             hash: Hash::Sha256,
-            measured: [vec![chip.boot[0]; 32], vec![chip.boot[1]; 32], vec![12; 32]],
+            measured: chip.measured(),
             mode: chip.mode?,
         })
     }
@@ -424,7 +484,7 @@ impl Chip for &Chips {
     fn seal(
         &mut self,
         (secret, auth): (&MachineSecret, &[u8]),
-        _: &Sealable,
+        boot: &Sealable,
         release: Requirement<'_>,
         raised: Option<(u64, u64)>,
         proved: &Pinned,
@@ -433,6 +493,8 @@ impl Chip for &Chips {
         let mut chip = self.borrow_mut();
         chip.works("seal")?;
         assert_eq!(proved.name, chip.name());
+        assert_eq!(boot.measured, chip.measured());
+        assert_eq!(Ok(boot.mode), chip.mode);
         let number = u8::try_from(chip.objects.len()).unwrap();
         let values: Vec<_> = [release.values].into_iter().chain(raised).collect();
         let branches: Vec<_> = values.iter().map(|values| branch(*values)).collect();
@@ -461,14 +523,16 @@ impl Chip for &Chips {
         })
     }
 
-    fn create_signing_key(&mut self, _: &[u8], _: &Pinned) -> Result<Vec<u8>, Failure> {
+    fn create_signing_key(&mut self, auth: &[u8], proved: &Pinned) -> Result<Vec<u8>, Failure> {
         const TEMPLATE: [u8; 24] = [
             0, 1, 0, 0x0b, 0, 4, 4, 0x72, 0, 0, 0, 0x10, 0, 0x14, 0, 0x0b, 8, 0, 0, 0, 0, 0, 1, 0,
         ];
         let mut chip = self.borrow_mut();
-        chip.keys = chip.keys.checked_add(1).unwrap();
-        let public = [&TEMPLATE[..], &modulus(chip.keys)].concat();
-        Ok(chip.blob(&public, chip.keys, Format::Key))
+        assert_eq!(proved.name, chip.name());
+        chip.keys.push(auth.to_vec());
+        let number = u8::try_from(chip.keys.len()).unwrap();
+        let public = [&TEMPLATE[..], &modulus(number)].concat();
+        Ok(chip.blob(&public, number, Format::Key))
     }
 
     fn modulus(&mut self, key: &WriterKey) -> Result<[u8; MODULUS], Failure> {
@@ -478,10 +542,11 @@ impl Chip for &Chips {
 
     fn sign(
         &mut self,
-        _: &WriterKey,
-        _: &[u8],
+        key: &WriterKey,
+        auth: &[u8],
         digest: &[u8; 32],
     ) -> Result<[u8; MODULUS], Failure> {
+        self.borrow().signer(key, auth)?;
         Ok([digest[0]; MODULUS])
     }
 
@@ -496,9 +561,10 @@ impl Chip for &Chips {
     fn define_release(
         &mut self,
         key: &WriterKey,
-        _: &[u8],
+        auth: &[u8],
         values: (u64, u64),
     ) -> Result<(), Failure> {
+        self.borrow().signer(key, auth)?;
         self.borrow_mut().index = Some((key.name.clone(), values));
         Ok(())
     }
@@ -506,13 +572,15 @@ impl Chip for &Chips {
     fn raise_release(
         &mut self,
         key: &WriterKey,
-        _: &[u8],
+        auth: &[u8],
         values: (u64, u64),
     ) -> Result<(), Failure> {
         self.borrow().works("raise_release")?;
+        self.borrow().signer(key, auth)?;
         let mut chip = self.borrow_mut();
         let (writer, held) = chip.index.as_mut().ok_or("release index")?;
         assert_eq!(*writer, key.name);
+        assert!(held.0 <= values.0 && held.1 <= values.1, "lowered");
         *held = values;
         Ok(())
     }
@@ -555,6 +623,8 @@ pub(super) struct Kernel {
     pub(super) now: Cell<u64>,
     pub(super) enforced: Cell<Option<(u64, u64)>>,
     pub(super) secure_boot: Cell<Option<u64>>,
+    /// The bytes of the staging partition.
+    pub(super) staging: RefCell<Vec<u8>>,
     drawn: Cell<u64>,
     channels: Cell<u64>,
     pub(super) said: RefCell<Vec<String>>,
@@ -566,6 +636,7 @@ impl Default for Kernel {
             now: Cell::new(1_000_000),
             enforced: Cell::new(Some((3, 5))),
             secure_boot: Cell::new(Some(1)),
+            staging: RefCell::new(vec![0; 1 << 20]),
             drawn: Cell::new(0),
             channels: Cell::new(10),
             said: RefCell::default(),
@@ -595,31 +666,37 @@ impl Boot for &Kernel {
     }
 
     fn time(&self) -> Option<u64> {
-        None
+        Some(20_270_601_120_000)
     }
 
     fn loader(&self) -> Result<Vec<u8>, Failure> {
-        Err("unreadable")
+        Ok(firmware::loader())
     }
 
     fn event_log(&self) -> Result<Vec<u8>, Failure> {
-        Err("unreadable")
+        let hash = adkos_secure_boot::authenticode_sha256(&firmware::loader()).unwrap();
+        Ok(firmware::log_of(&hash))
     }
 
     fn sectors(&self) -> Option<u64> {
-        None
+        let sectors = self.staging.borrow().len() / crate::block::SECTOR;
+        u64::try_from(sectors).ok()
     }
 
-    fn read(&self, _: u64, _: &mut [u8]) -> bool {
-        false
+    fn read(&self, sector: u64, data: &mut [u8]) -> bool {
+        let staging = self.staging.borrow();
+        data.copy_from_slice(&staging[firmware::at(sector)..][..data.len()]);
+        true
     }
 
-    fn write(&self, _: u64, _: &[u8]) -> bool {
-        false
+    fn write(&self, sector: u64, data: &[u8]) -> bool {
+        let mut staging = self.staging.borrow_mut();
+        staging[firmware::at(sector)..][..data.len()].copy_from_slice(data);
+        true
     }
 
     fn flush(&self) -> bool {
-        false
+        true
     }
 
     fn report(&self, text: &str) {
@@ -683,9 +760,10 @@ impl World {
     pub(super) fn replace_tpm(&self) {
         let mut chip = self.chip.borrow_mut();
         let primary = chip.primary.checked_add(1).unwrap();
+        let keys = core::mem::take(&mut chip.keys);
         *chip = ChipState {
             primary,
-            keys: chip.keys,
+            keys,
             ..ChipState::default()
         };
     }

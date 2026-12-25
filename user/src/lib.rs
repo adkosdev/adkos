@@ -16,6 +16,7 @@ pub mod account_desk;
 pub mod account_line;
 pub mod account_steps;
 pub mod block;
+pub mod boot_records;
 pub mod checks;
 pub mod chip;
 pub mod client;

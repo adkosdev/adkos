@@ -513,3 +513,274 @@ fn a_tpm_that_does_not_start_leaves_the_disk_closed() {
     assert_eq!(state(&mut desk), State::Failed);
     assert_eq!(setup(&mut desk, "ana", PASSWORD), Err("bad request"));
 }
+
+/// Moves the index of `world` on, as another release did, so that this boot
+/// may seal its disk again.
+fn index_at(world: &World, values: (u64, u64)) {
+    world.chip.borrow_mut().index.as_mut().unwrap().1 = values;
+}
+
+/// Seals the disk of `world` again on a new boot and answers its desk.
+fn resealed<'w>(world: &'w World, code: &str) -> Result<Service<'w>, Failure> {
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
+    reseal(&mut desk, code, PASSWORD).map(|_| desk)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_reseal_on_the_same_tpm_keeps_the_index_and_its_key() {
+    let (world, recovery) = ready();
+    let writer = world.chip.borrow().index.as_ref().unwrap().0.clone();
+    index_at(&world, (4, 5));
+    let mut desk = resealed(&world, &recovery).unwrap();
+    assert_eq!(unlock(&mut desk), Err(NOT_RAISED));
+
+    index_at(&world, (4, 6));
+    world.kernel.enforced.set(Some((4, 6)));
+    let mut desk = resealed(&world, &recovery).unwrap();
+    assert_eq!(unlock(&mut desk), Err("tpm changed"));
+    assert_eq!(world.chip.borrow().index.as_ref().unwrap().0, writer);
+    assert_eq!(world.chip.borrow().keys.len(), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_busy_tpm_fails_a_reseal_and_loses_nothing() {
+    for call in ["writer_release", "seal"] {
+        let (world, recovery) = ready();
+        let kept = world.chip.borrow().index.clone();
+        let counted = world.chip.borrow().counter;
+        world.kernel.enforced.set(Some((4, 5)));
+        index_at(&world, (4, 5));
+        world.fail(call, "busy");
+        assert_eq!(resealed(&world, &recovery).err(), Some("busy"), "{call}");
+        assert_eq!(world.disk.refused.get(), 1);
+        assert_eq!(
+            world.chip.borrow().index.as_ref().unwrap().0,
+            kept.unwrap().0
+        );
+        assert_eq!(world.chip.borrow().counter, counted);
+        world.mend();
+        assert!(resealed(&world, &recovery).is_ok(), "{call}");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn an_older_release_seals_nothing_again() {
+    let (world, recovery) = ready();
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    world.kernel.enforced.set(Some((3, 4)));
+    index_at(&world, (9, 9));
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
+    let code = reseal(&mut desk, &recovery, PASSWORD);
+    assert_eq!(code, Err(NEWER_SEEN));
+    assert_eq!(state(&mut desk), State::Locked);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_reseal_checks_the_boot_and_mode_the_header_proves() {
+    let (world, recovery) = ready();
+    world.replace_tpm();
+    let mut desk = world.boot();
+    for (boot, mode) in [([4, 9], Mode::Strict), ([4, 7], Mode::NoIommu)] {
+        world.chip.borrow_mut().boot = boot;
+        world.chip.borrow_mut().mode = Ok(mode);
+        let code = reseal(&mut desk, &recovery, PASSWORD);
+        assert_eq!(code, Err("tampered"));
+        assert_eq!(state(&mut desk), State::Locked);
+    }
+    world.chip.borrow_mut().mode = Ok(Mode::Strict);
+    assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_reseal_the_disk_does_not_store_is_refused() {
+    let (world, recovery) = ready();
+    world.replace_tpm();
+    world.disk.worn.set(true);
+    let mut desk = world.boot();
+    let code = reseal(&mut desk, &recovery, PASSWORD);
+    assert_eq!(code, Err("disk header not stored"));
+    assert_eq!(state(&mut desk), State::Failed);
+    assert!(!world.disk.serving.get());
+}
+
+/// A machine that staged its Secure Boot key and now runs under it.
+fn enrolled() -> (World, String) {
+    let world = World::default();
+    world.kernel.secure_boot.set(Some(0));
+    let [recovery, ..] = setup(&mut world.boot(), "ana", PASSWORD).unwrap();
+    assert!(world.told("users secure boot staged generation=0"));
+    assert_eq!(world.chip.borrow().keys, [world.disk.signing_auth()]);
+    world.kernel.secure_boot.set(Some(1));
+    world.chip.borrow_mut().boot[1] = 8;
+    world.chip.borrow_mut().enrolled = Some(1);
+    (world, recovery)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn the_first_boot_under_the_own_key_seals_the_disk_again() {
+    let (world, recovery) = enrolled();
+    assert!(resealed(&world, &recovery).is_ok());
+    assert!(world.told("users secure boot on own key"));
+    assert_eq!(world.chip.borrow().keys.len(), 1);
+    assert_eq!(start(&mut world.boot(), PASSWORD), Ok(()));
+
+    let (world, _) = enrolled();
+    world.chip.borrow_mut().enrolled = Some(2);
+    assert_eq!(start(&mut world.boot(), PASSWORD), Err("tpm changed"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn staged_keys_the_machine_did_not_stage_seal_nothing() {
+    let (world, recovery) = enrolled();
+    forge(&world);
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
+    let code = reseal(&mut desk, &recovery, PASSWORD);
+    assert_eq!(code, Err("tampered"));
+}
+
+/// Stages what `world` did under a key the machine does not have.
+fn forge(world: &World) {
+    use adkos_secure_boot::staging::{self, Kind};
+    let mut staging = world.kernel.staging.borrow_mut();
+    let len = staging.len() as u64;
+    let copy = |offset: u64| {
+        let from = usize::try_from(offset).unwrap();
+        <[u8; staging::SECTOR]>::try_from(&staging[from..][..staging::SECTOR]).unwrap()
+    };
+    let [first, second] = staging::COPY_OFFSETS.map(copy);
+    let header = staging::newest([&first, &second], len).unwrap();
+    let payloads: Vec<_> = [Kind::Database, Kind::KeyExchangeKey, Kind::PlatformKey]
+        .into_iter()
+        .map(|kind| {
+            let entry = header.entry(kind).unwrap();
+            let from = usize::try_from(entry.offset).unwrap();
+            let len = usize::try_from(entry.len).unwrap();
+            (kind, staging[from..][..len].to_vec())
+        })
+        .collect();
+    let payloads: Vec<_> = payloads
+        .iter()
+        .map(|(kind, bytes)| (*kind, &bytes[..]))
+        .collect();
+    let forged = staging::stage(Some(&header), len, &payloads, &[9; 64]).unwrap();
+    for (entry, (_, payload)) in forged.entries.iter().zip(&payloads) {
+        let from = usize::try_from(entry.offset).unwrap();
+        staging[from..][..payload.len()].copy_from_slice(payload);
+    }
+    let from = usize::try_from(forged.header_offset).unwrap();
+    staging[from..][..forged.header.len()].copy_from_slice(&forged.header);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_damaged_copy_of_the_header_is_repaired_first() {
+    for damaged in [0, 1] {
+        let (world, _) = ready();
+        world.disk.copies.borrow_mut().as_mut().unwrap()[damaged].truncate(100);
+        world.disk.cut.set(true);
+        assert_eq!(opens(&world, PASSWORD), Ok(()));
+        assert_eq!(world.disk.whole(), [true; 2]);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn memory_no_one_took_is_closed_again() {
+    let world = World::default();
+    let mut desk = world.boot();
+    world.disk.gone.set(true);
+    assert_eq!(setup(&mut desk, "ana", PASSWORD), Err(NO_STORAGE));
+    assert!(world.disk.holds_no_memory());
+
+    let (world, recovery) = ready();
+    world.replace_tpm();
+    let mut desk = world.boot();
+    world.disk.gone.set(true);
+    let code = reseal(&mut desk, &recovery, PASSWORD);
+    assert_eq!(code, Err(NO_STORAGE));
+    assert!(world.disk.holds_no_memory());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_header_with_no_memory_to_lend_is_refused() {
+    let world = World::default();
+    let mut desk = world.boot();
+    world.disk.full.set(true);
+    assert_eq!(setup(&mut desk, "ana", PASSWORD), Err(records::NO_MEMORY));
+    assert_eq!(world.disk.refused.get(), 1);
+
+    let (world, recovery) = ready();
+    world.replace_tpm();
+    let mut desk = world.boot();
+    world.disk.full.set(true);
+    let code = reseal(&mut desk, &recovery, PASSWORD);
+    assert_eq!(code, Err(records::NO_MEMORY));
+    assert_eq!(world.disk.refused.get(), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_server_secret_on_a_changed_machine_is_taken_for_a_wrong_code() {
+    let world = World::default();
+    let [_, secret, _] = setup(&mut world.boot(), "", "").unwrap();
+    world.chip.borrow_mut().boot[0] = 9;
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, &secret), Err(WRONG));
+    assert_eq!(start(&mut desk, PASSWORD), Err("tpm changed"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_disk_without_a_seal_does_not_open_beside_a_tpm() {
+    let world = World::default();
+    setup(&mut world.boot_without_tpm(), "ana", PASSWORD).unwrap();
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("counter unreadable"));
+    assert_eq!(state(&mut desk), State::Failed);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn the_counter_of_another_disk_is_adopted_with_its_tpm() {
+    let (world, recovery) = ready();
+    world.replace_tpm();
+    world.chip.borrow_mut().counter = Some(700);
+    let mut desk = world.boot();
+    assert!(reseal(&mut desk, &recovery, OTHER_PASSWORD).is_ok());
+    assert!(world.chip.borrow().counter > Some(700));
+    assert_eq!(start(&mut world.boot(), OTHER_PASSWORD), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn an_older_release_leaves_the_lockout_as_it_is() {
+    let (world, _) = ready();
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    world.chip.borrow_mut().lockout = None;
+    world.kernel.enforced.set(Some((3, 4)));
+    assert_eq!(opens(&world, PASSWORD), Err(NEWER_SEEN));
+    assert_eq!(world.chip.borrow().lockout, None);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn every_seal_has_a_salt_of_its_own() {
+    let (world, recovery) = ready();
+    let salt = || *world.disk.header().disk_slot().unwrap().salt();
+    let first = salt();
+    world.replace_tpm();
+    let mut desk = world.boot();
+    assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
+    assert_ne!(salt(), first);
+}

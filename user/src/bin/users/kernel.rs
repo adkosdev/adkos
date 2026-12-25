@@ -11,8 +11,8 @@ use adkos_user::client::Client;
 use adkos_user::own_key::Boot;
 use adkos_user::volume_desk::Machine;
 use adkos_user::{
-    Error, MAX_MESSAGE, Text, block, channel, clock, entropy, log, query, read_record, release,
-    send,
+    Error, MAX_MESSAGE, Text, block, boot_records, channel, clock, entropy, log, query,
+    read_record, release, send,
 };
 
 type Failure = &'static str;
@@ -117,31 +117,15 @@ impl Client for Channel {
 
 /// The whole boot record on `handle`, refused past `limit` bytes.
 pub(super) fn read_whole(handle: u64, limit: usize) -> Result<Vec<u8>, Failure> {
-    let mut bytes = Vec::new();
-    let mut chunk = [0; MAX_MESSAGE];
-    loop {
-        let offset = bytes.len() as u64;
-        let read = read_record(handle, offset, &mut chunk).map_err(|_| "unreadable")?;
-        if read == 0 {
-            return Ok(bytes);
-        }
-        bytes.extend_from_slice(chunk.get(..read).unwrap_or_default());
-        if bytes.len() > limit {
-            return Err("too large");
-        }
-    }
+    boot_records::read_whole(limit, |offset, chunk| {
+        read_record(handle, offset, chunk).ok()
+    })
 }
 
 /// The number in `field` of the kernel's record at `path`.
 pub(super) fn sys_field(path: &str, field: &str) -> Option<u64> {
     let mut reply = [0; MAX_MESSAGE];
-    let record = query(NAMESPACE, path, &mut reply).ok()?;
-    core::str::from_utf8(record)
-        .ok()?
-        .split_ascii_whitespace()
-        .find_map(|pair| pair.strip_prefix(field)?.strip_prefix('='))?
-        .parse()
-        .ok()
+    boot_records::field(query(NAMESPACE, path, &mut reply).ok()?, field)
 }
 
 /// Reports a line made up of parts, cut short past 96 bytes.
