@@ -5,10 +5,11 @@
 //! a handle on an object of another kind, more messages than one sender may
 //! queue in a channel and more handles than it may hold, each of which must
 //! fail with the error the interface gives for it. A copy asked to outlive
-//! its handle must end with it. It touches no handle it was started with. Not covered: the size of the handle quota, only that there
-//! is one, and the message, memory and program quotas.
+//! its handle must end with it. It touches no handle it was started with.
+//! Not covered: the size of the handle quota, only that there is one, and
+//! the message, memory and program quotas.
 //!
-//! Attack: `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+//! Attack: none, reads back only what it sent itself, on objects it made
 
 use alloc::format;
 use alloc::string::String;
