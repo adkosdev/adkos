@@ -317,18 +317,23 @@ kernel kills it, clears its DMA and starts it again as after any crash (the
 controller, finds the stick and serves the same channel. `selftest` reads the
 log until the kernel says it restarted that process and the driver says it
 serves the zone again, 60 seconds at most, then opens the zone anew and looks
-for the first report there, and adds a second report, the same but for the
-`restart` proof, `xhci-restart-ms` and the log's new lines. `restart` is
-`attack:` when the driver came back, its stick gave the first report and no
-other process ended meanwhile, and `failed:` with what went wrong otherwise
-(`adkos_report::crash`). The first report says that a later one follows, so a
-machine whose driver does not come back still keeps it, and the console's
-summary says `failed:`.
+for the header of the first report where it was written, and adds a second
+report, the same but for the `restart` proof, `xhci-restart-ms` and the lines
+the log got from the crash on. `restart` is `attack:` when the driver crashed
+once and came back, that header was there and no other process was killed
+meanwhile, `failed:` with what went wrong otherwise, and `untested:` when the
+log shows no crash (`adkos_report::crash`). The first report says that a later
+one follows, and its summary is also written to the console before the crash,
+so a machine whose driver does not come back still keeps both, and the last
+summary on the console says `failed:`. Each such boot takes the room of two
+reports in the zone.
 
 Only a driver that said `blocked-dma=yes` is crashed: while it is down the
 controller may still run, and only an IOMMU seen to block it keeps it from
-the memory the driver gave back. Without a stick, or without such a driver,
-`restart` is `untested:`. The other drivers are not crashed.
+the memory the driver gave back. Without a stick, without such a driver, when
+it had already crashed on its own, when the first report could not be saved
+or when the boot log is nearly full (past 192 KiB), nothing is crashed and
+`restart` is `untested:` with the reason. The other drivers are not crashed.
 
 ### Reports on the stick
 

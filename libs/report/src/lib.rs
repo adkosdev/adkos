@@ -38,7 +38,7 @@ mod usb;
 mod verdict;
 
 pub use cpu::{CPU_KEYS, cpu};
-pub use crash::{CRASH_FOLLOWS, NOT_CRASHED, came_back, crash, crashable};
+pub use crash::{CRASH_FOLLOWS, LOG_FULL, NOT_CRASHED, NOT_SAVED, came_back, crash, crashable};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
 pub use evidence::{PROOF_KEYS, proofs};

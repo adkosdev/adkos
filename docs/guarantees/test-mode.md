@@ -41,8 +41,8 @@ Part of the [guarantees](../guarantees.md).
   `scenario leaves_virtio_disks_around_the_iommu_off_in_test_mode`.
 - Test mode shows that a crashed driver comes back: the `xhci` that serves
   the stick crashes when `selftest` asks for it, and the report says so only
-  when the kernel started it again, its stick gave the report saved before
-  and no other process ended; a driver whose stray DMA no IOMMU was seen to
+  when it crashed once, the kernel started it again, its stick still held the
+  report saved before and no other process was killed; a driver whose stray DMA no IOMMU was seen to
   block is never crashed:
   `libs/report/src/tests.rs::a_crashed_driver_counts_only_once_it_is_back_with_its_stick_and_alone`,
   `libs/report/src/tests.rs::only_a_driver_whose_stray_dma_was_blocked_is_crashed`,

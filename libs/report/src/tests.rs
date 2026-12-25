@@ -1197,13 +1197,18 @@ fn a_crashed_driver_counts_only_once_it_is_back_with_its_stick_and_alone() {
     assert!(crash(CRASH_LOG, "26", false).starts_with("failed: "));
     let gone = CRASH_LOG.replace("restarted 1 of 3", "says restarted 1 of 3");
     assert!(crash(&gone, "26", true).starts_with("failed: "));
-    for end in ["killed page-fault address=0x0 stack=0x70", "exited code=0"] {
-        let other = format!("{CRASH_LOG}adkos: process 8 {end}\n");
-        assert!(crash(&other, "26", true).starts_with("failed: another"));
+    let other = format!("{CRASH_LOG}adkos: process 8 killed page-fault address=0x0 stack=0x70\n");
+    assert!(crash(&other, "26", true).starts_with("failed: another"));
+    let twice = format!("{CRASH_LOG}{CRASH_LOG}");
+    assert!(crash(&twice, "26", true).starts_with("failed: xhci crashed again"));
+    for harmless in [
+        "adkos: process 11 exited code=0",
+        "adkos: process 8 says adkos: process 9 killed page-fault",
+    ] {
+        let log = format!("{CRASH_LOG}{harmless}\n");
+        assert_eq!(crash(&log, "26", true), proven);
     }
-    let talks = format!("{CRASH_LOG}adkos: process 8 says adkos: process 9 exited code=0\n");
-    assert_eq!(crash(&talks, "26", true), proven);
-    for value in [&proven[..], CRASH_FOLLOWS, NOT_CRASHED] {
+    for value in [&proven[..], CRASH_FOLLOWS, NOT_CRASHED, NOT_SAVED, LOG_FULL] {
         assert!(value.len() <= MAX_VALUE, "{value}");
     }
 }
@@ -1222,6 +1227,8 @@ fn only_a_driver_whose_stray_dma_was_blocked_is_crashed() {
     assert_eq!(crashable(USB_LOG, 0), None);
     assert_eq!(crashable(USB_LOG, 1), Some("26"));
     assert_eq!(crashable(USB_LOG, 2), None);
+    let crashed = format!("{USB_LOG}adkos: process 26 restarted 1 of 3\n");
+    assert_eq!(crashable(&crashed, 1), None);
     let elsewhere = USB_LOG.replace("blocked-dma=yes", "blocked-dma=elsewhere");
     assert_eq!(crashable(&elsewhere, 1), None);
 }
