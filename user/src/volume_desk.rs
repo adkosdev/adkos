@@ -77,6 +77,8 @@ pub trait Machine: Boot + Clone {
     fn entropy(&self, bytes: &mut [u8]) -> Result<(), Failure>;
     /// The key list version and security floor the loader enforced.
     fn enforced_release(&self) -> Option<(u64, u64)>;
+    /// The number of the mode the kernel says the loader named.
+    fn named_mode(&self) -> Option<u64>;
 }
 
 /// What the encrypted disk waits for; `New` and `Locked` keep the request

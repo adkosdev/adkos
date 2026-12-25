@@ -34,6 +34,7 @@ pub mod report;
 pub mod run_steps;
 pub mod seal;
 pub mod tpm;
+pub mod tpm_chip;
 pub mod virtio;
 pub mod volume_desk;
 

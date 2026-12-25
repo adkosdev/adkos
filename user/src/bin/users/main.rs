@@ -9,6 +9,8 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use adkos_user::account_answers::answer_message;
+use adkos_user::tpm::{self, Tpm};
+use adkos_user::tpm_chip::TpmChip;
 use adkos_user::volume_desk::VolumeDesk;
 use adkos_user::{FOREVER, MAX_MESSAGE, protocol, release, then_wiped, wait_any};
 use adkos_vault::COST;
@@ -16,24 +18,33 @@ use zeroize::Zeroize;
 
 use files::Files;
 use kernel::{Channel, Kernel};
-use tpm::Tpm;
 
 mod files;
 mod kernel;
-mod tpm;
 
 adkos_user::entry!(main);
 
 const SHELL: u64 = 1;
 const FILES: u64 = 2;
 
-type Service = VolumeDesk<Files, Kernel, Tpm>;
+/// The TPM's register page, granted after the channels.
+const TPM: u64 = 3;
+/// The pages of a CRB TPM's command and response buffers, granted with the
+/// TPM after the staging partition.
+const TPM_HANDLES: tpm::Handles = tpm::Handles {
+    registers: TPM,
+    command: 8,
+    response: 9,
+};
 
-fn main(tpm: u64) -> u64 {
-    let tpm = if tpm == 0 {
+type Service = VolumeDesk<Files, Kernel, TpmChip<Tpm, Kernel>>;
+
+fn main(argument: u64) -> u64 {
+    let tpm = if argument == 0 {
         Ok(None)
     } else {
-        Tpm::open(tpm).map(Some)
+        Tpm::open(argument, TPM_HANDLES)
+            .map(|device| Some(TpmChip::new(device, Kernel, tpm::may_be_a_chip(argument))))
     };
     let mut service = VolumeDesk::new(Files(FILES), Kernel, COST);
     then_wiped(|| service.begin(tpm));

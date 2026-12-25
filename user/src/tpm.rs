@@ -13,6 +13,7 @@ use adkos_gpt::installed::Mode;
 use adkos_tpm::genuine::{self, Checks, Proof, Refusal};
 use adkos_tpm::{Hash, certificate, manufacturers};
 
+use crate::tpm_chip::Device;
 use crate::{MAX_MESSAGE, Patience, Registers, sleep};
 
 /// Milliseconds a TPM may take to answer an ordinary command.
@@ -334,6 +335,16 @@ impl Tpm {
         }
         self.0.write_byte(STATUS, READY);
         Ok(response)
+    }
+}
+
+impl Device for Tpm {
+    fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
+        Self::call_within(self, command, patience)
+    }
+
+    fn flush(&mut self, handle: u32) {
+        Self::flush(self, handle);
     }
 }
 

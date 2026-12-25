@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use crate::account::{MAX_PAGES, remove_all};
 
 pub mod firmware;
+pub mod machine;
 
 #[test]
 fn an_average_count_shows_two_decimals() {
