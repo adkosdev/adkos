@@ -1,5 +1,6 @@
 //! The filters of a pipeline ([docs/shell/grammar.md](../../../docs/shell/grammar.md#filters))
-//! applied to records written `name=value name=value ...`.
+//! applied to records: the kernel's, written `name=value name=value ...`, and
+//! the shell's own, whose values hold any text ([`Row`]).
 //!
 //! A value with a unit compares as what it measures: `size > 10M` against
 //! a size in bytes, `age > 7d` against an age in seconds, and
@@ -9,6 +10,8 @@
 //!
 //! Attack: `fuzz shell_records`
 
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt::{self, Write};
 use core::mem;
@@ -17,6 +20,29 @@ use crate::grammar::{Compare, Filter, Options, Words};
 use crate::units;
 
 pub mod table;
+
+/// Something with named fields, in order.
+pub trait Record {
+    fn fields(&self) -> impl Iterator<Item = (&str, &str)>;
+}
+
+/// A record as the kernel writes it: a value holds no space.
+impl Record for &str {
+    fn fields(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.split(' ').filter_map(|pair| pair.split_once('='))
+    }
+}
+
+/// A record the shell makes. A value is any text, such as the name of a
+/// file, and is never read for fields of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row(pub Vec<(&'static str, String)>);
+
+impl Record for Row {
+    fn fields(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(name, value)| (*name, value.as_str()))
+    }
+}
 
 /// Why a pipeline cannot run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +95,7 @@ impl Form {
 ///
 /// Fails when a filter follows `count`.
 pub fn apply<'a>(
-    records: &mut [&str],
+    records: &mut [impl Record],
     filters: impl IntoIterator<Item = Filter<'a>>,
 ) -> Result<View<'a>, Error> {
     let mut view = View {
@@ -116,7 +142,12 @@ pub fn apply<'a>(
 /// # Errors
 ///
 /// Fails when `out` does.
-pub fn write_as(form: Form, records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Result {
+pub fn write_as(
+    form: Form,
+    records: &[impl Record],
+    view: View<'_>,
+    out: &mut impl Write,
+) -> fmt::Result {
     if form == Form::Json {
         return write_json(records, view, out);
     }
@@ -130,7 +161,7 @@ pub fn write_as(form: Form, records: &[&str], view: View<'_>, out: &mut impl Wri
 /// names, in its order, or else every field in the record's order, each
 /// name once with its first value.
 fn each_field(
-    record: &str,
+    record: &impl Record,
     pick: Option<Words<'_>>,
     mut visit: impl FnMut(&str, &str) -> fmt::Result,
 ) -> fmt::Result {
@@ -144,8 +175,9 @@ fn each_field(
             }
         }
         None => {
-            for (index, (name, value)) in fields(record).enumerate() {
-                if fields(record)
+            for (index, (name, value)) in record.fields().enumerate() {
+                if record
+                    .fields()
                     .take(index)
                     .all(|(earlier, _)| earlier != name)
                 {
@@ -157,7 +189,7 @@ fn each_field(
     Ok(())
 }
 
-fn write_json(records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Result {
+fn write_json(records: &[impl Record], view: View<'_>, out: &mut impl Write) -> fmt::Result {
     if view.count {
         return writeln!(out, "{{\"count\":{}}}", view.len);
     }
@@ -169,7 +201,11 @@ fn write_json(records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Re
     out.write_str(if view.len == 0 { "]\n" } else { "\n]\n" })
 }
 
-fn write_object(record: &str, pick: Option<Words<'_>>, out: &mut impl Write) -> fmt::Result {
+fn write_object(
+    record: &impl Record,
+    pick: Option<Words<'_>>,
+    out: &mut impl Write,
+) -> fmt::Result {
     out.write_char('{')?;
     let mut separator = "";
     each_field(record, pick, |name, value| {
@@ -208,7 +244,11 @@ fn write_json_text(text: &str, out: &mut impl Write) -> fmt::Result {
         match character {
             '"' => out.write_str("\\\"")?,
             '\\' => out.write_str("\\\\")?,
-            hidden if is_hidden(hidden) => write!(out, "\\u{:04x}", u32::from(hidden))?,
+            hidden if is_hidden(hidden) => {
+                for unit in hidden.encode_utf16(&mut [0; 2]) {
+                    write!(out, "\\u{unit:04x}")?;
+                }
+            }
             other => out.write_char(other)?,
         }
     }
@@ -229,8 +269,8 @@ pub(crate) fn write_escaped(text: &str, out: &mut impl Write) -> fmt::Result {
 /// Whether `character` is written escaped: a control character, which
 /// could drive the terminal, a line or paragraph separator, which could
 /// break a line, a direction mark or override, which could reorder what
-/// the terminal shows, or a space other than the plain one or an invisible
-/// character, which could fake a column or hide a difference.
+/// the terminal shows, or a space other than the plain one or a character
+/// that shows as blank or not at all (Unicode's default ignorable ones), which could fake a column or hide a difference.
 #[must_use]
 pub fn is_hidden(character: char) -> bool {
     character.is_control()
@@ -238,22 +278,30 @@ pub fn is_hidden(character: char) -> bool {
             character,
             '\u{a0}'
                 | '\u{ad}'
+                | '\u{34f}'
                 | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{1680}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
                 | '\u{2000}'..='\u{200f}'
                 | '\u{2028}'..='\u{202f}'
-                | '\u{205f}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
+                | '\u{205f}'..='\u{206f}'
+                | '\u{2800}'
                 | '\u{3000}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
                 | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
         )
 }
 
 fn as_len(count: u32) -> usize {
     usize::try_from(count).unwrap_or(usize::MAX)
-}
-
-fn fields(record: &str) -> impl Iterator<Item = (&str, &str)> {
-    record.split(' ').filter_map(|pair| pair.split_once('='))
 }
 
 /// The fields of `fields` that `pick` still shows, so a later `pick` never
@@ -277,24 +325,25 @@ fn shows(pick: Option<Words<'_>>, name: &str) -> bool {
 
 /// The value of the field `name`, if the record has it and `pick` keeps it.
 pub(crate) fn value_of<'r>(
-    record: &'r str,
+    record: &'r impl Record,
     name: &str,
     pick: Option<Words<'_>>,
 ) -> Option<&'r str> {
     if !shows(pick, name) {
         return None;
     }
-    fields(record)
+    record
+        .fields()
         .find(|&(each, _)| each == name)
         .map(|(_, value)| value)
 }
 
 /// Moves the records that `keep` accepts to the front, in order, and
 /// returns how many there are.
-fn retain(records: &mut [&str], mut keep: impl FnMut(&str) -> bool) -> usize {
+fn retain<R: Record>(records: &mut [R], mut keep: impl FnMut(&R) -> bool) -> usize {
     let mut kept = 0_usize;
     for index in 0..records.len() {
-        if records.get(index).is_some_and(|record| keep(record)) {
+        if records.get(index).is_some_and(&mut keep) {
             records.swap(kept, index);
             kept = kept.saturating_add(1);
         }
@@ -303,16 +352,16 @@ fn retain(records: &mut [&str], mut keep: impl FnMut(&str) -> bool) -> usize {
 }
 
 /// Sorts by `field`; records without it go last either way. Ties keep the
-/// order of the records' whole text, so the result never depends on the
+/// order of the records' fields, so the result never depends on the
 /// order the records came in.
-fn sort(records: &mut [&str], field: &str, pick: Option<Words<'_>>, descending: bool) {
+fn sort(records: &mut [impl Record], field: &str, pick: Option<Words<'_>>, descending: bool) {
     records.sort_unstable_by(|a, b| {
         let by_field = match (value_of(a, field, pick), value_of(b, field, pick)) {
             (Some(a), Some(b)) if descending => compare(b, a),
             (Some(a), Some(b)) => compare(a, b),
             (a, b) => b.is_some().cmp(&a.is_some()),
         };
-        by_field.then_with(|| a.cmp(b))
+        by_field.then_with(|| a.fields().cmp(b.fields()))
     });
 }
 
