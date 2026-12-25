@@ -79,6 +79,7 @@ impl Machine {
 }
 
 impl UserAccess for Machine {
+    const USER_END: u64 = 1 << 47;
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         if let Some(bytes) = self.page(address, len) {
             return Some(bytes.to_vec());
@@ -192,7 +193,7 @@ fn mostly_spare_zero(random: &mut Random, number: u64, mut arguments: [u64; 4]) 
     arguments
 }
 
-const VALUES: [u64; 19] = [
+const VALUES: [u64; 20] = [
     0,
     1,
     2,
@@ -212,6 +213,7 @@ const VALUES: [u64; 19] = [
     1 << 20,
     1 << 40,
     0x9000_0000,
+    Machine::USER_END,
 ];
 
 /// The rounds the fuzzer is timed over. A round is one random call and

@@ -6,6 +6,7 @@
 
 use adkos_wire as wire;
 
+use adkos_user::client::Client;
 use adkos_user::lending::Lender;
 use adkos_user::run_steps::{Next, Program};
 use adkos_user::{
@@ -46,11 +47,17 @@ impl Program for Started {
     }
 }
 
-impl Lender for Started {
+impl Client for Started {
     fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error> {
         send(self.0.channel, message, handle).map(drop)
     }
 
+    fn release(&self, handle: u64) {
+        release(handle);
+    }
+}
+
+impl Lender for Started {
     fn account<'b, T: wire::Wire<'b>>(
         &self,
         session: u64,
@@ -75,9 +82,5 @@ impl Lender for Started {
 
     fn network(&self) -> Option<u64> {
         net_steps::share(&Net)
-    }
-
-    fn release(&self, handle: u64) {
-        release(handle);
     }
 }

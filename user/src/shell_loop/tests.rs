@@ -10,6 +10,7 @@ use adkos_shell::help::Help;
 use adkos_wire::{Handle, Header, Text, Wire};
 
 use super::*;
+use crate::client::Client;
 use crate::lending::Lender;
 use crate::run_steps::Next;
 use crate::{Ended, Options};
@@ -215,14 +216,16 @@ impl Programs for Services {
     }
 }
 
-impl Lender for Services {
+impl Client for Services {
     fn answer(&self, _: &[u8], _: Option<u64>) -> Result<(), Error> {
         self.note(String::from("answered"));
         Ok(())
     }
 
     fn release(&self, _: u64) {}
+}
 
+impl Lender for Services {
     fn account<'b, T: Wire<'b>>(
         &self,
         session: u64,
@@ -378,7 +381,6 @@ const INSTALLING: u64 = 2;
 fn each_line_goes_to_the_service_of_its_step() {
     for (line, service) in [
         ("unlock user ana\rword", "users"),
-        ("do /user/ana unlock\rword", "users"),
         ("do /net/tcp/10.0.2.2:7 send hello", "net"),
         ("get /net/dns/adkos.dev", "net"),
         ("check sys", "machine"),
@@ -467,12 +469,11 @@ fn get() -> Vec<u8> {
 }
 
 #[test]
-fn an_unlocked_account_lasts_until_it_is_locked_and_is_lent_only_by_name() {
+fn an_unlocked_account_lasts_until_it_is_locked_and_is_lent_only_with_a_file_of_theirs() {
     for (lines, reached) in [
-        (&["run hello with /user/ana/note"][..], true),
-        (&["run hello with /user/bob/note"], false),
+        (&["run hello with ~/note"][..], true),
         (&["run hello"], false),
-        (&["lock user ana", "run hello with /user/ana/note"], false),
+        (&["lock user ana", "run hello with ~/note"], false),
     ] {
         let lines = [&["unlock user ana", "word"], lines].concat();
         let desk = desk(&lines);
@@ -538,9 +539,20 @@ fn a_dry_line_changes_nothing() {
 }
 
 #[test]
-fn a_line_on_a_user_in_the_first_spelling_says_what_to_type_instead() {
-    let seen = desk(&["do /user/ana lock"]).typed();
-    assert!(seen.contains("lock user ana"), "{seen}");
+fn a_file_of_the_user_is_read_on_their_session_and_its_text_is_not_logged() {
+    let desk = desk(&[
+        "unlock user ana",
+        "word",
+        "set ~/note text=secret",
+        "rm ~/note",
+    ]);
+    desk.typed();
+    let asked = desk.asked();
+    let on_session = asked.iter().filter(|asked| *asked == "users on 40").count();
+    assert_eq!(on_session, 2, "{asked:?}");
+    let lines = desk.lines.borrow().concat();
+    assert!(lines.contains("> set ~/note"), "{lines}");
+    assert!(!lines.contains("secret"), "{lines}");
 }
 
 #[test]

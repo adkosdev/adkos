@@ -5,7 +5,7 @@ Part of [the adkos shell](../shell.md). What is built and what is not.
 ## Status
 
 The shell built so far still uses the first spelling of this contract: a
-slash before the system kinds (`/net`, `/user`) and `do <path> <action>`
+slash before the system kinds (`/net`) and `do <path> <action>`
 for actions. It moves to
 the grammar above in small steps, one kind at a time. Every command in this
 section is written as the shell accepts it today, not in the grammar above.
@@ -99,11 +99,11 @@ before the last name is refused, and so is one where a single file is
 named: after `get`, `cd`, `new` and `set`, in the target of `cp` and `mv`
 and after `>`. A directory of more than 4096 entries, the most a listing
 reads, is refused as a whole. `ls --json` writes the entries as JSON,
-as on `proc`. Not built yet: `~`, `cp` of a directory,
+as on `proc`. Not built yet: `cp` of a directory,
 options other than `--append`, `--dry`, `--force` and `--json` on `ls`,
 readable sizes and times in the table, `--all`, the levels of other
 kinds and the current directory in the
-prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
+prompt. Paths below `/file`, `/net`, `/proc`,
 `/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`
 still runs, followed by a note with the line to type instead (`ls /notes`).
 
@@ -138,23 +138,24 @@ recovery` takes the user's password and shows a new recovery key, after
 which the old one no longer works, and `rm user <name>` removes it. `rm
 user` is irreversible: the shell asks the person to type the name back,
 `--force` does not skip that, and `--dry` only shows the account; the
-other lines on a user take neither. A name has 1 to 32 letters, digits, `-`,
-`_` and `.`, and a line on a user takes only its name and those words: the
+other lines on a user take neither. A name has 1 to 32 letters a to z,
+digits, `-` and `_`, and a line on a user takes only its name and those words: the
 shell never shows, logs or repeats another word, which may be a password
-typed by mistake.
-The first spelling, `do /user/<name>` with `create`, `unlock`, `lock`,
-`password`, `recover`, `new-recovery` or `remove`, still runs, followed by
-a note with the line to type instead. The shell asks for the
+typed by mistake. The shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
-command line, and for `create` and `remove` the proof `users` wants (the disk
-password or recovery code, or for `remove` also the user's own password).
-`create` prints a one-use code: the new user types it at their first
+command line, and for `new user` and `rm user` the proof `users` wants (the disk
+password or recovery code, or for `rm user` also the user's own password).
+`new user` prints a one-use code: the new user types it at their first
 `unlock` and then sets their own password, and only they see their
 recovery key ([boot.md](../boot/encrypted-users.md#encrypted-users-and-the-tpm)).
-`set` or `set --keep`, `get` and `rm` on `/user/<name>/<file>`, for the
-one user unlocked, whose session the shell holds, write (in the "only while
-unlocked" or "after first unlock" class), read and erase that user's sealed
-files, asking before replacing or erasing one (see
+The sealed files of the user unlocked, whose session the shell holds, are
+below `~`, without directories: `get ~/<name>` reads one, `set ~/<name>
+text=<text>` writes one in the "only while unlocked" class, or with `--keep`
+in the "after first unlock" one, and `rm ~/<name>` erases one. `rm`, and
+`set` over a file that exists, are destructive and take `--dry` and
+`--force`. The log and the history keep a `set` below `~` without its text.
+`ls ~`, `cp` and `mv` to or from `~`, and `|` and `>` after `get ~/<name>`
+are not built yet; a file whose name starts with `~` is written `./~name` (see
 [boot.md](../boot/encrypted-users.md#encrypted-users-and-the-tpm)). `run <program> [number] with
 <path>` is the powerbox: the program can reach that one file and no other
 ([boot.md](../boot/encrypted-users.md#sessions-the-powerbox-and-confirmations)). The other verbs

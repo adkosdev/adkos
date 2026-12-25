@@ -105,7 +105,6 @@ pub const RESERVE_TABLES: u64 = 64;
 const LEAST_TABLES: u64 = start_tables(1) + tables_for(1);
 const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
-const USER_END: u64 = 1 << 47;
 /// One past the highest call number.
 const CALLS: u64 = call::UNMAP + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
@@ -253,6 +252,9 @@ impl Rights {
 type Handle = handles::Entry<Object>;
 
 pub trait UserAccess {
+    /// One past the highest user address, which the architecture layer
+    /// sets: no call places anything of a program's at or above it.
+    const USER_END: u64;
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>>;
     /// Fills `buffer` from user memory at `address`; false, with `buffer`
     /// in any state, if any of it is not readable user memory. Override it

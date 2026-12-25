@@ -124,7 +124,16 @@ with a bit changed in any one block it wrote, or that block as it was before
 the last write, gives back that text or an error, never another
 (`adkos_user::vectors`); `failed:` names
 the first that does not hold. No disk, account or key of the machine is
-opened; the signatures and the algorithms only the TPM needs are not covered. A
+opened; the signatures and the algorithms only the TPM needs are not covered.
+`handles` is an attack when the kernel refused, with the error the interface
+gives for it, what `selftest` tried on a channel and a page of memory of its
+own: a handle it was never given, one it had moved, closed or let expire, more
+rights than a handle has, a channel used as memory and memory as a channel,
+more messages than one sender may queue in a channel and more handles than it
+may hold, where one freed made room for one; and when a copy asked to outlive
+its handle ended with it (`adkos_user::handles`); `failed:`
+names the first it did not refuse. How large the handle quota is, and the
+message, memory and program quotas, are not tried. A
 comparison counts a guarantee a boot proved and a later one left untested, or
 one that newly failed, as worse. `[cpu]` decodes the kernel's `adkos: processor` line
 (`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),
@@ -264,7 +273,7 @@ that arrives while another device's is unread, so the proof runs the fetch
 up to three times. It says `xhci iommu blocked-dma=yes` when
 the fault names that address, `elsewhere` when it names another (QEMU's
 AMD-Vi logs address 0), `no` without a fault within 200 ms in any try, or `untested`
-when the controller did not reset or no IOMMU serves it, without ringing,
+when the controller did not reset again after it started or no IOMMU serves it, without ringing,
 since the controller would then run whatever lies at that address; it
 first reads away the faults its device left before. It then resets the
 controller and starts it as in a normal boot.
@@ -291,7 +300,7 @@ device there then. Nothing serves the disk; the kernel then
 turns the controller's bus mastering off and clears its domain, as for any
 driver that exits. `ahci` does the same for the first port with an ATA
 disk, and touches the controller only once it knows an IOMMU serves it: it
-takes the controller from the firmware, stops the port, turns FIS-based
+takes the controller from the firmware, stops every port, turns FIS-based
 switching off, puts one `CHECK POWER MODE`, which moves no data, on a
 command list in its own memory (below 4 GiB when the controller only takes
 32-bit addresses), points the port's received FIS area at that address,

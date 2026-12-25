@@ -6,19 +6,18 @@
 use alloc::vec::Vec;
 
 use adkos_crypto::Secret;
+use adkos_shell::home;
 use adkos_wire::control::{Accepted, Session, Speaks};
 use adkos_wire::{self as wire, Bytes, Handle, Header, Kind, Text, Wire, status};
 
 use crate::account::{self as accounts, GetRequest, SetRequest, WriteRequest};
+use crate::client::{self, Client};
 use crate::{Error, MAX_MESSAGE, file, socket};
 
 const DENIED: u32 = file::Failure::Denied.value();
 
 /// The program's channel, and the services the shell reaches for it.
-pub trait Lender {
-    /// Sends `message` to the program. A `handle` that goes with it stays
-    /// with the shell when this fails.
-    fn answer(&self, message: &[u8], handle: Option<u64>) -> Result<(), Error>;
+pub trait Lender: Client {
     /// Sends `request` on an account's `session` and decodes its answer as
     /// `T`.
     fn account<'b, T: Wire<'b>>(
@@ -38,7 +37,6 @@ pub trait Lender {
     ) -> Result<(Header, &'b [u8], Option<u64>), Error>;
     /// A new channel to the network service, with a share of the shell's.
     fn network(&self) -> Option<u64>;
-    fn release(&self, handle: u64);
 }
 
 /// What one program was lent, and what it agreed to speak with each service.
@@ -123,7 +121,7 @@ impl<'g, L: Lender> Lent<'g, L> {
         maps && served.is_ok()
     }
 
-    /// Does `request` on what the launch lent: `/user/<name>/<item>` through
+    /// Does `request` on what the launch lent: `~/<name>` through
     /// that account's session, `/file<path>` through the files service.
     fn on_grant(&self, header: &Header, request: file::Request<'_>) -> Result<(), u32> {
         let grant = self.grant.ok_or(DENIED)?;
@@ -133,10 +131,7 @@ impl<'g, L: Lender> Lent<'g, L> {
         if let Some(path) = grant.strip_prefix("/file") {
             return self.forward(header, path, request);
         }
-        let (_, item) = grant
-            .strip_prefix("/user/")
-            .and_then(|rest| rest.split_once('/'))
-            .ok_or(DENIED)?;
+        let item = home::item(grant).ok_or(DENIED)?;
         self.on_item(header, self.user.ok_or(DENIED)?, item, &request)
     }
 
@@ -283,18 +278,7 @@ impl<'g, L: Lender> Lent<'g, L> {
         result: Result<&T, u32>,
         level: u32,
     ) -> Result<(), Error> {
-        let mut message: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
-        let mut handles = [0; 1];
-        let reply = |kind| Header { kind, ..*request };
-        let bytes = message.expose_mut();
-        let (len, count) = match result {
-            Ok(value) => wire::message(reply(Kind::Response), value, level, bytes, &mut handles),
-            Err(code) => wire::message(reply(Kind::Error), &code, level, bytes, &mut handles),
-        }
-        .map_err(|_| Error::BadCall)?;
-        let message = message.expose().get(..len).ok_or(Error::BadCall)?;
-        self.lender
-            .answer(message, (count == 1).then_some(handles[0]))
+        client::answer(&self.lender, request, result, level)
     }
 }
 
