@@ -558,6 +558,21 @@ pub fn message<'a, T: Wire<'a>>(
     Ok((HEADER_SIZE.saturating_add(len), count))
 }
 
+/// Writes the answer to `request`: `result`, or its error code.
+pub fn answer<'a, T: Wire<'a>>(
+    request: &Header,
+    result: Result<&T, u32>,
+    level: u32,
+    bytes: &mut [u8],
+    handles: &mut [u64],
+) -> Result<(usize, usize), Error> {
+    let reply = |kind| Header { kind, ..*request };
+    match result {
+        Ok(value) => message(reply(Kind::Response), value, level, bytes, handles),
+        Err(code) => message(reply(Kind::Error), &code, level, bytes, handles),
+    }
+}
+
 /// Decodes a whole body as one `T`.
 pub fn decode<'a, T: Wire<'a>>(
     bytes: &'a [u8],

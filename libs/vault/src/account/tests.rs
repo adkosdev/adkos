@@ -1,4 +1,4 @@
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -328,18 +328,41 @@ fn names_are_short_and_plain() {
     }
 }
 
+/// One attempt on `disk` made at `start` that takes 10 and ends as `made`.
+fn try_at(start: u64, disk: &mut DiskAttempts, made: Result<u8, Failure>) -> Result<u8, Failure> {
+    let now = Cell::new(start);
+    disk.attempt(
+        || now.get(),
+        || {
+            now.set(start + 10);
+            made
+        },
+    )
+}
+
 #[test]
 fn the_disk_prompt_waits_after_its_free_tries() {
     let mut disk = DiskAttempts::default();
+    let mut now = 0;
     for _ in 0..attempts::FREE {
-        assert!(!disk.waiting(10));
-        disk.failed(10);
+        assert_eq!(try_at(now, &mut disk, Err(WRONG)), Err(WRONG));
+        now += 10;
     }
-    assert!(disk.waiting(10));
-    assert!(!disk.waiting(10 + attempts::delay(attempts::FREE)));
-    disk.succeeded();
-    assert!(!disk.waiting(10));
+    let ready = now + attempts::delay(attempts::FREE);
+    let untried = || -> Result<u8, Failure> { panic!("tried while it waits") };
+    assert_eq!(disk.attempt(|| now, untried), Err(WAIT));
+    assert_eq!(disk.attempt(|| ready - 1, untried), Err(WAIT));
+    assert_eq!(try_at(ready, &mut disk, Ok(1)), Ok(1));
     assert_eq!(disk, DiskAttempts::default());
+}
+
+#[test]
+fn only_a_wrong_secret_counts_as_an_attempt_on_the_disk() {
+    let mut disk = DiskAttempts::default();
+    for failure in [NO_MEMORY, TAMPERED, TPM_CHANGED] {
+        assert_eq!(try_at(10, &mut disk, Err(failure)), Err(failure));
+        assert_eq!(disk, DiskAttempts::default());
+    }
 }
 
 #[test]

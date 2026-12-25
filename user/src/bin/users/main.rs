@@ -13,25 +13,26 @@ use adkos_crypto::Secret;
 use adkos_gpt::installed::Mode;
 use adkos_protocols::account::Request;
 use adkos_tpm::Hash;
-use adkos_user::account_desk::{Answer, Desk, short_of_memory};
+use adkos_user::account_answers::{Answer, answer_message};
+use adkos_user::account_desk::{Desk, short_of_memory};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, account, clock, entropy, headers, log, protocol,
     refusal::{self, NOT_HELD},
     release, seal as sealing, then_wiped, volume, wait_any,
 };
 use adkos_vault::account::manage::{Homes, Owner};
-use adkos_vault::account::{self as records, DiskAttempts, valid};
+use adkos_vault::account::{self as records, DiskAttempts, WRONG, valid};
 use adkos_vault::disk_secret::{CODE, as_shown, code_text, parse_code, strong_pin};
 use adkos_vault::header::{
     COST_FLOOR, Claims, Copies, Factor, Header, Kind as RecordKind, NO_ACCOUNT, NewSlot, Password,
     SLOT_RANDOM, Secret32, Slot, State, Suite, disk, read,
 };
 use adkos_vault::{COST, KEY, Key, Refused};
-use adkos_wire::{self as wire, Kind, status};
+use adkos_wire as wire;
 use zeroize::Zeroize;
 
 use files::Files;
-use kernel::Kernel;
+use kernel::{Channel, Kernel};
 use tpm::{Pinned, SealedBlob, Tpm, WriterKey};
 
 mod files;
@@ -824,16 +825,11 @@ impl Service {
     /// the header with these `claims`; wrong attempts are delayed as at the
     /// disk prompt.
     fn open_by_code(&mut self, claims: Claims<'_>, typed: &str) -> Result<Secret<Key>, Failure> {
-        if self.disk_attempts.waiting(clock()) {
-            return Err("too many attempts, wait");
-        }
-        let key = parse_code(typed.as_bytes()).and_then(|code| claims.recover(code.expose()));
-        if key.is_some() {
-            self.disk_attempts.succeeded();
-        } else {
-            self.disk_attempts.failed(clock());
-        }
-        key.ok_or("wrong password")
+        self.disk_attempts.attempt(clock, || {
+            parse_code(typed.as_bytes())
+                .and_then(|code| claims.recover(code.expose()))
+                .ok_or(WRONG)
+        })
     }
 
     /// Prepares the mounted volume for accounts and caps the TPM, once the
@@ -865,22 +861,17 @@ impl Service {
             self.disk = Disk::Locked(locked);
             return Err("reseal");
         }
-        if self.disk_attempts.waiting(clock()) {
-            self.disk = Disk::Locked(locked);
-            return Err("too many attempts, wait");
-        }
-        match self.unlock(&mut locked, typed) {
+        let mut attempts = self.disk_attempts;
+        let unlocked = attempts.attempt(clock, || self.unlock(&mut locked, typed));
+        self.disk_attempts = attempts;
+        match unlocked {
             Ok(unlocked) => {
-                self.disk_attempts.succeeded();
                 if matches!(locked.machine, Err(PENDING)) {
                     locked.machine = Err("opened by recovery code");
                 }
                 self.open_volume(locked, &unlocked)
             }
             Err(failure) => {
-                if failure == "wrong password" {
-                    self.disk_attempts.failed(clock());
-                }
                 self.disk = Disk::Locked(locked);
                 Err(failure)
             }
@@ -903,7 +894,7 @@ impl Service {
             None => self
                 .unlock_by_password(locked, slot.as_ref(), typed)
                 .map_err(|failure| match failure {
-                    "tpm changed" | "boot options" if code.is_some() => "wrong password",
+                    "tpm changed" | "boot options" if code.is_some() => WRONG,
                     _ => failure,
                 })?,
         };
@@ -934,7 +925,7 @@ impl Service {
             .stretch(as_shown(typed).expose())
             .map_err(|refused| match refused {
                 Refused::NoMemory => short_of_memory(&Kernel),
-                Refused::Wrong => "wrong password",
+                Refused::Wrong => WRONG,
             })?;
         let auth = factor.auth();
         self.release_typed(locked, auth.expose())?;
@@ -1260,20 +1251,14 @@ fn prove_owner(
     let Disk::Open(header) = disk else {
         return Err("no storage");
     };
-    if attempts.waiting(clock()) {
-        return Err("too many attempts, wait");
-    }
-    match header.proves_owner(typed.as_bytes(), machine) {
-        Ok(()) => {
-            attempts.succeeded();
-            Ok(())
-        }
-        Err(Refused::NoMemory) => Err(short_of_memory(&Kernel)),
-        Err(Refused::Wrong) => {
-            attempts.failed(clock());
-            Err("wrong password")
-        }
-    }
+    attempts.attempt(clock, || {
+        header
+            .proves_owner(typed.as_bytes(), machine)
+            .map_err(|refused| match refused {
+                Refused::NoMemory => short_of_memory(&Kernel),
+                Refused::Wrong => WRONG,
+            })
+    })
 }
 
 /// Waits for the next request of `files`, closing any handle it carries.
@@ -1472,110 +1457,13 @@ fn serve_one(
     if let Some(handle) = handle {
         release(handle);
     }
-    if header.kind != Kind::Request {
-        return Ok(());
-    }
-    let levels = protocol::Speaks::levels(account::SINCE, account::SINCE);
-    let Some(level) = protocol::accept(channel, wire, &header, body, levels)? else {
-        return Ok(());
-    };
-    match Request::decode(&header, body, &[], level) {
-        Ok(request) => {
-            let answer = match account {
-                None => service.handle(&request),
-                Some(name) => service.handle_session(name, &request),
-            };
-            if header.transaction == 0 {
-                close_session_in(&answer);
-                return Ok(());
-            }
-            reply(channel, &header, &answer)
-        }
-        Err(_) if header.transaction == 0 => Ok(()),
-        Err(wire::Error::Method) => fail(channel, &header, status::UNKNOWN_METHOD),
-        Err(_) => fail(channel, &header, status::BAD_MESSAGE),
-    }
-}
-
-/// Closes the session handle an answer carries that nobody will receive.
-fn close_session_in(answer: &Result<Answer, Failure>) {
-    if let Ok(Answer::Claimed(_, session) | Answer::Session(session)) = answer {
-        release(*session);
-    }
-}
-
-fn fail(channel: u64, request: &wire::Header, code: u32) -> Result<(), adkos_user::Error> {
-    protocol::answer::<u32>(channel, request, Err(code), account::SINCE).map(drop)
-}
-
-/// Answers `request` on `channel`. A session handle that could not be sent
-/// is closed, which ends that session.
-fn reply(
-    channel: u64,
-    request: &wire::Header,
-    answer: &Result<Answer, Failure>,
-) -> Result<(), adkos_user::Error> {
-    let level = account::SINCE;
-    let sent = match answer {
-        Ok(Answer::Done) => protocol::answer(
-            channel,
-            request,
-            Ok(&account::PasswordResponse::default()),
-            level,
-        ),
-        Ok(Answer::Pending(code)) => {
-            let response = account::CreateResponse::default().with_code(wire::Text(code.expose()));
-            protocol::answer(channel, request, Ok(&response), level)
-        }
-        Ok(Answer::Claimed(code, session)) => {
-            let response = account::ClaimResponse::default()
-                .with_recovery(wire::Text(code.expose()))
-                .with_session(wire::Handle::new(*session));
-            protocol::answer(channel, request, Ok(&response), level)
-        }
-        Ok(Answer::Session(session)) => {
-            let response =
-                account::UnlockResponse::default().with_session(wire::Handle::new(*session));
-            protocol::answer(channel, request, Ok(&response), level)
-        }
-        Ok(Answer::Data(data)) => {
-            let response = account::GetResponse::default().with_data(wire::Bytes(data.expose()));
-            protocol::answer(channel, request, Ok(&response), level)
-        }
-        Ok(Answer::Sealed(sealed)) => {
-            let response = account::SetResponse::default()
-                .with_sealed(u32::try_from(*sealed).unwrap_or(u32::MAX));
-            protocol::answer(channel, request, Ok(&response), level)
-        }
-        Ok(Answer::Disk(state)) => {
-            let response = account::DiskResponse::default().with_state(*state);
-            protocol::answer(channel, request, Ok(&response), level)
-        }
-        Ok(Answer::Setup {
-            recovery,
-            secret,
-            account,
-        }) => {
-            let response = account::SetupResponse::default()
-                .with_recovery(wire::Text(recovery.expose()))
-                .with_secret(wire::Text(secret.expose()))
-                .with_account(wire::Text(account.expose()));
-            protocol::answer(channel, request, Ok(&response), level)
-        }
-        Ok(Answer::Resealed(secret)) => {
-            let response =
-                account::ResealResponse::default().with_secret(wire::Text(secret.expose()));
-            protocol::answer(channel, request, Ok(&response), level)
-        }
-        Ok(Answer::Renewed(code)) => {
-            let response =
-                account::RenewRecoveryResponse::default().with_recovery(wire::Text(code.expose()));
-            protocol::answer(channel, request, Ok(&response), level)
-        }
-        Err(failure) => return fail(channel, request, refusal::code(failure).value()),
-    };
-    if sent.is_err() {
-        close_session_in(answer);
-    }
-    sent.map(drop)
+    answer_message(
+        &Channel(channel),
+        wire,
+        (&header, body),
+        |request| match account {
+            None => service.handle(request),
+            Some(name) => service.handle_session(name, request),
+        },
+    )
 }

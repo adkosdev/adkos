@@ -284,24 +284,36 @@ pub struct DiskAttempts {
 }
 
 impl DiskAttempts {
+    /// Makes one `attempt` and counts it: refused while it must wait, wrong
+    /// when it fails as [`WRONG`]; any other failure counts as none. `clock`
+    /// gives the time, read again after the attempt, so a wait starts once
+    /// the slow hash has ended.
+    pub fn attempt<T>(
+        &mut self,
+        clock: impl Fn() -> u64,
+        attempt: impl FnOnce() -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        if self.waiting(clock()) {
+            return Err(WAIT);
+        }
+        let made = attempt();
+        match made {
+            Ok(_) => *self = Self::default(),
+            Err(WRONG) => self.failed(clock()),
+            Err(_) => {}
+        }
+        made
+    }
+
     /// Whether the next attempt must still wait at `now`.
-    #[must_use]
-    pub fn waiting(&self, now: u64) -> bool {
+    fn waiting(&self, now: u64) -> bool {
         now < self.last.saturating_add(attempts::delay(self.failures))
     }
 
     /// Records a wrong attempt at `now`.
-    pub const fn failed(&mut self, now: u64) {
+    const fn failed(&mut self, now: u64) {
         self.failures = self.failures.saturating_add(1);
         self.last = now;
-    }
-
-    /// Clears the count, once an attempt was right.
-    pub const fn succeeded(&mut self) {
-        *self = Self {
-            failures: 0,
-            last: 0,
-        };
     }
 }
 

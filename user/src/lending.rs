@@ -280,13 +280,9 @@ impl<'g, L: Lender> Lent<'g, L> {
     ) -> Result<(), Error> {
         let mut message: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
         let mut handles = [0; 1];
-        let reply = |kind| Header { kind, ..*request };
         let bytes = message.expose_mut();
-        let (len, count) = match result {
-            Ok(value) => wire::message(reply(Kind::Response), value, level, bytes, &mut handles),
-            Err(code) => wire::message(reply(Kind::Error), &code, level, bytes, &mut handles),
-        }
-        .map_err(|_| Error::BadCall)?;
+        let (len, count) = wire::answer(request, result, level, bytes, &mut handles)
+            .map_err(|_| Error::BadCall)?;
         let message = message.expose().get(..len).ok_or(Error::BadCall)?;
         self.lender
             .answer(message, (count == 1).then_some(handles[0]))
