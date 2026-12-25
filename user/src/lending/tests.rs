@@ -16,6 +16,10 @@ const GIVEN: u64 = 50;
 const NETWORK: u64 = 60;
 const SESSION: u64 = 7;
 
+const fn denied() -> u32 {
+    file::Failure::Denied.value()
+}
+
 /// A shell whose services do as told, and what it sent, asked and closed.
 #[derive(Default)]
 struct Shell {
@@ -23,6 +27,8 @@ struct Shell {
     gone: bool,
     /// The files service is there, and gives this handle with its answers.
     files: Option<Option<u64>>,
+    /// The files service answers with an error.
+    fails: bool,
     /// The bytes of the item, while the users service answers.
     item: Option<&'static [u8]>,
     networked: bool,
@@ -73,7 +79,7 @@ impl Lender for &Shell {
         reply[..5].copy_from_slice(b"bytes");
         let header = Header {
             transaction: 1,
-            ..answered(Kind::Response, file::PROTOCOL, 3)
+            ..answered(self.files_kind(), file::PROTOCOL, 3)
         };
         Ok((header, &reply[..5], handle))
     }
@@ -88,6 +94,14 @@ impl Lender for &Shell {
 }
 
 impl Shell {
+    const fn files_kind(&self) -> Kind {
+        if self.fails {
+            Kind::Error
+        } else {
+            Kind::Response
+        }
+    }
+
     /// The one answer the program got.
     fn only(&self) -> (Header, Vec<u8>, Option<u64>) {
         let sent = self.sent.borrow();
@@ -177,7 +191,7 @@ fn a_program_lent_nothing_or_something_else_reaches_no_file() {
             ..Shell::default()
         };
         file_request(&shell, grant, &get(0));
-        assert_eq!(shell.error(), DENIED, "{grant:?}");
+        assert_eq!(shell.error(), denied(), "{grant:?}");
         assert!(shell.asked.borrow().is_empty(), "{grant:?}");
     }
 }
@@ -192,20 +206,24 @@ fn a_program_names_no_file_of_its_own() {
         };
         let other = file::GetRequest::default().with_path(Text("/docs/b"));
         file_request(&shell, grant, &file::Request::Get(other));
-        assert_eq!(shell.error(), DENIED);
+        assert_eq!(shell.error(), denied());
         assert!(shell.asked.borrow().is_empty());
     }
 }
 
 #[test]
 fn requests_on_a_lent_file_go_to_the_files_service_with_its_path() {
-    for request in [get(3), set(b"new"), write(b"more"), map()] {
-        let shell = with_files();
-        file_request(&shell, FILE, &request);
+    let requests = [get(3), set(b"new"), write(b"more"), map()];
+    for (request, fails) in requests.iter().flat_map(|r| [(r, false), (r, true)]) {
+        let shell = Shell {
+            fails,
+            ..with_files()
+        };
+        file_request(&shell, FILE, request);
         let expected = format!("{request:?}").replacen("Text(\"\")", "Text(\"/docs/a\")", 1);
         assert_eq!(*shell.asked.borrow(), [expected]);
         let (header, body, handle) = shell.only();
-        assert_eq!(header, answered(Kind::Response, file::PROTOCOL, 3));
+        assert_eq!(header, answered(shell.files_kind(), file::PROTOCOL, 3));
         assert_eq!((body.as_slice(), handle), (&b"bytes"[..], None));
     }
 }
@@ -226,7 +244,7 @@ fn only_reading_writing_and_mapping_a_lent_file_are_allowed() {
                 ..Shell::default()
             };
             file_request(&shell, grant, &request);
-            assert_eq!(shell.error(), DENIED, "{request:?}");
+            assert_eq!(shell.error(), denied(), "{request:?}");
             assert!(shell.asked.borrow().is_empty(), "{request:?}");
         }
     }
@@ -238,10 +256,16 @@ fn a_handle_goes_on_only_with_a_map_the_files_service_took() {
     file_request(&shell, FILE, &map());
     assert!(shell.released.borrow().is_empty());
 
+    let shell = with_files();
+    let (message, moved) = asks(&map(), 0);
+    Lent::new(&shell, FILE, None).serve(&message, moved);
+    assert_eq!(shell.asked.borrow().len(), 1);
+    assert!(shell.released.borrow().is_empty());
+
     for (shell, grant, code) in [
         (Shell::default(), FILE, file::Failure::Device.value()),
-        (with_files(), None, DENIED),
-        (with_item(b"words"), ITEM, DENIED),
+        (with_files(), None, denied()),
+        (with_item(b"words"), ITEM, denied()),
     ] {
         file_request(&shell, grant, &map());
         assert_eq!(shell.error(), code);
@@ -324,7 +348,7 @@ fn an_item_takes_only_text() {
         for request in [set(data), write(data)] {
             let shell = with_item(b"words");
             file_request(&shell, ITEM, &request);
-            assert_eq!(shell.error(), DENIED);
+            assert_eq!(shell.error(), denied());
             assert!(shell.asked.borrow().is_empty());
         }
     }
@@ -336,12 +360,12 @@ fn an_item_is_denied_while_its_account_is_locked_or_the_service_refuses() {
         let shell = with_item(b"words");
         let (message, moved) = asks(&request, ASKED);
         Lent::new(&shell, ITEM, None).serve(&message, moved);
-        assert_eq!(shell.error(), DENIED);
+        assert_eq!(shell.error(), denied());
         assert!(shell.asked.borrow().is_empty());
 
         let shell = Shell::default();
         file_request(&shell, ITEM, &request);
-        assert_eq!(shell.error(), DENIED);
+        assert_eq!(shell.error(), denied());
         assert_eq!(shell.asked.borrow().len(), 1);
     }
 }
@@ -398,6 +422,10 @@ fn the_network_is_lent_only_with_its_grant() {
         network_request(&shell, grant, ASKED);
         assert_eq!(shell.error(), refused);
     }
+
+    let shell = networked();
+    network_request(&shell, None, 0);
+    assert!(shell.sent.borrow().is_empty());
 }
 
 #[test]
