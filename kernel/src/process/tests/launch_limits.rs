@@ -154,6 +154,30 @@ fn a_launcher_in_a_loop_takes_no_more_than_its_share() {
     assert!(Error::decode(allocated).is_ok());
 }
 
+/// On a small machine the launcher's budget is under a quarter of the free
+/// memory, and a launch that names no pages must not take all of it.
+#[test]
+fn a_launch_without_a_quota_leaves_a_small_launcher_most_of_its_pages() {
+    const BUDGET: u64 = 1000;
+    let (mut system, mut user, launcher) = launcher();
+    let parent = system.processes.get_mut(A).unwrap();
+    parent.budget = BUDGET;
+    assert!(BUDGET < page_share(&mut user));
+    let tables = system.processes[A].spare_tables();
+    let mut left = BUDGET;
+    for id in FIRST_LAUNCHED..FIRST_LAUNCHED + 2 {
+        let started = launch_with(&mut system, &mut user, launcher, Launch::default());
+        assert!(Error::decode(started).is_ok());
+        assert_eq!(system.processes[id].budget, left / LAUNCH_SHARE);
+        left -= left / LAUNCH_SHARE;
+        let parent = &system.processes[A];
+        assert_eq!(parent.budget - parent.used, left);
+        assert!(parent.spare_tables() >= tables / LAUNCH_SHARE);
+    }
+    let allocated = call(&mut system, &mut user, A, call::ALLOCATE, [16, 0, 0, 0]);
+    assert!(Error::decode(allocated).is_ok());
+}
+
 #[test]
 fn a_launcher_cannot_hand_its_launcher_on_to_nest_launches_past_its_share() {
     let (mut system, mut user, launcher) = launcher();
