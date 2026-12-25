@@ -50,8 +50,8 @@ Part of the [guarantees](../guarantees.md).
   `scenario saves_the_report_without_an_iommu_in_test_mode`.
 - Test mode shows that the machine computes the cryptography of a disk's data
   and keys right, over data and keys that are part of the code: known answers,
-  and a sealed volume in memory that opens under no other key and never gives
-  back altered data; signatures are not covered:
+  and a sealed volume in memory that does not open under another seal key and
+  never gives back altered data; signatures are not covered:
   `user/src/vectors.rs::every_known_answer_and_the_sealed_volume_hold`,
   `scenario shows_every_check_in_selftest`.
 - Test mode shows the kernel refusing a program that abuses its handles:
