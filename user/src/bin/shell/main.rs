@@ -26,6 +26,7 @@ use adkos_shell::danger::{self, Care, Go, Level};
 use adkos_shell::files::{self, Place};
 use adkos_shell::grammar;
 use adkos_shell::help;
+use adkos_shell::steps::{Failed, LARGEST, answer, deliver, on_file};
 use adkos_shell::system::{self, Query};
 use adkos_shell::users;
 use adkos_shell::{
@@ -40,7 +41,7 @@ use adkos_user::{
 };
 use zeroize::Zeroize;
 
-use file_steps::{Failed, answer, deliver, file_fault, on_file, read};
+use file_steps::{Service, file_fault, read};
 
 adkos_user::entry!(main);
 
@@ -56,7 +57,6 @@ const SCREEN: u64 = 8;
 const LINE: usize = MAX_LINE;
 const _: () = assert!(users::MAX_NAME == adkos_protocols::account::MAX_NAME);
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
-const LARGEST: usize = 1 << 20;
 const PATIENCE: u32 = 5000;
 const UNLISTED: &str = "the install service did not list the disks";
 const PAGES_PER_MIB: u64 = 256;
@@ -1369,7 +1369,7 @@ fn execute(
     }
     if let Some(asked) = files::ask(line, here) {
         return match asked {
-            Ok(asked) => on_file(&asked, here, console),
+            Ok(asked) => on_file(&Service, &asked, here, console),
             Err(error) => writeln!(console, "error: {error}"),
         };
     }
@@ -1387,7 +1387,7 @@ fn execute(
         Err(error) => return not_followed(error, "help", console),
     };
     let records = match command.file().filter(|_| command.verb != Verb::Help) {
-        Some(path) => match answer(&command, path) {
+        Some(path) => match answer(&Service, &command, path) {
             Ok(records) => records,
             Err(fault) => return file_fault(fault, console),
         },
@@ -1425,9 +1425,14 @@ fn ask_kernel(
         Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
         Err(error) => return writeln!(console, "error: {}", unanswered(error)),
     };
-    deliver(asked.save(), asked.care(), here, console, |mut out| {
-        asked.answer(records, &mut out).map_err(Failed::Shown)
-    })
+    deliver(
+        &Service,
+        asked.save(),
+        asked.care(),
+        here,
+        console,
+        |mut out| asked.answer(records, &mut out).map_err(Failed::Shown),
+    )
 }
 
 /// Passes on a failure to write to the console, and writes any other.
