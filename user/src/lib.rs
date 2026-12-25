@@ -32,6 +32,7 @@ pub mod shell_loop;
 pub mod storage;
 pub mod terminal;
 pub mod tpm;
+pub mod vectors;
 pub mod virtio;
 
 /// Does `work`, and then wipes three quarters of the 128 KiB of stack a
