@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_console::Ahead;
+use adkos_console::{Ahead, STOP};
 use adkos_shell::Launch;
 
 use crate::{Child, Ended, Error, MAX_MESSAGE, Options, Quota, Text, file, unstarted};
@@ -77,15 +77,16 @@ fn launched(
 pub enum Next {
     /// The program ended.
     End,
-    Key(u8),
+    /// A key, or `None` once there are no more.
+    Key(Option<u8>),
     /// A request on the program's channel.
     Request,
 }
 
 /// A program that runs in the foreground.
 pub trait Running {
-    /// Waits for what comes next. Without the keys nothing else could stop
-    /// the program, so losing them counts as Ctrl+C.
+    /// Waits for what comes next. Its end comes before a key and a key
+    /// before a request, so a program that never stops asking can be stopped.
     fn next(&mut self) -> Result<Next, Error>;
     /// Answers the request that waits on the program's channel.
     fn serve(&mut self, reply: &mut [u8; MAX_MESSAGE]);
@@ -103,7 +104,8 @@ pub struct Followed<'r> {
 }
 
 /// Serves a program until it ends, or until Ctrl+C kills it. The other keys
-/// typed meanwhile are kept in `ahead`.
+/// typed meanwhile are kept in `ahead`. Without the keys nothing else could
+/// stop the program, so losing them kills it too.
 pub fn follow<'r>(
     program: &mut impl Running,
     ahead: &mut Ahead,
@@ -113,7 +115,10 @@ pub fn follow<'r>(
     let ended = loop {
         match program.next() {
             Ok(Next::End) => break program.ended(reply),
-            Ok(Next::Key(key)) => stopped = (ahead.stops(key) && program.kill()) || stopped,
+            Ok(Next::Key(key)) => {
+                let stops = ahead.stops(key.unwrap_or(STOP));
+                stopped = (stops && program.kill()) || stopped;
+            }
             Ok(Next::Request) => program.serve(reply),
             Err(error) => break Err(error),
         }

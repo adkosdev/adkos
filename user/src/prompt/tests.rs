@@ -224,8 +224,18 @@ fn a_long_line_is_cut_at_a_whole_character_and_the_next_is_not() {
     // fill.
     let lines = printed(&[&fits, "éb", "\nnext\n"]);
     assert_eq!(lines, [fits.as_str(), "next"]);
-    let full = "a".repeat(MAX_PRINTED);
-    assert_eq!(printed(&[&full, "a\n"]), [full.as_str()]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "a line of millions takes too long")]
+fn a_printed_line_stops_at_max_printed() {
+    assert_eq!(MAX_PRINTED, 320);
+    let full = "a".repeat(320);
+    for more in [0, 1, 320 * 9, 2_000_000] {
+        let long = "a".repeat(more);
+        let lines = printed(&[&full, &long, "\nnext\n"]);
+        assert_eq!(lines, [full.as_str(), "next"], "{more}");
+    }
 }
 
 #[test]

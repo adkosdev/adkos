@@ -14,7 +14,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_console::{Ahead, Editor, MAX_LINE, STOP};
+use adkos_console::{Ahead, Editor, MAX_LINE};
 use adkos_crypto::Secret;
 use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
@@ -211,7 +211,7 @@ impl Running for Foreground<'_> {
         let handles = [self.child.process, INPUT, self.child.channel];
         Ok(match wait_any(&handles, FOREVER)? {
             0 => Next::End,
-            1 => Next::Key(input::receive(INPUT).unwrap_or(STOP)),
+            1 => Next::Key(input::receive(INPUT).ok()),
             _ => Next::Request,
         })
     }

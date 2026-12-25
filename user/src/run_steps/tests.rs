@@ -180,9 +180,9 @@ fn followed(
 fn a_program_is_served_until_it_ends_and_keeps_the_keys_for_the_next_line() {
     let events = vec![
         Ok(Next::Request),
-        Ok(Next::Key(b'l')),
+        Ok(Next::Key(Some(b'l'))),
         Ok(Next::Request),
-        Ok(Next::Key(b's')),
+        Ok(Next::Key(Some(b's'))),
         Ok(Next::End),
     ];
     let ahead = &mut Ahead::new();
@@ -195,9 +195,9 @@ fn a_program_is_served_until_it_ends_and_keeps_the_keys_for_the_next_line() {
 #[test]
 fn ctrl_c_stops_the_program_and_forgets_the_keys_before_it() {
     let events = vec![
-        Ok(Next::Key(b'l')),
-        Ok(Next::Key(STOP)),
-        Ok(Next::Key(b's')),
+        Ok(Next::Key(Some(b'l'))),
+        Ok(Next::Key(Some(STOP))),
+        Ok(Next::Key(Some(b's'))),
         Ok(Next::End),
     ];
     let ahead = &mut Ahead::new();
@@ -208,7 +208,7 @@ fn ctrl_c_stops_the_program_and_forgets_the_keys_before_it() {
 
 #[test]
 fn only_a_program_ctrl_c_killed_counts_as_stopped() {
-    let stop = || vec![Ok(Next::Key(STOP)), Ok(Next::End)];
+    let stop = || vec![Ok(Next::Key(Some(STOP))), Ok(Next::End)];
     let end = || vec![Ok(Next::End)];
     for (events, end, runs, expected) in [
         (end(), Ended::Killed("killed"), true, "killed killed\n"),
@@ -232,4 +232,11 @@ fn a_program_that_cannot_be_followed_says_why() {
     let said = followed(events, Ended::Exited(0), true, &mut Ahead::new());
     let expected = "error: the program could not be followed: NoMemory\n";
     assert_eq!(said, (String::from(expected), 0, 1));
+}
+
+#[test]
+fn a_program_is_killed_when_the_keys_are_lost() {
+    let events = vec![Ok(Next::Key(None)), Ok(Next::End)];
+    let said = followed(events, Ended::Killed("killed"), true, &mut Ahead::new());
+    assert_eq!(said, (String::from("stopped\n"), 1, 0));
 }
