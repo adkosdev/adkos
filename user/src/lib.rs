@@ -11,11 +11,13 @@ extern crate alloc;
 pub use adkos::*;
 
 pub mod account;
+pub mod account_answers;
 pub mod account_desk;
 pub mod account_line;
 pub mod account_steps;
 pub mod block;
 pub mod checks;
+pub mod client;
 pub mod driver;
 pub mod headers;
 pub mod install;

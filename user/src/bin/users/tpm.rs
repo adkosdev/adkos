@@ -19,6 +19,7 @@ use adkos_user::{
     refusal::{self, NOT_HELD},
     seal as sealing,
 };
+use adkos_vault::account::{WAIT, WRONG};
 use adkos_vault::header::{Header, Kind as RecordKind};
 
 use super::{
@@ -924,8 +925,8 @@ impl Tpm {
                     Ok(secret) => machine_secret(&secret),
                     Err(adkos_tpm::MALFORMED) => Err("tampered"),
                     Err(code) if adkos_tpm::policy_failed(code) => Err("locked"),
-                    Err(code) if adkos_tpm::wrong_auth(code) => Err("wrong password"),
-                    Err(adkos_tpm::LOCKOUT) => Err("too many attempts, wait"),
+                    Err(code) if adkos_tpm::wrong_auth(code) => Err(WRONG),
+                    Err(adkos_tpm::LOCKOUT) => Err(WAIT),
                     Err(_) => Err("refused"),
                 },
             );
