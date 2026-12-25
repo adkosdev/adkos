@@ -40,7 +40,7 @@ use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::report::{self, BootPcrs, Fault, Marks};
 use adkos_user::{ARCH, Error, MAX_MESSAGE, clock, entropy, log, read_record, screen, send, sleep};
-use adkos_user::{driver, measure, tpm, vectors};
+use adkos_user::{driver, handles, measure, tpm, vectors};
 
 adkos_user::entry!(main);
 
@@ -142,6 +142,7 @@ fn main(argument: u64) -> u64 {
         verdict: &verdict,
         measured: measure(),
         crypto: vectors::proof(),
+        handles: handles::proof(),
     };
     let marks = marks.map(|(marks, _)| marks);
     let crashing = crashing(stick.as_ref(), described);
@@ -287,6 +288,8 @@ struct Boot<'a> {
     measured: Fields,
     /// The report's `crypto` proof.
     crypto: String,
+    /// The report's `handles` proof.
+    handles: String,
 }
 
 impl Boot<'_> {
@@ -310,6 +313,7 @@ fn summary(boot: &Boot<'_>, restart: &str, milliseconds: Option<u64>) -> String 
         verdict,
         ref measured,
         ref crypto,
+        ref handles,
     } = *boot;
     let mut summary = Summary::new();
     open(&mut summary, Section::Header);
@@ -341,7 +345,7 @@ fn summary(boot: &Boot<'_>, restart: &str, milliseconds: Option<u64>) -> String 
     add(
         &mut summary,
         Section::Proofs,
-        adkos_report::proofs(&log, tpm, [restart, crypto]),
+        adkos_report::proofs(&log, tpm, [restart, crypto, handles]),
     );
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
     let timing = adkos_report::timing(&log)

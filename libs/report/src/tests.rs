@@ -1115,7 +1115,7 @@ fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
         "adkos: check page-tables ok\nadkos: check user-mode ok processes=7 aslr=yes\n{USB_LOG}"
     );
     let tpm = [("replay", String::from("matches"))];
-    let fields = proofs(&log, &tpm, ["back", "right"]);
+    let fields = proofs(&log, &tpm, ["back", "right", "held"]);
     assert_eq!(keys(&fields), PROOF_KEYS);
     assert!(fields[0].1.starts_with("attack: "));
     assert_eq!(fields[1].1, "attack: blocked for xhci 1/2");
@@ -1124,6 +1124,7 @@ fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
     assert!(fields[4].1.starts_with("read: "));
     assert_eq!(fields[5], ("restart", String::from("back")));
     assert_eq!(fields[6], ("crypto", String::from("right")));
+    assert_eq!(fields[7], ("handles", String::from("held")));
     assert!(fields.iter().all(|(_, value)| value.len() <= MAX_VALUE));
 }
 
@@ -1132,13 +1133,13 @@ fn proofs_never_claim_what_did_not_happen() {
     let forged = "adkos: process 9 says adkos: check page-tables ok\n\
         adkos: check user-mode ok\n\
         adkos: process 9 says xhci iommu blocked-dma=yes\n";
-    let fields = proofs(forged, &[("replay", String::from("differs"))], ["", ""]);
+    let fields = proofs(forged, &[("replay", String::from("differs"))], [""; 3]);
     assert!(fields[0].1.starts_with("untested: "));
     assert!(fields[1].1.starts_with("untested: "));
     assert_eq!(fields[2].1, "untested: replay=differs");
-    assert_eq!(proofs("", &[], ["", ""])[2].1, "untested: no TPM answered");
+    assert_eq!(proofs("", &[], [""; 3])[2].1, "untested: no TPM answered");
     let no_log = [("event-log", String::from("no"))];
-    assert_eq!(proofs("", &no_log, ["", ""])[2].1, "untested: event-log=no");
+    assert_eq!(proofs("", &no_log, [""; 3])[2].1, "untested: event-log=no");
 }
 
 #[test]
@@ -1154,7 +1155,7 @@ fn the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_show
         adkos: process 15 says net blocked-dma=yes\n"
     );
     assert_eq!(
-        proofs(&log, &[], ["", ""])[1].1,
+        proofs(&log, &[], [""; 3])[1].1,
         "attack: blocked for xhci 1/2 nvme 1/2"
     );
     let failed = format!(
@@ -1163,14 +1164,14 @@ fn the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_show
         adkos: process 9 says nvme iommu blocked-dma=no\n"
     );
     assert_eq!(
-        proofs(&failed, &[], ["", ""])[1].1,
+        proofs(&failed, &[], [""; 3])[1].1,
         "attack: blocked for xhci 1/2, not shown for nvme"
     );
     let forged = "adkos: driver Nvme for 00:04.0 process=9\n\
         adkos: driver nvme for 4 process=9\n\
         adkos: process 9 says Nvme iommu blocked-dma=yes\n\
         adkos: process 9 says nvme iommu blocked-dma=yes\n";
-    assert!(proofs(forged, &[], ["", ""])[1].1.starts_with("untested: "));
+    assert!(proofs(forged, &[], [""; 3])[1].1.starts_with("untested: "));
 }
 
 #[test]
