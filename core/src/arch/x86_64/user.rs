@@ -151,7 +151,8 @@ pub fn set_root(roots: Option<Roots>) {
         // SAFETY: every root shares the kernel half, so the running code stays mapped.
         unsafe { core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
         if root != KERNEL_ROOT.load(Ordering::Relaxed) {
-            super::speculation::barrier();
+            let cleared = super::speculation::barrier();
+            super::speculation::note_switch(cleared);
         }
     }
 }

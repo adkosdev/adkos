@@ -10,9 +10,10 @@ use adkos_kernel::speculation::{
     ReturnPredictions, TSA_FAMILY,
 };
 use adkos_report::Spread;
+use adkos_report::records::Switches;
 
 use super::gdt::KERNEL_DATA;
-use super::{AMD_VENDOR, EFER, HYPERVISOR, INTEL_VENDOR, read_msr, write_msr};
+use super::{AMD_VENDOR, EFER, HYPERVISOR, INTEL_VENDOR, MAX_CPUS, read_msr, write_msr};
 
 const SPEC_CTRL: u32 = 0x48;
 const PRED_CMD: u32 = 0x49;
@@ -310,10 +311,10 @@ pub(super) fn apply() -> bool {
 /// Keeps branch predictions made by one address space from steering the next:
 /// IBPB, then 32 calls whose returns are never taken, since not every CPU
 /// clears return predictions on IBPB. Called with interrupts disabled, right
-/// after another address space is loaded.
-pub(super) fn barrier() {
+/// after another address space is loaded. False on a CPU without IBPB.
+pub(super) fn barrier() -> bool {
     if !PREDICTOR_BARRIER.load(Ordering::Relaxed) {
-        return;
+        return false;
     }
     write_msr(PRED_CMD, PRED_CMD_IBPB);
     // SAFETY: the calls push 256 bytes below the stack pointer, which the final add removes, and no return address is used.
@@ -330,6 +331,79 @@ pub(super) fn barrier() {
             "lfence",
             count = out(reg) _,
         );
+    }
+    true
+}
+
+/// What each CPU noted at its switches to a program's memory.
+struct Noted {
+    switches: AtomicU64,
+    cleared: AtomicU64,
+    /// Whether a protection register once read back changed.
+    changed: AtomicBool,
+}
+
+static NOTED: [Noted; MAX_CPUS] = [const {
+    Noted {
+        switches: AtomicU64::new(0),
+        cleared: AtomicU64::new(0),
+        changed: AtomicBool::new(false),
+    }
+}; MAX_CPUS];
+
+/// A CPU reads its protection registers back at one in this many switches,
+/// so that reading them does not weigh on what test mode times.
+const SWITCHES_PER_CHECK: u64 = 256;
+
+/// Notes, in a `selftest` boot, a switch of this CPU to a program's memory
+/// and whether [`barrier`] ran IBPB, that first: [`switches`] reads them the
+/// other way around, so it never misses an IBPB of a switch it counted.
+/// Called with interrupts disabled.
+pub(super) fn note_switch(cleared: bool) {
+    if !crate::heap::COUNTING.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(noted) = NOTED.get(super::cpu()) else {
+        return;
+    };
+    noted
+        .cleared
+        .fetch_add(u64::from(cleared), Ordering::Relaxed);
+    let before = noted.switches.fetch_add(1, Ordering::Release);
+    if before % SWITCHES_PER_CHECK == 0 && !registers_kept() {
+        noted.changed.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether the registers [`apply`] sets on every CPU still hold what it wrote.
+fn registers_kept() -> bool {
+    let spec_ctrl = KERNEL_SPEC_CTRL.load(Ordering::Relaxed);
+    let automatic = BRANCH_RESTRICTION.load(Ordering::Relaxed) == 2;
+    (spec_ctrl == 0 || read_msr(SPEC_CTRL) == spec_ctrl)
+        && (!automatic || read_msr(EFER) & EFER_AUTOMATIC_IBRS != 0)
+}
+
+/// What the CPUs noted so far, for test mode's report.
+pub fn switches() -> Switches {
+    let total = |count: fn(&Noted) -> &AtomicU64| {
+        NOTED
+            .iter()
+            .map(|noted| count(noted).load(Ordering::Acquire))
+            .sum()
+    };
+    let switched = |noted: &&Noted| noted.switches.load(Ordering::Relaxed) > 0;
+    let set = KERNEL_SPEC_CTRL.load(Ordering::Relaxed) != 0
+        || BRANCH_RESTRICTION.load(Ordering::Relaxed) == 2;
+    let kept = !NOTED
+        .iter()
+        .any(|noted| noted.changed.load(Ordering::Relaxed));
+    Switches {
+        cpus: NOTED.iter().filter(switched).count(),
+        count: total(|noted| &noted.switches),
+        cleared: PREDICTOR_BARRIER
+            .load(Ordering::Relaxed)
+            .then(|| total(|noted| &noted.cleared)),
+        registers: set.then_some(kept),
     }
 }
 

@@ -47,7 +47,7 @@ pub use iommu::{Engine as IommuEngine, claim_message, start_interrupt_remapping,
 pub use processor::processor;
 pub use smp::start_processors;
 pub use speculation::{
-    barrier_costs, left_open as speculation_left_open, report_line as speculation,
+    barrier_costs, left_open as speculation_left_open, report_line as speculation, switches,
 };
 pub use steal::start as start_stolen_time;
 pub use tsc::rate as counter_rate;

@@ -3726,6 +3726,8 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "stress-lock-wait").is_some_and(ten_repetitions)
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
+        && field("proofs", "cpu")
+            .is_some_and(|cpu| cpu.ends_with("CPU without IBPB, leaks not tested"))
         && field("proofs", "memory").is_some_and(|memory| memory.starts_with("attack:"))
         && field("proofs", "interrupts")
             .is_some_and(|forged| forged.starts_with("untested: the USB stick"))

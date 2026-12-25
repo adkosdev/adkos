@@ -146,6 +146,11 @@ pub trait Platform: Write + pci::Config {
     fn ticks(&self) -> u64;
     /// Milliseconds of the kernel's clock.
     fn milliseconds(&self) -> u64;
+    /// What the CPUs saw of the protections against speculation at their
+    /// switches between programs, in a boot that counts them.
+    fn switches(&self) -> Option<adkos_report::records::Switches> {
+        None
+    }
     /// How many times system calls took the lock on the process table since
     /// the last call (a call that blocks takes it again when it wakes) and
     /// how the cycles they spent waiting for and holding it spread, when
@@ -340,6 +345,9 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 report(platform, "stress", stress)?;
                 stage.done(platform, "stress")?;
                 log_lock_cycles(platform, "stress")?;
+                if let Some(switches) = platform.switches() {
+                    writeln!(platform, "{switches}")?;
+                }
             }
             if selftest && let Some(minutes) = options.clone().find_map(soak::minutes) {
                 writeln!(platform, "adkos: long test minutes={minutes}")?;
