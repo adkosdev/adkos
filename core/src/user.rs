@@ -16,7 +16,9 @@ use adkos_kernel::random::Pool;
 use adkos_kernel::{Use, UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
-use crate::arch::{self, AddressSpace, Arch, Caching, Cpu, LARGE, MAX_CPUS, PAGE, Timer};
+use crate::arch::{
+    self, AddressSpace, Arch, Caching, Context, Cpu, LARGE, MAX_CPUS, PAGE, Paging, Timer,
+};
 use crate::console::Serial;
 use crate::scheduler::{self, UserThread};
 use crate::sync::{SpinLock, SpinLocks};
@@ -109,7 +111,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
-        crate::screen::release(physical, size, crate::arch::unmap_page);
+        crate::screen::release(physical, size, Arch::unmap_page);
         self.map_physical(physical, size, (false, Caching::WriteCombining))
     }
 
@@ -332,16 +334,18 @@ fn random_page(start: u64) -> Option<u64> {
 /// than the program's system calls and interrupts use of it.
 const RUN_STACK: usize = 4 * 1024 * crate::STACK_SCALE;
 
+/// Runs program `id`, and again each time it is killed while the supervisor
+/// lets it. Once it is not run again its device loses bus mastering: `run`
+/// may have ended before the program started, with it still on.
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
     scheduler::spawn(Box::new(move |_| {
         loop {
             let (run, cleared) = run(id, image.bytes(), argument);
             adkos_kernel::wipe_stack::<RUN_STACK>();
-            let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
             let mut events = Events::borrow();
             let (restart, testing) = {
                 let mut system = SYSTEM.lock();
-                let restart = system.restart(id, killed);
+                let restart = system.restart(id, killed(&run));
                 events.gather(&mut system);
                 (restart, system.testing())
             };
@@ -360,6 +364,10 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
                     "adkos: process {id} restarted {attempt} of {attempts}"
                 );
                 continue;
+            }
+            let device = SYSTEM.lock().device(id);
+            if let Some(pci) = device {
+                bus_master(&pci, false);
             }
             events = Events::borrow();
             let finished = {
@@ -470,17 +478,30 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
             "adkos: process {id} user root differs from its root"
         );
     }
-    if cleared {
-        (run.frames, run.released) = space.release(crate::free_frame);
+    let reachable = if !cleared {
+        Some("iommu could not clear its domain")
+    } else if killed(&run) && device.is_some_and(|pci| crate::iommu::unconfined(&pci)) {
+        Some("no iommu holds its device back")
     } else {
+        None
+    };
+    if let Some(why) = reachable {
         (run.frames, _) = space.release(|_| {});
         let _guard = OUTPUT.lock();
         say!(
             Serial::console(),
-            "adkos: process {id} keeps its frames: iommu could not clear its domain"
+            "adkos: process {id} keeps its frames: {why}"
         );
+    } else {
+        (run.frames, run.released) = space.release(crate::free_frame);
     }
     (run, cleared)
+}
+
+/// Whether the run may be followed by another, which gets bus mastering back
+/// before it resets the device.
+const fn killed(run: &UserRun) -> bool {
+    matches!(run.outcome, Some(UserOutcome::Killed { .. }))
 }
 
 /// Maps a page at each end of one top-level entry, 512 GiB of address space,
@@ -630,7 +651,7 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
     arch::set_root(Some(roots));
     if let Some(user) = scheduler::user() {
         // SAFETY: interrupts are disabled, the process root is loaded and the thread's user state outlives user mode.
-        unsafe { arch::enter_user(&raw mut (*user).kernel_stack, entry, stack, argument) };
+        unsafe { Arch::enter_user(&raw mut (*user).kernel_stack, entry, stack, argument) };
         #[cfg(kasan)]
         crate::kasan::forget_dead_frames();
     }
@@ -643,7 +664,7 @@ fn leave(user: *mut UserThread, outcome: UserOutcome) -> ! {
     // SAFETY: the session and saved kernel stack belong to the thread that entered user mode, which is the one running here.
     unsafe {
         (*(*user).session.cast::<Session<'_>>()).outcome = Some(outcome);
-        arch::leave_user((*user).kernel_stack)
+        Arch::leave_user((*user).kernel_stack)
     }
 }
 

@@ -95,3 +95,120 @@ pub trait EarlyConsole {
     /// waits for long on a console that stopped.
     fn write_console(bytes: &[u8]);
 }
+
+/// Threads: the first frame of a new kernel thread, switching between
+/// kernel threads, and entering and leaving user mode.
+pub trait Context {
+    /// The words a new thread's stack starts with, written from the stack
+    /// pointer [`Context::initial_frame`] returns up to its `top`.
+    type Frame: AsRef<[u64]>;
+
+    /// The frame that starts a new kernel thread on the stack below `top`,
+    /// calling the scheduler's thread entry with `argument`, and the stack
+    /// pointer to give [`Context::switch`] once the frame is written there.
+    fn initial_frame(top: u64, argument: u64) -> (Self::Frame, u64);
+
+    /// Saves this thread's registers and stack pointer at `from` and runs
+    /// the thread whose stack pointer is `to`, until another switch comes
+    /// back.
+    ///
+    /// # Safety
+    ///
+    /// `from` is writable, and `to` was saved by a switch or points at a
+    /// frame from [`Context::initial_frame`] written below its `top`.
+    unsafe fn switch(from: *mut u64, to: u64);
+
+    /// Runs user code at `entry` with the stack `stack` and `argument`,
+    /// saving the kernel stack at `saved`; returns when
+    /// [`Context::leave_user`] is called with it.
+    ///
+    /// # Safety
+    ///
+    /// Interrupts are masked, the process's page tables are loaded and
+    /// `saved` stays valid until user mode is left.
+    unsafe fn enter_user(saved: *mut u64, entry: u64, stack: u64, argument: u64);
+
+    /// Leaves user mode for good, back to where [`Context::enter_user`]
+    /// was called.
+    ///
+    /// # Safety
+    ///
+    /// `saved` is the kernel stack that `enter_user` saved for the thread
+    /// running this call.
+    unsafe fn leave_user(saved: u64) -> !;
+
+    /// Makes `stack_top` the kernel stack that interrupts and system calls
+    /// from user mode on this CPU use, for the thread about to run here.
+    ///
+    /// # Safety
+    ///
+    /// `stack_top` is zero or the stack top that `enter_user` saved for a
+    /// thread that is not running, and interrupts are masked.
+    unsafe fn set_kernel_stack(stack_top: u64);
+}
+
+/// The kernel half of the address space: the pages the kernel maps for
+/// itself, which every process's root shares. A process's own half is the
+/// layer's `AddressSpace`. Every mapping here is for the kernel only, never
+/// reachable from user mode, never executable, and not global or tagged
+/// with an address space id, so loading a root drops a stale translation.
+pub trait Paging {
+    /// Maps a frame of `allocate` at `virtual_address`, writable
+    /// and cached, with the page tables missing above it from `tables`.
+    /// True if a page is mapped there afterwards, this one or one that
+    /// already was, which is kept; false if a table or the frame cannot be
+    /// had, or a large page covers the address.
+    fn map_page(
+        virtual_address: u64,
+        tables: impl FnMut() -> Option<u64>,
+        allocate: impl FnOnce() -> Option<u64>,
+    ) -> bool;
+
+    /// Maps the page of device registers at `physical` at
+    /// `virtual_address`, writable and uncached, in the strictest order the
+    /// architecture has for devices. False if anything is mapped there
+    /// already or a table from `tables` cannot be had.
+    fn map_registers(
+        virtual_address: u64,
+        physical: u64,
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool;
+
+    /// Maps a page of the firmware's framebuffer at `physical` at
+    /// `virtual_address`, writable, uncached and with writes combined.
+    /// A CPU touches the page only once its memory types are set up, which
+    /// the layer does as it starts each CPU. False if anything is mapped there
+    /// already or a table from `tables` cannot be had.
+    fn map_framebuffer(
+        virtual_address: u64,
+        physical: u64,
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool;
+
+    /// Maps `physical` read-only at `virtual_address`, unless something is
+    /// mapped there; false if a table from `tables` cannot be had. KASAN
+    /// maps its shadow of memory it never checks this way.
+    #[cfg(kasan)]
+    fn map_read_only(
+        virtual_address: u64,
+        physical: u64,
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool;
+
+    /// Unmaps a page of the kernel half that nothing uses any more. False
+    /// if a table above it is missing or a large page covers the address.
+    /// Another CPU may keep the translation until it next loads a root.
+    fn unmap_page(virtual_address: u64) -> bool;
+
+    /// Gives the kernel root a table for every top-level entry the kernel
+    /// may still map something under, so every process's root shares the
+    /// kernel half. Called once, before any process's root is made.
+    fn share_kernel_half(tables: impl FnMut() -> Option<u64>) -> bool;
+
+    /// Whether the running page tables map every page from `start` to `end`
+    /// and the kernel itself cannot write any of them, there or through the
+    /// physical window; other mappings of the same frames are not checked,
+    /// and a page inside a large page counts as writable. It only reads the
+    /// tables.
+    fn is_read_only(start: u64, end: u64) -> bool;
+}

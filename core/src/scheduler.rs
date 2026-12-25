@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use adkos_kernel::Work;
 
 use crate::arch::layout::{STACKS_END, STACKS_START};
-use crate::arch::{self, Arch, Cpu, MAX_CPUS, PAGE, Timer};
+use crate::arch::{self, Arch, Context, Cpu, MAX_CPUS, PAGE, Paging, Timer};
 use crate::sync::SpinLock;
 
 /// How far the stacks may slide: half their range.
@@ -161,14 +161,15 @@ pub fn spawn(work: Work) -> bool {
         work: Some(work),
         user: None,
     }));
-    let (frame, rsp) = arch::initial_frame(stack, thread.expose_provenance() as u64);
+    let (frame, rsp) = Arch::initial_frame(stack, thread.expose_provenance() as u64);
+    let frame = frame.as_ref();
     // SAFETY: the stack was just mapped for this thread and nothing else uses it yet.
     unsafe {
         core::slice::from_raw_parts_mut(
             with_exposed_provenance_mut::<u64>(rsp as usize),
             frame.len(),
         )
-        .copy_from_slice(&frame);
+        .copy_from_slice(frame);
         (*thread).rsp = rsp;
     }
     QUEUE.lock().ready.push_back((thread, None));
@@ -201,7 +202,7 @@ fn allocate_stack() -> Option<u64> {
     }
     (base..top)
         .step_by(PAGE as usize)
-        .all(|page| arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
+        .all(|page| Arch::map_page(page, crate::allocate_table, crate::allocate_kernel_frame))
         .then(|| {
             stacks.next = top;
             fresh(top)
@@ -393,9 +394,9 @@ fn schedule(after: After) {
         let user = (*next).user;
         arch::set_root(user.map(|user| user.roots));
         if let Some(user) = user {
-            arch::set_kernel_stack(Arch::cpu(), user.kernel_stack);
+            Arch::set_kernel_stack(user.kernel_stack);
         }
-        arch::switch(&raw mut (*current).rsp, (*next).rsp);
+        Arch::switch(&raw mut (*current).rsp, (*next).rsp);
     }
     finish();
 }

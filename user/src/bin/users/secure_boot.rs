@@ -93,7 +93,7 @@ impl Service {
         };
         let prepared = key.and_then(|key| {
             let modulus = tpm.writer_modulus(&key)?;
-            certify(&self.files, tpm, (&key, auth.expose()), modulus)?;
+            certify(&self.desk.files, tpm, (&key, auth.expose()), modulus)?;
             Ok((key, modulus))
         });
         match &prepared {
@@ -169,7 +169,7 @@ impl Service {
         };
         let (loader, log) = measured_loader()?;
         let key = adkos_secure_boot::SecureBootKey::new(*modulus);
-        let certificate = self.files.read(SIGNING_CERTIFICATE)?;
+        let certificate = self.desk.files.read(SIGNING_CERTIFICATE)?;
         let certified = key
             .certificate_signature(&certificate)
             .ok_or("no certificate")?;

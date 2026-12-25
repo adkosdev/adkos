@@ -11,6 +11,7 @@ extern crate alloc;
 pub use adkos::*;
 
 pub mod account;
+pub mod account_desk;
 pub mod account_line;
 pub mod account_steps;
 pub mod block;
@@ -28,6 +29,9 @@ pub mod refusal;
 pub mod report;
 pub mod run_steps;
 pub mod seal;
+pub mod shell_loop;
+pub mod storage;
+pub mod terminal;
 pub mod tpm;
 pub mod vectors;
 pub mod virtio;

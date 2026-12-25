@@ -240,3 +240,17 @@ fn a_program_is_killed_when_the_keys_are_lost() {
     let said = followed(events, Ended::Killed("killed"), true, &mut Ahead::new());
     assert_eq!(said, (String::from("stopped\n"), 1, 0));
 }
+
+#[test]
+fn a_program_that_never_stops_asking_leaves_its_end_and_the_keys_first() {
+    const INPUT: u64 = 5;
+    let awaited = Next::awaited(&CHILD, INPUT);
+    let first = |ready: &[u64]| {
+        let at = awaited.iter().position(|handle| ready.contains(handle));
+        Next::of(at.unwrap(), || Some(STOP))
+    };
+    let (process, channel) = (CHILD.process, CHILD.channel);
+    assert_eq!(first(&[channel, INPUT, process]), Next::End);
+    assert_eq!(first(&[channel, INPUT]), Next::Key(Some(STOP)));
+    assert_eq!(first(&[channel]), Next::Request);
+}

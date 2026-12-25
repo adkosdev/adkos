@@ -102,3 +102,9 @@ impl Homes for Files {
         }
     }
 }
+
+impl adkos_user::account_desk::Files for Files {
+    fn erase(&self, path: &str) -> Result<(), Failure> {
+        Self::check(file::remove(self.0, path))
+    }
+}

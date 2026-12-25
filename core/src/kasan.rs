@@ -31,7 +31,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use adkos_bootinfo::{MemoryKind, MemoryRegion};
 
 use crate::arch::layout::{KERNEL_HALF, SHADOW};
-use crate::arch::{self, PAGE};
+use crate::arch::{self, Arch, PAGE, Paging};
 
 const GRANULE: u64 = 8;
 
@@ -97,7 +97,7 @@ pub fn map_shadow(start: u64, end: u64) -> bool {
     let first = shadow(start) as usize as u64 & !(PAGE - 1);
     let last = shadow(end - 1) as usize as u64 & !(PAGE - 1);
     (first..=last).step_by(PAGE as usize).all(|page| {
-        arch::map_page(page, crate::allocate_table, || {
+        Arch::map_page(page, crate::allocate_table, || {
             let frame = crate::allocate_kernel_frame()?;
             let window = PHYSICAL_OFFSET.load(Ordering::Relaxed) + frame;
             // SAFETY: the frame was just allocated and is mapped through the physical window.
@@ -139,7 +139,7 @@ fn map_window_shadow(physical_offset: u64, end: u64, memory: &[MemoryRegion]) ->
         if ram {
             map_shadow(window, window + span)
         } else {
-            arch::map_read_only(shadow(window) as usize as u64, zero, crate::allocate_table)
+            Arch::map_read_only(shadow(window) as usize as u64, zero, crate::allocate_table)
         }
     })
 }
