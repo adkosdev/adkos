@@ -113,6 +113,7 @@ fn a_disk_set_up_opens_with_its_password_on_every_boot() {
     assert!(world.told("users ok tpm=yes"));
     assert!(world.chip.borrow().capped);
 
+    assert_eq!(world.disk.stored.get(), 0);
     for _ in 0..2 {
         let counted = world.chip.borrow().counter;
         let mut desk = world.boot();
@@ -128,6 +129,7 @@ fn a_disk_set_up_opens_with_its_password_on_every_boot() {
         assert!(world.chip.borrow().capped);
         assert!(world.disk.holds_no_memory());
         assert!(world.told("users secure boot key"));
+        assert_eq!(world.disk.stored.get(), 1, "only the release seen");
     }
 }
 
@@ -323,6 +325,10 @@ fn an_update_raises_the_release_index_and_the_seal_follows() {
     assert_eq!(opens(&world, PASSWORD), Ok(()));
     assert_eq!((values(&world), branches(&world)), ((4, 5), 2));
     assert!(world.told("users release raised keys=4 floor=5"));
+    world.fail("seal", "busy");
+    assert_eq!(opens(&world, PASSWORD), Ok(()), "both values still open it");
+    assert_eq!(branches(&world), 2);
+    world.mend();
     assert_eq!(opens(&world, PASSWORD), Ok(()));
     assert_eq!((values(&world), branches(&world)), ((4, 5), 1));
 
@@ -638,6 +644,7 @@ fn enrolled() -> (World, String) {
     world.kernel.secure_boot.set(Some(0));
     let [recovery, ..] = setup(&mut world.boot(), "ana", PASSWORD).unwrap();
     assert!(world.told("users secure boot staged generation=0"));
+    assert!(world.disk.certifies(1));
     assert_eq!(world.chip.borrow().keys, [world.disk.signing_auth()]);
     world.kernel.secure_boot.set(Some(1));
     world.chip.borrow_mut().boot[1] = 8;
@@ -787,12 +794,16 @@ fn the_counter_of_another_disk_is_adopted_with_its_tpm() {
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn an_older_release_leaves_the_lockout_as_it_is() {
-    let (world, _) = ready();
+    let world = World::default();
+    world.chip.borrow_mut().lockout = Some([9; SECRET]);
+    setup(&mut world.boot(), "ana", PASSWORD).unwrap();
     assert_eq!(opens(&world, PASSWORD), Ok(()));
     world.chip.borrow_mut().lockout = None;
     world.kernel.enforced.set(Some((3, 4)));
+    let stored = world.disk.stored.get();
     assert_eq!(opens(&world, PASSWORD), Err(NEWER_SEEN));
     assert_eq!(world.chip.borrow().lockout, None);
+    assert_eq!(world.disk.stored.get(), stored);
 }
 
 #[test]

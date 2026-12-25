@@ -7,6 +7,7 @@ use alloc::string::ToString;
 use alloc::vec;
 use core::cell::{Cell, RefCell};
 
+use adkos_secure_boot::SecureBootKey;
 use adkos_secure_boot::measured::StagedKeys;
 use adkos_tpm::{Format, Hash, MODULUS, Profile, Requirement};
 use adkos_vault::account::Store;
@@ -47,6 +48,8 @@ pub(super) struct Disk {
     key: RefCell<Vec<u8>>,
     /// It cannot store a header it is given.
     pub(super) worn: Cell<bool>,
+    /// The headers it stored after the setup's.
+    pub(super) stored: Cell<u32>,
     /// The power goes once it stored the first copy of a header.
     pub(super) cut: Cell<bool>,
     /// It closed its channel, so nothing answers it.
@@ -142,6 +145,7 @@ impl Disk {
                     _ => (second, first),
                 };
                 to.clone_from(&stored);
+                self.stored.set(self.stored.get().checked_add(1).unwrap());
                 if !self.cut.get() {
                     *other = stored;
                 }
@@ -167,6 +171,15 @@ impl Disk {
     pub(super) fn signing_auth(&self) -> Vec<u8> {
         let auth = self.header().secure_boot_auth(&self.key());
         auth.expose().to_vec()
+    }
+
+    /// Whether the volume keeps the certificate that the signing key `number`
+    /// made of itself.
+    pub(super) fn certifies(&self, number: u8) -> bool {
+        let entries = self.entries.borrow();
+        let own = SecureBootKey::new(modulus(number));
+        let kept = own.certificate_signature(&entries["/users/.secure-boot-certificate"]);
+        kept == Some([own.certificate_digest()[0]; MODULUS])
     }
 
     /// Whether each copy of the header is whole.
