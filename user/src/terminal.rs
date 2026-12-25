@@ -1,0 +1,156 @@
+//! The keys and the screen the shell talks to the person through.
+//!
+//! Attack: `mutants user/src/terminal.rs`
+
+use core::fmt::{self, Write};
+
+use adkos_console::{Ahead, MAX_LINE};
+use adkos_crypto::Secret;
+use adkos_shell::steps;
+use zeroize::Zeroize;
+
+use crate::prompt::{self, Console, Keys, MAX_PRINTED, Printed, confirmed};
+use crate::run_steps::{Followed, Running, follow};
+use crate::{Error, MAX_MESSAGE, Text, file};
+
+const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
+
+/// What a terminal is made of.
+pub trait Device {
+    /// Waits for the next key.
+    fn key(&self) -> Result<u8, Error>;
+    /// Drops the keys that wait.
+    fn drop_keys(&self) -> Result<(), Error>;
+    /// Writes a line to the log.
+    fn log(&self, line: &[u8]) -> Result<(), Error>;
+    /// Writes text to the screen.
+    fn show(&self, text: &[u8]) -> Result<(), Error>;
+}
+
+/// A console on a device. Every line goes to the log and to the screen, until
+/// the screen refuses one; without the log nothing is printed.
+#[expect(
+    missing_debug_implementations,
+    reason = "it holds typed passwords, which are never printed"
+)]
+pub struct Terminal<D> {
+    pub device: D,
+    ahead: Secret<Ahead>,
+    line: Printed,
+    screen: bool,
+}
+
+impl<D: Device> Terminal<D> {
+    pub fn new(device: D) -> Self {
+        Self {
+            device,
+            ahead: Secret::new(Ahead::new()),
+            line: Printed::default(),
+            screen: true,
+        }
+    }
+
+    /// Shows that a line can be typed, and says whether the screen still
+    /// shows what is typed.
+    pub fn prompt(&mut self) -> bool {
+        self.screen = self.screen && self.device.show(PROMPT).is_ok();
+        self.screen
+    }
+
+    /// Serves `program` until it ends or Ctrl+C kills it, and keeps the other
+    /// keys typed meanwhile for the next line.
+    pub fn follow<'r>(
+        &mut self,
+        program: &mut impl Running,
+        reply: &'r mut [u8; MAX_MESSAGE],
+    ) -> Followed<'r> {
+        follow(program, self.ahead.expose_mut(), reply)
+    }
+}
+
+impl<D: Device> Write for Terminal<D> {
+    /// Prints each line that ends.
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.line.add(text, |line| {
+            self.device.log(line).map_err(|_| fmt::Error)?;
+            self.screen = self.screen && show_line(&self.device, line);
+            Ok(())
+        })
+    }
+}
+
+/// Shows `line` in one write that also ends it, and says whether the screen
+/// took it.
+fn show_line(device: &impl Device, line: &[u8]) -> bool {
+    let mut text = Secret::new([0; MAX_PRINTED + 1]);
+    let held = text.expose_mut();
+    for (place, byte) in held.iter_mut().zip(line.iter().chain(b"\n")) {
+        *place = *byte;
+    }
+    held.get(..=line.len())
+        .is_some_and(|line| device.show(line).is_ok())
+}
+
+impl<D: Device> Keys for Terminal<D> {
+    fn next(&mut self) -> Option<u8> {
+        let device = &self.device;
+        self.ahead.expose_mut().next_key(|| device.key()).ok()
+    }
+
+    fn echo(&mut self, bytes: &[u8]) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the keys count all the same, and the next prompt finds out that the screen is gone"
+        )]
+        let _ = self.device.show(bytes);
+    }
+}
+
+impl<D: Device> Console for Terminal<D> {
+    fn drop_pending(&mut self) -> Result<(), Error> {
+        self.ahead.expose_mut().zeroize();
+        self.device.drop_keys()
+    }
+
+    fn ask<'l>(
+        &mut self,
+        line: &'l mut [u8; MAX_LINE],
+        shown: bool,
+    ) -> Result<&'l str, fmt::Error> {
+        let typed = prompt::read_line(self, line, shown).ok_or(fmt::Error)?;
+        Ok(core::str::from_utf8(typed).unwrap_or_default().trim())
+    }
+}
+
+impl<D: Device> steps::Person<file::Fault> for Terminal<D> {
+    fn confirmed(&mut self, question: &str) -> Result<bool, fmt::Error> {
+        confirmed(question, self)
+    }
+
+    /// Writes `line` to the log alone: the screen already shows it.
+    fn log(&mut self, line: fmt::Arguments<'_>) -> fmt::Result {
+        let mut text = Text::<{ 2 * MAX_LINE }>::new();
+        text.write_fmt(line)?;
+        self.device.log(text.as_bytes()).map_err(|_| fmt::Error)
+    }
+
+    fn fault(&mut self, fault: file::Fault) -> fmt::Result {
+        write!(self, "error: ")?;
+        match fault {
+            file::Fault::Failed(failure) => writeln!(self, "{}", file::explain(failure)),
+            file::Fault::Status(code) => {
+                writeln!(self, "the files service answered status {code:#x}")
+            }
+            file::Fault::Channel(Error::PeerClosed) => writeln!(
+                self,
+                "no storage: the files service has ended; its last line says why"
+            ),
+            file::Fault::Channel(error) => {
+                writeln!(self, "the files service did not answer: {error:?}")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
