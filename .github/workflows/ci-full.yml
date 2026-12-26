@@ -369,11 +369,21 @@ jobs:
   # change whose tests miss a mutant, or let one hang, shows it on its own
   # run and stops before it merges. A pull request diffs against the `main`
   # its merge commit is built on (HEAD^1). A change without Rust sources
-  # skips the setup.
+  # skips the setup. Four runners share the mutants, since a mutant of a new
+  # library takes about 15 s and one runner cannot test 200 in its time.
   mutants:
-    if: github.event_name == 'merge_group' || github.event_name == 'pull_request'
+    needs: changes
+    if: >-
+      !cancelled()
+      && (github.event_name == 'merge_group'
+      || (github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'))
+    name: mutants (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -411,11 +421,15 @@ jobs:
         run: >-
           .github/scripts/offline.sh cargo xtask mutants --in-diff "$RUNNER_TEMP/changes.diff"
           --file 'kernel/src/**/*.rs' --file 'libs/**/*.rs'
+          --shard "$SHARD/$SHARDS" --sharding round-robin
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:
-          name: mutants-report
+          name: mutants-report-${{ matrix.shard }}
           path: |
             target/mutants.out/missed.txt
             target/mutants.out/timeout.txt
