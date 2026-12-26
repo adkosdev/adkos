@@ -6,6 +6,8 @@
 
 use alloc::vec::Vec;
 
+use adkos_kernel::process::GrantedPort;
+
 use super::{Arch, ioapic};
 use crate::arch::Chipset;
 
@@ -26,11 +28,11 @@ impl Chipset for Arch {
         ioapic::route_legacy(line, owner).map(u32::from)
     }
 
-    fn read_port(port: u16, width: u8) -> u32 {
-        super::port_in(port, width)
+    fn read_port(port: GrantedPort) -> u32 {
+        super::port_in(port)
     }
 
-    fn write_port(port: u16, value: u32, width: u8) {
-        super::port_out(port, value, width);
+    fn write_port(port: GrantedPort, value: u32) {
+        super::port_out(port, value);
     }
 }

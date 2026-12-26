@@ -25,6 +25,7 @@ pub mod handles;
 pub mod headers;
 pub mod install;
 pub mod install_steps;
+pub mod keyboard_controller;
 pub mod lending;
 pub mod measure;
 pub mod net_steps;

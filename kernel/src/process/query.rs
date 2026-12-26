@@ -16,6 +16,28 @@ use super::{
     Call, Error, MAX_MESSAGE, Object, Record, Rights, Stats, System, UserAccess, read_message,
 };
 
+/// An access to one I/O port that a process's ports handle allows. Only the
+/// check of a process's call makes one, so [`UserAccess`] and the chipset's
+/// port calls behind it reach no other port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrantedPort {
+    port: u16,
+    width: u8,
+}
+
+impl GrantedPort {
+    #[must_use]
+    pub const fn port(self) -> u16 {
+        self.port
+    }
+
+    /// The bytes the access moves: 1, 2 or 4.
+    #[must_use]
+    pub const fn width(self) -> u8 {
+        self.width
+    }
+}
+
 impl<L: Locks> System<L> {
     pub(super) fn entropy(
         &mut self,
@@ -93,6 +115,7 @@ impl<L: Locks> System<L> {
             .filter(|&offset| u32::from(offset).saturating_add(width.into()) <= u32::from(count))
             .and_then(|offset| base.checked_add(offset))
             .filter(|&port| u32::from(port).saturating_add(width.into()) <= 0x1_0000)
+            .map(|port| GrantedPort { port, width })
             .ok_or(Error::BadAddress)?;
         match value {
             Some(value) => {
@@ -100,10 +123,10 @@ impl<L: Locks> System<L> {
                     .ok()
                     .filter(|&value| u64::from(value) >> (8 * u64::from(width)) == 0)
                     .ok_or(Error::BadAddress)?;
-                call.user.port_out(port, value, width);
+                call.user.port_out(port, value);
                 Ok(0)
             }
-            None => Ok(u64::from(call.user.port_in(port, width))),
+            None => Ok(u64::from(call.user.port_in(port))),
         }
     }
 
