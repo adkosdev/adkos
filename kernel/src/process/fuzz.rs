@@ -102,10 +102,10 @@ impl UserAccess for Machine {
     fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64> {
         (size > 0).then_some(physical)
     }
-    fn port_in(&mut self, _: u16, _: u8) -> u32 {
+    fn port_in(&mut self, _: GrantedPort) -> u32 {
         0
     }
-    fn port_out(&mut self, _: u16, _: u32, _: u8) {}
+    fn port_out(&mut self, _: GrantedPort, _: u32) {}
     fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
         Ok((0x7000_0000, pages << 12))
     }

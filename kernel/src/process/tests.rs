@@ -100,12 +100,12 @@ impl UserAccess for User {
         (size > 0).then_some(physical.saturating_add(0x2_0000_0000))
     }
 
-    fn port_in(&mut self, port: u16, width: u8) -> u32 {
-        u32::from(port) << 8 | u32::from(width)
+    fn port_in(&mut self, port: GrantedPort) -> u32 {
+        u32::from(port.port()) << 8 | u32::from(port.width())
     }
 
-    fn port_out(&mut self, port: u16, value: u32, width: u8) {
-        self.ports.push((port, value, width));
+    fn port_out(&mut self, port: GrantedPort, value: u32) {
+        self.ports.push((port.port(), value, port.width()));
     }
 
     fn map_heap(&mut self, pages: u64, place: Option<u64>) -> Option<u64> {
@@ -1129,10 +1129,10 @@ const fn boot() -> crate::Boot<'static> {
 fn the_namespace_answers_records_by_path() {
     let (mut system, mut user) = system();
     system.register(
-        "kbd",
+        "keyboard",
         Object::Ports {
             base: 0x60,
-            count: 5,
+            count: 1,
         },
     );
     crate::keep_boot(
@@ -1189,7 +1189,7 @@ fn the_namespace_answers_records_by_path() {
     );
     assert_eq!(
         query("/dev"),
-        answer("name=kbd kind=ports base=0x60 count=5\n")
+        answer("name=keyboard kind=ports base=0x60 count=1\n")
     );
     for path in ["/proc/8", "/net", "/sys/mem/free"] {
         assert_eq!(query(path), (Error::NotFound.code(), String::new()));
@@ -1491,6 +1491,55 @@ fn launched_programs_spend_a_share_of_free_memory() {
         call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]),
         0x9000_0000
     );
+}
+
+#[test]
+fn input_gives_up_writing_to_the_keyboard_controller_for_good() {
+    let (mut system, mut user) = system();
+    let input = crate::INPUT;
+    assert!(system.create(input, crate::SERVICE));
+    assert!(system.create(crate::SHELL, crate::SERVICE));
+    let [keys, reader] = system.channel();
+    crate::terminal::grant(&mut system, keys, reader, true, None);
+    let mut port = |number, handle| {
+        let arguments = match number {
+            call::PORT_OUT => [handle, 0, 0xfe, 1],
+            _ => [handle, 0, 1, 0],
+        };
+        call(&mut system, &mut user, input, number, arguments)
+    };
+    let denied = Error::AccessDenied.code();
+    assert_eq!(
+        [0, 1].map(|reads| port(call::PORT_IN, reads)),
+        [0x6001, 0x6401]
+    );
+    assert_eq!([0, 1].map(|reads| port(call::PORT_OUT, reads)), [denied; 2]);
+    assert_eq!(
+        [2, 3].map(|writes| port(call::PORT_IN, writes)),
+        [denied; 2]
+    );
+    assert_eq!([2, 3].map(|writes| port(call::PORT_OUT, writes)), [0; 2]);
+    assert_eq!(user.ports, [(0x60, 0xfe, 1), (0x64, 0xfe, 1)]);
+    system.supervise(input, None, 1);
+    for writes in [2, 3] {
+        let closed = call(
+            &mut system,
+            &mut user,
+            input,
+            call::CLOSE,
+            [writes, 0, 0, 0],
+        );
+        assert_eq!(closed, 0);
+    }
+    assert!(system.restart(input, true).is_some());
+    let mut port = |number, arguments| call(&mut system, &mut user, input, number, arguments);
+    for writes in [2, 3] {
+        assert_eq!(
+            port(call::PORT_OUT, [writes, 0, 0xfe, 1]),
+            Error::BadHandle.code()
+        );
+    }
+    assert_eq!(port(call::PORT_IN, [1, 0, 1, 0]), 0x6401);
 }
 
 #[test]

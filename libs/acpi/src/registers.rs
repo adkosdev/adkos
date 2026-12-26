@@ -29,6 +29,21 @@ pub fn may_hold_registers(
             .all(|(first, last)| !overlap((start, end), (first, last)))
 }
 
+/// Whether the block of `count` I/O ports from `first` on may be a UART a table names: aligned to
+/// its size, all among the expansion devices' ports of a PC (0x100 to 0x3ff) or all in the space
+/// of PCI devices' ports (from 0x1000 on). What lies elsewhere belongs to the chipset at fixed
+/// places, such as the interrupt controllers or PCI configuration (0xcf8);
+/// [`uart_may_have_ports`](super::uart_may_have_ports) also refuses what the firmware places.
+#[must_use]
+pub fn may_hold_uart_ports(first: u16, count: u16) -> bool {
+    let ports = u32::from(first)..u32::from(first).saturating_add(count.into());
+    count != 0
+        && first.is_multiple_of(count)
+        && [0x100..0x400, 0x1000..0x1_0000]
+            .iter()
+            .any(|space| space.start <= ports.start && ports.end <= space.end)
+}
+
 /// Whether the `size` bytes of registers at `start` share none with the blocks in `taken`, each a
 /// start and a size, so that driving one cannot write to the other.
 #[must_use]

@@ -2725,11 +2725,10 @@ mod tests {
         boot(&mut platform, "selftest").unwrap();
         assert_eq!(platform.legacy, [(4, INPUT)]);
         assert!(platform.console.contains("adkos: no ps/2 controller\n"));
-        let keyboard = process::Object::Ports {
-            base: terminal::KEYBOARD_PORTS.0,
-            count: 0,
-        };
-        assert!(platform.system.held(INPUT).contains(&keyboard));
+        for base in terminal::KEYBOARD_PORTS {
+            let none = process::Object::Ports { base, count: 0 };
+            assert!(platform.system.held(INPUT).contains(&none));
+        }
     }
 
     #[test]
@@ -2757,7 +2756,7 @@ mod tests {
                 let [keys, reader] = system.channel();
                 terminal::grant(&mut system, keys, reader, keyboard, serial);
                 let next = system.grant(INPUT, process::Object::Console, process::Rights::READ);
-                assert_eq!(next, Some(3));
+                assert_eq!(next, Some(6));
             }
         }
     }
