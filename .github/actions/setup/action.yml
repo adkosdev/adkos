@@ -1,5 +1,5 @@
 # Shared setup for the hosted ubuntu-latest jobs: Rust with a cargo cache,
-# and on request QEMU/OVMF/swtpm (from apt) with KVM, the nightly toolchain, cargo tools and Kani.
+# and on request QEMU/OVMF/AAVMF/swtpm (from apt) with KVM, the nightly toolchain, cargo tools and Kani.
 name: setup
 description: Prepare an ubuntu-latest runner for cargo xtask
 inputs:
@@ -82,7 +82,8 @@ runs:
         # job, so each try to fetch the packages ends after three minutes and
         # the next one resumes what apt already has; the updates above end
         # after two.
-        packages="qemu-system-x86 ovmf swtpm swtpm-tools"
+        # qemu-system-arm and qemu-efi-aarch64 boot the AArch64 scenarios.
+        packages="qemu-system-x86 ovmf swtpm swtpm-tools qemu-system-arm qemu-efi-aarch64"
         .github/scripts/retry.sh sudo timeout -k 10 180 apt-get install -yq --download-only --no-install-recommends $packages
         .github/scripts/retry.sh sudo apt-get install -yq --no-download --no-install-recommends $packages
         # Ubuntu 26.04 splits ovmf into ovmf-generic and friends; look for the files.
@@ -92,6 +93,11 @@ runs:
         test -n "$code" && test -n "$vars"
         echo "ADKOS_OVMF_CODE=$code" >> "$GITHUB_ENV"
         echo "ADKOS_OVMF_VARS=$vars" >> "$GITHUB_ENV"
+        aavmf_code=$(find /usr/share -name 'AAVMF_CODE.no-secboot.fd' -o -name 'AAVMF_CODE.fd' | sort -r | head -1)
+        aavmf_vars=$(find /usr/share -name 'AAVMF_VARS.fd' | head -1)
+        test -n "$aavmf_code" && test -n "$aavmf_vars"
+        echo "ADKOS_AAVMF_CODE=$aavmf_code" >> "$GITHUB_ENV"
+        echo "ADKOS_AAVMF_VARS=$aavmf_vars" >> "$GITHUB_ENV"
     # The scenarios keep their machines' disks and TPM state in memory: on a
     # runner whose disk is slow to sync, swtpm_setup and writes of a guest time out.
     - if: inputs.qemu == 'true'

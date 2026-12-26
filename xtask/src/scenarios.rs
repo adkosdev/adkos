@@ -52,6 +52,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("boots_the_install_image", boots_the_install_image),
+    (
+        "boots_the_signed_loader_on_aarch64",
+        boots_the_signed_loader_on_aarch64,
+    ),
     ("boots_to_kernel_with_256_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(256),
@@ -733,6 +737,57 @@ pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
     let _ = fs::remove_dir_all(copy.with_extension("tpm"));
     copy_tree(esp, &copy)?;
     Ok(copy)
+}
+
+/// The same signed loader, built for `AArch64`, boots on QEMU's `virt`
+/// board with edk2's firmware: it reads the keys, checks the release's
+/// signature over itself, the kernel and the initrd, maps a stand-in kernel
+/// ([`crate::stub_kernel`]) and enters it, and the stand-in ends QEMU with
+/// its own exit code, which only code that ran after the switch of tables
+/// can do.
+/// The same system with one byte of the kernel changed stops at the
+/// signature. The kernel has no `AArch64` build yet (ARQ-9).
+fn boots_the_signed_loader_on_aarch64(esp: &Path) -> Result {
+    if crate::qemu_aarch64::firmware().is_none() {
+        return skip("AAVMF, edk2's `AArch64` firmware, is not installed");
+    }
+    let kernel = crate::stub_kernel::image();
+    build::use_aarch64(esp, &kernel)?;
+    let run = crate::qemu_aarch64::boot(esp)?;
+    let printed = |line: &str| run.console.iter().any(|printed| printed.contains(line));
+    for line in [
+        LOADING_KERNEL,
+        "adkos-boot: kernel and initrd signatures verified",
+        "kaslr=yes",
+        "adkos-boot: starting kernel",
+    ] {
+        if !printed(line) {
+            return Err(format!("no `{line}`:\n{}", run.console.join("\n")).into());
+        }
+    }
+    if run.exit_code != Some(crate::stub_kernel::EXIT_CODE) {
+        return Err(format!(
+            "the kernel did not exit with its code ({:?}):\n{}",
+            run.exit_code,
+            run.console.join("\n")
+        )
+        .into());
+    }
+    let mut changed = kernel;
+    if let Some(byte) = changed.last_mut() {
+        *byte ^= 1;
+    }
+    fs::write(esp.join(KERNEL_PATH), changed)?;
+    let refused = crate::qemu_aarch64::boot(esp)?;
+    let invalid = "adkos-boot: error: release signature is invalid";
+    if !refused.console.iter().any(|line| line.contains(invalid)) || refused.exit_code.is_some() {
+        return Err(format!(
+            "a changed kernel was not refused:\n{}",
+            refused.console.join("\n")
+        )
+        .into());
+    }
+    Ok(())
 }
 
 fn copy_tree(source: &Path, destination: &Path) -> Result {
