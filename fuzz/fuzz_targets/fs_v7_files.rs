@@ -1,0 +1,336 @@
+//! The files of a volume of format 7 that a compromised release left with any
+//! metadata, under genuine tags. Nothing may panic, loop, take more memory than
+//! the volume explains or leave the volume, and while nothing was changed by
+//! hand every file reads as what was written.
+#![no_main]
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+use adkos_crypto::{Secret, Xts};
+use adkos_fs::v7::crypt::Keys;
+use adkos_fs::v7::files::{Files, ROOT};
+use adkos_fs::v7::groups::GROUP;
+use adkos_fs::v7::inode::Kind;
+use adkos_fs::v7::volume::{Device, Error, Identity, New, Volume};
+use adkos_fs::v7::{BLOCK, Block};
+use libfuzzer_sys::arbitrary::{Result, Unstructured};
+use libfuzzer_sys::fuzz_target;
+
+const BLOCKS: u64 = 2 * GROUP;
+/// The most steps of a run, so that each one stays short.
+const MAX_STEPS: usize = 32;
+/// The most reads of the disk one operation may need.
+const MAX_READS: usize = 1 << 16;
+/// The reads since the last operation started.
+static READS: AtomicUsize = AtomicUsize::new(0);
+const PATHS: &[&str] = &["a", "b", "d", "d/a", "d/e", "d/e/a"];
+
+enum Step {
+    Create(u8, bool),
+    CreateWith(u8, u16, u8),
+    Write(u8, u8, u16, u8),
+    Replace(u8, u16, u8),
+    Resize(u8, u8, u16),
+    Remove(u8),
+    Rename(u8, u8),
+    /// Makes many names in a directory.
+    Fill(u8, u8),
+    /// Writes one block of every two, for a file of many extents.
+    Scatter(u8, u8),
+    /// Sets bytes of a block that is in use, under a genuine tag.
+    Forge(u16, Vec<(u16, u8)>),
+    /// Sets the first inode of each list and the count of inodes.
+    ForgeLists(u8, u8, u8),
+    Remount,
+}
+
+impl Step {
+    fn read(input: &mut Unstructured<'_>) -> Result<Self> {
+        let (step, at, other): (u8, u8, u8) = input.arbitrary()?;
+        Ok(match step % 13 {
+            0 => Self::Create(at, false),
+            1 => Self::Create(at, true),
+            2 => Self::CreateWith(at, input.arbitrary()?, other),
+            3 => Self::Write(at, other, input.arbitrary()?, input.arbitrary()?),
+            4 => Self::Replace(at, input.arbitrary()?, other),
+            5 => Self::Resize(at, other, input.arbitrary()?),
+            6 => Self::Remove(at),
+            7 => Self::Rename(at, other),
+            8 => Self::Fill(at, other),
+            9 => Self::Scatter(at, other),
+            10 => Self::Forge(u16::from_le_bytes([at, other]), input.arbitrary()?),
+            11 => Self::ForgeLists(at, other, input.arbitrary()?),
+            _ => Self::Remount,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Disk {
+    blocks: BTreeMap<u64, Block>,
+}
+
+impl Device for &mut Disk {
+    fn read(&mut self, first: u64, blocks: &mut [Block]) -> bool {
+        assert!(READS.fetch_add(1, Relaxed) < MAX_READS);
+        for (number, block) in (first..).zip(blocks) {
+            assert!(number < BLOCKS);
+            *block = self.blocks.get(&number).copied().unwrap_or([0x5a; BLOCK]);
+        }
+        true
+    }
+
+    fn write(&mut self, first: u64, blocks: &[Block]) -> bool {
+        for (number, block) in (first..).zip(blocks) {
+            assert!(number < BLOCKS);
+            self.blocks.insert(number, *block);
+        }
+        true
+    }
+
+    fn flush(&mut self) -> bool {
+        true
+    }
+}
+
+fn keys() -> Keys {
+    Keys {
+        data: Xts::new(&std::array::from_fn(|at| at as u8)),
+        tag: Secret::new([1; 32]),
+        superblock: Secret::new([2; 32]),
+        digest: Secret::new([3; 32]),
+    }
+}
+
+const IDENTITY: Identity = Identity {
+    suite: 1,
+    volume: [9; 32],
+    available: BLOCKS,
+};
+
+const NEW: New = New {
+    name_key: [4; 16],
+    epoch: 5,
+    header_generation: 6,
+    created: 7,
+};
+
+/// What each path holds: `None` for a directory.
+type Model = BTreeMap<String, Option<Vec<u8>>>;
+
+fn path(at: u8) -> &'static str {
+    PATHS[usize::from(at) % PATHS.len()]
+}
+
+fn offset(block: u8, byte: u16) -> usize {
+    usize::from(block % 24) * BLOCK + usize::from(byte) % BLOCK
+}
+
+/// The length of what a step writes, a few blocks at most.
+fn len(len: u16) -> usize {
+    usize::from(len) % (5 * BLOCK)
+}
+
+fn put(content: &mut Vec<u8>, at: usize, data: &[u8]) {
+    if !data.is_empty() {
+        content.resize(content.len().max(at + data.len()), 0);
+        content[at..at + data.len()].copy_from_slice(data);
+    }
+}
+
+fn write(files: &mut Files<&mut Disk>, model: &mut Model, path: &str, at: usize, data: &[u8]) {
+    READS.store(0, Relaxed);
+    let Ok((owner, _)) = files.lookup(path) else {
+        return;
+    };
+    if files.write(owner, at as u64, data, 2).is_ok()
+        && let Some(Some(content)) = model.get_mut(path)
+    {
+        put(content, at, data);
+    }
+}
+
+fn change(files: &mut Files<&mut Disk>, model: &mut Model, step: &Step) {
+    READS.store(0, Relaxed);
+    match *step {
+        Step::Create(at, is_directory) => {
+            let kind = if is_directory {
+                Kind::Directory
+            } else {
+                Kind::File
+            };
+            if files.create(path(at), kind, 1).is_ok() {
+                model.insert(path(at).into(), (!is_directory).then(Vec::new));
+            }
+        }
+        Step::CreateWith(at, size, byte) => {
+            let data = vec![byte; len(size)];
+            if files.create_with(path(at), &data, 1).is_ok() {
+                model.insert(path(at).into(), Some(data));
+            }
+        }
+        Step::Write(at, block, byte, value) => {
+            let data = vec![value; len(byte)];
+            write(files, model, path(at), offset(block, byte), &data);
+        }
+        Step::Replace(at, size, byte) => {
+            let data = vec![byte; len(size)];
+            let found = files.lookup(path(at));
+            if found.is_ok_and(|(owner, _)| files.replace(owner, &data, 3).is_ok()) {
+                model.insert(path(at).into(), Some(data));
+            }
+        }
+        Step::Resize(at, block, byte) => {
+            let size = offset(block, byte);
+            let found = files.lookup(path(at));
+            if found.is_ok_and(|(owner, _)| files.resize(owner, size as u64, 4).is_ok())
+                && let Some(Some(content)) = model.get_mut(path(at))
+            {
+                content.resize(size, 0);
+            }
+        }
+        Step::Remove(at) => {
+            if files.remove(path(at), 5).is_ok() {
+                model.remove(path(at));
+            }
+        }
+        Step::Rename(from, to) => rename(files, model, path(from), path(to)),
+        Step::Fill(at, count) => {
+            for name in 0..count % 64 {
+                READS.store(0, Relaxed);
+                let path = format!("{}/{name}{}", path(at), "-".repeat(200));
+                if files.create(&path, Kind::File, 6).is_ok() {
+                    model.insert(path, Some(Vec::new()));
+                }
+            }
+        }
+        Step::Scatter(at, count) => {
+            for part in 0..usize::from(count % 160) {
+                write(files, model, path(at), 2 * part * BLOCK, &[1]);
+            }
+        }
+        Step::Forge(..) | Step::ForgeLists(..) | Step::Remount => {}
+    }
+}
+
+fn rename(files: &mut Files<&mut Disk>, model: &mut Model, from: &str, to: &str) {
+    if files.rename(from, to, 6).is_err() || from == to {
+        return;
+    }
+    let inside = format!("{from}/");
+    let moved: Vec<String> = model.keys().cloned().collect();
+    for old in moved {
+        if (old == from || old.starts_with(&inside))
+            && let Some(content) = model.remove(&old)
+        {
+            model.insert(format!("{to}{}", &old[from.len()..]), content);
+        }
+    }
+}
+
+/// Reads every file, and checks them while nothing was forged.
+fn check(files: &mut Files<&mut Disk>, model: &Model, is_forged: bool) {
+    for path in PATHS.iter().copied().chain(model.keys().map(String::as_str)) {
+        READS.store(0, Relaxed);
+        let found = files.lookup(path);
+        let expected = model.get(path);
+        if !is_forged {
+            assert_eq!(found.is_ok(), expected.is_some(), "{path}");
+        }
+        let Ok((owner, inode)) = found else {
+            continue;
+        };
+        if inode.kind == Kind::Directory {
+            let listed = files.list(owner, 0, usize::MAX);
+            assert!(is_forged || listed.is_ok());
+            continue;
+        }
+        let mut content = vec![0; (inode.size as usize).min(1 << 22)];
+        let read = files.read(owner, 0, &mut content);
+        if !is_forged {
+            assert_eq!(read, Ok(content.len()));
+            assert!(expected == Some(&Some(content)), "{path}");
+        }
+    }
+    let listed = files.list(ROOT, 0, usize::MAX);
+    assert!(is_forged || listed.is_ok());
+}
+
+/// Changes metadata by hand, as a release that was taken over would.
+fn forge(
+    volume: &mut Volume<&mut Disk>,
+    places: &[u64],
+    step: &Step,
+) -> std::result::Result<(), Error> {
+    match step {
+        Step::Forge(at, changes) => {
+            let Some(place) = places.get(usize::from(*at) % places.len().max(1)) else {
+                return Ok(());
+            };
+            let mut content = [0; BLOCK];
+            volume.read(*place, &mut content)?;
+            for (at, byte) in changes {
+                content[usize::from(*at) % BLOCK] = *byte;
+            }
+            volume.put(*place, &content)?;
+        }
+        Step::ForgeLists(free, unfinished, inodes) => {
+            let superblock = volume.superblock_mut()?;
+            superblock.first_free = u64::from(*free);
+            superblock.first_unfinished = u64::from(*unfinished);
+            superblock.inodes = u64::from(*inodes) * 16;
+        }
+        _ => {}
+    }
+    volume.commit()
+}
+
+fuzz_target!(|data: &[u8]| {
+    let mut input = Unstructured::new(data);
+    let mut steps = Vec::new();
+    while !input.is_empty() && steps.len() < MAX_STEPS {
+        let Ok(step) = Step::read(&mut input) else {
+            break;
+        };
+        steps.push(step);
+    }
+    let mut disk = Disk::default();
+    let volume = Volume::create(&mut disk, keys(), IDENTITY, &NEW);
+    let space = volume.ok().unwrap().superblock().unwrap().space;
+    let (mut model, mut is_forged) = (Model::new(), false);
+    let mut steps = steps.iter().peekable();
+    while steps.peek().is_some() {
+        READS.store(0, Relaxed);
+        let Ok(volume) = Volume::mount(&mut disk, keys(), IDENTITY) else {
+            assert!(is_forged);
+            return;
+        };
+        let Ok(mut files) = Files::mount(volume) else {
+            assert!(is_forged);
+            return;
+        };
+        let mut outside = None;
+        for step in steps.by_ref() {
+            if matches!(step, Step::Forge(..) | Step::ForgeLists(..) | Step::Remount) {
+                outside = Some(step);
+                break;
+            }
+            change(&mut files, &mut model, step);
+        }
+        check(&mut files, &model, is_forged);
+        assert!(is_forged || files.lost() == 0);
+        drop(files);
+        if let Some(step @ (Step::Forge(..) | Step::ForgeLists(..))) = outside {
+            is_forged = true;
+            let used = disk.blocks.keys().copied();
+            let places: Vec<u64> = used.filter(|at| space.holds_data(*at, 1)).collect();
+            let Ok(mut volume) = Volume::mount(&mut disk, keys(), IDENTITY) else {
+                return;
+            };
+            if forge(&mut volume, &places, step).is_err() {
+                return;
+            }
+        }
+    }
+});

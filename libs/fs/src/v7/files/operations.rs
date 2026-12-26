@@ -1,0 +1,546 @@
+//! What a program does with files, by path or by handle. Each operation is on
+//! the disk, safe from a power loss, when it returns.
+//!
+//! Attack: `fuzz fs_v7_files`,
+//! `libs/fs/src/v7/files/tree_props.rs::a_tree_is_what_was_done_to_it`
+
+use alloc::vec::Vec;
+
+use super::super::directory::is_name;
+use super::super::extents::Owner;
+use super::super::inode::{Inode, Kind, MAX_FILE_BLOCKS};
+use super::super::superblock::Access;
+use super::super::volume::{Device, Error, Volume};
+use super::super::{BLOCK, MAX_FILE, Refused, zeros};
+use super::Files;
+use super::content::place;
+
+const CORRUPT: Error = Error::Refused(Refused::Corrupt);
+/// The bytes a commit writes at most.
+const PART: usize = 256 * BLOCK;
+
+/// The root directory.
+pub const ROOT: Owner = Owner {
+    inode: 1,
+    generation: 1,
+};
+
+/// A name in a directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub name: Vec<u8>,
+    /// `None` when its inode is damaged.
+    pub kind: Option<Kind>,
+    pub size: u64,
+}
+
+impl<D: Device> Files<D> {
+    /// The files of `volume`. What a power loss left half freed is freed now,
+    /// unless the volume may only be read.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Volume::read`] and [`Volume::commit`].
+    pub fn mount(volume: Volume<D>) -> Result<Self, Error> {
+        let mut files = Self::new(volume);
+        if files.volume.superblock()?.flags.access() == Ok(Access::Write) {
+            files.finish()?;
+        }
+        Ok(files)
+    }
+
+    /// The handle and the inode of the file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`], and [`Error::NotDirectory`] when the path goes
+    /// through a file.
+    pub fn lookup(&mut self, path: &str) -> Result<(Owner, Inode), Error> {
+        let mut found = (ROOT, self.open(ROOT)?);
+        for name in segments(path) {
+            let child = self.child(&found.1, name.as_bytes())?;
+            found = child.ok_or(Error::NotFound)?;
+        }
+        Ok(found)
+    }
+
+    /// The inode of the file that a handle is for.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] when the file was removed.
+    pub fn open(&mut self, owner: Owner) -> Result<Inode, Error> {
+        let inode = self.load(owner.inode)?;
+        if inode.generation != owner.generation || matches!(inode.kind, Kind::Free | Kind::Orphan) {
+            return Err(Error::NotFound);
+        }
+        Ok(inode)
+    }
+
+    /// Makes an empty file or directory at `path` and gives its handle.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Exists`], [`Error::BadName`] and those of [`Files::lookup`].
+    pub fn create(&mut self, path: &str, kind: Kind, now: u64) -> Result<Owner, Error> {
+        if !matches!(kind, Kind::File | Kind::Directory) {
+            return Err(Error::BadName);
+        }
+        self.operation(|files| {
+            let (parent, name) = files.parent(path)?;
+            files.check_absent(parent, name)?;
+            let owner = files.new_inode(new_inode(kind, now))?;
+            files.link(parent, name, owner, now)?;
+            Ok(owner)
+        })
+    }
+
+    /// Makes a file with `data`, all or nothing.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Files::create`] and [`Files::write`].
+    pub fn create_with(&mut self, path: &str, data: &[u8], now: u64) -> Result<Owner, Error> {
+        let small = self.operation(|files| {
+            let (parent, name) = files.parent(path)?;
+            files.check_absent(parent, name)?;
+            if data.len() > PART {
+                return Err(Error::TooLarge);
+            }
+            let owner = files.new_inode(new_inode(Kind::File, now))?;
+            let mut inode = files.load(owner.inode)?;
+            files.write_content(owner, &mut inode, 0, data)?;
+            files.store(owner.inode, &inode)?;
+            files.link(parent, name, owner, now)?;
+            Ok(owner)
+        });
+        if small != Err(Error::TooLarge) {
+            return small;
+        }
+        self.through_orphan(data, now, |files, spare, mut inode| {
+            let (parent, name) = files.parent(path)?;
+            files.volume.superblock_mut()?.first_unfinished = inode.next;
+            (inode.kind, inode.next) = (Kind::File, 0);
+            files.store(spare.inode, &inode)?;
+            files.link(parent, name, spare, now)?;
+            Ok(spare)
+        })
+    }
+
+    /// Reads a file from `offset` on, and gives how many bytes there were.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::IsDirectory`], and those of [`Files::open`].
+    pub fn read(&mut self, owner: Owner, offset: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+        let inode = self.open_file(owner)?;
+        self.read_content(&inode, offset, buffer)
+    }
+
+    /// Writes in a file from `offset` on, in as many commits as it needs, each
+    /// whole after a power loss.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Full`], [`Error::TooLarge`] past the longest file, and those of
+    /// [`Files::read`].
+    pub fn write(&mut self, owner: Owner, offset: u64, data: &[u8], now: u64) -> Result<(), Error> {
+        self.finish()?;
+        self.open_to_write(owner)?;
+        self.write_parts(owner, offset, data, now)
+    }
+
+    /// Replaces the content of a file, all or nothing, also when what it had is
+    /// damaged.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Files::write`].
+    pub fn replace(&mut self, owner: Owner, data: &[u8], now: u64) -> Result<(), Error> {
+        if data.is_empty() {
+            return self.resize(owner, 0, now);
+        }
+        let small = self.operation(|files| {
+            let mut inode = files.open_to_write(owner)?;
+            if data.len() > PART {
+                return Err(Error::TooLarge);
+            }
+            files.unmap(owner, &mut inode, 0..MAX_FILE_BLOCKS)?;
+            inode.size = 0;
+            files.write_content(owner, &mut inode, 0, data)?;
+            (inode.content_changed, inode.inode_changed) = (now, now);
+            files.store(owner.inode, &inode)
+        });
+        if small == Err(Error::Full) {
+            return self.operation(|files| files.replace_block(owner, data, now));
+        }
+        if !matches!(small, Err(Error::TooLarge | CORRUPT)) {
+            return small;
+        }
+        self.through_orphan(data, now, |files, spare, mut new| {
+            let mut inode = files.open_to_write(owner)?;
+            core::mem::swap(&mut inode.size, &mut new.size);
+            core::mem::swap(&mut inode.extents, &mut new.extents);
+            core::mem::swap(&mut inode.extent_tree, &mut new.extent_tree);
+            core::mem::swap(&mut inode.tree_owner, &mut new.tree_owner);
+            (inode.content_changed, inode.inode_changed) = (now, now);
+            files.store(owner.inode, &inode)?;
+            files.store(spare.inode, &new)
+        })
+    }
+
+    /// Replaces the content of a file of one block where it is, which needs no
+    /// free block, so what counts wrong passwords goes on in a full volume.
+    fn replace_block(&mut self, owner: Owner, data: &[u8], now: u64) -> Result<(), Error> {
+        let mut inode = self.open_to_write(owner)?;
+        let block = self.run(&inode, 0, 1)?.first.ok_or(Error::Full)?;
+        let mut content = zeros();
+        let start = content.get_mut(..data.len()).ok_or(Error::Full)?;
+        if inode.size > BLOCK as u64 {
+            return Err(Error::Full);
+        }
+        start.copy_from_slice(data);
+        self.volume.put(block, &content)?;
+        inode.size = data.len() as u64;
+        (inode.content_changed, inode.inode_changed) = (now, now);
+        self.store(owner.inode, &inode)
+    }
+
+    /// Cuts a file to `size` bytes, or makes it longer with zeros.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Files::write`].
+    pub fn resize(&mut self, owner: Owner, size: u64, now: u64) -> Result<(), Error> {
+        if size > MAX_FILE {
+            return Err(Error::TooLarge);
+        }
+        self.operation(|files| {
+            let mut inode = files.open_to_write(owner)?;
+            let is_cut = size < inode.size;
+            if is_cut {
+                files.clear_tail(&inode, size)?;
+            } else {
+                files.check_growth(&inode)?;
+            }
+            inode.size = size;
+            (inode.content_changed, inode.inode_changed) = (now, now);
+            if is_cut {
+                files.begin(owner, inode)
+            } else {
+                files.store(owner.inode, &inode)
+            }
+        })
+    }
+
+    /// Up to `most` names of a directory, after the `first` ones.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotDirectory`], and those of [`Files::open`].
+    pub fn list(&mut self, owner: Owner, first: usize, most: usize) -> Result<Vec<Listed>, Error> {
+        let inode = self.open_directory(owner)?;
+        let (mut before, mut entries) = (first, Vec::new());
+        self.each_name(&inode, |entry| {
+            if before > 0 {
+                before = before.saturating_sub(1);
+            } else {
+                entries.push(entry.clone());
+            }
+            entries.len() < most
+        })?;
+        let listed = entries.into_iter().map(|entry| {
+            let (kind, size) = match self.load(entry.inode) {
+                Ok(inode) => (Some(inode.kind), inode.size),
+                Err(Error::Refused(_)) => (None, 0),
+                Err(error) => return Err(error),
+            };
+            Ok(Listed {
+                name: entry.name.into(),
+                kind,
+                size,
+            })
+        });
+        listed.collect()
+    }
+
+    /// Removes the file or the empty directory at `path`. When its inode is
+    /// damaged only the name goes, and the blocks it had stay in use.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotEmpty`], and those of [`Files::lookup`].
+    pub fn remove(&mut self, path: &str, now: u64) -> Result<(), Error> {
+        self.operation(|files| {
+            let (parent, name) = files.parent(path)?;
+            let found = files.named(parent, name);
+            if found == Err(CORRUPT) {
+                return files.remove_damaged(parent, name, now);
+            }
+            let (owner, inode) = found?.ok_or(Error::NotFound)?;
+            if inode.kind == Kind::Directory {
+                files.check_empty(&inode)?;
+            }
+            files.unlink(parent, name, now)?;
+            files.discard(owner, inode)
+        })
+    }
+
+    fn remove_damaged(&mut self, parent: Owner, name: &[u8], now: u64) -> Result<(), Error> {
+        let directory = self.open_directory(parent)?;
+        self.find_name(&directory, name)?.ok_or(Error::NotFound)?;
+        self.unlink(parent, name, now)
+    }
+
+    /// Moves what is at `from` to `to`, all or nothing. A file there is replaced
+    /// by a file; a directory is never replaced nor moved below itself.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Exists`], [`Error::BadName`], and those of [`Files::lookup`].
+    pub fn rename(&mut self, from: &str, to: &str, now: u64) -> Result<(), Error> {
+        self.operation(|files| {
+            let (source, target) = (files.parent(from)?, files.parent(to)?);
+            let (owner, inode) = files.named(source.0, source.1)?.ok_or(Error::NotFound)?;
+            if source == target {
+                return Ok(());
+            }
+            let mut inside = segments(to);
+            if inode.kind == Kind::Directory
+                && segments(from).all(|part| inside.next() == Some(part))
+            {
+                return Err(Error::BadName);
+            }
+            let replaced = files.named(target.0, target.1)?;
+            files.unlink(source.0, source.1, now)?;
+            if let Some((old, replaced)) = replaced {
+                if replaced.kind == Kind::Directory || inode.kind == Kind::Directory {
+                    return Err(Error::Exists);
+                }
+                files.unlink(target.0, target.1, now)?;
+                files.discard(old, replaced)?;
+            }
+            files.link(target.0, target.1, owner, now)
+        })
+    }
+
+    /// Runs `change` and commits what it did, or forgets it when it fails. What
+    /// it leaves to be freed goes in the same commit if it fits, and otherwise
+    /// in the next ones: an error there is for the operation after this one.
+    fn operation<T>(&mut self, change: impl Fn(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        self.finish()?;
+        let mut is_changed = false;
+        let whole = self.transaction(|files| {
+            let value = change(files)?;
+            is_changed = true;
+            if files.is_unfinished()? {
+                files.finish_first()?;
+            }
+            Ok(value)
+        });
+        let value = match whole {
+            Err(error) if is_changed && error != Error::Device => self.transaction(change)?,
+            whole => whole?,
+        };
+        self.finish_later();
+        Ok(value)
+    }
+
+    /// Frees what is left to be freed now, or else before the next change.
+    fn finish_later(&mut self) {
+        if self.finish().is_err() {
+            self.abort();
+        }
+    }
+
+    fn transaction<T>(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let done = change(self).and_then(|value| self.commit().map(|()| value));
+        if done.is_err() {
+            self.abort();
+        }
+        done
+    }
+
+    /// Writes `data` to a file without a name, in as many commits as it needs,
+    /// and then runs `take` on it in one, which names it or takes its content.
+    /// What is left of it is freed.
+    fn through_orphan<T>(
+        &mut self,
+        data: &[u8],
+        now: u64,
+        take: impl FnOnce(&mut Self, Owner, Inode) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.finish()?;
+        let spare = self.transaction(|files| {
+            let spare = files.new_inode(new_inode(Kind::Orphan, now))?;
+            let orphan = files.load(spare.inode)?;
+            files.begin(spare, orphan)?;
+            Ok(spare)
+        })?;
+        let taken = self.write_parts(spare, 0, data, now).and_then(|()| {
+            self.transaction(|files| {
+                let inode = files.load(spare.inode)?;
+                take(files, spare, inode)
+            })
+        });
+        self.finish_later();
+        taken
+    }
+
+    fn write_parts(
+        &mut self,
+        owner: Owner,
+        offset: u64,
+        data: &[u8],
+        now: u64,
+    ) -> Result<(), Error> {
+        if offset.saturating_add(data.len() as u64) > MAX_FILE {
+            return Err(Error::TooLarge);
+        }
+        let (mut at, mut left, mut part) = (offset, data, PART);
+        while !left.is_empty() {
+            let len = left.len().min(part.saturating_sub(place(at)));
+            let parts = left.split_at_checked(len);
+            let (now_written, later) = parts
+                .filter(|(now_written, _)| !now_written.is_empty())
+                .ok_or(Error::TooLarge)?;
+            let written = self.transaction(|files| {
+                let mut inode = files.load(owner.inode)?;
+                files.write_content(owner, &mut inode, at, now_written)?;
+                (inode.content_changed, inode.inode_changed) = (now, now);
+                files.store(owner.inode, &inode)
+            });
+            match written {
+                Ok(()) => {
+                    at = at.saturating_add(len as u64);
+                    left = later;
+                }
+                Err(Error::TooLarge) => part >>= 1,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn open_file(&mut self, owner: Owner) -> Result<Inode, Error> {
+        let inode = self.open(owner)?;
+        if inode.kind == Kind::Directory {
+            return Err(Error::IsDirectory);
+        }
+        Ok(inode)
+    }
+
+    fn open_to_write(&mut self, owner: Owner) -> Result<Inode, Error> {
+        let inode = self.open_file(owner)?;
+        if inode.kind != Kind::File {
+            return Err(Error::ReadOnly);
+        }
+        Ok(inode)
+    }
+
+    fn open_directory(&mut self, owner: Owner) -> Result<Inode, Error> {
+        let inode = self.open(owner)?;
+        if inode.kind != Kind::Directory {
+            return Err(Error::NotDirectory);
+        }
+        Ok(inode)
+    }
+
+    /// The directory that holds `path`, and its last name.
+    fn parent<'p>(&mut self, path: &'p str) -> Result<(Owner, &'p [u8]), Error> {
+        let path = path.trim_end_matches('/');
+        let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if !is_name(name.as_bytes()) {
+            return Err(Error::BadName);
+        }
+        let (owner, _) = self.lookup(directory)?;
+        self.open_directory(owner)?;
+        Ok((owner, name.as_bytes()))
+    }
+
+    /// What `name` is for in the directory `inode`.
+    fn child(&mut self, inode: &Inode, name: &[u8]) -> Result<Option<(Owner, Inode)>, Error> {
+        if inode.kind != Kind::Directory {
+            return Err(Error::NotDirectory);
+        }
+        let Some(number) = self.find_name(inode, name)? else {
+            return Ok(None);
+        };
+        let child = self.load(number)?;
+        if matches!(child.kind, Kind::Free | Kind::Orphan) {
+            return Err(CORRUPT);
+        }
+        let owner = Owner {
+            inode: number,
+            generation: child.generation,
+        };
+        Ok(Some((owner, child)))
+    }
+
+    fn named(&mut self, directory: Owner, name: &[u8]) -> Result<Option<(Owner, Inode)>, Error> {
+        let inode = self.open_directory(directory)?;
+        self.child(&inode, name)
+    }
+
+    fn check_absent(&mut self, directory: Owner, name: &[u8]) -> Result<(), Error> {
+        match self.named(directory, name)? {
+            Some(_) => Err(Error::Exists),
+            None => Ok(()),
+        }
+    }
+
+    fn check_empty(&mut self, inode: &Inode) -> Result<(), Error> {
+        let mut is_empty = true;
+        self.each_name(inode, |_| {
+            is_empty = false;
+            false
+        })?;
+        if is_empty {
+            Ok(())
+        } else {
+            Err(Error::NotEmpty)
+        }
+    }
+
+    fn link(&mut self, directory: Owner, name: &[u8], to: Owner, now: u64) -> Result<(), Error> {
+        let mut inode = self.open_directory(directory)?;
+        self.add_name(directory, &mut inode, name, to.inode)?;
+        (inode.content_changed, inode.inode_changed) = (now, now);
+        self.store(directory.inode, &inode)
+    }
+
+    fn unlink(&mut self, directory: Owner, name: &[u8], now: u64) -> Result<(), Error> {
+        let mut inode = self.open_directory(directory)?;
+        self.remove_name(&inode, name)?;
+        (inode.content_changed, inode.inode_changed) = (now, now);
+        self.store(directory.inode, &inode)
+    }
+
+    /// Leaves a file without a name to be freed.
+    fn discard(&mut self, owner: Owner, inode: Inode) -> Result<(), Error> {
+        let orphan = Inode {
+            kind: Kind::Orphan,
+            ..inode
+        };
+        self.begin(owner, orphan)
+    }
+}
+
+/// An empty inode made `now`.
+fn new_inode(kind: Kind, now: u64) -> Inode {
+    Inode {
+        kind,
+        created: now,
+        content_changed: now,
+        inode_changed: now,
+        ..Inode::default()
+    }
+}
+
+/// The names a path goes through.
+fn segments(path: &str) -> impl Iterator<Item = &str> {
+    path.split('/').filter(|segment| !segment.is_empty())
+}

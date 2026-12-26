@@ -210,6 +210,9 @@ impl<D: Device> Volume<D> {
             self.abort();
             return Err(Error::Device);
         }
+        if self.changed.is_empty() && self.tags.is_empty() && self.next == self.current {
+            return Ok(());
+        }
         let prepared = match self.prepare() {
             Ok(prepared) => prepared,
             Err(error) => {

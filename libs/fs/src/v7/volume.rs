@@ -11,6 +11,7 @@ use super::superblock::{Access, Flags, Superblock};
 use super::{BLOCK, Block, Refused, zeros};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec::Vec;
 use commit::Transaction;
 
 mod commit;
@@ -36,8 +37,16 @@ pub enum Error {
     Refused(Refused),
     /// The change does not fit in one transaction.
     TooLarge,
-    /// The volume may only be read.
+    /// The volume, or that file, may only be read.
     ReadOnly,
+    /// No block is free, or no more names fit in a directory.
+    Full,
+    NotFound,
+    Exists,
+    NotEmpty,
+    NotDirectory,
+    IsDirectory,
+    BadName,
 }
 
 impl From<Refused> for Error {
@@ -209,6 +218,35 @@ impl<D: Device> Volume<D> {
         self.read_checked(block, &tag, content)
     }
 
+    /// Reads the blocks from `first` on, those the disk has in one request.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Volume::read`].
+    pub fn read_run(&mut self, first: u64, contents: &mut [Block]) -> Result<(), Error> {
+        let end = first.checked_add(contents.len() as u64).ok_or(CORRUPT)?;
+        self.recover()?;
+        if self.held.is_some() || self.changed.range(first..end).next().is_some() {
+            let mut blocks = (first..end).zip(contents);
+            return blocks.try_for_each(|(block, content)| self.read(block, content));
+        }
+        let mut tags = Vec::with_capacity(contents.len());
+        for block in first..end {
+            self.check_place(block)?;
+            tags.push(match self.tags.get(&block) {
+                Some(tag) => *tag,
+                None => self.tag_in_force(block)?,
+            });
+        }
+        if !self.device.read(first, contents) {
+            return Err(Error::Device);
+        }
+        for ((block, content), tag) in (first..end).zip(contents).zip(&tags) {
+            self.open(block, tag, content)?;
+        }
+        Ok(())
+    }
+
     /// Changes `block` in the next commit, through the journal.
     ///
     /// # Errors
@@ -272,6 +310,28 @@ impl<D: Device> Volume<D> {
         self.changed.remove(&block);
         self.tags.insert(block, NO_TAG);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) const fn device(&mut self) -> &mut D {
+        &mut self.device
+    }
+
+    #[cfg(test)]
+    pub(super) fn into_device(self) -> D {
+        self.device
+    }
+
+    /// The blocks the next commit still has room for, with the tree nodes above
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Volume::superblock`].
+    pub fn room(&mut self) -> Result<usize, Error> {
+        let slots = self.superblock()?.space.journal().slots() as usize;
+        let used = self.changed.len().saturating_add(self.path.len());
+        Ok(slots.saturating_sub(used).saturating_sub(1))
     }
 
     /// Forgets every change since the last commit.
@@ -361,6 +421,16 @@ impl<D: Device> Volume<D> {
         } else if !self.device.read(number, core::slice::from_mut(content)) {
             return Err(Error::Device);
         }
+        self.open(number, tag, content)
+    }
+
+    /// Checks and decrypts what the disk has in block `number`, whose tag is
+    /// `tag`.
+    fn open(&self, number: u64, tag: &Tag, content: &mut Block) -> Result<(), Error> {
+        if *tag == NO_TAG {
+            *content = [0; BLOCK];
+            return Ok(());
+        }
         if !self.keys.is_genuine(number, content, tag) {
             *content = [0; BLOCK];
             return Err(CORRUPT);
@@ -436,4 +506,4 @@ fn new_inodes(created: u64) -> Box<Block> {
 #[cfg(test)]
 mod power_cuts;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

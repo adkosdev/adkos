@@ -28,7 +28,7 @@ pub(super) const FREE: u64 = 136 + 145 + 1;
 /// writes lands or not as the bits of `lands` say, and the one under way
 /// lands its first `torn` bytes.
 #[derive(Clone, Default)]
-pub(super) struct Disk {
+pub(in crate::v7) struct Disk {
     pub blocks: BTreeMap<u64, Block>,
     unsafe_writes: Vec<(u64, Block)>,
     pub left: Option<usize>,
@@ -136,10 +136,14 @@ const NEW: New = New {
     created: 7,
 };
 
-pub(super) fn create(disk: &mut Disk, available: u64) -> Volume<&mut Disk> {
+pub(in crate::v7) fn create(disk: &mut Disk, available: u64) -> Volume<&mut Disk> {
     Volume::create(disk, keys(), identity(available), &NEW)
         .ok()
         .unwrap()
+}
+
+pub(in crate::v7) fn mounted(disk: &mut Disk, blocks: u64) -> Volume<&mut Disk> {
+    Volume::mount(disk, keys(), identity(blocks)).ok().unwrap()
 }
 
 pub(super) fn mount(disk: &mut Disk) -> Result<Volume<&mut Disk>, Error> {
