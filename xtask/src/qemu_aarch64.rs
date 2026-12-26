@@ -57,14 +57,23 @@ pub struct Run {
     pub exit_code: Option<i32>,
 }
 
-/// What the loader prints when it gives up, after which the machine only
-/// waits.
-const LOADER_STOPPED: &str = "adkos-boot: stopped";
+/// What the loader and the kernel print when they stop, after which the
+/// machine only waits.
+const STOPPED: &[&str] = &["adkos-boot: stopped", "adkos: stopped"];
 
-/// Boots `esp` until the guest ends QEMU, the loader stops, or the time runs
-/// out, which fails. Semihosting lets the guest end QEMU with a code of its
-/// choosing.
-pub fn boot(esp: &Path) -> Result<Run> {
+/// How the firmware describes the machine to the loader.
+#[derive(Clone, Copy)]
+pub enum Description {
+    /// ACPI tables, as on Arm servers.
+    Acpi,
+    /// A Devicetree only, as on boards: QEMU's `virt` with `acpi=off`.
+    Devicetree,
+}
+
+/// Boots `esp` until the guest ends QEMU, the loader or the kernel stops, or
+/// the time runs out, which fails. Semihosting lets the guest end QEMU with a
+/// code of its choosing.
+pub fn boot(esp: &Path, description: Description) -> Result<Run> {
     if Command::new("qemu-system-aarch64")
         .arg("--version")
         .output()
@@ -80,7 +89,14 @@ pub fn boot(esp: &Path) -> Result<Run> {
         Command::new("qemu-system-aarch64")
             // A named core, not `max`: `max` changes with each QEMU release,
             // and edk2 2025.11 hangs on it before its first boot option.
-            .args(["-machine", "virt", "-cpu", "neoverse-n2", "-m", "1G"])
+            .args([
+                "-machine",
+                machine(description),
+                "-cpu",
+                "neoverse-n2",
+                "-m",
+                "1G",
+            ])
             .args(["-nodefaults", "-no-reboot", "-display", "none"])
             .args(["-monitor", "none", "-serial", "stdio"])
             .args(["-semihosting-config", "enable=on,target=native"])
@@ -121,7 +137,7 @@ pub fn boot(esp: &Path) -> Result<Run> {
         let left = deadline.saturating_duration_since(Instant::now());
         match lines.recv_timeout(left) {
             Ok(line) => {
-                let stopped = line.contains(LOADER_STOPPED);
+                let stopped = STOPPED.iter().any(|stopped| line.contains(stopped));
                 console.push(line);
                 if stopped {
                     return Ok(Run {
@@ -138,6 +154,13 @@ pub fn boot(esp: &Path) -> Result<Run> {
                 return Err(format!("the machine ran out of time:\n{}", console.join("\n")).into());
             }
         }
+    }
+}
+
+fn machine(description: Description) -> &'static str {
+    match description {
+        Description::Acpi => "virt",
+        Description::Devicetree => "virt,acpi=off",
     }
 }
 

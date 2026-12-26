@@ -197,7 +197,7 @@ const STARTING_PENDING: &[&str] = &[
     "core/src/arch/x86_64/mod.rs",
     "core/src/arch/x86_64/user.rs",
     "core/src/iommu.rs",
-    "core/src/main.rs",
+    "core/src/pc.rs",
     "core/src/pci.rs",
     "core/src/user.rs",
     "kernel/src/lib.rs",

@@ -15,13 +15,16 @@ bench = false
 adkos-acpi.workspace = true
 adkos-bootinfo.workspace = true
 adkos-bytes.workspace = true
-adkos-console.workspace = true
-adkos-elf.workspace = true
-adkos-iommu.workspace = true
 adkos-kernel.workspace = true
 adkos-pci.workspace = true
 adkos-report.workspace = true
 zeroize.workspace = true
+
+# Used only by the kernel of `x86_64` PCs so far.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+adkos-console.workspace = true
+adkos-elf.workspace = true
+adkos-iommu.workspace = true
 
 [features]
 scenarios = ["adkos-kernel/scenarios"]

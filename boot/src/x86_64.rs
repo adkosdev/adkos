@@ -50,7 +50,8 @@ pub const ENTRY_ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 pub const fn leaf_entry(physical: u64, access: Access, depth: usize) -> u64 {
     let bits = match access {
         Access::Constant => PRESENT | NO_EXECUTE,
-        Access::Writable => PRESENT | WRITABLE | NO_EXECUTE,
+        // The firmware's MTRRs already keep register ranges out of the cache.
+        Access::Writable | Access::Registers => PRESENT | WRITABLE | NO_EXECUTE,
         Access::Executable => PRESENT,
     };
     let size = if depth < 3 { HUGE } else { 0 };

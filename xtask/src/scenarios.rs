@@ -52,6 +52,7 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("boots_the_install_image", boots_the_install_image),
+    ("boots_the_kernel_on_aarch64", boots_the_kernel_on_aarch64),
     (
         "boots_the_signed_loader_on_aarch64",
         boots_the_signed_loader_on_aarch64,
@@ -769,6 +770,29 @@ pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
     Ok(copy)
 }
 
+/// The kernel for `AArch64` starts on QEMU's `virt` board, described only by
+/// its Devicetree, and logs the console UART and the virtio devices the blob
+/// names on that UART.
+fn boots_the_kernel_on_aarch64(esp: &Path) -> Result {
+    if crate::qemu_aarch64::firmware().is_none() {
+        return skip("AAVMF, edk2's `AArch64` firmware, is not installed");
+    }
+    build::use_aarch64_kernel(esp)?;
+    let run = crate::qemu_aarch64::boot(esp, crate::qemu_aarch64::Description::Devicetree)?;
+    for line in [
+        "adkos-boot: starting kernel",
+        "adkos: started on aarch64, console uart at 0x9000000",
+        "adkos: virtio-mmio devices=32 left out=0",
+        "adkos: virtio-mmio at 0xa003e00",
+        "adkos: stopped",
+    ] {
+        if !run.console.iter().any(|printed| printed.contains(line)) {
+            return Err(format!("no `{line}`:\n{}", run.console.join("\n")).into());
+        }
+    }
+    Ok(())
+}
+
 /// The same signed loader, built for `AArch64`, boots on QEMU's `virt`
 /// board with edk2's firmware: it reads the keys, checks the release's
 /// signature over itself, the kernel and the initrd, maps a stand-in kernel
@@ -776,14 +800,14 @@ pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
 /// its own exit code, which only code that ran after the switch of tables
 /// can do.
 /// The same system with one byte of the kernel changed stops at the
-/// signature. The kernel has no `AArch64` build yet (ARQ-9).
+/// signature.
 fn boots_the_signed_loader_on_aarch64(esp: &Path) -> Result {
     if crate::qemu_aarch64::firmware().is_none() {
         return skip("AAVMF, edk2's `AArch64` firmware, is not installed");
     }
     let kernel = crate::stub_kernel::image();
     build::use_aarch64(esp, &kernel)?;
-    let run = crate::qemu_aarch64::boot(esp)?;
+    let run = crate::qemu_aarch64::boot(esp, crate::qemu_aarch64::Description::Acpi)?;
     let printed = |line: &str| run.console.iter().any(|printed| printed.contains(line));
     for line in [
         LOADING_KERNEL,
@@ -808,7 +832,7 @@ fn boots_the_signed_loader_on_aarch64(esp: &Path) -> Result {
         *byte ^= 1;
     }
     fs::write(esp.join(KERNEL_PATH), changed)?;
-    let refused = crate::qemu_aarch64::boot(esp)?;
+    let refused = crate::qemu_aarch64::boot(esp, crate::qemu_aarch64::Description::Acpi)?;
     let invalid = "adkos-boot: error: release signature is invalid";
     if !refused.console.iter().any(|line| line.contains(invalid)) || refused.exit_code.is_some() {
         return Err(format!(

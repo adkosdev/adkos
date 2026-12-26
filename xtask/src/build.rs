@@ -43,6 +43,7 @@ pub const TARGET_PACKAGES: &[(&str, &str)] = &[
     (LOADER.package, LOADER.target),
     (AARCH64_LOADER.package, AARCH64_LOADER.target),
     (KERNEL.package, KERNEL.target),
+    (AARCH64_KERNEL.package, AARCH64_KERNEL.target),
     ("adkos", KERNEL.target),
     (USER_PACKAGE, KERNEL.target),
 ];
@@ -102,6 +103,13 @@ const AARCH64_LOADER: Artifact = Artifact {
     target: "aarch64-unknown-uefi",
     file: "adkos-boot.efi",
     destination: AARCH64_LOADER_PATH,
+};
+
+const AARCH64_KERNEL: Artifact = Artifact {
+    package: "adkos-core",
+    target: "aarch64-unknown-none",
+    file: "adkos-core",
+    destination: KERNEL_PATH,
 };
 
 const KERNEL: Artifact = Artifact {
@@ -460,6 +468,18 @@ pub fn use_aarch64(esp: &Path, kernel: &[u8]) -> Result {
     sign_images(esp)
 }
 
+/// Builds the kernel for `AArch64` and puts it, with the loader for `AArch64`, on `esp`, signed.
+pub fn use_aarch64_kernel(esp: &Path) -> Result {
+    let built = compile(
+        &mut cargo(),
+        &AARCH64_KERNEL,
+        Profile::Debug,
+        &target_directory(),
+        &[],
+    )?;
+    use_aarch64(esp, &fs::read(built)?)
+}
+
 /// Builds the payload of a release into `payload`: the loader, the kernel,
 /// the initrd and the release record, unsigned. The loader trusts the root
 /// public key in the file `root_public`. The build is the same on any
@@ -705,7 +725,7 @@ fn compile(
     portable_only(&output)?;
     let built = output.join(artifact.file);
     crate::compiled_files::check(&workspace(), &built, &root_public(command))?;
-    if artifact.package == KERNEL.package {
+    if artifact.package == KERNEL.package && artifact.target == KERNEL.target {
         crate::jump_tables::check(&built)?;
     }
     Ok(built)

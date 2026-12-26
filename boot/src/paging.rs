@@ -17,6 +17,9 @@ pub enum Access {
     Constant,
     /// Read and written, never run: the physical window and the kernel's writable data.
     Writable,
+    /// Read and written, never run, and never cached or read ahead: the physical window where
+    /// the firmware lists no memory, which holds device registers.
+    Registers,
     /// Read and run, never written: the kernel's code and the trampoline that enters it.
     Executable,
 }
@@ -35,7 +38,7 @@ impl Access {
     }
 
     pub const fn is_writable(self) -> bool {
-        matches!(self, Self::Writable)
+        matches!(self, Self::Writable | Self::Registers)
     }
 }
 

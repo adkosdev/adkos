@@ -47,6 +47,27 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ("boot/src/x86_64.rs", 7, BOOTS),
     ("boot/src/x86_64/port.rs", 1, BOOTS),
     (
+        "core/src/arch/aarch64/entry.rs",
+        3,
+        "scenario boots_the_kernel_on_aarch64",
+    ),
+    (
+        "core/src/arch/aarch64/heap.rs",
+        3,
+        "scenario boots_the_kernel_on_aarch64",
+    ),
+    (
+        "core/src/arch/aarch64/mod.rs",
+        1,
+        "scenario boots_the_kernel_on_aarch64",
+    ),
+    (
+        "core/src/arch/aarch64/pl011.rs",
+        2,
+        "scenario boots_the_kernel_on_aarch64",
+    ),
+    ("core/src/boot_info.rs", 1, BOOTS),
+    (
         "core/src/heap.rs",
         5,
         "scenario boots_with_memory_above_4_gib",
@@ -57,7 +78,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         "scenario isolates_device_dma_with_an_iommu",
     ),
     ("core/src/kasan.rs", 22, KASAN_BOOTS),
-    ("core/src/main.rs", 8, BOOTS),
+    ("core/src/pc.rs", 7, BOOTS),
     (
         "core/src/pci.rs",
         2,

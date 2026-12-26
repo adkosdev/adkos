@@ -304,7 +304,8 @@ fn map_window(
 
 /// Maps every gibibyte below `top`, with one 1 GiB page where the CPU allows it and RAM fills the
 /// whole gibibyte, so no page spans memory of different cache types; 2 MiB pages elsewhere and
-/// around the kernel's `image`, whose read-only pages [`map_kernel`] splits off.
+/// around the kernel's `image`, whose read-only pages [`map_kernel`] splits off. A 2 MiB page
+/// that holds no RAM holds device registers, if anything, and is mapped as [`Access::Registers`].
 fn map_physical_memory(
     address_space: &mut AddressSpace,
     (offset, top, huge_pages): (u64, u64, bool),
@@ -322,6 +323,11 @@ fn map_physical_memory(
             continue;
         }
         for physical in (gibibyte..gibibyte.saturating_add(GIB)).step_by(LARGE_STEP) {
+            let large = physical..physical.saturating_add(LARGE_STEP as u64);
+            let holds_ram = ram
+                .clone()
+                .any(|ram| ram.start < large.end && large.start < ram.end);
+            let access = if holds_ram { access } else { Access::Registers };
             address_space.map_large(offset.saturating_add(physical), physical, access)?;
         }
     }
