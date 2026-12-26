@@ -1,0 +1,244 @@
+//! The parts of a disk that `files` reaches: the data partition, which holds
+//! the volume, and the staging partition, which it serves to `users`. Each is
+//! a window of its own, so neither reaches the other nor the slots that boot.
+//!
+//! Attack: `mutants user/src/disk_parts.rs`
+
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+use adkos_fs::{BLOCK, Device};
+use adkos_gpt::{DATA, Partition, STAGING, TABLE_BUFFER, Table};
+use adkos_serve::block::Window;
+use adkos_vault::header::disk;
+
+use crate::block::{MAX_SECTORS, SECTOR};
+use crate::volume_mount::{Part, System};
+use crate::{Error, Text};
+
+const BLOCK_BYTES: u64 = BLOCK as u64;
+const _: () = assert!(BLOCK == SECTOR && BLOCK == adkos_gpt::BLOCK);
+const _: () = assert!(disk::UNIT.is_multiple_of(BLOCK));
+/// The most bytes one transfer moves.
+const PIECE: usize = MAX_SECTORS * BLOCK;
+
+/// The driver of a whole disk.
+pub trait Driver {
+    /// Moves 1 to [`MAX_SECTORS`] whole sectors from `sector` on, and says
+    /// whether it could.
+    fn transfer(&self, write: bool, sector: u64, data: &mut [u8]) -> bool;
+    /// Puts every write answered so far on stable storage.
+    fn flush(&self) -> bool;
+}
+
+/// The part of a disk `files` uses: the whole disk, or the data partition of
+/// an installed one. Blocks count from `start`, and none at or past `len` is
+/// reached.
+#[derive(Debug)]
+pub struct Span<C> {
+    client: Rc<C>,
+    start: u64,
+    len: u64,
+}
+
+/// The staging partition of an installed disk, which `files` serves to
+/// `users` alone as a disk of its own ([installer](../../docs/installer.md#staging)).
+pub type Staging<C> = Window<Shared<C>>;
+
+/// A disk's driver as the block protocol serves it, shared with the volume on
+/// the same disk.
+#[derive(Debug)]
+pub struct Shared<C> {
+    client: Rc<C>,
+    sectors: u64,
+}
+
+/// What `files` uses of the disk of `sectors` that `client` drives, once a
+/// trial base slot is confirmed: its data partition, when its GPT
+/// ([installer](../../docs/installer.md)) has exactly one and no other
+/// partition overlaps it, with its staging partition, on the same terms; the
+/// whole disk otherwise. `token` names the slot that booted.
+pub fn split<C: Driver>(
+    client: C,
+    sectors: u64,
+    token: u64,
+    system: &impl System,
+) -> (Span<C>, Option<Staging<C>>) {
+    let mut whole = Span {
+        client: Rc::new(client),
+        start: 0,
+        len: sectors,
+    };
+    let mut buffer = alloc::vec![0; TABLE_BUFFER];
+    let Some(mut table) = Table::load(&mut whole, &mut buffer) else {
+        return (whole, None);
+    };
+    confirm(&mut table, &mut whole, token, system);
+    let Some(data) = table.sole(DATA) else {
+        return (whole, None);
+    };
+    let staging = table.sole(STAGING).map(|staging| Window {
+        disk: Shared {
+            client: Rc::clone(&whole.client),
+            sectors,
+        },
+        first: staging.first,
+        sectors: blocks(staging),
+    });
+    let span = Span {
+        start: data.first,
+        len: blocks(data),
+        ..whole
+    };
+    (span, staging)
+}
+
+/// How many blocks `partition` spans.
+const fn blocks(partition: Partition) -> u64 {
+    partition
+        .last
+        .saturating_sub(partition.first)
+        .saturating_add(1)
+}
+
+/// Confirms the slot on trial that booted with `token`, if there is one, and
+/// says how it went.
+fn confirm<C: Driver>(
+    table: &mut Table<'_>,
+    whole: &mut Span<C>,
+    token: u64,
+    system: &impl System,
+) {
+    let Some((index, attributes)) = table.confirmation(token) else {
+        return;
+    };
+    let mut line = Text::<64>::new();
+    let confirmed = table.set(whole, index, attributes)
+        && whole.client.flush()
+        && write!(line, "files confirmed base slot {index}").is_ok();
+    system.say(if confirmed {
+        line.as_bytes()
+    } else {
+        b"files cannot confirm the base slot"
+    });
+}
+
+impl<C: Driver> Span<C> {
+    /// Where the `bytes` from `block` on lie on the disk, when all of them
+    /// are inside.
+    fn place(&self, block: u64, bytes: usize) -> Option<u64> {
+        let end = block.checked_add((bytes / BLOCK) as u64)?;
+        if end > self.len {
+            return None;
+        }
+        self.start.checked_add(end)?;
+        self.start.checked_add(block)
+    }
+
+    /// Reads whole blocks from `block` on, in as many transfers as it takes.
+    fn read_from(&self, block: u64, data: &mut [u8]) -> bool {
+        self.place(block, data.len()).is_some_and(|first| {
+            data.chunks_mut(PIECE)
+                .enumerate()
+                .all(|(index, piece)| self.client.transfer(false, piece_at(first, index), piece))
+        })
+    }
+
+    /// Writes whole blocks from `block` on, in as many transfers as it takes.
+    fn write_from(&self, block: u64, data: &[u8]) -> bool {
+        self.place(block, data.len()).is_some_and(|first| {
+            let mut copy = Vec::with_capacity(PIECE.min(data.len()));
+            data.chunks(PIECE).enumerate().all(|(index, piece)| {
+                copy.clear();
+                copy.extend_from_slice(piece);
+                self.client
+                    .transfer(true, piece_at(first, index), &mut copy)
+            })
+        })
+    }
+}
+
+/// The disk block where the piece at `index` of a transfer from `first`
+/// starts.
+const fn piece_at(first: u64, index: usize) -> u64 {
+    first.saturating_add(index.saturating_mul(MAX_SECTORS) as u64)
+}
+
+impl<C: Driver> Device for Span<C> {
+    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
+        self.read_from(block, data)
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        self.write_from(block, data)
+    }
+
+    fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
+        self.read_from(block, data.as_flattened_mut())
+    }
+
+    fn flush(&mut self) -> bool {
+        self.client.flush()
+    }
+}
+
+impl<C: Driver> Part for Span<C> {
+    fn bytes(&self) -> u64 {
+        self.len.saturating_mul(BLOCK_BYTES)
+    }
+}
+
+/// The header's copies go through whole blocks, as [`disk::UNIT`] is.
+impl<C: Driver> disk::Disk for Span<C> {
+    fn read(&mut self, offset: u64, data: &mut [u8]) -> bool {
+        self.read_from(offset / BLOCK_BYTES, data)
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) -> bool {
+        self.write_from(offset / BLOCK_BYTES, data)
+    }
+
+    fn flush(&mut self) -> bool {
+        self.client.flush()
+    }
+}
+
+impl<C: Driver> adkos_gpt::Disk for Span<C> {
+    fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
+        self.read_from(block, data)
+    }
+
+    fn write(&mut self, block: u64, data: &[u8]) -> bool {
+        self.write_from(block, data)
+    }
+
+    fn flush(&mut self) -> bool {
+        self.client.flush()
+    }
+
+    fn last_block(&self) -> u64 {
+        self.len.saturating_sub(1)
+    }
+}
+
+impl<C: Driver> adkos_serve::block::Disk for Shared<C> {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+
+    fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
+        answered(self.client.transfer(write, sector, data))
+    }
+
+    fn flush(&mut self) -> Result<(), Error> {
+        answered(self.client.flush())
+    }
+}
+
+fn answered(done: bool) -> Result<(), Error> {
+    done.then_some(()).ok_or(Error::PeerClosed)
+}
+
+#[cfg(test)]
+mod tests;
