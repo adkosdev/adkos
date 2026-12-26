@@ -127,21 +127,14 @@ const fn tables_for(pages: u64) -> u64 {
     }
 }
 
-/// The pressure a process feels with `used` of its `budget` pages taken.
-/// Only a process without a budget feels the `free` pages left in the
-/// system: they would tell one with a budget what the others use.
+/// The pressure a process feels with `used` of its `budget` pages taken. The
+/// free memory of the system has no part in it: it would tell a process what
+/// the others use.
 #[must_use]
-pub fn pressure_level(used: u64, budget: u64, free: u64) -> u64 {
-    let tight = |parts: u64, whole: u64, reserves: u64| {
-        if budget == UNBOUNDED {
-            free / RESERVE_PAGES < reserves
-        } else {
-            used.saturating_mul(whole) >= budget.saturating_mul(parts)
-        }
-    };
-    if tight(15, 16, 2) {
+pub const fn pressure_level(used: u64, budget: u64) -> u64 {
+    if used.saturating_mul(16) >= budget.saturating_mul(15) {
         pressure::CRITICAL
-    } else if tight(3, 4, 4) {
+    } else if used.saturating_mul(4) >= budget.saturating_mul(3) {
         pressure::LOW
     } else {
         pressure::NONE

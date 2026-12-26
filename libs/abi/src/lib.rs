@@ -107,14 +107,13 @@ pub mod call {
     }
 }
 
-/// Memory pressure levels, read from a pressure handle. A process with a
-/// budget is told only of its own use; free memory counts only for one
-/// without, such as the first services.
+/// Memory pressure levels, read from a pressure handle. They follow only the
+/// process's own use, never the free memory of the system.
 pub mod pressure {
     pub const NONE: u64 = 0;
-    /// The process used three quarters of its budget or, without one, free memory is below four times the kernel reserve.
+    /// The process used three quarters of its budget.
     pub const LOW: u64 = 1;
-    /// The process used fifteen sixteenths of its budget or, without one, free memory is below twice the kernel reserve.
+    /// The process used fifteen sixteenths of its budget.
     pub const CRITICAL: u64 = 2;
 }
 

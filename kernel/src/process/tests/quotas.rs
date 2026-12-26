@@ -316,12 +316,12 @@ fn memory_pressure_rises_before_the_tables_run_out() {
         (0, pressure::NONE),
     ] {
         system.admit(A, 0, tables);
-        assert_eq!(system.level((A, serial), u64::MAX), Some(level), "{tables}");
+        assert_eq!(system.level((A, serial)), Some(level), "{tables}");
     }
     system.supervise(A, None, 1);
     system.admit(A, 0, 160);
     system.restart(A, true).unwrap();
-    assert_eq!(system.level((A, serial), u64::MAX), Some(pressure::NONE));
+    assert_eq!(system.level((A, serial)), Some(pressure::NONE));
 }
 
 #[test]
