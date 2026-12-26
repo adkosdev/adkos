@@ -17,8 +17,8 @@ use adkos_kernel::{Use, UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
 use crate::arch::{
-    self, AddressSpace, Arch, Caching, Context, Cpu, InterruptController, LARGE, MAX_CPUS, PAGE,
-    Paging, ProcessSpace, Timer,
+    self, AddressSpace, Arch, Caching, Chipset, Context, Cpu, InterruptController, LARGE, MAX_CPUS,
+    PAGE, Paging, ProcessSpace, Timer,
 };
 use crate::console::Serial;
 use crate::scheduler::{self, UserThread};
@@ -188,11 +188,11 @@ impl UserAccess for Access<'_> {
     }
 
     fn port_in(&mut self, port: u16, width: u8) -> u32 {
-        arch::port_in(port, width)
+        Arch::read_port(port, width)
     }
 
     fn port_out(&mut self, port: u16, value: u32, width: u8) {
-        arch::port_out(port, value, width);
+        Arch::write_port(port, value, width);
     }
 
     fn console(&mut self, process: u32, bytes: &[u8]) {
