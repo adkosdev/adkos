@@ -37,6 +37,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "libs/acpi/src/lib.rs",
+        "fadt.is_none_or(|(fadt, _)| registers::stands_apart(ports, chipset_ports(fadt)))",
+        "without a FADT the chipset has no ports but the fixed ones, which are refused beside this",
+    ),
+    (
+        "libs/acpi/src/lib.rs",
         "flags.is_none_or(|flags| flags & KEYBOARD_CONTROLLER != 0)",
         "a FADT too short to hold the 8042 flag does not say, and is read like one older than ACPI 2.0",
     ),
