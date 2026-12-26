@@ -46,7 +46,7 @@ fn stored(superblock: &Superblock) -> Block {
 
 /// How many cases each one tried stands for: the tag of a block is slow
 /// under Miri.
-const STEP: usize = if cfg!(miri) { 9 } else { 1 };
+const STEP: usize = if cfg!(miri) { 21 } else { 1 };
 
 /// What `raw` with `bytes` at `at` and a genuine tag is read as.
 fn changed(raw: &Block, at: usize, bytes: &[u8]) -> Result<Superblock, Refused> {
@@ -138,7 +138,7 @@ fn a_genuine_superblock_that_breaks_a_rule_is_refused() {
         },
         ..superblock()
     };
-    for wrong in [odd, none] {
+    for wrong in [odd, none].into_iter().step_by(STEP) {
         let read = Superblock::decode(&stored(&wrong), &TAG_KEY);
         assert_eq!(read, Err(Refused::Corrupt));
     }
