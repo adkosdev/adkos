@@ -47,7 +47,7 @@ fn a(len: u8) -> Prefix {
 #[test]
 fn the_bytes_are_where_the_document_says() {
     let node = leaf(a(4), &["ab", "c"]);
-    let raw = node.encode().unwrap();
+    let raw = *node.encode().unwrap();
     assert_eq!(raw[..8], [1, 4, 23, 0, 0, 0, 0, 0]);
     assert_eq!(raw[8..16], [0, 0, 0, 0, 0, 0, 0, 0x60]);
     assert_eq!(raw[16..28], [2, 1, 0, 0, 0, 0, 0, 0, 2, 0, b'a', b'b']);
@@ -55,7 +55,7 @@ fn the_bytes_are_where_the_document_says() {
     assert!(raw[39..].iter().all(|byte| *byte == 0));
     assert_eq!(decode(&raw), Ok(node));
     let node = inner(a(8));
-    let raw = node.encode().unwrap();
+    let raw = *node.encode().unwrap();
     assert_eq!(raw[..8], [2, 8, 0, 0, 0, 0, 0, 0]);
     assert_eq!((raw[15], raw[16], raw[24]), (0x61, 1, 2));
     assert_eq!((raw[16 + 255 * 8], raw[16 + 255 * 8 + 1]), (0, 1));
@@ -105,8 +105,8 @@ fn a_leaf_has_the_places_its_bits_lead_to() {
 
 #[test]
 fn a_node_that_breaks_a_rule_is_refused() {
-    let right = leaf(a(4), &["ab", "c"]).encode().unwrap();
-    let table = inner(a(8)).encode().unwrap();
+    let right = *leaf(a(4), &["ab", "c"]).encode().unwrap();
+    let table = *inner(a(8)).encode().unwrap();
     for (raw, at, byte) in [
         (&right, 0, 0),
         (&right, 0, 3),
@@ -133,7 +133,7 @@ fn a_node_that_breaks_a_rule_is_refused() {
         raw[at] = byte;
         assert_eq!(decode(&raw), Err(Refused::Corrupt), "{at} {byte}");
     }
-    let twice = leaf(a(4), &["ab", "c", "ab"]).encode().unwrap();
+    let twice = *leaf(a(4), &["ab", "c", "ab"]).encode().unwrap();
     assert_eq!(decode(&twice), Err(Refused::Corrupt));
     let mut nobody = right;
     nobody[16..18].fill(0);

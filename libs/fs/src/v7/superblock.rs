@@ -124,7 +124,7 @@ impl Superblock {
     /// format, and [`Refused::Unsupported`] when it has a feature that keeps
     /// this release from reading the volume.
     pub fn decode(raw: &Block, key: &[u8; KEY]) -> Result<Self, Refused> {
-        ensure(raw[..8] == MAGIC && same_bytes(&raw[OWN_TAG..], &own_tag(raw, key)))?;
+        ensure(is_genuine(raw, key))?;
         let flags = Flags {
             compat: long::<32, _>(raw),
             ro_compat: long::<40, _>(raw),
@@ -156,6 +156,12 @@ impl Superblock {
         };
         superblock.check()?;
         Ok(superblock)
+    }
+
+    /// The generation and the digest of the commit that wrote `raw`, whatever its
+    /// features; `None` when its tag is wrong.
+    pub(super) fn commit(raw: &Block, key: &[u8; KEY]) -> Option<(u64, [u8; TAG])> {
+        is_genuine(raw, key).then(|| (long::<112, _>(raw), field::<192, TAG, _>(raw)))
     }
 
     fn check(&self) -> Result<(), Refused> {
@@ -193,6 +199,10 @@ impl Superblock {
         let tag = own_tag(raw, key);
         put::<OWN_TAG, TAG, _>(raw, tag);
     }
+}
+
+fn is_genuine(raw: &Block, key: &[u8; KEY]) -> bool {
+    raw[..8] == MAGIC && same_bytes(&raw[OWN_TAG..], &own_tag(raw, key))
 }
 
 /// The tag of the superblock itself in `raw`.

@@ -2,8 +2,8 @@
 
 Part of [the final volume](../volume.md), whose rules for integers, reserved
 bytes and keys hold here too. What `adkfs` format 7 keeps inside the volume.
-No volume uses it yet: only the bytes of its structures are built
-(`libs/fs/src/v7.rs`), the rest comes with the file system of item 8, and
+No volume uses it yet: the bytes of its structures and the block commits are
+built (`libs/fs/src/v7.rs`), the rest comes with the file system of item 8, and
 today's format is described in [boot](../boot/services.md#file-system).
 
 ## Tags
@@ -13,6 +13,11 @@ today's format is described in [boot](../boot/services.md#file-system).
   and its 4096 bytes as they are on the disk, encrypted. A tag of zeros marks
   a block never written or freed, which reads as zeros whatever the disk
   returns; a computed tag of zeros is stored with its first byte 1.
+- A bitmap whose tag is zeros is that of a group where nothing was ever used:
+  it stands for the bitmap that [groups](#groups) gives a group with no data,
+  its first 136 blocks, the journal's and those past the end of the volume
+  marked. So making or growing a volume writes nothing in the groups it does
+  not use.
 - A tree node is a block of 128 tags, itself encrypted and tagged in the node
   above, and the superblock holds the tag of the top node. Tags take about
   0.8 % of the disk. A volume has the fewest levels whose nodes cover its
@@ -317,7 +322,8 @@ fast commits do.
 **Writing over data.** A block outside a block transaction is never written in
 place, since a power loss would leave it torn and failing its tag. New content
 goes to free blocks and the commit changes the extents and tags, or the block
-goes through the slots.
+goes through the slots. The second is how the content of a file of one block is
+replaced when no block is free, so a full volume still counts wrong passwords.
 
 ### Block commits
 
@@ -334,12 +340,23 @@ goes through the slots.
 - Each block is encrypted once, for its own number, and the same bytes go to
   its slot and to its home. The descriptor is encrypted for its own number.
 - The order is: slots and descriptor, flush, homes, flush, clear the
-  descriptor.
+  descriptor. A flush comes first when the commit adds blocks written straight
+  to free places, so its descriptor is never safe before they are.
+- Finding a commit cut short writes nothing: it is read from memory, and the
+  first change, which may be the one that carries out the log, writes it again,
+  slots included, before anything else. When the disk
+  cannot read a block of the journal the mount fails, since the homes may be
+  half written and trying again loses nothing.
 - A mount replays it only when the superblock in it is genuine, the numbers
   rise, none is in the journal or past the volume that superblock describes,
   which must fit the header's length, its digest matches the others, and its
   generation is the one in the descriptor and either follows the superblock in
   force or is the one in force. Anything else is left out.
+- A commit is whole when its superblock is genuine, of the descriptor's
+  generation, which follows the one in force or is that one, and its digest
+  matches the others. A whole commit with an unknown `incompat` flag refuses
+  the mount before any other check. One that is not whole is left out whatever
+  its flags say.
 - When block 0 itself is not genuine, as after a write torn at a 512-byte
   sector, any journal that passes the other checks is replayed. That is why the
   journal's place is fixed and the descriptor alone says how many slots to
@@ -404,8 +421,8 @@ its own number, like any other.
   keeps its content until the next block commit; the first that fails ends the
   log. It then sets aside every block that those entries name, so nothing
   the replay allocates, such as a directory's new leaf, takes one, applies the
-  entries in order and writes the result as one block commit before the volume
-  serves anything.
+  entries in order and writes the result as one block commit, its first change,
+  before the volume serves anything.
 - Its data goes only to blocks that were free at the block commit in force,
   and a block freed since then is not used again, nor discarded, before the
   next one. Data and log block share one flush, since the tags tell whether
@@ -437,13 +454,15 @@ a block commit before it is first used.
 ## Growing
 
 A volume can grow without being made again when its partition or virtual
-disk grows. The header's length is raised first; then one transaction for each
-new group, or for the rest of the last one, writes its bitmap and its place in
-the tree and raises the number of blocks in the superblock. When that number
-passes a power of 128, the new top node holds the tag of the old one first. A
-power loss leaves a volume smaller than its header says, which mounts and goes
-on growing. The new blocks need no other writes, since a tag of zeros reads as
-a block never written. A volume never shrinks.
+disk grows. The header's length is raised first, and a block commit carries out
+the log if it holds anything; then another block commit raises
+the number of blocks in the superblock, frees the new blocks of the last group
+in its bitmap when that has a tag, and makes the levels the tree lacks: the
+first node of each new level starts with the tag of the first node of the level
+below, from the old top node up. A power loss leaves a volume
+smaller than its header says, which mounts and goes on growing. The new blocks
+need no other writes, since a tag of zeros reads as a block never written, or
+as the bitmap of a group never used. A volume never shrinks.
 
 ## Freed blocks
 

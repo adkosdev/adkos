@@ -44,7 +44,7 @@ fn decode(raw: &Block) -> Result<Node, Refused> {
 
 #[test]
 fn the_bytes_are_where_the_document_says() {
-    let raw = extents(2).encode(OWNER).unwrap();
+    let raw = *extents(2).encode(OWNER).unwrap();
     let mut header = [0; 32];
     (header[2], header[8], header[9]) = (2, 2, 1);
     (header[16], header[17]) = (4, 3);
@@ -52,7 +52,7 @@ fn the_bytes_are_where_the_document_says() {
     assert_eq!(raw[32..64], extent(0).encode());
     assert_eq!(raw[64..96], extent(2).encode());
     assert!(raw[96..].iter().all(|byte| *byte == 0));
-    let raw = inner(2).encode(OWNER).unwrap();
+    let raw = *inner(2).encode(OWNER).unwrap();
     header[0] = 3;
     assert_eq!(raw[..32], header);
     assert_eq!((raw[48], raw[56], raw[57]), (9, 0xd1, 7));
@@ -75,8 +75,8 @@ fn a_block_holds_as_many_as_the_document_says() {
 
 #[test]
 fn extreme_a_block_past_max_level_or_its_room_is_refused() {
-    let raw = extents(2).encode(OWNER).unwrap();
-    let pairs = inner(2).encode(OWNER).unwrap();
+    let raw = *extents(2).encode(OWNER).unwrap();
+    let pairs = *inner(2).encode(OWNER).unwrap();
     for (level, right) in [
         (1, true),
         (MAX_LEVEL, true),
@@ -97,7 +97,7 @@ fn extreme_a_block_past_max_level_or_its_room_is_refused() {
 
 #[test]
 fn a_block_of_another_file_is_refused() {
-    let raw = extents(2).encode(OWNER).unwrap();
+    let raw = *extents(2).encode(OWNER).unwrap();
     for owner in [
         Owner { inode: 1, ..OWNER },
         Owner {
@@ -113,7 +113,7 @@ fn a_block_of_another_file_is_refused() {
 #[test]
 fn reserved_bytes_are_refused_unless_a_feature_may_use_them() {
     for at in [1, 4, 7, 24, 31] {
-        let mut raw = extents(2).encode(OWNER).unwrap();
+        let mut raw = *extents(2).encode(OWNER).unwrap();
         raw[at] = 1;
         assert_eq!(decode(&raw), Err(Refused::Corrupt), "{at}");
         let read = Node::decode(&raw, OWNER, space(), Reserved::Any);

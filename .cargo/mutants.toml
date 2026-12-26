@@ -115,6 +115,9 @@ exclude_re = [
     "^libs/fs/src/v7/directory\\.rs:\\d+:\\d+: replace \\| with \\^ in Prefix::halves$",
     # fs: the bit of the flag is cleared just before it is set again.
     "^libs/fs/src/v7/inode\\.rs:\\d+:\\d+: replace \\| with \\^ in Inode::encode$",
+    # fs: the last group of a volume has its bitmap inside, so no volume ends at
+    # a bitmap.
+    "^libs/fs/src/v7/volume\\.rs:\\d+:\\d+: replace < with <= in Volume<D>::check_place$",
     # kernel: outside a build for the boot scenarios no function is the DMA
     # probe, so claim_probe returns None anyway; the scenarios build's tests,
     # which xtask runs, catch it (the probe runs before any domain is given).
