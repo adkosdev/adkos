@@ -100,12 +100,17 @@ pub(super) fn next_within(
 static CALLS: AtomicU32 = AtomicU32::new(0);
 
 /// The transaction of the next call, never 0, unless the operation it is
-/// part of has run out of time. Each call takes its own, so an answer that
-/// comes after its caller stopped waiting is not taken for the answer to a
-/// later call.
-fn next_transaction() -> Result<u32, Error> {
-    if operation().left == 0 {
-        return Err(Error::TimedOut);
+/// part of has run out of time by the `clock`. Each call takes its own, so an
+/// answer that comes after its caller stopped waiting is not taken for the
+/// answer to a later call.
+fn next_transaction(clock: impl Fn() -> u64) -> Result<u32, Error> {
+    let mut operation = operation();
+    if operation.left != FOREVER {
+        let ran_out = operation.ran_out_at(clock());
+        count(&operation);
+        if ran_out {
+            return Err(Error::TimedOut);
+        }
     }
     let last = CALLS.load(Ordering::Relaxed);
     let next = last.checked_add(1).unwrap_or(1);
@@ -277,7 +282,7 @@ fn call_on<'b>(
     encode: impl FnOnce(u32, &mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
     buffer: &'b mut [u8; MAX_MESSAGE],
 ) -> Result<(Header, &'b [u8], Option<u64>), Error> {
-    let transaction = next_transaction()?;
+    let transaction = next_transaction(super::clock)?;
     send_with(channel, |bytes, handles| {
         encode(transaction, bytes, handles)
     })?;
@@ -405,7 +410,7 @@ pub fn ask_lane<'b, T: Wire<'b>, F>(
     level: u32,
     failure: fn(u32) -> Option<F>,
 ) -> Result<T, Fault<F>> {
-    let transaction = next_transaction().map_err(Fault::Channel)?;
+    let transaction = next_transaction(super::clock).map_err(Fault::Channel)?;
     let mut bytes = [0; MAX_MESSAGE];
     let message = encode(transaction, &mut bytes, &mut [])
         .ok()
@@ -458,6 +463,7 @@ mod tests {
     use std::sync::{Mutex, PoisonError};
 
     use super::*;
+    use crate::LONGEST_STEP;
 
     /// Held by the tests that count against the one [`OPERATION`].
     static ALONE: Mutex<()> = Mutex::new(());
@@ -518,12 +524,27 @@ mod tests {
         within(1500, || {
             assert_eq!(waited(1000), 1000);
             within(FOREVER, || assert_eq!(waited(1000), 1000));
-            assert_ne!(next_transaction(), Err(Error::TimedOut));
+            assert_ne!(next_transaction(|| 0), Err(Error::TimedOut));
             assert!((400..=600).contains(&waited(1000)));
             assert_eq!(waited(1000), 0);
-            assert_eq!(next_transaction(), Err(Error::TimedOut));
+            assert_eq!(next_transaction(|| 0), Err(Error::TimedOut));
         });
         assert_eq!(waited(1000), 1000);
+    }
+
+    #[test]
+    fn no_call_is_sent_once_the_time_since_the_last_answer_spent_the_operation() {
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut answers = Queued([message(Kind::Response, 1)].into(), 0);
+        within(2 * LONGEST_STEP + 1, || {
+            next_within(&mut answers, 1000, &mut [0; MAX_MESSAGE], |_| false).unwrap();
+            let at = answers.1;
+            assert_ne!(next_transaction(|| at), Err(Error::TimedOut));
+            let later = at + LONGEST_STEP;
+            assert_ne!(next_transaction(|| later), Err(Error::TimedOut));
+            assert_eq!(next_transaction(|| later + 1), Err(Error::TimedOut));
+        });
+        assert_ne!(next_transaction(|| u64::MAX), Err(Error::TimedOut));
     }
 
     fn message(kind: Kind, transaction: u32) -> [u8; adkos_wire::HEADER_SIZE] {
@@ -553,11 +574,11 @@ mod tests {
     #[test]
     fn each_call_takes_its_own_transaction_and_none_is_zero() {
         let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-        let first = next_transaction().unwrap();
+        let first = next_transaction(|| 0).unwrap();
         assert_ne!(first, 0);
-        assert_eq!(next_transaction(), Ok(first + 1));
+        assert_eq!(next_transaction(|| 0), Ok(first + 1));
         CALLS.store(u32::MAX - 1, Ordering::Relaxed);
-        assert_eq!(next_transaction(), Ok(u32::MAX));
-        assert_eq!(next_transaction(), Ok(1));
+        assert_eq!(next_transaction(|| 0), Ok(u32::MAX));
+        assert_eq!(next_transaction(|| 0), Ok(1));
     }
 }

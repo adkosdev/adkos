@@ -239,12 +239,14 @@ itself wait for on hardware that works. A service that stopped answering, or
 that keeps sending other messages, costs its caller a `TimedOut`, and what
 the call asked for may still happen. Each call takes its own transaction, so
 an answer that comes too late is dropped instead of being read as the answer
-to a later call, and a lane whose call ran out of time takes no more calls.
+to a later call, and a lane whose call ran out of time takes no more calls, so the
+program that held it reaches that service again only once it starts again.
 `protocol::within` bounds together all the calls of one operation, so a
 service that answers each call just in time does not hold its caller either:
 what `users` does for one request, the shell for one line, and `files` and
 `install` for each disk they look at. `files` serving its volume, whose
-callers have limits of their own, and an app's loops are not bounded this way. Two
-waits keep no limit: that of `files` for `users` to open the volume
+callers have limits of their own, and an app's loops are not bounded this
+way. Two waits keep no limit: that of `files` for `users` to open the volume
 (`ask_beside`), as a person is typing the password, and that of the shell for
-the checks of test mode.
+the checks of test mode. The programs that only test the system (`ping`,
+`crowd`) wait without one too.
