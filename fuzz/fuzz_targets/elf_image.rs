@@ -39,7 +39,12 @@ fn shaped(data: &[u8]) -> Vec<u8> {
         POSITION_INDEPENDENT
     };
     image[TYPE_AT..TYPE_AT + 2].copy_from_slice(&kind.to_le_bytes());
-    image[MACHINE_AT..MACHINE_AT + 2].copy_from_slice(&(Machine::X86_64 as u16).to_le_bytes());
+    let machine = if image[MACHINE_AT] & 1 == 0 {
+        Machine::X86_64
+    } else {
+        Machine::Aarch64
+    };
+    image[MACHINE_AT..MACHINE_AT + 2].copy_from_slice(&(machine as u16).to_le_bytes());
     let start = u64::from(image[PROGRAM_HEADERS_AT]);
     image[PROGRAM_HEADERS_AT..PROGRAM_HEADERS_AT + 8].copy_from_slice(&start.to_le_bytes());
     image[PROGRAM_HEADER_ENTRY_SIZE_AT..PROGRAM_HEADER_ENTRY_SIZE_AT + 2]
@@ -104,7 +109,12 @@ fn check_relocations(executable: &Executable, segments: &[Segment]) {
 }
 
 fn check(image: &[u8]) {
-    let Ok(executable) = Executable::parse(image, Machine::X86_64) else {
+    let machine = if image[MACHINE_AT] == Machine::X86_64 as u8 {
+        Machine::X86_64
+    } else {
+        Machine::Aarch64
+    };
+    let Ok(executable) = Executable::parse(image, machine) else {
         return;
     };
     let segments: Vec<Segment> = executable.segments().collect();
