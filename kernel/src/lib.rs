@@ -9,6 +9,7 @@ extern crate alloc;
 pub mod clock;
 pub mod cores;
 pub mod cpu_time;
+pub mod devicetree;
 mod late_dma;
 pub mod lock;
 mod lock_times;
