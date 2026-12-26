@@ -148,6 +148,24 @@ opt-level = 3
 [profile.dev.package.adkos-console]
 opt-level = 3
 
+[profile.dev.package.adkos-wire]
+opt-level = 3
+
+[profile.dev.package.adkos-protocols]
+opt-level = 3
+
+[profile.dev.package.adkos-serve]
+opt-level = 3
+
+[profile.dev.package.adkos-user]
+opt-level = 3
+
+[profile.dev.package.adkos-kernel]
+opt-level = 3
+
+[profile.dev.package.adkos-core]
+opt-level = 3
+
 [profile.release]
 panic = "abort"
 lto = true
