@@ -1,7 +1,8 @@
 //! How long the boot stages took and how memory is spent, from the
 //! kernel's own lines in a boot log. Of the lines programs wrote, which
-//! start with `adkos: process <id> says`, only `ping`'s round trip times are
-//! read, by the fixed process id the kernel's user-mode check gives `ping`.
+//! start with `adkos: process <id> says`, only these are read: `ping`'s and
+//! `pong`'s, by the fixed process ids the kernel's user-mode check gives them, and what a page of DMA memory cost a driver, by the process id the
+//! kernel says it started the driver as.
 //!
 //! Attack: none, formats values the system measured itself into the test-mode
 //! report
@@ -10,8 +11,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::{REPETITIONS, Spread, evidence};
+
 /// The keys of the timing section: the kernel's clock and stages, then
-/// what the kernel, `ping` and `selftest` measure with the CPU's cycle
+/// what the kernel, `ping`, a disk driver and `selftest` measure with the CPU's cycle
 /// counter.
 pub const TIMING_KEYS: &[&str] = &[
     "clock",
@@ -37,6 +40,8 @@ pub const TIMING_KEYS: &[&str] = &[
     "cycles-per-us",
     "syscall-ns",
     "unlock-ns",
+    "memory-map-ns",
+    "dma-map-cycles",
     "xhci-restart-ms",
     "xts-4k-ns",
     "ipc-rtt-ns",
@@ -164,6 +169,24 @@ pub fn round_trips(log: &str) -> Vec<(&'static str, String)> {
         line_after(log, PONG_ENTRIES).map(|entries| ("ipc-pong-entries", String::from(entries)));
     fields.extend(pong);
     fields
+}
+
+/// The spread of the cycles the kernel took to give a driver one page its
+/// device may use, as the first driver that timed it says; `none`
+/// when none did.
+#[must_use]
+pub fn dma_map(log: &str) -> (&'static str, String) {
+    let said = evidence::said(log, "dma ");
+    let spread = said.into_iter().find_map(|line| {
+        let cycles = word(line, "map-cycles=")?;
+        let mut cycles: Vec<u64> = cycles
+            .split(',')
+            .map(|taken| taken.parse().ok())
+            .collect::<Option<_>>()?;
+        (cycles.len() == REPETITIONS).then(|| Spread::of(&mut cycles))?
+    });
+    let shown = spread.map_or_else(|| String::from("none"), |spread| format!("{spread}"));
+    ("dma-map-cycles", shown)
 }
 
 /// In KiB: the usable memory, the part of it at or above 4 GiB, the memory

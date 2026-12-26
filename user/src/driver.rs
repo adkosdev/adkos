@@ -6,7 +6,7 @@
 
 use core::fmt;
 
-use crate::{ARCH, Error, Text, clock, log, sleep};
+use crate::{ARCH, Error, Text, clock, cycles, log, measure, sleep};
 
 /// What `selftest` sends on the reports channel to have `xhci` crash, so
 /// that the report shows the kernel starting it again. The driver serves
@@ -42,6 +42,10 @@ const STALE_FAULTS: usize = 16;
 /// `no`: a unit whose few fault records another device's faults fill drops
 /// this device's, so one attempt alone can miss it.
 const STRAY_ATTEMPTS: usize = 3;
+/// How many pages of DMA memory a driver takes to time one: each at a random
+/// address, so with up to three page tables of its own, which the smallest
+/// share of table memory still holds.
+const TIMED_TAKES: usize = measure::REPETITIONS;
 
 /// The step of a driver's start-up that failed, and the error it returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +208,43 @@ pub fn say_blocked_interrupt(console: u64, driver: &str, blocked: Blocked) {
     say(console, driver, "interrupt", blocked);
 }
 
+/// Ends the proof of a disk's `driver`, which stops after it: when the
+/// IOMMU blocked the stray DMA, first writes the cycles each `take` of a
+/// page of memory for the device needed, as
+/// `<driver> dma map-cycles=<cycles>,<cycles>,...`, and always what
+/// [`say_blocked`] does, which readers of the log wait for. How they spread
+/// is left to the report, to keep the drivers small.
+///
+/// `take` keeps the page, ten of them, and says whether it got one.
+pub fn say_disk_proof(console: u64, driver: &str, blocked: Blocked, take: impl FnMut() -> bool) {
+    if blocked == Blocked::Yes
+        && let Some(taken) = cost(take)
+    {
+        let mut line = Text::<256>::new();
+        line.add(format_args!("{driver} dma map-cycles="));
+        for (index, cycles) in taken.iter().enumerate() {
+            let comma = if index == 0 { "" } else { "," };
+            line.add(format_args!("{comma}{cycles}"));
+        }
+        log(console, line.as_bytes());
+    }
+    say_blocked(console, driver, blocked);
+}
+
+/// The cycles each of [`TIMED_TAKES`] calls of `take` needed; `None` without
+/// a cycle counter or once one is refused, the last tried.
+fn cost(mut take: impl FnMut() -> bool) -> Option<[u64; TIMED_TAKES]> {
+    let mut samples = [0; TIMED_TAKES];
+    for sample in &mut samples {
+        let start = cycles()?;
+        if !take() {
+            return None;
+        }
+        *sample = cycles()?.saturating_sub(start);
+    }
+    Some(samples)
+}
+
 fn say(console: u64, driver: &str, what: &str, blocked: Blocked) {
     let mut line = Text::<96>::new();
     let said = format_args!("{driver} iommu blocked-{what}={blocked}");
@@ -224,6 +265,24 @@ mod tests {
     fn names_the_step_and_the_error() {
         let failure = Err::<(), _>(Error::WouldBlock).step("reset").unwrap_err();
         assert_eq!(failure.to_string(), "failed at reset: WouldBlock");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "reads the CPU's cycle counter, which Miri cannot")]
+    fn a_page_is_timed_ten_times_or_until_refused() {
+        let timed = |most: usize| {
+            let mut asked = 0_usize;
+            let taken = cost(|| {
+                asked = asked.saturating_add(1);
+                asked <= most
+            });
+            (taken.is_some(), asked)
+        };
+        if cycles().is_some() {
+            assert_eq!(timed(3), (false, 4));
+            assert_eq!(timed(9), (false, 10));
+            assert_eq!(timed(10), (true, 10));
+        }
     }
 
     /// A device whose IOMMU logs, after each stray, the next of `logged`.

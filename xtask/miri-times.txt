@@ -93,6 +93,7 @@
 63 adkos-kernel random::tests::layout_words_never_repeat_with_or_without_cpu_generators
 135 adkos-kernel shares::tests::a_service_is_short_only_when_its_share_may_not_start_its_image
 154 adkos-kernel tests::a_closed_boot_leaves_every_disk_off_and_test_mode_serves_none
+141 adkos-kernel tests::a_long_test_that_fails_says_in_which_round_and_keeps_the_log_again
 56 adkos-kernel tests::a_message_table_on_another_device_registers_is_not_written
 40 adkos-kernel tests::controllers_past_the_last_usb_id_are_left_undriven
 87 adkos-kernel tests::each_xhci_serves_its_own_reports_channel

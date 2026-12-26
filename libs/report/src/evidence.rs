@@ -153,6 +153,16 @@ fn drivers(log: &str) -> Vec<(&str, String)> {
         .collect()
 }
 
+/// What the drivers the kernel started said after `topic`, in the order they
+/// started.
+pub(crate) fn said<'a>(log: &'a str, topic: &str) -> Vec<&'a str> {
+    drivers(log)
+        .iter()
+        .flat_map(|(_, said)| log.lines().filter_map(move |line| line.strip_prefix(said)))
+        .filter_map(|line| line.strip_prefix(topic))
+        .collect()
+}
+
 /// Each device driver's kind and process id, from the kernel's
 /// `adkos: driver <kind> for <address> process=<id>` lines.
 pub(crate) fn started(log: &str) -> impl Iterator<Item = (&str, &str)> {
