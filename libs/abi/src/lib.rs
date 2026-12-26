@@ -117,9 +117,9 @@ pub mod pressure {
 }
 
 /// The call queue, a page of 64-bit little-endian words: a header, the
-/// submissions, then the completions. Each index in the header counts up
-/// without end, its entry being the one at the index modulo [`queue::SLOTS`],
-/// and only one side ever writes it.
+/// submissions, then the completions. Each index in the header counts
+/// entries and wraps at 2^64; an entry lies at its index modulo
+/// [`queue::SLOTS`]. Only one side ever writes each index.
 pub mod queue {
     pub const SLOTS: u64 = 32;
     /// The words of the header. Those past the four indices are reserved and

@@ -298,8 +298,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   `exit` are taken this way: every other call is an entry in the process's
   submission queue, a page it names with `queue`, and `submit` runs up to 32
   entries in order and writes their results to the completion queue (the
-  kernel writes only the two indices of the page that are its own, so calls
-  can be added meanwhile, and refuses a header whose four reserved words are
+  kernel writes only the two indices of the page that are its own, and refuses a header whose four reserved words are
   not zero); each
   entry carries the call number and up to four arguments. Calls act on
   handles that carry rights: `write` (up to 4 KiB, to the console), `fill`

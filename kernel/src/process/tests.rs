@@ -717,6 +717,70 @@ fn the_kernel_writes_only_its_own_indices_of_the_queue() {
     assert_eq!(words(&user, QUEUE_AT), [7, 6, 6, 5]);
 }
 
+/// A queue of three calls numbered 0, 1 and 2, and what the kernel answers
+/// and leaves in its indices when `run` serves them.
+fn submit_three(
+    user: &mut User,
+    run: impl FnMut(&mut User, u64, [u64; 4]) -> Outcome,
+) -> (Outcome, [u64; 4]) {
+    let mut calls = CallQueue::default();
+    calls.enter(user, call::QUEUE, [QUEUE_AT, 0, 0, 0], |_, _, _| {
+        Outcome::Killed
+    });
+    let entries = (queue::SUBMISSIONS..).step_by(queue::ENTRY_WORDS);
+    for (number, entry) in (0..3).zip(entries) {
+        store(user, queue_address(entry), &[0, number, 0, 0, 0, 0]);
+    }
+    store_header(user, [3, 0, 0, 0]);
+    let outcome = calls.enter(user, call::SUBMIT, [0; 4], run);
+    (outcome, words(user, QUEUE_AT))
+}
+
+#[test]
+fn a_batch_cut_short_never_repeats_the_calls_it_ran() {
+    let mut user = User::default();
+    let blocked = submit_three(&mut user, |_, number, _| match number {
+        1 => Outcome::Block(9),
+        _ => Outcome::Return(0),
+    });
+    assert_eq!(blocked, (Outcome::Block(9), [3, 1, 1, 0]));
+    let yielded = submit_three(&mut user, |_, number, _| match number {
+        1 => Outcome::Yield,
+        _ => Outcome::Return(0),
+    });
+    assert_eq!(yielded, (Outcome::Yield, [3, 2, 2, 0]));
+    user.unreadable_from = Some(queue_address(
+        queue::SUBMISSIONS + queue::ENTRY_WORDS as u64,
+    ));
+    let bad = Outcome::Return(Error::BadAddress.code());
+    let unread = submit_three(&mut user, |_, _, _| Outcome::Return(0));
+    assert_eq!(unread, (bad, [3, 1, 1, 0]));
+}
+
+#[test]
+fn a_queue_that_takes_no_results_is_an_error() {
+    let bad = Outcome::Return(Error::BadAddress.code());
+    for (from, left) in [
+        (queue_address(queue::COMPLETIONS), [3, 0, 0, 0]),
+        (QUEUE_AT, [3, 0, 0, 0]),
+    ] {
+        let mut user = User::default();
+        let mut ran = 0;
+        let answer = submit_three(&mut user, |user, _, _| {
+            ran += 1;
+            user.unwritable_from = Some(from);
+            Outcome::Return(0)
+        });
+        assert_eq!((answer, ran), ((bad, left), 1));
+    }
+    let mut user = User::default();
+    let answer = submit_three(&mut user, |user, _, _| {
+        user.unwritable_from = Some(QUEUE_AT);
+        Outcome::Block(9)
+    });
+    assert_eq!(answer.0, bad);
+}
+
 #[test]
 fn a_queue_whose_reserved_words_are_not_zero_runs_nothing() {
     for reserved in 4..queue::HEADER_WORDS {

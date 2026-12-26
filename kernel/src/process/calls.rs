@@ -66,8 +66,8 @@ impl CallQueue {
     /// queue is full, or a call yields, blocks, ends the program or cannot be
     /// read or answered. Each call it goes on after has taken a slot of the
     /// completion queue, so no header can make it run more than
-    /// [`queue::SLOTS`] calls. It writes only its own two indices, so the
-    /// program can submit more calls meanwhile.
+    /// [`queue::SLOTS`] calls. It writes only its own two indices, and
+    /// never undoes what the program wrote to the others.
     fn submit<U: UserAccess>(
         self,
         user: &mut U,
