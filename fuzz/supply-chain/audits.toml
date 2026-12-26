@@ -14,28 +14,6 @@ every length 0..5000 at offsets 0..63, in seven builds (baseline, SSE, AVX2, AVX
 std detection, debug assertions): identical.
 """
 
-[[audits.zerocopy]]
-who = "adkos maintainers"
-criteria = "safe-to-deploy"
-delta = "0.8.27 -> 0.8.28"
-notes = """
-Reviewed by a separate Claude agent. Read the full diff and checked it against the unpacked
-sources; build.rs is unchanged. The only new unsafe is the existing simd unsafe_impl! list
-extended to aarch64 uint16x4x2_t/x3_t/x4_t (repr(C) tuples of uint16x4_t, no padding, every
-bit pattern valid), behind the simd feature, as for uint8x8xN_t. Otherwise hand-written
-Clone/PartialEq/Eq for the error types, lint attributes, comments and test output.
-"""
-
-[[audits.zerocopy-derive]]
-who = "adkos maintainers"
-criteria = "safe-to-deploy"
-delta = "0.8.27 -> 0.8.28"
-notes = """
-Reviewed by a separate Claude agent. No change under src/, so the generated code is the same
-as 0.8.27; only Cargo.toml (quote 1.0.40 at least, pinned dev-dependencies), one test and
-regenerated test output.
-"""
-
 [[audits.zeroize]]
 who = "adkos maintainers"
 criteria = "safe-to-deploy"
@@ -83,18 +61,6 @@ criteria = "safe-to-deploy"
 user-id = 209038 # Daniel McCarney (cpu)
 start = "2023-01-09"
 end = "2027-12-22"
-
-[[trusted.thiserror]]
-criteria = "safe-to-deploy"
-user-id = 3618 # David Tolnay (dtolnay)
-start = "2019-10-09"
-end = "2027-12-26"
-
-[[trusted.thiserror-impl]]
-criteria = "safe-to-deploy"
-user-id = 3618 # David Tolnay (dtolnay)
-start = "2019-10-09"
-end = "2027-12-26"
 
 [[trusted.wasi]]
 criteria = "safe-to-deploy"
