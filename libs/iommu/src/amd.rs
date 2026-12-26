@@ -25,6 +25,9 @@ const COMMAND_HEAD: u32 = 0x2000;
 const COMMAND_TAIL: u32 = 0x2008;
 const EVENT_HEAD: u32 = 0x2010;
 const EVENT_TAIL: u32 = 0x2018;
+const STATUS: u32 = 0x2020;
+/// `EventLogRun` and `CmdBufRun`: the unit still uses its event log or its command buffer.
+const RINGS_RUNNING: u64 = 1 << 3 | 1 << 4;
 const ENABLE: u64 = 1;
 /// `IASup`: the unit takes `INVALIDATE_IOMMU_ALL`.
 const INVALIDATE_ALL: u64 = 1 << 6;
@@ -61,12 +64,17 @@ pub struct AmdIommu {
     domains: Vec<Domain>,
     interrupts: Option<Vec<(u16, u64)>>,
     enabled: bool,
-    /// The unit was turned on but has not yet dropped what it cached before.
+    /// The unit holds this driver's device table but has not yet dropped what it cached before.
     stale: bool,
 }
 
 /// The bytes of registers this driver keeps for a unit, in whole pages.
 pub const REGISTER_BYTES: u64 = 0x4000;
+
+/// Whether the unit translates, through anyone's tables.
+pub fn translating(hardware: &mut impl Hardware) -> bool {
+    hardware.read(CONTROL, true) & ENABLE != 0
+}
 
 impl AmdIommu {
     pub fn new(hardware: &mut impl Hardware) -> Result<Self, Error> {
@@ -92,10 +100,9 @@ impl AmdIommu {
 
     /// Takes over a unit that already runs with a device table, command buffer and event log of
     /// this driver's sizes, all in memory `kept` says nothing else will reuse (the tables the
-    /// loader built), so that the unit never has to be turned off to change them. `None` leaves
-    /// the unit as it was, for [`AmdIommu::new`].
+    /// loader built), which saves building others. [`AmdIommu::enable`] still has it drop what it
+    /// cached before the loader. `None` leaves the unit as it was, for [`AmdIommu::new`].
     pub fn adopt(hardware: &mut impl Hardware, kept: impl Fn(u64, u64) -> bool) -> Option<Self> {
-        let running = hardware.read(CONTROL, true) & ENABLE != 0;
         let devices = hardware.read(DEVICE_TABLE, true);
         let commands = hardware.read(COMMAND_BUFFER, true);
         let events = hardware.read(EVENT_LOG, true);
@@ -106,7 +113,7 @@ impl AmdIommu {
         let owned = kept(devices, u64::from(DEVICE_PAGES).saturating_mul(PAGE))
             && kept(commands, PAGE)
             && kept(events, PAGE);
-        if !(running && sized && owned) {
+        if !(translating(hardware) && sized && owned) {
             return None;
         }
         Some(Self {
@@ -120,7 +127,7 @@ impl AmdIommu {
             domains: Vec::new(),
             interrupts: None,
             enabled: true,
-            stale: false,
+            stale: true,
         })
     }
 
@@ -134,7 +141,7 @@ impl AmdIommu {
     /// dropping them, and `Ok` means they are gone.
     pub fn enable(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
         if !self.enabled {
-            self.turn_on(hardware);
+            self.take_over(hardware)?;
         }
         if self.stale {
             self.invalidate_every_device(hardware)?;
@@ -146,24 +153,24 @@ impl AmdIommu {
         Ok(())
     }
 
-    fn turn_on(&mut self, hardware: &mut impl Hardware) {
-        hardware.write(CONTROL, 0, true);
-        hardware.write(
-            DEVICE_TABLE,
-            with_table_pages(self.devices, u64::from(DEVICE_PAGES)),
-            true,
-        );
+    /// Gives the unit this driver's tables and turns it on. A unit that already translates never
+    /// stops: its device table is swapped in one write, before its rings, which may only change
+    /// once the unit no longer uses them.
+    fn take_over(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
+        let translation = hardware.read(CONTROL, true) & ENABLE;
+        let table = with_table_pages(self.devices, u64::from(DEVICE_PAGES));
+        hardware.write(DEVICE_TABLE, table, true);
+        hardware.write(CONTROL, translation | COHERENT, true);
+        hardware.write(EXCLUSION_BASE, 0, true);
+        hardware.write(EXCLUSION_LIMIT, 0, true);
+        self.stale = true;
+        if !(0..SPINS).any(|_| hardware.read(STATUS, true) & RINGS_RUNNING == 0) {
+            return Err(Error::Timeout);
+        }
         hardware.write(COMMAND_BUFFER, with_ring_length(self.commands), true);
         hardware.write(EVENT_LOG, with_ring_length(self.events), true);
-        for register in [
-            EXCLUSION_BASE,
-            EXCLUSION_LIMIT,
-            COMMAND_HEAD,
-            COMMAND_TAIL,
-            EVENT_HEAD,
-            EVENT_TAIL,
-        ] {
-            hardware.write(register, 0, true);
+        for pointer in [COMMAND_HEAD, COMMAND_TAIL, EVENT_HEAD, EVENT_TAIL] {
+            hardware.write(pointer, 0, true);
         }
         self.command_tail = 0;
         self.event_head = 0;
@@ -173,12 +180,11 @@ impl AmdIommu {
             true,
         );
         self.enabled = true;
-        self.stale = true;
+        Ok(())
     }
 
-    /// Drops every device table entry the unit cached, since turning it off and giving it a new
-    /// table does not: an entry the firmware left could otherwise keep translating into memory the
-    /// kernel reuses.
+    /// Drops every device table entry the unit cached, since giving it a new table does not:
+    /// an entry the firmware left could otherwise keep translating into memory the kernel reuses.
     fn invalidate_every_device(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
         if hardware.read(EXTENDED_FEATURES, true) & INVALIDATE_ALL != 0 {
             return self.submit(hardware, &[command::invalidate_all()]);
@@ -202,8 +208,8 @@ impl AmdIommu {
         destination < 0xff
     }
 
-    /// Blocks every device's interrupts until [`AmdIommu::remap`] remaps them; on failure a unit
-    /// that already ran stays on, blocking DMA.
+    /// Blocks every device's interrupts until [`AmdIommu::remap`] remaps them. On failure the unit
+    /// goes on blocking their DMA; one that already did not answer never blocks their interrupts.
     pub fn start_remapping(
         &mut self,
         hardware: &mut impl Hardware,
@@ -215,18 +221,10 @@ impl AmdIommu {
         if !Self::can_remap(destination) {
             return Err(Error::Unsupported);
         }
+        self.enable(hardware)?;
         self.check_interrupts(hardware, device::INTERRUPTS_BLOCKED);
-        let running = self.enabled;
-        let started = if running {
-            self.invalidate_every_device(hardware)
-        } else {
-            self.enable(hardware)
-        };
-        if let Err(error) = started {
-            if !running {
-                hardware.write(CONTROL, 0, true);
-                self.enabled = false;
-            }
+        self.stale = true;
+        if let Err(error) = self.enable(hardware) {
             self.check_interrupts(hardware, 0);
             return Err(error);
         }
@@ -406,10 +404,15 @@ impl AmdIommu {
     }
 
     /// Queues `commands` and a completion wait, once the unit has read every earlier command (an
-    /// adopted unit may still hold some) so that none is overwritten, and waits for it.
+    /// adopted unit may still hold some) so that none is overwritten, and waits for it. A unit
+    /// that does not hold this driver's tables yet has nothing of them cached to drop.
     fn submit(&mut self, hardware: &mut impl Hardware, commands: &[[u64; 2]]) -> Result<(), Error> {
         if !self.enabled {
-            return Ok(());
+            return if self.stale {
+                Err(Error::Timeout)
+            } else {
+                Ok(())
+            };
         }
         if !(0..SPINS).any(|_| ring_offset(hardware.read(COMMAND_HEAD, true)) == self.command_tail)
         {

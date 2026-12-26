@@ -161,7 +161,7 @@ pub fn start_iommus(
 }
 
 /// Starts an AMD-Vi unit: the one the loader left running is taken over with the tables it built
-/// in kernel memory, so it is never turned off; any other gets new tables.
+/// in kernel memory; any other gets new tables.
 fn start_amd_vi(scope: &AmdUnit<'_>, memory: &[MemoryRegion]) -> bool {
     let (mut ranges, mut io_apics) = (Vec::new(), Vec::new());
     scope.devices(
@@ -183,9 +183,8 @@ fn start_amd_vi(scope: &AmdUnit<'_>, memory: &[MemoryRegion]) -> bool {
     let kept = |start: u64, len: u64| covers(&kernel, &(start..start.saturating_add(len)));
     let place = (scope.segment, scope.base, amd::REGISTER_BYTES);
     iommu::add_unit(memory, place, serves, |unit| {
-        let adopted = AmdIommu::adopt(unit, kept);
-        let found_translating = adopted.is_some();
-        let iommu = adopted.or_else(|| AmdIommu::new(unit).ok())?;
+        let found_translating = amd::translating(unit);
+        let iommu = AmdIommu::adopt(unit, kept).or_else(|| AmdIommu::new(unit).ok())?;
         let kind = Kind::Amd(iommu);
         Some((Engine { kind, io_apics }, found_translating))
     })
