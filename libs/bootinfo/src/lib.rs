@@ -11,7 +11,7 @@ use core::ops::Range;
 use adkos_bytes::{Fields, be, le};
 
 pub const MAGIC: u64 = le::u64(*b"adkosBI\0");
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -35,6 +35,8 @@ const COUNTER_VERSION: u32 = 13;
 const ROOT_BUSES_VERSION: u32 = 14;
 /// The first version with [`BootInfo::random`].
 const RANDOM_VERSION: u32 = 15;
+/// The first version with [`BootInfo::devicetree`].
+const DEVICETREE_VERSION: u32 = 16;
 /// [`BootInfo::mode`] of a machine installed with every device behind an
 /// IOMMU.
 pub const STRICT: u32 = 0;
@@ -49,12 +51,41 @@ pub const MAX_EVENT_LOG: usize = 1 << 20;
 /// The largest loader the kernel accepts: a staged payload's limit
 /// (`adkos_secure_boot::staging`).
 pub const MAX_LOADER: usize = 2 << 20;
+/// The largest Devicetree blob the loader copies and the kernel accepts;
+/// a machine's blob is usually well under 256 KiB.
+pub const MAX_DEVICETREE: usize = 2 << 20;
+/// The magic number a flattened Devicetree blob starts with, big-endian.
+const DEVICETREE_MAGIC: u32 = 0xd00d_feed;
+/// The size of a flattened Devicetree header, version 17.
+const DEVICETREE_HEADER: usize = 40;
+
+/// The size a flattened Devicetree blob gives in the first 8 bytes of its
+/// header, or `None` when they do not start one, or the size is below a
+/// header's or above [`MAX_DEVICETREE`].
+#[must_use]
+pub fn devicetree_size(header: [u8; 8]) -> Option<usize> {
+    let [m0, m1, m2, m3, s0, s1, s2, s3] = header;
+    let size = usize::try_from(be::u32([s0, s1, s2, s3])).ok()?;
+    (be::u32([m0, m1, m2, m3]) == DEVICETREE_MAGIC
+        && (DEVICETREE_HEADER..=MAX_DEVICETREE).contains(&size))
+    .then_some(size)
+}
 /// The most digests one event log entry carries: one for each algorithm
 /// [`digest_size`] knows.
 const MAX_DIGESTS: usize = 5;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
 pub const PHYSICAL_WINDOW_AREA: u64 = 1 << 46;
+
+/// Where the firmware describes the machine's hardware.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Description {
+    /// The ACPI root system description pointer.
+    Acpi(u64),
+    /// The loader's copy of a flattened Devicetree blob, by its virtual
+    /// address in the physical memory window.
+    Devicetree(Span),
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +135,9 @@ pub struct BootInfo {
     /// when neither gave any; the kernel erases them once used. See
     /// [`Self::random`].
     pub random: [u8; 32],
+    /// A copy of the flattened Devicetree blob the firmware lists; empty
+    /// without one. See [`Self::description`].
+    pub devicetree: Span,
 }
 
 impl BootInfo {
@@ -139,6 +173,7 @@ impl BootInfo {
             counter_hz: 0,
             root_buses: Buses::EMPTY,
             random: [0; 32],
+            devicetree: Span { address: 0, len: 0 },
         }
     }
 
@@ -235,6 +270,23 @@ impl BootInfo {
     #[must_use]
     pub fn random(&self) -> Option<&[u8; 32]> {
         (self.version >= RANDOM_VERSION && self.random != [0; 32]).then_some(&self.random)
+    }
+
+    /// Where the firmware describes the machine: its ACPI tables when it
+    /// lists them, which take precedence, else its Devicetree blob. adkos
+    /// keeps no description of its own for any machine.
+    #[must_use]
+    pub fn description(&self) -> Option<Description> {
+        if self.acpi_rsdp != 0 {
+            Some(Description::Acpi(self.acpi_rsdp))
+        } else if self.version >= DEVICETREE_VERSION
+            && self.devicetree.len != 0
+            && self.devicetree.len <= MAX_DEVICETREE as u64
+        {
+            Some(Description::Devicetree(self.devicetree))
+        } else {
+            None
+        }
     }
 
     #[must_use]
@@ -1565,6 +1617,60 @@ mod tests {
         assert_eq!(info.event_log(), Some(info.event_log));
         info.event_log.len = u64::MAX;
         assert_eq!(info.event_log(), None);
+    }
+
+    #[test]
+    fn acpi_tables_take_precedence_over_a_devicetree_from_a_loader_that_lists_one() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!(info.description(), None);
+        let blob = Span {
+            address: 0x4000_0000,
+            len: MAX_DEVICETREE as u64,
+        };
+        info.devicetree = blob;
+        info.version = DEVICETREE_VERSION;
+        assert_eq!(info.description(), Some(Description::Devicetree(blob)));
+        info.devicetree.len += 1;
+        assert_eq!(info.description(), None);
+        info.devicetree = blob;
+        info.version = DEVICETREE_VERSION - 1;
+        assert_eq!(info.description(), None);
+        info.acpi_rsdp = 0xe_0000;
+        assert_eq!(info.description(), Some(Description::Acpi(0xe_0000)));
+        info.version = DEVICETREE_VERSION;
+        assert_eq!(info.description(), Some(Description::Acpi(0xe_0000)));
+    }
+
+    #[test]
+    fn only_a_devicetree_header_with_a_size_in_bounds_gives_its_size() {
+        let header = |magic: u32, size: u32| {
+            let [m0, m1, m2, m3] = magic.to_be_bytes();
+            let [s0, s1, s2, s3] = size.to_be_bytes();
+            [m0, m1, m2, m3, s0, s1, s2, s3]
+        };
+        let max = u32::try_from(MAX_DEVICETREE).unwrap();
+        assert_eq!(devicetree_size(header(0xd00d_feed, 40)), Some(40));
+        assert_eq!(
+            devicetree_size(header(0xd00d_feed, max)),
+            Some(MAX_DEVICETREE)
+        );
+        for (magic, size) in [
+            (0xd00d_feed, 39),
+            (0xd00d_feed, max + 1),
+            (0xd00d_feed, u32::MAX),
+            (0xedfe_0dd0, 40),
+            (0, 0),
+        ] {
+            assert_eq!(devicetree_size(header(magic, size)), None);
+        }
     }
 
     #[test]

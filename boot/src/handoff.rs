@@ -14,6 +14,7 @@ use crate::uefi::{
 };
 use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
 use crate::{BootError, Kernel, Verified};
+use adkos_acpi::PhysicalMemory;
 
 const GIB: u64 = 1 << 30;
 const GIB_STEP: usize = 1 << 30;
@@ -52,6 +53,7 @@ pub struct Handoff {
     counter_hz: u64,
     root_buses: Buses,
     random: [u8; 32],
+    devicetree: Span,
     takeover: Takeover,
     pci: Config,
     kept: &'static [Kept],
@@ -162,6 +164,7 @@ pub fn prepare(
         counter_hz: crate::clock::counter_hz(firmware),
         root_buses: firmware.root_buses().unwrap_or(Buses::EMPTY),
         random: random(firmware),
+        devicetree: copy_devicetree(firmware, offset)?,
         takeover,
         pci,
         kept,
@@ -213,6 +216,22 @@ fn copy_event_log(firmware: &Firmware, offset: u64) -> Result<Span, Status> {
     };
     let copy = firmware.allocate_array(log.len(), 0u8)?;
     copy.copy_from_slice(log);
+    Ok(span(offset, copy))
+}
+
+/// A copy of the firmware's Devicetree blob in memory the kernel keeps, since
+/// firmware does not always place it where the kernel would not reuse it.
+fn copy_devicetree(firmware: &Firmware, offset: u64) -> Result<Span, Status> {
+    let address = firmware.devicetree();
+    let blob = Tables
+        .read(address, 8)
+        .and_then(|header| adkos_bootinfo::devicetree_size(header.try_into().ok()?))
+        .and_then(|size| Tables.read(address, size));
+    let Some(blob) = blob else {
+        return Ok(Span::default());
+    };
+    let copy = firmware.allocate_array(blob.len(), 0u8)?;
+    copy.copy_from_slice(blob);
     Ok(span(offset, copy))
 }
 
@@ -395,6 +414,7 @@ impl Handoff {
             counter_hz,
             root_buses,
             random,
+            devicetree,
             takeover,
             pci,
             kept,
@@ -433,6 +453,7 @@ impl Handoff {
         info.counter_hz = counter_hz;
         info.root_buses = root_buses;
         info.random = random;
+        info.devicetree = devicetree;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }

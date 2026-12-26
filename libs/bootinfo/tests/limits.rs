@@ -1,11 +1,15 @@
-//! The boot information's limits, [`MAX_EVENT_LOG`] and [`MAX_LOADER`],
+//! The boot information's limits, [`MAX_EVENT_LOG`], [`MAX_LOADER`] and
+//! [`MAX_DEVICETREE`],
 //! driven to the limit, ten times over it and to absurd values. The event
 //! log comes from firmware memory and the spans from the loader, so their
 //! sizes are whatever those wrote.
 
 use std::cell::Cell;
 
-use adkos_bootinfo::{BootInfo, Display, MAX_EVENT_LOG, MAX_LOADER, Span, digest_size, event_size};
+use adkos_bootinfo::{
+    BootInfo, Description, Display, MAX_DEVICETREE, MAX_EVENT_LOG, MAX_LOADER, Span,
+    devicetree_size, digest_size, event_size,
+};
 
 /// Where an event log entry's data size lies when it has no digests: after
 /// its PCR index, its event type and its digest count, each a `u32`.
@@ -123,4 +127,29 @@ fn a_loader_span_beyond_max_loader_is_not_handed_over() {
     }
     info.loader = at_limit;
     assert_eq!(info.loader(), Some(at_limit));
+}
+
+#[test]
+fn a_devicetree_beyond_max_devicetree_is_neither_copied_nor_handed_over() {
+    let header = |size: u64| {
+        let size = u32::try_from(size).unwrap_or(u32::MAX).to_be_bytes();
+        let [m0, m1, m2, m3] = 0xd00d_feed_u32.to_be_bytes();
+        [m0, m1, m2, m3, size[0], size[1], size[2], size[3]]
+    };
+    let mut info = info();
+    let limit = u64::try_from(MAX_DEVICETREE).unwrap();
+    let at_limit = Span {
+        address: 0x1000,
+        len: limit,
+    };
+    assert_eq!(devicetree_size(header(limit)), Some(MAX_DEVICETREE));
+    info.devicetree = at_limit;
+    assert_eq!(info.description(), Some(Description::Devicetree(at_limit)));
+    for len in [limit.saturating_add(1), limit.saturating_mul(10), u64::MAX] {
+        assert_eq!(devicetree_size(header(len)), None, "length {len}");
+        info.devicetree = Span { len, ..at_limit };
+        assert_eq!(info.description(), None, "length {len}");
+    }
+    info.devicetree = at_limit;
+    assert_eq!(info.description(), Some(Description::Devicetree(at_limit)));
 }
