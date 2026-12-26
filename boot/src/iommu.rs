@@ -27,7 +27,6 @@ use adkos_pci::registers;
 use crate::arch;
 use crate::pci::{Config, memory_ranges};
 use crate::uefi::{Firmware, MemoryType, PAGE, PAGE_SIZE};
-use crate::x86_64;
 
 const DISPLAY_CLASS: u32 = 0x03;
 const CLASS: u8 = 0x08;
@@ -303,7 +302,7 @@ impl Hardware for Unit<'_> {
 
     fn flush(&mut self, frame: u64) {
         for line in (0..PAGE_SIZE).step_by(CACHE_LINE) {
-            x86_64::flush_line((frame as usize).saturating_add(line));
+            arch::flush_line((frame as usize).saturating_add(line));
         }
     }
 

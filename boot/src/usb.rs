@@ -23,9 +23,9 @@ use adkos_pci::registers::{
 };
 use adkos_pci::{Placement, Space};
 
+use crate::arch;
 use crate::pci::Config;
 use crate::uefi::{MemoryMap, MemoryType, PAGE};
-use crate::x86_64;
 
 const COMMAND: u8 = 0x04;
 const CLASS: u8 = 0x08;
@@ -62,7 +62,7 @@ pub fn take_from_firmware(map: &MemoryMap, pci: &Config) {
         let Some(base) = first_memory_bar(pci, source) else {
             continue;
         };
-        let limit = x86_64::physical_limit();
+        let limit = arch::physical_limit();
         let registers = Registers {
             base,
             map,
