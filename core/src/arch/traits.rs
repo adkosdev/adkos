@@ -508,19 +508,13 @@ pub trait Chipset {
     /// interrupt. The kernel calls it only while it boots.
     fn route_legacy_line(line: u8, owner: u32) -> Option<u32>;
 
-    /// Reads `width` bytes from I/O port `port`.
-    ///
-    /// # Safety
-    ///
-    /// `width` is 1, 2 or 4, and the ports from `port` for `width` bytes lie
-    /// in a ports handle the kernel granted to a process; the kernel grants
-    /// none on a machine whose firmware names no port-based device.
-    unsafe fn read_port(port: u16, width: u8) -> u32;
+    /// Reads `width` bytes, 1, 2 or 4, from I/O port `port`. The kernel
+    /// calls it only for ports in a ports handle it granted to a process,
+    /// and grants none on a machine whose firmware names no port-based
+    /// device.
+    fn read_port(port: u16, width: u8) -> u32;
 
-    /// Writes the low `width` bytes of `value` to I/O port `port`.
-    ///
-    /// # Safety
-    ///
-    /// As for [`Chipset::read_port`].
-    unsafe fn write_port(port: u16, value: u32, width: u8);
+    /// Writes the low `width` bytes, 1, 2 or 4, of `value` to I/O port
+    /// `port`, under the same rule as [`Chipset::read_port`].
+    fn write_port(port: u16, value: u32, width: u8);
 }

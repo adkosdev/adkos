@@ -26,11 +26,11 @@ impl Chipset for Arch {
         ioapic::route_legacy(line, owner).map(u32::from)
     }
 
-    unsafe fn read_port(port: u16, width: u8) -> u32 {
+    fn read_port(port: u16, width: u8) -> u32 {
         super::port_in(port, width)
     }
 
-    unsafe fn write_port(port: u16, value: u32, width: u8) {
+    fn write_port(port: u16, value: u32, width: u8) {
         super::port_out(port, value, width);
     }
 }
