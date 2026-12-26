@@ -587,7 +587,7 @@ pub fn run_one(profile: Profile, name: &str) -> Result {
         .ok_or_else(|| format!("no scenario is called {name}"))?;
     let result = build::system(profile, shipped.is_none())
         .and_then(|esp| prepare(&esp, name))
-        .and_then(|copy| check(&copy));
+        .and_then(|copy| timed(name, || check(&copy)));
     report(&[(name, result)])
 }
 
@@ -699,9 +699,39 @@ fn runs_no_dma_probe(esp: &Path) -> Result {
 /// every scenario needs room for the failed ones only.
 fn run_and_forget(esp: &Path, name: &str, check: Check) -> Result {
     let copy = prepare(esp, name)?;
-    let result = check(&copy);
+    let result = timed(name, || check(&copy));
     if result.is_ok() {
         forget(&copy, name).map_err(|error| format!("removing {}: {error}", copy.display()))?;
+    }
+    result
+}
+
+/// The least time left that is no cause for concern: a scenario below it
+/// needs no more than a machine half again as slow to run out of time.
+const NEAR_LIMIT: Duration = Duration::from_secs(30);
+
+/// Runs `check` and prints how long scenario `name` took and the least time
+/// a wait of its machines had left, with a warning on the run's page in CI
+/// below [`NEAR_LIMIT`]: a scenario that grows towards its time limit shows
+/// before it runs into it.
+fn timed(name: &str, check: impl FnOnce() -> Result) -> Result {
+    let started = Instant::now();
+    let _ = qemu::take_least_left();
+    let result = check();
+    let took = started.elapsed().as_secs();
+    match qemu::take_least_left() {
+        Some(left) => {
+            println!(
+                "time scenario {name} s={took} least-left-s={}",
+                left.as_secs()
+            );
+            if left < NEAR_LIMIT {
+                println!(
+                    "::warning::scenario {name} came near its time limit: make it do less, not wait longer"
+                );
+            }
+        }
+        None => println!("time scenario {name} s={took} least-left-s=none"),
     }
     result
 }

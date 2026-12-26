@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write as _};
@@ -38,6 +39,25 @@ const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
+
+thread_local! {
+    /// The least time an [`Session::expect`] on this thread had left, since
+    /// [`take_least_left`].
+    static LEAST_LEFT: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// The least time an [`Session::expect`] on this thread had left when its
+/// line came, zero if it ran out, since the last call: how near its scenario
+/// was to its time limit. The time [`Session::hold_for_firmware`] adds counts
+/// as part of the limit.
+pub fn take_least_left() -> Option<Duration> {
+    LEAST_LEFT.take()
+}
+
+fn note_left(left: Duration) {
+    LEAST_LEFT.set(Some(LEAST_LEFT.get().map_or(left, |least| least.min(left))));
+}
+
 /// How often QEMU resets the first CPU as it starts.
 const RESETS_AT_START: usize = 2;
 /// How often a reset is looked for in QEMU's log of CPU resets.
@@ -1229,11 +1249,13 @@ impl Session {
                     }
                     self.transcript.push(line.clone());
                     if line.contains(pattern) {
+                        note_left(self.deadline.saturating_duration_since(Instant::now()));
                         return Ok(line);
                     }
                 }
                 Err(RecvTimeoutError::Timeout) if self.hold_for_firmware() => {}
                 Err(RecvTimeoutError::Timeout) => {
+                    note_left(Duration::ZERO);
                     let state = self.state();
                     return Err(self.failure(pattern, &format!("timed out ({state})")));
                 }
@@ -1996,6 +2018,41 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    /// Of two waits whose line comes, the nearer to its limit counts, and one
+    /// that runs out had no time left, however much an earlier one had.
+    #[test]
+    fn a_wait_that_runs_out_had_no_time_left() -> Result {
+        let (sender, lines) = mpsc::channel();
+        let mut session = Session {
+            child: Command::new("true").spawn()?,
+            input: None,
+            marks: Arc::new(Mutex::new(None)),
+            marked: 0,
+            monitor: env::temp_dir().join("adkos-no-such.monitor"),
+            lines,
+            transcript: Vec::new(),
+            deadline: Instant::now() + BOOT_TIMEOUT,
+            tpm: None,
+            variables: PathBuf::new(),
+            firmware: None,
+        };
+        for limit in [BOOT_TIMEOUT / 2, BOOT_TIMEOUT] {
+            session.deadline = Instant::now() + limit;
+            sender.send("ready".to_owned())?;
+            session.expect("ready")?;
+        }
+        let left = take_least_left().ok_or("no wait was noted")?;
+        assert!(left > Duration::ZERO && left <= BOOT_TIMEOUT / 2);
+
+        sender.send("ready".to_owned())?;
+        session.expect("ready")?;
+        session.deadline = Instant::now();
+        assert!(session.expect("never").is_err());
+        assert_eq!(take_least_left(), Some(Duration::ZERO));
+        assert_eq!(take_least_left(), None);
+        Ok(())
+    }
 
     #[test]
     fn reads_the_first_allowed_core() {
