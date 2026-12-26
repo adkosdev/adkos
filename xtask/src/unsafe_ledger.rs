@@ -103,7 +103,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     (
         "core/src/arch/x86_64/interrupts.rs",
-        8,
+        5,
         "scenario null_dereference_faults",
     ),
     (

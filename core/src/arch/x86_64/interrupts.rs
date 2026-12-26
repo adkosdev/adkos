@@ -125,16 +125,6 @@ global_asm!(
     "ud2",
 );
 
-/// Raises an NMI as if it landed on the first instruction of an entry from
-/// user mode: in the kernel, but still on the root of user mode, if there is
-/// one, and on a stack the program chose.
-pub(super) fn nmi_in_entry() -> ! {
-    let user_root = super::isolation::template();
-    super::trampoline::set_entry_roots(super::root_table(), user_root);
-    // SAFETY: the template maps this code and the fault stack, and the stub of the NMI, which reads neither the stack pointer nor the memory it names, loads the kernel root again.
-    unsafe { adkos_nmi_in_entry(user_root) }
-}
-
 global_asm!(
     ".macro take register",
     "pop \\register",
@@ -195,10 +185,10 @@ unsafe extern "C" {
     static adkos_timer_stub: u8;
     static adkos_spurious_stub: u8;
     static adkos_device_stubs: u8;
-}
-
-unsafe extern "sysv64" {
-    fn adkos_nmi_in_entry(user_root: u64) -> !;
+    /// Raises an NMI as if it landed on the first instruction of an entry
+    /// from user mode: in the kernel, but still on the root of user mode, if
+    /// there is one, and on a stack the program chose.
+    pub(super) fn adkos_nmi_in_entry(user_root: u64) -> !;
 }
 
 pub const TIMER_VECTOR: u8 = 32;
