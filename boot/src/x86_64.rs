@@ -11,10 +11,10 @@ use adkos_elf::Machine;
 use crate::paging::Access;
 use crate::uefi::{PAGE_SIZE, Status};
 
-/// Where the firmware finds the loader on x86-64: the removable-media path.
 /// The machine whose kernels this loader runs.
 pub const MACHINE: Machine = Machine::X86_64;
 
+/// Where the firmware finds the loader on x86-64: the removable-media path.
 pub const LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 
 /// The pages where OVMF, the firmware of virtual machines, looks at every

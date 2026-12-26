@@ -363,6 +363,9 @@ fn map_kernel(
 ) -> Result<(), Status> {
     let protected = kernel.executable.read_only_after_relocation();
     for segment in kernel.executable.segments() {
+        if segment.executable && segment.writable {
+            return Err(Status::LOAD_ERROR);
+        }
         let first = segment.address & !(PAGE - 1);
         for page in (first..segment.end()).step_by(PAGE_SIZE) {
             let read_only = protected.is_some_and(|(start, end)| start <= page && page < end);
