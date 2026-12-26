@@ -205,10 +205,7 @@ impl<L: Locks> System<L> {
                 .unwrap_or(true),
             Object::Interrupt { number } => call.user.interrupted(number),
             Object::Process { id } => self.exit(id).is_none_or(|exit| exit.report.is_some()),
-            Object::Pressure { id, serial } => {
-                let free = call.user.stats().available;
-                self.raised(call.id, (id, serial), free)
-            }
+            Object::Pressure { id, serial } => self.raised(call.id, (id, serial)),
             _ => false,
         }
     }
@@ -285,8 +282,7 @@ impl<L: Locks> System<L> {
         let (id, end) = match self.check(call, handle, Rights::READ, "receive")? {
             (Object::Channel { id, end }, _) => (id, end),
             (Object::Pressure { id, serial }, _) => {
-                let free = call.user.stats().available;
-                let level = self.level((id, serial), free).ok_or(Error::PeerClosed)?;
+                let level = self.level((id, serial)).ok_or(Error::PeerClosed)?;
                 if capacity < 8
                     || !call.user.write(address, &level.to_le_bytes())
                     || !call.user.write(received, &NO_HANDLE.to_le_bytes())

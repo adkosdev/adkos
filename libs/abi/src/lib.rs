@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 27;
+pub const VERSION: u64 = 28;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
@@ -107,12 +107,13 @@ pub mod call {
     }
 }
 
-/// Memory pressure levels, read from a pressure handle.
+/// Memory pressure levels, read from a pressure handle. They follow only the
+/// process's own use, never the free memory of the system.
 pub mod pressure {
     pub const NONE: u64 = 0;
-    /// The process used three quarters of its budget, or free memory is below four times the kernel reserve.
+    /// The process used three quarters of its budget or of its page tables.
     pub const LOW: u64 = 1;
-    /// The process used fifteen sixteenths of its budget, or free memory is below twice the kernel reserve.
+    /// The process used fifteen sixteenths of its budget or of its page tables.
     pub const CRITICAL: u64 = 2;
 }
 

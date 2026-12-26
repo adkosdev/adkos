@@ -319,7 +319,7 @@ impl<L: Locks> System<L> {
             return Err(Error::NoMemory);
         }
         process.used = used;
-        self.wake_pressure(free.saturating_sub(pages));
+        self.wake_pressure();
         Ok(())
     }
 
@@ -345,38 +345,35 @@ impl<L: Locks> System<L> {
             .ok_or(Error::NoMemory)
     }
 
-    pub(super) fn level(&self, (id, serial): (u32, u64), free: u64) -> Option<u64> {
+    pub(super) fn level(&self, (id, serial): (u32, u64)) -> Option<u64> {
         let process = self
             .processes
             .get(id)
             .filter(|process| process.serial == serial)?;
         let tables = process.table_budget.saturating_sub(process.spare_tables());
         Some(
-            pressure_level(process.used, process.budget, free).max(pressure_level(
-                tables,
-                process.table_budget,
-                free,
-            )),
+            pressure_level(process.used, process.budget)
+                .max(pressure_level(tables, process.table_budget)),
         )
     }
 
-    pub(super) fn raised(&self, waiter: u32, target: (u32, u64), free: u64) -> bool {
+    pub(super) fn raised(&self, waiter: u32, target: (u32, u64)) -> bool {
         let seen = self
             .processes
             .get(waiter)
             .and_then(|process| process.seen.get(&target.1))
             .copied()
             .unwrap_or(pressure::NONE);
-        self.level(target, free).is_none_or(|level| level > seen)
+        self.level(target).is_none_or(|level| level > seen)
     }
 
-    fn wake_pressure(&mut self, free: u64) {
+    fn wake_pressure(&mut self) {
         let woken = self
             .waiting
             .iter()
             .filter(|&(&waiter, objects)| {
                 objects.iter().any(|&object| match object {
-                    Object::Pressure { id, serial } => self.raised(waiter, (id, serial), free),
+                    Object::Pressure { id, serial } => self.raised(waiter, (id, serial)),
                     _ => false,
                 })
             })
