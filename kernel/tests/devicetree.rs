@@ -393,6 +393,7 @@ fn refuses_a_blob_larger_than_it_may_be_and_ignores_bytes_past_its_size() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "reads 2 MiB, which takes Miri minutes")]
 fn reads_two_mib_of_long_property_names_in_one_pass() {
     // Each property of a node names one string of a mebibyte: a reader that scans the
     // name for each property takes minutes, and this one compares a few bytes of it.
@@ -420,6 +421,7 @@ fn reads_two_mib_of_long_property_names_in_one_pass() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "reads 80,000 nodes, which takes Miri minutes")]
 fn reads_a_mebibyte_stdout_path_against_eighty_thousand_nodes_in_one_pass() {
     let path = format!("/{}", "a".repeat(1 << 20));
     let nodes = (0..80_000)
@@ -476,6 +478,7 @@ fn reads_a_blob_nested_max_nesting_deep() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "reads a million nodes, which takes Miri minutes")]
 fn refuses_a_blob_nested_ten_times_max_nesting_or_a_million_deep() {
     for levels in [10 * MAX_NESTING, 1_000_000] {
         assert_eq!(
@@ -525,6 +528,7 @@ fn follows_an_alias_max_alias_long() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "builds a mebibyte alias, which takes Miri minutes")]
 fn takes_no_uart_through_an_alias_ten_times_max_alias_or_a_million_long() {
     for length in [10 * MAX_ALIAS, 1_000_000] {
         assert_eq!(uart_through_an_alias_of(length), None, "{length}");
