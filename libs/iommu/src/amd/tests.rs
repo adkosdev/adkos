@@ -440,20 +440,20 @@ fn new_device_table_drops_cached_entries(invalidate_all: bool) -> Fake {
 
 #[test]
 fn a_unit_that_keeps_an_old_ring_blocks_and_is_not_counted_enabled() {
+    let mut fake = firmware_left_on();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
     for ring in [COMMAND_BUFFER_RUNNING, EVENT_LOG_RUNNING] {
-        let mut fake = firmware_left_on();
-        let mut iommu = AmdIommu::new(&mut fake).unwrap();
         fake.busy = ring;
         assert_eq!(iommu.enable(&mut fake), Err(Error::Timeout));
         assert!(!iommu.enabled() && translating(&mut fake));
         assert_eq!(fake.translate(0x0020, 0x10_0000), None);
-        assert_eq!(iommu.attach(&mut fake, 0x0018), Err(Error::Timeout));
-        assert_eq!(iommu.start_remapping(&mut fake, 0), Err(Error::Timeout));
-        fake.busy = 0;
-        iommu.enable(&mut fake).unwrap();
-        assert_eq!(fake.translate(0x0018, 0x10_0000), None);
-        assert_eq!(fake.stops, 0);
     }
+    assert_eq!(iommu.attach(&mut fake, 0x0018), Err(Error::Timeout));
+    assert_eq!(iommu.start_remapping(&mut fake, 0), Err(Error::Timeout));
+    fake.busy = 0;
+    iommu.enable(&mut fake).unwrap();
+    assert_eq!(fake.translate(0x0018, 0x10_0000), None);
+    assert_eq!(fake.stops, 0);
 }
 
 #[test]

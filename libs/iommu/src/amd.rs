@@ -27,7 +27,7 @@ const EVENT_HEAD: u32 = 0x2010;
 const EVENT_TAIL: u32 = 0x2018;
 const STATUS: u32 = 0x2020;
 /// `EventLogRun` and `CmdBufRun`: the unit still uses its event log or its command buffer.
-const RINGS_RUNNING: u64 = 1 << 3 | 1 << 4;
+const RINGS_RUNNING: u64 = 0b11 << 3;
 const ENABLE: u64 = 1;
 /// `IASup`: the unit takes `INVALIDATE_IOMMU_ALL`.
 const INVALIDATE_ALL: u64 = 1 << 6;
@@ -160,7 +160,7 @@ impl AmdIommu {
         let translation = hardware.read(CONTROL, true) & ENABLE;
         let table = with_table_pages(self.devices, u64::from(DEVICE_PAGES));
         hardware.write(DEVICE_TABLE, table, true);
-        hardware.write(CONTROL, translation | COHERENT, true);
+        hardware.write(CONTROL, translation, true);
         hardware.write(EXCLUSION_BASE, 0, true);
         hardware.write(EXCLUSION_LIMIT, 0, true);
         self.stale = true;
