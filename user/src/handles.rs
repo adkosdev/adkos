@@ -90,10 +90,10 @@ fn with(handle: u64, rights: u64, refused: impl Fn(u64) -> bool) -> bool {
     })
 }
 
-/// Handles past any the program holds, and one of its own with a bit set
+/// Handles past any the program holds, and one of its own with a bit changed
 /// that a kernel which cut the number short would not see.
 fn forged_is_refused(own: &Own) -> bool {
-    let cut = [16, 31, 32, 63].map(|bit| own.memory | 1 << bit);
+    let cut = [16, 31, 32, 63].map(|bit| own.memory ^ 1 << bit);
     cut.into_iter()
         .chain([MOST_TRIED as u64, NO_HANDLE, u64::MAX])
         .all(is_gone)

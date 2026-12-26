@@ -3,13 +3,52 @@
 
 use alloc::vec::Vec;
 
-use super::{Error, FOREVER, Rights, store};
+use super::{Error, FOREVER, Rights};
 use crate::speculation::index_within;
 
 pub type Entry<T> = (T, Rights, u64);
 
-/// A process's handles: the slot index is the handle, and each entry holds
-/// the object, its rights and when it expires.
+/// The bits of a handle that name its slot. A launch and a new channel give
+/// two handles in one word, so a handle fits in half of it: the slot in the
+/// low bits and its generation in the other sixteen.
+const SLOT_BITS: u32 = 16;
+const SLOT_MASK: u64 = MAX_HANDLES as u64 - 1;
+
+/// The most handles any process holds, whatever its quota.
+pub const MAX_HANDLES: usize = 1 << SLOT_BITS;
+
+/// A place for one handle. Its generation goes up each time it is emptied,
+/// so a closed handle names nothing until the generation comes round again,
+/// 65,536 uses of the same slot later.
+#[derive(Debug)]
+pub struct Slot<T> {
+    entry: Option<Entry<T>>,
+    generation: u16,
+}
+
+impl<T> Slot<T> {
+    /// Takes the entry if `wanted` holds for it, and ends its handle.
+    fn empty_if(&mut self, wanted: impl FnOnce(&mut Entry<T>) -> bool) -> Option<Entry<T>> {
+        let taken = self.entry.take_if(wanted)?;
+        self.generation = self.generation.wrapping_add(1);
+        Some(taken)
+    }
+}
+
+/// The handle of slot `index` at `generation`.
+const fn number(index: usize, generation: u16) -> u64 {
+    (generation as u64) << SLOT_BITS | index as u64
+}
+
+/// The slot a handle names, and its generation. A value past the handles
+/// has a generation no slot reaches.
+const fn split(handle: u64) -> (u64, u64) {
+    (handle & SLOT_MASK, handle >> SLOT_BITS)
+}
+
+/// A process's handles: each entry holds the object, its rights and when it
+/// expires, in the slot its handle names. The first handles of a new table
+/// are 0, 1, 2 and so on, which is how a program finds those it starts with.
 ///
 /// Invariant: `held` is the number of occupied slots; `check_count` asserts
 /// it in debug builds whenever a slot changes. `held` stays within `limit`
@@ -18,7 +57,7 @@ pub type Entry<T> = (T, Rights, u64);
 /// later through `repay`.
 #[derive(Debug)]
 pub struct Table<T> {
-    slots: Vec<Option<Entry<T>>>,
+    slots: Vec<Slot<T>>,
     /// The handles the process holds now.
     held: usize,
     /// The most it may hold: its quota, less what it lent to programs it
@@ -27,16 +66,16 @@ pub struct Table<T> {
 }
 
 impl<T: Copy> Table<T> {
-    pub const fn new(limit: usize) -> Self {
+    pub fn new(limit: usize) -> Self {
         Self {
             slots: Vec::new(),
             held: 0,
-            limit,
+            limit: limit.min(MAX_HANDLES),
         }
     }
 
-    pub fn get(&self, index: u64) -> Option<(T, Rights)> {
-        self.entry(index)
+    pub fn get(&self, handle: u64) -> Option<(T, Rights)> {
+        self.entry(handle)
             .map(|(object, rights, _)| (object, rights))
     }
 
@@ -44,12 +83,15 @@ impl<T: Copy> Table<T> {
         clippy::indexing_slicing,
         reason = "`index_within` returns an index below the length"
     )]
-    pub fn entry(&self, index: u64) -> Option<Entry<T>> {
-        self.slots[index_within(index, self.slots.len())?]
+    pub fn entry(&self, handle: u64) -> Option<Entry<T>> {
+        let (index, generation) = split(handle);
+        let slot = &self.slots[index_within(index, self.slots.len())?];
+        slot.entry
+            .filter(|_| u64::from(slot.generation) == generation)
     }
 
-    pub fn check(&self, index: u64, needed: Rights) -> Result<(T, Rights), Error> {
-        let (object, rights) = self.get(index).ok_or(Error::BadHandle)?;
+    pub fn check(&self, handle: u64, needed: Rights) -> Result<(T, Rights), Error> {
+        let (object, rights) = self.get(handle).ok_or(Error::BadHandle)?;
         if rights.contains(needed) {
             Ok((object, rights))
         } else {
@@ -84,7 +126,7 @@ impl<T: Copy> Table<T> {
         #[cfg(not(kani))]
         debug_assert_eq!(
             self.held,
-            self.slots.iter().flatten().count(),
+            self.entries().count(),
             "held must count the occupied slots"
         );
     }
@@ -93,33 +135,64 @@ impl<T: Copy> Table<T> {
         self.limit = self.limit.saturating_add(count);
     }
 
+    /// The entries of the occupied slots.
+    fn entries(&self) -> impl Iterator<Item = &Entry<T>> {
+        self.slots.iter().filter_map(|slot| slot.entry.as_ref())
+    }
+
+    /// The handle in slot `index`.
+    #[cfg(test)]
+    pub fn in_slot(&self, index: u64) -> Option<u64> {
+        let index = usize::try_from(index).ok()?;
+        let slot = self.slots.get(index)?;
+        slot.entry.map(|_| number(index, slot.generation))
+    }
+
+    /// The handle the next [`insert`](Self::insert) gives, or `None` when
+    /// the table is full.
     pub fn vacant(&self) -> Option<u64> {
         if self.held >= self.limit {
             return None;
         }
-        let index = self.slots.iter().position(Option::is_none);
-        Some(index.unwrap_or(self.slots.len()) as u64)
+        let free = self
+            .slots
+            .iter()
+            .enumerate()
+            .find(|(_, slot)| slot.entry.is_none());
+        Some(free.map_or(number(self.slots.len(), 0), |(index, slot)| {
+            number(index, slot.generation)
+        }))
     }
 
-    pub fn insert(&mut self, handle: Entry<T>) -> Option<u64> {
-        if self.held >= self.limit {
-            return None;
+    pub fn insert(&mut self, entry: Entry<T>) -> Option<u64> {
+        let handle = self.vacant()?;
+        if split(handle).0 == self.slots.len() as u64 {
+            self.slots.push(Slot {
+                entry: None,
+                generation: 0,
+            });
         }
-        let index = store(&mut self.slots, handle);
-        self.held = self.held.saturating_add(1);
-        self.check_count();
-        Some(index as u64)
+        self.place(handle, entry).then_some(handle)
     }
 
-    pub fn place(&mut self, index: u64, handle: Entry<T>) -> bool {
-        let Some(slot) = usize::try_from(index)
-            .ok()
-            .and_then(|index| self.slots.get_mut(index))
-            .filter(|slot| slot.is_none())
+    /// Puts `entry` back under `handle`, if its slot is empty.
+    pub fn place(&mut self, handle: u64, entry: Entry<T>) -> bool {
+        let (index, generation) = split(handle);
+        let (Ok(index), Ok(generation)) = (usize::try_from(index), u16::try_from(generation))
         else {
             return false;
         };
-        *slot = Some(handle);
+        let Some(slot) = self
+            .slots
+            .get_mut(index)
+            .filter(|slot| slot.entry.is_none())
+        else {
+            return false;
+        };
+        *slot = Slot {
+            entry: Some(entry),
+            generation,
+        };
         self.held = self.held.saturating_add(1);
         self.check_count();
         true
@@ -129,16 +202,17 @@ impl<T: Copy> Table<T> {
         clippy::indexing_slicing,
         reason = "`index_within` returns an index below the length"
     )]
-    pub fn take(&mut self, index: u64) -> Option<Entry<T>> {
-        let index = index_within(index, self.slots.len())?;
-        let taken = self.slots[index].take()?;
+    pub fn take(&mut self, handle: u64) -> Option<Entry<T>> {
+        self.entry(handle)?;
+        let index = index_within(split(handle).0, self.slots.len())?;
+        let taken = self.slots[index].empty_if(|_| true)?;
         self.held = self.held.saturating_sub(1);
         self.check_count();
         Some(taken)
     }
 
-    pub fn duplicate(&mut self, index: u64, rights: Rights, expires: u64) -> Result<u64, Error> {
-        let (object, held, until) = self.entry(index).ok_or(Error::BadHandle)?;
+    pub fn duplicate(&mut self, handle: u64, rights: Rights, expires: u64) -> Result<u64, Error> {
+        let (object, held, until) = self.entry(handle).ok_or(Error::BadHandle)?;
         if !held.contains(Rights::DUPLICATE.with(rights)) {
             return Err(Error::AccessDenied);
         }
@@ -150,7 +224,7 @@ impl<T: Copy> Table<T> {
         let mut expired = Vec::new();
         for slot in &mut self.slots {
             if let Some((object, _, _)) =
-                slot.take_if(|&mut (_, _, until)| until <= now && until != FOREVER)
+                slot.empty_if(|&mut (_, _, until)| until <= now && until != FOREVER)
             {
                 expired.push(object);
             }
@@ -161,31 +235,95 @@ impl<T: Copy> Table<T> {
     }
 
     pub fn next_expiry(&self) -> u64 {
-        self.slots
-            .iter()
-            .flatten()
+        self.entries()
             .fold(FOREVER, |next, &(_, _, until)| next.min(until))
     }
 
-    pub fn close(&mut self, index: u64) -> Result<T, Error> {
-        self.take(index)
+    pub fn close(&mut self, handle: u64) -> Result<T, Error> {
+        self.take(handle)
             .map(|(object, _, _)| object)
             .ok_or(Error::BadHandle)
     }
 
     pub fn objects(&self) -> impl Iterator<Item = T> + '_ {
-        self.slots.iter().flatten().map(|&(object, _, _)| object)
+        self.entries().map(|&(object, _, _)| object)
     }
 
     pub fn drain(&mut self) -> impl Iterator<Item = T> + '_ {
         self.held = 0;
-        self.slots.drain(..).flatten().map(|(object, _, _)| object)
+        self.slots
+            .drain(..)
+            .filter_map(|slot| slot.entry)
+            .map(|(object, _, _)| object)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FOREVER, Rights, Table};
+    use super::{Error, FOREVER, MAX_HANDLES, Rights, Table};
+
+    #[test]
+    fn a_closed_handle_stays_refused_while_its_slot_is_reused() {
+        let mut table = Table::new(1);
+        let first = table.insert((0, Rights::ALL, FOREVER)).unwrap();
+        assert_eq!(table.close(first), Ok(0));
+        for object in 1..1000 {
+            let next = table.insert((object, Rights::ALL, FOREVER)).unwrap();
+            assert_ne!(next, first);
+            assert_eq!(table.entry(first), None);
+            assert_eq!(table.close(first), Err(Error::BadHandle));
+            assert_eq!(
+                table.duplicate(first, Rights::ALL, FOREVER),
+                Err(Error::BadHandle)
+            );
+            assert_eq!(table.close(next), Ok(object));
+        }
+        assert_eq!(table.slots.len(), 1);
+    }
+
+    #[test]
+    fn an_expired_handle_stays_refused_once_its_slot_is_reused() {
+        let mut table = Table::new(1);
+        let brief = table.insert((1, Rights::ALL, 5)).unwrap();
+        assert_eq!(table.expire(5), [1]);
+        let next = table.insert((2, Rights::ALL, FOREVER)).unwrap();
+        assert_eq!(
+            (table.get(brief), table.get(next)),
+            (None, Some((2, Rights::ALL)))
+        );
+    }
+
+    #[test]
+    fn a_handle_put_back_has_its_old_number() {
+        let mut table = Table::new(2);
+        let handle = table.insert((1, Rights::ALL, FOREVER)).unwrap();
+        let entry = table.take(handle).unwrap();
+        assert!(table.place(handle, entry));
+        assert_eq!(table.entry(handle), Some(entry));
+        assert!(!table.place(1 << 32, entry));
+    }
+
+    #[test]
+    fn a_generation_comes_round_after_every_other_one() {
+        let mut table = Table::new(1);
+        let first = table.insert(((), Rights::ALL, FOREVER)).unwrap();
+        let mut handle = first;
+        for _ in 0..u16::MAX {
+            assert_eq!(table.close(handle), Ok(()));
+            handle = table.insert(((), Rights::ALL, FOREVER)).unwrap();
+            assert!(handle != first && handle < 1 << 32);
+        }
+        assert_eq!(table.close(handle), Ok(()));
+        assert_eq!(table.insert(((), Rights::ALL, FOREVER)), Some(first));
+    }
+
+    #[test]
+    fn a_quota_past_max_handles_gives_max_handles() {
+        for quota in [MAX_HANDLES + 1, 10 * MAX_HANDLES, usize::MAX] {
+            assert_eq!(Table::<()>::new(quota).limit(), 65_536);
+        }
+        assert_eq!(Table::<()>::new(65_535).limit(), 65_535);
+    }
 
     #[test]
     #[cfg(debug_assertions)]

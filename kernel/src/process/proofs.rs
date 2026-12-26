@@ -52,7 +52,7 @@ fn duplicate_never_widens_rights_or_passes_the_limit() {
     let until = table.entry(0).map(|handle| handle.2);
     match table.duplicate(index, rights, expires) {
         Ok(slot) => {
-            assert!(index == 0 && slot == 1);
+            assert!(index == 0 && slot == 1 << 16 | 1);
             assert!(held.contains(Rights::DUPLICATE) && held.contains(rights));
             let limit = until.map(|until| until.min(expires));
             assert_eq!(
@@ -71,7 +71,7 @@ fn duplicate_never_widens_rights_or_passes_the_limit() {
 
 #[kani::proof]
 #[kani::unwind(4)]
-fn close_frees_only_the_named_slot_and_it_is_reused() {
+fn close_frees_only_the_named_slot_and_its_handle_stays_closed() {
     let (mut table, objects) = small_table(any_rights());
     let index: u64 = kani::any();
     match table.close(index) {
@@ -85,7 +85,9 @@ fn close_frees_only_the_named_slot_and_it_is_reused() {
                 Some(objects[kept as usize])
             );
             assert_eq!(table.close(index), Err(Error::BadHandle));
-            assert_eq!(table.insert((0, Rights::NONE, FOREVER)), Some(index));
+            let reused = table.insert((0, Rights::NONE, FOREVER));
+            assert_eq!(reused, Some(1 << 16 | index));
+            assert_eq!(table.get(index), None);
         }
         Err(error) => assert!(index >= 2 && error == Error::BadHandle && table.held() == 2),
     }
