@@ -52,6 +52,7 @@ const SCENARIOS: &[(&str, Check)] = &[
     ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("boots_the_install_image", boots_the_install_image),
+    ("boots_the_kernel_on_aarch64", boots_the_kernel_on_aarch64),
     (
         "boots_the_signed_loader_on_aarch64",
         boots_the_signed_loader_on_aarch64,
@@ -737,6 +738,29 @@ pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
     let _ = fs::remove_dir_all(copy.with_extension("tpm"));
     copy_tree(esp, &copy)?;
     Ok(copy)
+}
+
+/// The kernel for `AArch64` starts on QEMU's `virt` board, described only by
+/// its Devicetree, and logs the console UART and the virtio devices the blob
+/// names on that UART.
+fn boots_the_kernel_on_aarch64(esp: &Path) -> Result {
+    if crate::qemu_aarch64::firmware().is_none() {
+        return skip("AAVMF, edk2's `AArch64` firmware, is not installed");
+    }
+    build::use_aarch64_kernel(esp)?;
+    let run = crate::qemu_aarch64::boot(esp)?;
+    for line in [
+        "adkos-boot: starting kernel",
+        "adkos: started on aarch64, console uart at 0x9000000",
+        "adkos: virtio-mmio devices=32 left out=0",
+        "adkos: virtio-mmio at 0xa003e00",
+        "adkos: stopped",
+    ] {
+        if !run.console.iter().any(|printed| printed.contains(line)) {
+            return Err(format!("no `{line}`:\n{}", run.console.join("\n")).into());
+        }
+    }
+    Ok(())
 }
 
 /// The same signed loader, built for `AArch64`, boots on QEMU's `virt`

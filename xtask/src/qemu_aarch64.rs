@@ -57,9 +57,9 @@ pub struct Run {
     pub exit_code: Option<i32>,
 }
 
-/// What the loader prints when it gives up, after which the machine only
-/// waits.
-const LOADER_STOPPED: &str = "adkos-boot: stopped";
+/// What the loader and the kernel print when they stop, after which the
+/// machine only waits.
+const STOPPED: &[&str] = &["adkos-boot: stopped", "adkos: stopped"];
 
 /// Boots `esp` until the guest ends QEMU, the loader stops, or the time runs
 /// out, which fails. Semihosting lets the guest end QEMU with a code of its
@@ -78,7 +78,7 @@ pub fn boot(esp: &Path) -> Result<Run> {
     let image = esp_image(esp)?;
     let mut machine = Machine(
         Command::new("qemu-system-aarch64")
-            .args(["-machine", "virt", "-cpu", "max", "-m", "1G"])
+            .args(["-machine", "virt,acpi=off", "-cpu", "max", "-m", "1G"])
             .args(["-nodefaults", "-no-reboot", "-display", "none"])
             .args(["-monitor", "none", "-serial", "stdio"])
             .args(["-semihosting-config", "enable=on,target=native"])
@@ -119,7 +119,7 @@ pub fn boot(esp: &Path) -> Result<Run> {
         let left = deadline.saturating_duration_since(Instant::now());
         match lines.recv_timeout(left) {
             Ok(line) => {
-                let stopped = line.contains(LOADER_STOPPED);
+                let stopped = STOPPED.iter().any(|stopped| line.contains(stopped));
                 console.push(line);
                 if stopped {
                     return Ok(Run {

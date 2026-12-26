@@ -29,7 +29,7 @@ rustflags = ["--cfg", 'sha2_backend="soft"', "--cfg", "aes_force_soft"]
 # kernel logic and the libraries for these targets, so code that only x86_64
 # can build stays in its own layer.
 [target.aarch64-unknown-none]
-rustflags = ["--cfg", 'chacha20_backend="soft"', "--cfg", 'sha2_backend="soft"', "--cfg", "aes_force_soft"]
+rustflags = ["-C", "relocation-model=pie", "-C", "jump-tables=no", "--cfg", 'chacha20_backend="soft"', "--cfg", 'sha2_backend="soft"', "--cfg", "aes_force_soft"]
 
 [target.riscv64gc-unknown-none-elf]
 rustflags = ["--cfg", 'chacha20_backend="soft"', "--cfg", 'sha2_backend="soft"', "--cfg", "aes_force_soft"]

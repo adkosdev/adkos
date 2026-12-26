@@ -9,7 +9,8 @@
 //! Only [`PRECOMPILED`] functions of `core` may keep a table: the toolchain
 //! ships them built with tables, and the kernel formats no program's text
 //! with them. The check reads the `x86_64` AT&T form that GNU and LLVM
-//! objdump print; the aarch64 form joins it with the aarch64 kernel.
+//! objdump print. The `AArch64` kernel is built with `-C jump-tables=no` too,
+//! but not checked yet (Known debt): it has no system calls to steer.
 
 use std::path::Path;
 use std::process::Command;

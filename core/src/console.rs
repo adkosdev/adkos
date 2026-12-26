@@ -14,7 +14,9 @@ use adkos_bootinfo::{BootInfo, MemoryRegion};
 use adkos_kernel::SerialPort;
 
 use crate::arch::{Arch, EarlyConsole};
-use crate::{Firmware, Machine, registers, slice, sync};
+use crate::boot_info::slice;
+use crate::pc::{Firmware, Machine};
+use crate::{registers, sync};
 
 /// The registers the kernel uses, from the data register to the scratch register.
 const REGISTERS: u16 = 8;

@@ -1,9 +1,16 @@
 //! Attack: none, declares modules and re-exports, with no logic
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+#[cfg(target_arch = "x86_64")]
 mod traits;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::{Pl011, halt};
+
+#[cfg(target_arch = "x86_64")]
 pub use traits::{
     Caching, Chipset, Context, Cpu, DeviceIsolation, EarlyConsole, Entropy, InterruptController,
     Iommu, Paging, ProcessSpace, Timer,
