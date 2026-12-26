@@ -9,6 +9,7 @@ use adkos_kernel::logged;
 use core::fmt::{self, Write};
 
 use adkos_acpi::spcr::{Uart, UartRegisters};
+use adkos_acpi::uart_may_have_ports;
 use adkos_bootinfo::{BootInfo, MemoryRegion};
 use adkos_kernel::SerialPort;
 
@@ -16,7 +17,7 @@ use crate::arch::{Arch, EarlyConsole};
 use crate::{Firmware, Machine, registers, slice, sync};
 
 /// The registers the kernel uses, from the data register to the scratch register.
-const REGISTERS: u64 = 8;
+const REGISTERS: u16 = 8;
 
 /// The console UART, if one answered.
 static CONSOLE: sync::SpinLock<Option<Uart>> = sync::SpinLock::new(None);
@@ -32,20 +33,24 @@ pub fn start(info: &BootInfo) -> (Option<Uart>, Option<Uart>) {
     let named = adkos_acpi::spcr::console_uart(&firmware, info.acpi_rsdp)
         .ok()
         .flatten();
-    let usable = named.filter(|uart| may_hold(memory, uart.registers));
+    let usable = named.filter(|uart| may_hold(&firmware, info.acpi_rsdp, uart.registers));
     let used = Arch::start_console(usable, info.physical_offset);
     *CONSOLE.lock() = used;
     (named, used)
 }
 
-/// Whether the UART's registers, if they are memory-mapped, lie where [`registers::allowed`]
-/// lets them.
-fn may_hold(memory: &[MemoryRegion], uart: UartRegisters) -> bool {
-    let UartRegisters::Memory { address, stride } = uart else {
-        return true;
-    };
-    let size = u64::from(stride).saturating_mul(REGISTERS);
-    registers::allowed(memory, address, size)
+/// Whether the UART's registers lie where a UART's may: [`registers::allowed`] for memory-mapped
+/// ones and [`uart_may_have_ports`] for ports.
+fn may_hold(firmware: &Firmware<'_>, rsdp: u64, uart: UartRegisters) -> bool {
+    match uart {
+        UartRegisters::Ports(base) => {
+            uart_may_have_ports(firmware, rsdp, (base, REGISTERS)) == Ok(true)
+        }
+        UartRegisters::Memory { address, stride } => {
+            let size = u64::from(stride).saturating_mul(REGISTERS.into());
+            registers::allowed(firmware.memory, address, size)
+        }
+    }
 }
 
 /// Logs the console UART: where it is and where it came from, or why there is none.
@@ -68,7 +73,7 @@ pub fn log(machine: &mut Machine, (named, used): (Option<Uart>, Option<Uart>)) {
 pub fn registers() -> Option<(u64, u64)> {
     match (*CONSOLE.lock())?.registers {
         UartRegisters::Memory { address, stride } => {
-            Some((address, u64::from(stride).saturating_mul(REGISTERS)))
+            Some((address, u64::from(stride).saturating_mul(REGISTERS.into())))
         }
         UartRegisters::Ports(_) => None,
     }

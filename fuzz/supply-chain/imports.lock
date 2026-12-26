@@ -35,20 +35,6 @@ user-id = 209038
 user-login = "cpu"
 user-name = "Daniel McCarney"
 
-[[publisher.thiserror]]
-version = "2.0.21"
-when = "2026-09-23"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
-
-[[publisher.thiserror-impl]]
-version = "2.0.21"
-when = "2026-09-23"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
-
 [[publisher.wasi]]
 version = "0.11.1+wasi-snapshot-preview1"
 when = "2025-06-10"
@@ -163,6 +149,12 @@ who = "Alex Crichton"
 criteria = "safe-to-deploy"
 delta = "0.2.8 -> 0.2.14"
 notes = "Minor updates, nothing awry. Mostly portability updates."
+
+[[audits.bytecode-alliance.audits.der]]
+who = "Chris Fallin"
+criteria = "safe-to-deploy"
+version = "0.7.10"
+notes = "No unsafe code aside from transmutes for transparent newtypes."
 
 [[audits.bytecode-alliance.audits.digest]]
 who = "Benjamin Bouvier"

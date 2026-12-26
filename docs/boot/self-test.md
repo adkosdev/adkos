@@ -524,8 +524,11 @@ The serial console is the 16550-compatible UART that the ACPI SPCR table
 names, behind I/O ports or memory-mapped registers of 8 or 32 bits inside the
 first 4 GiB, above the first MiB and on no memory the firmware's map lists as
 anything but reserved, the same check ECAM regions pass
-(`adkos_acpi::registers`); no UART is probed at a fixed address. The kernel reads the table right after
-it sets up its physical window (only a refusal of the boot information comes
+(`adkos_acpi::registers`). Its ports must be aligned to the 8 it has, lie
+from `0x100` to `0x3ff` or from `0x1000` on, where a PC has expansion and PCI
+devices, and be none the FADT gives the chipset, so the table cannot name PCI
+configuration or the power management registers the FADT lists; a damaged FADT refuses UART ports too. No UART is probed at a fixed
+address. The kernel reads the table right after it sets up its physical window (only a refusal of the boot information comes
 before, and reaches no output), sets the baud rate the table asks for (or
 keeps the firmware's) with 8 bits, no parity and one stop bit, and, once the
 boot log starts, prints `console uart ports=0x3f8 from=spcr`, `console uart

@@ -207,6 +207,58 @@ fn with_fadt(bytes: Vec<u8>) -> Memory {
 }
 
 #[test]
+fn a_uart_has_no_port_block_the_fadt_gives_the_chipset() {
+    let may = |table: &Vec<u8>, ports| uart_may_have_ports(&with_fadt(table.clone()), RSDP, ports);
+    let with = |offset: usize, bytes: &[u8]| {
+        let mut table = fadt(0, None, 0);
+        table.resize(268, 0);
+        table[4..8].copy_from_slice(&268_u32.to_le_bytes());
+        table[88..94].copy_from_slice(&[4; 6]);
+        table[offset..][..bytes.len()].copy_from_slice(bytes);
+        checksum(&mut table, 9);
+        table
+    };
+    let mut gas = [0; ADDRESS_SIZE];
+    gas[0] = SYSTEM_IO;
+    gas[4..6].copy_from_slice(&0x1800_u16.to_le_bytes());
+    let legacy = (56..=84).step_by(4).map(|at| with(at, &gas[4..8]));
+    let extended = (148..=232).step_by(ADDRESS_SIZE).map(|at| with(at, &gas));
+    for (block, table) in legacy.chain(extended).enumerate() {
+        for (ports, taken) in [
+            ((0x17f8, 8), false),
+            ((0x17f0, 16), false),
+            ((0x1800, 8), true),
+            ((0x1803, 1), true),
+            ((0x1804, 1), false),
+            ((0x1808, 8), false),
+        ] {
+            assert_eq!(may(&table, ports), Ok(!taken), "block {block} {ports:x?}");
+        }
+    }
+    let mut both = with(148, &gas);
+    both[56..60].copy_from_slice(&0x2000_u32.to_le_bytes());
+    checksum(&mut both, 9);
+    for first in [0x1800, 0x2000] {
+        assert_eq!(may(&both, (first, 8)), Ok(false), "{first:#x}");
+    }
+    let registers = [116, 244, 256].map(|at| with(at, &gas));
+    for table in registers.into_iter().chain([with(48, &gas[4..8])]) {
+        assert_eq!(may(&table, (0x1800, 1)), Ok(false));
+        assert_eq!(may(&table, (0x1801, 1)), Ok(true));
+    }
+    let mut unsized_block = with(56, &gas[4..8]);
+    unsized_block[88] = 0;
+    checksum(&mut unsized_block, 9);
+    assert_eq!(may(&unsized_block, (0x1800, 8)), Ok(false));
+    assert_eq!(may(&fadt(0, None, 0), (0x3f8, 8)), Ok(true));
+    assert_eq!(may(&fadt(0, None, 0), (0xcf8, 8)), Ok(false));
+    let none = machine(2, standard_madt());
+    assert_eq!(uart_may_have_ports(&none, RSDP, (0x3f8, 8)), Ok(true));
+    assert_eq!(uart_may_have_ports(&none, RSDP, (0xcf8, 8)), Ok(false));
+    assert!(uart_may_have_ports(&none, 0, (0x3f8, 8)).is_err());
+}
+
+#[test]
 fn finds_the_pm_timer_port_and_width() {
     let timer = |bytes| pm_timer(&with_fadt(bytes), RSDP);
     assert_eq!(
@@ -1102,6 +1154,27 @@ fn a_region_in_low_memory_or_in_ram_is_refused() {
         zero.ranges().collect::<Vec<_>>(),
         [(0x7800_0000, 0x0800_0000)]
     );
+}
+
+#[test]
+fn a_uart_lies_only_among_expansion_or_pci_ports() {
+    use crate::registers::may_hold_uart_ports;
+
+    for first in [0x3f8, 0x2f8, 0x100, 0x1000, 0x3060, 0xfff8] {
+        assert!(may_hold_uart_ports(first, 8), "{first:#x}");
+    }
+    for first in [
+        0, 0x20, 0x60, 0xf8, 0x400, 0x4d0, 0xcf8, 0xff8, 0x3f9, 0xffff,
+    ] {
+        assert!(!may_hold_uart_ports(first, 8), "{first:#x}");
+    }
+    assert!(!may_hold_uart_ports(0x3f8, 0));
+    assert!(!may_hold_uart_ports(0x200, 0x400));
+    for first in 0..=u16::MAX {
+        let port = u32::from(first);
+        let allowed = port % 8 == 0 && ((0x100..0x400).contains(&port) || port >= 0x1000);
+        assert_eq!(may_hold_uart_ports(first, 8), allowed, "{first:#x}");
+    }
 }
 
 #[test]

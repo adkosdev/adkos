@@ -38,17 +38,25 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   cells that change and never reads the framebuffer back.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
-  access, so no process gets I/O privilege. `input` gets the PS/2
-  controller (read and write) and its interrupt line when the ACPI FADT
-  says the machine has one: its 8042 flag is set, or the FADT predates
-  ACPI 2.0 or is too short to hold the flag, or there is no FADT; a
-  hardware-reduced FADT has no legacy devices. Without one, the kernel logs
-  `adkos: no ps/2 controller` and `input` gets an empty range of ports in
-  its place. Only where the serial port is a full console (see
-  [Serial console](self-test.md#serial-console)) does `input` also get the serial port
-  (read only, the kernel still writes logs there) and its line. `input`
-  sleeps until one of them interrupts, polling every 10 ms only for a port
-  whose line it did not get, translates PS/2 scancodes (set 1, US layout
+  access, so no process gets I/O privilege, and only that check makes the
+  `GrantedPort` a port access takes. `input` gets the PS/2 controller's data
+  and status ports (`0x60` and `0x64`, never those between them) and its
+  interrupt line when the ACPI FADT says the machine has one: its 8042 flag is
+  set, or the FADT predates ACPI 2.0 or is too short to hold the flag, or
+  there is no FADT; a hardware-reduced FADT has no legacy devices. Without
+  one, the kernel logs `adkos: no ps/2 controller` and `input` gets empty
+  ranges of ports in its place. The handles that write to the controller,
+  whose commands can reset the machine, are apart from those that read it:
+  `input` closes them before it reads a key, once it has turned the keyboard's
+  interrupt on or failed to (`adkos_user::keyboard_controller`, which turns
+  both PS/2 devices off meanwhile and leaves the mouse off). A restart does
+  not give them back, and the new run's tries to use them are audited as a bad
+  handle. Only where the serial port is a full console (see
+  [Serial console](self-test.md#serial-console)) does `input` also get the
+  serial port (read only, the kernel still writes logs there) and its line.
+  `input` sleeps until one of them interrupts, polling every 10 ms only when
+  it did not get a port's line, could not turn the keyboard's interrupt on or
+  was restarted, translates PS/2 scancodes (set 1, US layout
   with shift) and sends each key to the shell as `key` events of the
   `input` protocol (`idl/input.adl`). The arrows, home, end and delete
   become the VT sequences a serial terminal sends for them, so the shell
