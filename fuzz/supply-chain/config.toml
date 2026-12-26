@@ -137,6 +137,11 @@ criteria = "safe-to-deploy"
 version = "0.11.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.dtoolkit]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: Google's Devicetree parser (two maintainers, released in the last month), no audit and none imported; read before it shipped (its only unsafe is in the raw-pointer constructors, which the kernel does not call), and the kernel's reader is fuzzed through it (fuzz devicetree_blob)"
+
 [[exemptions.ecdsa]]
 version = "0.17.1"
 criteria = "safe-to-deploy"

@@ -111,6 +111,11 @@ Part of the [guarantees](../guarantees.md).
   inside an executable segment, and every relocation patching eight bytes of
   writable data, none in an image at a fixed address:
   `fuzz elf_image`.
+- A hostile Devicetree from the firmware never panics the kernel's reader,
+  which keeps at most its limit of devices, each with registers that do not
+  wrap, and refuses a blob past its size or nesting:
+  `fuzz devicetree_blob`,
+  `kernel/tests/devicetree.rs::refuses_a_blob_nested_ten_times_max_nesting_or_a_million_deep`.
 - Any bytes a peer sends as a request, an event or a reply of any protocol
   never panic the decoders the IDL generates, and whatever they accept
   encodes back to the same bytes and handles:
