@@ -2,139 +2,7 @@ extern crate std;
 
 use std::string::{String, ToString};
 
-use super::{
-    Command, Echo, Error, Install, InstallMode, Verb, checks_the_machine, install, machine_problem,
-};
-
-const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
-const DEV: &str = "name=display kind=display width=1280\nname=serial kind=ports base=0x3f8\n";
-
-fn run(line: &str, records: &str) -> Result<String, Error> {
-    let command = Command::parse(line)?;
-    let mut out = String::new();
-    command.render(records, &mut out)?;
-    Ok(out)
-}
-
-#[test]
-fn commands_name_the_path_they_query() {
-    let query = |line| Command::parse(line).map(|command| command.query());
-    assert_eq!(query("ls"), Ok(Some("/")));
-    assert_eq!(query("ls /proc | count"), Ok(Some("/proc")));
-    assert_eq!(query("get /sys/mem free"), Ok(Some("/sys/mem")));
-    assert_eq!(query(" help "), Ok(None));
-    assert_eq!(query("help /dev"), Ok(Some("/dev")));
-    assert_eq!(query("rm /proc/9"), Err(Error::ReadOnly));
-    assert_eq!(query("del /proc/9"), Err(Error::UnknownVerb));
-    assert_eq!(query(""), Err(Error::UnknownVerb));
-    for line in ["get", "ls /proc id", "help /a /b", "get /a b c"] {
-        assert_eq!(query(line), Err(Error::BadArguments), "{line}");
-    }
-}
-
-#[test]
-fn filters_keep_sort_cut_and_count_records() {
-    assert_eq!(run("ls /proc", PROC).unwrap(), PROC);
-    assert_eq!(
-        run(
-            "ls /proc | where handles >= 2 | sort id desc | first 2 | pick id",
-            PROC
-        )
-        .unwrap(),
-        "id=9\nid=8\n"
-    );
-    assert_eq!(
-        run("ls /proc | sort id | first 1", PROC).unwrap(),
-        "id=7 handles=2\n"
-    );
-    assert_eq!(
-        run("ls /proc | where handles != 3 | count", PROC).unwrap(),
-        "count=2\n"
-    );
-    assert_eq!(
-        run("ls /dev | where kind = ports | pick base name", DEV).unwrap(),
-        "base=0x3f8 name=serial\n"
-    );
-    assert_eq!(
-        run("ls /dev | where base < 0x400 | pick name", DEV).unwrap(),
-        "name=serial\n"
-    );
-    assert_eq!(
-        run("ls /dev | sort base", DEV).unwrap().lines().next(),
-        Some("name=serial kind=ports base=0x3f8")
-    );
-    for line in [
-        "ls | where id ~ 1",
-        "ls | sort id up",
-        "ls | first x",
-        "ls | count | first 1",
-        "ls | where id",
-        "ls | jump",
-    ] {
-        assert_eq!(run(line, PROC), Err(Error::BadFilter), "{line}");
-    }
-}
-
-#[test]
-fn get_reads_fields_and_help_describes_paths() {
-    assert_eq!(
-        run("get /sys/mem free", "name=mem free=512").unwrap(),
-        "512\n"
-    );
-    assert_eq!(
-        run("get /sys/mem used", "name=mem free=512"),
-        Err(Error::NoField)
-    );
-    assert_eq!(run("help /empty", "").unwrap(), "fields:\n");
-    assert_eq!(run("help /proc", PROC).unwrap(), "fields: id handles\n");
-    let many = "id=1\n".repeat(super::MAX_RECORDS + 1);
-    assert_eq!(run("ls", &many), Err(Error::TooManyRecords));
-}
-
-#[test]
-fn file_commands_name_their_path_and_text() {
-    let parse = |line| {
-        Command::parse(line).map(|command| {
-            (
-                command.verb,
-                command.file(),
-                command.text(),
-                command.directory(),
-            )
-        })
-    };
-    assert_eq!(
-        parse("set /file/a.txt hello | world"),
-        Ok((Verb::Set, Some("/a.txt"), "hello | world", false))
-    );
-    assert_eq!(
-        parse("new /file/docs dir"),
-        Ok((Verb::New, Some("/docs"), "", true))
-    );
-    assert_eq!(
-        parse("rm /file/docs"),
-        Ok((Verb::Remove, Some("/docs"), "", false))
-    );
-    assert_eq!(
-        parse("mv /file/a.txt /file/docs/b.txt"),
-        Ok((Verb::Move, Some("/a.txt"), "/docs/b.txt", false))
-    );
-    assert_eq!(parse("ls /file"), Ok((Verb::Ls, Some("/"), "", false)));
-    assert_eq!(parse("ls /filet"), Ok((Verb::Ls, None, "", false)));
-    for (line, error) in [
-        ("set /sys/mem 1", Error::ReadOnly),
-        ("new /file/x file", Error::BadArguments),
-        ("rm", Error::BadArguments),
-        ("mv /file/a", Error::BadArguments),
-        ("mv /file/a /sys/b", Error::ReadOnly),
-        ("mv /file/a /file/b | count", Error::BadArguments),
-        ("rm /file/x | count", Error::BadArguments),
-        ("set ", Error::BadArguments),
-    ] {
-        assert_eq!(parse(line), Err(error), "{line}");
-    }
-    assert_eq!(run("set /file/a b", "").unwrap(), "ok\n");
-}
+use super::{Echo, Error};
 
 #[test]
 fn the_echo_of_a_line_hides_what_may_be_a_secret() {
@@ -149,113 +17,6 @@ fn the_echo_of_a_line_hides_what_may_be_a_secret() {
         ("ls proc | count", "ls proc | count"),
     ] {
         assert_eq!(Echo(line).to_string(), shown);
-    }
-}
-
-#[test]
-fn ls_disk_asks_install_and_filters_its_records() {
-    let listing = Command::parse("ls disk | where own = no | pick name serial").unwrap();
-    assert!(listing.lists_disks());
-    let records = "name=nvme0 size=512 serial=3456 own=yes model=A\n\
-                   name=sata0 size=1024 serial=0001 own=no model=B_C\n";
-    let mut out = String::new();
-    listing.render(records, &mut out).unwrap();
-    assert_eq!(out, "name=sata0 serial=0001\n");
-    assert!(!Command::parse("get disk").unwrap().lists_disks());
-    assert!(!Command::parse("ls /disk").unwrap().lists_disks());
-}
-
-#[test]
-fn a_serial_number_cannot_forge_the_fields_of_a_disk() {
-    let mut records = String::new();
-    super::disk_record(
-        &mut records,
-        ("sata0", 512),
-        "A own=yes",
-        false,
-        "Some Disk",
-    )
-    .unwrap();
-    assert_eq!(
-        records,
-        "name=sata0 size=512 serial=A_own=yes own=no model=Some_Disk\n"
-    );
-    assert_eq!(
-        run("ls disk | where own = no | pick name", &records),
-        Ok("name=sata0\n".into())
-    );
-}
-
-#[test]
-fn every_mode_but_strict_warns_before_an_install() {
-    assert_eq!(InstallMode::Strict.warning(), None);
-    for mode in [InstallMode::NoIommu, InstallMode::UnprovenTpm] {
-        assert!(mode.warning().is_some_and(|text| text.contains("not")));
-    }
-}
-
-#[test]
-fn install_disk_takes_a_name_and_flags() {
-    let plain = Install {
-        disk: "nvme0",
-        dry: false,
-        mode: InstallMode::Strict,
-    };
-    assert_eq!(install("install disk nvme0"), Some(Ok(plain)));
-    assert_eq!(install("install disk nvme0 --force"), Some(Ok(plain)));
-    let dry = Install { dry: true, ..plain };
-    assert_eq!(install("install disk nvme0 --dry"), Some(Ok(dry)));
-    for (flag, mode) in [
-        ("--no-iommu", InstallMode::NoIommu),
-        ("--unproven-tpm", InstallMode::UnprovenTpm),
-    ] {
-        let line = std::format!("install disk nvme0 {flag} --dry");
-        let asked = Install {
-            mode,
-            dry: true,
-            ..plain
-        };
-        assert_eq!(install(&line), Some(Ok(asked)));
-    }
-    for wrong in [
-        "install disk nvme0 --no-iommu --unproven-tpm",
-        "install disk nvme0 --unproven-tpm --unproven-tpm",
-        "install",
-        "install disk",
-        "install nvme0",
-        "install disk --dry",
-        "install disk a b",
-    ] {
-        assert_eq!(install(wrong), Some(Err(Error::BadArguments)), "{wrong}");
-    }
-    assert_eq!(install("ls disk"), None);
-}
-
-#[test]
-fn the_machine_check_asks_for_a_tpm_and_an_iommu_that_remaps_or_none_for_no_iommu() {
-    assert!(checks_the_machine(" check  sys "));
-    assert!(!checks_the_machine("check sys now"));
-    let ready = "name=mem free=1\nname=machine tpm=yes iommu=yes remapping=yes\n";
-    let (strict, no_iommu, unproven) = (
-        InstallMode::Strict,
-        InstallMode::NoIommu,
-        InstallMode::UnprovenTpm,
-    );
-    assert_eq!(machine_problem(ready, strict), None);
-    assert_eq!(machine_problem(ready, unproven), None);
-    assert!(machine_problem(ready, no_iommu).is_some_and(|text| text.contains("has an IOMMU")));
-    let none = "name=machine tpm=yes iommu=no remapping=no";
-    assert_eq!(machine_problem(none, no_iommu), None);
-    for mode in [strict, unproven] {
-        assert!(machine_problem(none, mode).is_some_and(|text| text.contains("--no-iommu")));
-    }
-    let unmapped = "name=machine tpm=yes iommu=yes remapping=no";
-    let no_tpm = "name=machine tpm=no iommu=yes remapping=yes";
-    for mode in [strict, no_iommu, unproven] {
-        assert!(machine_problem(unmapped, mode).is_some());
-        assert!(machine_problem(no_tpm, mode).is_some_and(|text| text.contains("TPM")));
-        assert!(machine_problem("name=machines tpm=yes", mode).is_some());
-        assert!(machine_problem("", mode).is_some());
     }
 }
 
@@ -310,12 +71,9 @@ fn a_name_is_one_line_whatever_it_holds() {
 #[test]
 fn every_error_says_what_to_do_in_words() {
     let all = [
-        Error::UnknownVerb,
-        Error::BadArguments,
         Error::BadFilter,
         Error::TooManyRecords,
         Error::NoField,
-        Error::ReadOnly,
         Error::Output,
     ];
     let texts: std::vec::Vec<String> = all.iter().map(ToString::to_string).collect();
@@ -323,5 +81,4 @@ fn every_error_says_what_to_do_in_words() {
         assert!(!texts[..index].contains(text), "{text} is said twice");
         assert!(text.is_ascii() && !text.contains('\n'), "{text}");
     }
-    assert_eq!(texts[0], "no command starts with that word; type help");
 }

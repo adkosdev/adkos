@@ -4,11 +4,15 @@ use std::string::ToString;
 
 use super::*;
 
+fn asked(line: &str) -> Option<Result<Ask<'_>, Refused>> {
+    ask(&Line::parse(line).unwrap_or_else(|error| panic!("{line}: {error}")))
+}
+
 const HERE: Host<'static> = Host::Address([10, 0, 2, 2]);
 
 #[test]
 fn each_line_names_what_it_asks() {
-    for (line, asked) in [
+    for (line, expected) in [
         ("get net dns adkos.test", Ask::Lookup("adkos.test")),
         ("get network dns adkos.test", Ask::Lookup("adkos.test")),
         (
@@ -33,21 +37,14 @@ fn each_line_names_what_it_asks() {
             }),
         ),
     ] {
-        assert_eq!(ask(line), Some(Ok(asked)), "{line}");
+        assert_eq!(asked(line), Some(Ok(expected)), "{line}");
     }
 }
 
 #[test]
 fn other_lines_are_left_to_the_rest_of_the_shell() {
-    for line in [
-        "",
-        "ls proc",
-        "get ./net",
-        "help net",
-        "run a with net",
-        "net",
-    ] {
-        assert_eq!(ask(line), None, "{line}");
+    for line in ["ls proc", "get ./net", "help net", "run a with net", "net"] {
+        assert_eq!(asked(line), None, "{line}");
     }
 }
 
@@ -82,10 +79,8 @@ fn a_line_it_cannot_take_says_what_to_type() {
         ("ping a:80 --json", Refused::NotHere),
         ("get net dns a | count", Refused::NotHere),
         ("get net dns a > b", Refused::NotHere),
-        ("ping", Refused::Grammar(grammar::Error::NoObject("ping"))),
-        ("get net \"dns", Refused::Grammar(grammar::Error::OpenQuote)),
     ] {
-        assert_eq!(ask(line), Some(Err(refused)), "{line}");
+        assert_eq!(asked(line), Some(Err(refused)), "{line}");
     }
     assert!(
         Refused::NotBuilt
@@ -95,6 +90,4 @@ fn a_line_it_cannot_take_says_what_to_type() {
     assert!(Refused::Peer.to_string().contains("ping example.org:443"));
     assert!(Refused::Server.to_string().contains("server=9.9.9.9:53"));
     assert!(Refused::NotHere.to_string().starts_with("options, |"));
-    let grammar = grammar::Error::OpenQuote;
-    assert_eq!(Refused::Grammar(grammar).to_string(), grammar.to_string());
 }

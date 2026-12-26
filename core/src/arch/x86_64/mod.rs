@@ -10,6 +10,7 @@ mod cpu;
 mod entropy;
 mod entry;
 mod gdt;
+mod interrupt_controller;
 mod interrupts;
 mod ioapic;
 mod iommu;
@@ -35,15 +36,15 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 pub use adkos_kernel::cores::MAX_CPUS;
 use adkos_kernel::{Fault, Use};
 pub use apic::{
-    base as local_apic, id as apic_id, initial_id as initial_apic_id, kick, message_address,
-    start_timer, x2apic,
+    base as local_apic, id as apic_id, initial_id as initial_apic_id, message_address, start_timer,
+    x2apic,
 };
 pub use clock::start as start_clock;
-pub use interrupts::{claim as claim_vector, take as take_interrupt};
+pub use interrupts::claim as claim_vector;
 pub use ioapic::{
     CHIPSET, driven_interrupt_controllers, interrupt_controllers, keep_routing, route_legacy,
 };
-pub use iommu::{Engine as IommuEngine, claim_message, start_interrupt_remapping, start_iommus};
+pub use iommu::{Engine as IommuEngine, start_interrupt_remapping, start_iommus};
 pub use processor::processor;
 pub use smp::start_processors;
 pub use speculation::{
@@ -51,7 +52,7 @@ pub use speculation::{
 };
 pub use steal::start as start_stolen_time;
 pub use tsc::rate as counter_rate;
-pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, set_root};
+pub use user::{LARGE, PAGE};
 
 /// `x86_64`, the architecture the kernel is built for: the type that
 /// implements the traits of [`crate::arch`] it has so far.

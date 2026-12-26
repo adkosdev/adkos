@@ -7,7 +7,7 @@
 use core::fmt::{self, Display, Formatter};
 
 use crate::files::{self, Place, resolve};
-use crate::grammar::{self, Head, Kind, Line, Object, Verb};
+use crate::grammar::{Head, Kind, Line, Object, Verb};
 use crate::{home, units};
 
 /// The most memory a line may ask for, in bytes.
@@ -55,8 +55,6 @@ pub struct Launch<'a> {
 /// Why a line does not start a program. Its text says what to type instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused<'a> {
-    /// The line does not follow the grammar.
-    Grammar(grammar::Error<'a>),
     /// A path of the program, or of the file lent, that cannot be.
     Path(files::Refused<'a>),
     /// More than one argument, or one that is no number.
@@ -75,7 +73,6 @@ pub enum Refused<'a> {
 impl Display for Refused<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Grammar(error) => error.fmt(f),
             Self::Path(refused) => refused.fmt(f),
             Self::Argument => f.write_str("a program takes one number for now, as in run hello 3"),
             Self::Grant => {
@@ -93,23 +90,16 @@ impl Display for Refused<'_> {
     }
 }
 
-/// The program `text` starts from the directory `here`, or `None` when it
+/// The program `line` starts from the directory `here`, or `None` when it
 /// is no `run` nor starts with a program's name.
 #[must_use]
-pub fn ask<'a>(text: &'a str, here: &Place) -> Option<Result<Launch<'a>, Refused<'a>>> {
-    let line = match Line::parse(text) {
-        Ok(line) => line,
-        Err(error) => {
-            let runs = text.split_whitespace().next() == Some("run");
-            return runs.then_some(Err(Refused::Grammar(error)));
-        }
-    };
+pub fn ask<'a>(line: &Line<'a>, here: &Place) -> Option<Result<Launch<'a>, Refused<'a>>> {
     let program = match (line.head, line.object) {
         (Head::Program(name), _) => Ok(Program::Named(name)),
         (Head::Verb(Verb::Run), Some(Object::File { path, .. })) => named(path, here),
         _ => return None,
     };
-    let launched = program.and_then(|program| launch(&line, &program, here));
+    let launched = program.and_then(|program| launch(line, &program, here));
     Some(launched.map_err(|refused| match (line.head, refused) {
         (Head::Program(word), Refused::Argument | Refused::NotHere) => Refused::NoCommand(word),
         (_, refused) => refused,

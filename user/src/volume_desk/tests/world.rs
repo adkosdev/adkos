@@ -18,7 +18,7 @@ use super::*;
 use crate::chip::{Sealable, WriterKey};
 use crate::own_key::{Measured, OTHER_KEYS};
 use crate::refusal::NOT_HELD;
-use crate::tests::firmware;
+use crate::tests::machine::{Kernel, next};
 use crate::{Error, protocol};
 
 pub(super) const PARTITION: u64 = 1 << 30;
@@ -29,12 +29,6 @@ pub(super) const CHEAP: Cost = Cost {
 };
 /// Handles the files service gives are numbered from here on.
 const FIRST_HANDLE: u64 = 100;
-
-/// Numbers that go up by one each time.
-fn next(counter: &Cell<u64>) -> u64 {
-    let now = counter.get().checked_add(1).unwrap();
-    counter.replace(now)
-}
 
 #[derive(Default)]
 pub(super) struct World {
@@ -640,107 +634,6 @@ impl Chip for &Chips {
         chip.loads(sealed)?;
         chip.lockout = Some(*auth.expose());
         Ok(())
-    }
-}
-
-/// The kernel, on a clock that stands still unless it is moved.
-pub(super) struct Kernel {
-    pub(super) now: Cell<u64>,
-    pub(super) enforced: Cell<Option<(u64, u64)>>,
-    pub(super) secure_boot: Cell<Option<u64>>,
-    /// The bytes of the staging partition.
-    pub(super) staging: RefCell<Vec<u8>>,
-    drawn: Cell<u64>,
-    channels: Cell<u64>,
-    pub(super) said: RefCell<Vec<String>>,
-}
-
-impl Default for Kernel {
-    fn default() -> Self {
-        Self {
-            now: Cell::new(1_000_000),
-            enforced: Cell::new(Some((3, 5))),
-            secure_boot: Cell::new(Some(1)),
-            staging: RefCell::new(vec![0; 1 << 20]),
-            drawn: Cell::new(0),
-            channels: Cell::new(10),
-            said: RefCell::default(),
-        }
-    }
-}
-
-impl System for &Kernel {
-    fn clock(&self) -> u64 {
-        self.now.get()
-    }
-
-    fn channel(&self) -> Option<(u64, u64)> {
-        Some((next(&self.channels), next(&self.channels)))
-    }
-
-    fn release(&self, _: u64) {}
-
-    fn say(&self, line: core::fmt::Arguments<'_>) {
-        self.said.borrow_mut().push(line.to_string());
-    }
-}
-
-impl Boot for &Kernel {
-    fn secure_boot(&self) -> Option<u64> {
-        self.secure_boot.get()
-    }
-
-    fn time(&self) -> Option<u64> {
-        Some(20_270_601_120_000)
-    }
-
-    fn loader(&self) -> Result<Vec<u8>, Failure> {
-        Ok(firmware::loader())
-    }
-
-    fn event_log(&self) -> Result<Vec<u8>, Failure> {
-        let hash = adkos_secure_boot::authenticode_sha256(&firmware::loader()).unwrap();
-        Ok(firmware::log_of(&hash))
-    }
-
-    fn sectors(&self) -> Option<u64> {
-        let sectors = self.staging.borrow().len() / crate::block::SECTOR;
-        u64::try_from(sectors).ok()
-    }
-
-    fn read(&self, sector: u64, data: &mut [u8]) -> bool {
-        let staging = self.staging.borrow();
-        data.copy_from_slice(&staging[firmware::at(sector)..][..data.len()]);
-        true
-    }
-
-    fn write(&self, sector: u64, data: &[u8]) -> bool {
-        let mut staging = self.staging.borrow_mut();
-        staging[firmware::at(sector)..][..data.len()].copy_from_slice(data);
-        true
-    }
-
-    fn flush(&self) -> bool {
-        true
-    }
-
-    fn report(&self, text: &str) {
-        self.said.borrow_mut().push(text.to_string());
-    }
-}
-
-impl Machine for &Kernel {
-    /// Bytes that differ each time and are the same in every run.
-    fn entropy(&self, bytes: &mut [u8]) -> Result<(), Failure> {
-        for chunk in bytes.chunks_mut(32) {
-            let drawn = adkos_crypto::sha256(&next(&self.drawn).to_le_bytes());
-            chunk.copy_from_slice(&drawn[..chunk.len()]);
-        }
-        Ok(())
-    }
-
-    fn enforced_release(&self) -> Option<(u64, u64)> {
-        self.enforced.get()
     }
 }
 

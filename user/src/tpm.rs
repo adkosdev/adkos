@@ -337,6 +337,25 @@ impl Tpm {
     }
 }
 
+/// What carries commands to a TPM and brings back its answers.
+pub trait Device {
+    /// Sends `command` and waits up to `patience` milliseconds for the TPM
+    /// to finish it.
+    fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure>;
+    /// Unloads `handle`, which nothing uses any more.
+    fn flush(&mut self, handle: u32);
+}
+
+impl Device for Tpm {
+    fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
+        Self::call_within(self, command, patience)
+    }
+
+    fn flush(&mut self, handle: u32) {
+        Self::flush(self, handle);
+    }
+}
+
 /// A TPM that only reads: it sends only the commands
 /// `adkos_tpm::probe::reads_only` allows, so its holder cannot change the
 /// TPM, as test mode requires.

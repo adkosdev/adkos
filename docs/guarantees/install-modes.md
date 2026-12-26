@@ -39,8 +39,8 @@ Part of the [guarantees](../guarantees.md).
   that remaps interrupts in `unproven-tpm`:
   `kernel/src/lib.rs::unproven_tpm_mode_warns_and_keeps_strict_dma`,
   `user/src/install/tests.rs::every_mode_asked_is_installed_as_itself`,
-  `libs/shell/src/tests.rs::install_disk_takes_a_name_and_flags`,
-  `libs/shell/src/tests.rs::the_machine_check_asks_for_a_tpm_and_an_iommu_that_remaps_or_none_for_no_iommu`,
+  `libs/shell/src/disk/tests.rs::install_disk_takes_a_name_a_mode_and_dry`,
+  `libs/shell/src/disk/tests.rs::the_machine_check_asks_for_a_tpm_and_an_iommu_that_remaps_or_none_for_no_iommu`,
   `scenario refuses_a_tpm_chip_without_its_certificate`.
 - In `no-iommu` mode the kernel warns on every boot and gives a device DMA
   without an IOMMU only on a machine that has none:
@@ -51,5 +51,5 @@ Part of the [guarantees](../guarantees.md).
   IOMMU, which `sys/machine` reports, and the installer checks the TPM and
   the IOMMU each mode needs:
   `kernel/src/lib.rs::an_install_image_warns_and_gives_dma_without_an_iommu_only_where_there_is_none`,
-  `libs/shell/src/tests.rs::the_machine_check_asks_for_a_tpm_and_an_iommu_that_remaps_or_none_for_no_iommu`,
+  `libs/shell/src/disk/tests.rs::the_machine_check_asks_for_a_tpm_and_an_iommu_that_remaps_or_none_for_no_iommu`,
   `scenario boots_the_install_image`.

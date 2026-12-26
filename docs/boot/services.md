@@ -118,7 +118,7 @@ the first disk with a file system, and formats one only when the first sector
 it serves starts with `adkos-scratch`, so a real disk is never written by
 accident. It serves the `file` protocol of `idl/file.adl` over the [wire
 format](../wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
-`rename`, `write` and `map`, each with a path relative to `/file`. `list`
+`rename`, `write` and `map`, each with a path from the volume's root. `list`
 answers a page of at most twelve entries from a given index, and whether more
 follow, so a directory of any size is listed in pages; a file lists as itself.
 `get` answers up to 3 KiB of content from an offset, so larger files are read
@@ -129,7 +129,7 @@ shared memory the reader made, and so pays for, lent with the write right;
 handle and answers with the file's size, so a reader whose memory was too
 small asks again with enough (up to 1 MiB, 256 shared pages). The copy is a
 snapshot: later writes do not change it. The shell forwards `map`, with the
-handle, for files lent from `/file` only. A failure answers with the `Failure`
+handle, for a file lent with `with <file>` only. A failure answers with the `Failure`
 code of the file system error, which the shell prints by name; a request that
 does not decode answers with a common status code, and `files` goes on
 serving.
@@ -301,9 +301,7 @@ prints the records that come back, following [shell.md](../shell.md).
 - **Verbs.** `ls`, `get` and `help` on the kinds `proc`, `sys` and `dev`
   ask the kernel for the kind's branch and at most one name below it:
   `ls proc` asks for `/proc`, `get sys mem free` for `/sys/mem` and prints
-  its field `free`, and `help dev` lists the fields of `/dev`'s records. The
-  first spelling, `ls /proc` or `get /sys/mem free`, still runs and is
-  followed by a note with the line to type instead. On files the
+  its field `free`, and `help dev` lists the fields of `/dev`'s records. On files the
   shell asks the `files` service instead, with whole paths it resolves
   from the current directory: `ls` lists a directory, `get` prints a file,
   `cd` changes the current directory, `new <path>` creates a file
@@ -312,14 +310,11 @@ prints the records that come back, following [shell.md](../shell.md).
   `rm <path>` removes, and `> file` writes what `ls` or `get` shows to a
   new file, or adds it with `--append` ([shell](../shell/status.md#status)).
   `rm`, and `cp`, `mv` or `>` over a file, show the path and ask for `yes`
-  first, unless `--force`; `--dry` shows it and changes nothing. The
-  first spelling, `/file` before the path, still runs with a note. `run` starts a program
+  first, unless `--force`; `--dry` shows it and changes nothing. `run` starts a program
   ([Sessions](encrypted-users.md#sessions-the-powerbox-and-confirmations)).
-- **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
-  as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and
-  `count`, chained with `|`; on `proc`, `sys` and `dev` also `last <n>` and
-  `where` with `like` and `has`, comparing values with units as what they
-  measure ([shell](../shell/grammar.md#filters)). A control character in the kernel's
+- **Filters.** `where <field> <op> <value>` (`= != < > <= >= like has`,
+  comparing values with units as what they measure), `sort <field> [desc]`,
+  `pick <field>...`, `first <n>`, `last <n>` and `count`, chained with `|` ([shell](../shell/grammar.md#filters)). A control character in the kernel's
   answer is written escaped.
 
 The boot scenarios type a filtered `ls proc` on the PS/2 keyboard through
@@ -333,5 +328,4 @@ are described under
 [Encrypted users and the TPM](encrypted-users.md#encrypted-users-and-the-tpm).
 
 Not done yet: `watch` and the kinds without a service wait for the services behind them,
-records print as `field=value` lines instead of tables, and `--json` and the
-other common options are not parsed.
+and `--all`, `--deep` and `--help` are refused so far.

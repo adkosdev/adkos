@@ -2,9 +2,9 @@ extern crate std;
 
 use std::string::{String, ToString};
 
-use super::{Ask, Query, Refused, ask, old_form, query};
+use super::{Ask, Query, Refused, query};
 use crate::Error;
-use crate::grammar::{Kind, Line, MAX_FILTERS};
+use crate::grammar::{Kind, Line};
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
 const SYS: &str = "name=mem free=1048576\nname=time ticks=9\nname=cpu busy=3 idle=5\n";
@@ -78,7 +78,6 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
     for line in [
         "ls",
         "ls /proc",
-        "ls disk",
         "ls net",
         "get user ana",
         "help",
@@ -239,6 +238,25 @@ fn help_names_the_fields_of_the_first_record() {
 }
 
 #[test]
+fn the_disks_are_listed_like_any_records() {
+    let disks = "name=nvme0 size=512 serial=3456 own=yes model=A\n\
+                 name=sata0 size=1024 serial=0001 own=no model=B_C\n";
+    let on_disks = |line| matches!(asked(line), Some(Ok(query)) if query.on_disks());
+    assert!(on_disks("ls disk") && !on_disks("ls dev") && !on_disks("ls /disk"));
+    assert_eq!(
+        run("ls disk | where own = no | pick name serial", disks).unwrap(),
+        "name   serial\nsata0  0001\n"
+    );
+    for line in ["ls disk sata0", "get disk", "get disk sata0 serial"] {
+        assert_eq!(
+            refused(line).to_string(),
+            "get, or a disk's name, does not go with this command yet",
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn a_control_character_from_the_kernel_is_written_escaped() {
     assert_eq!(
         run("get dev x name", "name=x\u{1b}[2J kind=ports").unwrap(),
@@ -266,72 +284,6 @@ fn more_records_than_the_shell_holds_are_refused() {
         );
     }
     assert_eq!(run("ls proc", "id=1\n").unwrap(), "id\n1\n");
-}
-
-#[test]
-fn the_first_spelling_gets_the_line_to_type_instead() {
-    for (line, instead) in [
-        ("ls /proc", "ls proc"),
-        ("ls /proc/", "ls proc"),
-        ("ls proc/7", "ls proc 7"),
-        (
-            "ls /proc | where id > 7 | sort id desc",
-            "ls proc | where id > 7 | sort id desc",
-        ),
-        ("get /sys/mem free", "get sys mem free"),
-        ("  get /sys/mem   free  ", "get sys mem   free"),
-        ("help /dev", "help dev"),
-        ("get /dev/display width", "get dev display width"),
-    ] {
-        let written = old_form(line).map(|new| new.to_string());
-        assert_eq!(written.as_deref(), Some(instead), "{line}");
-        assert!(Line::parse(instead).is_ok(), "{instead}");
-    }
-    for line in [
-        "ls proc",
-        "ls /process",
-        "ls /system",
-        "ls /devices",
-        "ls /net",
-        "ls /file/proc",
-        "ls procs/7",
-        "ls proc",
-        "rm /proc/9",
-        "get ~/notes",
-        "ls",
-        "",
-    ] {
-        assert_eq!(old_form(line), None, "{line}");
-    }
-}
-
-#[test]
-fn a_line_on_these_kinds_the_grammar_refuses_never_reaches_the_first_spelling() {
-    let filters = " | first 1".repeat(MAX_FILTERS + 1);
-    for line in [
-        std::format!("ls proc{filters}"),
-        String::from("get sys mem | where"),
-        String::from("ls process \"open"),
-        String::from("help device | bogus"),
-    ] {
-        let refused = ask(&line).map(|asked| asked.map(|query| query.path().to_string()));
-        assert!(
-            matches!(refused, Some(Err(Refused::Grammar(_)))),
-            "{line}: {refused:?}"
-        );
-    }
-    assert_eq!(
-        ask("ls proc | first 2").map(|asked| asked.map(|query| query.path().to_string())),
-        Some(Ok(String::from("/proc")))
-    );
-    for line in [
-        "ls /proc | where",
-        "ls disk | where",
-        "rm proc",
-        "frob proc",
-    ] {
-        assert!(ask(line).is_none(), "{line}");
-    }
 }
 
 #[test]
