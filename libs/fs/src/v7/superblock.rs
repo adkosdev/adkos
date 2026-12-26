@@ -159,7 +159,7 @@ impl Superblock {
     }
 
     fn check(&self) -> Result<(), Refused> {
-        ensure(self.inode_file.kind == Kind::File)?;
+        ensure(self.inode_file.kind == Kind::File && self.inode_file.generation == 0)?;
         let room = self.inodes.checked_mul(INODE as u64);
         ensure(room == Some(self.inode_file.size) && self.inodes.is_multiple_of(PER_BLOCK as u64))?;
         ensure(self.first_unfinished < self.inodes && self.first_free < self.inodes)

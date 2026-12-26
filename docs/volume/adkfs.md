@@ -2,7 +2,8 @@
 
 Part of [the final volume](../volume.md), whose rules for integers, reserved
 bytes and keys hold here too. What `adkfs` format 7 keeps inside the volume.
-Nothing here is built yet; its code comes with the file system of item 8, and
+No volume uses it yet: only the bytes of its structures are built
+(`libs/fs/src/v7.rs`), the rest comes with the file system of item 8, and
 today's format is described in [boot](../boot/services.md#file-system).
 
 ## Tags
@@ -70,7 +71,7 @@ Block 0, encrypted like any other:
 | 152 | 8 | inodes in the inode file |
 | 160 | 32 | tag of the top tree node |
 | 192 | 32 | digest of the transaction that wrote it |
-| 224 | 256 | the inode of the inode file |
+| 224 | 256 | the inode of the inode file, of kind 1 and generation 0 |
 | 480 | 8 | re-encryption mark: 0 until item 10 uses it, under an `incompat` flag |
 | 488 | 64 | reserved for the anchor of a commit in the TPM |
 | 552 | 3512 | reserved |
@@ -102,7 +103,9 @@ Block 0, encrypted like any other:
   only, which a release that does not know it leaves as they were when it
   writes over them, except when it frees or makes an inode, which starts
   from zeros. In the other structures, extents in an inode included, they stay
-  zeros. A `ro_compat` feature may use any reserved bytes.
+  zeros. No `compat` feature may keep the number of
+  a block there, which such a release would never free. A `ro_compat` feature
+  may use any reserved bytes and bits.
 - The flags are checked before the journal is replayed, both in the
   superblock in force and in the one the journal would install, since a
   feature may add journal records an older version cannot read.
@@ -119,7 +122,7 @@ Block 0, encrypted like any other:
   used, so 0 ends a list, and the root directory is number 1.
 - Free inodes form a list from the superblock through their `next` field, so
   one is found without a search. When the list is empty the file grows by one
-  block, whose other numbers join the list in rising order. It grows as files
+  block, whose other numbers then form the list, lowest first. It grows as files
   are created, not with the volume, and never shrinks.
 - Freeing an inode sets it to zeros but for its generation and `next`, and
   makes it the first of the list. So the order of the list is the same
@@ -176,7 +179,8 @@ Block 0, encrypted like any other:
   `user.*` only, never `security.*`, `trusted.*` or access lists; `files`
   shows them and drops them when a file is shared outside its user. All
   three stay unused until virtual machines come. They need no feature flag:
-  every release of this format reads them and keeps them.
+  every release of this format keeps them, the attributes as bytes it need
+  not understand, and frees them with the file.
 - **Past the size.** The bytes of the last block past the size are zeros: a cut
   that ends inside a block writes that block again with zeros there, in the
   commit that lowers the size. Written extents past the size are freed before
@@ -352,7 +356,10 @@ goes through the slots.
   orphan when it is removed, and with its kind kept and its size lowered when
   it is cut. The last one takes it out. Whoever mounts the volume to write goes
   through that list and frees the orphans and the extents past the size of the
-  others. A file that is cut and then removed stays in its place as an orphan.
+  others, after the log is replayed. A file that is cut and then removed stays
+  in its place as an orphan. An inode leaves the list only by a block commit:
+  until then no log entry frees it or raises its size, and none names an
+  orphan.
 
 ### Logical commits
 
@@ -384,11 +391,13 @@ its own number, like any other.
   then holds, with its tree paths and the superblock, fits in one block
   transaction, and the free blocks its replay needs exist. A block the replay
   will have to choose itself (a directory's leaf, the extent tree, the inode
-  file growing) counts as if it fell in a group of its own, with its whole
-  tree path, that group's bitmap and the bitmap's leaf, because another release may choose differently. Otherwise, or when the log is full, a block commit comes first.
-  So the change from the log to the tree is always a single commit, and a power
-  loss in it leaves the log or its result, never part of it. A change that does
-  not fit in one log block is a block commit.
+  file growing) counts as if it fell in a group of its own, with its whole tree
+  path, that group's bitmap and the bitmap's leaf, because another release may
+  choose differently. The count joins no extents and takes the most blocks that
+  a split may use. Otherwise, or when the log is full, a block commit comes
+  first. So the change from the log to the tree is always a single commit, and
+  a power loss in it leaves the log or its result, never part of it. A change
+  that does not fit in one log block is a block commit.
 - A mount takes the blocks from sequence 0 while each has the generation in
   force, the next sequence and a right tag, and every data block it adds
   matches its tag, also one that a later entry frees, since a freed block
@@ -410,10 +419,10 @@ follows (`u16`) and four reserved bytes:
 | 1 | set an inode | number, generation, size, the three dates (`u64` each) |
 | 2 | add an extent | inode number (`u64`), the extent, a tag for each physical block |
 | 3 | free a range | inode number, first logical block, blocks (`u64` each) |
-| 4 | make an inode | number (the head of the free list, or the first of a new block of the inode file), generation, created (`u64` each), kind (`u8`), 7 reserved bytes, then the 88 bytes of the inode from offset 144 to 231: class, wrap and key |
+| 4 | make an inode | number (the head of the free list, or the first of a new block of the inode file), generation (one more than the free inode's, 1 for a number never used), created (`u64` each), kind (`u8`), 7 reserved bytes, then the 88 bytes of the inode from offset 144 to 231: class, wrap and key |
 | 5 | add a name | directory and inode number (`u64` each), the stored name |
 | 6 | remove a name | directory and inode number (`u64` each), the stored name |
-| 7 | free an inode | number, generation (`u64` each); its extents are freed by entries of kind 3 before it, and an inode with guest attributes or an extent tree is freed by a block commit instead |
+| 7 | free an inode | number, generation (`u64` each); its extents are freed by entries of kind 3 before it, and an inode that had guest attributes or an extent tree at the block commit in force is freed by a block commit instead |
 
 A rename is kinds 6 and 5 in one log block. So are the kinds 6, 3 and 7 that
 remove a file; when they do not fit there, a block commit makes it an orphan

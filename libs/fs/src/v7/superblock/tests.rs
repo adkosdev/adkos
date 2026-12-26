@@ -32,7 +32,7 @@ fn superblock() -> Superblock {
         inode_file: Inode {
             kind: Kind::File,
             size: 32 * 256,
-            generation: 0x0a0b,
+            created: 0x0a0b,
             ..Inode::default()
         },
     }
@@ -70,7 +70,7 @@ fn the_bytes_are_where_the_document_says() {
     assert_eq!(second, [2, 3, 4, 5, 6, 32]);
     assert!(raw[160..192].iter().all(|byte| *byte == 8));
     assert!(raw[192..224].iter().all(|byte| *byte == 9));
-    assert_eq!((raw[224], raw[240], raw[241]), (1, 0x0b, 0x0a));
+    assert_eq!((raw[224], raw[248], raw[249]), (1, 0x0b, 0x0a));
     assert!(raw[480..4064].iter().all(|byte| *byte == 0));
     assert_eq!(Superblock::decode(&raw, &TAG_KEY), Ok(superblock()));
 }
@@ -108,6 +108,7 @@ fn a_genuine_superblock_that_breaks_a_rule_is_refused() {
         (144, &[32]),
         (152, &[16]),
         (224, &[2]),
+        (240, &[1]),
         (225, &[1]),
         (480, &[1]),
         (487, &[1]),
