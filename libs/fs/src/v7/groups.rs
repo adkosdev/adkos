@@ -46,12 +46,8 @@ const _: () = assert!(MIN_JOURNAL == 1 + MIN_SLOTS as u64 + MIN_LOG as u64);
 /// The blocks of the volume that fits in `available` blocks: all of them but a
 /// last group that would be too short, and `None` when no volume fits.
 #[must_use]
-pub const fn volume_blocks(available: u64) -> Option<u64> {
-    let blocks = if available > MAX_BLOCKS {
-        MAX_BLOCKS
-    } else {
-        available
-    };
+pub fn volume_blocks(available: u64) -> Option<u64> {
+    let blocks = available.min(MAX_BLOCKS);
     let last = blocks % GROUP;
     let blocks = if last < MIN_BLOCKS {
         blocks.saturating_sub(last)
@@ -147,7 +143,7 @@ impl Space {
     #[must_use]
     pub fn holds_data(self, first: u64, len: u64) -> bool {
         let place = first % GROUP;
-        let kept = if first < GROUP {
+        let kept = if first == place {
             self.journal.blocks().end
         } else {
             GROUP_METADATA

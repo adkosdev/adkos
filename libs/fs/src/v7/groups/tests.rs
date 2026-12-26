@@ -87,6 +87,21 @@ fn space(blocks: u64) -> Space {
     Space::new(blocks, Journal::for_volume(blocks)).unwrap()
 }
 
+#[test]
+fn a_tag_is_where_the_document_says() {
+    for (level, block, place) in [
+        (0, 0, 0),
+        (0, 127, 127),
+        (0, 128 + 5, 5),
+        (1, 128 * 3 + 5, 3),
+        (1, GROUP + 128 * 3, 3),
+        (2, GROUP * 9 + 128 * 3 + 5, 9),
+        (6, MAX_BLOCKS - 1, 63),
+    ] {
+        assert_eq!(tag_place(level, block), place, "{level} {block}");
+    }
+}
+
 /// The way from a block to the top node, as its nodes and the place in each.
 fn way(block: u64, blocks: u64) -> Vec<(u64, usize)> {
     (0..levels(blocks))

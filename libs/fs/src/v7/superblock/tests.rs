@@ -176,6 +176,12 @@ fn an_unknown_feature_says_what_may_still_be_done() {
         assert_eq!(ro_compat.reserved(), Reserved::Any);
         assert_eq!(ro_compat.reserved_elsewhere(), Reserved::Any);
     }
+    let both = Flags {
+        compat: 1,
+        ro_compat: 1,
+        incompat: 0,
+    };
+    assert_eq!(both.reserved(), Reserved::Any);
     let none = Flags::default();
     assert_eq!(
         (none.access(), none.reserved()),
