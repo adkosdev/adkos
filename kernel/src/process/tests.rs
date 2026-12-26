@@ -764,6 +764,33 @@ fn channels_carry_messages_and_move_handles() {
     );
 }
 
+/// Fills two slots of process `id` and empties them again, so that the next
+/// handles it gets are not their slots' first.
+fn use_two_slots(system: &mut System, user: &mut User, id: u32) {
+    let taken = [(); 2].map(|()| system.grant(id, Object::Console, Rights::NONE).unwrap());
+    for handle in taken {
+        assert_eq!(call(system, user, id, call::CLOSE, [handle, 0, 0, 0]), 0);
+    }
+}
+
+#[test]
+fn handles_given_in_used_slots_work_under_the_numbers_returned() {
+    let (mut system, mut user) = connected();
+    use_two_slots(&mut system, &mut user, A);
+    use_two_slots(&mut system, &mut user, B);
+    let (near, far) = split(call(&mut system, &mut user, A, call::CHANNEL, [0; 4]));
+    user.memory.insert(0x2000, b"ping".to_vec());
+    for (from, sent) in [(1, far), (near, NO_HANDLE)] {
+        let arguments = [from, 0x2000, 4, sent];
+        assert_eq!(call(&mut system, &mut user, A, call::SEND, arguments), 4);
+    }
+    let arguments = [0, 0x2000, 16, 0x3000];
+    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, arguments), 4);
+    let moved = le::u64(user.memory[&0x3000][..8].try_into().unwrap());
+    let arguments = [moved, 0x2000, 16, 0x3000];
+    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, arguments), 4);
+}
+
 #[test]
 fn a_process_creates_a_channel_and_hands_one_end_away() {
     let (mut system, mut user) = connected();
@@ -2203,10 +2230,11 @@ fn launched_programs_receive_the_handles_they_are_given() {
     );
     let started = send(&mut system, &mut user, &[given]);
     assert!(Error::decode(started).is_ok());
+    let process = split(started).0;
+    let parent = &system.processes[A].handles;
+    assert_eq!(parent.with(|handles| handles.get(given)), None);
     assert_eq!(
-        system.processes[A]
-            .handles
-            .with(|handles| handles.get(given)),
+        parent.with(|handles| handles.get(process)),
         Some((Object::Process { id: 0 }, Rights::ALL.without(Rights::MAP)))
     );
     let child = &system.processes[FIRST_LAUNCHED].handles;
@@ -2535,7 +2563,7 @@ fn handles_are_only_placed_in_empty_slots() {
     assert_eq!(table.expire(49), []);
     assert_eq!(table.expire(50), [2, 2]);
     assert_eq!((table.held(), table.next_expiry()), (0, FOREVER));
-    assert_eq!(table.insert((3, Rights::ALL, FOREVER)), Some(0));
+    assert_eq!(table.insert((3, Rights::ALL, FOREVER)), Some(1 << 15));
     assert_eq!(table.expire(FOREVER), []);
 }
 
@@ -3835,7 +3863,7 @@ fn frames_the_kernel_holds_for_a_process_are_charged_to_it() {
 
 #[test]
 fn what_is_set_aside_for_quotas_covers_the_kernel_records() {
-    let slot = size_of::<Option<handles::Entry<Object>>>();
+    let slot = size_of::<handles::Slot<Object>>();
     let waiting = size_of::<Object>() + size_of::<u32>();
     let shares = size_of::<Option<Channel>>() + size_of::<Option<Exit>>();
     assert!((4 * (slot + waiting) + shares) as u64 <= HANDLE_BYTES);

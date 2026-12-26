@@ -2099,7 +2099,7 @@ fn boots_from(
         "adkos: audit process 1 used bad handle 2 to write",
         "adkos: process 6 says pong got a console handle",
         "adkos: audit process 5 used bad handle 2 to transfer",
-        "adkos: audit process 5 denied transfer on handle 2",
+        "adkos: audit process 5 denied transfer on handle 32770",
         "adkos: process 5 says ping got 3 pongs",
         "adkos: process 6 says pong read 10 ring messages",
     ] {
