@@ -27,7 +27,7 @@ pub type IommuEngine = <Arch as Iommu>::Engine;
 #[cfg(target_arch = "x86_64")]
 pub use x86_64::{
     LARGE, MAX_CPUS, PAGE, barrier_costs, clear_frame, counter_rate, cpu_brand, flush_frame,
-    inject, keep_routing, physical_window, processor, protections, speculation,
+    inject, keep_routing, keep_timers, physical_window, processor, protections, speculation,
     speculation_left_open, start_clock, start_interrupt_remapping, start_iommus, start_processors,
     start_stolen_time, start_timer, write_frame,
 };

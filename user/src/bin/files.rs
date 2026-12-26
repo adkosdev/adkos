@@ -7,20 +7,18 @@
 
 extern crate alloc;
 
-use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_crypto::Secret;
-use adkos_fs::{BLOCK, Device, Fs};
+use adkos_fs::Fs;
 use adkos_protocols::file::{self, Request};
-use adkos_serve::block::Window;
 use adkos_serve::file::{self as serve, Reply};
 use adkos_user::protocol::{self, Beside, patience};
 use adkos_user::volume_mount::{New, Opened, Part, System, Users, Volume, open};
 use adkos_user::{
-    FOREVER, MAX_MESSAGE, Text, block, entropy, fill, headers, log, release, volume, wait,
-    wait_any, write,
+    FOREVER, MAX_MESSAGE, Text, block, disk_parts, entropy, fill, headers, log, release, volume,
+    wait, wait_any, write,
 };
 use adkos_vault::header::disk::{self, Held};
 use adkos_wire::{self as wire, Bytes, Handle, status};
@@ -31,207 +29,8 @@ const CONSOLE: u64 = 0;
 const SHELL: u64 = 1;
 const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
-const _: () = assert!(disk::UNIT.is_multiple_of(BLOCK));
-const BLOCK_BYTES: u64 = BLOCK as u64;
-/// The most bytes one transfer moves.
-const PIECE: usize = block::MAX_SECTORS * BLOCK;
-
-/// The part of a disk `files` serves: the whole disk, or the data
-/// partition of an installed one. Blocks count from `start`, and none at or
-/// past `len` is reached.
-struct Disk {
-    client: Rc<block::Client>,
-    start: u64,
-    len: u64,
-}
-
-impl Disk {
-    /// The disk block of the `count` blocks from `block`, when they lie
-    /// inside.
-    fn place(&self, block: u64, count: usize) -> Option<u64> {
-        let end = block.checked_add(u64::try_from(count).ok()?)?;
-        if end > self.len {
-            return None;
-        }
-        self.start.checked_add(block)
-    }
-
-    fn transfer(&mut self, write: bool, block: u64, data: &mut [u8]) -> bool {
-        self.place(block, data.len() / BLOCK)
-            .is_some_and(|at| self.client.transfer(write, at, data))
-    }
-}
-
-impl Device for Disk {
-    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        self.transfer(false, block, data)
-    }
-
-    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        let mut copy = *data;
-        self.transfer(true, block, &mut copy)
-    }
-
-    fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
-        data.chunks_mut(block::MAX_SECTORS)
-            .zip((block..).step_by(block::MAX_SECTORS))
-            .all(|(chunk, first)| self.transfer(false, first, chunk.as_flattened_mut()))
-    }
-
-    fn flush(&mut self) -> bool {
-        self.client.flush()
-    }
-}
-
-impl Part for Disk {
-    fn bytes(&self) -> u64 {
-        self.len.saturating_mul(BLOCK_BYTES)
-    }
-}
-
-/// The header's copies go through whole blocks, as [`disk::UNIT`] is.
-impl disk::Disk for Disk {
-    fn read(&mut self, offset: u64, data: &mut [u8]) -> bool {
-        self.read_blocks(offset / BLOCK_BYTES, data.as_chunks_mut().0)
-    }
-
-    fn write(&mut self, offset: u64, data: &[u8]) -> bool {
-        let mut piece = Vec::with_capacity(PIECE);
-        data.chunks(PIECE)
-            .zip((offset / BLOCK_BYTES..).step_by(block::MAX_SECTORS))
-            .all(|(chunk, at)| {
-                piece.clear();
-                piece.extend_from_slice(chunk);
-                self.transfer(true, at, &mut piece)
-            })
-    }
-
-    fn flush(&mut self) -> bool {
-        self.client.flush()
-    }
-}
-
-/// A disk seen by the GPT reader, before [`prepare`] narrows it.
-struct Whole<'a>(&'a mut Disk);
-
-impl adkos_gpt::Disk for Whole<'_> {
-    fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
-        let mut whole = [0; BLOCK];
-        data.chunks_mut(BLOCK).zip(block..).all(|(chunk, at)| {
-            self.0.read(at, &mut whole) && {
-                for (byte, &read) in chunk.iter_mut().zip(&whole) {
-                    *byte = read;
-                }
-                true
-            }
-        })
-    }
-
-    fn write(&mut self, block: u64, data: &[u8]) -> bool {
-        let mut whole = [0; BLOCK];
-        data.chunks(BLOCK).zip(block..).all(|(chunk, at)| {
-            whole.fill(0);
-            for (byte, &written) in whole.iter_mut().zip(chunk) {
-                *byte = written;
-            }
-            self.0.write(at, &whole)
-        })
-    }
-
-    fn flush(&mut self) -> bool {
-        self.0.client.flush()
-    }
-
-    fn last_block(&self) -> u64 {
-        self.0.len.saturating_sub(1)
-    }
-}
-
-/// A disk's client as the block protocol serves it, shared with the
-/// volume on the same disk.
-struct Served {
-    client: Rc<block::Client>,
-    sectors: u64,
-}
-
-impl adkos_serve::block::Disk for Served {
-    fn sectors(&self) -> u64 {
-        self.sectors
-    }
-
-    fn transfer(
-        &mut self,
-        write: bool,
-        sector: u64,
-        data: &mut [u8],
-    ) -> Result<(), adkos_user::Error> {
-        if self.client.transfer(write, sector, data) {
-            Ok(())
-        } else {
-            Err(adkos_user::Error::PeerClosed)
-        }
-    }
-
-    fn flush(&mut self) -> Result<(), adkos_user::Error> {
-        if self.client.flush() {
-            Ok(())
-        } else {
-            Err(adkos_user::Error::PeerClosed)
-        }
-    }
-}
-
-/// The staging partition of an installed disk, which `files` serves to
-/// `users` alone as a disk of its own ([installer](../../../docs/installer.md#staging)).
-type Staging = Window<Served>;
-
-/// Confirms a trial base slot and narrows `disk` to its data partition,
-/// when the disk holds a GPT ([installer](../../../docs/installer.md));
-/// answers its staging partition, when it has one beside the data
-/// partition, which no other partition overlaps.
-fn prepare(disk: &mut Disk, token: u64) -> Option<Staging> {
-    let mut buffer = alloc::vec![0; adkos_gpt::TABLE_BUFFER];
-    let sectors = disk.len;
-    let mut whole = Whole(disk);
-    let mut table = adkos_gpt::Table::load(&mut whole, &mut buffer)?;
-    if confirm(&mut table, &mut whole, token).is_err() {
-        log(CONSOLE, b"files cannot confirm the base slot");
-    }
-    let data = table.sole(adkos_gpt::DATA)?;
-    (disk.start, disk.len) = (data.first, blocks(data));
-    let staging = table.sole(adkos_gpt::STAGING)?;
-    let served = Served {
-        client: Rc::clone(&disk.client),
-        sectors,
-    };
-    Some(Window {
-        disk: served,
-        first: staging.first,
-        sectors: blocks(staging),
-    })
-}
-
-/// How many blocks `partition` spans.
-fn blocks(partition: adkos_gpt::Partition) -> u64 {
-    partition
-        .last
-        .saturating_sub(partition.first)
-        .saturating_add(1)
-}
-
-fn confirm(table: &mut adkos_gpt::Table, whole: &mut Whole, token: u64) -> Result<(), ()> {
-    let Some((index, attributes)) = table.confirmation(token) else {
-        return Ok(());
-    };
-    let mut line = Text::<64>::new();
-    if !table.set(whole, index, attributes)
-        || !whole.0.client.flush()
-        || write!(line, "files confirmed base slot {index}").is_err()
-    {
-        return Err(());
-    }
-    write(CONSOLE, line.as_bytes()).map(drop).map_err(drop)
-}
+type Disk = disk_parts::Span<block::Client>;
+type Staging = disk_parts::Staging<block::Client>;
 
 /// The users service on `channel`, served `staging` while it decides on a
 /// volume it opens, as it reads what it staged there
@@ -363,12 +162,7 @@ fn main(argument: u64) -> u64 {
 fn look_at(index: u64, token: u64) -> Option<(u64, Disk, Option<Staging>, Held)> {
     let client = block::Client::open(FIRST_DISK.saturating_add(index)).ok()?;
     let sectors = client.sectors()?;
-    let mut disk = Disk {
-        client: Rc::new(client),
-        start: 0,
-        len: sectors,
-    };
-    let staging = prepare(&mut disk, token);
+    let (mut disk, staging) = disk_parts::split(client, sectors, token, &Kernel);
     let held = disk::find(&mut disk)?;
     Some((index, disk, staging, held))
 }

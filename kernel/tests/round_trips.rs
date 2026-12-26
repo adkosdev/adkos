@@ -14,8 +14,8 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use adkos_abi::process::Launch;
 use adkos_kernel::lock::{Lock, Locks};
 use adkos_kernel::process::{
-    CONFIG_BYTES, CallQueue, Error, Image, NO_HANDLE, Object, Outcome, Pci, Quota, Rights, Stats,
-    System, UserAccess, call, queue,
+    CONFIG_BYTES, CallQueue, Error, GrantedPort, Image, NO_HANDLE, Object, Outcome, Pci, Quota,
+    Rights, Stats, System, UserAccess, call, queue,
 };
 
 std::thread_local! {
@@ -248,10 +248,10 @@ impl UserAccess for Memory {
     fn map_registers(&mut self, _: u64, _: u64) -> Option<u64> {
         None
     }
-    fn port_in(&mut self, _: u16, _: u8) -> u32 {
+    fn port_in(&mut self, _: GrantedPort) -> u32 {
         0
     }
-    fn port_out(&mut self, _: u16, _: u32, _: u8) {}
+    fn port_out(&mut self, _: GrantedPort, _: u32) {}
     fn map_memory(&mut self, _: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
         Err(false)
     }

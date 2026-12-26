@@ -35,6 +35,7 @@ use handles::Table;
 use crate::lock::{Locks, Rank, Ranked};
 pub use processes::MAX_PROCESSES;
 use processes::Processes;
+pub use query::GrantedPort;
 
 use crate::speculation;
 
@@ -277,8 +278,8 @@ pub trait UserAccess {
     fn log(&mut self, offset: u64, len: usize) -> Vec<u8>;
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64>;
     fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64>;
-    fn port_in(&mut self, port: u16, width: u8) -> u32;
-    fn port_out(&mut self, port: u16, value: u32, width: u8);
+    fn port_in(&mut self, port: GrantedPort) -> u32;
+    fn port_out(&mut self, port: GrantedPort, value: u32);
     fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool>;
     /// Maps `pages` zeroed pages at `place`, if it is free, or at a random
     /// place, and answers their address.

@@ -522,6 +522,7 @@ fn discover(
             }
         });
     arch::keep_routing(topology, memory);
+    arch::keep_timers(&firmware, rsdp);
     let pm_timer = fadt::keep(&firmware, rsdp);
     let tpm = match adkos_acpi::tpm_table(&firmware, rsdp) {
         Ok(Some(table)) => match table.supported() {

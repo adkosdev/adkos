@@ -36,7 +36,25 @@ const FADT_REVISION: usize = 8;
 const BOOT_FLAGS: usize = 109;
 const BOOT_FLAGS_REVISION: u8 = 3;
 const KEYBOARD_CONTROLLER: u16 = 1 << 1;
+/// The FADT's blocks of chipset ports: the offsets of the extended form, the legacy form and the
+/// byte that holds the length of each.
+const CHIPSET_BLOCKS: [(usize, usize, usize); 8] = [
+    (148, 56, 88),
+    (160, 60, 88),
+    (172, 64, 89),
+    (184, 68, 89),
+    (196, 72, 90),
+    (EXTENDED_PM_TIMER, PM_TIMER_BLOCK, 91),
+    (220, 80, 92),
+    (232, 84, 93),
+];
+/// The FADT's one-byte registers in extended form: reset, sleep control and sleep status.
+const CHIPSET_REGISTERS: [usize; 3] = [116, 244, 256];
+/// The FADT's port that takes commands for the firmware's system management mode.
+const FIRMWARE_COMMAND: usize = 48;
+const SYSTEM_MEMORY: u8 = 0;
 const SYSTEM_IO: u8 = 1;
+const EVENT_TIMER_REGISTERS: usize = 40;
 const DMAR_FLAGS: usize = 37;
 const DMA_CTRL_PLATFORM_OPT_IN: u8 = 1 << 2;
 const DMAR_STRUCTURES: usize = 48;
@@ -725,6 +743,20 @@ fn has_keyboard_controller(fadt: &[u8]) -> bool {
     revision < BOOT_FLAGS_REVISION || flags.is_none_or(|flags| flags & KEYBOARD_CONTROLLER != 0)
 }
 
+/// Where the registers of each HPET (event timer block) start, one table each. A damaged table, or
+/// one whose registers are not in memory, is passed over.
+pub fn event_timers(
+    memory: &impl PhysicalMemory,
+    rsdp: u64,
+) -> Result<impl Iterator<Item = u64> + '_, Error> {
+    let tables = root_tables(memory, rsdp)?;
+    Ok(tables.filter_map(|address| {
+        let table = table(memory, address, *b"HPET").ok()??;
+        let gas = array_at::<ADDRESS_SIZE>(table, EVENT_TIMER_REGISTERS)?;
+        Some(u64_at(gas, 4)).filter(|&start| gas[0] == SYSTEM_MEMORY && start != 0)
+    }))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TpmInterface {
     /// The TIS FIFO registers.
@@ -807,11 +839,44 @@ fn parse_fadt(fadt: &[u8]) -> Option<PmTimer> {
 /// The I/O port of a FADT block: its extended form at `extended` if that is a nonzero I/O
 /// address, otherwise its legacy form at `legacy`.
 fn io_port(fadt: &[u8], extended: usize, legacy: usize) -> u64 {
-    array_at::<ADDRESS_SIZE>(fadt, extended)
+    extended_port(fadt, extended).unwrap_or_else(|| u64::from(u32_at(fadt, legacy)))
+}
+
+fn extended_port(fadt: &[u8], offset: usize) -> Option<u64> {
+    array_at::<ADDRESS_SIZE>(fadt, offset)
         .filter(|gas| gas[0] == SYSTEM_IO)
         .map(|gas| u64_at(gas, 4))
         .filter(|&port| port != 0)
-        .unwrap_or_else(|| u64::from(u32_at(fadt, legacy)))
+}
+
+/// Whether a UART a table names may have the `count` I/O ports from `first` on: they pass
+/// [`registers::may_hold_uart_ports`] and are none the FADT gives the chipset.
+pub fn uart_may_have_ports(
+    memory: &impl PhysicalMemory,
+    rsdp: u64,
+    (first, count): (u16, u16),
+) -> Result<bool, Error> {
+    let ports = (u64::from(first), u64::from(count));
+    let fadt = find(memory, rsdp, *b"FACP")?;
+    Ok(registers::may_hold_uart_ports(first, count)
+        && fadt.is_none_or(|(fadt, _)| registers::stands_apart(ports, chipset_ports(fadt))))
+}
+
+/// The ports a FADT gives the chipset, each block a first port and a count. A block's extended and
+/// legacy forms both count, even when they differ.
+fn chipset_ports(fadt: &[u8]) -> impl Iterator<Item = (u64, u64)> + '_ {
+    let legacy = |offset| Some(u64::from(u32_at(fadt, offset))).filter(|&port| port != 0);
+    let blocks = CHIPSET_BLOCKS
+        .into_iter()
+        .flat_map(move |(extended, old, length)| {
+            let count = fadt.get(length).copied().unwrap_or(0).max(1);
+            [extended_port(fadt, extended), legacy(old)].map(|port| (port, count))
+        });
+    let registers = CHIPSET_REGISTERS.map(|offset| (extended_port(fadt, offset), 1));
+    blocks
+        .chain(registers)
+        .chain([(legacy(FIRMWARE_COMMAND), 1)])
+        .filter_map(|(port, count)| Some((port?, count.into())))
 }
 
 fn root_tables(

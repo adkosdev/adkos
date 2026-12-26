@@ -36,6 +36,7 @@ use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use adkos_kernel::cores::MAX_CPUS;
+use adkos_kernel::process::GrantedPort;
 use adkos_kernel::{Fault, Use};
 pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, message_address, start_timer,
@@ -43,7 +44,7 @@ pub use apic::{
 };
 pub use clock::start as start_clock;
 pub use interrupts::claim as claim_vector;
-pub use ioapic::keep_routing;
+pub use ioapic::{keep_routing, keep_timers};
 pub use iommu::{start_interrupt_remapping, start_iommus};
 pub use processor::processor;
 pub use smp::start_processors;
@@ -595,12 +596,12 @@ fn halt() -> ! {
     }
 }
 
-fn port_in(port: u16, width: u8) -> u32 {
-    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle.
-    unsafe { port::Port::new(port) }.read_sized(width)
+fn port_in(port: GrantedPort) -> u32 {
+    // SAFETY: a `GrantedPort` is a port that a process's ports handle allows.
+    unsafe { port::Port::new(port.port()) }.read_sized(port.width())
 }
 
-fn port_out(port: u16, value: u32, width: u8) {
-    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle.
-    unsafe { port::Port::new(port) }.write_sized(width, value);
+fn port_out(port: GrantedPort, value: u32) {
+    // SAFETY: a `GrantedPort` is a port that a process's ports handle allows.
+    unsafe { port::Port::new(port.port()) }.write_sized(port.width(), value);
 }

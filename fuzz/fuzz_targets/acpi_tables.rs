@@ -228,6 +228,9 @@ fn check_uart(memory: &Memory) {
     let Ok(Some(uart)) = spcr::console_uart(memory, RSDP) else {
         return;
     };
+    if let UartRegisters::Ports(first) = uart.registers {
+        let _ = adkos_acpi::uart_may_have_ports(memory, RSDP, (first, 8));
+    }
     let Uart {
         registers,
         divisor,

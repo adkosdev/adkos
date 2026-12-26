@@ -12,7 +12,7 @@
 
 use adkos_acpi::spcr::Uart;
 use adkos_kernel::Message;
-use adkos_kernel::process::Pci;
+use adkos_kernel::process::{GrantedPort, Pci};
 use alloc::vec::Vec;
 
 use crate::iommu::Unit;
@@ -487,8 +487,9 @@ pub trait Chipset {
 
     /// Every physical range where an access could raise an interrupt: the
     /// whole window interrupt messages are written to, and the registers of
-    /// every interrupt controller, those the kernel leaves out too. It
-    /// holds [`Chipset::interrupt_controller_registers`]. The kernel lets no
+    /// every interrupt controller and of every timer that sends interrupt
+    /// messages itself, those the kernel leaves out too. It holds
+    /// [`Chipset::interrupt_controller_registers`]. The kernel lets no
     /// process map any of it.
     fn interrupt_ranges() -> Vec<(u64, u64)>;
 
@@ -508,13 +509,12 @@ pub trait Chipset {
     /// interrupt. The kernel calls it only while it boots.
     fn route_legacy_line(line: u8, owner: u32) -> Option<u32>;
 
-    /// Reads `width` bytes, 1, 2 or 4, from I/O port `port`. The kernel
-    /// calls it only for ports in a ports handle it granted to a process,
-    /// and grants none on a machine whose firmware names no port-based
+    /// Reads an I/O port a process's ports handle allows. The kernel grants
+    /// no such handle on a machine whose firmware names no port-based
     /// device.
-    fn read_port(port: u16, width: u8) -> u32;
+    fn read_port(port: GrantedPort) -> u32;
 
-    /// Writes the low `width` bytes, 1, 2 or 4, of `value` to I/O port
-    /// `port`, under the same rule as [`Chipset::read_port`].
-    fn write_port(port: u16, value: u32, width: u8);
+    /// Writes the low bytes of `value`, as many as the access is wide, to an
+    /// I/O port a process's ports handle allows.
+    fn write_port(port: GrantedPort, value: u32);
 }

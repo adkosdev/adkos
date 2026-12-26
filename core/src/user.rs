@@ -10,7 +10,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
 use adkos_kernel::process::{
-    CONFIG_BYTES, CallQueue, Error, Image, Outcome, Pci, Stats, UserAccess, answer_alone,
+    CONFIG_BYTES, CallQueue, Error, GrantedPort, Image, Outcome, Pci, Stats, UserAccess,
+    answer_alone,
 };
 use adkos_kernel::random::Pool;
 use adkos_kernel::{Use, UserOutcome, UserRun};
@@ -187,12 +188,12 @@ impl UserAccess for Access<'_> {
         Some(start)
     }
 
-    fn port_in(&mut self, port: u16, width: u8) -> u32 {
-        Arch::read_port(port, width)
+    fn port_in(&mut self, port: GrantedPort) -> u32 {
+        Arch::read_port(port)
     }
 
-    fn port_out(&mut self, port: u16, value: u32, width: u8) {
-        Arch::write_port(port, value, width);
+    fn port_out(&mut self, port: GrantedPort, value: u32) {
+        Arch::write_port(port, value);
     }
 
     fn console(&mut self, process: u32, bytes: &[u8]) {

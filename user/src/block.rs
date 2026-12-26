@@ -44,6 +44,16 @@ pub struct Client {
     buffer: Option<Shared>,
 }
 
+impl crate::disk_parts::Driver for Client {
+    fn transfer(&self, write: bool, sector: u64, data: &mut [u8]) -> bool {
+        Self::transfer(self, write, sector, data)
+    }
+
+    fn flush(&self) -> bool {
+        Self::flush(self)
+    }
+}
+
 impl Client {
     /// Opens a lane on `channel` and lends the driver a buffer; without
     /// one, sectors travel in the messages.
