@@ -15,7 +15,11 @@ use crate::size::{is_test_file, rust_files};
 const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user"];
 
 /// Files compiled only for tests, through a `#[cfg(test)] mod` line.
-const TEST_ONLY: &[&str] = &["libs/fs/src/props.rs", "libs/gpt/src/power_cuts.rs"];
+const TEST_ONLY: &[&str] = &[
+    "libs/fs/src/props.rs",
+    "libs/gpt/src/power_cuts.rs",
+    "libs/fs/src/v7/volume/power_cuts.rs",
+];
 
 /// The sites allowed to turn an absent value into `true`: the file, a part
 /// of the site (see [`fail_open_sites`]), and why.

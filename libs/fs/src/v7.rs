@@ -10,14 +10,20 @@
 //!
 //! Attack: `fuzz fs_v7_structures`
 
-use super::field;
+use alloc::boxed::Box;
+
 use adkos_bytes::le;
 
+use super::field;
+
+pub mod crypt;
 pub mod directory;
 pub mod extents;
 pub mod groups;
 pub mod inode;
+pub mod journal;
 pub mod superblock;
+pub mod volume;
 
 /// The bytes of a block.
 pub const BLOCK: usize = 4096;
@@ -30,6 +36,20 @@ pub const MAX_FILE: u64 = 1 << 56;
 
 /// One block as it is in memory, not encrypted.
 pub type Block = [u8; BLOCK];
+
+/// A block of zeros. It is not made in its caller, whose stack would hold 4 KiB
+/// more until it returns.
+#[inline(never)]
+fn zeros() -> Box<Block> {
+    Box::new([0; BLOCK])
+}
+
+/// A copy of `block`, not made in its caller either.
+fn copy(block: &Block) -> Box<Block> {
+    let mut copy = zeros();
+    copy.copy_from_slice(block);
+    copy
+}
 
 /// Why bytes are not taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -67,7 +67,7 @@ fn check_extents(raw: &Block, owner: Owner) {
                 check_extent(*extent);
             }
         }
-        let again = node.encode(owner).unwrap();
+        let again = *node.encode(owner).unwrap();
         assert!(reserved == Reserved::Any || again == *raw);
         let read = extents::Node::decode(&again, owner, space(), reserved);
         assert_eq!(read, Ok(node));
@@ -79,7 +79,7 @@ fn check_directory(raw: &Block) {
         let Ok(node) = directory::Node::decode(raw, reserved, hash) else {
             continue;
         };
-        let again = node.encode().unwrap();
+        let again = *node.encode().unwrap();
         assert!(reserved == Reserved::Any || again == *raw);
         let read = directory::Node::decode(&again, reserved, hash);
         assert_eq!(read.as_ref(), Ok(&node));
