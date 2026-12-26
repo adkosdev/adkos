@@ -188,13 +188,14 @@ impl Ring {
     }
 }
 
-/// The event the driver waits for: a command completion, or a transfer
-/// event of one endpoint of one slot.
+/// The event the driver waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Wanted {
-    pub kind: u32,
-    pub slot: u32,
-    pub endpoint: u32,
+pub enum Wanted {
+    /// The completion of the command whose TRB lies at this bus address, not
+    /// the late one of a command before it.
+    Command(u64),
+    /// A transfer event of one endpoint of one slot.
+    Transfer { slot: u32, endpoint: u32 },
 }
 
 /// What an event means to a driver waiting for a [`Wanted`] one.
@@ -211,13 +212,17 @@ pub enum Sorted {
 }
 
 impl Wanted {
-    /// Whether `event` is this one. Commands complete in order, one at a
-    /// time, so any command completion answers the command waited for.
+    /// Whether `event` is this one.
     #[must_use]
     pub const fn matches(self, event: Trb) -> bool {
-        event.kind() == self.kind
-            && (self.kind == COMMAND_EVENT
-                || (event.slot() == self.slot && event.endpoint() == self.endpoint))
+        match self {
+            Self::Command(at) => event.kind() == COMMAND_EVENT && event.parameter == at,
+            Self::Transfer { slot, endpoint } => {
+                event.kind() == TRANSFER_EVENT
+                    && event.slot() == slot
+                    && event.endpoint() == endpoint
+            }
+        }
     }
 
     #[must_use]

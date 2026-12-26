@@ -68,8 +68,7 @@ fn the_event_ring_uses_every_trb_and_flips_its_cycle() {
 
 #[test]
 fn only_the_wanted_endpoint_completes_a_transfer() {
-    let wanted = Wanted {
-        kind: TRANSFER_EVENT,
+    let wanted = Wanted::Transfer {
         slot: 2,
         endpoint: 3,
     };
@@ -87,15 +86,21 @@ fn only_the_wanted_endpoint_completes_a_transfer() {
 }
 
 #[test]
-fn any_command_completion_answers_the_command() {
-    let wanted = Wanted {
-        kind: COMMAND_EVENT,
-        slot: 0,
-        endpoint: 0,
+fn only_its_own_completion_answers_a_command() {
+    let completion = |at, kind, code| Trb {
+        parameter: at,
+        ..event(kind, code, 5, 0)
     };
-    let done = event(COMMAND_EVENT, 1, 5, 0);
+    let wanted = Wanted::Command(0x1010);
+    let done = completion(0x1010, COMMAND_EVENT, 1);
     assert_eq!(wanted.sort(done), Sorted::Done(done));
-    assert_eq!(wanted.sort(event(34, 1, 0, 0)), Sorted::Ignored);
+    assert_eq!(
+        wanted.sort(completion(0x1010, COMMAND_EVENT, 5)),
+        Sorted::Failed(5)
+    );
+    let late = completion(0x1000, COMMAND_EVENT, 1);
+    assert_eq!(wanted.sort(late), Sorted::Ignored);
+    assert_eq!(wanted.sort(completion(0x1010, 34, 1)), Sorted::Ignored);
 }
 
 #[test]

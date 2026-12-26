@@ -20,8 +20,8 @@ use adkos_hid::{
     capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
     hub_ports, interface_class, pressed, read_command, speed_name, write_command,
     xhci::{
-        COMMAND_EVENT, CYCLE, FULL_SPEED, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted,
-        TRANSFER_EVENT, TRB, TRBS, Trb, Wanted, capabilities, legacy_support, speed_id,
+        CYCLE, FULL_SPEED, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted, TRB, TRBS, Trb,
+        Wanted, capabilities, legacy_support, speed_id,
     },
 };
 use adkos_serve::block::{Disk, Window};
@@ -80,23 +80,23 @@ const COMMANDS_AT: usize = PAGE;
 const EVENTS_AT: usize = 2 * PAGE;
 const SEGMENTS_AT: usize = 2 * PAGE + 2048;
 const INPUT_AT: usize = 3 * PAGE;
-const DATA_AT: usize = 4 * PAGE;
-const BLOCK_AT: usize = 4 * PAGE + 1024;
-const BULK_STATUS_AT: usize = 4 * PAGE + 1088;
-const BULK_AT: usize = 5 * PAGE;
-const SCRATCH_AT: usize = 6 * PAGE;
-const BASE_PAGES: u64 = 7;
+const SCRATCH_AT: usize = 4 * PAGE;
+const BASE_PAGES: u64 = 5;
 /// The most scratchpad pages taken, the entries of the one-page array that
 /// lists them; the specification allows up to 1023.
 const MAX_SCRATCH: usize = PAGE / 8;
 /// The pages of one scratchpad allocation, the most one DMA mapping holds.
 const SCRATCH_CHUNK: usize = adkos_abi::MAX_DMA_PAGES as usize;
 const MAX_DEVICES: u32 = 8;
-const DEVICE_PAGES: u64 = 2;
+const DEVICE_PAGES: u64 = 3;
 const CONTROL_RING: usize = PAGE;
 const FIRST_RING: usize = PAGE + 1024;
 const SECOND_RING: usize = PAGE + 2048;
 const REPORT_AT: usize = PAGE + 3072;
+const BLOCK_AT: usize = PAGE + 3136;
+const BULK_STATUS_AT: usize = PAGE + 3200;
+const DATA_AT: usize = PAGE + 3328;
+const BULK_AT: usize = 2 * PAGE;
 /// The offset of the link TRB within a ring: its last slot.
 const LINK_AT: usize = (TRBS - 1) * TRB;
 /// The offset of a TRB's status word.
@@ -187,6 +187,10 @@ struct Device {
     control: Ring,
     first: Ring,
     second: Ring,
+    /// The control or bulk transfers ran out of time once: the controller may
+    /// still use their buffers and answer them late, so they start no more.
+    control_stuck: bool,
+    bulk_stuck: bool,
 }
 
 struct Controller {
@@ -199,6 +203,8 @@ struct Controller {
     stride: usize,
     ports: usize,
     commands: Ring,
+    /// The command that ran out of time, until its completion comes.
+    late: Option<Wanted>,
     events: Ring,
     line: Option<u64>,
     devices: Vec<Device>,
@@ -208,7 +214,8 @@ struct Controller {
     version: u32,
     /// The scratchpad pages the controller asked for.
     scratchpads: usize,
-    /// The completion code of the last transfer or command that failed.
+    /// The completion code of the last transfer or command that failed for
+    /// the device being set up.
     failed_code: u32,
 }
 
@@ -336,6 +343,7 @@ impl Controller {
             memory,
             scratch: Vec::new(),
             commands: Ring::new(COMMANDS_AT),
+            late: None,
             events: Ring::new(EVENTS_AT),
             line: interrupts.then_some(INTERRUPT),
             devices: Vec::new(),
@@ -496,15 +504,13 @@ impl Controller {
         let _ = wait_any(lines, until);
     }
 
-    fn expect(&mut self, kind: u32, slot: u32, endpoint: u32) -> Result<Trb, Error> {
-        let wanted = Wanted {
-            kind,
-            slot,
-            endpoint,
-        };
+    fn expect(&mut self, wanted: Wanted) -> Result<Trb, Error> {
         let mut patience = Patience::new(LIMIT);
         loop {
             let next = self.event()?;
+            if next.is_some_and(|event| self.late.is_some_and(|late| late.matches(event))) {
+                self.late = None;
+            }
             match next.map(|event| wanted.sort(event)) {
                 Some(Sorted::Done(event)) => return Ok(event),
                 Some(Sorted::Failed(code)) => {
@@ -527,9 +533,37 @@ impl Controller {
 
     /// Runs `command` and returns the slot ID its completion event carries.
     fn command(&mut self, command: Trb) -> Result<u32, Error> {
+        self.settle()?;
+        let wanted = Wanted::Command(self.physical(self.commands.current()));
         push(&mut self.memory, &mut self.commands, command)?;
         self.doorbell(0, 0);
-        self.expect(COMMAND_EVENT, 0, 0).map(Trb::slot)
+        let answer = self.expect(wanted);
+        if answer == Err(Error::TimedOut) {
+            self.late = Some(wanted);
+        }
+        answer.map(Trb::slot)
+    }
+
+    /// Waits for the completion of the command that ran out of time, if any:
+    /// until it comes the controller may still read the input context.
+    fn settle(&mut self) -> Result<(), Error> {
+        let Some(late) = self.late else {
+            return Ok(());
+        };
+        let code = self.failed_code;
+        let answer = self.expect(late);
+        self.failed_code = code;
+        match answer {
+            Err(Error::TimedOut) => Err(Error::TimedOut),
+            _ => Ok(()),
+        }
+    }
+
+    /// Clears the input context for the next command, once the controller
+    /// no longer reads it for an earlier one.
+    fn clear_input(&mut self) -> Result<(), Error> {
+        self.settle()?;
+        put(&mut self.memory, INPUT_AT, &[0; PAGE])
     }
 
     /// Powers every root port the reset left off, as a controller with port
@@ -615,7 +649,7 @@ impl Controller {
             _ => 8,
         };
         let [low, high] = ring_pointer(&memory, CONTROL_RING);
-        put(&mut self.memory, INPUT_AT, &[0; PAGE])?;
+        self.clear_input()?;
         self.context(0, &[(1, 0b11)])?;
         self.context(1, &Self::slot_words(place, 1, 0))?;
         self.context(
@@ -636,18 +670,34 @@ impl Controller {
             control: Ring::new(CONTROL_RING),
             first: Ring::new(FIRST_RING),
             second: Ring::new(SECOND_RING),
+            control_stuck: false,
+            bulk_stuck: false,
         });
         Ok(index)
     }
 
     /// Runs a control request on `device`, reading up to `length` bytes into
-    /// the data buffer, cleared first so a short reply leaves no bytes of an
+    /// its data buffer, cleared first so a short reply leaves no bytes of an
     /// earlier one there.
     fn request(&mut self, device: usize, setup: u64, length: u16) -> Result<(), Error> {
-        if length > 0 {
-            put(&mut self.memory, DATA_AT, &[0; DESCRIPTORS as usize])?;
+        let entry = self.device_mut(device)?;
+        if entry.control_stuck {
+            return Err(Error::TimedOut);
         }
-        self.request_to(self.physical(DATA_AT), device, setup, length)
+        let memory = &mut entry.memory;
+        if length > 0 {
+            put(memory, DATA_AT, &[0; DESCRIPTORS as usize])?;
+        }
+        let buffer = bus_address(memory, DATA_AT);
+        self.request_to(buffer, device, setup, length)
+    }
+
+    /// The first `N` bytes the last request to `device` read.
+    fn reply<const N: usize>(&self, device: usize) -> Result<[u8; N], Error> {
+        self.device(device)?
+            .memory
+            .read(DATA_AT)
+            .ok_or(Error::BadAddress)
     }
 
     /// Runs a control request on `device`, which writes up to `length` bytes
@@ -661,6 +711,9 @@ impl Controller {
     ) -> Result<(), Error> {
         let stage = if length > 0 { IN_DATA } else { 0 };
         let entry = self.device_mut(device)?;
+        if entry.control_stuck {
+            return Err(Error::TimedOut);
+        }
         let (memory, ring) = (&mut entry.memory, &mut entry.control);
         push(
             memory,
@@ -682,7 +735,9 @@ impl Controller {
         )?;
         let slot = entry.slot;
         self.doorbell(slot, 1);
-        self.expect(TRANSFER_EVENT, slot, 1).map(drop)
+        let answer = self.expect(Wanted::Transfer { slot, endpoint: 1 });
+        self.device_mut(device)?.control_stuck = answer == Err(Error::TimedOut);
+        answer.map(drop)
     }
 
     /// Reads the largest packet a full-speed `device`'s control endpoint
@@ -691,13 +746,13 @@ impl Controller {
     /// assumed so far: a longer reply would be taken as babble.
     fn learn_packet_size(&mut self, device: usize) -> Result<(), Error> {
         self.request(device, GET_DESCRIPTOR | DEVICE << 16, 8)?;
-        let head = self.memory.read::<8>(DATA_AT).ok_or(Error::BadAddress)?;
+        let head = self.reply::<8>(device)?;
         let packet = control_packet(&head).ok_or(Error::NotFound)?;
         if packet == 8 {
             return Ok(());
         }
         let slot = self.device(device)?.slot;
-        put(&mut self.memory, INPUT_AT, &[0; PAGE])?;
+        self.clear_input()?;
         self.context(0, &[(1, 0b10)])?;
         self.context(
             2,
@@ -716,12 +771,9 @@ impl Controller {
         device: usize,
     ) -> Result<([u8; 18], [u8; DESCRIPTORS as usize]), Error> {
         self.request(device, GET_DESCRIPTOR | DEVICE << 16, 18)?;
-        let identity = self.memory.read::<18>(DATA_AT).ok_or(Error::BadAddress)?;
+        let identity = self.reply::<18>(device)?;
         self.request(device, GET_DESCRIPTOR | CONFIGURATION << 16, DESCRIPTORS)?;
-        let mut configuration = [0; DESCRIPTORS as usize];
-        if !self.memory.read_into(DATA_AT, &mut configuration) {
-            return Err(Error::BadAddress);
-        }
+        let mut configuration = self.reply::<{ DESCRIPTORS as usize }>(device)?;
         let total = usize::from(le::u16([configuration[2], configuration[3]]));
         let end = total.min(configuration.len());
         if let Some(unused) = configuration.get_mut(end..) {
@@ -746,7 +798,7 @@ impl Controller {
         let added = endpoints
             .iter()
             .fold(1, |flags, &(target, _)| flags | 1 << target);
-        put(&mut self.memory, INPUT_AT, &[0; PAGE])?;
+        self.clear_input()?;
         self.context(0, &[(1, added)])?;
         let mut words = Self::slot_words(place, last, slot_extra.0);
         words[1].1 |= slot_extra.1 << 24;
@@ -871,13 +923,13 @@ impl Controller {
             (HUB_DESCRIPTOR, 9)
         };
         self.request(device, request, length)?;
-        let descriptor = self.memory.read::<12>(DATA_AT).ok_or(Error::BadAddress)?;
+        let descriptor = self.reply::<12>(device)?;
         hub_ports(&descriptor, superspeed).ok_or(Error::NotFound)
     }
 
     fn port_status(&mut self, device: usize, port: u8) -> Result<u16, Error> {
         self.request(device, PORT_STATUS | u64::from(port) << 32, 4)?;
-        let status = self.memory.read::<2>(DATA_AT).ok_or(Error::BadAddress)?;
+        let status = self.reply::<2>(device)?;
         Ok(le::u16(status))
     }
 
@@ -1030,8 +1082,8 @@ impl Controller {
     /// `target` and returns how many of them the device did not move, as
     /// the transfer event reports.
     fn bulk(&mut self, device: usize, target: u32, at: usize, length: usize) -> Result<u32, Error> {
-        let buffer = self.physical(at);
         let entry = self.device_mut(device)?;
+        let buffer = bus_address(&entry.memory, at);
         let ring = if target.is_multiple_of(2) {
             &mut entry.first
         } else {
@@ -1049,7 +1101,12 @@ impl Controller {
         )?;
         let slot = entry.slot;
         self.doorbell(slot, target);
-        self.expect(TRANSFER_EVENT, slot, target).map(Trb::residual)
+        let answer = self.expect(Wanted::Transfer {
+            slot,
+            endpoint: target,
+        });
+        self.device_mut(device)?.bulk_stuck = answer == Err(Error::TimedOut);
+        answer.map(Trb::residual)
     }
 
     /// Runs the first SCSI `command` after the stick is configured, which
@@ -1090,23 +1147,26 @@ impl Controller {
         if data.len() > PAGE {
             return Err(Error::NoMemory);
         }
+        if self.device(device)?.bulk_stuck {
+            return Err(Error::TimedOut);
+        }
         self.tag = self.tag.wrapping_add(1);
         let tag = self.tag;
         let block =
             command_block(tag, data.len() as u32, inward, command).ok_or(Error::BadAddress)?;
-        put(&mut self.memory, BLOCK_AT, &block)?;
+        put(&mut self.device_mut(device)?.memory, BLOCK_AT, &block)?;
         moved_all(self.bulk(device, output, BLOCK_AT, BLOCK)?)?;
         let missing = if data.is_empty() {
             0
         } else if inward {
             self.bulk(device, input, BULK_AT, data.len())?
         } else {
-            put(&mut self.memory, BULK_AT, data)?;
+            put(&mut self.device_mut(device)?.memory, BULK_AT, data)?;
             self.bulk(device, output, BULK_AT, data.len())?
         };
         moved_all(self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)?)?;
-        let status = self
-            .memory
+        let memory = &self.device(device)?.memory;
+        let status = memory
             .read::<BULK_STATUS>(BULK_STATUS_AT)
             .ok_or(Error::BadAddress)?;
         match command_status(tag, &status) {
@@ -1114,7 +1174,7 @@ impl Controller {
             Some(Outcome::Failed) => return Err(Error::AccessDenied),
             _ => return Err(Error::BadAddress),
         }
-        if !inward || self.memory.read_into(BULK_AT, data) {
+        if !inward || memory.read_into(BULK_AT, data) {
             Ok(())
         } else {
             Err(Error::BadAddress)
@@ -1350,8 +1410,7 @@ struct Typing {
 
 impl Typing {
     const fn owns(&self, event: Trb) -> bool {
-        Wanted {
-            kind: TRANSFER_EVENT,
+        Wanted::Transfer {
             slot: self.slot,
             endpoint: self.target,
         }
