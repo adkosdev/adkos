@@ -708,9 +708,10 @@ fn mapping_over_a_page_drops_its_old_translation_and_only_then() {
     iommu.attach(&mut fake, disk).unwrap();
     iommu.enable(&mut fake).unwrap();
     let invalidations = |fake: &Fake| fake.writes.iter().filter(|&&(at, _)| at == IOTLB).count();
-    iommu.map(&mut fake, disk, 0x5000, 0x9000, 1).unwrap();
-    iommu.map(&mut fake, disk, 0x5000, 0x9000, 1).unwrap();
     let before = invalidations(&fake);
+    iommu.map(&mut fake, disk, 0x5000, 0x9000, 1).unwrap();
+    iommu.map(&mut fake, disk, 0x5000, 0x9000, 1).unwrap();
+    assert_eq!(invalidations(&fake), before);
     iommu.map(&mut fake, disk, 0x5000, 0xa000, 1).unwrap();
     assert_eq!(invalidations(&fake), before + 1);
     assert_eq!(fake.translate(iommu.root, disk, 0x5000), Some(0xa000));
