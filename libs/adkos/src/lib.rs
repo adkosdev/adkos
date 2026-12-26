@@ -17,6 +17,7 @@ pub mod lane;
 pub mod protocol;
 pub mod screen;
 pub mod socket;
+mod waiting;
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -376,22 +377,13 @@ fn process_event(bytes: &[u8]) -> Result<ProcessEvent<'_>, Error> {
         .map_err(|_| Error::BadAddress)
 }
 
-fn wait_past_arguments(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
-    loop {
-        let (len, received) = wait(handle, buffer)?;
-        let message = buffer.get(..len).ok_or(Error::BadAddress)?;
-        let arguments = adkos_wire::Header::decode(message).is_ok_and(|(header, _)| {
-            header.protocol == adkos_protocols::process::PROTOCOL
-                && header.kind == adkos_wire::Kind::Event
-                && header.method == adkos_protocols::process::ARGUMENTS
-        });
-        if !arguments {
-            return Ok((len, received));
-        }
-        if let Some(handle) = received {
-            release(handle);
-        }
-    }
+/// Whether `message` is the arguments a parent sends the program it starts.
+fn is_arguments(message: &[u8]) -> bool {
+    adkos_wire::Header::decode(message).is_ok_and(|(header, _)| {
+        header.protocol == adkos_protocols::process::PROTOCOL
+            && header.kind == adkos_wire::Kind::Event
+            && header.method == adkos_protocols::process::ARGUMENTS
+    })
 }
 
 #[must_use]

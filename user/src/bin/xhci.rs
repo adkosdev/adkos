@@ -1146,7 +1146,7 @@ impl Controller {
                 if let Some(typing) = &mut keyboard
                     && typing.owns(event)
                 {
-                    self.key(typing, event)?;
+                    self.key(typing, event, zone.is_some())?;
                 }
                 continue;
             }
@@ -1183,21 +1183,27 @@ impl Controller {
     }
 
     /// Passes on the keys a report from the keyboard presses, and asks for
-    /// the next report.
-    fn key(&mut self, typing: &mut Typing, event: Trb) -> Result<(), Error> {
+    /// the next report. While it `serves` the reports zone, a key that finds
+    /// no room is dropped, as its reader may be waiting for the zone.
+    fn key(&mut self, typing: &mut Typing, event: Trb, serves: bool) -> Result<(), Error> {
         if event.succeeded() {
             let report = self
                 .device(typing.device)?
                 .memory
                 .read::<REPORT>(REPORT_AT)
                 .ok_or(Error::BadAddress)?;
+            let send = if serves {
+                input::send_or_drop
+            } else {
+                input::send
+            };
             let mut failed = false;
             pressed(&typing.previous, &report, |key| {
                 if !typing.typed {
                     typing.typed = true;
                     say(format_args!("xhci first key"));
                 }
-                failed = failed || input::send(KEYS, key).is_err();
+                failed = failed || send(KEYS, key).is_err();
             });
             if failed {
                 return Err(Error::PeerClosed);

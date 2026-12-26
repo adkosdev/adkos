@@ -5,25 +5,49 @@
 //! protocol
 
 pub use adkos_protocols::input::*;
-use adkos_wire::MAX_MESSAGE;
+use adkos_wire::{Header, MAX_MESSAGE};
 
-use super::{Error, protocol};
+use super::{Error, FOREVER, protocol};
 
-/// Sends `key`, waiting while the channel is full.
+/// Sends `key`, waiting while the channel is full for as long as its reader
+/// takes, so keys typed ahead are kept.
 pub fn send(channel: u64, key: u8) -> Result<(), Error> {
-    protocol::send_waiting(channel, |bytes, handles| {
+    send_within(channel, FOREVER, key)
+}
+
+/// Sends `key`, and drops it when the channel stays full for
+/// [`KEYS`](protocol::patience::KEYS): for a driver that also serves a disk,
+/// which the reader of the keys may be waiting for.
+pub fn send_or_drop(channel: u64, key: u8) -> Result<(), Error> {
+    match send_within(channel, protocol::patience::KEYS, key) {
+        Err(Error::TimedOut) => Ok(()),
+        sent => sent,
+    }
+}
+
+fn send_within(channel: u64, limit: u64, key: u8) -> Result<(), Error> {
+    protocol::send_waiting(channel, limit, |bytes, handles| {
         Event::Key(KeyEvent::default().with_key(key)).encode(SINCE, bytes, handles)
     })
 }
 
 /// Waits for the next key. Any other message is [`Error::WrongObject`].
 pub fn receive(channel: u64) -> Result<u8, Error> {
+    super::wait_any(&[channel], FOREVER)?;
+    take(channel)
+}
+
+/// The key that waits on `channel`, without waiting for one. Any other
+/// message is [`Error::WrongObject`].
+pub fn take(channel: u64) -> Result<u8, Error> {
     let mut buffer = [0; MAX_MESSAGE];
-    let (header, body, handle) = protocol::wait_message(channel, &mut buffer)?;
+    let (len, handle) = super::receive(channel, &mut buffer)?;
     if let Some(handle) = handle {
         super::release(handle);
         return Err(Error::WrongObject);
     }
+    let message = buffer.get(..len).ok_or(Error::BadAddress)?;
+    let (header, body) = Header::decode(message).map_err(|_| Error::BadAddress)?;
     match Event::decode(&header, body, &[], SINCE) {
         Ok(Event::Key(KeyEvent { key, .. })) => Ok(key),
         Ok(_) | Err(_) => Err(Error::WrongObject),

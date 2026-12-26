@@ -16,7 +16,7 @@ use adkos_fs::{BLOCK, Device, Error, Fs, MAX_BLOCKS};
 use adkos_protocols::file::{self, Request};
 use adkos_serve::block::Window;
 use adkos_serve::file::{self as serve, Reply};
-use adkos_user::protocol::{self, Beside};
+use adkos_user::protocol::{self, Beside, patience};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, block, fill, headers, log, release, volume, wait, wait_any, write,
 };
@@ -297,8 +297,8 @@ fn ask<'b, T: wire::Wire<'b>>(
 ) -> Option<T> {
     protocol::ask_beside(
         users,
-        |bytes: &mut [u8], handles: &mut [u64]| {
-            request.encode(protocol::CALL, volume::SINCE, bytes, handles)
+        |call, bytes: &mut [u8], handles: &mut [u64]| {
+            request.encode(call, volume::SINCE, bytes, handles)
         },
         answer,
         volume::SINCE,
@@ -380,8 +380,9 @@ fn advance(users: u64, kept: bool) -> Option<u64> {
     let mut slot = 0;
     let answer: volume::AdvanceResponse = protocol::ask(
         users,
-        |bytes: &mut [u8], handles: &mut [u64]| {
-            request.encode(protocol::CALL, volume::SINCE, bytes, handles)
+        protocol::patience::USERS,
+        |call, bytes: &mut [u8], handles: &mut [u64]| {
+            request.encode(call, volume::SINCE, bytes, handles)
         },
         (&mut buffer, &mut slot),
         volume::SINCE,
@@ -546,6 +547,21 @@ fn main(argument: u64) -> u64 {
     }
 }
 
+/// The disk at `index` that holds something, with its staging partition and
+/// what it holds, once a trial base slot on it is confirmed.
+fn look_at(index: u64, token: u64) -> Option<(u64, Disk, Option<Staging>, Held)> {
+    let client = block::Client::open(FIRST_DISK.saturating_add(index)).ok()?;
+    let sectors = client.sectors()?;
+    let mut disk = Disk {
+        client: Rc::new(client),
+        start: 0,
+        len: sectors,
+    };
+    let staging = prepare(&mut disk, token);
+    let held = disk::find(&mut disk)?;
+    Some((index, disk, staging, held))
+}
+
 /// Mounts the first disk with an encrypted volume, after confirming a trial
 /// base slot, with `users`' client of that disk's staging partition on
 /// `staging_channel`. Disks without a volume are skipped, and only the first
@@ -560,24 +576,9 @@ fn mount_first(
 ) -> Result<Option<Mounted>, ()> {
     let mut found = Vec::new();
     for index in 0..disks.min(MAX_DISKS) {
-        let Ok(client) = block::Client::open(FIRST_DISK.saturating_add(index)) else {
-            continue;
-        };
-        let Some(sectors) = client.sectors() else {
-            continue;
-        };
-        let mut disk = Disk {
-            client: Rc::new(client),
-            start: 0,
-            len: sectors,
-        };
-        let staging = prepare(&mut disk, token);
-        found.push((index, disk, staging));
+        found.extend(protocol::within(patience::LOOK, || look_at(index, token)));
     }
-    for (index, mut disk, staging) in found {
-        let Some(mut held) = disk::find(&mut disk) else {
-            continue;
-        };
+    for (index, disk, staging, mut held) in found {
         if held.is_unfinished(disk.bytes()) {
             log(
                 CONSOLE,

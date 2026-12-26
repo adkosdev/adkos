@@ -15,11 +15,11 @@ use adkos_vault::account::manage::Homes;
 use adkos_wire::{Handle, Kind};
 
 use super::*;
+use crate::Error;
 use crate::chip::{Sealable, WriterKey};
 use crate::own_key::{Measured, OTHER_KEYS};
 use crate::refusal::NOT_HELD;
 use crate::tests::machine::{Kernel, next};
-use crate::{Error, protocol};
 
 pub(super) const PARTITION: u64 = 1 << 30;
 pub(super) const CHEAP: Cost = Cost {
@@ -73,7 +73,7 @@ impl Disk {
     pub(super) fn ask(&self, request: &volume::Request) {
         let (mut bytes, mut handles) = ([0; MAX_MESSAGE], [0; 1]);
         let (len, count) = request
-            .encode(protocol::CALL, volume::SINCE, &mut bytes, &mut handles)
+            .encode(1, volume::SINCE, &mut bytes, &mut handles)
             .unwrap();
         let handle = match request {
             volume::Request::Advance(_) => self.lend([&[], &[]]),

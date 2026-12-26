@@ -5,6 +5,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+use adkos_user::protocol::patience;
 use adkos_user::{
     Dma, Error, Patience,
     block::{self, Bus, Identity, SERIAL},
@@ -37,6 +38,7 @@ const CAPACITY: usize = 0;
 const LIMIT: u64 = 2000;
 /// Emptying a write cache can take far longer than one transfer.
 const FLUSH_LIMIT: u64 = 60_000;
+const _: () = assert!(patience::DISK > 2 * FLUSH_LIMIT);
 const PAUSE: u64 = 10;
 
 struct Disk {

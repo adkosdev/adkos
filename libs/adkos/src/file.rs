@@ -6,7 +6,8 @@
 pub use adkos_protocols::file::*;
 use adkos_wire::{Bytes, Handle, MAX_MESSAGE, Text, Wire};
 
-use super::{Error, protocol};
+use super::Error;
+use super::protocol::{self, patience};
 
 /// Why a call did not succeed.
 pub type Fault = protocol::Fault<Failure>;
@@ -19,7 +20,8 @@ fn call<'b, T: Wire<'b>>(
 ) -> Result<T, Fault> {
     protocol::ask(
         channel,
-        |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+        patience::FILES,
+        |call, bytes, handles| request.encode(call, SINCE, bytes, handles),
         (buffer, slot),
         SINCE,
         Failure::from_value,

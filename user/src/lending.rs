@@ -28,8 +28,8 @@ pub trait Lender: Client {
         slot: &'b mut u64,
     ) -> Result<T, accounts::Fault>;
     /// Sends `request`, with the handle in it, to the files service and gives
-    /// its answer as it came: header, body and handle. The handle in it stays
-    /// with the shell when this fails.
+    /// its answer as it came: header, body and handle. The handle in it is
+    /// still the shell's when this fails before the request is sent.
     fn files<'b>(
         &self,
         request: &file::Request<'_>,

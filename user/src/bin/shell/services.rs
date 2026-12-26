@@ -96,7 +96,8 @@ impl Installer for Installs {
     ) -> Result<T, protocol::Fault<install::Failure>> {
         protocol::ask(
             FILES,
-            |bytes, handles| request.encode(protocol::CALL, install::SINCE, bytes, handles),
+            protocol::patience::INSTALL,
+            |call, bytes, handles| request.encode(call, install::SINCE, bytes, handles),
             (reply, slot),
             install::SINCE,
             install::Failure::from_value,

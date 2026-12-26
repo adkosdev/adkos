@@ -460,6 +460,10 @@ fn refused(fault: Fault, console: &mut impl fmt::Write) -> fmt::Result {
             "error: the users service answered status {code:#x}"
         ),
         Fault::Channel(Error::BadCall) => writeln!(console, "error: too long"),
+        Fault::Channel(Error::TimedOut) => writeln!(
+            console,
+            "error: the users service did not answer in time; it may still do what it was asked"
+        ),
         Fault::Channel(_) => {
             writeln!(console, "error: the users service could not be reached")
         }

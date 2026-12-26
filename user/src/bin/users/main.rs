@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+use adkos_user::protocol::{self, patience};
 use adkos_user::storage::Storage;
 use adkos_user::then_wiped;
 use adkos_user::tpm::{self, Tpm};
@@ -41,7 +42,7 @@ fn main(argument: u64) -> u64 {
             .map(|device| Some(TpmChip::new(device, Kernel, tpm::may_be_a_chip(argument))))
     };
     let mut service = VolumeDesk::new(Storage(Files(FILES)), Kernel);
-    then_wiped(|| service.begin(tpm));
+    then_wiped(|| protocol::within(patience::VOLUME, || service.begin(tpm)));
     service.serve(&Kernel, SHELL);
     0
 }

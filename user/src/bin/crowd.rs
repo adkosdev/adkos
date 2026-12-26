@@ -173,9 +173,10 @@ fn asks_and_never_reads() -> bool {
         };
         deaf.push(channel);
         for _ in 0..=2 * CHANNEL_DEPTH {
-            let asked = protocol::send_waiting(channel, |bytes, handles| {
-                request.encode(protocol::CALL, socket::SINCE, bytes, handles)
-            });
+            let asked =
+                protocol::send_waiting(channel, protocol::patience::NET, |bytes, handles| {
+                    request.encode(1, socket::SINCE, bytes, handles)
+                });
             if asked.is_err() {
                 return false;
             }

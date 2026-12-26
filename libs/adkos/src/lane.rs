@@ -9,7 +9,10 @@ pub use adkos_protocols::lane::{KICK, OPEN, PROTOCOL};
 use adkos_protocols::lane::{KickRequest, OpenRequest, Request, SINCE};
 use adkos_wire::{Handle, Header, MAX_MESSAGE};
 
-use super::{Error, Ring, Shared, protocol, release, wait};
+use super::protocol::{self, Channel, next_within};
+use super::waiting::unless_abandoned;
+use super::{Error, Ring, Shared, release};
+use core::cell::Cell;
 
 const RING: usize = 2048;
 const HALF: usize = 32 + RING;
@@ -46,6 +49,8 @@ impl Bell {
 pub struct Lane {
     shared: Shared,
     server: bool,
+    /// Whether an answer may still come after its caller stopped waiting.
+    abandoned: Cell<bool>,
 }
 
 impl Lane {
@@ -54,6 +59,7 @@ impl Lane {
         let lane = Self {
             shared,
             server: false,
+            abandoned: Cell::new(false),
         };
         lane.rings().ok_or(Error::NoMemory)?;
         Self::offer(channel, memory)?;
@@ -79,6 +85,7 @@ impl Lane {
         let lane = Self {
             shared: shared?,
             server: true,
+            abandoned: Cell::new(false),
         };
         lane.rings().ok_or(Error::NoMemory)?;
         Ok(lane)
@@ -125,24 +132,27 @@ impl Lane {
         Some(message)
     }
 
-    /// Pushes `message` and waits for the bell that brings the answer;
-    /// anything else on the channel is dropped.
+    /// Pushes `message` and waits up to `limit` milliseconds for the bell
+    /// that brings the answer; anything else on the channel is dropped. A
+    /// lane whose peer did not answer in time takes no more calls: the peer
+    /// may still answer, or be using memory lent for the call.
     pub fn call<'a>(
         &self,
         channel: u64,
+        limit: u64,
         message: &[u8],
         reply: &'a mut [u8; MESSAGE],
     ) -> Result<&'a [u8], Error> {
-        self.push(channel, message)?;
-        let mut bell = [0; MAX_MESSAGE];
-        loop {
-            let (len, moved) = wait(channel, &mut bell)?;
-            if let Some(moved) = moved {
-                release(moved);
+        unless_abandoned(&self.abandoned, || {
+            self.push(channel, message)?;
+            let mut bell = [0; MAX_MESSAGE];
+            let not_a_kick = |bell: &[u8]| Bell::read(bell, None) != Some(Bell::Kick);
+            let rung = next_within(&mut Channel(channel), limit, &mut bell, not_a_kick)?;
+            if let (_, Some(handle)) = rung {
+                release(handle);
             }
-            if bell.get(..len).and_then(|bell| Bell::read(bell, None)) == Some(Bell::Kick) {
-                return self.take(reply).ok_or(Error::BadAddress);
-            }
-        }
+            Ok(())
+        })?;
+        self.take(reply).ok_or(Error::BadAddress)
     }
 }

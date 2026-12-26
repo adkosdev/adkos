@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 use adkos_disk::ahci::{self, ata_string};
+use adkos_user::protocol::patience;
 use adkos_user::{
     Dma, Error, Patience, Registers, barrier,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
@@ -94,6 +95,7 @@ const FLUSH_CACHE_EXT: u8 = 0xea;
 /// Emptying a write cache can take far longer than one transfer, past 30 s on
 /// some ATA disks.
 const FLUSH_LIMIT: u64 = 60_000;
+const _: () = assert!(patience::DISK > 2 * FLUSH_LIMIT);
 const SETTLE: u64 = 1000;
 const LIMIT: u64 = 5000;
 

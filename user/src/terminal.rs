@@ -11,7 +11,7 @@ use zeroize::Zeroize;
 
 use crate::prompt::{self, Console, Keys, MAX_PRINTED, Printed, confirmed};
 use crate::run_steps::{Followed, Running, follow};
-use crate::{Error, MAX_MESSAGE, Text, file};
+use crate::{Error, FOREVER, MAX_MESSAGE, Text, file, protocol};
 
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 
@@ -64,7 +64,7 @@ impl<D: Device> Terminal<D> {
         program: &mut impl Running,
         reply: &'r mut [u8; MAX_MESSAGE],
     ) -> Followed<'r> {
-        follow(program, self.ahead.expose_mut(), reply)
+        protocol::within(FOREVER, || follow(program, self.ahead.expose_mut(), reply))
     }
 }
 
@@ -98,11 +98,7 @@ impl<D: Device> Keys for Terminal<D> {
     }
 
     fn echo(&mut self, bytes: &[u8]) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the keys count all the same, and the next prompt finds out that the screen is gone"
-        )]
-        let _ = self.device.show(bytes);
+        self.screen = self.screen && self.device.show(bytes).is_ok();
     }
 }
 

@@ -12,7 +12,8 @@ use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, status};
 use super::{
     Error, Shared, Text,
     lane::{Bell, Lane, MESSAGE},
-    protocol, release, send, wait,
+    protocol::{self, patience},
+    release, send, wait,
 };
 
 use adkos_serve::block::{Answer, Page};
@@ -37,6 +38,8 @@ impl Page for Lent<'_> {
 #[derive(Debug)]
 pub struct Client {
     channel: u64,
+    /// How long a call waits for its answer, in milliseconds.
+    limit: u64,
     lane: Option<Lane>,
     buffer: Option<Shared>,
 }
@@ -46,38 +49,50 @@ impl Client {
     /// one, sectors travel in the messages.
     pub fn open(channel: u64) -> Result<Self, Error> {
         let lane = Lane::open(channel)?;
+        let buffer = Self::lend(channel)?;
         Ok(Self {
             channel,
+            limit: patience::DISK,
             lane: Some(lane),
-            buffer: Self::lend(channel),
+            buffer,
         })
     }
 
     /// A client whose calls and sectors all travel in messages on
     /// `channel`, for a server that shares no memory with it
-    /// ([`Server::inline`]).
+    /// ([`Server::inline`]) and itself waits for the disk's driver, as
+    /// `files` does for the staging partition.
     #[must_use]
     pub const fn inline(channel: u64) -> Self {
         Self {
             channel,
+            limit: patience::FILES,
             lane: None,
             buffer: None,
         }
     }
 
-    fn lend(channel: u64) -> Option<Shared> {
-        let (memory, buffer) = Shared::create(1).ok()?;
+    /// The buffer the driver took, or `None` when it takes none. A driver that
+    /// does not answer may still take it, so that is an error.
+    fn lend(channel: u64) -> Result<Option<Shared>, Error> {
+        let Ok((memory, buffer)) = Shared::create(1) else {
+            return Ok(None);
+        };
         let request = Request::Buffer(BufferRequest::default().with_memory(Handle::new(memory)));
         let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
-        protocol::ask::<BufferResponse, _>(
+        let lent = protocol::ask::<BufferResponse, _>(
             channel,
-            |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+            patience::DISK,
+            |call, bytes, handles| request.encode(call, SINCE, bytes, handles),
             (&mut reply, &mut slot),
             SINCE,
             Failure::from_value,
-        )
-        .ok()?;
-        Some(buffer)
+        );
+        match lent {
+            Ok(_) => Ok(Some(buffer)),
+            Err(Fault::Channel(Error::TimedOut)) => Err(Error::TimedOut),
+            Err(_) => Ok(None),
+        }
     }
 
     fn call<'b, T: Wire<'b>>(
@@ -85,8 +100,8 @@ impl Client {
         request: &Request<'_>,
         (reply, slot): (&'b mut [u8; MESSAGE], &'b mut u64),
     ) -> Result<T, Fault> {
-        let encode = |bytes: &mut [u8], handles: &mut [u64]| {
-            request.encode(protocol::CALL, SINCE, bytes, handles)
+        let encode = |call, bytes: &mut [u8], handles: &mut [u64]| {
+            request.encode(call, SINCE, bytes, handles)
         };
         let Some(lane) = &self.lane else {
             let (reply, _) = reply
@@ -94,6 +109,7 @@ impl Client {
                 .ok_or(Fault::Channel(Error::BadAddress))?;
             return protocol::ask(
                 self.channel,
+                self.limit,
                 encode,
                 (reply, slot),
                 SINCE,
@@ -102,6 +118,7 @@ impl Client {
         };
         protocol::ask_lane(
             (lane, self.channel),
+            self.limit,
             encode,
             reply,
             SINCE,
@@ -145,7 +162,8 @@ impl Client {
         let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
         let identity = protocol::ask::<IdentityResponse<'_>, _>(
             self.channel,
-            |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+            self.limit,
+            |call, bytes, handles| request.encode(call, SINCE, bytes, handles),
             (&mut reply, &mut slot),
             SINCE,
             Failure::from_value,

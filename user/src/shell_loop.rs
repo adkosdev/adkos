@@ -23,6 +23,7 @@ use crate::install_steps::{self, Installer};
 use crate::lending::Lent;
 use crate::net_steps::{self, Network};
 use crate::prompt;
+use crate::protocol::{self, patience};
 use crate::run_steps::{self, Program, Programs};
 use crate::storage::whole;
 use crate::terminal::{Device, Terminal};
@@ -94,7 +95,9 @@ pub fn serve(mode: u64, shell: &mut Terminal<impl Machine>, users: impl Users) -
         editor.finish(echo.split_whitespace().eq(text.split_whitespace()));
         let run = || {
             shell.log(format_args!("> {echo}"))?;
-            execute(text, &mut here, &mut session, reply.expose_mut(), shell)
+            protocol::within(patience::LINE, || {
+                execute(text, &mut here, &mut session, reply.expose_mut(), shell)
+            })
         };
         if !text.trim().is_empty() && then_wiped(run).is_err() {
             return Stopped::Console;
