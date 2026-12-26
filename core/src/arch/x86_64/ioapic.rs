@@ -7,9 +7,10 @@
 
 use alloc::vec::Vec;
 use core::ptr::with_exposed_provenance_mut;
+use core::sync::atomic::{AtomicBool, Ordering};
 
-use adkos_acpi::Topology;
 use adkos_acpi::io_apic::VERSION_REGISTER;
+use adkos_acpi::{ISA_LINES, Topology};
 
 use adkos_bootinfo::MemoryRegion;
 
@@ -30,8 +31,13 @@ const SELECT: usize = 0;
 const WINDOW: usize = 4;
 const LOW_ACTIVE: u32 = 1 << 13;
 const LEVEL: u32 = 1 << 15;
+const MASKED: u32 = 1 << 16;
+/// The ISA lines routed so far, each to one owner until reboot.
+static ROUTED: [AtomicBool; ISA_LINES] = [const { AtomicBool::new(false) }; ISA_LINES];
 
 static ROUTING: SpinLock<Option<Topology>> = SpinLock::new(None);
+/// Held while a redirection entry is written through an I/O APIC's select and window registers.
+static REDIRECTIONS: SpinLock<()> = SpinLock::new(());
 
 /// Keeps the I/O APICs and ISA routes the firmware lists for later routing. An I/O APIC whose
 /// registers may not lie where the table says is left out, so nothing writes there and no line
@@ -86,9 +92,15 @@ impl IoApic {
 
 /// Routes ISA interrupt `line` to a vector `owner` waits on, through the I/O
 /// APIC that serves it and the interrupt remapping table when there is one.
+/// A line is routed once: a second call answers `None` and changes nothing.
 pub fn route_legacy(line: u8, owner: u32) -> Option<u8> {
+    let _registers = REDIRECTIONS.lock();
     let topology = (*ROUTING.lock())?;
     let route = *topology.isa.get(usize::from(line))?;
+    let routed = ROUTED.get(usize::from(line))?;
+    if routed.load(Ordering::Relaxed) {
+        return None;
+    }
     for controller in topology.controllers.iter().flatten() {
         let Some(window) = crate::map_register_page(controller.address) else {
             continue;
@@ -116,8 +128,10 @@ pub fn route_legacy(line: u8, owner: u32) -> Option<u8> {
         } else {
             (entry >> 32) as u32
         };
+        apic.write(redirection, MASKED);
         apic.write(redirection.saturating_add(1), high);
         apic.write(redirection, low | entry as u32);
+        routed.store(true, Ordering::Relaxed);
         return Some(vector);
     }
     None

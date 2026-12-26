@@ -61,8 +61,8 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ("core/src/scheduler.rs", 11, CPUS),
     ("core/src/screen.rs", 1, BOOTS),
     ("core/src/sync/lock.rs", 3, CPUS),
-    ("core/src/user.rs", 5, PROGRAMS),
-    ("core/src/arch/traits.rs", 4, PROGRAMS),
+    ("core/src/user.rs", 7, PROGRAMS),
+    ("core/src/arch/traits.rs", 6, PROGRAMS),
     (
         "core/src/arch/x86_64/apic.rs",
         6,
@@ -95,6 +95,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         2,
         "scenario boots_with_memory_above_4_gib",
     ),
+    ("core/src/arch/x86_64/chipset.rs", 2, BOOTS),
     ("core/src/arch/x86_64/mod.rs", 34, CPUS),
     ("core/src/arch/x86_64/port.rs", 7, BOOTS),
     ("core/src/arch/x86_64/serial.rs", 5, BOOTS),

@@ -297,6 +297,7 @@ impl Platform for Machine {
 
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
         let mut ranges = Arch::interrupt_ranges();
+        ranges.extend(Arch::interrupt_controller_registers());
         ranges.extend(iommu::registers());
         ranges.extend(pci::regions());
         ranges.extend(console::registers());
