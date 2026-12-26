@@ -22,9 +22,10 @@ pub struct Transmitter {
 }
 
 impl Transmitter {
-    /// Sends `frame` and waits until the card has, or fails with
-    /// [`Error::WouldBlock`]. A frame that took too long stays with the card,
-    /// so the next waits for it first and is not offered before.
+    /// Sends `frame` and waits until the card has sent it, or fails with
+    /// [`Error::WouldBlock`] or the error of [`Outgoing::offer`]. A frame that
+    /// took too long stays with the card, so the next waits for it first and
+    /// is not offered before.
     pub fn send(&mut self, outgoing: &mut impl Outgoing, frame: &[u8]) -> Result<(), Error> {
         self.settle(outgoing)?;
         outgoing.offer(frame)?;
