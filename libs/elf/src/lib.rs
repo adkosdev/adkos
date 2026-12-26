@@ -49,7 +49,7 @@ const TAG_TEXT_RELOCATIONS: u64 = 22;
 const TAG_PLT_RELOCATIONS: u64 = 23;
 const TAG_RELR: u64 = 36;
 /// `DT_ANDROID_REL`, `DT_ANDROID_RELA` and `DT_ANDROID_RELR`: packed
-/// relocations some AArch64 linkers write (`--pack-dyn-relocs`).
+/// relocations some `AArch64` linkers write (`--pack-dyn-relocs`).
 const TAG_ANDROID_REL: u64 = 0x6000_000f;
 const TAG_ANDROID_RELA: u64 = 0x6000_0011;
 const TAG_ANDROID_RELR: u64 = 0x6fff_e000;
@@ -91,7 +91,7 @@ const FOUR_KIB: NonZeroU64 = match NonZeroU64::new(0x1000) {
 
 impl Machine {
     /// The size of the pages the loaders map an image with on this machine:
-    /// 4 KiB on both, so on AArch64 the loaders use the 4 KiB granule, and each
+    /// 4 KiB on both, so on `AArch64` the loaders use the 4 KiB granule, and each
     /// loader asserts at build time that its page is this size.
     #[must_use]
     pub const fn page_size(self) -> NonZeroU64 {
@@ -102,7 +102,7 @@ impl Machine {
 
     /// The type of the one relocation the loaders apply: the image's base
     /// plus the addend, `R_X86_64_RELATIVE` on x86-64 and
-    /// `R_AARCH64_RELATIVE` on AArch64.
+    /// `R_AARCH64_RELATIVE` on `AArch64`.
     #[must_use]
     pub const fn relative_relocation(self) -> u64 {
         match self {
