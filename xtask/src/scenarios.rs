@@ -1012,7 +1012,8 @@ fn refuses_an_intel_iommu_on_memory(esp: &Path) -> Result {
 
 /// Adds a TPM2 table that places a CRB started through ACPI where a write is an interrupt message:
 /// `users` may not get that page. Under KVM the page may read as all ones, which is refused as a
-/// CRB before its place is checked.
+/// CRB before its place is checked. Then, with a TPM, adds an HPET table that says a timer, which
+/// can send any interrupt message, lies on the TPM's registers: `users` may not get those either.
 fn refuses_a_tpm_on_interrupt_messages(esp: &Path) -> Result {
     let mut tpm = vec![0; 4];
     tpm.extend_from_slice(&0xfee0_1344_u64.to_le_bytes());
@@ -1022,6 +1023,17 @@ fn refuses_a_tpm_on_interrupt_messages(esp: &Path) -> Result {
     let refused = if qemu::has_kvm() { "" } else { "registers" };
     session.expect(&format!("adkos: tpm interface=none refused={refused}"))?;
     session.sees("disk locked: type its password")?;
+    session.reject("panic")?;
+    drop(session);
+    if !qemu::has_tpm() {
+        return Ok(());
+    }
+    let mut timer = vec![0; 8];
+    timer.extend_from_slice(&0xfed4_0000_u64.to_le_bytes());
+    timer.extend_from_slice(&[0; 4]);
+    let machine = Machine::new(esp.to_path_buf()).tpm();
+    let mut session = with_table(machine, esp, "HPET", &timer)?.boot()?;
+    session.expect("adkos: tpm interface=none refused=registers")?;
     session.reject("panic")
 }
 

@@ -137,7 +137,7 @@ impl Tpm {
 }
 
 /// Whether the whole pages at `start` share none with any range of `taken`.
-fn apart((start, bytes): (u64, u64), taken: &[(u64, u64)]) -> bool {
+pub(crate) fn apart((start, bytes): (u64, u64), taken: &[(u64, u64)]) -> bool {
     taken.iter().all(|&(base, size)| {
         base.saturating_add(size.max(PAGE)) <= start || start.saturating_add(bytes) <= base
     })

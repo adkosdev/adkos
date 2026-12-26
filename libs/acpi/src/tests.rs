@@ -259,6 +259,33 @@ fn a_uart_has_no_port_block_the_fadt_gives_the_chipset() {
 }
 
 #[test]
+fn finds_the_registers_of_every_event_timer() {
+    let hpet = |space: u8, start: u64| {
+        let mut body = [0; 20];
+        body[4] = space;
+        body[8..16].copy_from_slice(&start.to_le_bytes());
+        sdt(*b"HPET", &body)
+    };
+    let timers = |memory: &Memory| event_timers(memory, RSDP).map(Iterator::collect::<Vec<_>>);
+    let mut memory = machine(2, standard_madt());
+    assert_eq!(timers(&memory), Ok(Vec::new()));
+    memory.0.insert(FADT, hpet(0, 0xfed0_0000));
+    memory.0.insert(MADT, hpet(0, 0x1_fed0_1000));
+    assert_eq!(timers(&memory), Ok(std::vec![0xfed0_0000, 0x1_fed0_1000]));
+    let mut damaged = hpet(0, 0xfed0_0000);
+    damaged[44] ^= 1;
+    let mut short = hpet(0, 0xfed0_0000);
+    short.truncate(51);
+    short[4] = 51;
+    checksum(&mut short, 9);
+    for passed_over in [hpet(1, 0xfed0_0000), hpet(0, 0), damaged, short] {
+        memory.0.insert(FADT, passed_over);
+        assert_eq!(timers(&memory), Ok(std::vec![0x1_fed0_1000]));
+    }
+    assert!(event_timers(&memory, 0).is_err());
+}
+
+#[test]
 fn finds_the_pm_timer_port_and_width() {
     let timer = |bytes| pm_timer(&with_fadt(bytes), RSDP);
     assert_eq!(
