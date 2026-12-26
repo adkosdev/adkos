@@ -586,7 +586,7 @@ pub fn run_one(profile: Profile, name: &str) -> Result {
         .ok_or_else(|| format!("no scenario is called {name}"))?;
     let result = build::system(profile, shipped.is_none())
         .and_then(|esp| prepare(&esp, name))
-        .and_then(|copy| check(&copy));
+        .and_then(|copy| timed(name, || check(&copy)));
     report(&[(name, result)])
 }
 
@@ -698,10 +698,26 @@ fn runs_no_dma_probe(esp: &Path) -> Result {
 /// every scenario needs room for the failed ones only.
 fn run_and_forget(esp: &Path, name: &str, check: Check) -> Result {
     let copy = prepare(esp, name)?;
-    let result = check(&copy);
+    let result = timed(name, || check(&copy));
     if result.is_ok() {
         forget(&copy, name).map_err(|error| format!("removing {}: {error}", copy.display()))?;
     }
+    result
+}
+
+/// Runs `check` and prints how long scenario `name` took and the least time
+/// a wait of its machines had left when its line came: a scenario that grows
+/// towards its time limit shows here before it runs into it.
+fn timed(name: &str, check: impl FnOnce() -> Result) -> Result {
+    let started = Instant::now();
+    let _ = qemu::take_least_left();
+    let result = check();
+    let left = qemu::take_least_left()
+        .map_or_else(|| "none".to_owned(), |left| left.as_secs().to_string());
+    println!(
+        "time scenario {name} s={} least-left-s={left}",
+        started.elapsed().as_secs()
+    );
     result
 }
 

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write as _};
@@ -38,6 +39,23 @@ const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
+
+thread_local! {
+    /// The least time any wait of this thread's sessions had left when its
+    /// line came, since [`take_least_left`].
+    static LEAST_LEFT: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// The least time a wait on this thread had left when its line came, since
+/// the last call: how near its scenario was to running out of time.
+pub fn take_least_left() -> Option<Duration> {
+    LEAST_LEFT.take()
+}
+
+fn note_left(left: Duration) {
+    LEAST_LEFT.set(Some(LEAST_LEFT.get().map_or(left, |least| least.min(left))));
+}
+
 /// How often QEMU resets the first CPU as it starts.
 const RESETS_AT_START: usize = 2;
 /// How often a reset is looked for in QEMU's log of CPU resets.
@@ -1229,6 +1247,7 @@ impl Session {
                     }
                     self.transcript.push(line.clone());
                     if line.contains(pattern) {
+                        note_left(self.deadline.saturating_duration_since(Instant::now()));
                         return Ok(line);
                     }
                 }
