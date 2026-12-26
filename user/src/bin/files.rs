@@ -681,8 +681,9 @@ impl Beside for StagingClient {
 }
 
 /// Serves the file protocol to the shell and `users` on `clients` until
-/// either channel fails, and the block protocol on the staging partition
-/// to `users` while that channel lasts.
+/// either closes its channel, and the block protocol on the staging partition
+/// to `users` while that channel lasts. A message that cannot be read, or an
+/// answer its client has no room for, is dropped.
 fn serve(mut fs: Fs<Volume>, clients: [u64; 2], mut staging: Option<StagingClient>) -> u64 {
     let mut request = [0; MAX_MESSAGE];
     let mut data = [0; file::MAX_DATA];
@@ -712,8 +713,10 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2], mut staging: Option<StagingClien
             reason = "ready is below clients.len(), and there is a session per client"
         )]
         let (client, session) = (clients[ready], &mut sessions[ready]);
-        let Ok((header, body, moved)) = protocol::wait_message(client, &mut request) else {
-            return 0;
+        let (header, body, moved) = match protocol::receive_message(client, &mut request) {
+            Ok(message) => message,
+            Err(adkos_user::Error::PeerClosed) => return 0,
+            Err(_) => continue,
         };
         let owner = client == clients[1];
         let sent = reply_to(
@@ -725,25 +728,25 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2], mut staging: Option<StagingClien
         if let Some(moved) = moved {
             release(moved);
         }
-        if sent.is_err() {
+        if sent == Err(adkos_user::Error::PeerClosed) {
             return 0;
         }
     }
 }
 
 /// Answers one message from `client`, which is the users service when
-/// `owner`; an error means the channel failed.
+/// `owner`; an error means the answer did not reach it.
 fn reply_to(
     fs: &mut Fs<Volume>,
     (client, owner, session): (u64, bool, &mut protocol::Session),
     (header, body, moved): (&wire::Header, &[u8], Option<u64>),
     (data, listed): (&mut [u8; file::MAX_DATA], &mut Vec<serve::Listed>),
-) -> Result<(), ()> {
+) -> Result<(), adkos_user::Error> {
     if header.kind != wire::Kind::Request {
         return Ok(());
     }
     let levels = protocol::Speaks::levels(file::SINCE, file::SINCE);
-    let Some(level) = protocol::accept(client, session, header, body, levels).map_err(drop)? else {
+    let Some(level) = protocol::accept(client, session, header, body, levels)? else {
         return Ok(());
     };
     let sent = match Request::decode(header, body, moved.as_slice(), level) {
@@ -760,7 +763,7 @@ fn reply_to(
         }
         Err(_) => protocol::answer::<u32>(client, header, Err(status::BAD_MESSAGE), file::SINCE),
     };
-    sent.map(drop).map_err(drop)
+    sent.map(drop)
 }
 
 fn send(client: u64, header: &wire::Header, reply: Reply<'_>) -> Result<u64, adkos_user::Error> {

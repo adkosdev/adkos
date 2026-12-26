@@ -23,7 +23,8 @@ pub trait Channels {
     /// Waits until one of `channels` holds a message or is closed, and says
     /// which.
     fn ready(&self, channels: &[u64]) -> Result<usize, Error>;
-    /// The next message on `channel`, with the handle it carried.
+    /// The message on `channel`, which [`Self::ready`] named, with the handle
+    /// it carried. It waits for nothing, so no session holds the others.
     fn receive<'b>(
         &self,
         channel: u64,

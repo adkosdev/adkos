@@ -185,8 +185,9 @@ impl Line for Channel {
 
 /// Waits for the next message, skipping the arguments a parent sends,
 /// and returns its header, its body and the handle it carried. It is how a
-/// service waits for its clients, for as long as they take; to wait for a
-/// service, use [`wait_message_within`].
+/// service with one client waits for it, for as long as it takes; one with
+/// several uses [`receive_message`], and to wait for a service, use
+/// [`wait_message_within`].
 pub fn wait_message(
     channel: u64,
     buffer: &mut [u8; MAX_MESSAGE],
@@ -201,6 +202,26 @@ pub fn wait_message_within(
     buffer: &mut [u8; MAX_MESSAGE],
 ) -> Result<(Header, &[u8], Option<u64>), Error> {
     let received = next_within(&mut Channel(channel), limit, buffer, is_arguments)?;
+    decoded(buffer, received)
+}
+
+/// The message already on `channel`, which `wait_any` said is ready:
+/// [`Error::WouldBlock`] when there is none. A service with several clients
+/// takes their messages with it, as [`wait_message`] waits again after one it
+/// skips, and a client that sends nothing more would hold all the others.
+/// Arguments a client sends come out as the events they are.
+pub fn receive_message(
+    channel: u64,
+    buffer: &mut [u8; MAX_MESSAGE],
+) -> Result<(Header, &[u8], Option<u64>), Error> {
+    taken(&mut Channel(channel), buffer)
+}
+
+fn taken<'b>(
+    line: &mut impl Line,
+    buffer: &'b mut [u8; MAX_MESSAGE],
+) -> Result<(Header, &'b [u8], Option<u64>), Error> {
+    let received = line.receive(buffer)?;
     decoded(buffer, received)
 }
 
@@ -555,6 +576,23 @@ mod tests {
             transaction,
         }
         .encode()
+    }
+
+    #[test]
+    fn arguments_from_a_client_do_not_make_a_service_wait_for_it() {
+        let arguments = Header {
+            kind: Kind::Event,
+            protocol: adkos_protocols::process::PROTOCOL,
+            method: adkos_protocols::process::ARGUMENTS,
+            transaction: 0,
+        };
+        assert!(is_arguments(&arguments.encode()));
+        let mut buffer = [0; MAX_MESSAGE];
+        let mut line = Queued([arguments.encode()].into(), 0);
+        let (header, ..) = taken(&mut line, &mut buffer).unwrap();
+        assert_eq!((header, line.1), (arguments, 0));
+        let none = taken(&mut line, &mut buffer).map(|_| ());
+        assert_eq!((none, line.1), (Err(Error::WouldBlock), 0));
     }
 
     #[test]

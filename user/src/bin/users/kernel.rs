@@ -122,7 +122,7 @@ impl Channels for Kernel {
         channel: u64,
         buffer: &'b mut [u8; MAX_MESSAGE],
     ) -> Result<Message<'b>, Error> {
-        protocol::wait_message(channel, buffer)
+        protocol::receive_message(channel, buffer)
     }
 }
 

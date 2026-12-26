@@ -123,9 +123,12 @@ fn serve(attached: &Attached) -> u64 {
     let mut session = protocol::Session::default();
     let levels = protocol::Speaks::levels(install::SINCE, install::SINCE);
     loop {
-        let Ok((header, body, _)) = protocol::wait_message(SHELL, &mut buffer) else {
+        let Ok((header, body, moved)) = protocol::wait_message(SHELL, &mut buffer) else {
             return 0;
         };
+        if let Some(moved) = moved {
+            adkos_user::release(moved);
+        }
         if header.kind != wire::Kind::Request || header.transaction == 0 {
             continue;
         }
