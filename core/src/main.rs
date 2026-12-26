@@ -221,6 +221,10 @@ impl Platform for Machine {
         clock()
     }
 
+    fn switches(&self) -> Option<adkos_report::records::Switches> {
+        heap::COUNTING.load(Ordering::Relaxed).then(arch::switches)
+    }
+
     fn take_lock_cycles(&mut self) -> Option<adkos_kernel::LockCycles> {
         user::take_lock_cycles()
     }

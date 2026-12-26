@@ -147,6 +147,11 @@ pub trait Platform: Write + pci::Config {
     fn ticks(&self) -> u64;
     /// Milliseconds of the kernel's clock.
     fn milliseconds(&self) -> u64;
+    /// What the CPUs saw of the protections against speculation at their
+    /// switches between programs, in a boot that counts them.
+    fn switches(&self) -> Option<adkos_report::records::Switches> {
+        None
+    }
     /// How many times system calls took the lock on the process table since
     /// the last call (a call that blocks takes it again when it wakes) and
     /// how the cycles they spent waiting for and holding it spread, when
@@ -341,12 +346,14 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 report(platform, "stress", stress)?;
                 stage.done(platform, "stress")?;
                 log_lock_cycles(platform, "stress")?;
+                log_switches(platform)?;
             }
             if selftest && let Some(minutes) = options.clone().find_map(soak::minutes) {
                 writeln!(platform, "adkos: long test minutes={minutes}")?;
                 let long = soak::check(platform, boot.initrd, deadline, minutes);
                 report(platform, "long", long)?;
                 stage.done(platform, "long")?;
+                log_switches(platform)?;
             }
             if !drivers(platform, &boot, mode)? {
                 return Ok(());
@@ -655,6 +662,15 @@ enum UserCheckError {
     Leftovers(usize, usize),
     SameLayout,
     NoMemory(shares::Shortfall),
+}
+
+/// Logs what the CPUs saw at their switches so far, when the platform counts
+/// them.
+fn log_switches(platform: &mut impl Platform) -> fmt::Result {
+    match platform.switches() {
+        Some(switches) => writeln!(platform, "{switches}"),
+        None => Ok(()),
+    }
 }
 
 /// Logs the lock cycles of the calls made during `stage`, when the platform
@@ -2112,6 +2128,15 @@ mod tests {
             self.ticks
         }
 
+        fn switches(&self) -> Option<adkos_report::records::Switches> {
+            Some(adkos_report::records::Switches {
+                cpus: 1,
+                count: self.launched.len() as u64,
+                cleared: None,
+                registers: None,
+            })
+        }
+
         fn milliseconds(&self) -> u64 {
             self.ticks.saturating_mul(self.tick_ms)
         }
@@ -2657,6 +2682,7 @@ mod tests {
              adkos: process 25 code=0xe00000000 stack=0xe0000000000 exited code=0\n\
              adkos: check stress ok processes=6\n\
              adkos: time stress ms=\n\
+             adkos: switches cpus=1 count=13 cleared=none registers=none\n\
              adkos: memory free=81916 KiB before drivers\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: time drivers ms=\n\
@@ -2895,6 +2921,8 @@ mod tests {
         let line = "adkos: check long ok minutes=1 rounds=12 heap-grown=0 KiB\n";
         assert!(platform.console.contains(line), "{}", platform.console);
         assert_eq!(platform.log_kept, [false, true]);
+        let counted = platform.console.matches("adkos: switches cpus=1 count=");
+        assert_eq!(counted.count(), 2);
         let mut slow = FakePlatform::new();
         slow.tick_ms = 60_000;
         let least = soak::check(&mut slow, initrd(), 10, 1).unwrap();

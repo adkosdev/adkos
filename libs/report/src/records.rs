@@ -147,6 +147,63 @@ impl Record for Remapping {
     }
 }
 
+/// What the CPUs of a `selftest` boot saw of the protections against
+/// speculation as they switched to a program's memory: `cleared=none` on
+/// CPUs without IBPB, `registers=none` when no register holds a protection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switches {
+    /// The CPUs that switched at least once.
+    pub cpus: usize,
+    /// The switches of all of them.
+    pub count: u64,
+    /// The switches after which IBPB ran.
+    pub cleared: Option<u64>,
+    /// Whether the registers read back as the kernel set them each time.
+    pub registers: Option<bool>,
+}
+
+impl fmt::Display for Switches {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { cpus, count, .. } = self;
+        write!(
+            formatter,
+            "{PREFIX}switches cpus={cpus} count={count} cleared="
+        )?;
+        match self.cleared {
+            Some(cleared) => write!(formatter, "{cleared}")?,
+            None => write!(formatter, "none")?,
+        }
+        let registers = match self.registers {
+            Some(true) => "kept",
+            Some(false) => "changed",
+            None => "none",
+        };
+        write!(formatter, " registers={registers}")
+    }
+}
+
+impl Record for Switches {
+    const KIND: &'static str = "switches";
+
+    fn read(line: &str) -> Option<Self> {
+        let get = |key| field(line, "switches", key);
+        Some(Self {
+            cpus: get("cpus")?.parse().ok()?,
+            count: get("count")?.parse().ok()?,
+            cleared: match get("cleared")? {
+                "none" => None,
+                number => Some(number.parse().ok()?),
+            },
+            registers: match get("registers")? {
+                "kept" => Some(true),
+                "changed" => Some(false),
+                "none" => None,
+                _ => return None,
+            },
+        })
+    }
+}
+
 /// The interface of the TPM the kernel hands out, or `none`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TpmInterface {

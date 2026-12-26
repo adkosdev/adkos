@@ -1152,6 +1152,44 @@ fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
 }
 
 #[test]
+fn the_cpu_proof_fails_when_a_protection_is_lost_and_counts_each_ibpb() {
+    use crate::records::{Record, Switches};
+    let seen = |cleared, registers| Switches {
+        cpus: 4,
+        count: 900,
+        cleared,
+        registers,
+    };
+    let proof = |record: Switches| {
+        assert_eq!(Switches::read(&record.to_string()), Some(record));
+        let log = alloc::format!("adkos: records version=1\n{record}\n");
+        let fields = proofs(&log, &[], ["", "", "", ""]);
+        let cpu = fields.into_iter().find(|(key, _)| *key == "cpu").unwrap().1;
+        assert!(cpu.len() <= MAX_VALUE, "{cpu}");
+        cpu
+    };
+    let good = proof(seen(Some(900), Some(true)));
+    let expected =
+        "read: registers kept on 4 CPUs, IBPB after 900 of 900 switches, leaks not tested";
+    assert_eq!(good, expected);
+    let failed = [seen(Some(900), Some(false)), seen(None, Some(false))];
+    for record in failed {
+        assert!(proof(record).starts_with("failed: "), "{record}");
+    }
+    assert!(proof(seen(None, None)).contains("CPU without IBPB"));
+    let none = Switches {
+        count: 0,
+        ..seen(Some(0), Some(true))
+    };
+    let as_set = "read: protections as the kernel set them, leaks not tested";
+    assert_eq!(proof(none), as_set);
+    assert_eq!(
+        Switches::read("adkos: switches cpus=1 count=2 cleared=2"),
+        None
+    );
+}
+
+#[test]
 fn a_forged_interrupt_counts_only_when_its_own_driver_says_it_was_blocked() {
     let said = |process, seen| {
         alloc::format!("adkos: process {process} says xhci iommu blocked-interrupt={seen}\n")

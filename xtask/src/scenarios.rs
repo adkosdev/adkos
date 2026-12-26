@@ -3768,6 +3768,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "stress-lock-wait").is_some_and(ten_repetitions)
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
+        && field("proofs", "cpu").is_some_and(cleared_at_every_switch)
         && field("proofs", "memory").is_some_and(|memory| memory.starts_with("attack:"))
         && field("proofs", "interrupts")
             .is_some_and(|forged| forged.starts_with("untested: the USB stick"))
@@ -3775,6 +3776,20 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("verdict", "tpm").is_some()
         && field("verdict", "iommu").is_none()
         && parsed.log.contains("adkos: machine QEMU ")
+}
+
+/// Whether the `cpu` proof saw no register change and, on a CPU with IBPB, as
+/// a virtual one has only on some hosts, IBPB after every switch.
+fn cleared_at_every_switch(cpu: &str) -> bool {
+    let counts: Option<(u64, u64)> = cpu
+        .split_once("IBPB after ")
+        .and_then(|(_, rest)| rest.split_once(" switches,")?.0.split_once(" of "))
+        .and_then(|(cleared, count)| Some((cleared.parse().ok()?, count.parse().ok()?)));
+    cpu.starts_with("read: ")
+        && match counts {
+            Some((cleared, count)) => count > 0 && cleared >= count,
+            None => cpu.ends_with("CPU without IBPB, leaks not tested"),
+        }
 }
 
 /// Whether an average count of kernel entries shows at least one entry.
@@ -5910,6 +5925,27 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cpu_proof_must_count_ibpb_after_every_switch() {
+        let counted = |counts: &str| {
+            format!(
+                "read: registers kept on 2 CPUs, IBPB after {counts} switches, leaks not tested"
+            )
+        };
+        assert!(cleared_at_every_switch(&counted("900 of 900")));
+        assert!(!cleared_at_every_switch(&counted("899 of 900")));
+        assert!(!cleared_at_every_switch(&counted("0 of 0")));
+        assert!(cleared_at_every_switch(
+            "read: no registers to set, CPU without IBPB, leaks not tested"
+        ));
+        for wrong in [
+            "read: protections as the kernel set them, leaks not tested",
+            "failed: a CPU",
+        ] {
+            assert!(!cleared_at_every_switch(wrong), "{wrong}");
+        }
+    }
 
     #[test]
     fn each_build_falls_short_only_below_its_least_memory() {
