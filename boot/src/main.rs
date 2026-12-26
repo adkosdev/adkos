@@ -103,7 +103,8 @@ enum BootError {
     SlotImage,
     SlotUnrecorded,
     NoBootableSlot,
-    NoExecuteMissing,
+    /// The architecture's layer cannot hand over on this CPU, for the reason it gives.
+    CpuUnsupported(&'static str),
     Firmware(Status),
 }
 
@@ -157,10 +158,7 @@ impl fmt::Display for BootError {
             Self::SlotImage => write!(formatter, "slot image is invalid"),
             Self::SlotUnrecorded => write!(formatter, "cannot record the boot try"),
             Self::NoBootableSlot => write!(formatter, "no bootable base slot"),
-            Self::NoExecuteMissing => write!(
-                formatter,
-                "this CPU cannot mark pages no-execute, which W^X needs; turn on NX (Execute Disable) in the firmware settings"
-            ),
+            Self::CpuUnsupported(reason) => formatter.write_str(reason),
             Self::Firmware(status) => write!(formatter, "firmware call failed ({status})"),
         }
     }
@@ -185,7 +183,7 @@ impl BootError {
             | Self::ModeUnknown
             | Self::SlotUnrecorded
             | Self::NoBootableSlot => Status::LOAD_ERROR,
-            Self::NoExecuteMissing => Status::UNSUPPORTED,
+            Self::CpuUnsupported(_) => Status::UNSUPPORTED,
             Self::SignatureInvalid
             | Self::KeysInvalid
             | Self::KeysRolledBack(..)
@@ -583,6 +581,7 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
         }
         place(image, base, target, 8)?.copy_from_slice(&addend.wrapping_add(slide).to_le_bytes());
     }
+    arch::make_executable(image);
     let physical = image.as_ptr().addr() as u64;
     say!(
         firmware,

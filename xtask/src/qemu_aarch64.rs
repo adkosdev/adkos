@@ -1,11 +1,13 @@
 //! An `AArch64` machine: QEMU's `virt` board with edk2's `AArch64` firmware
 //! (AAVMF), booting an ESP from a virtio disk with the serial port as its
-//! console. It only boots and reads the console; the scenarios of the
+//! console, and a virtio random number generator for the firmware. It
+//! boots with QEMU's `max` CPU, which has `RNDR`. It only boots and reads the
+//! console; the scenarios of the
 //! `x86_64` machine in `qemu.rs` grow here as the `AArch64` layer does.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
@@ -48,36 +50,55 @@ pub fn firmware() -> Option<(PathBuf, PathBuf)> {
         .find(|(code, variables)| code.is_file() && variables.is_file())
 }
 
-/// Boots `esp` and returns the console's lines up to and with the first that
-/// holds `last`, or fails with what it printed when the machine stops or
-/// the time runs out first.
-pub fn boot_until(esp: &Path, last: &str) -> Result<Vec<String>> {
+/// What a boot printed, and whether the machine powered itself off.
+pub struct Run {
+    pub console: Vec<String>,
+    pub powered_off: bool,
+}
+
+/// What the loader prints when it gives up, after which the machine only
+/// waits.
+const LOADER_STOPPED: &str = "adkos-boot: stopped";
+
+/// Boots `esp` until the machine powers itself off, the loader stops, or the
+/// time runs out, which fails.
+pub fn boot(esp: &Path) -> Result<Run> {
+    if Command::new("qemu-system-aarch64")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return Err("qemu-system-aarch64 not found".into());
+    }
     let (code, template) = firmware().ok_or("AAVMF not found")?;
     let variables = sibling(esp, "aavmf-vars.fd");
     fs::copy(&template, &variables)?;
     let image = esp_image(esp)?;
-    let mut child = Command::new("qemu-system-aarch64")
-        .args(["-machine", "virt", "-cpu", "cortex-a72", "-m", "1G"])
-        .args(["-nodefaults", "-no-reboot", "-display", "none"])
-        .args(["-monitor", "none", "-serial", "stdio"])
-        .arg("-drive")
-        .arg(format!(
-            "if=pflash,format=raw,readonly=on,file={}",
-            code.display()
-        ))
-        .arg("-drive")
-        .arg(format!("if=pflash,format=raw,file={}", variables.display()))
-        .arg("-drive")
-        .arg(format!(
-            "if=none,id=esp,format=raw,readonly=on,file={}",
-            image.display()
-        ))
-        .args(["-device", "virtio-blk-pci,drive=esp,bootindex=0"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()?;
-    let output = child.stdout.take().ok_or("QEMU gave no console")?;
+    let mut machine = Machine(
+        Command::new("qemu-system-aarch64")
+            .args(["-machine", "virt", "-cpu", "max", "-m", "1G"])
+            .args(["-nodefaults", "-no-reboot", "-display", "none"])
+            .args(["-monitor", "none", "-serial", "stdio"])
+            .arg("-drive")
+            .arg(format!(
+                "if=pflash,format=raw,readonly=on,file={}",
+                code.display()
+            ))
+            .arg("-drive")
+            .arg(format!("if=pflash,format=raw,file={}", variables.display()))
+            .arg("-drive")
+            .arg(format!(
+                "if=none,id=esp,format=raw,readonly=on,file={}",
+                image.display()
+            ))
+            .args(["-device", "virtio-blk-pci,drive=esp,bootindex=0"])
+            .args(["-device", "virtio-rng-pci"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?,
+    );
+    let output = machine.0.stdout.take().ok_or("QEMU gave no console")?;
     let (sender, lines) = mpsc::channel();
     thread::spawn(move || {
         for line in BufReader::new(output)
@@ -89,30 +110,41 @@ pub fn boot_until(esp: &Path, last: &str) -> Result<Vec<String>> {
             }
         }
     });
-    let transcript = read_until(&lines, last);
-    let _ = child.kill();
-    let _ = child.wait();
-    transcript
-}
-
-fn read_until(lines: &mpsc::Receiver<String>, last: &str) -> Result<Vec<String>> {
     let deadline = Instant::now() + BOOT_TIMEOUT;
-    let mut transcript = Vec::new();
+    let mut console = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        let line = match lines.recv_timeout(left) {
-            Ok(line) => line,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                return Err(format!("no `{last}` in time:\n{}", transcript.join("\n")).into());
+        match lines.recv_timeout(left) {
+            Ok(line) => {
+                let stopped = line.contains(LOADER_STOPPED);
+                console.push(line);
+                if stopped {
+                    return Ok(Run {
+                        console,
+                        powered_off: false,
+                    });
+                }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(format!("stopped before `{last}`:\n{}", transcript.join("\n")).into());
+                let powered_off = machine.0.wait()?.success();
+                return Ok(Run {
+                    console,
+                    powered_off,
+                });
             }
-        };
-        let found = line.contains(last);
-        transcript.push(line);
-        if found {
-            return Ok(transcript);
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(format!("the machine ran out of time:\n{}", console.join("\n")).into());
+            }
         }
+    }
+}
+
+/// A running QEMU, stopped when dropped, so that no failure leaves one behind.
+struct Machine(Child);
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }

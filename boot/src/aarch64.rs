@@ -2,7 +2,8 @@
 //! CPU's random numbers, counter and address size, and the jump into the kernel at EL1.
 //!
 //! The kernel half and the lower half use one root, through `TTBR1_EL1` and `TTBR0_EL1`, as
-//! `x86_64` uses one `CR3`; the kernel replaces both with its own tables (Known debt).
+//! `x86_64` uses one `CR3`; the lower half reaches only the root's first 256 entries, and the
+//! kernel replaces both with its own tables (Known debt).
 //!
 //! Attack: none, reads the CPU's own registers and enters the signed kernel
 
@@ -139,68 +140,113 @@ pub fn counter_rate(_firmware: &Firmware) -> Option<(u64, &'static str)> {
 
 /// The first physical address past those the CPU reaches (`ID_AA64MMFR0_EL1.PARange`).
 pub fn physical_limit() -> u64 {
-    1_u64 << physical_bits()
+    1_u64 << physical_size().1
 }
 
-/// The bits of a physical address, from `ID_AA64MMFR0_EL1.PARange`; a value the loader does
-/// not know counts as 48, the most its 48-bit entries hold.
-fn physical_bits() -> u32 {
+/// `ID_AA64MMFR0_EL1.PARange`, kept to the 48 bits the loader's entries hold: the code for
+/// `TCR_EL1.IPS` and the bits of a physical address.
+fn physical_size() -> (u64, u32) {
     match read_register!("id_aa64mmfr0_el1") & 0xf {
-        0 => 32,
-        1 => 36,
-        2 => 40,
-        3 => 42,
-        4 => 44,
-        _ => 48,
+        0 => (0, 32),
+        1 => (1, 36),
+        2 => (2, 40),
+        3 => (3, 42),
+        4 => (4, 44),
+        _ => (5, 48),
     }
 }
 
-/// Whether pages can be no-execute, which they always are at EL1; at EL2 the loader cannot
-/// hand over yet (Known debt), so it reports false there.
-pub fn enable_no_execute() -> bool {
+/// Checks that the loader can hand over on this CPU: only at EL1, since at EL2 the registers
+/// it sets are others (Known debt). Pages are always no-execute where asked on `AArch64`.
+pub fn prepare_cpu() -> Result<(), &'static str> {
     const EL1: u64 = 1 << 2;
-    read_register!("currentel") & 0b1100 == EL1
+    if read_register!("currentel") & 0b1100 == EL1 {
+        Ok(())
+    } else {
+        Err("the firmware started the loader outside EL1, where it cannot hand over yet")
+    }
+}
+
+/// Makes the kernel image at `image` safe to run after the loader wrote it: cleans its data
+/// cache lines to the point of unification, as the instruction cache does not see the data
+/// cache on `AArch64`; `enter` then empties the instruction cache.
+pub fn make_executable(image: &[u8]) {
+    let line = 4_usize << ((read_register!("ctr_el0") >> 16) & 0xf);
+    let range = image.as_ptr_range();
+    let first = range.start.addr() & !line.wrapping_sub(1);
+    // SAFETY: cleaning cache lines of memory the loader owns only writes them back.
+    unsafe {
+        core::arch::asm!(
+            "2:",
+            "dc cvau, {address}",
+            "add {address}, {address}, {line}",
+            "cmp {address}, {end}",
+            "b.lo 2b",
+            "dsb ish",
+            address = inout(reg) first => _,
+            line = in(reg) line,
+            end = in(reg) range.end.addr(),
+            options(nostack),
+        );
+    }
 }
 
 /// `MAIR_EL1`: attribute 0 normal memory, write-back and allocating, inner and outer.
 const MAIR: u64 = 0xff;
 
-/// `TCR_EL1` for 48-bit halves with the 4 KiB granule, walks write-back and inner shareable,
-/// and the physical size the CPU reports.
+/// `TCR_EL1` with the 4 KiB granule and walks write-back and inner shareable: a 47-bit lower
+/// half, so it reaches only the root's first 256 entries as on `x86_64` and never the kernel
+/// half; a 48-bit upper half; and the physical size the CPU reports.
 fn translation_control() -> u64 {
-    const HALF_48_BITS: u64 = 16;
+    const LOWER_47_BITS: u64 = 17;
+    const UPPER_48_BITS: u64 = 16;
     const WALKS: u64 = 0b01 << 8 | 0b01 << 10 | 0b11 << 12;
     const GRANULE_4K_UPPER: u64 = 0b10 << 30;
-    let lower = HALF_48_BITS | WALKS;
-    let upper = (HALF_48_BITS | WALKS) << 16 | GRANULE_4K_UPPER;
-    let physical_size = read_register!("id_aa64mmfr0_el1") & 0b111;
-    lower | upper | physical_size.min(5) << 32
+    let lower = LOWER_47_BITS | WALKS;
+    let upper = (UPPER_48_BITS | WALKS) << 16 | GRANULE_4K_UPPER;
+    lower | upper | physical_size().0 << 32
 }
 
-/// Switches to the tables at `root`, for both halves, and jumps to `entry` with `argument`
-/// in `x0`; `entry` sets its own stack.
+/// `SCTLR_EL1` for the kernel: the MMU, data and instruction caches and stack alignment
+/// checks on, writable pages never run (WXN), little-endian, EL0 cache and timer
+/// instructions trapped, and the bits ARMv8.0 keeps at 1.
+const SYSTEM_CONTROL: u64 = 1 | 1 << 2 | 1 << 3 | 1 << 12 | 1 << 19 | 0x30d0_0800;
+
+/// Switches to the tables at `root` and jumps to `entry` with `argument` in `x0`. The switch
+/// runs with the MMU off, from this code's identity mapping, so no entry of the firmware's
+/// tables meets one of the new; it empties the TLBs and the instruction cache before the MMU
+/// comes back. `entry` sets its own stack and exception vectors.
 #[inline(never)]
 pub unsafe fn enter(root: u64, entry: u64, argument: u64) -> ! {
     let control = translation_control();
-    // SAFETY: runs with exceptions masked after boot services; the new tables map this code at
-    // its own address and the kernel entry, and the TLBs are emptied before the jump.
+    // SAFETY: runs with exceptions masked after boot services, from code the firmware and the
+    // new tables both map at its own address, using no memory while the MMU is off.
     unsafe {
         core::arch::asm!(
             "msr daifset, #0xf",
-            "dsb ish",
-            "msr mair_el1, {mair}",
-            "msr tcr_el1, {control}",
-            "msr ttbr0_el1, {root}",
-            "msr ttbr1_el1, {root}",
+            "dsb sy",
+            "mrs x9, sctlr_el1",
+            "bic x9, x9, #1",
+            "msr sctlr_el1, x9",
+            "isb",
+            "msr mair_el1, x1",
+            "msr ttbr0_el1, x3",
+            "msr ttbr1_el1, x3",
+            "msr tcr_el1, x2",
             "isb",
             "tlbi vmalle1",
-            "dsb ish",
+            "dsb nsh",
+            "ic iallu",
+            "dsb nsh",
             "isb",
-            "br {entry}",
-            mair = in(reg) MAIR,
-            control = in(reg) control,
-            root = in(reg) root,
-            entry = in(reg) entry,
+            "msr sctlr_el1, x4",
+            "isb",
+            "br x5",
+            in("x1") MAIR,
+            in("x2") control,
+            in("x3") root,
+            in("x4") SYSTEM_CONTROL,
+            in("x5") entry,
             in("x0") argument,
             options(noreturn),
         )

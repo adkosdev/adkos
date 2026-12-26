@@ -58,6 +58,7 @@ mod secrets;
 mod shared_lists;
 mod size;
 mod slots;
+mod stub_kernel;
 mod test_modules;
 mod touched;
 mod tracked;

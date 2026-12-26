@@ -51,11 +51,11 @@ const SCENARIOS: &[(&str, Check)] = &[
         boots_after_an_interrupted_variable_write,
     ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
+    ("boots_the_install_image", boots_the_install_image),
     (
         "boots_the_signed_loader_on_aarch64",
         boots_the_signed_loader_on_aarch64,
     ),
-    ("boots_the_install_image", boots_the_install_image),
     ("boots_to_kernel_with_256_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(256),
@@ -739,29 +739,47 @@ pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
     Ok(copy)
 }
 
-/// The same signed loader, built for `AArch64`, starts on QEMU's `virt` board
-/// with edk2's firmware, reads the keys, checks the release's signature over
-/// itself, the kernel and the initrd, and then refuses the `x86_64` kernel
-/// as built for another machine: the chain of trust runs on `AArch64` up to
-/// the kernel, which has no `AArch64` build yet (ARQ-9).
+/// The same signed loader, built for `AArch64`, boots on QEMU's `virt`
+/// board with edk2's firmware: it reads the keys, checks the release's
+/// signature over itself, the kernel and the initrd, maps a stand-in kernel
+/// ([`crate::stub_kernel`]) and enters it, and the stand-in powers the
+/// machine off, which only code that ran after the switch of tables can do.
+/// The same system with one byte of the kernel changed stops at the
+/// signature. The kernel has no `AArch64` build yet (ARQ-9).
 fn boots_the_signed_loader_on_aarch64(esp: &Path) -> Result {
     if crate::qemu_aarch64::firmware().is_none() {
-        return skip("AAVMF, edk2's AArch64 firmware, is not installed");
+        return skip("AAVMF, edk2's `AArch64` firmware, is not installed");
     }
-    build::use_aarch64_loader(esp)?;
-    let refused = "adkos-boot: error: invalid kernel image (WrongMachine)";
-    let console = crate::qemu_aarch64::boot_until(esp, refused)?;
+    let kernel = crate::stub_kernel::image();
+    build::use_aarch64(esp, &kernel)?;
+    let run = crate::qemu_aarch64::boot(esp)?;
+    let printed = |line: &str| run.console.iter().any(|printed| printed.contains(line));
     for line in [
         LOADING_KERNEL,
-        "adkos-boot: key list version=1 boot keys=1 program keys=1",
+        "adkos-boot: kernel and initrd signatures verified",
+        "kaslr=yes",
+        "adkos-boot: starting kernel",
     ] {
-        if !console.iter().any(|printed| printed.contains(line)) {
-            return Err(format!(
-                "no `{line}` before the kernel was refused:\n{}",
-                console.join("\n")
-            )
-            .into());
+        if !printed(line) {
+            return Err(format!("no `{line}`:\n{}", run.console.join("\n")).into());
         }
+    }
+    if !run.powered_off {
+        return Err(format!("the kernel did not power off:\n{}", run.console.join("\n")).into());
+    }
+    let mut changed = kernel;
+    if let Some(byte) = changed.last_mut() {
+        *byte ^= 1;
+    }
+    fs::write(esp.join(KERNEL_PATH), changed)?;
+    let refused = crate::qemu_aarch64::boot(esp)?;
+    let invalid = "adkos-boot: error: release signature is invalid";
+    if !refused.console.iter().any(|line| line.contains(invalid)) || refused.powered_off {
+        return Err(format!(
+            "a changed kernel was not refused:\n{}",
+            refused.console.join("\n")
+        )
+        .into());
     }
     Ok(())
 }

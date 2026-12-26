@@ -25,7 +25,7 @@ const UNSAFE_CRATES: &[&str] = &["boot", "core", "libs/adkos", "libs/heap", "use
 const LEDGER: &[(&str, usize, &str)] = &[
     (
         "boot/src/aarch64.rs",
-        5,
+        6,
         "scenario boots_the_signed_loader_on_aarch64",
     ),
     ("boot/src/arena.rs", 4, BOOTS),

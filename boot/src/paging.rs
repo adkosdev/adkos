@@ -131,14 +131,17 @@ impl AddressSpace {
         let table = levels
             .by_ref()
             .take(depth)
-            .try_fold(0, |table, slot| self.child(table, slot))?;
+            .enumerate()
+            .try_fold(0, |table, (level, slot)| self.child(table, slot, level))?;
         let slot = levels.next().ok_or(Status::LOAD_ERROR)?;
         self.entry(table, slot)
     }
 
-    /// The table under entry `slot` of `table`. A new one maps nothing, or
-    /// what the 2 MiB page it takes the place of did.
-    fn child(&mut self, table: usize, slot: usize) -> Result<usize, Status> {
+    /// The table under entry `slot` of `table`, `level` levels below the
+    /// root. A new one maps nothing, or what the 2 MiB page it takes the
+    /// place of did; a 1 GiB page is never split, as its entries would point
+    /// to tables.
+    fn child(&mut self, table: usize, slot: usize, level: usize) -> Result<usize, Status> {
         let root = self.root();
         let entry = *self.entry(table, slot)?;
         if arch::is_table(entry) {
@@ -147,6 +150,9 @@ impl AddressSpace {
                 .map(|offset| offset / TABLE_SIZE)
                 .and_then(|child| usize::try_from(child).ok())
                 .ok_or(Status::LOAD_ERROR);
+        }
+        if arch::is_present(entry) && level < 2 {
+            return Err(Status::LOAD_ERROR);
         }
         let child = self.used;
         let address = self.physical(child).ok_or(Status::OUT_OF_RESOURCES)?;

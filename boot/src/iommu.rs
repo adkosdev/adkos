@@ -11,7 +11,7 @@
 
 #![expect(
     clippy::cast_possible_truncation,
-    reason = "the loader runs on x86_64, where addresses fit in usize, and 32-bit registers take the low half"
+    reason = "the loader runs on 64-bit CPUs, where addresses fit in usize, and 32-bit registers take the low half"
 )]
 
 use alloc::vec::Vec;

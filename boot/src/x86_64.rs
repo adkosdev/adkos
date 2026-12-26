@@ -184,9 +184,25 @@ pub fn physical_limit() -> u64 {
     1_u64.checked_shl(bits).unwrap_or(u64::MAX)
 }
 
-/// Turns on no-execute pages, which W^X needs; false if the CPU lacks them or the firmware hides
-/// them (Execute Disable turned off).
-pub fn enable_no_execute() -> bool {
+/// Makes the kernel image the loader wrote safe to run: nothing to do, as the instruction
+/// cache of `x86_64` sees every write.
+pub const fn make_executable(_image: &[u8]) {}
+
+/// Checks that the loader can hand over on this CPU, and turns on no-execute pages, which W^X
+/// needs.
+pub fn prepare_cpu() -> Result<(), &'static str> {
+    if enable_no_execute() {
+        Ok(())
+    } else {
+        Err(
+            "this CPU cannot mark pages no-execute, which W^X needs; turn on NX (Execute Disable) in the firmware settings",
+        )
+    }
+}
+
+/// Turns on no-execute pages; false if the CPU lacks them or the firmware hides them (Execute
+/// Disable turned off).
+fn enable_no_execute() -> bool {
     use core::arch::x86_64::__cpuid;
     const EXTENDED_FEATURES: u32 = 0x8000_0001;
     const NX: u32 = 1 << 20;
