@@ -21,6 +21,8 @@ const INTERRUPTS_256: u64 = 8 << 1;
 const INTERRUPTS_REMAPPED: u64 = 2 << 60;
 /// `ExEn` and `Allow`: the exclusion range is on, for every device.
 const EXCLUDES_ALL: u64 = 0b11;
+const EVENT_LOG_RUNNING: u64 = 1 << 3;
+const COMMAND_BUFFER_RUNNING: u64 = 1 << 4;
 
 struct Fake {
     registers: HashMap<u32, u64>,
@@ -31,6 +33,12 @@ struct Fake {
     head: u64,
     freed: usize,
     stuck: bool,
+    /// Status bits of the rings the unit never lets go of.
+    busy: u64,
+    /// Whether the interrupts of device 0 were ever blocked in a table the unit reads.
+    blocked_interrupts: bool,
+    /// Times the unit was turned off while it translated.
+    stops: usize,
     /// Reserved bits the unit sets in the command head pointer it reports.
     noise: u64,
     /// Word 0 of the device table entries the unit has read, kept until an
@@ -49,9 +57,24 @@ impl Fake {
             head: 0,
             freed: 0,
             stuck: false,
+            busy: 0,
+            blocked_interrupts: false,
+            stops: 0,
             noise: 0,
             cached: HashMap::new(),
         }
+    }
+
+    /// The bits of the status register that say which rings the unit uses.
+    fn rings_in_use(&self) -> u64 {
+        let control = self.registers.get(&CONTROL).copied().unwrap_or(0);
+        if control & ENABLE == 0 {
+            return 0;
+        }
+        let used = |on, bit| if control & on == 0 { 0 } else { bit };
+        used(COMMANDS_ON, COMMAND_BUFFER_RUNNING)
+            | used(EVENT_LOG_ON, EVENT_LOG_RUNNING)
+            | self.busy
     }
 
     /// Whether `address` lies in an exclusion range that is on for every device, whose limit names
@@ -93,15 +116,22 @@ impl Hardware for Fake {
         if offset == COMMAND_HEAD {
             return self.head | self.noise;
         }
+        if offset == STATUS {
+            return self.rings_in_use();
+        }
         self.registers.get(&offset).copied().unwrap_or(0)
     }
 
     fn write(&mut self, offset: u32, value: u64, _: bool) {
-        let running = self.read(CONTROL, true) & ENABLE != 0;
+        let in_use = self.rings_in_use();
         assert!(
-            !(running && [EXCLUSION_BASE, EXCLUSION_LIMIT].contains(&offset)),
-            "the exclusion range changes only while the unit is off"
+            !(in_use & COMMAND_BUFFER_RUNNING != 0
+                && [COMMAND_BUFFER, COMMAND_HEAD].contains(&offset)
+                || in_use & EVENT_LOG_RUNNING != 0 && [EVENT_LOG, EVENT_TAIL].contains(&offset)),
+            "a ring changes only while the unit does not use it"
         );
+        let stops = offset == CONTROL && translating(self) && value & ENABLE == 0;
+        self.stops = self.stops.saturating_add(usize::from(stops));
         self.registers.insert(offset, value);
         if offset == COMMAND_HEAD {
             self.head = value;
@@ -154,7 +184,11 @@ impl Hardware for Fake {
         self.tables.get_mut(&frame).unwrap()
     }
 
-    fn flush(&mut self, _: u64) {}
+    fn flush(&mut self, frame: u64) {
+        let table = self.registers.get(&DEVICE_TABLE).copied().unwrap_or(0) & ADDRESS;
+        self.blocked_interrupts |=
+            frame == table && self.table(frame)[device::INTERRUPTS] == INTERRUPTS_CHECKED;
+    }
 
     fn load(&mut self, frame: u64, index: usize) -> u64 {
         self.table(frame)[index]
@@ -215,6 +249,7 @@ fn an_exclusion_range_the_firmware_left_on_opens_no_memory() {
     fake.registers
         .insert(EXCLUSION_BASE, 0x20_0000 | EXCLUDES_ALL);
     fake.registers.insert(EXCLUSION_LIMIT, 0x2f_f000);
+    fake.registers.insert(CONTROL, ENABLE);
     let mut iommu = AmdIommu::new(&mut fake).unwrap();
     assert_eq!(fake.translate(0x0018, 0x20_1000), Some(0x20_1000));
     iommu.enable(&mut fake).unwrap();
@@ -289,7 +324,7 @@ fn only_remapped_vectors_reach_the_processor() {
         Err(Error::Unsupported)
     );
     iommu.start_remapping(&mut fake, 0).unwrap();
-    assert!(iommu.remapping() && iommu.enabled());
+    assert!(iommu.remapping() && iommu.enabled() && fake.blocked_interrupts);
     iommu.start_remapping(&mut fake, 0).unwrap();
     fake.commands.clear();
     assert_eq!(
@@ -323,8 +358,9 @@ fn only_remapped_vectors_reach_the_processor() {
     let mut iommu = AmdIommu::new(&mut fake).unwrap();
     fake.stuck = true;
     assert_eq!(iommu.start_remapping(&mut fake, 0), Err(Error::Timeout));
-    assert!(!iommu.enabled() && !iommu.remapping());
-    assert_eq!(fake.registers[&CONTROL], 0);
+    assert!(iommu.enabled() && !iommu.remapping());
+    assert_eq!(fake.translate(0x18, 0x1000), None);
+    assert!(!fake.blocked_interrupts);
     assert_eq!(device_word(&mut fake, &iommu, 0x18, 2), 0);
 }
 
@@ -375,8 +411,8 @@ fn a_unit_without_invalidate_all_drops_each_device_entry() {
     assert_eq!(invalidated.count(), 1 << 16);
 }
 
-/// The loader's unit replaces the firmware's tables, with or without `INVALIDATE_IOMMU_ALL`.
-fn new_device_table_drops_cached_entries(invalidate_all: bool) -> Fake {
+/// A unit the firmware left translating, with device `0x0018` mapped and cached.
+fn firmware_left_on() -> Fake {
     let mut fake = Fake::new();
     fake.frames = 2048;
     let mut firmware = AmdIommu::new(&mut fake).unwrap();
@@ -386,13 +422,53 @@ fn new_device_table_drops_cached_entries(invalidate_all: bool) -> Fake {
         .map(&mut fake, 0x0018, 0x10_0000, 0x5000, 1)
         .unwrap();
     assert_eq!(fake.translate(0x0018, 0x10_0000), Some(0x5000));
+    fake
+}
+
+/// The loader's unit replaces the firmware's tables, with or without `INVALIDATE_IOMMU_ALL`.
+fn new_device_table_drops_cached_entries(invalidate_all: bool) -> Fake {
+    let mut fake = firmware_left_on();
     if !invalidate_all {
         fake.registers.remove(&EXTENDED_FEATURES);
     }
     let mut loader = AmdIommu::new(&mut fake).unwrap();
     loader.enable(&mut fake).unwrap();
     assert_eq!(fake.translate(0x0018, 0x10_0000), None);
+    assert_eq!(fake.stops, 0, "the unit never stopped translating");
     fake
+}
+
+#[test]
+fn a_unit_that_keeps_an_old_ring_blocks_and_is_not_counted_enabled() {
+    let mut fake = firmware_left_on();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    for ring in [COMMAND_BUFFER_RUNNING, EVENT_LOG_RUNNING] {
+        fake.busy = ring;
+        assert_eq!(iommu.enable(&mut fake), Err(Error::Timeout));
+        assert!(!iommu.enabled() && translating(&mut fake));
+        assert_eq!(fake.translate(0x0020, 0x10_0000), None);
+    }
+    assert_eq!(iommu.attach(&mut fake, 0x0018), Err(Error::Timeout));
+    assert_eq!(iommu.start_remapping(&mut fake, 0), Err(Error::Timeout));
+    fake.busy = 0;
+    iommu.enable(&mut fake).unwrap();
+    assert_eq!(fake.translate(0x0018, 0x10_0000), None);
+    assert_eq!(fake.stops, 0);
+}
+
+#[test]
+fn an_adopted_unit_drops_what_the_loader_could_not() {
+    let mut fake = firmware_left_on();
+    let mut loader = AmdIommu::new(&mut fake).unwrap();
+    fake.stuck = true;
+    assert_eq!(loader.enable(&mut fake), Err(Error::Timeout));
+    assert_eq!(fake.translate(0x0018, 0x10_0000), Some(0x5000));
+    let mut kernel = AmdIommu::adopt(&mut fake, |_, _| true).unwrap();
+    assert_eq!(kernel.enable(&mut fake), Err(Error::Timeout));
+    fake.stuck = false;
+    fake.write(COMMAND_TAIL, kernel.command_tail, true);
+    kernel.enable(&mut fake).unwrap();
+    assert_eq!(fake.translate(0x0018, 0x10_0000), None);
 }
 
 #[test]
@@ -446,15 +522,7 @@ fn an_adopted_unit_that_stops_answering_keeps_blocking() {
 
 #[test]
 fn commands_the_loader_left_unread_are_never_overwritten() {
-    let mut fake = Fake::new();
-    fake.frames = 2048;
-    let mut firmware = AmdIommu::new(&mut fake).unwrap();
-    firmware.attach(&mut fake, 0x0018).unwrap();
-    firmware.enable(&mut fake).unwrap();
-    firmware
-        .map(&mut fake, 0x0018, 0x10_0000, 0x5000, 1)
-        .unwrap();
-    assert_eq!(fake.translate(0x0018, 0x10_0000), Some(0x5000));
+    let mut fake = firmware_left_on();
     let mut loader = AmdIommu::new(&mut fake).unwrap();
     fake.stuck = true;
     assert_eq!(loader.enable(&mut fake), Err(Error::Timeout));
@@ -525,14 +593,7 @@ fn an_adopted_unit_with_reserved_pointer_bits_set_still_takes_commands() {
 
 #[test]
 fn a_unit_that_did_not_drop_its_cached_entries_is_never_counted_enabled() {
-    let mut fake = Fake::new();
-    fake.frames = 2048;
-    let mut firmware = AmdIommu::new(&mut fake).unwrap();
-    firmware.attach(&mut fake, 0x0018).unwrap();
-    firmware.enable(&mut fake).unwrap();
-    firmware
-        .map(&mut fake, 0x0018, 0x10_0000, 0x5000, 1)
-        .unwrap();
+    let mut fake = firmware_left_on();
     let mut loader = AmdIommu::new(&mut fake).unwrap();
     fake.stuck = true;
     assert_eq!(loader.enable(&mut fake), Err(Error::Timeout));
