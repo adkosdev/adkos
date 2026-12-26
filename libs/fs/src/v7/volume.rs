@@ -335,9 +335,8 @@ impl<D: Device> Volume<D> {
             let node = self.nodes.get(tree_node(at, block))?;
             Some((at, tag_of(node, at, block)))
         });
-        let (mut at, mut tag) = known.unwrap_or((top, self.current.root));
-        while at > level {
-            at = at.saturating_sub(1);
+        let (known, mut tag) = known.unwrap_or((top, self.current.root));
+        for at in (level..known).rev() {
             let node = tree_node(at, block);
             let mut content = zeros();
             self.read_checked(node, &tag, &mut content)?;
