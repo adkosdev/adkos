@@ -67,6 +67,7 @@ const FLAG_WRITE: u32 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Machine {
     X86_64 = 62,
+    Aarch64 = 183,
 }
 
 /// A 4 KiB page; the `None` arm is never taken.
@@ -80,16 +81,18 @@ impl Machine {
     #[must_use]
     pub const fn page_size(self) -> NonZeroU64 {
         match self {
-            Self::X86_64 => FOUR_KIB,
+            Self::X86_64 | Self::Aarch64 => FOUR_KIB,
         }
     }
 
     /// The type of the one relocation the loaders apply: the image's base
-    /// plus the addend, `R_X86_64_RELATIVE` on x86-64.
+    /// plus the addend, `R_X86_64_RELATIVE` on x86-64 and
+    /// `R_AARCH64_RELATIVE` on AArch64.
     #[must_use]
     pub const fn relative_relocation(self) -> u64 {
         match self {
             Self::X86_64 => 8,
+            Self::Aarch64 => 1027,
         }
     }
 }
