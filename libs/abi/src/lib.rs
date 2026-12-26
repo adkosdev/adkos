@@ -111,9 +111,9 @@ pub mod call {
 /// process's own use, never the free memory of the system.
 pub mod pressure {
     pub const NONE: u64 = 0;
-    /// The process used three quarters of its budget.
+    /// The process used three quarters of its budget or of its page tables.
     pub const LOW: u64 = 1;
-    /// The process used fifteen sixteenths of its budget.
+    /// The process used fifteen sixteenths of its budget or of its page tables.
     pub const CRITICAL: u64 = 2;
 }
 

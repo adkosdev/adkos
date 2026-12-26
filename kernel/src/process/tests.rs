@@ -3090,19 +3090,23 @@ fn pressure_never_tells_the_free_memory_of_the_system() {
         call::PRESSURE,
         [NO_HANDLE, 0, 0, 0],
     );
-    for free_kib in [0, (2 * RESERVE_PAGES - 1) * 4, 1 << 30] {
-        user.free_kib = Some(free_kib);
-        assert_eq!(
-            wait(&mut system, &mut user, child, &[own], FOREVER),
-            Outcome::Block(FOREVER),
-            "{free_kib} KiB free"
-        );
+    for free in [0, 2 * RESERVE_PAGES - 1, 1 << 30] {
+        user.free_kib = Some(free * 4);
         assert_eq!(
             level(&mut system, &mut user, child, own),
             pressure::NONE,
-            "{free_kib} KiB free"
+            "{free} pages free"
+        );
+        assert_eq!(
+            wait(&mut system, &mut user, child, &[own], FOREVER),
+            Outcome::Block(FOREVER),
+            "{free} pages free"
         );
     }
+    user.free_kib = Some((RESERVE_PAGES + 1) * 4);
+    let taken = call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]);
+    assert!(Error::decode(taken).is_ok());
+    assert!(system.wakes().is_empty());
 }
 
 #[test]

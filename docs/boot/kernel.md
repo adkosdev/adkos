@@ -369,7 +369,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   part in it, as it would tell a program what the others use. `receive` on it
   gives the level as 8 bytes and acknowledges it; `wait` on it wakes when the
   level rises above the last one read, so a parent or supervisor learns before
-  allocations start failing and decides whether to stop a child. The kernel
+  its budget runs out and decides whether to stop a child. The kernel
   stops nobody by itself. The handle names the process by its serial, so it
   never follows a reused id; when the process ends, waiters wake and
   `receive` answers "peer closed".
