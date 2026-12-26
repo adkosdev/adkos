@@ -6,10 +6,15 @@ use adkos_acpi::PmTimer;
 use adkos_bootinfo::rate;
 use adkos_bytes::le;
 
-use crate::handoff::Access;
+use adkos_elf::Machine;
+
+use crate::paging::Access;
 use crate::uefi::{PAGE_SIZE, Status};
 
 /// Where the firmware finds the loader on x86-64: the removable-media path.
+/// The machine whose kernels this loader runs.
+pub const MACHINE: Machine = Machine::X86_64;
+
 pub const LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 
 /// The pages where OVMF, the firmware of virtual machines, looks at every
@@ -43,9 +48,11 @@ pub const LARGE_PAGE: u64 = 1 << 21;
 
 /// The bits of a page entry that let the kernel reach a page as `access` says.
 const fn entry_flags(access: Access) -> u64 {
-    let writable = if access.write { WRITABLE } else { 0 };
-    let no_execute = if access.execute { 0 } else { NO_EXECUTE };
-    PRESENT | writable | no_execute
+    match access {
+        Access::Constant => PRESENT | NO_EXECUTE,
+        Access::Writable => PRESENT | WRITABLE | NO_EXECUTE,
+        Access::Executable => PRESENT,
+    }
 }
 
 #[derive(Debug)]

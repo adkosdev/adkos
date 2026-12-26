@@ -9,6 +9,7 @@ use adkos_gpt::installed::Mode;
 
 use crate::arch::{self, AddressSpace, LARGE_PAGE, Table};
 use crate::iommu::{Tables, Takeover};
+use crate::paging::Access;
 use crate::pci::Config;
 use crate::uefi::{
     Firmware, Kept, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status,
@@ -218,31 +219,6 @@ fn copy_event_log(firmware: &Firmware, offset: u64) -> Result<Span, Status> {
     Ok(span(offset, copy))
 }
 
-/// How the kernel may reach a page the loader maps for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Access {
-    pub write: bool,
-    pub execute: bool,
-}
-
-impl Access {
-    /// Read and written, never run: the physical window and the kernel's data.
-    pub const DATA: Self = Self {
-        write: true,
-        execute: false,
-    };
-    /// Read and run, never written.
-    pub const CODE: Self = Self {
-        write: false,
-        execute: true,
-    };
-    /// Only read.
-    pub const READ_ONLY: Self = Self {
-        write: false,
-        execute: false,
-    };
-}
-
 /// A copy of the firmware's Devicetree blob in memory the kernel keeps, since
 /// firmware does not always place it where the kernel would not reuse it.
 fn copy_devicetree(firmware: &Firmware, offset: u64) -> Result<Span, Status> {
@@ -337,18 +313,18 @@ fn map_physical_memory(
     ram: &(impl Iterator<Item = core::ops::Range<u64>> + Clone),
     image: &core::ops::Range<u64>,
 ) -> Result<u64, Status> {
-    let flags = Access::DATA;
+    let access = Access::Writable;
     let mut huge = 0u64;
     for gibibyte in (0..top).step_by(GIB_STEP) {
         let whole = gibibyte..gibibyte.saturating_add(GIB);
         let holds_image = image.start < whole.end && whole.start < image.end;
         if huge_pages && !holds_image && covers(ram, &whole) {
-            address_space.map_huge(offset.saturating_add(gibibyte), gibibyte, flags)?;
+            address_space.map_huge(offset.saturating_add(gibibyte), gibibyte, access)?;
             huge = huge.saturating_add(1);
             continue;
         }
         for physical in (gibibyte..gibibyte.saturating_add(GIB)).step_by(LARGE_STEP) {
-            address_space.map_large(offset.saturating_add(physical), physical, flags)?;
+            address_space.map_large(offset.saturating_add(physical), physical, access)?;
         }
     }
     Ok(huge)
@@ -373,7 +349,7 @@ fn map_trampoline(address_space: &mut AddressSpace) -> Result<(), Status> {
     let code = (arch::enter as *const ()).addr() as u64;
     let first = code & !(PAGE - 1);
     for page in [first, first.saturating_add(PAGE)] {
-        address_space.map_page(page, page, Access::CODE)?;
+        address_space.map_page(page, page, Access::Executable)?;
     }
     Ok(())
 }
@@ -390,19 +366,16 @@ fn map_kernel(
         let first = segment.address & !(PAGE - 1);
         for page in (first..segment.end()).step_by(PAGE_SIZE) {
             let read_only = protected.is_some_and(|(start, end)| start <= page && page < end);
-            let access = Access {
-                write: segment.writable && !read_only,
-                execute: segment.executable,
-            };
+            let access = Access::of_segment(segment.executable, segment.writable && !read_only);
             let physical = page
                 .checked_sub(kernel.base)
                 .and_then(|place| kernel.physical.checked_add(place))
                 .ok_or(Status::LOAD_ERROR)?;
             let virtual_address = page.saturating_add(kernel.slide);
             address_space.map_page(virtual_address, physical, access)?;
-            if !access.write {
+            if !access.is_writable() {
                 let alias = offset.saturating_add(physical);
-                address_space.map_page(alias, physical, Access::READ_ONLY)?;
+                address_space.map_page(alias, physical, Access::Constant)?;
             }
         }
     }

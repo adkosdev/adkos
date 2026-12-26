@@ -18,6 +18,7 @@ mod clock;
 mod enrol;
 mod handoff;
 mod iommu;
+mod paging;
 mod pci;
 mod release;
 mod slots;
@@ -30,16 +31,18 @@ mod x86_64;
 /// path, for the architecture the loader is built for.
 #[cfg(target_arch = "x86_64")]
 use x86_64 as arch;
+#[cfg(not(target_arch = "x86_64"))]
+compile_error!("the loader has no layer for this architecture");
 
 use core::fmt::{self, Write};
 
 use adkos_bootinfo::Release;
 use adkos_bytes::le;
-use adkos_elf::{Executable, Machine};
+use adkos_elf::Executable;
 use adkos_keys::{List, Verdict};
 use uefi::{Firmware, Handle, PAGE, PAGE_SIZE, Status, SystemTable};
 
-const _: () = assert!(Machine::X86_64.page_size().get() == PAGE);
+const _: () = assert!(arch::MACHINE.page_size().get() == PAGE);
 
 /// How long a boot error stays on the screen before the loader returns to
 /// the firmware, which often clears the screen at once with its own message.
@@ -514,7 +517,7 @@ struct Layout<'a> {
 }
 
 fn layout(file: &[u8]) -> Result<Layout<'_>, BootError> {
-    let executable = Executable::parse(file, Machine::X86_64)
+    let executable = Executable::parse(file, arch::MACHINE)
         .and_then(|executable| {
             if executable.relocatable() {
                 Ok(executable)
