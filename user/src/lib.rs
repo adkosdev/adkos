@@ -42,6 +42,7 @@ pub mod tpm_chip;
 pub mod vectors;
 pub mod virtio;
 pub mod volume_desk;
+pub mod volume_mount;
 
 /// Does `work`, and then wipes three quarters of the 128 KiB of stack a
 /// program has, which leaves room for the buffers of its own loop: for each
