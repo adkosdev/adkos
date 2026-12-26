@@ -150,6 +150,25 @@ fn rejects_object_files_and_other_machines() {
         Executable::parse(&aarch64, Machine::X86_64).unwrap_err(),
         Error::WrongMachine
     );
+    assert!(Executable::parse(&aarch64, Machine::Aarch64).is_ok());
+    assert_eq!(
+        Executable::parse(&kernel_like(), Machine::Aarch64).unwrap_err(),
+        Error::WrongMachine
+    );
+}
+
+#[test]
+fn each_machine_applies_only_its_own_relative_relocation() {
+    assert_eq!(Machine::X86_64.relative_relocation(), 8);
+    assert_eq!(Machine::Aarch64.relative_relocation(), 1027);
+    let mut bytes = position_independent(Machine::Aarch64.relative_relocation(), 0x1080);
+    bytes[18] = 183;
+    bytes[19] = 0;
+    assert!(Executable::parse(&bytes, Machine::Aarch64).is_ok());
+    let mut foreign = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
+    foreign[18] = 183;
+    foreign[19] = 0;
+    assert!(Executable::parse(&foreign, Machine::Aarch64).is_err());
 }
 
 #[test]
