@@ -2,8 +2,8 @@
 # See docs/runner.md.
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
-# only the boot scenarios, the short fuzz (which also shows that every fuzz
-# target still builds), cargo mutants on the lines they change, Miri and the
+# only the boot scenarios (the two with little memory also under KASAN), the
+# short fuzz (which also shows that every fuzz target still builds), cargo mutants on the lines they change, Miri and the
 # big-endian run over the packages their changes reach, and the secret-flow
 # check when they touch the primitives, and none of them when they change only
 # Markdown files; the merge queue tests every pull request in full on top of

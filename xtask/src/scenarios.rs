@@ -2722,10 +2722,11 @@ const KERNEL_STOPPED_FOR_MEMORY: &str = "adkos: stopped: not enough memory: ";
 const USERS_UNREACHABLE: &str =
     "adkos: process 9 says error: the users service could not be reached";
 /// What `users` says when `files` found no disk to serve, as when the
-/// driver of the only disk ran out of memory.
+/// driver of the volume's disk ran out of memory.
 const USERS_WITHOUT_STORAGE: &str = "says users unavailable reason=no storage";
-/// How a disk driver without the memory it needs says why it ends.
-const DRIVER_OUT_OF_MEMORY: &str = "failed at memory: NoMemory";
+/// How the driver of the volume's disk, without the memory it needs, says
+/// why it ends.
+const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
@@ -2877,8 +2878,8 @@ fn stays_closed(session: &mut Session, short_allowed: bool) -> Result {
 /// starts, and nothing panics or faults.
 fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     let cause = session
-        .saw(DRIVER_OUT_OF_MEMORY)
-        .ok_or("users has no storage, and no driver said it ran out of memory")?;
+        .saw(DISK_DRIVER_OUT_OF_MEMORY)
+        .ok_or("users has no storage, and the disk's driver did not say it ran out of memory")?;
     if !short_allowed {
         return Err(
             format!("the disk's driver lacked memory on a machine with enough: {cause:?}").into(),
