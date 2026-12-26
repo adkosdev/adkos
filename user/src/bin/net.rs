@@ -162,6 +162,7 @@ impl Card {
             queue: &mut self.transmit,
             memory: &mut self.outgoing,
             line: self.line,
+            patience: Patience::new(LIMIT),
         };
         self.transmitter.send(&mut outgoing, frame)
     }
@@ -181,12 +182,14 @@ impl Card {
     }
 }
 
-/// The transmit queue and the memory its one frame leaves from.
+/// The transmit queue and the memory its one frame leaves from, for one send,
+/// whose waits share its patience.
 struct Sending<'c> {
     device: &'c mut Device,
     queue: &'c mut Queue,
     memory: &'c mut Dma,
     line: Option<u64>,
+    patience: Patience,
 }
 
 impl Outgoing for Sending<'_> {
@@ -206,9 +209,8 @@ impl Outgoing for Sending<'_> {
     }
 
     fn sent(&mut self) -> bool {
-        let mut patience = Patience::new(LIMIT);
         while self.queue.take().is_none() {
-            if patience.ran_out() {
+            if self.patience.ran_out() {
                 return false;
             }
             pause(self.line, PAUSE);

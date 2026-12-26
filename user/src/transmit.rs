@@ -11,7 +11,7 @@ pub trait Outgoing {
     /// the card was offered nothing.
     fn offer(&mut self, frame: &[u8]) -> Result<(), Error>;
     /// Waits for the card's report that it sent the frame offered and takes
-    /// it; false when that takes too long.
+    /// it; false when the waits of one send take too long together.
     fn sent(&mut self) -> bool;
 }
 
