@@ -12,7 +12,7 @@ Part of [boot](../boot.md). How the kernel lays out memory, starts the other CPU
 | `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
 | 2 MiB above the device registers | The boot screen: the firmware's framebuffer, up to 64 MiB, until a program maps it | read, write, write-combining |
 | `0xffff_ffff_8000_0000` plus a random 4 KiB step inside 1 GiB (KASLR) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
-| One unmapped page below the kernel stack | Guard: overflow raises a double fault on its own stack | none |
+| One unmapped page below the kernel stack | Guard: overflow raises a page fault, which has its own stack | none |
 | Lower half | The loader trampoline (read, execute) until the kernel unmaps the whole half, so null pointers fault | none after boot |
 
 The loader takes each of its KASLR steps from `RDSEED`, `RDRAND` and 32 bytes
@@ -59,7 +59,7 @@ waits up to 0.5 s.
 The CPU runs the routine in real mode, loads a temporary GDT, enters protected
 mode, enables PAE, long mode, no-execute, paging and write protection, clears
 the cache-disable bits that INIT sets, and jumps to the kernel. There it switches to the kernel page tables and its own
-stack, GDT, TSS with a double fault stack, and starts its local APIC timer in
+stack, GDT, TSS with a fault stack, and starts its local APIC timer in
 the same mode as the bootstrap CPU. After 10 of its own ticks it reports ready,
 stops its timer and halts. The kernel reports `cpus=` (enabled in the MADT)
 and `online=` (CPUs that reported ready). Only the first thread of each core
@@ -73,7 +73,7 @@ hypervisor reports. Up to 64 CPUs are
 started; xAPIC mode cannot address APIC IDs above 255.
 
 Each of those stacks sits above an unmapped guard page, so an overflow raises a
-double fault on that CPU's own fault stack. If a CPU does not arrive, no
+page fault, reported from that CPU's own fault stack. If a CPU does not arrive, no
 further CPUs are started, so a late arrival can never share a stack. The other
 CPUs halt until the scheduler exists.
 
@@ -89,8 +89,14 @@ stubs and the descriptor tables have to stay mapped while user code runs,
 which page table isolation (Meltdown) needs. They sit, with the mitigation
 flags the stubs read on the way out, in their own page-aligned sections
 (`.text.user_entry`, `.data.user_entry`, `.bss.user_entry`; see
-`core/linker.ld`), so no other kernel data shares their pages. A double
-fault keeps its own stack and is never moved.
+`core/linker.ld`), so no other kernel data shares their pages.
+
+Exceptions, NMIs and machine checks among them, arrive on a fault stack of the
+CPU instead, because one can land on the first instruction of an entry, with
+the page tables and the stack of user mode still loaded. The stub loads the
+kernel's page tables first. An exception from user mode then leaves through the
+entry stack and ends its program; one from the kernel is reported and stops
+the CPU, so none returns and they can share the stack.
 
 ## Physical memory zones
 

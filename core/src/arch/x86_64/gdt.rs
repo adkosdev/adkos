@@ -16,10 +16,16 @@ const ENTRIES: usize = 7;
 const TABLE_LIMIT: u16 = (size_of::<[u64; ENTRIES]>() - 1) as u16;
 /// The task state's limit: its size less one.
 const TASK_STATE_LIMIT: u64 = size_of::<TaskState>() as u64 - 1;
-pub const DOUBLE_FAULT_STACK: u8 = 1;
-/// The slot of the double fault stack, which the CPU numbers from 1.
-const DOUBLE_FAULT_SLOT: usize = DOUBLE_FAULT_STACK as usize - 1;
+/// The stack every exception arrives on, since one may land before a stub has
+/// a stack or the kernel root. They share it because none that finds the
+/// kernel running returns, and one from user mode leaves it at once.
+pub const FAULT_STACK: u8 = 1;
+/// The slot of the fault stack, which the CPU numbers from 1.
+const FAULT_SLOT: usize = FAULT_STACK as usize - 1;
 const FAULT_STACK_SIZE: usize = 16 * 1024 * crate::STACK_SCALE;
+/// The words above the fault stack: where the CPU's entry stack starts, which
+/// the stub reads, and one that keeps the stack aligned.
+const FAULT_HEADER: usize = 2 * size_of::<u64>();
 
 #[repr(C, packed(4))]
 struct TaskState {
@@ -74,7 +80,8 @@ static mut CPUS: [Cpu; MAX_CPUS] = [const {
 pub fn load(index: usize) {
     let cpu = super::element(&raw mut CPUS, index);
     let field = |offset: usize| cpu.addr().saturating_add(offset);
-    let fault_stack_top = field(offset_of!(Cpu, fault_stack)).saturating_add(FAULT_STACK_SIZE);
+    let fault_stack_top =
+        field(offset_of!(Cpu, fault_stack)).saturating_add(FAULT_STACK_SIZE - FAULT_HEADER);
     let task_state = field(offset_of!(Cpu, task_state)) as u64;
     let entry_stack_top = super::trampoline::top(index);
     let low = TASK_STATE_LIMIT
@@ -84,7 +91,8 @@ pub fn load(index: usize) {
     // SAFETY: only this CPU uses its entry, and the descriptors written here describe static memory that lives forever.
     unsafe {
         let cpu = &mut *cpu;
-        cpu.task_state.interrupt_stacks[DOUBLE_FAULT_SLOT] = fault_stack_top as u64;
+        cpu.task_state.interrupt_stacks[FAULT_SLOT] = fault_stack_top as u64;
+        (fault_stack_top as *mut u64).write(entry_stack_top);
         cpu.task_state.privilege_stacks[0] = entry_stack_top;
         cpu.table[3] = low;
         cpu.table[4] = task_state >> 32;

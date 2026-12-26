@@ -584,6 +584,7 @@ pub fn inject(fault: Fault) -> ! {
             }
             Fault::DataExecute => asm!("call {}", in(reg) &raw const DATA_PAGE, options(nostack)),
             Fault::StackOverflow => asm!("2:", "push rax", "jmp 2b", options(noreturn)),
+            Fault::NmiInEntry => interrupts::nmi_in_entry(),
         }
     }
     halt()

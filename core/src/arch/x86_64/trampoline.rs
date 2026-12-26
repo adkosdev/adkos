@@ -131,6 +131,37 @@ macro_rules! enter_from_user {
 }
 pub(super) use enter_from_user;
 
+/// First on the fault stack, with the frame of an exception that may have
+/// interrupted a stub: loads the kernel root if the header, whose address
+/// sits right above the fault stack, names one, since the stub may not have.
+/// The frame of one from user mode then moves to the entry stack, which is
+/// free, for `enter_from_user!`. No exception returns, so it keeps no register
+/// but `rsp`.
+macro_rules! leave_fault_stack {
+    () => {
+        concat!(
+            "mov rcx, [rsp + 56]\n",
+            "mov rax, [rcx + 8]\n",
+            "test rax, rax\n",
+            "jz 21f\n",
+            "mov cr3, rax\n",
+            "21:\n",
+            "test byte ptr [rsp + 24], 3\n",
+            "jz 22f\n",
+            ".set adkos_copied, 0\n",
+            ".rept 7\n",
+            "mov rax, [rsp + adkos_copied]\n",
+            "mov qword ptr [rsp + adkos_copied], 0\n",
+            "mov [rcx - 56 + adkos_copied], rax\n",
+            ".set adkos_copied, adkos_copied + 8\n",
+            ".endr\n",
+            "lea rsp, [rcx - 56]\n",
+            "22:",
+        )
+    };
+}
+pub(super) use leave_fault_stack;
+
 /// Returns from the interrupt frame at `rsp`. To user mode it first copies
 /// the frame back to the entry stack whose header address sits right above
 /// it, switches to that stack, loads the user root if the header names one and

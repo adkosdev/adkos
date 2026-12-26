@@ -86,6 +86,22 @@ macro_rules! entry_barrier {
             $cs,
             "], 3\n",
             "jz 7f\n",
+            super::speculation::barriers!(),
+            "\n7:\n",
+            "lfence\n",
+            "8:",
+        )
+    };
+}
+pub(super) use entry_barrier;
+
+/// What `entry_barrier!` runs, without its checks, for an entry that may have
+/// landed before those of the one it interrupted: every part of it that
+/// `ENTRY_WORK` asks for. It needs a stack and the kernel root, and an LFENCE
+/// after it.
+macro_rules! barriers {
+    () => {
+        concat!(
             "push rax\n",
             "push rcx\n",
             "push rdx\n",
@@ -109,14 +125,11 @@ macro_rules! entry_barrier {
             "5:\n",
             "pop rdx\n",
             "pop rcx\n",
-            "pop rax\n",
-            "7:\n",
-            "lfence\n",
-            "8:",
+            "pop rax",
         )
     };
 }
-pub(super) use entry_barrier;
+pub(super) use barriers;
 
 /// Read by `entry_barrier!` and `exit_barrier!`: `ENTRY_IBPB`,
 /// `ENTRY_CLEAR_HISTORY` and `ENTRY_IBRS`. The

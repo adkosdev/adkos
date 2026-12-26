@@ -162,6 +162,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "keeps_no_registers_in_the_entry_pages",
         keeps_no_registers_in_the_entry_pages,
     ),
+    (
+        "kills_only_the_program_an_nmi_interrupts",
+        kills_only_the_program_an_nmi_interrupts,
+    ),
     ("keeps_smt_siblings_offline", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -305,6 +309,7 @@ const SCENARIOS: &[(&str, Check)] = &[
         "reports_a_silent_tpm_in_test_mode",
         reports_a_silent_tpm_in_test_mode,
     ),
+    ("reports_an_nmi_in_an_entry", reports_an_nmi_in_an_entry),
     ("reports_missing_kernel", reports_missing_kernel),
     (
         "rotates_and_revokes_signing_keys",
@@ -341,7 +346,7 @@ const SCENARIOS: &[(&str, Check)] = &[
         shows_the_boot_log_until_the_kernel_stops,
     ),
     ("stack_overflow_hits_the_guard_page", |esp| {
-        faults(esp, "stack-overflow", &["exception double-fault"])
+        faults(esp, "stack-overflow", &["exception page-fault code=0x2"])
     }),
     (
         "stages_its_secure_boot_key_again_on_a_later_day_with_a_tpm",
@@ -1362,6 +1367,23 @@ fn keeps_no_registers_in_the_entry_pages(esp: &Path) -> Result {
     finds_no_registers(&session, false)?;
     session.type_serial("run fault 5\r")?;
     finds_no_registers(&session, true)
+}
+
+/// An NMI that arrives while a program runs, on the fault stack and with the
+/// page tables of user mode loaded, ends that program and nothing else.
+fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-cpu", MELTDOWN_CPU)
+        .boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.expect("says shell ready")?;
+    session.type_serial("run fault 5\r")?;
+    finds_no_registers(&session, true)?;
+    session.monitor("nmi")?;
+    session.expect("killed non-maskable-interrupt")?;
+    session.type_serial("get sys mem free\r")?;
+    session.expect("process 9 says > get sys mem free")?;
+    session.reject("adkos: exception")
 }
 
 /// Looks at the entry stack until enough looks found the CPU in user mode or
@@ -5590,6 +5612,18 @@ fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
         Some(missing) => Err(format!("exception report {report:?} lacks {missing:?}").into()),
         None => Ok(()),
     }
+}
+
+/// An NMI on the first instruction of an entry finds the root and the stack
+/// of user mode, and is still reported.
+fn reports_an_nmi_in_an_entry(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "fault=nmi-in-entry\n")?;
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-cpu", MELTDOWN_CPU)
+        .boot()?;
+    session.expect("adkos: injecting fault=nmi-in-entry")?;
+    session.expect("adkos: exception non-maskable-interrupt")?;
+    Ok(())
 }
 
 /// User ASLR: the first program started at boot gets new code and stack
