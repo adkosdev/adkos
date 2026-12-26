@@ -372,7 +372,11 @@ jobs:
   # skips the setup. Four runners share the mutants, since a mutant of a new
   # library takes about 15 s and one runner cannot test 200 in its time.
   mutants:
-    if: github.event_name == 'merge_group' || github.event_name == 'pull_request'
+    needs: changes
+    if: >-
+      !cancelled()
+      && (github.event_name == 'merge_group'
+      || (github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'))
     name: mutants (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
