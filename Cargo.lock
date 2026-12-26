@@ -1795,6 +1795,7 @@ dependencies = [
  "adkos-bytes",
  "adkos-console",
  "adkos-crypto",
+ "adkos-elf",
  "adkos-fs",
  "adkos-gpt",
  "adkos-initrd",

@@ -30,6 +30,7 @@ const TOOLS: &[&str] = &["xtask/", "loom/"];
 
 /// The architecture layers, the only files that may hold assembly or link sections.
 const ARCH_LAYERS: &[&str] = &[
+    "boot/src/aarch64.rs",
     "boot/src/x86_64.rs",
     "boot/src/x86_64/",
     "core/src/arch/",

@@ -13,7 +13,7 @@
 
 #![expect(
     clippy::cast_possible_truncation,
-    reason = "the loader runs on x86_64, where addresses fit in usize"
+    reason = "the loader runs on 64-bit CPUs, where addresses fit in usize"
 )]
 
 use adkos_bootinfo::unlisted_register;
