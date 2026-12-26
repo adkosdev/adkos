@@ -7,7 +7,7 @@ use registers::{
     ENTRY, RING_LENGTH, ring_length, ring_offset, table_pages, with_ring_length, with_table_pages,
 };
 
-use crate::{Error, Hardware, allocate_all, page_index, table_entry, table_pair};
+use crate::{Error, Hardware, allocate_all, fits_frames, page_index, table_entry, table_pair};
 
 mod format;
 mod registers;
@@ -61,6 +61,8 @@ pub struct AmdIommu {
     domains: Vec<Domain>,
     interrupts: Option<Vec<(u16, u64)>>,
     enabled: bool,
+    /// The unit was turned on but has not yet dropped what it cached before.
+    stale: bool,
 }
 
 /// The bytes of registers this driver keeps for a unit, in whole pages.
@@ -84,6 +86,7 @@ impl AmdIommu {
             domains: Vec::new(),
             interrupts: None,
             enabled: false,
+            stale: false,
         })
     }
 
@@ -117,6 +120,7 @@ impl AmdIommu {
             domains: Vec::new(),
             interrupts: None,
             enabled: true,
+            stale: false,
         })
     }
 
@@ -125,10 +129,24 @@ impl AmdIommu {
         self.enabled
     }
 
+    /// Translates through the kernel's own device table, which blocks every device not attached.
+    /// A refused call leaves the unit's old cached entries in force; calling again retries
+    /// dropping them, and `Ok` means they are gone.
     pub fn enable(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
-        if self.enabled {
-            return Ok(());
+        if !self.enabled {
+            self.turn_on(hardware);
         }
+        if self.stale {
+            self.invalidate_every_device(hardware)?;
+            let ids: Vec<u16> = self.domains.iter().map(|domain| domain.id).collect();
+            ids.into_iter()
+                .try_for_each(|id| self.submit(hardware, &[command::invalidate_pages(id)]))?;
+            self.stale = false;
+        }
+        Ok(())
+    }
+
+    fn turn_on(&mut self, hardware: &mut impl Hardware) {
         hardware.write(CONTROL, 0, true);
         hardware.write(
             DEVICE_TABLE,
@@ -155,10 +173,7 @@ impl AmdIommu {
             true,
         );
         self.enabled = true;
-        self.invalidate_every_device(hardware)?;
-        let ids: Vec<u16> = self.domains.iter().map(|domain| domain.id).collect();
-        ids.into_iter()
-            .try_for_each(|id| self.submit(hardware, &[command::invalidate_pages(id)]))
+        self.stale = true;
     }
 
     /// Drops every device table entry the unit cached, since turning it off and giving it a new
@@ -330,7 +345,8 @@ impl AmdIommu {
         let (table, id) = (domain.table, domain.id);
         let bytes = pages.checked_mul(PAGE).ok_or(Error::Unsupported)?;
         if address.checked_add(bytes).is_none_or(|end| end > LIMIT)
-            || physical.checked_add(bytes).is_none()
+            || !fits_frames(physical, bytes)
+            || !address.is_multiple_of(PAGE)
         {
             return Err(Error::Unsupported);
         }

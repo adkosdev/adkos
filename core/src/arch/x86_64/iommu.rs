@@ -13,6 +13,7 @@ use adkos_iommu::{Error, Iommu};
 use adkos_kernel::process::Pci;
 use adkos_kernel::topology::Scope;
 
+use crate::arch::DeviceIsolation;
 use crate::iommu::{self, Remapper, Serves, Unit, bridge};
 
 /// QEMU's AMD IOMMU logs page faults with the address left at zero.
@@ -29,22 +30,24 @@ enum Kind {
     Amd(AmdIommu),
 }
 
-impl Engine {
-    pub fn attach(&mut self, unit: &mut Unit, source: u16) -> Result<(), Error> {
+impl DeviceIsolation for Engine {
+    type Error = Error;
+
+    fn attach(&mut self, unit: &mut Unit, source: u16) -> Result<(), Error> {
         match &mut self.kind {
             Kind::Intel(iommu) => iommu.attach(unit, source),
             Kind::Amd(iommu) => iommu.attach(unit, source),
         }
     }
 
-    pub fn enable(&mut self, unit: &mut Unit) -> Result<(), Error> {
+    fn enable(&mut self, unit: &mut Unit) -> Result<(), Error> {
         match &mut self.kind {
             Kind::Intel(iommu) => iommu.enable(unit),
             Kind::Amd(iommu) => iommu.enable(unit),
         }
     }
 
-    pub fn map(
+    fn map(
         &mut self,
         unit: &mut Unit,
         source: u16,
@@ -58,36 +61,34 @@ impl Engine {
         }
     }
 
-    /// Whether the domain of a device must also be given the requester IDs
-    /// the bridges above it use for its DMA. AMD-Vi's firmware tables
-    /// already name them, as ranges of the unit's scope.
-    pub const fn takes_aliases(&self) -> bool {
+    /// AMD-Vi takes no alias: its firmware's alias entries only widen a
+    /// unit's scope (`docs/debt.md`).
+    fn takes_aliases(&self) -> bool {
         matches!(self.kind, Kind::Intel(_))
     }
 
-    pub fn alias(&mut self, unit: &mut Unit, source: u16, alias: u16) -> Result<(), Error> {
+    fn alias(&mut self, unit: &mut Unit, source: u16, alias: u16) -> Result<(), Error> {
         match &mut self.kind {
             Kind::Intel(iommu) => iommu.alias(unit, source, alias),
             Kind::Amd(_) => Err(Error::Unsupported),
         }
     }
 
-    pub fn clear(&mut self, unit: &mut Unit, source: u16) -> Result<(), Error> {
+    fn clear(&mut self, unit: &mut Unit, source: u16) -> Result<(), Error> {
         match &mut self.kind {
             Kind::Intel(iommu) => iommu.clear(unit, source),
             Kind::Amd(iommu) => iommu.clear(unit, source),
         }
     }
 
-    pub fn fault(&mut self, unit: &mut Unit) -> Option<(u16, u64)> {
+    fn fault(&mut self, unit: &mut Unit) -> Option<(u16, u64)> {
         match &mut self.kind {
             Kind::Intel(iommu) => iommu.fault(unit),
             Kind::Amd(iommu) => iommu.fault(unit),
         }
     }
 
-    /// Whether `fault` is the one a blocked write by `source` to `address` raises.
-    pub fn is_fault_at(&self, fault: Option<(u16, u64)>, source: u16, address: u64) -> bool {
+    fn is_fault_at(&self, fault: Option<(u16, u64)>, source: u16, address: u64) -> bool {
         match self.kind {
             Kind::Intel(_) => fault == Some((source, address)),
             Kind::Amd(_) => fault.is_some_and(|(from, at)| {
@@ -96,13 +97,12 @@ impl Engine {
         }
     }
 
-    /// Whether devices behind the unit may need the reserved memory regions
-    /// the firmware lists for them (VT-d's RMRR), which the kernel does not
-    /// map yet.
-    pub const fn needs_reserved_regions(&self) -> bool {
+    fn needs_reserved_regions(&self) -> bool {
         matches!(self.kind, Kind::Intel(_))
     }
+}
 
+impl Engine {
     fn can_remap(&self, x2apic: bool) -> bool {
         match &self.kind {
             Kind::Intel(iommu) => iommu.can_remap(x2apic),
