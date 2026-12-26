@@ -487,8 +487,9 @@ pub trait Chipset {
 
     /// Every physical range where an access could raise an interrupt: the
     /// whole window interrupt messages are written to, and the registers of
-    /// every interrupt controller, those the kernel leaves out too. It
-    /// holds [`Chipset::interrupt_controller_registers`]. The kernel lets no
+    /// every interrupt controller and of every timer that sends interrupt
+    /// messages itself, those the kernel leaves out too. It holds
+    /// [`Chipset::interrupt_controller_registers`]. The kernel lets no
     /// process map any of it.
     fn interrupt_ranges() -> Vec<(u64, u64)>;
 
