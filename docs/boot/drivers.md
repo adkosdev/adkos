@@ -494,7 +494,12 @@ every keyboard without knowing where they come from. The driver:
   that endpoint;
 - keeps one 8-byte report request queued, and for each report sends every
   key that was not down in the previous one (US layout with shift, and the
-  arrows, home, end and delete as VT sequences, as `input` sends them).
+  arrows, home, end and delete as VT sequences, as `input` sends them);
+- gives a command or a transfer one second. After a command that takes longer
+  it sends no other until that one's completion comes, matched by the address
+  of the command. A device whose control or bulk transfer takes longer gets no
+  more of that kind until the next boot. Each device has its own buffers, so
+  one that answers late changes nothing of another's.
 
 It sleeps on its interrupt between events, or polls every 10 ms when it
 was given none. It logs, so a test mode report can say what each controller found:

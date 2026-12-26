@@ -20,7 +20,7 @@ use adkos_hid::{
 use libfuzzer_sys::fuzz_target;
 
 /// Reads the event ring as the controller filled it, at most two laps, and
-/// sorts each event against one wanted transfer.
+/// sorts each event against the wanted one.
 fn check_events(data: &[u8], wanted: Wanted) {
     let mut ring = Ring::new(0);
     for bytes in data.chunks_exact(TRB).cycle().take(2 * TRBS) {
@@ -37,9 +37,14 @@ fn check_events(data: &[u8], wanted: Wanted) {
             status: word(8),
             control,
         };
-        let same = event.kind() == wanted.kind
-            && (wanted.kind == COMMAND_EVENT
-                || (event.slot() == wanted.slot && event.endpoint() == wanted.endpoint));
+        let same = match wanted {
+            Wanted::Command(at) => event.kind() == COMMAND_EVENT && event.parameter == at,
+            Wanted::Transfer { slot, endpoint } => {
+                event.kind() == TRANSFER_EVENT
+                    && event.slot() == slot
+                    && event.endpoint() == endpoint
+            }
+        };
         match wanted.sort(event) {
             Sorted::Done(done) => assert!(same && done == event && done.succeeded()),
             Sorted::Failed(code) => assert!(same && code == event.code() && !event.succeeded()),
@@ -115,10 +120,13 @@ fuzz_target!(|data: &[u8]| {
     else {
         return;
     };
-    let wanted = Wanted {
-        kind: u32::from(kind & 0x3f),
-        slot: u32::from(slot),
-        endpoint: u32::from(endpoint & 0x1f),
+    let wanted = if kind & 1 == 0 {
+        Wanted::Command(u64::from(slot))
+    } else {
+        Wanted::Transfer {
+            slot: u32::from(slot),
+            endpoint: u32::from(endpoint & 0x1f),
+        }
     };
     check_events(rest, wanted);
     check_transfers(u16::from_le_bytes([count_low, count_high]) % 512);
