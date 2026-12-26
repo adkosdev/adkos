@@ -45,7 +45,7 @@ use adkos_kernel::{
 };
 use adkos_report::records;
 use arch::layout::REGISTERS_START;
-use arch::{Arch, Cpu, InterruptController, Paging, Timer};
+use arch::{Arch, Chipset, Cpu, InterruptController, Paging, Timer};
 use console::Serial;
 use user::System;
 use zeroize::Zeroize;
@@ -296,7 +296,7 @@ impl Platform for Machine {
     }
 
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
-        let mut ranges = arch::interrupt_controllers();
+        let mut ranges = Arch::interrupt_ranges();
         ranges.extend(iommu::registers());
         ranges.extend(pci::regions());
         ranges.extend(console::registers());
@@ -319,7 +319,7 @@ impl Platform for Machine {
     }
 
     fn chipset_space(&mut self) -> Vec<(u64, u64)> {
-        Vec::from([arch::CHIPSET])
+        Arch::chipset_space()
     }
 
     fn keyboard_controller(&mut self) -> bool {
@@ -355,7 +355,7 @@ impl Platform for Machine {
     }
 
     fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u32> {
-        arch::route_legacy(line, owner).map(u32::from)
+        Arch::route_legacy_line(line, owner)
     }
 }
 

@@ -474,3 +474,38 @@ pub trait DeviceIsolation {
     /// reserves for them, which the kernel does not map yet.
     fn needs_reserved_regions(&self) -> bool;
 }
+
+/// What the machine's chipset keeps for itself, and the paths older
+/// devices still use: legacy interrupt lines and I/O ports. Reading the
+/// firmware's routing of those lines is still a layer function until boot
+/// information reaches the layer in one form for every architecture.
+pub trait Chipset {
+    /// The physical space the chipset keeps for its own registers, some of
+    /// them not known one by one; no device's registers are given out
+    /// there, except a TPM the firmware names.
+    fn chipset_space() -> Vec<(u64, u64)>;
+
+    /// Every physical range where an access could raise an interrupt; no
+    /// process maps any of it.
+    fn interrupt_ranges() -> Vec<(u64, u64)>;
+
+    /// The registers of the interrupt controllers the kernel drives, which
+    /// nothing else may share.
+    fn interrupt_controller_registers() -> Vec<(u64, u64)>;
+
+    /// Routes legacy interrupt line `line` to an interrupt `owner` takes
+    /// with [`InterruptController::take_interrupt`], under the same rules
+    /// as [`InterruptController::claim_message`]; `None`, with nothing
+    /// claimed, on a machine without such a line or without a free
+    /// interrupt.
+    fn route_legacy_line(line: u8, owner: u32) -> Option<u32>;
+
+    /// Reads `width` bytes, 1, 2 or 4, from I/O port `port`. The kernel
+    /// reaches only ports it granted to a process, and an architecture
+    /// without I/O ports grants none.
+    fn read_port(port: u16, width: u8) -> u32;
+
+    /// Writes the low `width` bytes, 1, 2 or 4, of `value` to I/O port
+    /// `port`, under the same rules as [`Chipset::read_port`].
+    fn write_port(port: u16, value: u32, width: u8);
+}

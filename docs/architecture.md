@@ -149,10 +149,12 @@ on the one below:
    shares, and each process's page tables through `ProcessSpace`) and
    `InterruptController` (device interrupts claimed for a process, and
    waking another CPU) and `Iommu` (each IOMMU unit's translation of
-   device DMA, through `DeviceIsolation`) are there today, and the others replace the
-   layer's `x86_64` functions one by one. Routing a legacy interrupt line
-   stays a layer function until the platform has a trait, and finding and
-   starting the IOMMUs until boot information reaches the layer. Starting the timer and the clock still takes `x86_64`
+   device DMA, through `DeviceIsolation`) and `Chipset` (the space the
+   chipset keeps, the interrupt controllers' registers, legacy interrupt
+   lines and I/O ports) are there today, and the others replace the
+   layer's `x86_64` functions one by one. Reading the firmware's routing
+   of legacy lines, and finding and starting the IOMMUs, stay layer
+   functions until boot information reaches the layer. Starting the timer and the clock still takes `x86_64`
    inputs (the ACPI power management timer, the counter's reported rate),
    so those stay layer functions until boot information reaches the layer in one form for
    every architecture. `Cpu` covers starting the boot CPU, its number,

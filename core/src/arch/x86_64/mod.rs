@@ -4,6 +4,7 @@
 //! Miri
 
 mod apic;
+mod chipset;
 mod clock;
 mod context;
 mod cpu;
@@ -42,9 +43,7 @@ pub use apic::{
 };
 pub use clock::start as start_clock;
 pub use interrupts::claim as claim_vector;
-pub use ioapic::{
-    CHIPSET, driven_interrupt_controllers, interrupt_controllers, keep_routing, route_legacy,
-};
+pub use ioapic::keep_routing;
 pub use iommu::{start_interrupt_remapping, start_iommus};
 pub use processor::processor;
 pub use smp::start_processors;
@@ -596,12 +595,12 @@ fn halt() -> ! {
     }
 }
 
-pub fn port_in(port: u16, width: u8) -> u32 {
+fn port_in(port: u16, width: u8) -> u32 {
     // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle.
     unsafe { port::Port::new(port) }.read_sized(width)
 }
 
-pub fn port_out(port: u16, value: u32, width: u8) {
+fn port_out(port: u16, value: u32, width: u8) {
     // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle.
     unsafe { port::Port::new(port) }.write_sized(width, value);
 }
