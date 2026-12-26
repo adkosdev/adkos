@@ -176,12 +176,12 @@ impl Child<'_> {
 
 /// A number of one or two big-endian cells at the start of `bytes`, and the bytes after it.
 fn number(bytes: &[u8], cells: u32) -> Option<(u64, &[u8])> {
-    let (high, low, rest) = match cells {
-        1 => (0, word(bytes, 0)?, bytes.get(4..)?),
-        2 => (word(bytes, 0)?, word(bytes, 1)?, bytes.get(8..)?),
-        _ => return None,
-    };
-    Some(((u64::from(high) << 32) | u64::from(low), rest))
+    let fields = Fields::new(bytes);
+    match cells {
+        1 => Some((u64::from(fields.u32_be(0)?), bytes.get(4..)?)),
+        2 => Some((fields.u64_be(0)?, bytes.get(8..)?)),
+        _ => None,
+    }
 }
 
 /// The big-endian word at word `index` of `bytes`.
@@ -373,9 +373,11 @@ impl<'a> Tree<'a> {
         ))
     }
 
-    /// The structure block's big-endian word at byte `at`, which is a multiple of 4.
+    /// The structure block's big-endian word at byte `at`.
     fn word_at(&self, at: usize) -> Result<u32, Error> {
-        word(self.structure, at / 4).ok_or(Error::Malformed)
+        Fields::new(self.structure)
+            .u32_be(at)
+            .ok_or(Error::Malformed)
     }
 }
 
