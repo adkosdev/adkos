@@ -248,15 +248,31 @@ fn acs_isolation_is_turned_on_and_its_bypasses_off_whatever_the_firmware_left() 
 }
 
 #[test]
-fn turning_on_acs_isolation_keeps_the_enhanced_controls() {
-    let space = std::cell::RefCell::new(acs_space(0xff, 0x1f80));
-    assert!(enable_acs(
-        |offset| space.borrow().get(&offset).copied().unwrap_or(0),
-        |offset, value| {
-            space.borrow_mut().insert(offset, value);
+fn the_enhanced_controls_are_set_where_offered_whatever_the_firmware_left() {
+    for left in 0..=0x3f_u32 {
+        for (offered, control) in [(0xff, 0x1a9f), (0x7f, left << 7 | 0x1f)] {
+            let space = std::cell::RefCell::new(acs_space(offered, left << 7));
+            assert!(enable_acs(
+                |offset| space.borrow().get(&offset).copied().unwrap_or(0),
+                |offset, value| {
+                    space.borrow_mut().insert(offset, value);
+                }
+            ));
+            assert_eq!(space.borrow()[&0x144], control << 16 | offered, "{left:#x}");
         }
-    ));
-    assert_eq!(space.borrow()[&0x144], 0x1f9f << 16 | 0xff);
+    }
+}
+
+#[test]
+fn a_port_that_offers_to_block_io_requests_and_does_not_never_isolates() {
+    for (control, isolates) in [(0x1a9f, true), (0x009f, true), (0x1a1f, false)] {
+        let stuck = acs_space(0xff, control);
+        assert_eq!(
+            enable_acs(|offset| stuck.get(&offset).copied().unwrap_or(0), |_, _| {}),
+            isolates,
+            "{control:#x}"
+        );
+    }
 }
 
 #[test]
