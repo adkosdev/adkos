@@ -107,13 +107,6 @@ global_asm!(
     "and rsp, -16",
     "call {report}",
     "ud2",
-    report = sym report,
-    entry = sym super::speculation::ENTRY_WORK,
-    kernel_spec = sym super::speculation::KERNEL_SPEC_CTRL,
-);
-
-global_asm!(
-    ".section .text.user_entry, \"ax\"",
     ".global adkos_nmi_in_entry",
     "adkos_nmi_in_entry:",
     "test rdi, rdi",
@@ -123,6 +116,9 @@ global_asm!(
     "xor esp, esp",
     "int 2",
     "ud2",
+    report = sym report,
+    entry = sym super::speculation::ENTRY_WORK,
+    kernel_spec = sym super::speculation::KERNEL_SPEC_CTRL,
 );
 
 global_asm!(
