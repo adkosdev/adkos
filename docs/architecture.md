@@ -89,7 +89,7 @@ system pauses the system until it restarts, instead of crashing it.
 - Our own UEFI loader, written in Rust.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot/loader.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
-- `x86_64` first; then `aarch64`, on QEMU `virt` from stage 2 of the roadmap and then, with roadmap item 26, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64` after the four stages (item 26).
+- `x86_64` first; then `aarch64`, on QEMU `virt` from stage 2 of the roadmap (today the signed loader boots there and the kernel reaches its log, in the scenarios `boots_the_signed_loader_on_aarch64` and `boots_the_kernel_on_aarch64`) and then, with roadmap item 26, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64` after the four stages (item 26).
 - Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel, `boot/src/<arch>.rs` in the loader (`x86_64.rs` and `aarch64.rs`, reached as `crate::arch`, with how a page may be reached said once in `boot/src/paging.rs`) and `libs/adkos/src/arch/<arch>` in the `adkos` library (the system call instruction and the barrier drivers put between their memory and their device's DMA). On `x86_64`, the kernel's memory map (kernel half, KASAN shadow, heap, thread stacks and device registers) is in `core/src/arch/x86_64/layout.rs`, which the `aarch64` layer does not have yet; the window where the loader maps physical memory, and where a KASAN loader keeps it below the shadow, is chosen by the loader and handed over in `libs/bootinfo`, and `layout.rs` checks at build time that the two agree. The kernel logic takes the end of the user half from the layer through `UserAccess::USER_END`. The kernel's start is per architecture: `core/src/pc.rs` on `x86_64` PCs, and `core/src/board.rs` on machines a Devicetree describes, which so far on `aarch64` reads the console UART and the virtio devices (`kernel/src/devicetree.rs`), logs them and stops (scenario `boots_the_kernel_on_aarch64`). Today the PCI code in `core`, `libs/iommu` and `kernel/src/speculation.rs` are still `x86_64`-only, the loader boots on `aarch64` but takes over only `x86_64`'s IOMMUs, the `aarch64` layer of the kernel implements none of the traits below yet, part of the layer is still a set of `x86_64` functions rather than the traits below, and two system calls read and write `x86_64` ports ([Known debt](debt.md#known-debt)). `cargo xtask lint` builds the kernel for `aarch64`, and the kernel logic and the libraries for `aarch64` and `riscv64` too, so new code of that kind cannot assume `x86_64`.
 
 ## Real hardware first
@@ -137,12 +137,14 @@ talks to each one through a class interface. Four layers, each depending only
 on the one below:
 
 1. **Architecture layer** (`core/src/arch/<arch>`): the only place with
-   CPU-specific code. It exposes one trait set for every architecture
-   (planned, [roadmap](roadmap.md#stage-2-the-base-complete-in-qemu)): `Cpu`
+   CPU-specific code. It exposes one trait set for every architecture: `Cpu`
    (bring-up, per-CPU state, features, idle), `Paging`, `InterruptController`,
    `Timer`, `Context` (context switch, user entry and exit, vector state),
-   `Iommu`, `Entropy` and `EarlyConsole`, with atomics and barriers. Adding an
-   architecture means implementing these traits and nothing else. The traits
+   `Iommu`, `Entropy` and `EarlyConsole`, with atomics and barriers. The aim
+   is that adding an architecture means implementing these traits and
+   nothing else; that is not shown yet, since only `x86_64` implements them,
+   and the `aarch64` kernel so far starts, logs its devices and stops
+   without them ([Known debt](debt.md#known-debt)). The traits
    live in `core/src/arch/traits.rs`, and each architecture implements them
    on its own `Arch` type; `Entropy`, `Timer`, `Cpu`, `EarlyConsole`,
    `Context` and `Paging` (the kernel's own mappings, which every process
