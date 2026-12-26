@@ -31,7 +31,7 @@ pub(crate) fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u6
 
 /// Raises `kind` on purpose, which kills this process.
 pub fn fault(kind: Fault) {
-    // SAFETY: each case faults in user mode on purpose: a read of the kernel half, the privileged `cli`, `rdpmc` while CR4.PCE is clear (as the kernel keeps it), a write to this process's own read-only code, or an SSE or x87 instruction while the kernel keeps them off, which faults before it changes any register. The kernel kills this process instead of running it.
+    // SAFETY: each case faults in user mode on purpose: a read of the kernel half, the privileged `cli` with the direction flag set, which the kernel must not take over, `rdpmc` while CR4.PCE is clear (as the kernel keeps it), a write to this process's own read-only code, or an SSE or x87 instruction while the kernel keeps them off, which faults before it changes any register. The kernel kills this process instead of running it.
     unsafe {
         match kind {
             Fault::ReadKernel => asm!(
@@ -40,7 +40,7 @@ pub fn fault(kind: Fault) {
                 out(reg) _,
                 options(nostack, readonly),
             ),
-            Fault::Privileged => asm!("cli", options(nomem, nostack)),
+            Fault::Privileged => asm!("std", "cli", options(nomem, nostack)),
             Fault::ReadCounter => {
                 asm!("rdpmc", in("ecx") 0, out("eax") _, out("edx") _, options(nomem, nostack));
             }
