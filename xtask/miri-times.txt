@@ -152,10 +152,14 @@
 38 adkos-tpm manufacturers::tests::anchors_have_names_of_their_own
 360 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification_with_sha256
 360 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification_with_sha384
+83 adkos-user account_desk::tests::a_claim_without_a_channel_can_be_made_again
+64 adkos-user account_desk::tests::a_name_that_could_leave_its_home_is_refused
 109 adkos-user own_key::tests::nothing_is_staged_without_all_it_takes
 93 adkos-user own_key::tests::the_key_is_certified_once_and_staged_for_the_day
+102 adkos-user own_key::tests::what_another_key_staged_is_passed_over
 90 adkos-user own_key::tests::what_is_staged_is_flushed_before_the_header_that_names_it
 41 adkos-user report::tests::finds_the_reports_zone_in_the_partition_table
+63 adkos-user shell_loop::tests::a_file_is_shown_whole_and_records_only_up_to_the_most
 56 adkos-vault account::tests::a_counter_of_the_wrong_size_is_tampering
 98 adkos-vault account::tests::a_missing_record_is_not_found_and_not_counted
 133 adkos-vault account::tests::a_name_that_could_leave_the_directory_is_refused
