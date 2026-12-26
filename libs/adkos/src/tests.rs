@@ -95,11 +95,11 @@ fn shared_moves_every_length_at_every_offset() {
     }
 }
 
-/// Copies one byte shorter than a run, of a run and one longer move every
-/// byte, from an offset no word starts at.
+/// Copies shorter than a run, of a run and longer move every byte, from an
+/// offset no word starts at, and leave those around them.
 #[test]
 fn dma_moves_whole_runs_and_the_bytes_after_them() {
-    for len in [RUN - 1, RUN, 2 * RUN + 1] {
+    for len in [7, 8, RUN - 1, RUN, 2 * RUN + 9] {
         let mut memory = page();
         let mut dma = Dma {
             base: memory.0.as_mut_ptr(),

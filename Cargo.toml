@@ -91,6 +91,9 @@ panic = "abort"
 [profile.dev.package."*"]
 debug = "line-tables-only"
 
+[profile.dev.package.adkos]
+opt-level = 3
+
 [profile.dev.package.adkos-sign]
 opt-level = 3
 

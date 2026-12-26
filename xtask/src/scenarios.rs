@@ -705,19 +705,33 @@ fn run_and_forget(esp: &Path, name: &str, check: Check) -> Result {
     result
 }
 
+/// The least time left that is no cause for concern: a scenario below it
+/// needs no more than a machine half again as slow to run out of time.
+const NEAR_LIMIT: Duration = Duration::from_secs(30);
+
 /// Runs `check` and prints how long scenario `name` took and the least time
-/// a wait of its machines had left when its line came: a scenario that grows
-/// towards its time limit shows here before it runs into it.
+/// a wait of its machines had left, with a warning on the run's page in CI
+/// below [`NEAR_LIMIT`]: a scenario that grows towards its time limit shows
+/// before it runs into it.
 fn timed(name: &str, check: impl FnOnce() -> Result) -> Result {
     let started = Instant::now();
     let _ = qemu::take_least_left();
     let result = check();
-    let left = qemu::take_least_left()
-        .map_or_else(|| "none".to_owned(), |left| left.as_secs().to_string());
-    println!(
-        "time scenario {name} s={} least-left-s={left}",
-        started.elapsed().as_secs()
-    );
+    let took = started.elapsed().as_secs();
+    match qemu::take_least_left() {
+        Some(left) => {
+            println!(
+                "time scenario {name} s={took} least-left-s={}",
+                left.as_secs()
+            );
+            if left < NEAR_LIMIT {
+                println!(
+                    "::warning::scenario {name} came near its time limit: make it do less, not wait longer"
+                );
+            }
+        }
+        None => println!("time scenario {name} s={took} least-left-s=none"),
+    }
     result
 }
 

@@ -46,8 +46,10 @@ thread_local! {
     static LEAST_LEFT: Cell<Option<Duration>> = const { Cell::new(None) };
 }
 
-/// The least time a wait on this thread had left when its line came, since
-/// the last call: how near its scenario was to running out of time.
+/// The least time an [`Session::expect`] on this thread had left when its
+/// line came, zero if it ran out, since the last call: how near its scenario
+/// was to its time limit. The time [`Session::hold_for_firmware`] adds counts
+/// as part of the limit.
 pub fn take_least_left() -> Option<Duration> {
     LEAST_LEFT.take()
 }
@@ -1253,6 +1255,7 @@ impl Session {
                 }
                 Err(RecvTimeoutError::Timeout) if self.hold_for_firmware() => {}
                 Err(RecvTimeoutError::Timeout) => {
+                    note_left(Duration::ZERO);
                     let state = self.state();
                     return Err(self.failure(pattern, &format!("timed out ({state})")));
                 }
@@ -2015,6 +2018,38 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    /// A wait whose line comes leaves the time it had left, and one that runs
+    /// out leaves none, however much an earlier wait had.
+    #[test]
+    fn a_wait_that_runs_out_had_no_time_left() -> Result {
+        let (sender, lines) = mpsc::channel();
+        let mut session = Session {
+            child: Command::new("true").spawn()?,
+            input: None,
+            marks: Arc::new(Mutex::new(None)),
+            marked: 0,
+            monitor: env::temp_dir().join("adkos-no-such.monitor"),
+            lines,
+            transcript: Vec::new(),
+            deadline: Instant::now() + BOOT_TIMEOUT,
+            tpm: None,
+            variables: PathBuf::new(),
+            firmware: None,
+        };
+        sender.send("ready".to_owned())?;
+        session.expect("ready")?;
+        let left = take_least_left().ok_or("no wait was noted")?;
+        assert!(left > Duration::ZERO && left <= BOOT_TIMEOUT);
+
+        sender.send("ready".to_owned())?;
+        session.expect("ready")?;
+        session.deadline = Instant::now();
+        assert!(session.expect("never").is_err());
+        assert_eq!(take_least_left(), Some(Duration::ZERO));
+        assert_eq!(take_least_left(), None);
+        Ok(())
+    }
 
     #[test]
     fn reads_the_first_allowed_core() {

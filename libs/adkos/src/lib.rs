@@ -484,8 +484,14 @@ pub fn port_write(handle: u64, offset: u64, value: u32, width: u64) -> Result<u6
     checked(call::PORT_OUT, [handle, offset, value.into(), width])
 }
 
-/// How many bytes [`Dma`] copies in one access.
+/// How many bytes [`Dma`] copies at a time; what is left goes in runs of
+/// eight and then single bytes.
 const RUN: usize = 64;
+
+/// Where the bytes after `runs`, which start at `offset`, do.
+const fn after<const N: usize>(offset: usize, runs: &[[u8; N]]) -> usize {
+    offset.saturating_add(runs.as_flattened().len())
+}
 
 #[derive(Debug)]
 pub struct Dma {
@@ -565,14 +571,12 @@ impl Dma {
             return false;
         }
         let (runs, rest) = bytes.as_chunks_mut::<RUN>();
-        let tail = offset.saturating_add(runs.len().saturating_mul(RUN));
-        runs.iter_mut()
-            .zip((offset..).step_by(RUN))
-            .all(|(run, at)| self.read(at).map(|read| *run = read).is_some())
-            && rest
-                .iter_mut()
-                .zip(tail..)
-                .all(|(byte, at)| self.read(at).map(|[read]| *byte = read).is_some())
+        let words_at = after(offset, runs);
+        let (words, tail) = rest.as_chunks_mut::<8>();
+        let tail_at = after(words_at, words);
+        self.read_runs(offset, runs)
+            && self.read_runs(words_at, words)
+            && self.read_runs(tail_at, tail.as_chunks_mut::<1>().0)
     }
 
     pub fn write(&mut self, offset: usize, bytes: &[u8]) -> bool {
@@ -580,14 +584,24 @@ impl Dma {
             return false;
         }
         let (runs, rest) = bytes.as_chunks::<RUN>();
-        let tail = offset.saturating_add(runs.len().saturating_mul(RUN));
+        let words_at = after(offset, runs);
+        let (words, tail) = rest.as_chunks::<8>();
+        let tail_at = after(words_at, words);
+        self.write_runs(offset, runs)
+            && self.write_runs(words_at, words)
+            && self.write_runs(tail_at, tail.as_chunks::<1>().0)
+    }
+
+    fn read_runs<const N: usize>(&self, offset: usize, runs: &mut [[u8; N]]) -> bool {
+        runs.iter_mut()
+            .zip((offset..).step_by(N))
+            .all(|(run, at)| self.read(at).map(|read| *run = read).is_some())
+    }
+
+    fn write_runs<const N: usize>(&mut self, offset: usize, runs: &[[u8; N]]) -> bool {
         runs.iter()
-            .zip((offset..).step_by(RUN))
+            .zip((offset..).step_by(N))
             .all(|(run, at)| self.write_array(at, *run))
-            && rest
-                .iter()
-                .zip(tail..)
-                .all(|(&byte, at)| self.write_array(at, [byte]))
     }
 
     fn write_array<const N: usize>(&mut self, offset: usize, bytes: [u8; N]) -> bool {
