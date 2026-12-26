@@ -230,4 +230,21 @@ wraps the `file` protocol in one function per method,
 underneath, on a lane, and `adkos_user::block` does the same for `block`,
 with the sectors inside the messages or, once `buffer` lends a page, in that page. `adkos::screen` and `adkos::input` send and
 receive on the one-way channels of the text console, waiting while a channel
-is full.
+is full; a text gives up after `patience::SCREEN`, and in test mode, where the
+USB driver also serves a stick, so does a key from it after `patience::KEYS`.
+
+No call waits for ever for a service: it waits as long as
+`protocol::patience` says for that service, longer than what the service may
+itself wait for on hardware that works. A service that stopped answering, or
+that keeps sending other messages, costs its caller a `TimedOut`, and what
+the call asked for may still happen. Each call takes its own transaction, so
+an answer that comes too late is dropped instead of being read as the answer
+to a later call, and a lane whose call ran out of time takes no more calls.
+`protocol::within` bounds together all the calls of one operation, so a
+service that answers each call just in time does not hold its caller either:
+what `users` does for one request, the shell for one line, and `files` and
+`install` for each disk they look at. `files` serving its volume, whose
+callers have limits of their own, and an app's loops are not bounded this way. Two
+waits keep no limit: that of `files` for `users` to open the volume
+(`ask_beside`), as a person is typing the password, and that of the shell for
+the checks of test mode.

@@ -23,7 +23,7 @@ pub struct Started(pub Child);
 impl Program for Started {
     fn next(&self) -> Result<Next, Error> {
         let ready = wait_any(&Next::awaited(&self.0, INPUT), FOREVER)?;
-        Ok(Next::of(ready, || input::receive(INPUT).ok()))
+        Ok(Next::of(ready, || input::take(INPUT).ok()))
     }
 
     fn receive(&self, message: &mut [u8; MAX_MESSAGE]) -> Result<(usize, Option<u64>), Error> {
@@ -75,7 +75,8 @@ impl Lender for Started {
     ) -> Result<(wire::Header, &'b [u8], Option<u64>), Error> {
         protocol::call(
             FILES,
-            |bytes, handles| request.encode(protocol::CALL, file::SINCE, bytes, handles),
+            protocol::patience::FILES,
+            |call, bytes, handles| request.encode(call, file::SINCE, bytes, handles),
             reply,
         )
     }

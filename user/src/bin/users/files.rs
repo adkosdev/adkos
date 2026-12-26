@@ -35,7 +35,7 @@ impl Service for Files {
     }
 
     fn wait<'b>(&self, buffer: &'b mut [u8; MAX_MESSAGE]) -> Result<Message<'b>, Error> {
-        protocol::wait_message(self.0, buffer)
+        protocol::wait_message_within(self.0, protocol::patience::VOLUME, buffer)
     }
 
     fn lend(&self, headers: [&[u8]; 2]) -> Option<u64> {

@@ -47,8 +47,9 @@ fn call<T: for<'b> Wire<'b>>(
     network.call(request, &mut [0; MAX_MESSAGE], &mut 0)
 }
 
-/// A new channel to the network service, with a share of the shell's. A
-/// request that did not reach the service leaves both ends with the shell.
+/// A new channel to the network service, with a share of the shell's. Both
+/// ends are closed when that fails: the far one is still the shell's if the
+/// request was not sent.
 pub fn share(network: &impl Network) -> Option<u64> {
     let (near, far) = network.channel()?;
     let request = socket::Request::Open(

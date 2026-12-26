@@ -23,7 +23,8 @@ pub fn call<'b, T: adkos_wire::Wire<'b>>(
 ) -> Result<T, Fault> {
     protocol::ask(
         channel,
-        |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+        protocol::patience::USERS,
+        |call, bytes, handles| request.encode(call, SINCE, bytes, handles),
         (buffer, slot),
         SINCE,
         Failure::from_value,

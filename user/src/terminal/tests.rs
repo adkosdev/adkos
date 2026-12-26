@@ -87,19 +87,19 @@ fn a_line_is_printed_once_it_ends_to_the_log_and_the_screen() {
 
 #[test]
 fn a_screen_that_refused_text_gets_no_more_and_the_log_goes_on() {
-    for prompts in [true, false] {
+    for (at, logged) in ["two|", "one|two|", "two|"].into_iter().enumerate() {
         let mut terminal = typing(b"");
         assert!(terminal.prompt());
         terminal.device.screen_fails.set(true);
-        if prompts {
-            assert!(!terminal.prompt());
-        } else {
-            writeln!(terminal, "one").unwrap();
+        match at {
+            0 => assert!(!terminal.prompt()),
+            1 => writeln!(terminal, "one").unwrap(),
+            _ => terminal.echo(b"o"),
         }
         terminal.device.screen_fails.set(false);
         writeln!(terminal, "two").unwrap();
+        terminal.echo(b"o");
         assert!(!terminal.prompt());
-        let logged = if prompts { "two|" } else { "one|two|" };
         assert_eq!(terminal.seen(), pair(logged, "\x1b[33m> \x1b[0m"));
     }
 }

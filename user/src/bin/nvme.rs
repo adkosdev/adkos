@@ -9,6 +9,7 @@ use adkos_disk::nvme::{
     COMPLETION, Capabilities, Completion, NAMESPACE_FIELDS, Position, namespace_sectors,
     ready_timeout,
 };
+use adkos_user::protocol::patience;
 use adkos_user::{
     Dma, Error, Patience, Registers, barrier,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
@@ -69,6 +70,7 @@ const INTERRUPTS_ON: u32 = 1 << 1;
 const LIMIT: u64 = 2000;
 /// Emptying a write cache can take far longer than one transfer.
 const FLUSH_LIMIT: u64 = 60_000;
+const _: () = assert!(patience::DISK > 2 * FLUSH_LIMIT);
 const FLUSH: u8 = 0x00;
 const PAUSE: u64 = 10;
 

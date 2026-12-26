@@ -10,7 +10,7 @@ use adkos_wire::{self as wire, Header, Kind};
 use super::*;
 use crate::account::{ClaimRequest, CreateRequest, DiskRequest, GetRequest, SetRequest};
 use crate::volume_desk::Channels;
-use crate::{Error, account, protocol};
+use crate::{Error, account};
 
 const SHELL: u64 = 1;
 const STRAY: u64 = 77;
@@ -101,7 +101,7 @@ impl<'t> Channels for &'t Talk {
 impl Talk {
     fn says(&self, from: From, request: &Request<'_>, handle: Option<u64>) {
         let mut bytes = vec![0; MAX_MESSAGE];
-        let encoded = request.encode(protocol::CALL, account::SINCE, &mut bytes, &mut [0; 1]);
+        let encoded = request.encode(1, account::SINCE, &mut bytes, &mut [0; 1]);
         bytes.truncate(encoded.unwrap().0);
         self.script
             .borrow_mut()
@@ -114,7 +114,7 @@ impl Talk {
             kind: Kind::Request,
             protocol: account::PROTOCOL,
             method: HELLO,
-            transaction: protocol::CALL,
+            transaction: 1,
         };
         let mut bytes = vec![0; MAX_MESSAGE];
         let len = wire::message(header, &Hello::default(), 0, &mut bytes, &mut [0; 1]);

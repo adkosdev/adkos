@@ -25,6 +25,7 @@ examine_globs = [
     "libs/acpi/src/registers.rs",
     "libs/acpi/src/resources.rs",
     "libs/acpi/src/spcr.rs",
+    "libs/adkos/src/waiting.rs",
     "libs/console/src/ahead.rs",
     "libs/console/src/boot_log.rs",
     "libs/crypto/src/aes.rs",

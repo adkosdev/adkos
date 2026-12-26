@@ -30,6 +30,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use adkos_crypto::{Secret, Xts};
 use adkos_fs::BLOCK;
@@ -39,6 +40,7 @@ use adkos_secure_boot::replay;
 use adkos_tpm::probe;
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
+use adkos_user::protocol::{self, patience};
 use adkos_user::report::{self, BootPcrs, Fault, Marks};
 use adkos_user::{
     ARCH, Error, MAX_MESSAGE, Patience, clock, entropy, log, read_record, screen, send, sleep,
@@ -85,7 +87,13 @@ struct Tally {
     outcomes: Vec<(String, &'static str)>,
 }
 
+/// Bounds all it waits for the services together, so none of them keeps the
+/// shell of test mode waiting for its end.
 fn main(argument: u64) -> u64 {
+    protocol::within(patience::VOLUME, || run_checks(argument))
+}
+
+fn run_checks(argument: u64) -> u64 {
     let shell = argument & FIELD;
     let reports = REPORTS..REPORTS.saturating_add(argument >> REPORTS_SHIFT & FIELD);
     let tpm_argument = argument >> TPM_SHIFT;
@@ -823,19 +831,20 @@ impl Tally {
         };
         log(CONSOLE, format!("{verdict} {name}").as_bytes());
         let shown = format!("{color}{verdict}{PLAIN} {name}\n");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a display that takes no text leaves the same lines on the console"
-        )]
-        let _ = screen::text(self.screen, shown.as_bytes());
+        draw(self.screen, &shown);
     }
 }
 
 fn show(screen: u64, line: &str) {
     log(CONSOLE, line.as_bytes());
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "a display that takes no text leaves the same lines on the console"
-    )]
-    let _ = screen::text(screen, format!("{line}\n").as_bytes());
+    draw(screen, &format!("{line}\n"));
+}
+
+/// Draws `text`, until a display takes one no more: the same lines are on
+/// the console.
+fn draw(screen: u64, text: &str) {
+    static GONE: AtomicBool = AtomicBool::new(false);
+    if !GONE.load(Relaxed) && screen::text(screen, text.as_bytes()).is_err() {
+        GONE.store(true, Relaxed);
+    }
 }

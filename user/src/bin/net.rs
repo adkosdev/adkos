@@ -56,6 +56,7 @@ const EPHEMERAL: u32 = 49152;
 const EPHEMERAL_PORTS: u32 = u16::MAX as u32 + 1 - EPHEMERAL;
 const WAITING: usize = 264;
 const LONGEST_WAIT: u64 = 30_000;
+const _: () = assert!(protocol::patience::NET >= 2 * LONGEST_WAIT);
 const MAC_FEATURE: u32 = 1 << 5;
 /// A `virtio_net_hdr` with its `num_buffers` field, always there once
 /// `VIRTIO_F_VERSION_1` is accepted.

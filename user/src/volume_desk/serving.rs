@@ -12,7 +12,8 @@ use super::{Failure, Machine, Storage, VolumeDesk};
 use crate::account_answers::{Answer, answer_message};
 use crate::chip::Chip;
 use crate::client::{Client, Message};
-use crate::{Error, MAX_MESSAGE, protocol, then_wiped};
+use crate::protocol::{self, patience};
+use crate::{Error, MAX_MESSAGE, then_wiped};
 
 /// The channels requests come on.
 pub trait Channels {
@@ -35,7 +36,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// shell's fails. A session whose peer closed it ends, which locks its
     /// account. The buffer is wiped after each message, which may carry a
     /// password or an item's text, and so is the stack that answering it
-    /// used, where keys were moved and hashed.
+    /// used, where keys were moved and hashed. All that a request makes `users`
+    /// wait for is bounded together, however many answers it takes.
     pub fn serve(&mut self, channels: &impl Channels, shell: u64) {
         let mut buffer = Secret::new([0; MAX_MESSAGE]);
         let mut wire = protocol::Session::default();
@@ -45,7 +47,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             let Ok(ready) = channels.ready(&open) else {
                 return;
             };
-            let served = then_wiped(|| match ready.checked_sub(1) {
+            let answer = || match ready.checked_sub(1) {
                 None => {
                     let serve = |desk: &mut Self, request: &Request<'_>| desk.handle(request);
                     self.serve_one(channels, shell, (&mut wire, buffer.expose_mut()), serve)
@@ -54,7 +56,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                     self.serve_session(channels, session, buffer.expose_mut());
                     Ok(())
                 }
-            });
+            };
+            let served = then_wiped(|| protocol::within(patience::VOLUME, answer));
             buffer.expose_mut().zeroize();
             if served.is_err() {
                 return;

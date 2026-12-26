@@ -27,7 +27,8 @@ use adkos_secure_boot::staging;
 use adkos_serve::block::bus_name;
 use adkos_user::block::{MAX_BYTES, MAX_SECTORS, SECTOR};
 use adkos_user::install::{Found, KINDS, confirms, layout, mode, parts, sole};
-use adkos_user::{MAX_MESSAGE, Text, block, entropy, protocol};
+use adkos_user::protocol::{self, patience};
+use adkos_user::{MAX_MESSAGE, Text, block, entropy};
 use adkos_vault::header::disk;
 use adkos_wire::{self as wire, List, status};
 
@@ -75,10 +76,8 @@ fn find(count: u64, token: u64) -> Attached {
     let mut clients = Vec::new();
     let mut images = Vec::new();
     for index in 0..count.min(MAX_DISKS) {
-        let Ok(client) = block::Client::open(FIRST_DISK.saturating_add(index)) else {
-            continue;
-        };
-        let (Some(sectors), Some(identity)) = (client.sectors(), client.identity()) else {
+        let look = || look_at(index, token, found.len());
+        let Some((client, sectors, identity, own)) = protocol::within(patience::LOOK, look) else {
             continue;
         };
         let order = found
@@ -89,7 +88,6 @@ fn find(count: u64, token: u64) -> Attached {
         if write!(name, "{}{order}", bus_name(identity.bus)).is_err() {
             continue;
         }
-        let own = image_on(&client, sectors, token, found.len());
         images.push(own);
         found.push(Found {
             name,
@@ -104,6 +102,19 @@ fn find(count: u64, token: u64) -> Attached {
         clients,
         image: sole(images),
     }
+}
+
+/// The disk at `index`, when it answers, and the install image on it as that
+/// of the disk at `place` among those found.
+fn look_at(
+    index: u64,
+    token: u64,
+    place: usize,
+) -> Option<(block::Client, u64, block::Identity, Option<Image>)> {
+    let client = block::Client::open(FIRST_DISK.saturating_add(index)).ok()?;
+    let (sectors, identity) = (client.sectors()?, client.identity()?);
+    let own = image_on(&client, sectors, token, place);
+    Some((client, sectors, identity, own))
 }
 
 /// Answers the shell until its channel closes.
@@ -126,7 +137,8 @@ fn serve(attached: &Attached) -> u64 {
         let sent = match Request::decode(&header, body, &[], level) {
             Ok(Request::Disks(_)) => answer_disks(&header, &attached.disks, level),
             Ok(Request::Install(request)) => {
-                let answer = install(&request, attached);
+                let work = || install(&request, attached);
+                let answer = protocol::within(patience::COPY, work);
                 answer_install(&header, answer.as_ref(), level)
             }
             Ok(_) | Err(wire::Error::Method) => {

@@ -9,9 +9,10 @@ use adkos_wire::Bytes;
 
 use super::{Error, protocol};
 
-/// Sends `data` to draw, waiting while the channel is full.
+/// Sends `data` to draw, waiting while the channel is full, for
+/// as long as [`protocol::patience::SCREEN`].
 pub fn text(channel: u64, data: &[u8]) -> Result<(), Error> {
-    protocol::send_waiting(channel, |bytes, handles| {
+    protocol::send_waiting(channel, protocol::patience::SCREEN, |bytes, handles| {
         Request::Text(TextRequest::default().with_data(Bytes(data)))
             .encode(0, SINCE, bytes, handles)
     })

@@ -7,8 +7,9 @@
 pub use adkos_protocols::socket::*;
 use adkos_wire::{MAX_MESSAGE, Wire};
 
+use super::Error;
 use super::lane::{Lane, MESSAGE};
-use super::{Error, protocol};
+use super::protocol::{self, patience};
 
 /// Why a call did not succeed.
 pub type Fault = protocol::Fault<Failure>;
@@ -22,7 +23,8 @@ pub fn call<'b, T: Wire<'b>>(
 ) -> Result<T, Fault> {
     protocol::ask(
         channel,
-        |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+        patience::NET,
+        |call, bytes, handles| request.encode(call, SINCE, bytes, handles),
         (buffer, slot),
         SINCE,
         Failure::from_value,
@@ -37,7 +39,8 @@ pub fn call_lane<'b, T: Wire<'b>>(
 ) -> Result<T, Fault> {
     protocol::ask_lane(
         lane,
-        |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+        patience::NET,
+        |call, bytes, handles| request.encode(call, SINCE, bytes, handles),
         reply,
         SINCE,
         Failure::from_value,
@@ -75,6 +78,7 @@ pub const fn explain(fault: Fault) -> &'static str {
         Fault::Failed(_) | Fault::Status(_) => {
             "the network service answered in a way this shell does not know"
         }
+        Fault::Channel(Error::TimedOut) => "the network service did not answer in time",
         Fault::Channel(_) => {
             "the network service could not be reached, or its answer was not understood"
         }

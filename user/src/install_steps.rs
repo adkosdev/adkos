@@ -152,6 +152,10 @@ fn install_fault(fault: Fault, console: &mut impl Console) -> fmt::Result {
                 "error: only the install image installs; this one does not"
             )
         }
+        Fault::Channel(Error::TimedOut) => writeln!(
+            console,
+            "error: the install service did not answer in time; it may still be writing to the disk"
+        ),
         Fault::Channel(error) => writeln!(
             console,
             "error: the install service could not be reached: {error:?}"
