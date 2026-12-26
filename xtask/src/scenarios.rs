@@ -162,10 +162,6 @@ const SCENARIOS: &[(&str, Check)] = &[
         "keeps_no_registers_in_the_entry_pages",
         keeps_no_registers_in_the_entry_pages,
     ),
-    (
-        "kills_only_the_program_an_nmi_interrupts",
-        kills_only_the_program_an_nmi_interrupts,
-    ),
     ("keeps_smt_siblings_offline", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -201,6 +197,10 @@ const SCENARIOS: &[(&str, Check)] = &[
             &["exception page-fault code=0x11 ", " address=0xffffffff8"],
         )
     }),
+    (
+        "kills_only_the_program_an_nmi_interrupts",
+        kills_only_the_program_an_nmi_interrupts,
+    ),
     ("lacks_memory_cleanly_below_the_least", |esp| {
         lacks_memory_cleanly_below_the_least(esp)
     }),
