@@ -121,7 +121,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
         2,
         "scenario boots_with_memory_above_4_gib",
     ),
-    ("core/src/arch/x86_64/mod.rs", 35, CPUS),
+    ("core/src/arch/x86_64/mod.rs", 34, CPUS),
     ("core/src/arch/x86_64/port.rs", 7, BOOTS),
     ("core/src/arch/x86_64/serial.rs", 5, BOOTS),
     ("core/src/arch/x86_64/smp.rs", 6, CPUS),

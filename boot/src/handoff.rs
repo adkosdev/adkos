@@ -3,7 +3,7 @@
 use adkos_bootinfo::{
     BootInfo, Buses, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion,
     PHYSICAL_OFFSET, PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, TPM_RANDOM, covers,
-    kernel_map, slide, tpm_random,
+    kernel_map, overlaps, slide, tpm_random,
 };
 use adkos_gpt::installed::Mode;
 
@@ -273,8 +273,8 @@ fn ram(map: &MemoryMap) -> impl Iterator<Item = core::ops::Range<u64>> + Clone {
 /// as RAM: the kernel could use those frames, and the screen would draw over
 /// them.
 fn clear_of_ram(display: Display, map: &MemoryMap) -> Display {
-    let end = display.base.saturating_add(display.size);
-    if ram(map).any(|range| range.start < end && display.base < range.end) {
+    let framebuffer = display.base..display.base.saturating_add(display.size);
+    if overlaps(ram(map), &framebuffer) {
         Display::NONE
     } else {
         display
@@ -322,12 +322,14 @@ fn map_physical_memory(
             huge = huge.saturating_add(1);
             continue;
         }
+        let near_ram = overlaps(ram.clone(), &whole);
         for physical in (gibibyte..gibibyte.saturating_add(GIB)).step_by(LARGE_STEP) {
             let large = physical..physical.saturating_add(LARGE_STEP as u64);
-            let holds_ram = ram
-                .clone()
-                .any(|ram| ram.start < large.end && large.start < ram.end);
-            let access = if holds_ram { access } else { Access::Registers };
+            let access = if near_ram && overlaps(ram.clone(), &large) {
+                access
+            } else {
+                Access::Registers
+            };
             address_space.map_large(offset.saturating_add(physical), physical, access)?;
         }
     }
