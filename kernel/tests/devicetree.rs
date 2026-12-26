@@ -534,3 +534,81 @@ fn takes_no_uart_through_an_alias_ten_times_max_alias_or_a_million_long() {
         assert_eq!(uart_through_an_alias_of(length), None, "{length}");
     }
 }
+
+#[test]
+fn keeps_devices_that_only_touch() {
+    let after_the_uart = device("virtio_mmio@9001000", "virtio,mmio", 0x900_1000, 0x200);
+    let platform = read(
+        &blob([pl011(0x900_0000), after_the_uart, virtio(1), virtio(0)]),
+        ANY_SIZE,
+    )
+    .unwrap();
+    let bases: Vec<u64> = platform
+        .virtio_mmio()
+        .iter()
+        .map(|device| device.base)
+        .collect();
+    assert_eq!(bases, [0x900_1000, 0xa00_0200, 0xa00_0000]);
+}
+
+#[test]
+fn takes_no_stdout_path_without_its_ending_zero() {
+    let unended = DeviceTreeNode::new("chosen").with("stdout-path", b"/serial@2000/".to_vec());
+    assert_eq!(uart_of([pl011(0x2000), unended]), None);
+}
+
+#[test]
+fn follows_only_the_alias_asked_for_in_the_first_aliases() {
+    let first = DeviceTreeNode::new("aliases").with_text("serial0", "/serial@2000");
+    let second = DeviceTreeNode::new("aliases").with_text("serial0", "/serial@1000");
+    let nodes = [
+        pl011(0x1000),
+        pl011(0x2000),
+        first.clone(),
+        second,
+        chosen("serial0"),
+    ];
+    assert_eq!(uart_of(nodes), Some(0x2000));
+    assert_eq!(uart_of([pl011(0x2000), first, chosen("serial1")]), None);
+}
+
+#[test]
+fn takes_only_a_pl011_as_the_uart() {
+    let other = device("serial@1000", "ns16550a", 0x1000, 0x1000);
+    assert_eq!(uart_of([other, pl011(0x2000)]), Some(0x2000));
+}
+
+#[test]
+fn takes_no_uart_for_the_root_s_path_even_beside_a_nameless_node() {
+    let nameless = device("", "arm,pl011", 0x1000, 0x1000);
+    assert_eq!(uart_of([nameless.clone(), chosen("/")]), None);
+    assert_eq!(uart_of([nameless]), Some(0x1000));
+}
+
+/// A blob of the `tokens` given, with one property name, `reg`, in its strings.
+fn tokens(tokens: &[u32]) -> Vec<u8> {
+    let mut structure = Vec::new();
+    for &word in tokens {
+        token(&mut structure, word);
+    }
+    with_header(&structure, b"reg\0")
+}
+
+#[test]
+fn skips_nothing_tokens_and_refuses_misplaced_ones() {
+    // Begin the root (name ""), end it, end the blob; 4 is a token that holds nothing.
+    assert!(read(&tokens(&[4, 1, 0, 4, 2, 4, 9]), ANY_SIZE).is_ok());
+    for bad in [
+        &[3, 0, 0, 1, 0, 2, 9][..], // a property outside any node
+        &[1, 0, 9],                 // the end with the root still open
+        &[9],                       // the end with no root
+        &[1, 0, 2, 1, 0, 2, 9],     // two roots
+        &[1, 0, 2, 2, 9],           // a node closed twice
+    ] {
+        assert_eq!(
+            read(&tokens(bad), ANY_SIZE),
+            Err(Error::Malformed),
+            "{bad:?}"
+        );
+    }
+}
