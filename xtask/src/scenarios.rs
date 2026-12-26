@@ -742,8 +742,9 @@ pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
 /// The same signed loader, built for `AArch64`, boots on QEMU's `virt`
 /// board with edk2's firmware: it reads the keys, checks the release's
 /// signature over itself, the kernel and the initrd, maps a stand-in kernel
-/// ([`crate::stub_kernel`]) and enters it, and the stand-in powers the
-/// machine off, which only code that ran after the switch of tables can do.
+/// ([`crate::stub_kernel`]) and enters it, and the stand-in ends QEMU with
+/// its own exit code, which only code that ran after the switch of tables
+/// can do.
 /// The same system with one byte of the kernel changed stops at the
 /// signature. The kernel has no `AArch64` build yet (ARQ-9).
 fn boots_the_signed_loader_on_aarch64(esp: &Path) -> Result {
@@ -764,8 +765,13 @@ fn boots_the_signed_loader_on_aarch64(esp: &Path) -> Result {
             return Err(format!("no `{line}`:\n{}", run.console.join("\n")).into());
         }
     }
-    if !run.powered_off {
-        return Err(format!("the kernel did not power off:\n{}", run.console.join("\n")).into());
+    if run.exit_code != Some(crate::stub_kernel::EXIT_CODE) {
+        return Err(format!(
+            "the kernel did not exit with its code ({:?}):\n{}",
+            run.exit_code,
+            run.console.join("\n")
+        )
+        .into());
     }
     let mut changed = kernel;
     if let Some(byte) = changed.last_mut() {
@@ -774,7 +780,7 @@ fn boots_the_signed_loader_on_aarch64(esp: &Path) -> Result {
     fs::write(esp.join(KERNEL_PATH), changed)?;
     let refused = crate::qemu_aarch64::boot(esp)?;
     let invalid = "adkos-boot: error: release signature is invalid";
-    if !refused.console.iter().any(|line| line.contains(invalid)) || refused.powered_off {
+    if !refused.console.iter().any(|line| line.contains(invalid)) || refused.exit_code.is_some() {
         return Err(format!(
             "a changed kernel was not refused:\n{}",
             refused.console.join("\n")

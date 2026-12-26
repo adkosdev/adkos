@@ -42,6 +42,8 @@ impl Access {
 pub type Table = [u64; 512];
 
 pub const LARGE_PAGE: u64 = 1 << 21;
+/// The end of the lower half, the first 256 entries of the root.
+pub const LOWER_HALF_END: u64 = 1 << 47;
 const TABLE_SIZE: u64 = 4096;
 
 /// The shift of the address bits that index each level, from the root down.

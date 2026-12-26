@@ -9,7 +9,7 @@ use adkos_gpt::installed::Mode;
 
 use crate::arch;
 use crate::iommu::{Tables, Takeover};
-use crate::paging::{Access, AddressSpace, LARGE_PAGE, Table};
+use crate::paging::{Access, AddressSpace, LARGE_PAGE, LOWER_HALF_END, Table};
 use crate::pci::Config;
 use crate::uefi::{
     Firmware, Kept, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status,
@@ -346,6 +346,9 @@ fn leave_out_framebuffer(
 fn map_trampoline(address_space: &mut AddressSpace) -> Result<(), Status> {
     let code = (arch::enter as *const ()).addr() as u64;
     let first = code & !(PAGE - 1);
+    if first.saturating_add(2 * PAGE) > LOWER_HALF_END {
+        return Err(Status::LOAD_ERROR);
+    }
     for page in [first, first.saturating_add(PAGE)] {
         address_space.map_page(page, page, Access::Executable)?;
     }

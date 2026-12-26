@@ -50,18 +50,20 @@ pub fn firmware() -> Option<(PathBuf, PathBuf)> {
         .find(|(code, variables)| code.is_file() && variables.is_file())
 }
 
-/// What a boot printed, and whether the machine powered itself off.
+/// What a boot printed, and the code QEMU exited with when the guest ended
+/// it, through semihosting or a reset, rather than the loader stopping.
 pub struct Run {
     pub console: Vec<String>,
-    pub powered_off: bool,
+    pub exit_code: Option<i32>,
 }
 
 /// What the loader prints when it gives up, after which the machine only
 /// waits.
 const LOADER_STOPPED: &str = "adkos-boot: stopped";
 
-/// Boots `esp` until the machine powers itself off, the loader stops, or the
-/// time runs out, which fails.
+/// Boots `esp` until the guest ends QEMU, the loader stops, or the time runs
+/// out, which fails. Semihosting lets the guest end QEMU with a code of its
+/// choosing.
 pub fn boot(esp: &Path) -> Result<Run> {
     if Command::new("qemu-system-aarch64")
         .arg("--version")
@@ -79,6 +81,7 @@ pub fn boot(esp: &Path) -> Result<Run> {
             .args(["-machine", "virt", "-cpu", "max", "-m", "1G"])
             .args(["-nodefaults", "-no-reboot", "-display", "none"])
             .args(["-monitor", "none", "-serial", "stdio"])
+            .args(["-semihosting-config", "enable=on,target=native"])
             .arg("-drive")
             .arg(format!(
                 "if=pflash,format=raw,readonly=on,file={}",
@@ -121,16 +124,13 @@ pub fn boot(esp: &Path) -> Result<Run> {
                 if stopped {
                     return Ok(Run {
                         console,
-                        powered_off: false,
+                        exit_code: None,
                     });
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let powered_off = machine.0.wait()?.success();
-                return Ok(Run {
-                    console,
-                    powered_off,
-                });
+                let exit_code = machine.0.wait()?.code();
+                return Ok(Run { console, exit_code });
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 return Err(format!("the machine ran out of time:\n{}", console.join("\n")).into());

@@ -194,23 +194,27 @@ pub fn make_executable(image: &[u8]) {
 /// `MAIR_EL1`: attribute 0 normal memory, write-back and allocating, inner and outer.
 const MAIR: u64 = 0xff;
 
-/// `TCR_EL1` with the 4 KiB granule and walks write-back and inner shareable: a 47-bit lower
-/// half, so it reaches only the root's first 256 entries as on `x86_64` and never the kernel
-/// half; a 48-bit upper half; and the physical size the CPU reports.
+/// `TCR_EL1` with the 4 KiB granule and walks write-back and inner shareable: two halves of
+/// 47 bits, as on `x86_64`, the lower one walking the root's first 256 entries and the upper
+/// one its last 256, so neither reaches the other's; and the physical size the CPU reports.
 fn translation_control() -> u64 {
-    const LOWER_47_BITS: u64 = 17;
-    const UPPER_48_BITS: u64 = 16;
+    const HALF_47_BITS: u64 = 17;
     const WALKS: u64 = 0b01 << 8 | 0b01 << 10 | 0b11 << 12;
     const GRANULE_4K_UPPER: u64 = 0b10 << 30;
-    let lower = LOWER_47_BITS | WALKS;
-    let upper = (UPPER_48_BITS | WALKS) << 16 | GRANULE_4K_UPPER;
+    let lower = HALF_47_BITS | WALKS;
+    let upper = (HALF_47_BITS | WALKS) << 16 | GRANULE_4K_UPPER;
     lower | upper | physical_size().0 << 32
 }
 
 /// `SCTLR_EL1` for the kernel: the MMU, data and instruction caches and stack alignment
-/// checks on, writable pages never run (WXN), little-endian, EL0 cache and timer
-/// instructions trapped, and the bits ARMv8.0 keeps at 1.
+/// checks on, writable pages never run (WXN), little-endian, EL0 cache maintenance, `WFI` and
+/// `WFE` trapped, and the bits ARMv8.0 keeps at 1. The EL0 timer's access stays as the
+/// firmware left it in `CNTKCTL_EL1`, which the kernel sets.
 const SYSTEM_CONTROL: u64 = 1 | 1 << 2 | 1 << 3 | 1 << 12 | 1 << 19 | 0x30d0_0800;
+
+/// The offset of the root's last 256 entries, which `TTBR1_EL1` walks for the upper half; the
+/// root is a whole page, so the offset is set as a bit.
+const UPPER_HALF_ENTRIES: u64 = 256 * 8;
 
 /// Switches to the tables at `root` and jumps to `entry` with `argument` in `x0`. The switch
 /// runs with the MMU off, from this code's identity mapping, so no entry of the firmware's
@@ -231,7 +235,7 @@ pub unsafe fn enter(root: u64, entry: u64, argument: u64) -> ! {
             "isb",
             "msr mair_el1, x1",
             "msr ttbr0_el1, x3",
-            "msr ttbr1_el1, x3",
+            "msr ttbr1_el1, x6",
             "msr tcr_el1, x2",
             "isb",
             "tlbi vmalle1",
@@ -245,6 +249,7 @@ pub unsafe fn enter(root: u64, entry: u64, argument: u64) -> ! {
             in("x1") MAIR,
             in("x2") control,
             in("x3") root,
+            in("x6") root | UPPER_HALF_ENTRIES,
             in("x4") SYSTEM_CONTROL,
             in("x5") entry,
             in("x0") argument,

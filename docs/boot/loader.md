@@ -251,9 +251,9 @@ All of it is plain UEFI and works the same on AArch64 firmware: the
 `boots_the_signed_loader_on_aarch64` scenario builds the loader for AArch64
 and boots it on QEMU's `virt` board with edk2's firmware. Since the kernel
 has no AArch64 build yet (ARQ-9), xtask signs a stand-in kernel of four
-instructions that powers the machine off through PSCI: the loader checks the
-release's signature, maps the stand-in with KASLR, switches tables and
-enters it, and the machine powers off. With one byte of the stand-in changed
+instructions that ends QEMU with its own exit code through semihosting: the
+loader checks the release's signature, maps the stand-in with KASLR,
+switches tables and enters it, and QEMU exits with that code. With one byte of the stand-in changed
 it stops at the signature.
 
 Rotating a signing key is publishing a new list, with a higher version, that
