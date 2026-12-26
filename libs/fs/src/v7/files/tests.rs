@@ -335,3 +335,29 @@ fn a_volume_is_used_with_little_stack() {
     });
     used.unwrap().join().unwrap();
 }
+
+#[test]
+fn a_boot_is_recorded_whole_and_only_when_it_changes_something() {
+    let mut disk = Disk::default();
+    let mut files = Files::mount(create(&mut disk, MIN_BLOCKS)).unwrap();
+    let recorded = |files: &mut Files<&mut Disk>| {
+        let superblock = files.superblock().unwrap();
+        (superblock.epoch, superblock.header_generation)
+    };
+    for boot in [(7, 5), (8, 5), (8, 6)] {
+        let before = files.device().operations;
+        files.record_boot(boot.0, boot.1).unwrap();
+        assert!(files.device().operations > before);
+        assert_eq!(recorded(&mut files), boot);
+        let before = files.device().operations;
+        files.record_boot(boot.0, boot.1).unwrap();
+        assert_eq!(files.device().operations, before);
+    }
+    files.device().left = Some(0);
+    assert_eq!(files.record_boot(9, 7), Err(Error::Device));
+    files.device().left = None;
+    assert_eq!(recorded(&mut files), (8, 6));
+    drop(files);
+    let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
+    assert_eq!(recorded(&mut files), (8, 6));
+}

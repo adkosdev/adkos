@@ -6,7 +6,13 @@ use std::vec;
 use std::vec::Vec;
 
 use adkos_abi::Error;
-use adkos_fs::{BLOCK, Device, Fs, Kind};
+use adkos_crypto::{Secret, Xts};
+use adkos_fs::v7::crypt::Keys;
+use adkos_fs::v7::files::Files;
+use adkos_fs::v7::inode::Kind;
+use adkos_fs::v7::memory::Memory as RamDisk;
+use adkos_fs::v7::volume::{Device, Identity, New, Volume};
+use adkos_fs::v7::{BLOCK, Block, KEY, Refused};
 use adkos_net::{FRAME, Limit, Stack};
 use adkos_protocols::{block, file, socket};
 use adkos_wire::{Bytes, Handle, Header, Text, decode};
@@ -155,22 +161,33 @@ fn blocks_move_inline_or_through_the_page_and_only_inside_the_disk() {
     );
 }
 
-struct Volume(Vec<[u8; BLOCK]>);
+/// The files of a new volume in `memory`.
+fn new_files(memory: &mut RamDisk) -> Files<&mut RamDisk> {
+    let len = memory.len;
+    files_on(memory, len)
+}
 
-impl Device for &mut Volume {
-    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        *data = self.0[usize::try_from(block).unwrap()];
-        true
-    }
-
-    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        self.0[usize::try_from(block).unwrap()] = *data;
-        true
-    }
-
-    fn flush(&mut self) -> bool {
-        true
-    }
+fn files_on<D: Device>(device: D, len: u64) -> Files<D> {
+    let key = || Secret::new([7; KEY]);
+    let keys = Keys {
+        data: Xts::new(&[7; 64]),
+        tag: key(),
+        superblock: key(),
+        digest: key(),
+        log: key(),
+    };
+    let identity = Identity {
+        suite: 1,
+        volume: [1; 32],
+        available: len,
+    };
+    let new = New {
+        name_key: [3; 16],
+        epoch: 0,
+        header_generation: 1,
+        created: 0,
+    };
+    Files::mount(Volume::create(device, keys, identity, &new).unwrap()).unwrap()
 }
 
 /// Lent memory of a fixed size that records what lands in it.
@@ -192,40 +209,85 @@ fn path(path: &str) -> Text<'_, { file::MAX_PATH }> {
     Text(path)
 }
 
+fn new(at: &str) -> file::Request<'_> {
+    file::Request::New(file::NewRequest::default().with_path(path(at)))
+}
+
+fn new_dir(at: &str) -> file::Request<'_> {
+    file::Request::NewDirectory(file::NewDirectoryRequest::default().with_path(path(at)))
+}
+
+fn set<'a>(at: &'a str, data: &'a [u8]) -> file::Request<'a> {
+    file::Request::Set(
+        file::SetRequest::default()
+            .with_path(path(at))
+            .with_data(Bytes(data)),
+    )
+}
+
+fn rename<'a>(from: &'a str, to: &'a str) -> file::Request<'a> {
+    file::Request::Rename(
+        file::RenameRequest::default()
+            .with_path(path(from))
+            .with_to(path(to)),
+    )
+}
+
+#[test]
+fn no_new_name_starts_or_ends_with_white_space() {
+    let mut disk = RamDisk::new(1024);
+    let mut files = new_files(&mut disk);
+    let (mut data, mut listed) = ([0; file::MAX_DATA], Vec::new());
+    let mut ask = |request| {
+        let mut lent = Window::default();
+        let reply = crate::file::answer(
+            &mut files,
+            &mut lent,
+            false,
+            &request,
+            &mut data,
+            &mut listed,
+        );
+        std::format!("{reply:?}")
+    };
+    assert_eq!(ask(new_dir("/docs")), "Done");
+    assert_eq!(ask(new("/docs/x y")), "Done");
+    for bad in ["/docs/ x", "/docs/x /", "/docs/\u{3000}x", "/docs/x\n", " "] {
+        for request in [
+            new(bad),
+            new_dir(bad),
+            set(bad, b""),
+            rename("/docs/x y", bad),
+        ] {
+            assert_eq!(ask(request), "Failed(BadName)", "{bad:?}");
+        }
+    }
+}
+
 #[test]
 fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
-    let mut volume = Volume(vec![[0; BLOCK]; 1024]);
-    let mut fs = Fs::format(&mut volume, 1024).unwrap();
+    let mut disk = RamDisk::new(1024);
+    let mut files = new_files(&mut disk);
     let mut lent = Window::default();
     let mut data = [0; file::MAX_DATA];
     let mut listed = Vec::new();
     let mut ask = |owner: bool, request: file::Request<'_>| {
-        let reply =
-            crate::file::answer(&mut fs, &mut lent, owner, &request, &mut data, &mut listed);
+        let reply = crate::file::answer(
+            &mut files,
+            &mut lent,
+            owner,
+            &request,
+            &mut data,
+            &mut listed,
+        );
         std::format!("{reply:?}")
     };
     let denied = std::format!("{:?}", Reply::Failed(file::Failure::Denied));
-    let new_dir =
-        |at| file::Request::NewDirectory(file::NewDirectoryRequest::default().with_path(path(at)));
     assert_eq!(ask(false, new_dir("/users")), denied);
     assert_eq!(ask(true, new_dir("/users")), "Done");
     assert_eq!(ask(true, new_dir("/docs")), denied);
     assert_eq!(ask(false, new_dir("/docs")), "Done");
-    let set = |at, data| {
-        file::Request::Set(
-            file::SetRequest::default()
-                .with_path(path(at))
-                .with_data(Bytes(data)),
-        )
-    };
     assert_eq!(ask(false, set("/docs/a", b"hello")), "Done");
-    let rename = |from, to| {
-        file::Request::Rename(
-            file::RenameRequest::default()
-                .with_path(path(from))
-                .with_to(path(to)),
-        )
-    };
     assert_eq!(ask(false, rename("/docs/a", "/users/a")), denied);
     let write = |at, offset, data| {
         file::Request::Write(
@@ -254,13 +316,7 @@ fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
     assert_eq!(ask(false, get("/docs", 0)), "Failed(IsDirectory)");
     for at in 0..14 {
         let name = std::format!("/docs/{at:02}");
-        assert_eq!(
-            ask(
-                false,
-                file::Request::New(file::NewRequest::default().with_path(path(&name)))
-            ),
-            "Done"
-        );
+        assert_eq!(ask(false, new(&name)), "Done");
     }
     let list = |at, start| {
         file::Request::List(
@@ -269,6 +325,10 @@ fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
                 .with_start(start),
         )
     };
+    assert_eq!(
+        ask(false, list("/", 0)),
+        "List([(\"users\", Directory, 0), (\"docs\", Directory, 4096)], false)"
+    );
     assert!(ask(false, list("/docs", 0)).ends_with(", true)"));
     assert!(ask(false, list("/docs", 12)).ends_with(", false)"));
     assert_eq!(
@@ -281,21 +341,26 @@ fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
     assert_eq!(ask(false, remove("/docs")), "Failed(NotEmpty)");
     assert_eq!(ask(false, set("/docs/00/x", b"")), "Failed(NotDirectory)");
     assert_eq!(ask(false, new_dir("/docs/c")), "Failed(Exists)");
-    assert_eq!(ask(false, new_dir("/docs/ x")), "Failed(BadName)");
     assert_eq!(ask(false, set("/docs/big", &[1; 3000])), "Done");
-    let (_, kind, size) = fs.lookup("/docs/c").unwrap();
-    assert_eq!((kind, size), (Kind::File, 11));
+    let (_, inode) = files.lookup("/docs/c").unwrap();
+    assert_eq!((inode.kind, inode.size), (Kind::File, 11));
 }
 
 #[test]
 fn map_copies_a_file_into_lent_memory_as_far_as_it_fits() {
-    let mut volume = Volume(vec![[0; BLOCK]; 1024]);
-    let mut fs = Fs::format(&mut volume, 1024).unwrap();
+    let mut disk = RamDisk::new(1024);
+    let mut files = new_files(&mut disk);
     let mut lent = Window(vec![0; 16]);
     let (mut data, mut listed) = ([0; file::MAX_DATA], Vec::new());
     let mut ask = |request: file::Request<'_>| {
-        let reply =
-            crate::file::answer(&mut fs, &mut lent, false, &request, &mut data, &mut listed);
+        let reply = crate::file::answer(
+            &mut files,
+            &mut lent,
+            false,
+            &request,
+            &mut data,
+            &mut listed,
+        );
         std::format!("{reply:?}")
     };
     let new_dir = file::NewDirectoryRequest::default().with_path(path("/docs"));
@@ -321,15 +386,87 @@ fn map_copies_a_file_into_lent_memory_as_far_as_it_fits() {
 }
 
 #[test]
+fn map_copies_a_file_longer_than_a_message_whole() {
+    let mut disk = RamDisk::new(1024);
+    let mut files = new_files(&mut disk);
+    let content: Vec<u8> = (0..=u8::MAX).cycle().take(2 * file::MAX_DATA + 1).collect();
+    files.create_with("/long", &content, 0).unwrap();
+    let mut lent = Window(vec![0; content.len()]);
+    let map = file::MapRequest::default()
+        .with_path(path("/long"))
+        .with_into(Handle::new(1));
+    let (mut data, mut listed) = ([0; file::MAX_DATA], Vec::new());
+    let request = file::Request::Map(map);
+    let reply = crate::file::answer(
+        &mut files,
+        &mut lent,
+        false,
+        &request,
+        &mut data,
+        &mut listed,
+    );
+    assert_eq!(std::format!("{reply:?}"), "Map(6145)");
+    assert!(lent.0 == content);
+}
+
+/// A disk that counts the blocks read from it.
+struct Counted<'a>(&'a mut RamDisk, usize);
+
+impl Device for Counted<'_> {
+    fn read(&mut self, first: u64, blocks: &mut [Block]) -> bool {
+        self.1 = self.1.saturating_add(blocks.len());
+        self.0.read(first, blocks)
+    }
+
+    fn write(&mut self, first: u64, blocks: &[Block]) -> bool {
+        self.0.write(first, blocks)
+    }
+
+    fn flush(&mut self) -> bool {
+        self.0.flush()
+    }
+
+    fn discard(&mut self, first: u64, len: u64) {
+        self.0.discard(first, len);
+    }
+}
+
+#[test]
+fn map_reads_each_block_of_a_file_once() {
+    let mut disk = RamDisk::new(1024);
+    let mut files = files_on(Counted(&mut disk, 0), 1024);
+    let content = vec![7; 256 * BLOCK];
+    files.create_with("/large", &content, 0).unwrap();
+    let mut lent = Window(vec![0; content.len()]);
+    let map = file::MapRequest::default()
+        .with_path(path("/large"))
+        .with_into(Handle::new(1));
+    let (mut data, mut listed) = ([0; file::MAX_DATA], Vec::new());
+    files.device().1 = 0;
+    crate::file::answer(
+        &mut files,
+        &mut lent,
+        false,
+        &file::Request::Map(map),
+        &mut data,
+        &mut listed,
+    );
+    assert!(lent.0 == content);
+    let read = files.device().1;
+    assert!((256..=288).contains(&read), "{read}");
+}
+
+#[test]
 fn pages_of_a_large_directory_list_each_entry_once() {
-    let mut volume = Volume(vec![[0; BLOCK]; 1024]);
-    let mut fs = Fs::format(&mut volume, 1024).unwrap();
-    fs.create("/many", Kind::Directory).unwrap();
-    let mut expected: Vec<String> = (0..40)
+    let mut disk = RamDisk::new(1024);
+    let mut files = new_files(&mut disk);
+    files.create("/many", Kind::Directory, 0).unwrap();
+    let mut expected: Vec<String> = (0..3 * file::MAX_ENTRIES)
         .map(|at| std::format!("{at:02}{}", "x".repeat(100)))
         .collect();
     for name in &expected {
-        fs.create(&std::format!("/many/{name}"), Kind::File)
+        files
+            .create(&std::format!("/many/{name}"), Kind::File, 0)
             .unwrap();
     }
     let (mut data, mut listed, mut pages) = ([0; file::MAX_DATA], Vec::new(), Vec::new());
@@ -340,7 +477,7 @@ fn pages_of_a_large_directory_list_each_entry_once() {
                 .with_start(u32::try_from(start).unwrap()),
         );
         let reply = crate::file::answer(
-            &mut fs,
+            &mut files,
             &mut Window(Vec::new()),
             false,
             &request,
@@ -350,6 +487,7 @@ fn pages_of_a_large_directory_list_each_entry_once() {
         let Reply::List(page, more) = reply else {
             panic!("{reply:?}");
         };
+        assert!(!page.is_empty());
         pages.extend(page.iter().map(|(name, _, _)| name.clone()));
         if !more {
             break;
@@ -363,10 +501,13 @@ fn pages_of_a_large_directory_list_each_entry_once() {
 #[test]
 fn file_system_errors_become_file_failures() {
     for (error, failure) in [
-        (adkos_fs::Error::Device, file::Failure::Device),
-        (adkos_fs::Error::Corrupt, file::Failure::Corrupt),
-        (adkos_fs::Error::Full, file::Failure::Full),
-        (adkos_fs::Error::Denied, file::Failure::Denied),
+        (adkos_fs::v7::volume::Error::Device, file::Failure::Device),
+        (
+            adkos_fs::v7::volume::Error::Refused(Refused::Corrupt),
+            file::Failure::Corrupt,
+        ),
+        (adkos_fs::v7::volume::Error::Full, file::Failure::Full),
+        (adkos_fs::v7::volume::Error::ReadOnly, file::Failure::Denied),
     ] {
         assert_eq!(crate::file::failure(error), failure);
     }

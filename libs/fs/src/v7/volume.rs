@@ -427,8 +427,8 @@ impl<D: Device> Volume<D> {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(super) const fn device(&mut self) -> &mut D {
+    /// The disk of the volume, for what lies outside it.
+    pub const fn device(&mut self) -> &mut D {
         &mut self.device
     }
 

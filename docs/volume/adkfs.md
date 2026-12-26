@@ -1,11 +1,9 @@
 # The file system of the final volume
 
 Part of [the final volume](../volume.md), whose rules for integers, reserved
-bytes and keys hold here too. What `adkfs` format 7 keeps inside the volume.
-No volume uses it yet: the bytes of its structures, the block commits, the
-files and directories, growing and discarding are built
-(`libs/fs/src/v7.rs`), the rest comes with the file system of item 8, and
-today's format is described in [boot](../boot/services.md#file-system).
+bytes and keys hold here too. What `adkfs` format 7 keeps inside the volume
+(`libs/fs/src/v7.rs`), which every new volume has;
+[boot](../boot/services.md#file-system) says how `files` uses it.
 
 ## Tags
 
@@ -259,9 +257,10 @@ A block of the tree starts with 32 bytes:
   rule, so an earlier release never sees its volume as corrupt; a name
   outside it needs an `incompat` flag.
 - Spaces inside a name are allowed. When a name is created, the `files`
-  service also requires Unicode normalization form C and no space at the
-  start or end, so a name typed composed or decomposed is stored as the same
-  bytes; reading never checks this.
+  service also requires no space at the start or end and, once it is built
+  ([Known debt](../debt.md#known-debt)), Unicode normalization form C, so a
+  name typed composed or decomposed is stored as the same bytes; reading never
+  checks this.
 - Lookups compare bytes, and the directory hash is over the bytes. Finding a
   name whatever its case or form is left to the program that asks, such as a
   file picker.
@@ -374,8 +373,7 @@ replaced when no block is free, so a full volume still counts wrong passwords.
 - When block 0 itself is not genuine, as after a write torn at a 512-byte
   sector, any journal that passes the other checks is replayed. That is why the
   journal's place is fixed and the descriptor alone says how many slots to
-  read. It adds nothing to what whoever can write the disk could do by hand, as
-  with format 6 ([boot](../boot/services.md#file-system)).
+  read. It adds nothing to what whoever can write the disk could do by hand.
 - A transaction counts the tree path of each block it changes and the
   superblock, which takes a slot too. At seven levels one metadata block costs
   at most eight, so the 128 slots are almost twice the room that eight such

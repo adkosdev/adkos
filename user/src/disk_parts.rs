@@ -8,8 +8,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use adkos_fs::{BLOCK, Device};
-use adkos_gpt::{DATA, Partition, STAGING, TABLE_BUFFER, Table};
+use adkos_gpt::{BLOCK, DATA, Partition, STAGING, TABLE_BUFFER, Table};
 use adkos_serve::block::Window;
 use adkos_vault::header::disk;
 
@@ -18,7 +17,7 @@ use crate::volume_mount::{Part, System};
 use crate::{Error, Text};
 
 const BLOCK_BYTES: u64 = BLOCK as u64;
-const _: () = assert!(BLOCK == SECTOR && BLOCK == adkos_gpt::BLOCK);
+const _: () = assert!(BLOCK == SECTOR);
 const _: () = assert!(disk::UNIT.is_multiple_of(BLOCK));
 /// The most bytes one transfer moves.
 const PIECE: usize = MAX_SECTORS * BLOCK;
@@ -163,24 +162,6 @@ impl<C: Driver> Span<C> {
 /// starts.
 const fn piece_at(first: u64, index: usize) -> u64 {
     first.saturating_add(index.saturating_mul(MAX_SECTORS) as u64)
-}
-
-impl<C: Driver> Device for Span<C> {
-    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        self.read_from(block, data)
-    }
-
-    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        self.write_from(block, data)
-    }
-
-    fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
-        self.read_from(block, data.as_flattened_mut())
-    }
-
-    fn flush(&mut self) -> bool {
-        self.client.flush()
-    }
 }
 
 impl<C: Driver> Part for Span<C> {

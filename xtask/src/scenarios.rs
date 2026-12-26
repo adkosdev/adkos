@@ -1024,7 +1024,7 @@ fn refuses_dma_to_virtio_that_bypasses_the_iommu(esp: &Path) -> Result {
     if !started.contains(" isolated=1 ") {
         return Err(format!("virtio around the IOMMU counted as isolated: {started:?}").into());
     }
-    session.sees("nvme ok sectors=6144")?;
+    session.sees("nvme ok sectors=20480")?;
     session.reject("panic")
 }
 
@@ -1053,10 +1053,10 @@ fn drives_modern_virtio_behind_an_iommu(esp: &Path) -> Result {
     if !started.contains(" isolated=3 ") {
         return Err(format!("virtio not isolated: {started:?}").into());
     }
-    session.sees("block ok sectors=6144 first=adkos-crypt5 serial=dkos")?;
+    session.sees("block ok sectors=20480 first=adkos-crypt5 serial=dkos")?;
     opens_the_scratch_disk(&mut session)?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with(" recovered=no blocks=2048 formatted=no") {
+    if !mounted.ends_with(" lost=0 blocks=2048 formatted=no") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     session.reject("dma refused")?;
@@ -1630,7 +1630,7 @@ fn shell_said(session: &mut Session) -> Result<Vec<&str>> {
 }
 
 /// The first sector of the second copy of the volume header.
-const SECOND_COPY: u64 = (adkos_vault::header::COPY / adkos_fs::BLOCK) as u64;
+const SECOND_COPY: u64 = (adkos_vault::header::COPY / adkos_gpt::BLOCK) as u64;
 
 /// A disk that lost the second copy of its header, and refuses to write the
 /// sector where that copy begins or one past its end, still opens, reads and
@@ -1645,9 +1645,9 @@ fn opens_a_disk_with_a_worn_header_copy(esp: &Path) -> Result {
     ] {
         let disk = qemu::scratch_disk(esp, false)?;
         let mut image = fs::read(&disk)?;
-        let start = usize::try_from(SECOND_COPY)? * adkos_fs::BLOCK;
+        let start = usize::try_from(SECOND_COPY)? * adkos_gpt::BLOCK;
         image
-            .get_mut(start..start + adkos_fs::BLOCK)
+            .get_mut(start..start + adkos_gpt::BLOCK)
             .ok_or("the disk has no second copy")?
             .fill(0);
         fs::write(&disk, image)?;
@@ -1668,9 +1668,13 @@ fn opens_a_disk_with_a_worn_header_copy(esp: &Path) -> Result {
     Ok(())
 }
 
-/// The sectors the volume holds first: its superblock and the start of its
-/// journal, which every commit and every mount touch.
-const FIRST_HELD_SECTORS: usize = 32;
+/// The sectors of a block of the file system.
+const BLOCK_SECTORS: usize = adkos_fs::v7::BLOCK / adkos_gpt::BLOCK;
+
+/// The sectors the volume holds first: its superblock, the tree above its
+/// first blocks and the start of its journal, which every commit and every
+/// mount touch.
+const FIRST_HELD_SECTORS: usize = 128;
 
 /// Opens the disk, then writes and reads every cut file while the disk
 /// fails every read or every write of one sector, once or every time
@@ -1763,7 +1767,7 @@ fn failing_sector(image: &[u8], pick: u64) -> Result<u64> {
     let index = usize::try_from(pick >> 1)?;
     let first = held.get(..FIRST_HELD_SECTORS).unwrap_or(&held);
     let sector = if pick & 1 == 1 {
-        last + 1 + index % CUT_FILES
+        last + 1 + index % CUT_FILES * BLOCK_SECTORS
     } else {
         first[index % first.len()]
     };
@@ -1771,13 +1775,13 @@ fn failing_sector(image: &[u8], pick: u64) -> Result<u64> {
 }
 
 /// The sectors of the volume's header, before its file system.
-const HEADER_SECTORS: usize = 2 * adkos_vault::header::COPY / adkos_fs::BLOCK;
+const HEADER_SECTORS: usize = 2 * adkos_vault::header::COPY / adkos_gpt::BLOCK;
 
 /// The sectors of the volume past its header area that hold anything but
 /// zeros, in the disk `image`.
 fn held_sectors(image: &[u8]) -> Vec<usize> {
     image
-        .as_chunks::<{ adkos_fs::BLOCK }>()
+        .as_chunks::<{ adkos_gpt::BLOCK }>()
         .0
         .iter()
         .enumerate()
@@ -1801,7 +1805,7 @@ fn only_answer<'a>(said: &[&'a str], echo: &str) -> Option<&'a str> {
 /// volume past its header area that hold anything but zeros, picked by
 /// `seed`; returns the bit offsets it flipped.
 fn rot(path: &Path, flips: usize, seed: u64) -> Result<Vec<usize>> {
-    const SECTOR: usize = adkos_fs::BLOCK;
+    const SECTOR: usize = adkos_gpt::BLOCK;
     let mut image = fs::read(path)?;
     let written = held_sectors(&image);
     if written.is_empty() {
@@ -2272,12 +2276,12 @@ fn starts_drivers(
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
     session.sees(&format!(
-        "{disk} ok sectors=6144 first=adkos-crypt5 serial=dkos model={model}"
+        "{disk} ok sectors=20480 first=adkos-crypt5 serial=dkos model={model}"
     ))?;
     opens_the_scratch_disk(session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with(" recovered=no blocks=2048 formatted=no") {
+    if !mounted.ends_with(" lost=0 blocks=2048 formatted=no") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok(())
@@ -4611,7 +4615,7 @@ fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
     let recovery = shown_code(session, "adkos: process 9 says recovery key ", 49)?;
     let disk = shown_code(session, "adkos: process 9 says disk recovery code: ", 79)?;
     let mounted = session.sees("adkos: process 14 says files ok disk=0 ")?;
-    if !(mounted.contains(" recovered=no blocks=") && mounted.ends_with(" formatted=yes")) {
+    if !(mounted.contains(" lost=0 blocks=") && mounted.ends_with(" formatted=yes")) {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok((recovery, disk))
@@ -5050,7 +5054,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     again.expect("adkos: process 9 says error: wrong password")?;
     opens_the_disk(&mut again, DISK_PASSWORD)?;
     again.expect("adkos: process 9 says disk open")?;
-    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2048 formatted=no")?;
+    again.sees("adkos: process 14 says files ok disk=0 lost=0 blocks=1024 formatted=no")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
     if signing_key(&mut again)? != key {
         return Err("the secure boot key changed on the same tpm".into());
@@ -5072,7 +5076,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     fs::rename(put_back.disk(), &current)?;
     fs::rename(&copy, put_back.disk())?;
     let disk = put_back.disk();
-    slots::change_volume_header(&disk, |_| Ok((1, vec![0; adkos_fs::BLOCK])))?;
+    slots::change_volume_header(&disk, |_| Ok((1, vec![0; adkos_gpt::BLOCK])))?;
     let mut put_back = put_back.boot()?;
     opens_the_disk(&mut put_back, DISK_PASSWORD)?;
     put_back
@@ -5274,7 +5278,7 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result 
     other.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
     other.expect(&says("disk open and sealed again"))?;
     other.sees("adkos: process 14 says files replaced the volume header")?;
-    other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2048 formatted=no")?;
+    other.sees("adkos: process 14 says files ok disk=0 lost=0 blocks=1024 formatted=no")?;
     other.sees("adkos: process 18 says users ok tpm=yes")?;
     if signing_key(&mut other)? == key {
         return Err("a new tpm kept the old secure boot key".into());
@@ -5374,7 +5378,7 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
     Ok(())
 }
 
-/// A volume whose superblock no longer decrypts to one is not opened: the
+/// A volume whose blocks no longer decrypt is not opened: the
 /// password is right, but `files` says the volume is damaged and ends, the
 /// shell answers the password with the error that says why rather than
 /// `disk open`, and every later file command with the same error, never a
@@ -5382,11 +5386,10 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
 fn refuses_to_open_a_damaged_volume(esp: &Path) -> Result {
     let disk = qemu::scratch_disk(esp, false)?;
     let mut image = fs::read(&disk)?;
-    let superblock = HEADER_SECTORS * adkos_fs::BLOCK;
-    let sector = image
-        .get_mut(superblock..superblock + adkos_fs::BLOCK)
+    let file_system = image
+        .get_mut(HEADER_SECTORS * adkos_gpt::BLOCK..)
         .ok_or("the scratch disk holds no volume")?;
-    for byte in sector {
+    for byte in file_system {
         *byte ^= 0x5a;
     }
     fs::write(&disk, image)?;
@@ -5405,6 +5408,9 @@ fn refuses_to_open_a_damaged_volume(esp: &Path) -> Result {
     session.reject("exception")
 }
 
+/// How long filling the smallest volume may take.
+const TIME_TO_FILL: Duration = Duration::from_secs(180);
+
 /// Creating an account with a wrong disk secret is refused; filling the
 /// volume must not stop failed passwords being counted.
 fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
@@ -5422,15 +5428,52 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
     sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
-    for index in 0..200 {
-        session.type_serial(&format!("new /fill{index} kind=dir\r"))?;
-    }
-    session.expect(
-        "adkos: process 9 says error: no room is left on the volume or in that directory",
-    )?;
+    fills_the_volume(&mut session)?;
     session.type_serial("help dev\r")?;
     session.expect("fields: name kind base count")?;
     waits_after_three_wrong_passwords(&mut session)
+}
+
+/// Makes files, each of twice the size of the one before, and copies them
+/// from the largest down until none fits, then directories until there is no
+/// room for one.
+fn fills_the_volume(session: &mut Session) -> Result {
+    const FILES: usize = 13;
+    session.allow(TIME_TO_FILL);
+    is_done(session, "ls proc > /f0")?;
+    for file in 1..FILES {
+        let half = file - 1;
+        for _ in 0..2 {
+            is_done(session, &format!("get /f{half} --append > /f{file}"))?;
+        }
+    }
+    for file in (0..FILES).rev() {
+        repeats_until_full(session, |copy| format!("cp /f{file} /c{file}-{copy}"))?;
+    }
+    repeats_until_full(session, |index| format!("new /d{index} kind=dir"))
+}
+
+/// Types what `command` gives for each number until the volume has no room.
+fn repeats_until_full(session: &mut Session, command: impl Fn(usize) -> String) -> Result {
+    let mut number = 0;
+    while is_done(session, &command(number))? {
+        number += 1;
+    }
+    Ok(())
+}
+
+/// Types `command`, and says whether it was done or found no room.
+fn is_done(session: &mut Session, command: &str) -> Result<bool> {
+    session.type_serial(&format!("{command}\r"))?;
+    session.expect(&format!("{SHELL_SAYS}> {command}"))?;
+    let answer = session.expect(SHELL_SAYS)?;
+    if answer.contains("error: no room is left on the volume or in that directory") {
+        return Ok(false);
+    }
+    if !answer.contains("says ok") {
+        return Err(format!("{command} was answered with {answer:?}").into());
+    }
+    Ok(true)
 }
 
 type Attempt<'a> = (u32, [u8; 64], &'a [[u8; 64]], &'a str);
@@ -6268,7 +6311,7 @@ mod tests {
 
     #[test]
     fn fails_a_held_sector_or_one_the_new_files_take() {
-        const BLOCK: usize = adkos_fs::BLOCK;
+        const BLOCK: usize = adkos_gpt::BLOCK;
         let area = HEADER_SECTORS;
         let mut image = vec![0; (area + 100) * BLOCK];
         for sector in [0, area, area + 2, area + 40] {
@@ -6283,6 +6326,7 @@ mod tests {
             sector((u64::try_from(CUT_FILES).unwrap() << 1) | 1),
             u64::try_from(area + 41).unwrap()
         );
+        assert_eq!(sector(3), u64::try_from(area + 41 + BLOCK_SECTORS).unwrap());
         assert!(failing_sector(&vec![0; area * BLOCK], 0).is_err());
     }
 
