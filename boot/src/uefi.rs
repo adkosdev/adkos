@@ -171,7 +171,7 @@ const ACPI_10_TABLE: Guid = Guid(
     0x11d3,
     [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d],
 );
-/// The flattened Devicetree blob, as the UEFI specification names it.
+/// The flattened Devicetree blob (`EFI_DTB_TABLE_GUID`).
 const DEVICETREE_TABLE: Guid = Guid(
     0xb1b6_21d5,
     0xf19c,
@@ -1002,9 +1002,21 @@ impl Firmware {
         self.configuration_table(&[ACPI_20_TABLE, ACPI_10_TABLE])
     }
 
-    /// The address of the Devicetree blob the firmware lists, or 0.
-    pub fn devicetree(&self) -> u64 {
-        self.configuration_table(&[DEVICETREE_TABLE])
+    /// The Devicetree blob the firmware lists, if it starts with a header
+    /// whose size is in bounds.
+    pub fn devicetree(&self) -> Option<&'static [u8]> {
+        let address = usize::try_from(self.configuration_table(&[DEVICETREE_TABLE])).ok()?;
+        if address == 0 {
+            return None;
+        }
+        let pointer = ptr::with_exposed_provenance::<[u8; 8]>(address);
+        // SAFETY: the firmware lists a Devicetree blob at `address`, which starts with an 8-byte magic and size.
+        let size = adkos_bootinfo::devicetree_size(unsafe { pointer.read_unaligned() })?;
+        address.checked_add(size)?;
+        // SAFETY: the blob's header gives `size`, bounded by `MAX_DEVICETREE`, in memory the firmware keeps until boot services exit.
+        Some(unsafe {
+            core::slice::from_raw_parts(ptr::with_exposed_provenance::<u8>(address), size)
+        })
     }
 
     /// The address of the first of the tables `guids` the firmware lists, or 0.

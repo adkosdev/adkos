@@ -52,7 +52,7 @@ pub struct Handoff {
     counter_hz: u64,
     root_buses: Buses,
     random: [u8; 32],
-    devicetree: u64,
+    devicetree: Span,
     takeover: Takeover,
     pci: Config,
     kept: &'static [Kept],
@@ -163,7 +163,7 @@ pub fn prepare(
         counter_hz: crate::clock::counter_hz(firmware),
         root_buses: firmware.root_buses().unwrap_or(Buses::EMPTY),
         random: random(firmware),
-        devicetree: firmware.devicetree(),
+        devicetree: copy_devicetree(firmware, offset)?,
         takeover,
         pci,
         kept,
@@ -215,6 +215,17 @@ fn copy_event_log(firmware: &Firmware, offset: u64) -> Result<Span, Status> {
     };
     let copy = firmware.allocate_array(log.len(), 0u8)?;
     copy.copy_from_slice(log);
+    Ok(span(offset, copy))
+}
+
+/// A copy of the firmware's Devicetree blob in memory the kernel keeps, since
+/// firmware does not always place it where the kernel would not reuse it.
+fn copy_devicetree(firmware: &Firmware, offset: u64) -> Result<Span, Status> {
+    let Some(blob) = firmware.devicetree() else {
+        return Ok(Span::default());
+    };
+    let copy = firmware.allocate_array(blob.len(), 0u8)?;
+    copy.copy_from_slice(blob);
     Ok(span(offset, copy))
 }
 
