@@ -538,14 +538,15 @@ fn amd_units_list_their_device_ranges_once() {
     assert_eq!(units.len(), 2);
     assert_eq!((units[0].base, units[0].kind), (0xfeb8_0000, 0x11));
     let devices = |unit: &AmdUnit<'_>| {
-        let (mut ranges, mut io_apics) = (Vec::new(), Vec::new());
+        let (mut ranges, mut aliases, mut io_apics) = (Vec::new(), Vec::new(), Vec::new());
         unit.devices(
             |first, last| ranges.push((first, last)),
+            |first, last, alias| aliases.push((first, last, alias)),
             |id, source| io_apics.push((id, source)),
         );
-        (ranges, io_apics)
+        (ranges, aliases, io_apics)
     };
-    let (ranges, io_apics) = devices(&units[0]);
+    let (ranges, aliases, io_apics) = devices(&units[0]);
     assert_eq!(
         ranges,
         [
@@ -557,8 +558,9 @@ fn amd_units_list_their_device_ranges_once() {
             (0x200, 0x20f)
         ]
     );
+    assert_eq!(aliases, [(0x08, 0x08, 0x20), (0x200, 0x20f, 0x30)]);
     assert_eq!(io_apics, [(0, 0xa0)]);
-    assert_eq!(devices(&units[1]), (Vec::new(), Vec::new()));
+    assert_eq!(devices(&units[1]), (Vec::new(), Vec::new(), Vec::new()));
     assert_eq!(
         amd_remapping(&machine(2, standard_madt()), RSDP, |_| {}),
         Ok(false)
@@ -612,7 +614,11 @@ fn amd_units_skip_named_devices_and_unknown_blocks() {
         .iter()
         .map(|unit| {
             let mut ranges = Vec::new();
-            unit.devices(|first, last| ranges.push((first, last)), |_, _| {});
+            unit.devices(
+                |first, last| ranges.push((first, last)),
+                |_, _, _| {},
+                |_, _| {},
+            );
             ranges
         })
         .collect();

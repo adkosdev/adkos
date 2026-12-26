@@ -5,6 +5,7 @@
 //! Miri
 
 use alloc::vec::Vec;
+use core::ops::RangeInclusive;
 
 use adkos_acpi::{AmdUnit, PhysicalMemory, RemappingUnit, ScopeKind};
 use adkos_bootinfo::{MemoryKind, MemoryRegion, covers};
@@ -19,10 +20,12 @@ use crate::iommu::{self, Remapper, Serves, Unit, bridge};
 /// QEMU's AMD IOMMU logs page faults with the address left at zero.
 const QEMU_AMD_FAULT_ADDRESS: u64 = 0;
 
-/// One IOMMU unit and the I/O APICs whose interrupts it remaps.
+/// One IOMMU unit, the I/O APICs whose interrupts it remaps and the devices whose DMA the
+/// firmware says carries another device's requester ID.
 pub struct Engine {
     kind: Kind,
     io_apics: Vec<(u8, u16)>,
+    aliases: Vec<(RangeInclusive<u16>, u16)>,
 }
 
 enum Kind {
@@ -61,16 +64,19 @@ impl DeviceIsolation for Engine {
         }
     }
 
-    /// AMD-Vi takes no alias: its firmware's alias entries only widen a
-    /// unit's scope (`docs/debt.md`).
-    fn takes_aliases(&self) -> bool {
-        matches!(self.kind, Kind::Intel(_))
+    /// Only the IVRS table of AMD-Vi lists aliases.
+    fn firmware_aliases(&self, source: u16) -> Vec<u16> {
+        self.aliases
+            .iter()
+            .filter(|(devices, _)| devices.contains(&source))
+            .map(|&(_, alias)| alias)
+            .collect()
     }
 
     fn alias(&mut self, unit: &mut Unit, source: u16, alias: u16) -> Result<(), Error> {
         match &mut self.kind {
             Kind::Intel(iommu) => iommu.alias(unit, source, alias),
-            Kind::Amd(_) => Err(Error::Unsupported),
+            Kind::Amd(iommu) => iommu.alias(unit, source, alias),
         }
     }
 
@@ -163,9 +169,10 @@ pub fn start_iommus(
 /// Starts an AMD-Vi unit: the one the loader left running is taken over with the tables it built
 /// in kernel memory; any other gets new tables.
 fn start_amd_vi(scope: &AmdUnit<'_>, memory: &[MemoryRegion]) -> bool {
-    let (mut ranges, mut io_apics) = (Vec::new(), Vec::new());
+    let (mut ranges, mut aliases, mut io_apics) = (Vec::new(), Vec::new(), Vec::new());
     scope.devices(
         |first, last| ranges.push(first..=last),
+        |first, last, alias| aliases.push((first..=last, alias)),
         |id, source| io_apics.push((id, source)),
     );
     let serves = Serves {
@@ -186,7 +193,12 @@ fn start_amd_vi(scope: &AmdUnit<'_>, memory: &[MemoryRegion]) -> bool {
         let found_translating = amd::translating(unit);
         let iommu = AmdIommu::adopt(unit, kept).or_else(|| AmdIommu::new(unit).ok())?;
         let kind = Kind::Amd(iommu);
-        Some((Engine { kind, io_apics }, found_translating))
+        let engine = Engine {
+            kind,
+            io_apics,
+            aliases,
+        };
+        Some((engine, found_translating))
     })
     .is_ok()
 }
@@ -205,7 +217,12 @@ fn start_vtd(scope: &RemappingUnit<'_>, memory: &[MemoryRegion]) -> bool {
         let iommu = Iommu::new(unit).ok().filter(|iommu| iommu.span() <= size)?;
         let found_translating = iommu.found_translating();
         let kind = Kind::Intel(iommu);
-        Some((Engine { kind, io_apics }, found_translating))
+        let engine = Engine {
+            kind,
+            io_apics,
+            aliases: Vec::new(),
+        };
+        Some((engine, found_translating))
     });
     let Err(serves) = started else {
         if !complete {
