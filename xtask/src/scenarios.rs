@@ -3748,13 +3748,13 @@ fn summarizes_this_boot(report: &str) -> bool {
 /// Whether the `cpu` proof saw no register change and, on a CPU with IBPB, as
 /// a virtual one has only on some hosts, IBPB after every switch.
 fn cleared_at_every_switch(cpu: &str) -> bool {
-    let counts = cpu
+    let counts: Option<(u64, u64)> = cpu
         .split_once("IBPB after ")
         .and_then(|(_, rest)| rest.split_once(" switches,")?.0.split_once(" of "))
         .and_then(|(cleared, count)| Some((cleared.parse().ok()?, count.parse().ok()?)));
     cpu.starts_with("read: ")
         && match counts {
-            Some((cleared, count)) => count > 0_u64 && cleared >= count,
+            Some((cleared, count)) => count > 0 && cleared >= count,
             None => cpu.ends_with("CPU without IBPB, leaks not tested"),
         }
 }
