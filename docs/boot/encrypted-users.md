@@ -463,7 +463,7 @@ user locked. Secrets never go on the command line: after
 `unlock`, `password` or `recover` the shell asks for the password, the old
 one or the recovery key, and every new password is asked for twice and
 refused when the two differ. Nothing typed at these prompts is echoed, and a
-`do` on a user is echoed only up to its action, so a password typed after it,
+line on a user is echoed only up to its action, so a password typed after it,
 or in its place, by mistake is not shown. `create` takes the owner's proof
 and nothing else: `users` makes the account with no password and no key,
 only a `pending` record that wraps a throwaway key under a one-use code
@@ -500,7 +500,7 @@ answers the first boot's questions (a weak password is refused, then the
 first user is created with a strong one), expects an encrypted format and
 `users ok tpm=yes`, stores a note,
 locks, fails with a wrong password, unlocks, reads the note back, checks that
-the shell cannot read `/file/users`, hits the attempt limit, changes the
+the shell cannot read `/users`, hits the attempt limit, changes the
 password and unlocks with the new one, and checks that neither the note, the
 file system magic, the names, the passwords nor the disk recovery code reach
 the disk, nor the passwords the console, in clear text. It then boots the

@@ -11,7 +11,7 @@ use adkos_protocols::block::SECTOR;
 use adkos_protocols::install::{
     DisksRequest, DisksResponse, Failure, InstallRequest, InstallResponse, Mode, Request,
 };
-use adkos_shell::{Install, InstallMode, disk_record, machine_problem};
+use adkos_shell::disk::{Install, InstallMode, disk_record, machine_problem};
 use adkos_wire::{Text, Wire};
 
 use crate::prompt::Console;

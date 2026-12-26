@@ -160,7 +160,7 @@ Asked to install on a disk, it:
 
 1. checks the machine as the kernel's `sys/machine` describes it: a TPM
    2.0, and in `strict` and `unproven-tpm` modes an IOMMU that remaps
-   interrupts, while `--no-iommu` is refused on a machine that has an
+   interrupts, while `mode=no-iommu` is refused on a machine that has an
    IOMMU; otherwise it
    stops and says how to turn them on (the screens come with the rest of
    item 10);
@@ -199,7 +199,7 @@ now, or is a chip of its own, which `strict` refuses
 `unproven-tpm` keeps every rule of `strict` but that proof, so a device on
 the TPM's bus when the disk is first sealed could read its secret. Both
 are always shown as not fully secure: the shell warns before the confirmation
-of `install disk <name> --no-iommu` or `--unproven-tpm`, and the kernel
+of `install disk <name> mode=no-iommu` or `mode=unproven-tpm`, and the kernel
 on every boot. `no-iommu` also takes such a TPM. Both still seal the disk
 to the TPM and say what is unproven, giving what security the machine
 allows. Test mode is a boot option for diagnosis rather than a way to

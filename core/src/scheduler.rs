@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use adkos_kernel::Work;
 
 use crate::arch::layout::{STACKS_END, STACKS_START};
-use crate::arch::{self, Arch, Context, Cpu, MAX_CPUS, PAGE, Paging, Timer};
+use crate::arch::{self, Arch, Context, Cpu, InterruptController, MAX_CPUS, PAGE, Paging, Timer};
 use crate::sync::SpinLock;
 
 /// How far the stacks may slide: half their range.
@@ -281,7 +281,7 @@ pub fn kick_halted() {
 /// Interrupts one halted CPU other than this one.
 fn kick_other() {
     if let Some(cpu) = halted::claim_other(&HALTED, Arch::cpu()) {
-        arch::kick(cpu);
+        Arch::wake_cpu(cpu);
     }
 }
 

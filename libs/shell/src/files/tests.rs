@@ -5,7 +5,7 @@ use std::vec::Vec;
 
 use crate::records::Form;
 
-use super::{Action, MAX_PATH, Place, Refused, Request, ask, old_form, request};
+use super::{Action, MAX_PATH, Place, Refused, Request, request};
 use crate::grammar::{Compare, Filter, Line, Verb};
 
 fn place(path: &str) -> Place {
@@ -142,14 +142,7 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
         "ls proc",
         "get sys mem",
         "ls disk",
-        "ls /file",
-        "ls /file/notes",
-        "rm /file/notes",
-        "set /file/a.txt",
         "ls net",
-        "ls /proc",
-        "get /sys/mem free",
-        "help /dev",
         "run /bin/hello",
         "watch a.txt",
         "notes",
@@ -159,8 +152,15 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
     ] {
         assert_eq!(asked(line, "/"), None, "{line}");
     }
-    assert!(asked("ls /files", "/").is_some());
-    assert!(asked("ls /filex/a", "/").is_some());
+}
+
+#[test]
+fn a_kinds_word_below_a_path_is_a_file_like_any_other() {
+    for word in ["proc", "sys", "dev", "net", "user", "file"] {
+        let path = std::format!("/{word}/mem");
+        let line = std::format!("get {path}");
+        assert_eq!(ran(&line, "/srv").at, place(&path), "{line}");
+    }
 }
 
 #[test]
@@ -262,80 +262,6 @@ fn places_are_equal_when_their_paths_are() {
     assert_ne!(place("/a"), place("/b"));
     assert_ne!(place("/a"), place("/a/b"));
     assert_eq!(place("/ab/cd").join("..").unwrap(), place("/ab"));
-}
-
-#[test]
-fn the_first_spelling_gets_the_line_to_type_instead() {
-    for (line, instead) in [
-        ("ls /file", "ls /"),
-        ("ls /file/notes", "ls /notes"),
-        ("get /file/notes/a.txt", "get /notes/a.txt"),
-        ("rm /file/notes", "rm /notes"),
-        ("new /file/more dir", "new /more kind=dir"),
-        ("new /file/a.txt", "new /a.txt"),
-        ("mv /file/a /file/b/c", "mv /a /b/c"),
-        (
-            "set /file/notes/a.txt hola adkos",
-            "set /notes/a.txt text=\"hola adkos\"",
-        ),
-        (
-            "  set   /file/a.txt two  spaces",
-            "set /a.txt text=\"two  spaces\"",
-        ),
-        ("set /file/a.txt  lead", "set /a.txt text=\" lead\""),
-        ("set /file/a.txt", "set /a.txt text=\"\""),
-    ] {
-        let written = old_form(line).map(|new| new.to_string());
-        assert_eq!(written.as_deref(), Some(instead), "{line}");
-        assert!(Line::parse(instead).is_ok(), "{instead}");
-    }
-    for line in [
-        "ls /files",
-        "ls notes",
-        "ls /file/a b",
-        "new /file/a file",
-        "mv /file/a /b",
-        "mv /file/a",
-        "set /file/a.txt \"quoted\"",
-        "cp /file/a /file/b",
-        "ls",
-        "",
-    ] {
-        assert_eq!(old_form(line), None, "{line}");
-    }
-    assert_eq!(
-        old_form("set /file/a.txt \u{1b}[2J").map(|new| new.to_string()),
-        Some(String::from("set /a.txt text=\"\\u{1b}[2J\""))
-    );
-}
-
-#[test]
-fn a_line_on_a_file_the_grammar_refuses_never_reaches_the_first_spelling() {
-    let filters = " | first 1".repeat(crate::grammar::MAX_FILTERS + 1);
-    for line in [
-        std::format!("ls notes{filters}"),
-        String::from("ls | bogus"),
-        String::from("get \"open"),
-        String::from("rm a b c d"),
-        String::from("set a.txt text=\"x"),
-        String::from("cd a|b"),
-    ] {
-        let asked = ask(&line, &Place::root()).map(|asked| asked.map(|request| request.action));
-        assert!(
-            matches!(asked, Some(Err(Refused::Grammar(_) | Refused::Extra(_)))),
-            "{line}: {asked:?}"
-        );
-    }
-    for line in [
-        "ls /file | bogus",
-        "ls disk | bogus",
-        "ls process | bogus",
-        "run hello",
-        "check sys",
-        "frob a",
-    ] {
-        assert!(ask(line, &Place::root()).is_none(), "{line}");
-    }
 }
 
 #[test]

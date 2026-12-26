@@ -156,16 +156,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "no first item: the list is empty",
     ),
     (
-        "libs/shell/src/lib.rs",
-        "field.is_none_or(|kind| kind == \"dir\")",
-        "new without a kind makes a directory",
-    ),
-    (
-        "libs/shell/src/lib.rs",
-        "(Some(\"desc\"), None) => true",
-        "the word desc, with nothing after it, asks for a descending sort",
-    ),
-    (
         "libs/fs/src/lib.rs",
         "None => true",
         "an unsealed volume has no seal to check; mount_sealed is the path that needs one",

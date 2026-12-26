@@ -117,6 +117,10 @@ fn only_the_verb_the_name_and_a_known_word_are_shown() {
         ("rm user", "rm user"),
         ("rm user a\u{1b}b", "rm user"),
         ("unlock usr ana hunter2", "unlock usr ana"),
+        ("unlock ana hunter2", "unlock"),
+        ("lock proc hunter2", "lock"),
+        ("set uesr ana password hunter2", "set"),
+        ("new uesr ana recovery hunter2", "new"),
     ] {
         assert!(is_on_a_user(line));
         assert_eq!(shown(line), echo, "{line}");
@@ -126,6 +130,10 @@ fn only_the_verb_the_name_and_a_known_word_are_shown() {
         "set useful.txt text=a",
         "rm us/a",
         "get usb",
+        "set /notes ana password",
+        "set net password",
+        "set notes text=password",
+        "get notes password",
     ] {
         assert!(!is_on_a_user(line), "{line}");
     }
