@@ -80,13 +80,13 @@ macro_rules! clear_flags {
 }
 pub(super) use clear_flags;
 
-/// Clears the flags. Then, on entry from user mode, when the interrupt frame whose code segment
-/// sits `$cs` bytes above `rsp` came from there, runs what `ENTRY_WORK` asks
-/// for: the kernel value of `IA32_SPEC_CTRL` before the first indirect
-/// branch, IBPB before the first return, and the branch history clear. The
-/// LFENCE keeps a mispredicted user mode check from running ahead without
-/// them. Keeps every register and changes only the flags. The
-/// `global_asm!` that uses it passes `entry` and `kernel_spec`.
+/// Clears the flags. Then, when the interrupt frame whose code segment sits `$cs` bytes
+/// above `rsp` came from user mode, runs what `ENTRY_WORK` asks for: the
+/// kernel value of `IA32_SPEC_CTRL` before the first indirect branch, IBPB
+/// before the first return, and the branch history clear. The LFENCE keeps a
+/// mispredicted user mode check from running ahead without them. Keeps every
+/// register and changes only the flags. The `global_asm!` that uses it passes
+/// `entry` and `kernel_spec`.
 macro_rules! entry_barrier {
     ($cs:literal) => {
         concat!(
