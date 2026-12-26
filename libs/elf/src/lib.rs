@@ -48,10 +48,23 @@ const TAG_REL: u64 = 17;
 const TAG_TEXT_RELOCATIONS: u64 = 22;
 const TAG_PLT_RELOCATIONS: u64 = 23;
 const TAG_RELR: u64 = 36;
+/// `DT_ANDROID_REL`, `DT_ANDROID_RELA` and `DT_ANDROID_RELR`: packed
+/// relocations some `AArch64` linkers write (`--pack-dyn-relocs`).
+const TAG_ANDROID_REL: u64 = 0x6000_000f;
+const TAG_ANDROID_RELA: u64 = 0x6000_0011;
+const TAG_ANDROID_RELR: u64 = 0x6fff_e000;
 /// Tags of relocations the loaders do not apply: `DT_REL`, `DT_TEXTREL`,
-/// `DT_JMPREL` and `DT_RELR`. An image that has any is refused rather than
-/// loaded with those addresses left unrelocated.
-const TAGS_NOT_APPLIED: [u64; 4] = [TAG_REL, TAG_TEXT_RELOCATIONS, TAG_PLT_RELOCATIONS, TAG_RELR];
+/// `DT_JMPREL`, `DT_RELR` and the packed Android forms. An image that has
+/// any is refused rather than loaded with those addresses left unrelocated.
+const TAGS_NOT_APPLIED: [u64; 7] = [
+    TAG_REL,
+    TAG_TEXT_RELOCATIONS,
+    TAG_PLT_RELOCATIONS,
+    TAG_RELR,
+    TAG_ANDROID_REL,
+    TAG_ANDROID_RELA,
+    TAG_ANDROID_RELR,
+];
 /// `DT_FLAGS`, whose [`FLAG_TEXT_RELOCATIONS`] bit also asks for relocations of code.
 const TAG_FLAGS: u64 = 30;
 /// `DF_TEXTREL` in `DT_FLAGS`: relocations write into code.
@@ -67,6 +80,7 @@ const FLAG_WRITE: u32 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Machine {
     X86_64 = 62,
+    Aarch64 = 183,
 }
 
 /// A 4 KiB page; the `None` arm is never taken.
@@ -76,20 +90,24 @@ const FOUR_KIB: NonZeroU64 = match NonZeroU64::new(0x1000) {
 };
 
 impl Machine {
-    /// The size of the pages the loaders map an image with on this machine.
+    /// The size of the pages the loaders map an image with on this machine:
+    /// 4 KiB on both, so on `AArch64` the loaders use the 4 KiB granule, and each
+    /// loader asserts at build time that its page is this size.
     #[must_use]
     pub const fn page_size(self) -> NonZeroU64 {
         match self {
-            Self::X86_64 => FOUR_KIB,
+            Self::X86_64 | Self::Aarch64 => FOUR_KIB,
         }
     }
 
     /// The type of the one relocation the loaders apply: the image's base
-    /// plus the addend, `R_X86_64_RELATIVE` on x86-64.
+    /// plus the addend, `R_X86_64_RELATIVE` on x86-64 and
+    /// `R_AARCH64_RELATIVE` on `AArch64`.
     #[must_use]
     pub const fn relative_relocation(self) -> u64 {
         match self {
             Self::X86_64 => 8,
+            Self::Aarch64 => 1027,
         }
     }
 }
@@ -290,12 +308,13 @@ impl<'a> Executable<'a> {
                 .all(|entry| {
                     u64_at(entry, 8) == Ok(self.machine.relative_relocation())
                         && u64_at(entry, 0).is_ok_and(|target| {
-                            writable.iter().flatten().any(|segment| {
-                                segment.contains(target)
-                                    && target
-                                        .checked_add(8)
-                                        .is_some_and(|end| end <= segment.end())
-                            })
+                            target.is_multiple_of(8)
+                                && writable.iter().flatten().any(|segment| {
+                                    segment.contains(target)
+                                        && target
+                                            .checked_add(8)
+                                            .is_some_and(|end| end <= segment.end())
+                                })
                         })
                 });
         if valid {
