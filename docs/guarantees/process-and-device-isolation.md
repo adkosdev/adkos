@@ -148,6 +148,12 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/topology/tests.rs::a_function_without_acs_beside_an_upstream_port_reaches_what_is_below_it`,
   `kernel/src/topology/tests.rs::only_one_device_of_a_group_is_alone`,
   `kernel/src/topology/tests.rs::requests_through_bridges_take_the_ids_linux_would_alias`.
+- A device whose DMA can carry another requester ID, a bridge's or on AMD-Vi
+  one the IVRS table lists, has that ID in its own domain, and no other
+  device gets a domain under it:
+  `libs/iommu/src/tests.rs::bridge_aliases_share_the_device_domain_and_are_cleared_with_it`,
+  `libs/iommu/src/amd/tests.rs::aliases_share_the_device_domain_and_are_cleared_with_it`,
+  `libs/acpi/src/tests.rs::amd_units_list_their_device_ranges_once`.
 - A device behind a port that poses as a PCI bridge takes no DMA from a
   device behind another root port, and splits no group and drops no alias of
   devices that are not behind it:

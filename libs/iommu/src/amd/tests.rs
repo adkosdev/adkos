@@ -616,3 +616,35 @@ fn only_whole_frames_a_page_entry_can_name_are_mapped() {
         );
     }
 }
+
+#[test]
+fn aliases_share_the_device_domain_and_are_cleared_with_it() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let (card, alias, bridge, other) = (0x0308, 0x0300, 0x0010, 0x0310);
+    assert_eq!(iommu.alias(&mut fake, card, alias), Err(Error::Unsupported));
+    iommu.attach(&mut fake, card).unwrap();
+    assert_eq!(fake.translate(alias, 0x8000), None);
+    for requester in [alias, alias, bridge, card] {
+        iommu.alias(&mut fake, card, requester).unwrap();
+    }
+    iommu.map(&mut fake, card, 0x8000, 0x9000, 1).unwrap();
+    for requester in [card, alias, bridge] {
+        assert_eq!(fake.translate(requester, 0x8000), Some(0x9000));
+    }
+    assert_eq!(iommu.attach(&mut fake, alias), Err(Error::Shared));
+    iommu.attach(&mut fake, other).unwrap();
+    assert_eq!(iommu.alias(&mut fake, other, bridge), Err(Error::Shared));
+    assert_eq!(iommu.alias(&mut fake, other, card), Err(Error::Shared));
+    fake.stuck = true;
+    assert_eq!(iommu.clear(&mut fake, card), Err(Error::Timeout));
+    fake.stuck = false;
+    fake.write(COMMAND_TAIL, iommu.command_tail, true);
+    iommu.clear(&mut fake, card).unwrap();
+    for requester in [card, alias, bridge] {
+        assert_eq!(fake.translate(requester, 0x8000), None);
+    }
+    iommu.map(&mut fake, card, 0x8000, 0x9000, 1).unwrap();
+    assert_eq!(fake.translate(bridge, 0x8000), Some(0x9000));
+}

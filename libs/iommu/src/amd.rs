@@ -50,6 +50,8 @@ struct Domain {
     source: u16,
     id: u16,
     table: u64,
+    /// The other requester IDs `source`'s DMA may carry.
+    aliases: Vec<u16>,
 }
 
 #[derive(Debug)]
@@ -279,11 +281,52 @@ impl AmdIommu {
         if self.domains.iter().any(|domain| domain.source == source) {
             return Ok(());
         }
+        if self.claimed(source) {
+            return Err(Error::Shared);
+        }
         let id =
             u16::try_from(self.domains.len().saturating_add(1)).map_err(|_| Error::NoDomains)?;
         let table = hardware.allocate().ok_or(Error::NoMemory)?;
-        self.domains.push(Domain { source, id, table });
+        self.domains.push(Domain {
+            source,
+            id,
+            table,
+            aliases: Vec::new(),
+        });
         self.point(hardware, source, id, table)
+    }
+
+    /// Points `alias`, another requester ID `source`'s DMA may carry, at `source`'s domain.
+    pub fn alias(
+        &mut self,
+        hardware: &mut impl Hardware,
+        source: u16,
+        alias: u16,
+    ) -> Result<(), Error> {
+        let claimed = self.claimed(alias);
+        let domain = self.domain(source).ok_or(Error::Unsupported)?;
+        if alias == source || domain.aliases.contains(&alias) {
+            return Ok(());
+        }
+        if claimed {
+            return Err(Error::Shared);
+        }
+        domain.aliases.push(alias);
+        let (id, table) = (domain.id, domain.table);
+        self.point(hardware, alias, id, table)
+    }
+
+    /// Whether `requester` already leads to a domain.
+    fn claimed(&self, requester: u16) -> bool {
+        self.domains
+            .iter()
+            .any(|domain| domain.source == requester || domain.aliases.contains(&requester))
+    }
+
+    fn domain(&mut self, source: u16) -> Option<&mut Domain> {
+        self.domains
+            .iter_mut()
+            .find(|domain| domain.source == source)
     }
 
     /// Points `source`'s device table entry at `table`, in domain `id`. The domain word is written
@@ -335,11 +378,7 @@ impl AmdIommu {
         physical: u64,
         pages: u64,
     ) -> Result<(), Error> {
-        let domain = self
-            .domains
-            .iter()
-            .find(|domain| domain.source == source)
-            .ok_or(Error::Unsupported)?;
+        let domain = self.domain(source).ok_or(Error::Unsupported)?;
         let (table, id) = (domain.table, domain.id);
         let bytes = pages.checked_mul(PAGE).ok_or(Error::Unsupported)?;
         if address.checked_add(bytes).is_none_or(|end| end > LIMIT)
@@ -372,17 +411,16 @@ impl AmdIommu {
     }
 
     pub fn clear(&mut self, hardware: &mut impl Hardware, source: u16) -> Result<(), Error> {
-        let Some(domain) = self
-            .domains
-            .iter_mut()
-            .find(|domain| domain.source == source)
-        else {
+        let Some(domain) = self.domain(source) else {
             return Ok(());
         };
         let fresh = hardware.allocate().ok_or(Error::NoMemory)?;
         let (old, id) = (domain.table, domain.id);
         domain.table = fresh;
-        self.point(hardware, source, id, fresh)?;
+        let requesters: Vec<u16> = [source].iter().chain(&domain.aliases).copied().collect();
+        requesters
+            .into_iter()
+            .try_for_each(|requester| self.point(hardware, requester, id, fresh))?;
         release(hardware, old, 3);
         Ok(())
     }

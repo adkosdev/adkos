@@ -441,16 +441,13 @@ pub trait DeviceIsolation {
         pages: u64,
     ) -> Result<(), Self::Error>;
 
-    /// Whether the kernel must give [`DeviceIsolation::alias`] the requester
-    /// IDs the bridges above a device use for its DMA. When it is false, no
-    /// bridge's ID is pointed at a device's domain: DMA that carries one
-    /// reaches what the domain of the device with that ID reaches, if any.
-    fn takes_aliases(&self) -> bool;
+    /// The requester IDs that the firmware's tables say `source`'s DMA may
+    /// carry, beside its own and those of the bridges above it.
+    fn firmware_aliases(&self, source: u16) -> Vec<u16>;
 
-    /// Points `alias`, a requester ID bridges give to `source`'s DMA, at
+    /// Points `alias`, another requester ID `source`'s DMA may carry, at
     /// `source`'s domain; `Ok` if it already is. Refused if `source` has no
-    /// domain, if another device's domain holds `alias`, or where
-    /// [`DeviceIsolation::takes_aliases`] is false.
+    /// domain or if another device's domain holds `alias`.
     fn alias(&mut self, unit: &mut Unit, source: u16, alias: u16) -> Result<(), Self::Error>;
 
     /// Points `source`, and its aliases, at a fresh empty table, so that its

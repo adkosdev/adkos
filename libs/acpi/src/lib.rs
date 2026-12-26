@@ -356,9 +356,15 @@ pub struct AmdUnit<'a> {
 }
 
 impl AmdUnit<'_> {
-    /// Calls `range` with each range of device IDs the unit translates, and
+    /// Calls `range` with each range of device IDs the unit translates,
+    /// `alias` with each range whose DMA carries the ID given last, and
     /// `io_apic` with the ID and source of each I/O APIC it lists.
-    pub fn devices(&self, mut range: impl FnMut(u16, u16), mut io_apic: impl FnMut(u8, u16)) {
+    pub fn devices(
+        &self,
+        mut range: impl FnMut(u16, u16),
+        mut alias: impl FnMut(u16, u16, u16),
+        mut io_apic: impl FnMut(u8, u16),
+    ) {
         let mut bytes = self.entries;
         let mut start = None;
         while let [kind, low, high, ..] = *bytes {
@@ -370,21 +376,27 @@ impl AmdUnit<'_> {
             match (kind, entry) {
                 (1, _) => range(0, u16::MAX),
                 (2 | 0x46, _) => range(device, device),
-                (3 | 0x47, _) => start = Some(device),
+                (3 | 0x47, _) => start = Some((device, None)),
                 (4, _) => {
-                    if let Some(first) = start.take().filter(|&first| first <= device) {
+                    if let Some((first, carried)) = start.take()
+                        && first <= device
+                    {
                         range(first, device);
+                        if let Some(carried) = carried {
+                            alias(first, device, carried);
+                        }
                     }
                 }
                 (0x42, [_, _, _, _, _, low, high, ..]) => {
                     range(device, device);
-                    let alias = le::u16([*low, *high]);
-                    range(alias, alias);
+                    let carried = le::u16([*low, *high]);
+                    range(carried, carried);
+                    alias(device, device, carried);
                 }
                 (0x43, [_, _, _, _, _, low, high, ..]) => {
-                    start = Some(device);
-                    let alias = le::u16([*low, *high]);
-                    range(alias, alias);
+                    let carried = le::u16([*low, *high]);
+                    range(carried, carried);
+                    start = Some((device, Some(carried)));
                 }
                 (0x48, [_, _, _, _, id, low, high, SPECIAL_IO_APIC, ..]) => {
                     io_apic(*id, le::u16([*low, *high]));
