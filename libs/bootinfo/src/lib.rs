@@ -880,7 +880,8 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
     true
 }
 
-/// Whether any of `ranges` shares a byte with `wanted`.
+/// Whether any of `ranges` shares a byte with `wanted`; an empty range inside
+/// the other counts as one that does.
 pub fn overlaps(mut ranges: impl Iterator<Item = Range<u64>>, wanted: &Range<u64>) -> bool {
     ranges.any(|range| range.start < wanted.end && wanted.start < range.end)
 }
