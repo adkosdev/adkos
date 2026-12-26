@@ -78,7 +78,9 @@ pub fn boot(esp: &Path) -> Result<Run> {
     let image = esp_image(esp)?;
     let mut machine = Machine(
         Command::new("qemu-system-aarch64")
-            .args(["-machine", "virt", "-cpu", "max", "-m", "1G"])
+            // A named core, not `max`: `max` changes with each QEMU release,
+            // and edk2 2025.11 hangs on it before its first boot option.
+            .args(["-machine", "virt", "-cpu", "neoverse-n2", "-m", "1G"])
             .args(["-nodefaults", "-no-reboot", "-display", "none"])
             .args(["-monitor", "none", "-serial", "stdio"])
             .args(["-semihosting-config", "enable=on,target=native"])
