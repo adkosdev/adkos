@@ -72,7 +72,15 @@ pub(super) use exit_barrier;
 
 /// Clears the flags a program may have chosen: with its direction flag the
 /// kernel's copies would run backwards, and its alignment flag turns SMAP
-/// off. Then, on entry from user mode, when the interrupt frame whose code segment
+/// off. It needs a stack.
+macro_rules! clear_flags {
+    () => {
+        "push 2\npopfq\n"
+    };
+}
+pub(super) use clear_flags;
+
+/// Clears the flags. Then, on entry from user mode, when the interrupt frame whose code segment
 /// sits `$cs` bytes above `rsp` came from there, runs what `ENTRY_WORK` asks
 /// for: the kernel value of `IA32_SPEC_CTRL` before the first indirect
 /// branch, IBPB before the first return, and the branch history clear. The
@@ -82,8 +90,7 @@ pub(super) use exit_barrier;
 macro_rules! entry_barrier {
     ($cs:literal) => {
         concat!(
-            "push 2\n",
-            "popfq\n",
+            super::speculation::clear_flags!(),
             "cmp byte ptr [rip + {entry}], 0\n",
             "je 8f\n",
             "test byte ptr [rsp + ",

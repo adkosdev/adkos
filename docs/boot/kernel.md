@@ -94,8 +94,8 @@ flags the stubs read on the way out, in their own page-aligned sections
 Exceptions, NMIs and machine checks among them, arrive on a fault stack of the
 CPU instead, because one can land on the first instruction of an entry, with
 the page tables and the stack of user mode still loaded. The stub loads the
-kernel's page tables first. An exception from user mode then leaves through the
-entry stack and ends its program; one from the kernel is reported and stops
+kernel's page tables first. An exception from user mode then moves to the
+kernel stack of its thread and ends its program; one from the kernel is reported and stops
 the CPU, so none returns and they can share the stack.
 
 ## Physical memory zones

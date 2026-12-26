@@ -100,7 +100,7 @@ global_asm!(
     "exception_stub 31, 0",
     "3:",
     super::trampoline::leave_fault_stack!(),
-    super::trampoline::enter_from_user!("24"),
+    super::speculation::clear_flags!(),
     super::speculation::barriers!(),
     "lfence",
     "mov rdi, rsp",

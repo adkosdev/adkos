@@ -80,8 +80,9 @@ static mut CPUS: [Cpu; MAX_CPUS] = [const {
 pub fn load(index: usize) {
     let cpu = super::element(&raw mut CPUS, index);
     let field = |offset: usize| cpu.addr().saturating_add(offset);
-    let fault_stack_top =
-        field(offset_of!(Cpu, fault_stack)).saturating_add(FAULT_STACK_SIZE - FAULT_HEADER);
+    let fault_stack_top = cpu
+        .wrapping_byte_add(offset_of!(Cpu, fault_stack) + FAULT_STACK_SIZE - FAULT_HEADER)
+        .cast::<u64>();
     let task_state = field(offset_of!(Cpu, task_state)) as u64;
     let entry_stack_top = super::trampoline::top(index);
     let low = TASK_STATE_LIMIT
@@ -90,9 +91,9 @@ pub fn load(index: usize) {
         | ((task_state >> 24) & 0xff) << 56;
     // SAFETY: only this CPU uses its entry, and the descriptors written here describe static memory that lives forever.
     unsafe {
+        fault_stack_top.write(entry_stack_top);
         let cpu = &mut *cpu;
-        cpu.task_state.interrupt_stacks[FAULT_SLOT] = fault_stack_top as u64;
-        (fault_stack_top as *mut u64).write(entry_stack_top);
+        cpu.task_state.interrupt_stacks[FAULT_SLOT] = fault_stack_top.addr() as u64;
         cpu.task_state.privilege_stacks[0] = entry_stack_top;
         cpu.table[3] = low;
         cpu.table[4] = task_state >> 32;
