@@ -23,6 +23,7 @@ mod release;
 mod slots;
 mod uefi;
 mod usb;
+#[cfg(target_arch = "x86_64")]
 mod x86_64;
 
 /// The architecture's own layer: page tables, randomness and the loader's
@@ -560,7 +561,7 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
         pages,
         room,
     } = layout(file)?;
-    let random = x86_64::random(firmware.random());
+    let random = arch::random(firmware.random());
     let slide = adkos_bootinfo::slide(random, room, KASLR_ALIGN);
     let image = firmware.allocate_kept(pages)?;
     image.fill(0);

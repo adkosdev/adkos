@@ -6,6 +6,7 @@ use adkos_acpi::PmTimer;
 use adkos_bootinfo::rate;
 use adkos_bytes::le;
 
+use crate::handoff::Access;
 use crate::uefi::{PAGE_SIZE, Status};
 
 /// Where the firmware finds the loader on x86-64: the removable-media path.
@@ -33,12 +34,19 @@ const PM_READS_SPARE: u64 = 100;
 
 pub type Table = [u64; 512];
 
-pub const PRESENT: u64 = 1;
-pub const WRITABLE: u64 = 1 << 1;
+const PRESENT: u64 = 1;
+const WRITABLE: u64 = 1 << 1;
 const HUGE: u64 = 1 << 7;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const TABLE_SIZE: u64 = 4096;
 pub const LARGE_PAGE: u64 = 1 << 21;
+
+/// The bits of a page entry that let the kernel reach a page as `access` says.
+const fn entry_flags(access: Access) -> u64 {
+    let writable = if access.write { WRITABLE } else { 0 };
+    let no_execute = if access.execute { 0 } else { NO_EXECUTE };
+    PRESENT | writable | no_execute
+}
 
 #[derive(Debug)]
 pub struct AddressSpace {
@@ -59,9 +67,9 @@ impl AddressSpace {
         &mut self,
         virtual_address: u64,
         physical: u64,
-        flags: u64,
+        access: Access,
     ) -> Result<(), Status> {
-        *self.leaf(virtual_address, 1)? = physical | flags | HUGE;
+        *self.leaf(virtual_address, 1)? = physical | entry_flags(access) | HUGE;
         Ok(())
     }
 
@@ -69,9 +77,9 @@ impl AddressSpace {
         &mut self,
         virtual_address: u64,
         physical: u64,
-        flags: u64,
+        access: Access,
     ) -> Result<(), Status> {
-        *self.leaf(virtual_address, 2)? = physical | flags | HUGE;
+        *self.leaf(virtual_address, 2)? = physical | entry_flags(access) | HUGE;
         Ok(())
     }
 
@@ -79,9 +87,9 @@ impl AddressSpace {
         &mut self,
         virtual_address: u64,
         physical: u64,
-        flags: u64,
+        access: Access,
     ) -> Result<(), Status> {
-        *self.leaf(virtual_address, 3)? = physical | flags;
+        *self.leaf(virtual_address, 3)? = physical | entry_flags(access);
         Ok(())
     }
 
@@ -261,7 +269,7 @@ pub fn physical_limit() -> u64 {
     1_u64.checked_shl(bits).unwrap_or(u64::MAX)
 }
 
-pub const NO_EXECUTE: u64 = 1 << 63;
+const NO_EXECUTE: u64 = 1 << 63;
 
 /// Turns on no-execute pages, which W^X needs; false if the CPU lacks them or the firmware hides
 /// them (Execute Disable turned off).
