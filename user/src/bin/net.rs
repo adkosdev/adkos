@@ -24,6 +24,7 @@ use adkos_user::{
     entropy,
     lane::{self, Bell, Lane},
     pause, protocol, receive, release, send,
+    transmit::{Outgoing, Transmitter},
     virtio::{DEVICE_WRITES, Device, Queue},
     wait_any, write, yield_now,
 };
@@ -96,6 +97,7 @@ struct Card {
     transmit: Queue,
     slots: Dma,
     outgoing: Dma,
+    transmitter: Transmitter,
     line: Option<u64>,
 }
 
@@ -111,6 +113,7 @@ impl Card {
                 transmit,
                 slots,
                 outgoing,
+                transmitter: Transmitter::default(),
                 line: interrupts.then_some(INTERRUPT),
             },
             mac,
@@ -154,29 +157,14 @@ impl Card {
     }
 
     fn send(&mut self, frame: &[u8]) -> Result<(), Error> {
-        let len = HEADER
-            .checked_add(frame.len())
-            .and_then(|len| u32::try_from(len).ok())
-            .ok_or(Error::BadAddress)?;
-        let address = self.outgoing.bus(0)?;
-        if !(self.outgoing.write(0, &[0; HEADER])
-            && self.outgoing.write(HEADER, frame)
-            && self.transmit.describe(0, address, len, 0))
-        {
-            return Err(Error::BadAddress);
-        }
-        self.transmit.offer(&mut self.device, 0)?;
-        let mut patience = Patience::new(LIMIT);
-        loop {
-            if self.transmit.take().is_some() {
-                return Ok(());
-            }
-            if patience.ran_out() {
-                break;
-            }
-            pause(self.line, PAUSE);
-        }
-        Err(Error::WouldBlock)
+        let mut outgoing = Sending {
+            device: &mut self.device,
+            queue: &mut self.transmit,
+            memory: &mut self.outgoing,
+            line: self.line,
+            patience: Patience::new(LIMIT),
+        };
+        self.transmitter.send(&mut outgoing, frame)
     }
 
     fn receive(&mut self, frame: &mut [u8; FRAME]) -> Result<Option<usize>, Error> {
@@ -191,6 +179,43 @@ impl Card {
         let read = self.slots.read_into(start, &mut frame[..len]);
         self.receive.offer(&mut self.device, slot)?;
         Ok(read.then_some(len))
+    }
+}
+
+/// The transmit queue and the memory its one frame leaves from, for one send,
+/// whose waits share its patience.
+struct Sending<'c> {
+    device: &'c mut Device,
+    queue: &'c mut Queue,
+    memory: &'c mut Dma,
+    line: Option<u64>,
+    patience: Patience,
+}
+
+impl Outgoing for Sending<'_> {
+    fn offer(&mut self, frame: &[u8]) -> Result<(), Error> {
+        let len = HEADER
+            .checked_add(frame.len())
+            .and_then(|len| u32::try_from(len).ok())
+            .ok_or(Error::BadAddress)?;
+        let address = self.memory.bus(0)?;
+        if !(self.memory.write(0, &[0; HEADER])
+            && self.memory.write(HEADER, frame)
+            && self.queue.describe(0, address, len, 0))
+        {
+            return Err(Error::BadAddress);
+        }
+        self.queue.offer(self.device, 0)
+    }
+
+    fn sent(&mut self) -> bool {
+        while self.queue.take().is_none() {
+            if self.patience.ran_out() {
+                return false;
+            }
+            pause(self.line, PAUSE);
+        }
+        true
     }
 }
 
