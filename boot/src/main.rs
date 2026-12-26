@@ -13,6 +13,8 @@ macro_rules! say {
     };
 }
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
 mod arena;
 mod clock;
 mod enrol;
@@ -27,11 +29,13 @@ mod usb;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 
+#[cfg(target_arch = "aarch64")]
+use aarch64 as arch;
 /// The architecture's own layer: page tables, randomness and the loader's
 /// path, for the architecture the loader is built for.
 #[cfg(target_arch = "x86_64")]
 use x86_64 as arch;
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!("the loader has no layer for this architecture");
 
 use core::fmt::{self, Write};

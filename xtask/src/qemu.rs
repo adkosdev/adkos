@@ -906,13 +906,13 @@ fn window() -> &'static str {
 /// Writes the FAT32 image of the directory `esp`, which the firmware boots
 /// from, and returns its path. Only blocks holding data are written, so the
 /// image takes little room on the host.
-fn esp_image(esp: &Path) -> Result<PathBuf> {
+pub fn esp_image(esp: &Path) -> Result<PathBuf> {
     let path = sibling(esp, "esp.img");
     crate::slots::write_sparse(&path, &crate::fat::image(esp, 0)?)?;
     Ok(path)
 }
 
-fn sibling(path: &Path, suffix: &str) -> PathBuf {
+pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".");
     name.push(suffix);

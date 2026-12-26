@@ -23,6 +23,11 @@ const UNSAFE_CRATES: &[&str] = &["boot", "core", "libs/adkos", "libs/heap", "use
 /// the syntax of `docs/guarantees.md`) that runs that code: a boot
 /// scenario, or a host test (Miri runs both that are named).
 const LEDGER: &[(&str, usize, &str)] = &[
+    (
+        "boot/src/aarch64.rs",
+        5,
+        "scenario boots_the_signed_loader_on_aarch64",
+    ),
     ("boot/src/arena.rs", 4, BOOTS),
     ("boot/src/handoff.rs", 1, BOOTS),
     (

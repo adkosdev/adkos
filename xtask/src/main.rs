@@ -46,6 +46,7 @@ mod outdated;
 mod ports;
 mod power_cuts;
 mod qemu;
+mod qemu_aarch64;
 mod raw_bytes;
 #[cfg(test)]
 mod registries;

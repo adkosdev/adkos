@@ -8,7 +8,9 @@ use adkos_bytes::le;
 
 use adkos_elf::Machine;
 
+use crate::iommu::Tables;
 use crate::paging::Access;
+use crate::uefi::Firmware;
 
 /// The machine whose kernels this loader runs.
 pub const MACHINE: Machine = Machine::X86_64;
@@ -138,9 +140,16 @@ pub fn counter() -> u64 {
     unsafe { core::arch::x86_64::_rdtsc() }
 }
 
+/// The counter's ticks per second and what they were counted against: the ACPI PM timer, or
+/// `None` when the firmware lists none or it gives no rate.
+pub fn counter_rate(firmware: &Firmware) -> Option<(u64, &'static str)> {
+    let timer = adkos_acpi::pm_timer(&Tables, firmware.acpi_rsdp()).ok()??;
+    Some((counter_hz_against_pm_timer(timer)?, "pm-timer"))
+}
+
 /// The counter's ticks per second, counted against the ACPI PM timer from readings taken in
 /// pairs ([`rate`]), or `None` when the timer does not move or gives no rate.
-pub fn counter_hz_against_pm_timer(timer: PmTimer) -> Option<u64> {
+fn counter_hz_against_pm_timer(timer: PmTimer) -> Option<u64> {
     let mask = if timer.wide {
         u64::from(u32::MAX)
     } else {

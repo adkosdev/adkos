@@ -41,6 +41,7 @@ pub const HOST_PACKAGES: &[&str] = &[
 ];
 pub const TARGET_PACKAGES: &[(&str, &str)] = &[
     (LOADER.package, LOADER.target),
+    (AARCH64_LOADER.package, AARCH64_LOADER.target),
     (KERNEL.package, KERNEL.target),
     ("adkos", KERNEL.target),
     (USER_PACKAGE, KERNEL.target),
@@ -96,6 +97,13 @@ const LOADER: Artifact = Artifact {
     destination: LOADER_PATH,
 };
 
+const AARCH64_LOADER: Artifact = Artifact {
+    package: "adkos-boot",
+    target: "aarch64-unknown-uefi",
+    file: "adkos-boot.efi",
+    destination: AARCH64_LOADER_PATH,
+};
+
 const KERNEL: Artifact = Artifact {
     package: "adkos-core",
     target: "x86_64-unknown-none",
@@ -105,6 +113,8 @@ const KERNEL: Artifact = Artifact {
 
 /// Where the firmware finds the loader on x86-64: the removable-media path.
 pub const LOADER_PATH: &str = "EFI/BOOT/BOOTX64.EFI";
+/// Where the firmware finds the loader on `AArch64`.
+pub const AARCH64_LOADER_PATH: &str = "EFI/BOOT/BOOTAA64.EFI";
 pub const KERNEL_PATH: &str = "adkos/kernel";
 pub const COMMAND_LINE_PATH: &str = "adkos/cmdline";
 pub const INITRD_PATH: &str = "adkos/initrd";
@@ -349,7 +359,8 @@ pub fn sign_release(
     message.extend_from_slice(&release);
     let kernel = fs::read(esp.join(KERNEL_PATH)).unwrap_or_default();
     let initrd = fs::read(esp.join(INITRD_PATH)).unwrap_or_default();
-    let loader = fs::read(esp.join(LOADER_PATH))?;
+    let loader =
+        fs::read(esp.join(LOADER_PATH)).or_else(|_| fs::read(esp.join(AARCH64_LOADER_PATH)))?;
     for bytes in [kernel, initrd, loader] {
         message.extend_from_slice(&adkos_sign::sha512(&bytes));
     }
@@ -420,6 +431,21 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
     )?;
     sign_images(&esp)?;
     Ok(esp)
+}
+
+/// Puts the `AArch64` loader in the place of the `x86_64` one in `esp`, and
+/// signs the release again over it.
+pub fn use_aarch64_loader(esp: &Path) -> Result {
+    let built = compile(
+        &mut cargo(),
+        &AARCH64_LOADER,
+        Profile::Debug,
+        &target_directory(),
+        &[],
+    )?;
+    fs::remove_file(esp.join(LOADER_PATH))?;
+    install(&built, &esp.join(AARCH64_LOADER_PATH))?;
+    sign_images(esp)
 }
 
 /// Builds the payload of a release into `payload`: the loader, the kernel,

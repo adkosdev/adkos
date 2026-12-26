@@ -51,6 +51,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         boots_after_an_interrupted_variable_write,
     ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
+    (
+        "boots_the_signed_loader_on_aarch64",
+        boots_the_signed_loader_on_aarch64,
+    ),
     ("boots_the_install_image", boots_the_install_image),
     ("boots_to_kernel_with_256_mib", |esp| {
         boots(
@@ -733,6 +737,33 @@ pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
     let _ = fs::remove_dir_all(copy.with_extension("tpm"));
     copy_tree(esp, &copy)?;
     Ok(copy)
+}
+
+/// The same signed loader, built for `AArch64`, starts on QEMU's `virt` board
+/// with edk2's firmware, reads the keys, checks the release's signature over
+/// itself, the kernel and the initrd, and then refuses the `x86_64` kernel
+/// as built for another machine: the chain of trust runs on `AArch64` up to
+/// the kernel, which has no `AArch64` build yet (ARQ-9).
+fn boots_the_signed_loader_on_aarch64(esp: &Path) -> Result {
+    if crate::qemu_aarch64::firmware().is_none() {
+        return skip("AAVMF, edk2's AArch64 firmware, is not installed");
+    }
+    build::use_aarch64_loader(esp)?;
+    let refused = "adkos-boot: error: invalid kernel image (WrongMachine)";
+    let console = crate::qemu_aarch64::boot_until(esp, refused)?;
+    for line in [
+        LOADING_KERNEL,
+        "adkos-boot: key list version=1 boot keys=1 program keys=1",
+    ] {
+        if !console.iter().any(|printed| printed.contains(line)) {
+            return Err(format!(
+                "no `{line}` before the kernel was refused:\n{}",
+                console.join("\n")
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 fn copy_tree(source: &Path, destination: &Path) -> Result {
