@@ -150,7 +150,10 @@ as for a [virtio disk](drivers.md#drivers-in-user-space);
 `uses_the_network_in_test_mode` runs the network checks below through one
 isolated by the IOMMU. `net` reads the MAC address from the device, posts 16
 receive buffers of 2 KiB and sends one frame at a time, each with the
-12-byte `virtio_net_hdr` of the modern transport; both queues are polled.
+12-byte `virtio_net_hdr` of the modern transport; both queues are polled. When
+the card does not send a frame within two seconds the send fails. The next
+send first waits, within its own two seconds, for the card to give the memory
+back, and fails without writing to it when it does not (`user/src/transmit.rs`).
 The transport and virtqueue code (`adkos_user::virtio`) is shared with
 `block`.
 
