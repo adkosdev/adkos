@@ -312,7 +312,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   and errors live in `libs/abi`, versioned.
   Denied calls, bad handles and expired handles are written to the audit log.
 - **Handle numbers.** A program starts with handles 0, 1, 2 and so on; no
-  other number is promised. Today the low 16 bits name a slot of the
+  other number is promised. Today the low 15 bits name a slot of the
   process's table and the next 16 count how many times it was emptied, so a
   handle closed, sent away or expired is refused (`BadHandle`) even when its
   slot holds another object, until that slot has been emptied 65,536 times.

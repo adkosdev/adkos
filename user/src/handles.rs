@@ -171,15 +171,19 @@ fn messages_stay_within_depth(own: &Own) -> bool {
 }
 
 /// Copies of a handle end in [`Error::NoMemory`], and closing one makes room
-/// for one.
+/// for one, which gets another number.
 fn handles_stay_within_a_limit(own: &Own) -> bool {
     let copy = || duplicate(own.memory, rights::WRITE);
     let full = Err(Error::NoMemory);
-    let copies: Vec<u64> = (0..MOST_TRIED).map_while(|_| copy().ok()).collect();
+    let mut copies: Vec<u64> = (0..MOST_TRIED).map_while(|_| copy().ok()).collect();
     let held = copy() == full;
-    let room = copies
-        .last()
-        .is_some_and(|&last| close(last) == Ok(0) && copy() == Ok(last) && copy() == full);
+    let room = copies.pop().is_some_and(|last| {
+        close(last) == Ok(0)
+            && copy().is_ok_and(|next| {
+                copies.push(next);
+                next != last && copy() == full
+            })
+    });
     copies.into_iter().for_each(release);
     held && room
 }

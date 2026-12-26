@@ -9,9 +9,9 @@ use crate::speculation::index_within;
 pub type Entry<T> = (T, Rights, u64);
 
 /// The bits of a handle that name its slot. A launch and a new channel give
-/// two handles in one word, so a handle fits in half of it: the slot in the
-/// low bits and its generation in the other sixteen.
-const SLOT_BITS: u32 = 16;
+/// two handles in one word, so a handle fits in 31 bits, and the pair stays
+/// below the error range: the slot in the low bits, then its generation.
+const SLOT_BITS: u32 = 15;
 const SLOT_MASK: u64 = MAX_HANDLES as u64 - 1;
 
 /// The most handles any process holds, whatever its quota.
@@ -300,7 +300,7 @@ mod tests {
         let entry = table.take(handle).unwrap();
         assert!(table.place(handle, entry));
         assert_eq!(table.entry(handle), Some(entry));
-        assert!(!table.place(1 << 32, entry));
+        assert!(!table.place(1 << 31, entry));
     }
 
     #[test]
@@ -311,7 +311,7 @@ mod tests {
         for _ in 0..u16::MAX {
             assert_eq!(table.close(handle), Ok(()));
             handle = table.insert(((), Rights::ALL, FOREVER)).unwrap();
-            assert!(handle != first && handle < 1 << 32);
+            assert!(handle != first && handle < 1 << 31);
         }
         assert_eq!(table.close(handle), Ok(()));
         assert_eq!(table.insert(((), Rights::ALL, FOREVER)), Some(first));
@@ -320,9 +320,9 @@ mod tests {
     #[test]
     fn a_quota_past_max_handles_gives_max_handles() {
         for quota in [MAX_HANDLES + 1, 10 * MAX_HANDLES, usize::MAX] {
-            assert_eq!(Table::<()>::new(quota).limit(), 65_536);
+            assert_eq!(Table::<()>::new(quota).limit(), 32_768);
         }
-        assert_eq!(Table::<()>::new(65_535).limit(), 65_535);
+        assert_eq!(Table::<()>::new(32_767).limit(), 32_767);
     }
 
     #[test]
