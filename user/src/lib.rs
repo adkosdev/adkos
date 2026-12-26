@@ -41,6 +41,7 @@ pub mod storage;
 pub mod terminal;
 pub mod tpm;
 pub mod tpm_chip;
+pub mod transmit;
 pub mod vectors;
 pub mod virtio;
 pub mod volume_desk;
