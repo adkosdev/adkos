@@ -3015,25 +3015,17 @@ fn level(system: &mut System, user: &mut User, id: u32, handle: u64) -> u64 {
 }
 
 #[test]
-fn pressure_rises_with_the_budget_used_and_falls_with_free_memory() {
-    for (used, budget, free, expected) in [
-        (0, 100, 1 << 20, pressure::NONE),
-        (74, 100, 1 << 20, pressure::NONE),
-        (75, 100, 1 << 20, pressure::LOW),
-        (93, 100, 1 << 20, pressure::LOW),
-        (94, 100, 1 << 20, pressure::CRITICAL),
-        (0, 0, 1 << 20, pressure::CRITICAL),
-        (u64::MAX - 1, UNBOUNDED, 1 << 20, pressure::NONE),
-        (0, UNBOUNDED, 4 * RESERVE_PAGES, pressure::NONE),
-        (0, UNBOUNDED, 4 * RESERVE_PAGES - 1, pressure::LOW),
-        (0, UNBOUNDED, 2 * RESERVE_PAGES, pressure::LOW),
-        (0, UNBOUNDED, 2 * RESERVE_PAGES - 1, pressure::CRITICAL),
+fn pressure_rises_with_the_budget_used() {
+    for (used, budget, expected) in [
+        (0, 100, pressure::NONE),
+        (74, 100, pressure::NONE),
+        (75, 100, pressure::LOW),
+        (93, 100, pressure::LOW),
+        (94, 100, pressure::CRITICAL),
+        (0, 0, pressure::CRITICAL),
+        (1 << 40, UNBOUNDED, pressure::NONE),
     ] {
-        assert_eq!(
-            pressure_level(used, budget, free),
-            expected,
-            "{used} of {budget} with {free} free"
-        );
+        assert_eq!(pressure_level(used, budget), expected, "{used} of {budget}");
     }
 }
 
@@ -3115,6 +3107,37 @@ fn a_parent_and_its_child_are_woken_when_the_child_nears_its_budget() {
 }
 
 #[test]
+fn pressure_never_tells_the_free_memory_of_the_system() {
+    let (mut system, mut user, launcher) = launcher();
+    launch(&mut system, &mut user, launcher, (0x2000, 5), 101);
+    let child = FIRST_LAUNCHED;
+    let own = call(
+        &mut system,
+        &mut user,
+        child,
+        call::PRESSURE,
+        [NO_HANDLE, 0, 0, 0],
+    );
+    for free in [0, 2 * RESERVE_PAGES - 1, 1 << 30] {
+        user.free_kib = Some(free * 4);
+        assert_eq!(
+            level(&mut system, &mut user, child, own),
+            pressure::NONE,
+            "{free} pages free"
+        );
+        assert_eq!(
+            wait(&mut system, &mut user, child, &[own], FOREVER),
+            Outcome::Block(FOREVER),
+            "{free} pages free"
+        );
+    }
+    user.free_kib = Some((RESERVE_PAGES + 1) * 4);
+    let taken = call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]);
+    assert!(Error::decode(taken).is_ok());
+    assert!(system.wakes().is_empty());
+}
+
+#[test]
 fn pressure_handles_need_a_process_handle_and_room_for_the_level() {
     let (mut system, mut user, launcher) = launcher();
     assert_eq!(
@@ -3168,12 +3191,6 @@ fn pressure_handles_need_a_process_handle_and_room_for_the_level() {
         ),
         Error::BadAddress.code()
     );
-    user.free_kib = Some((2 * RESERVE_PAGES - 1) * 4);
-    assert_eq!(
-        wait(&mut system, &mut user, A, &[own], FOREVER),
-        Outcome::Return(0)
-    );
-    assert_eq!(level(&mut system, &mut user, A, own), pressure::CRITICAL);
 }
 
 /// Every way to place the six ends of three channels: each held by process 1

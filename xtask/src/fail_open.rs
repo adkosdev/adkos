@@ -107,7 +107,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "kernel/src/process/memory.rs",
-        "self.level(target, free).is_none_or",
+        "self.level(target).is_none_or",
         "a target already gone wakes its waiter",
     ),
     (
