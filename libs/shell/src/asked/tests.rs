@@ -100,7 +100,7 @@ fn a_line_that_does_not_follow_its_step_is_refused_there() {
         "ls svc",
         "svc",
         "rm proc 7",
-        "grep a b",
+        "edit a",
     ] {
         refused(line, |why| *why == Refused::NotBuilt);
     }

@@ -5,7 +5,8 @@ mod traits;
 mod x86_64;
 
 pub use traits::{
-    Caching, Context, Cpu, EarlyConsole, Entropy, InterruptController, Paging, ProcessSpace, Timer,
+    Caching, Context, Cpu, DeviceIsolation, EarlyConsole, Entropy, InterruptController, Iommu,
+    Paging, ProcessSpace, Timer,
 };
 #[cfg(target_arch = "x86_64")]
 pub use x86_64::Arch;
@@ -19,14 +20,17 @@ pub type AddressSpace = <Arch as Paging>::Space;
 /// What loads a process's address space on a CPU.
 #[cfg(target_arch = "x86_64")]
 pub type Roots = <Arch as Paging>::Roots;
+/// One IOMMU unit's translation of device DMA, as the architecture drives it.
+#[cfg(target_arch = "x86_64")]
+pub type IommuEngine = <Arch as Iommu>::Engine;
 
 #[cfg(target_arch = "x86_64")]
 pub use x86_64::{
-    CHIPSET, IommuEngine, LARGE, MAX_CPUS, PAGE, barrier_costs, clear_frame, counter_rate,
-    cpu_brand, driven_interrupt_controllers, flush_frame, inject, interrupt_controllers,
-    keep_routing, physical_window, port_in, port_out, processor, protections, route_legacy,
-    speculation, speculation_left_open, start_clock, start_interrupt_remapping, start_iommus,
-    start_processors, start_stolen_time, start_timer, write_frame,
+    CHIPSET, LARGE, MAX_CPUS, PAGE, barrier_costs, clear_frame, counter_rate, cpu_brand,
+    driven_interrupt_controllers, flush_frame, inject, interrupt_controllers, keep_routing,
+    physical_window, port_in, port_out, processor, protections, route_legacy, speculation,
+    speculation_left_open, start_clock, start_interrupt_remapping, start_iommus, start_processors,
+    start_stolen_time, start_timer, write_frame,
 };
 
 #[cfg(all(target_arch = "x86_64", kasan))]

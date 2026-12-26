@@ -14,6 +14,7 @@ mod interrupt_controller;
 mod interrupts;
 mod ioapic;
 mod iommu;
+mod iommu_engine;
 mod isolation;
 pub mod layout;
 mod paging;
@@ -44,7 +45,7 @@ pub use interrupts::claim as claim_vector;
 pub use ioapic::{
     CHIPSET, driven_interrupt_controllers, interrupt_controllers, keep_routing, route_legacy,
 };
-pub use iommu::{Engine as IommuEngine, start_interrupt_remapping, start_iommus};
+pub use iommu::{start_interrupt_remapping, start_iommus};
 pub use processor::processor;
 pub use smp::start_processors;
 pub use speculation::{

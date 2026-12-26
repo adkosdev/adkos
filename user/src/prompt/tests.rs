@@ -1,4 +1,5 @@
 use alloc::collections::VecDeque;
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -237,7 +238,10 @@ fn a_long_line_is_cut_at_a_whole_character_and_the_next_is_not() {
     // `é` takes two bytes and one is left, which the `b` after it does not
     // fill.
     let lines = printed(&[&fits, "éb", "\nnext\n"]);
-    assert_eq!(lines, [fits.as_str(), "next"]);
+    assert_eq!(lines, [format!("{fits}~").as_str(), "next"]);
+    let two = "é".repeat(MAX_PRINTED);
+    let lines = printed(&[&two, "\n"]);
+    assert_eq!(lines, [format!("{}~", "é".repeat(MAX_PRINTED / 2 - 1))]);
 }
 
 #[test]
@@ -248,7 +252,9 @@ fn a_printed_line_stops_at_max_printed() {
     for more in [0, 1, 320 * 9, 2_000_000] {
         let long = "a".repeat(more);
         let lines = printed(&[&full, &long, "\nnext\n"]);
-        assert_eq!(lines, [full.as_str(), "next"], "{more}");
+        let cut = format!("{}~", "a".repeat(319));
+        let shown = if more == 0 { &full } else { &cut };
+        assert_eq!(lines, [shown.as_str(), "next"], "{more}");
     }
 }
 

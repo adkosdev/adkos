@@ -699,3 +699,37 @@ fn compatibility_format_interrupts_are_left_alone_in_x2apic_mode() {
     iommu.start_remapping(&mut fake, true).unwrap();
     assert!(iommu.remapping());
 }
+
+#[test]
+fn mapping_over_a_page_drops_its_old_translation_and_only_then() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    let disk = 0x0018;
+    iommu.attach(&mut fake, disk).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let invalidations = |fake: &Fake| fake.writes.iter().filter(|&&(at, _)| at == IOTLB).count();
+    let before = invalidations(&fake);
+    iommu.map(&mut fake, disk, 0x5000, 0x9000, 1).unwrap();
+    iommu.map(&mut fake, disk, 0x5000, 0x9000, 1).unwrap();
+    assert_eq!(invalidations(&fake), before);
+    iommu.map(&mut fake, disk, 0x5000, 0xa000, 1).unwrap();
+    assert_eq!(invalidations(&fake), before + 1);
+    assert_eq!(fake.translate(iommu.root, disk, 0x5000), Some(0xa000));
+}
+
+#[test]
+fn only_whole_frames_a_page_entry_can_name_are_mapped() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    for (address, physical, pages) in [
+        (0x5000, 0x9200, 1),
+        (0x5100, 0x9000, 1),
+        (0x5000, (1 << 52) - 0x1000, 2),
+    ] {
+        assert_eq!(
+            iommu.map(&mut fake, 0x0018, address, physical, pages),
+            Err(Error::Unsupported)
+        );
+    }
+}

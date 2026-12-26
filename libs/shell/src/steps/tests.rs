@@ -133,6 +133,7 @@ impl Files for Memory {
     fn read(&self, path: &str) -> Result<Vec<u8>, Fault> {
         self.works("read", path)?;
         match self.held.borrow().get(path) {
+            Some(Some(bytes)) if bytes.len() > LARGEST => Err(Fault::NoMemory),
             Some(Some(bytes)) => Ok(bytes.clone()),
             Some(None) => Err(Fault::IsDirectory),
             None => Err(Fault::NotFound),
@@ -736,4 +737,239 @@ fn a_directory_is_listed_whole_with_the_names_as_they_are() {
         found,
         "[\n{\"name\":\"x size=9\",\"kind\":\"file\",\"size\":\"4\"}\n]\n"
     );
+}
+
+/// A server's folder, with directories below and a file that is not text.
+fn a_server() -> Memory {
+    Memory::with(&[
+        ("/srv", None),
+        ("/srv/web.conf", Some("port 80\ntimeout 30\n")),
+        ("/srv/conf", None),
+        (
+            "/srv/conf/db.conf",
+            Some("# timeout of a query\r\nTIMEOUT 5"),
+        ),
+        ("/srv/conf/old", None),
+        ("/srv/conf/old/a b.conf", Some("timeout=1")),
+        ("/srv/logs", None),
+        ("/srv/logs/web.log", Some("no match")),
+    ])
+}
+
+#[test]
+fn deep_lists_every_level_below_with_the_path_of_each() {
+    let memory = a_server();
+    let shown = |line| run(&memory, line, false).seen;
+    assert_eq!(
+        shown("ls /srv --deep | where name like *.conf | pick path"),
+        "path\n/srv/web.conf\n/srv/conf/db.conf\n/srv/conf/old/a b.conf\n"
+    );
+    assert_eq!(shown("ls /srv/*.conf --deep | count"), "count=3\n");
+    assert_eq!(shown("ls /srv | count"), "count=3\n");
+    assert_eq!(
+        shown("ls /srv --deep | sort size desc | first 1 | pick name size"),
+        "name     size\ndb.conf  31\n"
+    );
+    assert_eq!(
+        shown("ls /srv/web.conf --deep"),
+        "name      kind  size  path\nweb.conf  file  19    /srv/web.conf\n"
+    );
+    assert_eq!(shown("ls /none --deep"), "fault: NotFound\n");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "makes thousands of files, minutes under Miri")]
+fn a_walk_ends_at_the_most_entries_whatever_their_depth() {
+    let most = usize::try_from(super::MAX_LISTED).unwrap();
+    for (files, whole) in [(most - 2, true), (most - 1, false), (10 * most, false)] {
+        let names: Vec<String> = (0..files).map(|index| format!("/a/b/{index}")).collect();
+        let mut entries: Vec<(&str, Option<&str>)> = vec![("/a", None), ("/a/b", None)];
+        entries.extend(names.iter().map(|name| (name.as_str(), Some("x"))));
+        let memory = Memory::with(&entries);
+        for line in ["ls --deep | count", "grep x --deep | count"] {
+            let seen = run(&memory, line, false).seen;
+            assert_eq!(seen.starts_with("count="), whole, "{files} {line}: {seen}");
+            assert_eq!(seen.starts_with("error: more than 4096 entries"), !whole);
+        }
+    }
+}
+
+#[test]
+fn grep_finds_the_lines_that_hold_a_text() {
+    let memory = a_server();
+    let shown = |line| run(&memory, line, false).seen;
+    assert_eq!(
+        shown("grep timeout /srv --deep"),
+        "path                    line  text\n\
+         /srv/web.conf           2     timeout 30\n\
+         /srv/conf/db.conf       1     # timeout of a query\n\
+         /srv/conf/old/a b.conf  1     timeout=1\n"
+    );
+    assert_eq!(shown("grep timeout /srv | count"), "count=1\n");
+    assert_eq!(
+        shown("grep \"of a\" /srv/conf/db.conf --json | pick line text"),
+        "[\n{\"line\":\"1\",\"text\":\"# timeout of a query\"}\n]\n"
+    );
+    assert_eq!(shown("grep timeout /srv/d* --deep | count"), "count=1\n");
+    assert_eq!(shown("grep nothing /srv --deep"), "");
+    assert_eq!(shown("grep x /none"), "fault: NotFound\n");
+    assert_eq!(shown("grep port /srv > /found"), "ok\n");
+    assert!(memory.text("/found").unwrap().contains("port 80"));
+}
+
+#[test]
+fn grep_says_what_it_did_not_read_and_passes_over_what_is_not_text() {
+    let large = "a".repeat(LARGEST + 1);
+    let memory = Memory::with(&[("/large", Some(&large)), ("/small", Some("one\ntwo a"))]);
+    memory
+        .held
+        .borrow_mut()
+        .insert("/bytes".into(), Some(b"\xffa\nplain a\n\x00\xfe".to_vec()));
+    let seen = run(&memory, "grep a | pick path line", false).seen;
+    assert_eq!(
+        seen,
+        "path    line\n/bytes  2\n/small  2\n\
+         note: 1 not read: closed to the shell, damaged, over 1048576 bytes or too deep\n"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "finds thousands of lines, minutes under Miri")]
+fn grep_finds_at_most_max_found_lines() {
+    for (lines, whole) in [
+        (super::MAX_FOUND, true),
+        (super::MAX_FOUND + 1, false),
+        (10 * super::MAX_FOUND, false),
+    ] {
+        let memory = Memory::with(&[("/a", Some(&"x\n".repeat(lines)))]);
+        let seen = run(&memory, "grep x | count", false).seen;
+        if whole {
+            assert_eq!(seen, format!("count={lines}\n"));
+        } else {
+            assert!(seen.starts_with("error: more than 4096 lines"), "{seen}");
+        }
+    }
+    let half = "x".repeat(LARGEST / 2 - "/a".len());
+    for (more, whole) in [("", true), ("x", false)] {
+        let long = format!("{half}{more}");
+        let memory = Memory::with(&[("/a", Some(&half)), ("/b", Some(&long))]);
+        let seen = run(&memory, "grep x | count", false).seen;
+        if whole {
+            assert_eq!(seen, "count=2\n");
+        } else {
+            assert!(seen.starts_with("error: the answer is larger"), "{seen}");
+        }
+    }
+}
+
+#[test]
+fn grep_of_one_file_it_cannot_read_fails_and_saves_nothing() {
+    let memory = Memory::with(&[("/big", Some("a")), ("/out", Some("precious"))]);
+    memory.broken.set(Some(("read", "/big")));
+    let seen = run(&memory, "grep a /big --force > /out", false).seen;
+    assert_eq!(seen, "fault: Device\n");
+    memory.broken.set(None);
+    let large = "a".repeat(LARGEST + 1);
+    let memory = Memory::with(&[("/big", Some(&large)), ("/out", Some("precious"))]);
+    let seen = run(&memory, "grep a /big --force > /out", false).seen;
+    assert!(seen.starts_with("fault: "), "{seen}");
+    assert_eq!(memory.text("/out").unwrap(), "precious");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "makes thousands of files, minutes under Miri")]
+fn a_closed_directory_read_last_at_the_limit_is_only_counted() {
+    let most = usize::try_from(super::MAX_LISTED).unwrap();
+    let names: Vec<String> = (0..most - 1).map(|index| format!("/{index}")).collect();
+    let mut entries: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), Some("x")))
+        .collect();
+    entries.push(("/users", None));
+    let memory = Memory::with(&entries);
+    memory.broken.set(Some(("each", "/users")));
+    let seen = run(&memory, "ls --deep | count", false).seen;
+    assert_eq!(seen, format!("count={most}\nnote: 1 {NOTE}"));
+}
+
+const NOTE: &str = "not read: closed to the shell, damaged, over 1048576 bytes or too deep\n";
+
+#[test]
+fn what_cannot_be_read_below_the_start_is_left_out_and_counted() {
+    let memory = Memory::with(&[
+        ("/a", Some("port 80")),
+        ("/srv", None),
+        ("/srv/b", Some("port 81")),
+        ("/users", None),
+    ]);
+    let shown = |line| run(&memory, line, false).seen;
+    memory.broken.set(Some(("each", "/users")));
+    assert_eq!(
+        shown("grep port --deep | count"),
+        format!("count=2\nnote: 1 {NOTE}")
+    );
+    assert_eq!(
+        shown("ls --deep | count"),
+        format!("count=4\nnote: 1 {NOTE}")
+    );
+    assert_eq!(shown("ls /users --deep"), "fault: Device\n");
+    assert_eq!(shown("ls | count"), "count=3\n");
+    memory.broken.set(Some(("read", "/a")));
+    assert_eq!(
+        shown("grep port --deep | pick path"),
+        format!("path\n/srv/b\nnote: 1 {NOTE}")
+    );
+}
+
+#[test]
+fn what_no_path_reaches_is_counted() {
+    let long = "d".repeat(250);
+    let below = format!("/{long}/{long}");
+    let file = format!("{below}/web.conf.of.the.server");
+    let memory = Memory::with(&[
+        (&format!("/{long}"), None),
+        (&below, None),
+        (&file, Some("port 80")),
+    ]);
+    let seen = run(&memory, "grep port --deep", false).seen;
+    assert_eq!(seen, format!("note: 1 {NOTE}"));
+    let seen = run(&memory, "ls --deep | count", false).seen;
+    assert_eq!(seen, "count=3\n");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "searches 64 MiB, minutes under Miri")]
+fn grep_reads_at_most_max_searched_bytes() {
+    let file = "x\n".repeat(LARGEST / 2);
+    let most = usize::try_from(super::MAX_SEARCHED).unwrap() / LARGEST;
+    for (files, whole) in [(most, true), (most + 1, false)] {
+        let names: Vec<String> = (0..files).map(|index| format!("/{index}")).collect();
+        let entries: Vec<_> = names
+            .iter()
+            .map(|name| (name.as_str(), Some(file.as_str())))
+            .collect();
+        let memory = Memory::with(&entries);
+        let seen = run(&memory, "grep port | count", false).seen;
+        if whole {
+            assert_eq!(seen, "count=0\n");
+        } else {
+            assert!(
+                seen.starts_with("error: the files to search hold over"),
+                "{seen}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_long_path_is_shown_to_its_end() {
+    let memory = Memory::with(&[
+        ("/configuration-of-the-web-server", None),
+        ("/configuration-of-the-web-server/a.conf", Some("port 80")),
+        ("/configuration-of-the-web-server/b.conf", Some("port 80")),
+    ]);
+    let seen = run(&memory, "grep port --deep", false).seen;
+    for name in ["server/a.conf", "server/b.conf"] {
+        assert!(seen.contains(name), "{seen}");
+    }
 }

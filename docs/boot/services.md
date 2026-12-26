@@ -307,7 +307,7 @@ prints the records that come back, following [shell.md](../shell.md).
   `cd` changes the current directory, `new <path>` creates a file
   (`text=<text>`) or a directory (`kind=dir`), `set <file> text=<text>`
   writes, `mv <from> <to>` moves or renames, `cp <from> <to>` copies,
-  `rm <path>` removes, and `> file` writes what `ls` or `get` shows to a
+  `rm <path>` removes, and `> file` writes what `ls`, `get` or `grep` shows to a
   new file, or adds it with `--append` ([shell](../shell/status.md#status)).
   `rm`, and `cp`, `mv` or `>` over a file, show the path and ask for `yes`
   first, unless `--force`; `--dry` shows it and changes nothing. `run` starts a program
@@ -328,4 +328,4 @@ are described under
 [Encrypted users and the TPM](encrypted-users.md#encrypted-users-and-the-tpm).
 
 Not done yet: `watch` and the kinds without a service wait for the services behind them,
-and `--all`, `--deep` and `--help` are refused so far.
+and `--all` and `--help` are refused so far.

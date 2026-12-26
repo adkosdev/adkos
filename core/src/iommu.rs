@@ -19,7 +19,7 @@ use adkos_kernel::process::{Error, Pci};
 use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 use adkos_pci::registers::{class, multifunction};
 
-use crate::arch::{self, Arch, Cpu, IommuEngine as Engine, Timer};
+use crate::arch::{self, Arch, Cpu, DeviceIsolation, IommuEngine as Engine, Timer};
 use crate::registers;
 use crate::sync::SpinLock;
 
