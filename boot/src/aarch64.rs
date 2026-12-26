@@ -28,6 +28,8 @@ const VALID: u64 = 1;
 const TABLE_OR_PAGE: u64 = 1 << 1;
 /// `AttrIndx` 0: memory attribute 0 of `MAIR_EL1`, normal write-back memory.
 const NORMAL_MEMORY: u64 = 0;
+/// `AttrIndx` 1: memory attribute 1 of `MAIR_EL1`, device memory.
+const DEVICE_MEMORY: u64 = 1 << 2;
 /// `AP[2]`: read only. `AP[1]` stays clear, so no page is reachable from EL0.
 const READ_ONLY: u64 = 1 << 7;
 /// Inner shareable, as every CPU of the machine sees the same memory.
@@ -45,16 +47,17 @@ pub const ENTRY_ADDRESS: u64 = 0x0000_ffff_ffff_f000;
 pub const fn leaf_entry(physical: u64, access: Access, depth: usize) -> u64 {
     let never_run = PRIVILEGED_NO_EXECUTE | USER_NO_EXECUTE;
     let access = match access {
-        Access::Constant => READ_ONLY | never_run,
-        Access::Writable => never_run,
-        Access::Executable => READ_ONLY | USER_NO_EXECUTE,
+        Access::Constant => READ_ONLY | never_run | NORMAL_MEMORY,
+        Access::Writable => never_run | NORMAL_MEMORY,
+        Access::Registers => never_run | DEVICE_MEMORY,
+        Access::Executable => READ_ONLY | USER_NO_EXECUTE | NORMAL_MEMORY,
     };
     let kind = if depth < 3 {
         VALID
     } else {
         VALID | TABLE_OR_PAGE
     };
-    physical | kind | access | NORMAL_MEMORY | INNER_SHAREABLE | ACCESSED
+    physical | kind | access | INNER_SHAREABLE | ACCESSED
 }
 
 /// The entry that points to the table at `address`; its pages keep the access their own
@@ -191,8 +194,9 @@ pub fn make_executable(image: &[u8]) {
     }
 }
 
-/// `MAIR_EL1`: attribute 0 normal memory, write-back and allocating, inner and outer.
-const MAIR: u64 = 0xff;
+/// `MAIR_EL1`: attribute 0 normal memory, write-back and allocating, inner and outer;
+/// attribute 1 device memory, `nGnRE` (no gathering or reordering, early acknowledgement).
+const MAIR: u64 = 0x04_ff;
 
 /// `TCR_EL1` with the 4 KiB granule and walks write-back and inner shareable: two halves of
 /// 47 bits, as on `x86_64`, the lower one walking the root's first 256 entries and the upper

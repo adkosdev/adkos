@@ -61,10 +61,19 @@ pub struct Run {
 /// machine only waits.
 const STOPPED: &[&str] = &["adkos-boot: stopped", "adkos: stopped"];
 
-/// Boots `esp` until the guest ends QEMU, the loader stops, or the time runs
-/// out, which fails. Semihosting lets the guest end QEMU with a code of its
-/// choosing.
-pub fn boot(esp: &Path) -> Result<Run> {
+/// How the firmware describes the machine to the loader.
+#[derive(Clone, Copy)]
+pub enum Description {
+    /// ACPI tables, as on Arm servers.
+    Acpi,
+    /// A Devicetree only, as on boards: QEMU's `virt` with `acpi=off`.
+    Devicetree,
+}
+
+/// Boots `esp` until the guest ends QEMU, the loader or the kernel stops, or
+/// the time runs out, which fails. Semihosting lets the guest end QEMU with a
+/// code of its choosing.
+pub fn boot(esp: &Path, description: Description) -> Result<Run> {
     if Command::new("qemu-system-aarch64")
         .arg("--version")
         .output()
@@ -78,7 +87,7 @@ pub fn boot(esp: &Path) -> Result<Run> {
     let image = esp_image(esp)?;
     let mut machine = Machine(
         Command::new("qemu-system-aarch64")
-            .args(["-machine", "virt,acpi=off", "-cpu", "max", "-m", "1G"])
+            .args(["-machine", machine(description), "-cpu", "max", "-m", "1G"])
             .args(["-nodefaults", "-no-reboot", "-display", "none"])
             .args(["-monitor", "none", "-serial", "stdio"])
             .args(["-semihosting-config", "enable=on,target=native"])
@@ -136,6 +145,13 @@ pub fn boot(esp: &Path) -> Result<Run> {
                 return Err(format!("the machine ran out of time:\n{}", console.join("\n")).into());
             }
         }
+    }
+}
+
+fn machine(description: Description) -> &'static str {
+    match description {
+        Description::Acpi => "virt",
+        Description::Devicetree => "virt,acpi=off",
     }
 }
 

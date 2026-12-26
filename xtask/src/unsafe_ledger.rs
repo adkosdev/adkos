@@ -48,7 +48,12 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ("boot/src/x86_64/port.rs", 1, BOOTS),
     (
         "core/src/arch/aarch64/entry.rs",
-        2,
+        3,
+        "scenario boots_the_kernel_on_aarch64",
+    ),
+    (
+        "core/src/arch/aarch64/heap.rs",
+        3,
         "scenario boots_the_kernel_on_aarch64",
     ),
     (
@@ -58,12 +63,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ),
     (
         "core/src/arch/aarch64/pl011.rs",
-        3,
-        "scenario boots_the_kernel_on_aarch64",
-    ),
-    (
-        "core/src/board.rs",
-        5,
+        2,
         "scenario boots_the_kernel_on_aarch64",
     ),
     ("core/src/boot_info.rs", 1, BOOTS),

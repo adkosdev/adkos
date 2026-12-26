@@ -748,7 +748,7 @@ fn boots_the_kernel_on_aarch64(esp: &Path) -> Result {
         return skip("AAVMF, edk2's `AArch64` firmware, is not installed");
     }
     build::use_aarch64_kernel(esp)?;
-    let run = crate::qemu_aarch64::boot(esp)?;
+    let run = crate::qemu_aarch64::boot(esp, crate::qemu_aarch64::Description::Devicetree)?;
     for line in [
         "adkos-boot: starting kernel",
         "adkos: started on aarch64, console uart at 0x9000000",
@@ -770,14 +770,14 @@ fn boots_the_kernel_on_aarch64(esp: &Path) -> Result {
 /// its own exit code, which only code that ran after the switch of tables
 /// can do.
 /// The same system with one byte of the kernel changed stops at the
-/// signature. The kernel has no `AArch64` build yet (ARQ-9).
+/// signature.
 fn boots_the_signed_loader_on_aarch64(esp: &Path) -> Result {
     if crate::qemu_aarch64::firmware().is_none() {
         return skip("AAVMF, edk2's `AArch64` firmware, is not installed");
     }
     let kernel = crate::stub_kernel::image();
     build::use_aarch64(esp, &kernel)?;
-    let run = crate::qemu_aarch64::boot(esp)?;
+    let run = crate::qemu_aarch64::boot(esp, crate::qemu_aarch64::Description::Acpi)?;
     let printed = |line: &str| run.console.iter().any(|printed| printed.contains(line));
     for line in [
         LOADING_KERNEL,
@@ -802,7 +802,7 @@ fn boots_the_signed_loader_on_aarch64(esp: &Path) -> Result {
         *byte ^= 1;
     }
     fs::write(esp.join(KERNEL_PATH), changed)?;
-    let refused = crate::qemu_aarch64::boot(esp)?;
+    let refused = crate::qemu_aarch64::boot(esp, crate::qemu_aarch64::Description::Acpi)?;
     let invalid = "adkos-boot: error: release signature is invalid";
     if !refused.console.iter().any(|line| line.contains(invalid)) || refused.exit_code.is_some() {
         return Err(format!(
