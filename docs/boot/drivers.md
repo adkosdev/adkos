@@ -494,7 +494,13 @@ every keyboard without knowing where they come from. The driver:
   that endpoint;
 - keeps one 8-byte report request queued, and for each report sends every
   key that was not down in the previous one (US layout with shift, and the
-  arrows, home, end and delete as VT sequences, as `input` sends them).
+  arrows, home, end and delete as VT sequences, as `input` sends them);
+- gives a command, a control transfer or a bulk transfer one second. After a
+  command that takes longer it sends no other until that one's completion
+  comes, matched by the address of the command. A device whose control or bulk
+  transfer takes longer gets no more of that kind until the next boot. Each
+  device has its own buffers, so one that answers late changes nothing of
+  another's.
 
 It sleeps on its interrupt between events, or polls every 10 ms when it
 was given none. It logs, so a test mode report can say what each controller found:
@@ -508,7 +514,7 @@ or `xhci unused port=<port>`; and for a device it could not set up, `xhci
 port=<port> skipped at <stage>: <error> code=<completion code>`, the stage
 being `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
 `storage` or, for a hub's port, `hub port`, and the code that of the last
-transfer or command the controller failed (0 for none). The `types_on_a_usb_keyboard`
+transfer or command the controller failed for that device (0 for none). The `types_on_a_usb_keyboard`
 scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
 expects both driven, waits for `xhci keyboard port=` from the second, types
 `get sys mem free` through the QEMU monitor, and expects `xhci first key`

@@ -181,16 +181,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "an unsealed volume has no seal to check; mount_sealed is the path that needs one",
     ),
     (
-        "libs/adkos/src/lib.rs",
-        "is_none_or(|end| end > self.len)",
-        "an end that overflows is out of range: refused",
-    ),
-    (
-        "libs/adkos/src/lib.rs",
-        "is_none_or(|end| end > self.len)",
-        "an end that overflows is out of range: refused",
-    ),
-    (
         "user/src/block.rs",
         "( Ok(ReadResponse { data: Bytes(read), .. }), None, ) if read.len() == data.len()",
         "a read without a page brings its data in the answer, checked to be whole",

@@ -2,7 +2,7 @@ extern crate std;
 
 use adkos_bytes::le;
 
-use super::{Dma, Framebuffer, Global, Patience, Registers, Shared, Text};
+use super::{Dma, Framebuffer, Global, Patience, RUN, Registers, Shared, Text};
 use core::alloc::{GlobalAlloc, Layout};
 use core::fmt::Write;
 use core::ptr::NonNull;
@@ -44,6 +44,23 @@ fn dma_stays_inside_its_pages() {
 }
 
 #[test]
+fn dma_stores_a_16_bit_value_only_where_it_is_aligned() {
+    let mut memory = page();
+    let mut dma = Dma {
+        base: memory.0.as_mut_ptr(),
+        len: 4096,
+        physical: 0,
+    };
+    assert!(dma.store_u16(4094, 0x0100));
+    assert_eq!(dma.read(4094), Some([0, 1]));
+    for refused in [1, 4095, 4096, usize::MAX, usize::MAX - 1] {
+        assert!(!dma.store_u16(refused, u16::MAX));
+    }
+    assert_eq!(dma.read(0), Some([0; 4]));
+    assert_eq!(dma.read(4094), Some([0, 1]));
+}
+
+#[test]
 fn shared_moves_bytes_across_words() {
     let words: [AtomicU32; 4] = Default::default();
     let shared = core::mem::ManuallyDrop::new(Shared {
@@ -60,6 +77,61 @@ fn shared_moves_bytes_across_words() {
     assert_eq!(shared.write_bytes(16, &[9]), 0);
     assert_eq!(shared.read_bytes(usize::MAX, &mut out), 0);
     assert_eq!(shared.words().len(), 4);
+}
+
+/// Every copy of up to 13 bytes at every offset of 16, and past their end,
+/// moves the bytes that exist, leaves the ones around them and says how many
+/// it moved.
+#[test]
+fn shared_moves_every_length_at_every_offset() {
+    let before: Vec<u8> = (100..116).collect();
+    let bytes: Vec<u8> = (1..=13).collect();
+    for offset in 0..20 {
+        for len in 0..=bytes.len() {
+            let words: [AtomicU32; 4] = Default::default();
+            let shared = core::mem::ManuallyDrop::new(Shared {
+                base: words.as_ptr(),
+                words: words.len(),
+            });
+            let fits = len.min(before.len().saturating_sub(offset));
+            let start = offset.min(before.len());
+
+            assert_eq!(shared.write_bytes(0, &before), before.len());
+            assert_eq!(shared.write_bytes(offset, &bytes[..len]), fits);
+            let mut expected = before.clone();
+            expected[start..start + fits].copy_from_slice(&bytes[..fits]);
+            let mut whole = [0; 16];
+            assert_eq!(shared.read_bytes(0, &mut whole), whole.len());
+            assert_eq!(whole[..], expected);
+
+            let mut out = [0; 13];
+            assert_eq!(shared.read_bytes(offset, &mut out[..len]), fits);
+            assert_eq!(out[..fits], bytes[..fits]);
+            assert!(out[fits..].iter().all(|&byte| byte == 0));
+        }
+    }
+}
+
+/// Copies shorter than a run, of a run and longer move every byte, from an
+/// offset no word starts at, and leave those around them.
+#[test]
+fn dma_moves_whole_runs_and_the_bytes_after_them() {
+    for len in [7, 8, RUN - 1, RUN, 2 * RUN + 9] {
+        let mut memory = page();
+        let mut dma = Dma {
+            base: memory.0.as_mut_ptr(),
+            len: 4096,
+            physical: 0,
+        };
+        let bytes: Vec<u8> = (1..=u8::MAX).cycle().take(len).collect();
+        assert!(dma.write(3, &bytes));
+        let mut out = std::vec![0; len];
+        assert!(dma.read_into(3, &mut out));
+        assert_eq!(out, bytes);
+        assert_eq!(memory.0[2], 0);
+        assert_eq!(memory.0[3..3 + len], bytes);
+        assert_eq!(memory.0[3 + len], 0);
+    }
 }
 
 #[test]

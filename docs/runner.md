@@ -72,7 +72,7 @@ little memory under KASAN, where a program that grows stops fitting first. The
 rest of the scenarios under KASAN, coverage, the full Miri, Loom and Kani run
 once, in the merge queue, on the exact tree that lands on `main`, so a merge
 gets no second run. Every job of a run takes a runner from the account's shared pool,
-which gives 20 at once, and a full `ci-full` has about 24 jobs, so running it on every push of
+which gives 20 at once, and a full `ci-full` has about 27 jobs, so running it on every push of
 every pull request left jobs waiting longer than they ran. Outside pull
 requests every job but the summary asks for its runner as the run starts, and
 cancelling a run frees its runners once any report upload ends: only the
@@ -96,8 +96,8 @@ slowest test; it runs no doctests, so a mutant only a doctest catches counts
 as missed.
 So a change whose tests miss a mutant, or let one hang, shows it on its own
 pull request, stops before it merges and not the night after, wherever its
-code lives. On a pull request it takes one runner for under three minutes,
-beside jobs that take longer. Kani proofs and the
+code lives. Four runners share the mutants, three minutes each for a
+usual change and most of their 45 for a new library, which has hundreds. Kani proofs and the
 code only fuzz targets build are left out, since no `cargo test` compiles
 them. A change that touches none of those lines has no mutants and passes at
 once; one that only deletes lines, weakens tests or edits

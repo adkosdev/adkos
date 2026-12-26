@@ -20,7 +20,7 @@ pub mod socket;
 mod waiting;
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 #[cfg(target_os = "none")]
 use adkos_abi::MAX_ALLOCATION_PAGES;
@@ -484,6 +484,15 @@ pub fn port_write(handle: u64, offset: u64, value: u32, width: u64) -> Result<u6
     checked(call::PORT_OUT, [handle, offset, value.into(), width])
 }
 
+/// How many bytes [`Dma`] copies at a time; what is left goes in runs of
+/// eight and then single bytes.
+const RUN: usize = 64;
+
+/// Where the bytes after `runs`, which start at `offset`, do.
+const fn after<const N: usize>(offset: usize, runs: &[[u8; N]]) -> usize {
+    offset.saturating_add(runs.as_flattened().len())
+}
+
 #[derive(Debug)]
 pub struct Dma {
     base: *mut u8,
@@ -540,10 +549,8 @@ impl Dma {
     #[must_use]
     pub fn read<const N: usize>(&self, offset: usize) -> Option<[u8; N]> {
         (offset.checked_add(N)? <= self.len).then(|| {
-            core::array::from_fn(|index| {
-                // SAFETY: the kernel mapped `len` writable bytes at `base` for the life of the process, only to this value, and the index is in bounds.
-                unsafe { self.base.add(offset).add(index).read_volatile() }
-            })
+            // SAFETY: the kernel mapped `len` readable bytes at `base` for the life of the process, only to this value, the `N` bytes are in bounds, and an array of bytes needs no alignment.
+            unsafe { self.base.add(offset).cast::<[u8; N]>().read_volatile() }
         })
     }
 
@@ -560,38 +567,71 @@ impl Dma {
     }
 
     pub fn read_into(&self, offset: usize, bytes: &mut [u8]) -> bool {
-        if offset
-            .checked_add(bytes.len())
-            .is_none_or(|end| end > self.len)
-        {
+        if !self.holds(offset, bytes.len()) {
             return false;
         }
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            // SAFETY: the kernel mapped `len` readable bytes at `base` for the life of the process, only to this value, and the index is in bounds.
-            *byte = unsafe { self.base.add(offset).add(index).read_volatile() };
-        }
-        true
+        let (runs, rest) = bytes.as_chunks_mut::<RUN>();
+        let words_at = after(offset, runs);
+        let (words, tail) = rest.as_chunks_mut::<8>();
+        let tail_at = after(words_at, words);
+        self.read_runs(offset, runs)
+            && self.read_runs(words_at, words)
+            && self.read_runs(tail_at, tail.as_chunks_mut::<1>().0)
     }
 
     pub fn write(&mut self, offset: usize, bytes: &[u8]) -> bool {
-        if offset
-            .checked_add(bytes.len())
-            .is_none_or(|end| end > self.len)
-        {
+        if !self.holds(offset, bytes.len()) {
             return false;
         }
-        for (index, &byte) in bytes.iter().enumerate() {
-            // SAFETY: the kernel mapped `len` writable bytes at `base` for the life of the process, only to this value, and the index is in bounds.
-            unsafe { self.base.add(offset).add(index).write_volatile(byte) };
+        let (runs, rest) = bytes.as_chunks::<RUN>();
+        let words_at = after(offset, runs);
+        let (words, tail) = rest.as_chunks::<8>();
+        let tail_at = after(words_at, words);
+        self.write_runs(offset, runs)
+            && self.write_runs(words_at, words)
+            && self.write_runs(tail_at, tail.as_chunks::<1>().0)
+    }
+
+    fn read_runs<const N: usize>(&self, offset: usize, runs: &mut [[u8; N]]) -> bool {
+        runs.iter_mut()
+            .zip((offset..).step_by(N))
+            .all(|(run, at)| self.read(at).map(|read| *run = read).is_some())
+    }
+
+    fn write_runs<const N: usize>(&mut self, offset: usize, runs: &[[u8; N]]) -> bool {
+        runs.iter()
+            .zip((offset..).step_by(N))
+            .all(|(run, at)| self.store(at, *run))
+    }
+
+    /// Stores `value`, little-endian, in one access, so that a device that
+    /// reads it meanwhile sees the old value or the new one, never half of
+    /// each. False, and nothing stored, at an odd offset or past the end.
+    pub fn store_u16(&mut self, offset: usize, value: u16) -> bool {
+        self.store(offset, value.to_le())
+    }
+
+    fn store<T: Copy>(&mut self, offset: usize, value: T) -> bool {
+        let fits = offset.is_multiple_of(align_of::<T>()) && self.holds(offset, size_of::<T>());
+        if fits {
+            // SAFETY: the kernel mapped `len` page-aligned writable bytes at `base` for the life of the process, only to this value, `T` is aligned at `offset` and in bounds, and every caller stores an integer or a byte array, without padding.
+            unsafe { self.base.add(offset).cast::<T>().write_volatile(value) };
         }
-        true
+        fits
+    }
+
+    fn holds(&self, offset: usize, count: usize) -> bool {
+        offset.checked_add(count).is_some_and(|end| end <= self.len)
     }
 }
+
+/// The bytes of a word of [`Shared`] memory.
+const WORD: usize = size_of::<AtomicU32>();
 
 /// Shared memory mapped into this process, unmapped when dropped.
 #[derive(Debug)]
 pub struct Shared {
-    base: *const core::sync::atomic::AtomicU32,
+    base: *const AtomicU32,
     words: usize,
 }
 
@@ -638,63 +678,102 @@ impl Shared {
 
     /// Copies the bytes from `offset` into `out`, as many as fit and exist, and returns how many.
     #[must_use]
+    pub fn read_bytes(&self, offset: usize, out: &mut [u8]) -> usize {
+        let (head, rest) = out.split_at_mut(before_word(offset).min(out.len()));
+        let (body, tail) = rest.as_chunks_mut::<WORD>();
+        let (body_at, tail_at) = parts_at(offset, head.len(), body.len());
+        let words = self.words_from(body_at);
+        let whole = body.len().min(words.len());
+        for (bytes, word) in body.iter_mut().zip(words) {
+            *bytes = word.load(Ordering::Relaxed).to_le_bytes();
+        }
+        self.read_each(offset, head)
+            .saturating_add(whole.saturating_mul(WORD))
+            .saturating_add(self.read_each(tail_at, tail))
+    }
+
+    /// Stores `bytes` from `offset`, as many as fit, and returns how many.
+    #[must_use]
+    pub fn write_bytes(&self, offset: usize, bytes: &[u8]) -> usize {
+        let (head, rest) = bytes.split_at(before_word(offset).min(bytes.len()));
+        let (body, tail) = rest.as_chunks::<WORD>();
+        let (body_at, tail_at) = parts_at(offset, head.len(), body.len());
+        let words = self.words_from(body_at);
+        let whole = body.len().min(words.len());
+        for (bytes, word) in body.iter().zip(words) {
+            word.store(le::u32(*bytes), Ordering::Relaxed);
+        }
+        self.write_each(offset, head)
+            .saturating_add(whole.saturating_mul(WORD))
+            .saturating_add(self.write_each(tail_at, tail))
+    }
+
+    /// As [`Self::read_bytes`], a byte at a time.
     #[expect(
         clippy::indexing_slicing,
-        reason = "`at % 4` picks one of a word's four bytes"
+        reason = "`at % WORD` picks one of a word's four bytes"
     )]
-    pub fn read_bytes(&self, offset: usize, out: &mut [u8]) -> usize {
+    fn read_each(&self, offset: usize, out: &mut [u8]) -> usize {
         let words = self.words();
         let mut read = 0_usize;
         for (index, byte) in out.iter_mut().enumerate() {
             let Some((at, word)) = word_at(words, offset, index) else {
                 break;
             };
-            *byte = word
-                .load(core::sync::atomic::Ordering::Relaxed)
-                .to_le_bytes()[at % 4];
+            *byte = word.load(Ordering::Relaxed).to_le_bytes()[at % WORD];
             read = read.saturating_add(1);
         }
         read
     }
 
-    /// Stores `bytes` from `offset`, as many as fit, and returns how many.
-    #[must_use]
+    /// As [`Self::write_bytes`], a byte at a time.
     #[expect(
         clippy::indexing_slicing,
-        reason = "`at % 4` picks one of a word's four bytes"
+        reason = "`at % WORD` picks one of a word's four bytes"
     )]
-    pub fn write_bytes(&self, offset: usize, bytes: &[u8]) -> usize {
+    fn write_each(&self, offset: usize, bytes: &[u8]) -> usize {
         let words = self.words();
         let mut written = 0_usize;
         for (index, &byte) in bytes.iter().enumerate() {
             let Some((at, word)) = word_at(words, offset, index) else {
                 break;
             };
-            let mut value = word
-                .load(core::sync::atomic::Ordering::Relaxed)
-                .to_le_bytes();
-            value[at % 4] = byte;
-            word.store(le::u32(value), core::sync::atomic::Ordering::Relaxed);
+            let mut value = word.load(Ordering::Relaxed).to_le_bytes();
+            value[at % WORD] = byte;
+            word.store(le::u32(value), Ordering::Relaxed);
             written = written.saturating_add(1);
         }
         written
     }
 
+    /// The words from the one that holds byte `offset` on.
+    fn words_from(&self, offset: usize) -> &[AtomicU32] {
+        self.words().get(offset / WORD..).unwrap_or_default()
+    }
+
     #[must_use]
-    pub fn words(&self) -> &[core::sync::atomic::AtomicU32] {
+    pub fn words(&self) -> &[AtomicU32] {
         // SAFETY: the kernel mapped `words` aligned words at `base` until this value is dropped, or until the handle it was mapped through expires, after which the range stays reserved and an access faults and ends the process; the kernel only touches them through atomics shared with other processes.
         unsafe { core::slice::from_raw_parts(self.base, self.words) }
     }
 }
 
+/// How many bytes from `offset` on lie before the next whole word.
+const fn before_word(offset: usize) -> usize {
+    offset.wrapping_neg() % WORD
+}
+
+/// Where the whole words start in a copy from `offset` whose first `head`
+/// bytes come before them, and where the bytes after those `body` words do.
+const fn parts_at(offset: usize, head: usize, body: usize) -> (usize, usize) {
+    let body_at = offset.saturating_add(head);
+    (body_at, body_at.saturating_add(body.saturating_mul(WORD)))
+}
+
 /// The byte position `offset + index` and the word of `words` that holds it.
-fn word_at(
-    words: &[core::sync::atomic::AtomicU32],
-    offset: usize,
-    index: usize,
-) -> Option<(usize, &core::sync::atomic::AtomicU32)> {
+fn word_at(words: &[AtomicU32], offset: usize, index: usize) -> Option<(usize, &AtomicU32)> {
     let at = offset.checked_add(index)?;
-    Some((at, words.get(at / 4)?))
+    Some((at, words.get(at / WORD)?))
 }
 
 #[derive(Debug)]

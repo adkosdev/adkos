@@ -4,8 +4,8 @@
 //! reports while the driver walks down a chain of hubs, and its extended
 //! capability list. The readers must not panic and must keep their answers
 //! inside the limits the driver relies on: ring offsets inside the ring, a
-//! waited-for event only when it is that event (any command completion
-//! answers the one command in flight), routes that fit 20 bits with
+//! waited-for event only when it is that event (a command's names the
+//! command's address), routes that fit 20 bits with
 //! each hub's port in its own four bits, a speed and a translator that fit
 //! their fields of a slot context, and a capability walk that ends.
 #![no_main]
@@ -20,7 +20,7 @@ use adkos_hid::{
 use libfuzzer_sys::fuzz_target;
 
 /// Reads the event ring as the controller filled it, at most two laps, and
-/// sorts each event against one wanted transfer.
+/// sorts each event against the wanted one.
 fn check_events(data: &[u8], wanted: Wanted) {
     let mut ring = Ring::new(0);
     for bytes in data.chunks_exact(TRB).cycle().take(2 * TRBS) {
@@ -37,9 +37,14 @@ fn check_events(data: &[u8], wanted: Wanted) {
             status: word(8),
             control,
         };
-        let same = event.kind() == wanted.kind
-            && (wanted.kind == COMMAND_EVENT
-                || (event.slot() == wanted.slot && event.endpoint() == wanted.endpoint));
+        let same = match wanted {
+            Wanted::Command(at) => event.kind() == COMMAND_EVENT && event.parameter == at,
+            Wanted::Transfer { slot, endpoint } => {
+                event.kind() == TRANSFER_EVENT
+                    && event.slot() == slot
+                    && event.endpoint() == endpoint
+            }
+        };
         match wanted.sort(event) {
             Sorted::Done(done) => assert!(same && done == event && done.succeeded()),
             Sorted::Failed(code) => assert!(same && code == event.code() && !event.succeeded()),
@@ -115,10 +120,14 @@ fuzz_target!(|data: &[u8]| {
     else {
         return;
     };
-    let wanted = Wanted {
-        kind: u32::from(kind & 0x3f),
-        slot: u32::from(slot),
-        endpoint: u32::from(endpoint & 0x1f),
+    let wanted = if u32::from(kind & 0x3f) == COMMAND_EVENT {
+        let first = rest.first_chunk().copied().unwrap_or_default();
+        Wanted::Command(u64::from_le_bytes(first))
+    } else {
+        Wanted::Transfer {
+            slot: u32::from(slot),
+            endpoint: u32::from(endpoint & 0x1f),
+        }
     };
     check_events(rest, wanted);
     check_transfers(u16::from_le_bytes([count_low, count_high]) % 512);
