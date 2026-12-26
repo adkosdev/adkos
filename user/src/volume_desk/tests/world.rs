@@ -163,7 +163,7 @@ impl Disk {
         }
     }
 
-    fn key(&self) -> Key {
+    pub(super) fn key(&self) -> Key {
         self.key.borrow()[..].try_into().unwrap()
     }
 
@@ -195,6 +195,21 @@ impl Disk {
         let key = self.key();
         let copies = read([first, second], PARTITION).unwrap();
         copies.prove_ready(&key).unwrap().header().clone()
+    }
+
+    /// Puts `header`, with a MAC under `key`, in place of the older copy, and
+    /// answers its length.
+    pub(super) fn put(&self, header: &Header, key: &Key) -> usize {
+        let mut held = self.copies.borrow_mut();
+        let held = held.as_mut().unwrap();
+        let (to, bytes) = {
+            let copies = read([&held[0], &held[1]], PARTITION).unwrap();
+            let proved = copies.prove_ready(&self.key()).unwrap();
+            proved.replace(header, key).unwrap()
+        };
+        let len = bytes.len();
+        held[to] = bytes;
+        len
     }
 
     /// Whether `users` closed or gave away all the memory it was lent.

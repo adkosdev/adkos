@@ -52,8 +52,9 @@ protocol account = 8 @since(0) {
         /// The TPM no longer releases the disk's secret: only the recovery
         /// code opens it.
         tpm_changed = 19,
-        /// The TPM changed, a new TPM or a new measured boot: the disk
-        /// recovery code seals the disk to it again with `reseal`.
+        /// The TPM changed, a new TPM or a new measured boot, or lost the
+        /// boot counter: the disk recovery code seals the disk to it again
+        /// with `reseal`.
         reseal = 21,
         /// The boot has options, which keep the TPM's secret: remove them, or
         /// open the disk with its recovery code.
@@ -104,8 +105,9 @@ protocol account = 8 @since(0) {
     /// recovery code.
     @15 start(secret: string<MAX_SECRET>) -> () ! Failure;
     /// Opens a locked disk that `start` answered `reseal`, after a new
-    /// loader, firmware or TPM, with its recovery `code`; seals a new
-    /// machine secret and replaces the disk secret. With a `password`, a
+    /// loader, firmware or TPM, or a boot counter the TPM lost, with its
+    /// recovery `code`; seals a new machine secret, or the same one when only
+    /// the counter was lost, and replaces the disk secret. With a `password`, a
     /// personal machine: it becomes the disk password. With an empty one, a
     /// server: `users` makes a new disk secret and answers it, shown once.
     @16 reseal(code: string<DISK_CODE>, password: string<MAX_SECRET>)
