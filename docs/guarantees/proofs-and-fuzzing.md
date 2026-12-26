@@ -137,7 +137,7 @@ Part of the [guarantees](../guarantees.md).
   `libs/gpt/src/proofs.rs::a_kept_table_lies_outside_the_partitions`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz wire_hello`, `fuzz protocols`, `fuzz serve_block`,
-  `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
+  `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz fs_v7_structures`, `fuzz net_frames`,
   `fuzz dns_answer`.
 - Any text typed as a shell line never panics the parser of the
   [shell's grammar](../shell/grammar.md#grammar), and a line that parses reads back the
