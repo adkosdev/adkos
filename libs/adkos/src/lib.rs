@@ -744,7 +744,7 @@ impl Shared {
         written
     }
 
-    /// The words from the one at byte `offset`, a multiple of [`WORD`], on.
+    /// The words from the one that holds byte `offset` on.
     fn words_from(&self, offset: usize) -> &[AtomicU32] {
         self.words().get(offset / WORD..).unwrap_or_default()
     }

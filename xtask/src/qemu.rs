@@ -41,8 +41,8 @@ const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 
 thread_local! {
-    /// The least time any wait of this thread's sessions had left when its
-    /// line came, since [`take_least_left`].
+    /// The least time an [`Session::expect`] on this thread had left, since
+    /// [`take_least_left`].
     static LEAST_LEFT: Cell<Option<Duration>> = const { Cell::new(None) };
 }
 
@@ -2019,8 +2019,8 @@ mod tests {
 
     use super::*;
 
-    /// A wait whose line comes leaves the time it had left, and one that runs
-    /// out leaves none, however much an earlier wait had.
+    /// Of two waits whose line comes, the nearer to its limit counts, and one
+    /// that runs out had no time left, however much an earlier one had.
     #[test]
     fn a_wait_that_runs_out_had_no_time_left() -> Result {
         let (sender, lines) = mpsc::channel();
@@ -2037,10 +2037,13 @@ mod tests {
             variables: PathBuf::new(),
             firmware: None,
         };
-        sender.send("ready".to_owned())?;
-        session.expect("ready")?;
+        for limit in [BOOT_TIMEOUT / 2, BOOT_TIMEOUT] {
+            session.deadline = Instant::now() + limit;
+            sender.send("ready".to_owned())?;
+            session.expect("ready")?;
+        }
         let left = take_least_left().ok_or("no wait was noted")?;
-        assert!(left > Duration::ZERO && left <= BOOT_TIMEOUT);
+        assert!(left > Duration::ZERO && left <= BOOT_TIMEOUT / 2);
 
         sender.send("ready".to_owned())?;
         session.expect("ready")?;
