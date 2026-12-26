@@ -137,7 +137,7 @@ fn a_table_shows_the_longest_model_whole() {
     disk_record(&mut record, ("nvme0", 512), "", false, &model).unwrap();
     let mut shown = String::new();
     crate::show(
-        &record,
+        &mut [record.trim_end()],
         core::iter::empty(),
         crate::records::Form::Table,
         &mut shown,

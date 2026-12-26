@@ -1,6 +1,10 @@
+mod serving;
 mod world;
 
+use alloc::vec;
+
 use adkos_vault::attempts;
+use adkos_vault::header::MAX_HEADER;
 use adkos_wire::Text;
 
 use super::release::NEWER_SEEN;
@@ -460,17 +464,92 @@ fn a_volume_out_of_step_with_the_boot_counter_is_not_opened() {
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_counter_that_is_gone_is_made_again_only_by_a_reseal() {
     let (world, recovery) = ready();
+    let lockout = world.chip.borrow().lockout;
     world.chip.borrow_mut().counter = None;
     let mut desk = world.boot();
-    assert_eq!(start(&mut desk, PASSWORD), Err("counter replaced"));
+    assert_eq!(start(&mut desk, WRONG_PASSWORD), Err(WRONG));
+    assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
+    assert_eq!(state(&mut desk), State::Locked);
+    assert!(!world.disk.serving.get());
+    assert!(reseal(&mut desk, &recovery, OTHER_PASSWORD).is_ok());
+    assert_eq!(unlock(&mut desk), Ok(()));
+    assert_eq!(world.disk.epoch.get(), world.chip.borrow().counter.unwrap());
+    world.chip.borrow_mut().lockout = None;
+    assert_eq!(opens(&world, OTHER_PASSWORD), Ok(()));
+    assert_eq!(world.chip.borrow().lockout, lockout);
 
+    world.chip.borrow_mut().counter = None;
     let (writer, _) = world.chip.borrow_mut().index.take().unwrap();
     let mut desk = world.boot();
-    assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
-    assert!(reseal(&mut desk, &recovery, OTHER_PASSWORD).is_ok());
+    assert_eq!(start(&mut desk, OTHER_PASSWORD), Err("reseal"));
+    assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
     assert!(world.chip.borrow().counter.is_some());
     assert_ne!(world.chip.borrow().index.as_ref().unwrap().0, writer);
-    assert_eq!(start(&mut world.boot(), OTHER_PASSWORD), Ok(()));
+    assert_eq!(opens(&world, PASSWORD), Err("tpm changed"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_forged_header_does_not_choose_the_secret_a_reseal_keeps() {
+    let (world, recovery) = ready();
+    let mut unsealed = world.disk.header();
+    unsealed.remove_password_slots();
+    world.disk.put(&unsealed, &[9; KEY]);
+    world.chip.borrow_mut().counter = None;
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err(WRONG));
+    assert_eq!(start(&mut desk, &recovery), Err("reseal"));
+    assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
+    assert_ne!(desk.machine().unwrap().expose(), &[0; SECRET]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_forged_header_does_not_keep_a_lost_counter_from_being_replaced() {
+    let (world, recovery) = ready();
+    let mut forged = world.disk.header();
+    forged.remove_record(RecordKind::Boot);
+    world.disk.put(&forged, &[9; KEY]);
+    world.chip.borrow_mut().counter = None;
+    let mut desk = resealed(&world, &recovery).unwrap();
+    assert_eq!(unlock(&mut desk), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_reseal_that_does_not_fit_leaves_the_counter_as_it_is() {
+    let (world, recovery) = ready();
+    let mut full = world.disk.header();
+    full.remove_record(RecordKind::LockoutAuth);
+    let key = world.disk.key();
+    let free = MAX_HEADER.checked_sub(world.disk.put(&full, &key)).unwrap();
+    let mut blob = full.record(RecordKind::WriterKey, 0).unwrap().to_vec();
+    blob.extend(vec![0; free]);
+    full.set_record(RecordKind::WriterKey, 0, blob);
+    assert_eq!(world.disk.put(&full, &key), MAX_HEADER);
+
+    let mut chip = world.chip.borrow_mut();
+    (chip.counter, chip.lockout) = (None, None);
+    drop(chip);
+    assert_eq!(resealed(&world, &recovery).err(), Some("too large"));
+    assert_eq!(world.chip.borrow().counter, Some(0));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_missing_counter_is_not_replaced_when_the_disk_may_not_be_sealed_again() {
+    let (world, _) = ready();
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    world.chip.borrow_mut().counter = None;
+    world.fail("define_counter", "counter refused");
+    assert_eq!(opens(&world, PASSWORD), Err("counter replaced"));
+    assert_eq!(world.disk.refused.get(), 1);
+    world.mend();
+
+    world.kernel.enforced.set(Some((1, 1)));
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("counter replaced"));
+    assert_eq!(state(&mut desk), State::Failed);
 }
 
 #[test]
@@ -575,6 +654,8 @@ fn a_reseal_on_the_same_tpm_keeps_the_index_and_its_key() {
     assert_eq!(unlock(&mut desk), Err("tpm changed"));
     assert_eq!(world.chip.borrow().index.as_ref().unwrap().0, writer);
     assert_eq!(world.chip.borrow().keys.len(), 1);
+    let lockout = world.disk.header();
+    assert_eq!(lockout.record(RecordKind::LockoutAuth, 0), None);
 }
 
 #[test]

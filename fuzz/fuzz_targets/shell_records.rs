@@ -8,7 +8,7 @@ use std::iter::Peekable;
 use std::str::Chars;
 
 use adkos_shell::grammar::{Line, Words};
-use adkos_shell::records;
+use adkos_shell::records::{self, Row};
 use libfuzzer_sys::fuzz_target;
 
 /// The fields of each object in `json`, a JSON array of objects of
@@ -99,6 +99,24 @@ fn shown(record: &str, pick: Option<Words<'_>>) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Lists files of these names, and asserts that a name neither spreads over
+/// two columns nor looks the same as another that fits.
+fn names_stay_in_their_column(names: &[&str]) {
+    let row = |name: &&str| Row(vec![("name", (*name).to_owned()), ("kind", "file".to_owned())]);
+    let mut rows: Vec<Row> = names.iter().map(row).collect();
+    let view = records::apply(&mut rows, []).expect("no filters");
+    let mut table = String::new();
+    records::write_as(records::Form::Table, &rows, view, &mut table).expect("writing to a String");
+    let mut seen = std::collections::HashMap::new();
+    for (line, name) in table.lines().skip(1).zip(names) {
+        let cell = line.strip_suffix("file").expect("every row ends with its kind").trim_end();
+        assert!(!cell.contains("  "), "{name:?} fakes a column: {line:?}");
+        if !cell.ends_with('~') && !name.contains('\\') {
+            assert_eq!(seen.insert(cell.to_owned(), name).unwrap_or(name), name);
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = core::str::from_utf8(data) else {
         return;
@@ -108,6 +126,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let given: Vec<&str> = lines.take(64).collect();
+    names_stay_in_their_column(&given);
     let mut kept = given.clone();
     let Ok(view) = records::apply(&mut kept, line.filters.iter()) else {
         return;

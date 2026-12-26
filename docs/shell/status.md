@@ -49,7 +49,9 @@ field to show, a line says how many. A table holds 16 columns of at most 32 char
 is cut and ends in `~`, and a line under the table says when fields were
 left out, which `--json` shows whole. Control characters, direction marks,
 spaces other than the plain one and invisible characters are written
-escaped (`\u{3000}`), so no value can fake a column. A table saved with
+escaped (`\u{3000}`), and so is a plain space at the end of a value and, but in
+the last column, at its start or after another, so no value can fake a column
+or look like another value. A table saved with
 `>` is the same text.
 The columns count characters, so a wide character, such as one of Chinese,
 takes two places on the screen and shifts the columns after it.
