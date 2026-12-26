@@ -2987,7 +2987,7 @@ fn level(system: &mut System, user: &mut User, id: u32, handle: u64) -> u64 {
 }
 
 #[test]
-fn pressure_rises_with_the_budget_used_and_falls_with_free_memory() {
+fn pressure_follows_the_budget_or_without_one_free_memory() {
     for (used, budget, free, expected) in [
         (0, 100, 1 << 20, pressure::NONE),
         (74, 100, 1 << 20, pressure::NONE),
@@ -2995,6 +2995,8 @@ fn pressure_rises_with_the_budget_used_and_falls_with_free_memory() {
         (93, 100, 1 << 20, pressure::LOW),
         (94, 100, 1 << 20, pressure::CRITICAL),
         (0, 0, 1 << 20, pressure::CRITICAL),
+        (74, 100, 0, pressure::NONE),
+        (75, 100, 0, pressure::LOW),
         (u64::MAX - 1, UNBOUNDED, 1 << 20, pressure::NONE),
         (0, UNBOUNDED, 4 * RESERVE_PAGES, pressure::NONE),
         (0, UNBOUNDED, 4 * RESERVE_PAGES - 1, pressure::LOW),
@@ -3084,6 +3086,33 @@ fn a_parent_and_its_child_are_woken_when_the_child_nears_its_budget() {
         Error::PeerClosed.code()
     );
     assert!(system.processes[A].seen.is_empty());
+}
+
+#[test]
+fn a_process_with_a_budget_never_sees_the_free_memory_of_the_system() {
+    let (mut system, mut user, launcher) = launcher();
+    launch(&mut system, &mut user, launcher, (0x2000, 5), 101);
+    let child = FIRST_LAUNCHED;
+    let own = call(
+        &mut system,
+        &mut user,
+        child,
+        call::PRESSURE,
+        [NO_HANDLE, 0, 0, 0],
+    );
+    for free_kib in [0, (2 * RESERVE_PAGES - 1) * 4, 1 << 30] {
+        user.free_kib = Some(free_kib);
+        assert_eq!(
+            wait(&mut system, &mut user, child, &[own], FOREVER),
+            Outcome::Block(FOREVER),
+            "{free_kib} KiB free"
+        );
+        assert_eq!(
+            level(&mut system, &mut user, child, own),
+            pressure::NONE,
+            "{free_kib} KiB free"
+        );
+    }
 }
 
 #[test]

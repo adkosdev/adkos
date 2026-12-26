@@ -152,6 +152,9 @@ fn pressure_never_falls_as_memory_tightens() {
     if budget == UNBOUNDED && free >= 4 * RESERVE_PAGES {
         assert_eq!(level, pressure::NONE);
     }
+    if budget != UNBOUNDED {
+        assert_eq!(level, pressure_level(used, budget, less));
+    }
 }
 
 #[kani::proof]
