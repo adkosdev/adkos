@@ -880,6 +880,12 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
     true
 }
 
+/// Whether any of `ranges` shares a byte with `wanted`; an empty range inside
+/// the other counts as one that does.
+pub fn overlaps(mut ranges: impl Iterator<Item = Range<u64>>, wanted: &Range<u64>) -> bool {
+    ranges.any(|range| range.start < wanted.end && wanted.start < range.end)
+}
+
 /// The address of the 4-byte device register at `offset` from `base`,
 /// unless it reaches `limit` or shares a byte with any of `listed`.
 pub fn unlisted_register(
@@ -1774,6 +1780,18 @@ mod tests {
         assert!(!covers(0x7fff..0x8001));
         assert!(!covers(0x8000..0x8001));
         assert!(!super::covers(&core::iter::empty(), &(0..1)));
+    }
+
+    #[test]
+    fn overlaps_needs_one_byte_in_common() {
+        let ranges = [0x3000..0x5000, 0..0x1000];
+        let overlaps = |wanted: core::ops::Range<u64>| overlaps(ranges.iter().cloned(), &wanted);
+        assert!(overlaps(0xfff..0x3000));
+        assert!(overlaps(0x4fff..0x9000));
+        assert!(overlaps(0..0x9000));
+        assert!(!overlaps(0x1000..0x3000));
+        assert!(!overlaps(0x5000..0x9000));
+        assert!(!super::overlaps(core::iter::empty(), &(0..1)));
     }
 
     #[test]
