@@ -52,6 +52,7 @@ pub struct Handoff {
     counter_hz: u64,
     root_buses: Buses,
     random: [u8; 32],
+    devicetree: u64,
     takeover: Takeover,
     pci: Config,
     kept: &'static [Kept],
@@ -162,6 +163,7 @@ pub fn prepare(
         counter_hz: crate::clock::counter_hz(firmware),
         root_buses: firmware.root_buses().unwrap_or(Buses::EMPTY),
         random: random(firmware),
+        devicetree: firmware.devicetree(),
         takeover,
         pci,
         kept,
@@ -395,6 +397,7 @@ impl Handoff {
             counter_hz,
             root_buses,
             random,
+            devicetree,
             takeover,
             pci,
             kept,
@@ -433,6 +436,7 @@ impl Handoff {
         info.counter_hz = counter_hz;
         info.root_buses = root_buses;
         info.random = random;
+        info.devicetree = devicetree;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }

@@ -11,7 +11,7 @@ use core::ops::Range;
 use adkos_bytes::{Fields, be, le};
 
 pub const MAGIC: u64 = le::u64(*b"adkosBI\0");
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -35,6 +35,8 @@ const COUNTER_VERSION: u32 = 13;
 const ROOT_BUSES_VERSION: u32 = 14;
 /// The first version with [`BootInfo::random`].
 const RANDOM_VERSION: u32 = 15;
+/// The first version with [`BootInfo::devicetree`].
+const DEVICETREE_VERSION: u32 = 16;
 /// [`BootInfo::mode`] of a machine installed with every device behind an
 /// IOMMU.
 pub const STRICT: u32 = 0;
@@ -55,6 +57,16 @@ const MAX_DIGESTS: usize = 5;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
 pub const PHYSICAL_WINDOW_AREA: u64 = 1 << 46;
+
+/// Where the firmware describes the machine's hardware, by the physical
+/// address of the root of that description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Description {
+    /// The ACPI root system description pointer.
+    Acpi(u64),
+    /// A flattened Devicetree blob.
+    Devicetree(u64),
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +116,9 @@ pub struct BootInfo {
     /// when neither gave any; the kernel erases them once used. See
     /// [`Self::random`].
     pub random: [u8; 32],
+    /// Physical address of the flattened Devicetree blob the firmware
+    /// lists, or 0. See [`Self::description`].
+    pub devicetree: u64,
 }
 
 impl BootInfo {
@@ -139,6 +154,7 @@ impl BootInfo {
             counter_hz: 0,
             root_buses: Buses::EMPTY,
             random: [0; 32],
+            devicetree: 0,
         }
     }
 
@@ -235,6 +251,20 @@ impl BootInfo {
     #[must_use]
     pub fn random(&self) -> Option<&[u8; 32]> {
         (self.version >= RANDOM_VERSION && self.random != [0; 32]).then_some(&self.random)
+    }
+
+    /// Where the firmware describes the machine: its ACPI tables when it
+    /// lists them, which take precedence, else its Devicetree blob. adkos
+    /// keeps no description of its own for any machine.
+    #[must_use]
+    pub fn description(&self) -> Option<Description> {
+        if self.acpi_rsdp != 0 {
+            Some(Description::Acpi(self.acpi_rsdp))
+        } else if self.version >= DEVICETREE_VERSION && self.devicetree != 0 {
+            Some(Description::Devicetree(self.devicetree))
+        } else {
+            None
+        }
     }
 
     #[must_use]
@@ -1565,6 +1595,31 @@ mod tests {
         assert_eq!(info.event_log(), Some(info.event_log));
         info.event_log.len = u64::MAX;
         assert_eq!(info.event_log(), None);
+    }
+
+    #[test]
+    fn acpi_tables_take_precedence_over_a_devicetree_from_a_loader_that_lists_one() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!(info.description(), None);
+        info.devicetree = 0x4000_0000;
+        assert_eq!(
+            info.description(),
+            Some(Description::Devicetree(0x4000_0000))
+        );
+        info.version = DEVICETREE_VERSION - 1;
+        assert_eq!(info.description(), None);
+        info.acpi_rsdp = 0xe_0000;
+        assert_eq!(info.description(), Some(Description::Acpi(0xe_0000)));
+        info.version = VERSION;
+        assert_eq!(info.description(), Some(Description::Acpi(0xe_0000)));
     }
 
     #[test]
