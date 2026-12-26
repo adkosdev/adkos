@@ -148,6 +148,12 @@ opt-level = 3
 [profile.dev.package.adkos-console]
 opt-level = 3
 
+[profile.dev.package.adkos-bytes]
+opt-level = 3
+
+[profile.dev.package.adkos-ring]
+opt-level = 3
+
 [profile.dev.package.adkos-wire]
 opt-level = 3
 
