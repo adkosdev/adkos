@@ -17,6 +17,7 @@ adkos-protocols.workspace = true
 adkos-report.workspace = true
 adkos-wire.workspace = true
 chacha20.workspace = true
+dtoolkit.workspace = true
 zeroize.workspace = true
 
 [features]
