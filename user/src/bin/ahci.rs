@@ -436,7 +436,9 @@ fn prove_blocked_dma() -> u64 {
             return 1;
         }
     };
-    driver::say_blocked(CONSOLE, "ahci", blocked);
+    driver::say_disk_proof(CONSOLE, "ahci", blocked, || {
+        Dma::allocate(MEMORY, 1).is_ok()
+    });
     0
 }
 

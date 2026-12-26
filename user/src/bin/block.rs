@@ -219,7 +219,9 @@ fn prove_blocked_dma() -> u64 {
         }
     };
     let blocked = driver::prove_blocked_dma(&mut stray);
-    driver::say_blocked(CONSOLE, "block", blocked);
+    driver::say_disk_proof(CONSOLE, "block", blocked, || {
+        Dma::allocate(MEMORY, 1).is_ok()
+    });
     0
 }
 

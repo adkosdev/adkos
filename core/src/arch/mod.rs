@@ -5,8 +5,8 @@ mod traits;
 mod x86_64;
 
 pub use traits::{
-    Caching, Context, Cpu, DeviceIsolation, EarlyConsole, Entropy, InterruptController, Iommu,
-    Paging, ProcessSpace, Timer,
+    Caching, Chipset, Context, Cpu, DeviceIsolation, EarlyConsole, Entropy, InterruptController,
+    Iommu, Paging, ProcessSpace, Timer,
 };
 #[cfg(target_arch = "x86_64")]
 pub use x86_64::Arch;
@@ -26,9 +26,8 @@ pub type IommuEngine = <Arch as Iommu>::Engine;
 
 #[cfg(target_arch = "x86_64")]
 pub use x86_64::{
-    CHIPSET, LARGE, MAX_CPUS, PAGE, barrier_costs, clear_frame, counter_rate, cpu_brand,
-    driven_interrupt_controllers, flush_frame, inject, interrupt_controllers, keep_routing,
-    physical_window, port_in, port_out, processor, protections, route_legacy, speculation,
+    LARGE, MAX_CPUS, PAGE, barrier_costs, clear_frame, counter_rate, cpu_brand, flush_frame,
+    inject, keep_routing, physical_window, processor, protections, speculation,
     speculation_left_open, start_clock, start_interrupt_remapping, start_iommus, start_processors,
     start_stolen_time, start_timer, write_frame,
 };

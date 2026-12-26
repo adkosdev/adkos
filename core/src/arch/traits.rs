@@ -474,3 +474,47 @@ pub trait DeviceIsolation {
     /// reserves for them, which the kernel does not map yet.
     fn needs_reserved_regions(&self) -> bool;
 }
+
+/// What the machine's chipset keeps for itself, and the paths older
+/// devices still use: wired interrupt lines and I/O ports. Reading the
+/// firmware's routing of those lines is still a layer function until boot
+/// information reaches the layer in one form for every architecture.
+pub trait Chipset {
+    /// The physical space the chipset keeps for its own registers, some of
+    /// them not known one by one; empty where there is none. The kernel
+    /// gives out nothing there but a TPM's registers the firmware names.
+    fn chipset_space() -> Vec<(u64, u64)>;
+
+    /// Every physical range where an access could raise an interrupt: the
+    /// whole window interrupt messages are written to, and the registers of
+    /// every interrupt controller, those the kernel leaves out too. It
+    /// holds [`Chipset::interrupt_controller_registers`]. The kernel lets no
+    /// process map any of it.
+    fn interrupt_ranges() -> Vec<(u64, u64)>;
+
+    /// The registers of the interrupt controllers the kernel drives. The
+    /// kernel keeps every other unit it drives, such as an IOMMU, off them.
+    fn interrupt_controller_registers() -> Vec<(u64, u64)>;
+
+    /// Routes wired interrupt line `line`, as the firmware numbers the
+    /// machine's legacy lines, to an interrupt `owner` takes with
+    /// [`InterruptController::take_interrupt`]. The interrupt is numbered
+    /// as [`InterruptController::claim_message`]'s are, has one owner, and
+    /// stays routed until reboot; under interrupt remapping only the line's
+    /// controller can raise it. Its trigger and polarity are the firmware's,
+    /// so a level-triggered line keeps arriving until its owner quiets the
+    /// device. A line is routed once: `None`, with nothing claimed, for a
+    /// line already routed, one no controller serves, or with no free
+    /// interrupt. The kernel calls it only while it boots.
+    fn route_legacy_line(line: u8, owner: u32) -> Option<u32>;
+
+    /// Reads `width` bytes, 1, 2 or 4, from I/O port `port`. The kernel
+    /// calls it only for ports in a ports handle it granted to a process,
+    /// and grants none on a machine whose firmware names no port-based
+    /// device.
+    fn read_port(port: u16, width: u8) -> u32;
+
+    /// Writes the low `width` bytes, 1, 2 or 4, of `value` to I/O port
+    /// `port`, under the same rule as [`Chipset::read_port`].
+    fn write_port(port: u16, value: u32, width: u8);
+}

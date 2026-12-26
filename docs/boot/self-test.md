@@ -185,6 +185,8 @@ the same kernel entry every program uses, timed 10,000 times, as
 `syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
 encrypting the eight 512-byte blocks of 4 KiB with AES-256-XTS, timed 1,000 times
 in the same form (`xts-4k-ns`),
+mapping a page of shared memory and unmapping it, timed 1,000 times in the
+same form (`memory-map-ns`),
 how long the USB driver crashed on purpose took to serve its stick again,
 once (`xhci-restart-ms`, left out when none came back),
 and the key unwrap of an account unlock, timed 10 times in the same form
@@ -192,6 +194,18 @@ and the key unwrap of an account unlock, timed 10 times in the same form
 then the unwrap, on a throwaway record `selftest` wraps itself, so no
 account is read; each try also takes and gives back Argon2id's memory, and
 the field is left out when that memory is not there.
+`dma-map-cycles` is what the first disk driver, in the order the kernel started
+them, whose stray DMA the IOMMU blocked measured before it ended, in cycles:
+taking ten pages its device may use, one at a time (`none` when no driver did);
+the driver writes the cycles of each, and the report works out the spread.
+The kernel finds the page, maps it for the driver at a random address, which
+mostly takes three page tables too, maps it in the IOMMU and sees that the
+device may start DMA; other drivers start meanwhile, so a try can wait for a
+lock. Such a page is only taken back with all the driver's when the driver
+ends, so no cost of unmapping one is given. `memory-map-ns` maps one page the
+program already has, also at a random address, and unmapping it wipes and frees
+those page tables. The kernel maps every page when a program asks for it, never
+at a page fault, so none is timed.
 Every timing splits its tries, in the order they were taken, into ten
 repetitions (`r`; one a try when there are fewer than ten), each worth the
 median of its tries: `min`, `avg`, `p90` and `max` are the fastest, the
@@ -213,8 +227,10 @@ working after it wakes another does (`busy-rtt-ns=...`, the report's
 run elsewhere); `pong`, given the same count, says
 the same for each timed ping it answered as `pong entries=...`
 (`ipc-pong-entries`), so a round trip
-enters the kernel their sum of times. These are the only program lines
-`[timing]` reads, by `ping`'s and `pong`'s fixed process ids. The
+enters the kernel their sum of times. These, by `ping`'s
+and `pong`'s fixed process ids, and the disk drivers' `dma map-cycles=`, by
+the ids the kernel started them as, are the only program lines `[timing]`
+reads. The
 figures compare versions on one machine, and are rough on a CPU without
 `invariant-tsc`; test mode relaxes some rules, so they are never published. `[memory]` gives the
 `usable-kib`, `above-4g-kib`,
@@ -224,7 +240,7 @@ heap and tables, those the boot checks left in use, the frame map and the
 first MiB, which is never handed out, but not the kernel's image nor the
 loader's memory, which are not usable memory, nor the drivers and services
 (`adkos_report::timing` and `adkos_report::memory`, from the kernel's own
-lines alone, except `ping`'s round trips). `[devices]` gives each PCI function the
+lines alone, except those program lines). `[devices]` gives each PCI function the
 kernel lists, keyed by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's
@@ -281,7 +297,7 @@ first reads away the faults its device left before. It then resets the
 controller and starts it as in a normal boot.
 
 In test mode the kernel also starts `nvme` for each NVMe controller, with
-the same flag, and the driver does only that proof (`adkos_user::driver`,
+the same flag, and the driver does only that proof, then times the memory above when it held (`adkos_user::driver`,
 shared with `xhci`, which also checks once that an IOMMU serves the device
 before it touches it, so without one the controller is never even reset):
 it resets the controller, puts one `GET FEATURES` command for the

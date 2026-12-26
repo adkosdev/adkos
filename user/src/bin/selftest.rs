@@ -416,6 +416,7 @@ fn summary(boot: &Boot<'_>, shown: &Shown) -> String {
     let timing = adkos_report::timing(&log)
         .into_iter()
         .chain(adkos_report::round_trips(&log))
+        .chain([adkos_report::dma_map(&log)])
         .chain(measured.iter().cloned())
         .chain(
             shown
@@ -558,12 +559,15 @@ const TRIES: usize = 10_000;
 /// How many 4 KiB pages are encrypted to time it.
 const PAGES: usize = 1_000;
 
+/// How many times a page is mapped and unmapped to time it.
+const MAPS: usize = 1_000;
+
 /// How many account unlocks [`unlock`] times: one is milliseconds of work.
 const UNLOCKS: usize = 10;
 
 /// The cycle counter's rate and how long an empty system call, encrypting
-/// 4 KiB as a disk's blocks are and an account unlock take, in nanoseconds; nothing on an architecture without
-/// a counter.
+/// 4 KiB as a disk's blocks are, mapping and unmapping a page and an account
+/// unlock take, in nanoseconds; nothing on an architecture without a counter.
 fn measure() -> Fields {
     let Some(rate) = measure::cycles_per_microsecond() else {
         return Vec::new();
@@ -583,10 +587,23 @@ fn measure() -> Fields {
     }) {
         fields.push(("xts-4k-ns", format!("{}", encrypted.nanoseconds(rate))));
     }
+    if let Some(mapped) = map_cost() {
+        fields.push(("memory-map-ns", format!("{}", mapped.nanoseconds(rate))));
+    }
     if let Some(unlock) = unlock() {
         fields.push(("unlock-ns", format!("{}", unlock.nanoseconds(rate))));
     }
     fields
+}
+
+/// Times mapping a page of shared memory and unmapping it, [`MAPS`] times;
+/// nothing when the kernel refuses one.
+fn map_cost() -> Option<measure::Spread> {
+    let (page, shared) = adkos_user::Shared::create(1).ok()?;
+    let mut mapped = true;
+    let spread = measure::cycles_of(MAPS, || mapped &= adkos_user::Shared::map(page).is_ok());
+    drop(shared);
+    (adkos_user::close(page).is_ok() && mapped).then_some(spread?)
 }
 
 /// Times [`UNLOCKS`] key unwraps as an account unlock does them, at the
