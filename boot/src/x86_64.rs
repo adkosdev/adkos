@@ -9,7 +9,6 @@ use adkos_bytes::le;
 use adkos_elf::Machine;
 
 use crate::paging::Access;
-use crate::uefi::{PAGE_SIZE, Status};
 
 /// The machine whose kernels this loader runs.
 pub const MACHINE: Machine = Machine::X86_64;
@@ -37,143 +36,43 @@ const PM_MOST_SPAN: u64 = PM_FREQUENCY / 10;
 /// falls back within seconds however slow it is to read.
 const PM_READS_SPARE: u64 = 100;
 
-pub type Table = [u64; 512];
-
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 1 << 1;
 const HUGE: u64 = 1 << 7;
-const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
-const TABLE_SIZE: u64 = 4096;
-pub const LARGE_PAGE: u64 = 1 << 21;
+const NO_EXECUTE: u64 = 1 << 63;
+/// The bits of an entry that hold the address of the page or table it points to.
+pub const ENTRY_ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 
-/// The bits of a page entry that let the kernel reach a page as `access` says.
-const fn entry_flags(access: Access) -> u64 {
-    match access {
+/// The entry that maps `physical` as `access` says, as a 1 GiB page at depth 1, a 2 MiB page
+/// at depth 2, or a 4 KiB page at depth 3.
+pub const fn leaf_entry(physical: u64, access: Access, depth: usize) -> u64 {
+    let bits = match access {
         Access::Constant => PRESENT | NO_EXECUTE,
         Access::Writable => PRESENT | WRITABLE | NO_EXECUTE,
         Access::Executable => PRESENT,
-    }
+    };
+    let size = if depth < 3 { HUGE } else { 0 };
+    physical | bits | size
 }
 
-#[derive(Debug)]
-pub struct AddressSpace {
-    tables: &'static mut [Table],
-    used: usize,
+/// The entry that points to the table at `address`, which lets each page under it keep the
+/// access its own entry gives.
+pub const fn table_entry(address: u64) -> u64 {
+    address | PRESENT | WRITABLE
 }
 
-impl AddressSpace {
-    pub fn new(tables: &'static mut [Table]) -> Self {
-        Self { tables, used: 1 }
-    }
-
-    pub fn root(&self) -> u64 {
-        self.tables.as_ptr().addr() as u64
-    }
-
-    pub fn map_huge(
-        &mut self,
-        virtual_address: u64,
-        physical: u64,
-        access: Access,
-    ) -> Result<(), Status> {
-        *self.leaf(virtual_address, 1)? = physical | entry_flags(access) | HUGE;
-        Ok(())
-    }
-
-    pub fn map_large(
-        &mut self,
-        virtual_address: u64,
-        physical: u64,
-        access: Access,
-    ) -> Result<(), Status> {
-        *self.leaf(virtual_address, 2)? = physical | entry_flags(access) | HUGE;
-        Ok(())
-    }
-
-    pub fn map_page(
-        &mut self,
-        virtual_address: u64,
-        physical: u64,
-        access: Access,
-    ) -> Result<(), Status> {
-        *self.leaf(virtual_address, 3)? = physical | entry_flags(access);
-        Ok(())
-    }
-
-    /// Takes the pages from `virtual_address` for `size` bytes, both on whole
-    /// pages, out of the address space.
-    pub fn unmap(&mut self, virtual_address: u64, size: u64) -> Result<(), Status> {
-        let end = virtual_address.saturating_add(size);
-        let mut address = virtual_address;
-        while address < end {
-            let large =
-                address.is_multiple_of(LARGE_PAGE) && address.saturating_add(LARGE_PAGE) <= end;
-            let (depth, step) = if large {
-                (2, LARGE_PAGE)
-            } else {
-                (3, TABLE_SIZE)
-            };
-            *self.leaf(address, depth)? = 0;
-            address = address.saturating_add(step);
-        }
-        Ok(())
-    }
-
-    /// The entry that maps `virtual_address` in the table `depth` levels
-    /// below the root, making the tables on the way and splitting a 2 MiB page
-    /// it meets; no caller maps anything inside a 1 GiB page.
-    fn leaf(&mut self, virtual_address: u64, depth: usize) -> Result<&mut u64, Status> {
-        let mut levels = SHIFTS.iter().map(|&shift| index(virtual_address, shift));
-        let table = levels
-            .by_ref()
-            .take(depth)
-            .try_fold(0, |table, slot| self.child(table, slot))?;
-        let slot = levels.next().ok_or(Status::LOAD_ERROR)?;
-        self.entry(table, slot)
-    }
-
-    /// The table under entry `slot` of `table`. A new one maps nothing, or
-    /// what the 2 MiB page it takes the place of did.
-    fn child(&mut self, table: usize, slot: usize) -> Result<usize, Status> {
-        let root = self.root();
-        let entry = *self.entry(table, slot)?;
-        if entry & PRESENT != 0 && entry & HUGE == 0 {
-            return (entry & ADDRESS)
-                .checked_sub(root)
-                .map(|offset| offset / TABLE_SIZE)
-                .and_then(|child| usize::try_from(child).ok())
-                .ok_or(Status::LOAD_ERROR);
-        }
-        let child = self.used;
-        let address = self.physical(child).ok_or(Status::OUT_OF_RESOURCES)?;
-        self.used = child.saturating_add(1);
-        if entry & PRESENT != 0 {
-            let pages = ((entry & !HUGE)..).step_by(PAGE_SIZE);
-            for (small, page) in self.tables.get_mut(child).into_iter().flatten().zip(pages) {
-                *small = page;
-            }
-        }
-        *self.entry(table, slot)? = address | PRESENT | WRITABLE;
-        Ok(child)
-    }
-
-    fn entry(&mut self, table: usize, slot: usize) -> Result<&mut u64, Status> {
-        self.tables
-            .get_mut(table)
-            .and_then(|table| table.get_mut(slot))
-            .ok_or(Status::LOAD_ERROR)
-    }
-
-    fn physical(&self, table: usize) -> Option<u64> {
-        Some(self.tables.get(table)?.as_ptr().addr() as u64)
-    }
+pub const fn is_present(entry: u64) -> bool {
+    entry & PRESENT != 0
 }
 
-/// The shift of the address bits that index each level, from the root down.
-const SHIFTS: [u32; 4] = [39, 30, 21, 12];
+/// Whether `entry`, above the last level, points to a table rather than mapping a page.
+pub const fn is_table(entry: u64) -> bool {
+    is_present(entry) && entry & HUGE == 0
+}
 
-const fn index(virtual_address: u64, shift: u32) -> usize {
-    ((virtual_address >> shift) & 511) as usize
+/// The entry for the first 4 KiB page of the 2 MiB page `entry` maps, with its access.
+pub const fn split_entry(entry: u64) -> u64 {
+    entry & !HUGE
 }
 
 /// A word for KASLR from `RDSEED`, `RDRAND` and the firmware's random bytes
@@ -275,8 +174,6 @@ pub fn physical_limit() -> u64 {
     };
     1_u64.checked_shl(bits).unwrap_or(u64::MAX)
 }
-
-const NO_EXECUTE: u64 = 1 << 63;
 
 /// Turns on no-execute pages, which W^X needs; false if the CPU lacks them or the firmware hides
 /// them (Execute Disable turned off).

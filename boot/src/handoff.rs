@@ -7,9 +7,9 @@ use adkos_bootinfo::{
 };
 use adkos_gpt::installed::Mode;
 
-use crate::arch::{self, AddressSpace, LARGE_PAGE, Table};
+use crate::arch;
 use crate::iommu::{Tables, Takeover};
-use crate::paging::Access;
+use crate::paging::{Access, AddressSpace, LARGE_PAGE, Table};
 use crate::pci::Config;
 use crate::uefi::{
     Firmware, Kept, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status,
