@@ -109,7 +109,7 @@ fn check_relocations(executable: &Executable, segments: &[Segment]) {
 }
 
 fn check(image: &[u8]) {
-    let machine = if image[MACHINE_AT] == Machine::X86_64 as u8 {
+    let machine = if image.get(MACHINE_AT) == Some(&(Machine::X86_64 as u8)) {
         Machine::X86_64
     } else {
         Machine::Aarch64
