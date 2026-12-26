@@ -3,8 +3,8 @@
 //!
 //! The blob may come from hostile firmware, so the reader is ours and small
 //! ([kept as ours](../../docs/dependencies.md#kept-as-ours)): each question is one pass over
-//! the structure block that only moves forward, and every name it compares is bounded by the
-//! name it looks for, so a blob costs time linear in its size.
+//! the structure block that only moves forward, and each name it compares costs at most the
+//! length of the name it looks for, so a blob costs time linear in its size.
 //!
 //! Only nodes directly under the root are read, whose addresses are physical ones; devices
 //! under a bus are left out (Known debt). A device's first register range is the one used.
@@ -33,7 +33,8 @@ const END: u32 = 9;
 const VIRTIO_REGISTERS: u64 = 0x200;
 /// The registers of a PL011 UART (its technical reference manual, 3.1).
 const PL011_REGISTERS: u64 = 0x1000;
-/// Bytes of the longest alias name `stdout-path` may give (Devicetree specification 0.4, 3.3).
+/// Bytes of the longest alias name `stdout-path` may give: an alias is a property, whose name
+/// has at most 31 characters (Devicetree specification 0.4, 2.2.4).
 pub const MAX_ALIAS: usize = 31;
 
 /// A device's registers: their physical address and size in bytes.
@@ -104,7 +105,7 @@ pub fn read(blob: &[u8], max_size: usize) -> Result<Platform, Error> {
     let mut stdout_path = None;
     tree.root_children(None, &mut cells, |child| {
         if child.name == b"chosen" {
-            stdout_path = child.stdout_path;
+            stdout_path = stdout_path.or(child.stdout_path);
         }
     })?;
     let mut platform = Platform {
@@ -147,27 +148,29 @@ struct Child<'a> {
     virtio: bool,
     pl011: bool,
     reg: Option<&'a [u8]>,
+    /// The raw value of `stdout-path`, in `/chosen`.
     stdout_path: Option<&'a [u8]>,
     /// In `/aliases`, the value of the alias asked for.
     alias: Option<&'a [u8]>,
 }
 
 impl Child<'_> {
-    /// The first register range, when it is at least `size` bytes, aligned to `size`, and
-    /// does not wrap; addresses and sizes of more than two cells are not read.
+    /// The first `size` bytes of the first register range, when the range is at least that
+    /// large, aligned to `size`, and does not wrap; addresses and sizes of more than two cells
+    /// are not read. A device gets only the registers it has, however many the blob gives it.
     fn registers(&self, cells: Cells, size: u64) -> Option<Registers> {
         let (base, rest) = number(self.reg?, cells.address)?;
         let (length, _) = number(rest, cells.size)?;
         let fits =
             length >= size && base.is_multiple_of(size) && base.checked_add(length).is_some();
-        fits.then_some(Registers { base, size: length })
+        fits.then_some(Registers { base, size })
     }
 
-    /// Whether a path component names this node: by its whole name, or by the name before
-    /// its unit address when the component has none.
-    fn is_named(&self, component: &[u8]) -> bool {
+    /// Whether a path component names this node: by its whole name, or, when the component
+    /// has no unit address (`has_address` false), by the name before the node's.
+    fn is_named(&self, component: &[u8], has_address: bool) -> bool {
         let without_address = self.name.split(|&byte| byte == b'@').next();
-        self.name == component || (!component.contains(&b'@') && without_address == Some(component))
+        self.name == component || (!has_address && without_address == Some(component))
     }
 }
 
@@ -235,6 +238,9 @@ impl<'a> Tree<'a> {
     fn uart(&self, stdout_path: Option<&[u8]>, cells: Cells) -> Result<Option<Registers>, Error> {
         let mut named = None;
         if let Some(path) = stdout_path {
+            let Some(path) = text(path) else {
+                return Ok(None);
+            };
             let path = path.split(|&byte| byte == b':').next().unwrap_or(path);
             let path = if path.starts_with(b"/") {
                 Some(path)
@@ -246,13 +252,14 @@ impl<'a> Tree<'a> {
                 None => return Ok(None),
             }
         }
+        let has_address = named.is_some_and(|component| component.contains(&b'@'));
         let mut uart = None;
         let mut decided = false;
         self.root_children(None, &mut Cells::default(), |child| {
             let usable = child.pl011 && child.okay;
             match named {
                 _ if decided => {}
-                Some(component) if child.is_named(component) => {
+                Some(component) if child.is_named(component, has_address) => {
                     decided = true;
                     uart = usable
                         .then(|| child.registers(cells, PL011_REGISTERS))
@@ -299,16 +306,13 @@ impl<'a> Tree<'a> {
             at = at.checked_add(4).ok_or(Error::Malformed)?;
             match token {
                 BEGIN_NODE => {
-                    let rest = self.structure.get(at..).ok_or(Error::Malformed)?;
-                    let length = rest.iter().position(|&byte| byte == 0);
-                    let length = length.ok_or(Error::Malformed)?;
-                    let name = rest.get(..length).ok_or(Error::Malformed)?;
-                    at = aligned(at, length.saturating_add(1))?;
+                    let name;
+                    (name, at) = self.node_name(at)?;
                     if depth == 0 {
                         roots = roots.saturating_add(1);
                     }
                     depth = depth.saturating_add(1);
-                    if roots > 1 || depth > MAX_NESTING {
+                    if depth > MAX_NESTING {
                         return Err(Error::Malformed);
                     }
                     if depth == 2 {
@@ -326,15 +330,8 @@ impl<'a> Tree<'a> {
                     depth = depth.checked_sub(1).ok_or(Error::Malformed)?;
                 }
                 PROPERTY => {
-                    let length =
-                        usize::try_from(self.word_at(at)?).map_err(|_| Error::Malformed)?;
-                    let name = usize::try_from(self.word_at(at.saturating_add(4))?)
-                        .map_err(|_| Error::Malformed)?;
-                    let start = at.checked_add(8).ok_or(Error::Malformed)?;
-                    let end = start.checked_add(length).ok_or(Error::Malformed)?;
-                    let value = self.structure.get(start..end).ok_or(Error::Malformed)?;
-                    let name = self.strings.get(name..).ok_or(Error::Malformed)?;
-                    at = aligned(start, length)?;
+                    let (name, value);
+                    (name, value, at) = self.property(at)?;
                     match depth {
                         0 => return Err(Error::Malformed),
                         1 => read_root_property(name, value, cells),
@@ -347,6 +344,33 @@ impl<'a> Tree<'a> {
                 _ => return Err(Error::Malformed),
             }
         }
+    }
+
+    /// The name of the node whose `BEGIN_NODE` ends at `at`, and where the next token starts.
+    fn node_name(&self, at: usize) -> Result<(&'a [u8], usize), Error> {
+        let rest = self.structure.get(at..).ok_or(Error::Malformed)?;
+        let length = rest
+            .iter()
+            .position(|&byte| byte == 0)
+            .ok_or(Error::Malformed)?;
+        let name = rest.get(..length).ok_or(Error::Malformed)?;
+        Ok((name, aligned(at, length.saturating_add(1))?))
+    }
+
+    /// The name and value of the property whose `PROPERTY` ends at `at`, and where the next
+    /// token starts; the name runs to the end of the strings block, for [`is`] to compare.
+    fn property(&self, at: usize) -> Result<(&'a [u8], &'a [u8], usize), Error> {
+        let length = usize::try_from(self.word_at(at)?).map_err(|_| Error::Malformed)?;
+        let name = usize::try_from(self.word_at(at.saturating_add(4))?);
+        let name = self.strings.get(name.map_err(|_| Error::Malformed)?..);
+        let start = at.checked_add(8).ok_or(Error::Malformed)?;
+        let end = start.checked_add(length).ok_or(Error::Malformed)?;
+        let value = self.structure.get(start..end).ok_or(Error::Malformed)?;
+        Ok((
+            name.ok_or(Error::Malformed)?,
+            value,
+            aligned(start, length)?,
+        ))
     }
 
     /// The structure block's big-endian word at byte `at`, which is a multiple of 4.
@@ -377,7 +401,9 @@ fn read_root_property(name: &[u8], value: &[u8], cells: &mut Cells) {
 }
 
 fn read_property<'a>(name: &[u8], value: &'a [u8], alias: Option<&[u8]>, child: &mut Child<'a>) {
-    if is(name, b"status") {
+    if child.name == b"aliases" && alias.is_some_and(|alias| is(name, alias)) {
+        child.alias = text(value);
+    } else if is(name, b"status") {
         child.okay = matches!(text(value), Some(b"okay" | b"ok"));
     } else if is(name, b"compatible") {
         let names = || value.split(|&byte| byte == 0);
@@ -386,9 +412,7 @@ fn read_property<'a>(name: &[u8], value: &'a [u8], alias: Option<&[u8]>, child: 
     } else if is(name, b"reg") {
         child.reg = Some(value);
     } else if is(name, b"stdout-path") {
-        child.stdout_path = text(value);
-    } else if alias.is_some_and(|alias| is(name, alias)) {
-        child.alias = text(value);
+        child.stdout_path = Some(value);
     }
 }
 

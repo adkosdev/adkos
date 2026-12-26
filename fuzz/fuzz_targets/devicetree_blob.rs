@@ -5,7 +5,7 @@
 //! block at a word the fuzzer's first two bytes pick, so most inputs reach
 //! the tokens, the properties and the names they point to. It must not
 //! panic, must end, and must keep at most its limit of devices, each with
-//! registers that do not wrap and do not overlap.
+//! registers of the device's size, aligned to it, that do not wrap or overlap.
 
 #![no_main]
 
@@ -52,10 +52,13 @@ fn check(blob: &[u8]) {
     };
     let devices = platform.virtio_mmio();
     assert!(devices.len() <= MAX_VIRTIO_MMIO);
+    assert!(devices.iter().all(|device| device.size == 0x200));
+    assert!(platform.uart.is_none_or(|uart| uart.size == 0x1000));
     let all: Vec<_> = devices.iter().chain(platform.uart.as_ref()).collect();
     for (index, device) in all.iter().enumerate() {
         let end = device.base.checked_add(device.size);
         assert!(device.size > 0 && end.is_some());
+        assert!(device.base.is_multiple_of(device.size));
         for other in &all[..index] {
             assert!(device.base >= other.base + other.size || other.base >= end.unwrap_or(0));
         }

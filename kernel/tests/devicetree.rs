@@ -10,9 +10,11 @@
     reason = "helpers that build test blobs from constants they choose"
 )]
 
+use std::time::{Duration, Instant};
+
 use adkos_kernel::devicetree::{Error, MAX_ALIAS, MAX_NESTING, MAX_VIRTIO_MMIO, Registers, read};
 
-const QEMU_VIRT: &[u8] = include_bytes!("devicetree/qemu-virt.dtb");
+const QEMU_VIRT: &[u8] = include_bytes!("devicetree/qemu-virt.dtb.bin");
 const ANY_SIZE: usize = usize::MAX;
 
 /// A node of a blob made here: its name, properties and children.
@@ -199,25 +201,50 @@ fn takes_the_uart_stdout_path_names_over_the_first_pl011() {
 #[test]
 fn leaves_out_disabled_small_unaligned_wrapping_and_overlapping_devices() {
     let devices = [
-        pl011(0xa00_0000),
-        virtio(0),
+        pl011(0x900_0000),
+        device("virtio_mmio@0", "virtio,mmio", 0x900_0800, 0x200),
         virtio(1).with_text("status", "disabled"),
-        device("virtio_mmio@0", "virtio,mmio", 0x1000, 0),
-        device("virtio_mmio@1", "virtio,mmio", 0x2000, 0x100),
-        device("virtio_mmio@2", "virtio,mmio", 0x3100, 0x200),
-        device("virtio_mmio@3", "virtio,mmio", u64::MAX - 0x1ff, 0x200),
-        virtio(8),
-        device("virtio_mmio@5", "virtio,mmio", 0xa00_0e00, 0x400),
-        virtio(9).with_text("status", "ok"),
+        device("virtio_mmio@1", "virtio,mmio", 0x1000, 0),
+        device("virtio_mmio@2", "virtio,mmio", 0x2000, 0x100),
+        device("virtio_mmio@3", "virtio,mmio", 0x3100, 0x200),
+        device("virtio_mmio@4", "virtio,mmio", u64::MAX - 0x1ff, 0x200),
+        virtio(4),
+        device("virtio_mmio@5", "virtio,mmio", 0xa00_0800, 0x200),
+        virtio(6).with_text("status", "ok"),
     ];
     let platform = read(&blob(devices), ANY_SIZE).unwrap();
-    assert_eq!(platform.uart.map(|uart| uart.base), Some(0xa00_0000));
+    assert_eq!(platform.uart.map(|uart| uart.base), Some(0x900_0000));
     let bases: Vec<u64> = platform
         .virtio_mmio()
         .iter()
         .map(|device| device.base)
         .collect();
-    assert_eq!(bases, [0xa00_1000, 0xa00_1200]);
+    assert_eq!(bases, [0xa00_0800, 0xa00_0c00]);
+}
+
+#[test]
+fn gives_a_device_only_the_registers_it_has() {
+    let huge = device("serial@0", "arm,pl011", 0, 1 << 63);
+    let platform = read(&blob([huge, virtio(0)]), ANY_SIZE).unwrap();
+    assert_eq!(
+        platform.uart,
+        Some(Registers {
+            base: 0,
+            size: 0x1000
+        })
+    );
+    assert_eq!(platform.virtio_mmio().len(), 1);
+}
+
+#[test]
+fn reads_two_cell_addresses_and_one_cell_sizes_when_the_root_gives_none() {
+    let root = DeviceTreeNode::new("").child(
+        DeviceTreeNode::new("virtio_mmio@a000000")
+            .with_text("compatible", "virtio,mmio")
+            .with_words("reg", &[0, 0xa00_0000, 0x200]),
+    );
+    let platform = read(&flattened(&root), ANY_SIZE).unwrap();
+    assert_eq!(platform.virtio_mmio()[0].base, 0xa00_0000);
 }
 
 #[test]
@@ -336,6 +363,18 @@ fn takes_no_uart_when_the_stdout_path_names_no_usable_pl011() {
 }
 
 #[test]
+fn refuses_a_wrong_magic_version_or_structure_offset() {
+    let good = blob([virtio(0)]);
+    assert!(read(&good, ANY_SIZE).is_ok());
+    // Word 0 the magic, 5 the version, 6 the last compatible version, 2 the structure's offset.
+    for (word, value) in [(0, 0xd00d_feef), (5, 16), (6, 18), (2, 58)] {
+        let mut bad = good.clone();
+        bad[word * 4..word * 4 + 4].copy_from_slice(&u32::to_be_bytes(value));
+        assert_eq!(read(&bad, ANY_SIZE), Err(Error::Malformed), "word {word}");
+    }
+}
+
+#[test]
 fn refuses_what_is_not_a_devicetree() {
     assert_eq!(read(&[], ANY_SIZE), Err(Error::Malformed));
     assert_eq!(read(&[0; 64], ANY_SIZE), Err(Error::Malformed));
@@ -374,7 +413,42 @@ fn reads_two_mib_of_long_property_names_in_one_pass() {
     token(&mut structure, 9);
     let blob = with_header(&structure, &strings);
     assert!(blob.len() > 2_000_000);
+    let start = Instant::now();
     assert_eq!(read(&blob, blob.len()).unwrap().uart, None);
+    // Linear takes milliseconds; scanning the name for each property, minutes.
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn reads_a_mebibyte_stdout_path_against_eighty_thousand_nodes_in_one_pass() {
+    let path = format!("/{}", "a".repeat(1 << 20));
+    let nodes = (0..80_000)
+        .map(|_| DeviceTreeNode::new("n"))
+        .chain([chosen(&path)]);
+    let blob = blob(nodes);
+    let start = Instant::now();
+    assert_eq!(read(&blob, blob.len()).unwrap().uart, None);
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn keeps_the_first_stdout_path_and_refuses_one_that_is_not_one_string() {
+    let later = DeviceTreeNode::new("chosen");
+    assert_eq!(
+        uart_of([pl011(0x1000), pl011(0x2000), chosen("/serial@2000"), later]),
+        Some(0x2000)
+    );
+    let broken = DeviceTreeNode::new("chosen").with("stdout-path", b"/serial@2000\0x\0".to_vec());
+    assert_eq!(uart_of([pl011(0x1000), broken]), None);
+}
+
+#[test]
+fn follows_an_alias_named_as_a_standard_property() {
+    let aliases = DeviceTreeNode::new("aliases").with_text("reg", "/serial@2000");
+    assert_eq!(
+        uart_of([pl011(0x1000), pl011(0x2000), aliases, chosen("reg")]),
+        Some(0x2000)
+    );
 }
 
 /// A blob whose root holds a chain of `levels` nodes, each in the one before,
