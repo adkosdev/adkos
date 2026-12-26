@@ -329,14 +329,12 @@ impl<D: Device> Volume<D> {
     /// Writes a transaction the journal still holds home, all of it again: the
     /// disk may have lost the copy in the journal after a flush that failed.
     pub(super) fn land(&mut self) -> bool {
-        let Some(held) = self.held.take() else {
-            return true;
-        };
-        let landed = held.write(&mut self.device);
-        if !landed {
+        if let Some(held) = self.held.take()
+            && !held.write(&mut self.device)
+        {
             self.held = Some(held);
         }
-        landed
+        self.held.is_none()
     }
 
     /// After a commit that failed, reads from the disk what is in force.
