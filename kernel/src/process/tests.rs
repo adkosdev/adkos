@@ -88,7 +88,18 @@ impl UserAccess for User {
         if address < 0x1000 || self.unwritable_from.is_some_and(|from| address >= from) {
             return false;
         }
-        self.memory.insert(address, bytes.to_vec());
+        let place = address
+            .checked_sub(QUEUE_AT)
+            .and_then(|start| usize::try_from(start).ok())
+            .and_then(|start| {
+                let header = self.memory.get_mut(&QUEUE_AT)?;
+                header.get_mut(start..start.checked_add(bytes.len())?)
+            });
+        if let Some(place) = place {
+            place.copy_from_slice(bytes);
+        } else {
+            self.memory.insert(address, bytes.to_vec());
+        }
         true
     }
 
@@ -275,6 +286,13 @@ fn store(user: &mut User, address: u64, words: &[u64]) {
     user.memory.insert(address, bytes);
 }
 
+/// Writes the four indices of the call queue, and zero past them.
+fn store_header(user: &mut User, indices: [u64; 4]) {
+    let mut header = [0; queue::HEADER_WORDS];
+    header[..4].copy_from_slice(&indices);
+    store(user, QUEUE_AT, &header);
+}
+
 /// Enters the kernel as the program of `user`, process `id`.
 fn enter(
     system: &mut System,
@@ -309,12 +327,12 @@ fn submit(
         &entry,
     );
     header[0] = header[0].wrapping_add(1);
-    store(user, QUEUE_AT, &header);
+    store_header(user, header);
     let outcome = enter(system, user, id, call::SUBMIT, [0; 4]);
     let mut header: [u64; 4] = words(user, QUEUE_AT);
     if header[1] != header[0] {
         header[0] = header[0].wrapping_sub(1);
-        store(user, QUEUE_AT, &header);
+        store_header(user, header);
         return outcome;
     }
     let slot = (header[3] % queue::SLOTS).saturating_mul(2);
@@ -322,7 +340,7 @@ fn submit(
     let [tag, value] = words(user, completion);
     assert_eq!(tag, entry[0]);
     header[3] = header[3].wrapping_add(1);
-    store(user, QUEUE_AT, &header);
+    store_header(user, header);
     match outcome {
         Outcome::Return(1) => Outcome::Return(value),
         outcome => outcome,
@@ -633,7 +651,7 @@ fn a_queued_call_that_ends_the_program_does_so_when_its_queue_is_gone() {
         let (mut system, mut user) = system();
         let _ = submit(&mut system, &mut user, A, call::VERSION, [0; 4]);
         let [head, _, completed, taken]: [u64; 4] = words(&user, QUEUE_AT);
-        store(&mut user, QUEUE_AT, &[head + 1, head, completed, taken]);
+        store_header(&mut user, [head + 1, head, completed, taken]);
         let mut queue = user.queue;
         let outcome = queue.enter(&mut user, call::SUBMIT, [0; 4], |user, _, _| {
             user.unwritable_from = Some(QUEUE_AT);
@@ -656,7 +674,7 @@ fn a_batch_runs_in_order_and_stops_at_a_full_completion_queue() {
             &entry,
         );
     }
-    store(&mut user, QUEUE_AT, &[total, 0, 0, 0]);
+    store_header(&mut user, [total, 0, 0, 0]);
     assert_eq!(
         enter(&mut system, &mut user, A, call::SUBMIT, [0; 4]),
         Outcome::Return(queue::SLOTS)
@@ -673,11 +691,50 @@ fn a_batch_runs_in_order_and_stops_at_a_full_completion_queue() {
         enter(&mut system, &mut user, A, call::SUBMIT, [0; 4]),
         Outcome::Return(0)
     );
-    store(&mut user, QUEUE_AT, &[total, queue::SLOTS, queue::SLOTS, 2]);
+    store_header(&mut user, [total, queue::SLOTS, queue::SLOTS, 2]);
     assert_eq!(
         enter(&mut system, &mut user, A, call::SUBMIT, [0; 4]),
         Outcome::Return(2)
     );
+}
+
+/// A thread of the program may submit a call and read a result while the
+/// kernel runs those submitted before.
+#[test]
+fn the_kernel_writes_only_its_own_indices_of_the_queue() {
+    let mut user = User::default();
+    let mut calls = CallQueue::default();
+    let placed = calls.enter(&mut user, call::QUEUE, [QUEUE_AT, 0, 0, 0], |_, _, _| {
+        Outcome::Killed
+    });
+    assert_eq!(placed, Outcome::Return(0));
+    store_header(&mut user, [6, 5, 5, 4]);
+    let outcome = calls.enter(&mut user, call::SUBMIT, [0; 4], |user, _, _| {
+        store_header(user, [7, 5, 5, 5]);
+        Outcome::Return(0)
+    });
+    assert_eq!(outcome, Outcome::Return(1));
+    assert_eq!(words(&user, QUEUE_AT), [7, 6, 6, 5]);
+}
+
+#[test]
+fn a_queue_whose_reserved_words_are_not_zero_runs_nothing() {
+    for reserved in 4..queue::HEADER_WORDS {
+        let mut user = User::default();
+        let mut calls = CallQueue::default();
+        let mut submit = |user: &mut User, number, arguments| {
+            calls.enter(user, number, arguments, |_, _, _| Outcome::Killed)
+        };
+        submit(&mut user, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+        let mut header = [0; queue::HEADER_WORDS];
+        (header[0], header[reserved]) = (1, 1);
+        store(&mut user, QUEUE_AT, &header);
+        assert_eq!(
+            submit(&mut user, call::SUBMIT, [0; 4]),
+            Outcome::Return(Error::BadCall.code())
+        );
+        assert_eq!(words(&user, QUEUE_AT), header);
+    }
 }
 
 fn connected() -> (System, User) {

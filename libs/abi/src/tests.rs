@@ -88,7 +88,16 @@ fn launch_options_and_start_words_round_trip() {
 #[test]
 fn the_queue_layout_is_fixed() {
     use super::queue;
-    assert_eq!(queue::COMPLETIONS, 200);
+    assert_eq!(
+        [
+            queue::SUBMITTED,
+            queue::TAKEN,
+            queue::COMPLETED,
+            queue::READ
+        ],
+        [0, 1, 2, 3]
+    );
+    assert_eq!((queue::SUBMISSIONS, queue::COMPLETIONS), (8, 200));
     assert!(queue::COMPLETIONS + 2 * queue::SLOTS <= u64::try_from(queue::WORDS).unwrap());
 }
 

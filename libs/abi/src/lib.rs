@@ -116,11 +116,25 @@ pub mod pressure {
     pub const CRITICAL: u64 = 2;
 }
 
+/// The call queue, a page of 64-bit little-endian words: a header, the
+/// submissions, then the completions. Each index in the header counts up
+/// without end, its entry being the one at the index modulo [`queue::SLOTS`],
+/// and only one side ever writes it.
 pub mod queue {
     pub const SLOTS: u64 = 32;
-    pub const HEADER_WORDS: usize = 4;
+    /// The words of the header. Those past the four indices are reserved and
+    /// must be zero, or `SUBMIT` fails with `BadCall`.
+    pub const HEADER_WORDS: usize = 8;
+    /// How many calls the program has submitted; the program writes it.
+    pub const SUBMITTED: u64 = 0;
+    /// How many of them the kernel has taken; the kernel writes it.
+    pub const TAKEN: u64 = 1;
+    /// How many results the kernel has given; the kernel writes it.
+    pub const COMPLETED: u64 = 2;
+    /// How many of them the program has read; the program writes it.
+    pub const READ: u64 = 3;
     pub const ENTRY_WORDS: usize = 6;
-    pub const SUBMISSIONS: u64 = 8;
+    pub const SUBMISSIONS: u64 = HEADER_WORDS as u64;
     pub const COMPLETIONS: u64 = SUBMISSIONS + SLOTS * ENTRY_WORDS as u64;
     pub const WORDS: usize = 512;
 }

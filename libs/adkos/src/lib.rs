@@ -84,19 +84,19 @@ fn syscall(number: u64, arguments: [u64; 4]) -> u64 {
         }
         PLACED.store(true, Ordering::Relaxed);
     }
-    let head = word(0).load(Ordering::Relaxed);
+    let head = word(queue::SUBMITTED).load(Ordering::Relaxed);
     for (index, value) in (submission(head)..).zip([head, number].into_iter().chain(arguments)) {
         word(index).store(value, Ordering::Relaxed);
     }
-    word(0).store(head.wrapping_add(1), Ordering::Release);
+    word(queue::SUBMITTED).store(head.wrapping_add(1), Ordering::Release);
     let submitted = enter(call::SUBMIT, [0; 4]);
-    let tail = word(3).load(Ordering::Relaxed);
-    if word(2).load(Ordering::Acquire) == tail {
-        word(0).store(head, Ordering::Relaxed);
+    let tail = word(queue::READ).load(Ordering::Relaxed);
+    if word(queue::COMPLETED).load(Ordering::Acquire) == tail {
+        word(queue::SUBMITTED).store(head, Ordering::Relaxed);
         return submitted;
     }
     let value = word(completion_value(tail)).load(Ordering::Relaxed);
-    word(3).store(tail.wrapping_add(1), Ordering::Release);
+    word(queue::READ).store(tail.wrapping_add(1), Ordering::Release);
     value
 }
 
