@@ -120,8 +120,9 @@ fuzz_target!(|data: &[u8]| {
     else {
         return;
     };
-    let wanted = if kind & 1 == 0 {
-        Wanted::Command(u64::from(slot))
+    let wanted = if u32::from(kind & 0x3f) == COMMAND_EVENT {
+        let first = rest.first_chunk().copied().unwrap_or_default();
+        Wanted::Command(u64::from_le_bytes(first))
     } else {
         Wanted::Transfer {
             slot: u32::from(slot),

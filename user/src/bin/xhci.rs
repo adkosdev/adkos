@@ -549,7 +549,10 @@ impl Controller {
         let Some(late) = self.late else {
             return Ok(());
         };
-        match self.expect(late) {
+        let code = self.failed_code;
+        let answer = self.expect(late);
+        self.failed_code = code;
+        match answer {
             Err(Error::TimedOut) => Err(Error::TimedOut),
             _ => Ok(()),
         }
@@ -676,7 +679,11 @@ impl Controller {
     /// its data buffer, cleared first so a short reply leaves no bytes of an
     /// earlier one there.
     fn request(&mut self, device: usize, setup: u64, length: u16) -> Result<(), Error> {
-        let memory = &mut self.device_mut(device)?.memory;
+        let entry = self.device_mut(device)?;
+        if entry.control_stuck {
+            return Err(Error::TimedOut);
+        }
+        let memory = &mut entry.memory;
         if length > 0 {
             put(memory, DATA_AT, &[0; DESCRIPTORS as usize])?;
         }
