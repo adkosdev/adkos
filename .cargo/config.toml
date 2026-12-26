@@ -21,7 +21,11 @@ rustflags = [
 [target.x86_64-unknown-uefi]
 rustflags = ["--cfg", 'sha2_backend="soft"', "--cfg", "aes_force_soft"]
 
-# No aarch64 or riscv64 image is built yet: `cargo xtask lint` checks the
+# The loader for AArch64, which the AArch64 scenario boots.
+[target.aarch64-unknown-uefi]
+rustflags = ["--cfg", 'sha2_backend="soft"', "--cfg", "aes_force_soft"]
+
+# No aarch64 or riscv64 kernel is built yet: `cargo xtask lint` checks the
 # kernel logic and the libraries for these targets, so code that only x86_64
 # can build stays in its own layer.
 [target.aarch64-unknown-none]

@@ -41,6 +41,7 @@ pub const HOST_PACKAGES: &[&str] = &[
 ];
 pub const TARGET_PACKAGES: &[(&str, &str)] = &[
     (LOADER.package, LOADER.target),
+    (AARCH64_LOADER.package, AARCH64_LOADER.target),
     (KERNEL.package, KERNEL.target),
     ("adkos", KERNEL.target),
     (USER_PACKAGE, KERNEL.target),
@@ -96,6 +97,13 @@ const LOADER: Artifact = Artifact {
     destination: LOADER_PATH,
 };
 
+const AARCH64_LOADER: Artifact = Artifact {
+    package: "adkos-boot",
+    target: "aarch64-unknown-uefi",
+    file: "adkos-boot.efi",
+    destination: AARCH64_LOADER_PATH,
+};
+
 const KERNEL: Artifact = Artifact {
     package: "adkos-core",
     target: "x86_64-unknown-none",
@@ -105,6 +113,8 @@ const KERNEL: Artifact = Artifact {
 
 /// Where the firmware finds the loader on x86-64: the removable-media path.
 pub const LOADER_PATH: &str = "EFI/BOOT/BOOTX64.EFI";
+/// Where the firmware finds the loader on `AArch64`.
+pub const AARCH64_LOADER_PATH: &str = "EFI/BOOT/BOOTAA64.EFI";
 pub const KERNEL_PATH: &str = "adkos/kernel";
 pub const COMMAND_LINE_PATH: &str = "adkos/cmdline";
 pub const INITRD_PATH: &str = "adkos/initrd";
@@ -349,13 +359,23 @@ pub fn sign_release(
     message.extend_from_slice(&release);
     let kernel = fs::read(esp.join(KERNEL_PATH)).unwrap_or_default();
     let initrd = fs::read(esp.join(INITRD_PATH)).unwrap_or_default();
-    let loader = fs::read(esp.join(LOADER_PATH))?;
+    let loader = fs::read(loader_path(esp)?)?;
     for bytes in [kernel, initrd, loader] {
         message.extend_from_slice(&adkos_sign::sha512(&bytes));
     }
     let signature = adkos_sign::sign(seed, &message).ok_or(SIGNING_FAILED)?;
     fs::write(esp.join(SIGNATURE_PATH), signature)?;
     Ok(())
+}
+
+/// The loader of `esp`: the `x86_64` or the `AArch64` one, which must be
+/// there alone, since a release covers one loader.
+fn loader_path(esp: &Path) -> Result<PathBuf> {
+    match [LOADER_PATH, AARCH64_LOADER_PATH].map(|path| esp.join(path)) {
+        [x86_64, aarch64] if x86_64.is_file() && !aarch64.exists() => Ok(x86_64),
+        [x86_64, aarch64] if aarch64.is_file() && !x86_64.exists() => Ok(aarch64),
+        _ => Err(format!("{} holds no loader, or two", esp.display()).into()),
+    }
 }
 
 /// The release record: the version and the security floor, little-endian.
@@ -420,6 +440,24 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
     )?;
     sign_images(&esp)?;
     Ok(esp)
+}
+
+/// Makes `esp` an `AArch64` system: the `AArch64` loader in the place of the
+/// `x86_64` one, `kernel` as its kernel, and the release signed again over
+/// both. The loader is built for debugging whatever profile built `esp`, as
+/// nothing of KASAN reaches `AArch64` yet.
+pub fn use_aarch64(esp: &Path, kernel: &[u8]) -> Result {
+    let built = compile(
+        &mut cargo(),
+        &AARCH64_LOADER,
+        Profile::Debug,
+        &target_directory(),
+        &[],
+    )?;
+    fs::remove_file(esp.join(LOADER_PATH))?;
+    install(&built, &esp.join(AARCH64_LOADER_PATH))?;
+    fs::write(esp.join(KERNEL_PATH), kernel)?;
+    sign_images(esp)
 }
 
 /// Builds the payload of a release into `payload`: the loader, the kernel,

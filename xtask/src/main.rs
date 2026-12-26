@@ -46,6 +46,7 @@ mod outdated;
 mod ports;
 mod power_cuts;
 mod qemu;
+mod qemu_aarch64;
 mod raw_bytes;
 #[cfg(test)]
 mod registries;
@@ -57,6 +58,7 @@ mod secrets;
 mod shared_lists;
 mod size;
 mod slots;
+mod stub_kernel;
 mod test_modules;
 mod touched;
 mod tracked;

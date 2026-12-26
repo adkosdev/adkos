@@ -143,6 +143,8 @@ Part of the [guarantees](../guarantees.md).
   without the IOMMU share a group, and only one device of a group gets DMA:
   `kernel/src/topology/tests.rs::acs_isolation_is_turned_on_and_its_bypasses_off_whatever_the_firmware_left`,
   `kernel/src/topology/tests.rs::a_function_whose_redirect_bypass_stays_on_does_not_isolate`,
+  `kernel/src/topology/tests.rs::the_enhanced_controls_are_set_where_offered_whatever_the_firmware_left`,
+  `kernel/src/topology/tests.rs::a_port_that_offers_to_block_io_requests_and_does_not_never_isolates`,
   `kernel/src/topology/tests.rs::without_acs_devices_behind_one_root_slot_share_a_group`,
   `kernel/src/topology/tests.rs::a_root_port_without_acs_reaches_what_is_below_the_other_ports_of_its_slot`,
   `kernel/src/topology/tests.rs::a_function_without_acs_beside_an_upstream_port_reaches_what_is_below_it`,

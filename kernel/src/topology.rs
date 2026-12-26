@@ -32,6 +32,16 @@ const ACS_ISOLATION: u32 = 0b1_1111;
 /// control, for every neighbour whose bit in its vector is clear, and direct translated
 /// peer-to-peer, for requests that claim to be translated.
 const ACS_BYPASS: u32 = 0b110_0000;
+/// In the capability word, the port offers the enhanced controls.
+const ACS_OFFERS_ENHANCED: u32 = 1 << 7;
+/// In the control word, the port blocks I/O requests from below it.
+const ACS_BLOCKS_IO: u32 = 1 << 7;
+/// The enhanced controls: I/O requests blocked, two bits each for requests to the memory of the
+/// downstream and of the upstream port, and requests no port claims sent up to the IOMMU.
+const ACS_ENHANCED: u32 = 0b11_1111 << 7;
+/// The low bit of each of the two controls for the ports' own memory, off so that such requests go
+/// up to the IOMMU.
+const ACS_KEEPS_FROM_IOMMU: u32 = 0b1010 << 7;
 
 /// How a bridge forwards the requester ID of the requests it carries upstream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +146,9 @@ fn reachable(roots: Buses, mut bridges: Vec<Bridge>) -> Vec<Bridge> {
 /// whether it now isolates: it has the capability, every isolation control it offers is on and
 /// those that bypass the redirect are off.
 /// Controls a function does not offer count as on, as the specification makes them unnecessary
-/// there and Linux reads them.
+/// there and Linux reads them. Of the enhanced controls only I/O request blocking must come on: a
+/// port without memory of its own leaves the ones for it at zero, and one that does not send up
+/// the requests no port claims refuses them.
 pub fn enable_acs(mut config: impl FnMut(u16) -> u32, mut write: impl FnMut(u16, u32)) -> bool {
     let mut at = EXTENDED;
     for _ in 0..MAX_EXTENDED {
@@ -151,10 +163,16 @@ pub fn enable_acs(mut config: impl FnMut(u16) -> u32, mut write: impl FnMut(u16,
                 return false;
             }
             let offered = word & ACS_ISOLATION;
-            let control = (word >> 16 | offered) & !ACS_BYPASS;
+            let enhanced = word & ACS_OFFERS_ENHANCED != 0;
+            let mut control = (word >> 16 | offered) & !ACS_BYPASS;
+            if enhanced {
+                control = (control | ACS_ENHANCED) & !ACS_KEEPS_FROM_IOMMU;
+            }
             write(at, word & 0xffff | control << 16);
             let control = config(at) >> 16;
-            return control & offered == offered && control & ACS_BYPASS == 0;
+            return control & offered == offered
+                && control & ACS_BYPASS == 0
+                && (!enhanced || control & ACS_BLOCKS_IO != 0);
         }
         at = registers::next_extended(header);
         if at < EXTENDED {

@@ -9,6 +9,7 @@ publish.workspace = true
 adkos-bytes.workspace = true
 adkos-console.workspace = true
 adkos-crypto.workspace = true
+adkos-elf.workspace = true
 adkos-fs.workspace = true
 adkos-gpt.workspace = true
 adkos-initrd.workspace = true
