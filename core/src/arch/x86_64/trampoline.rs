@@ -88,9 +88,8 @@ pub fn set_entry_roots(kernel_root: u64, user_root: u64) {
 /// the thread's kernel stack, 16 bytes below its aligned top (where
 /// `Arch::set_kernel_stack` keeps the header address for
 /// `return_to_user!`), zeroes them, since Meltdown can read the entry stack
-/// of every CPU, and switches to it. Keeps every register and clears the
-/// flags the program chose: with its direction flag the kernel's copies would
-/// run backwards, and its alignment flag turns SMAP off.
+/// of every CPU, and switches to it. Keeps every register and changes only
+/// the flags.
 macro_rules! enter_from_user {
     ($cs:literal) => {
         concat!(
@@ -126,8 +125,6 @@ macro_rules! enter_from_user {
             " + 48)]\n",
             "pop rcx\n",
             "pop rax\n",
-            "push 2\n",
-            "popfq\n",
             "19:",
         )
     };

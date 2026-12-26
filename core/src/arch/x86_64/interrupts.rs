@@ -314,6 +314,7 @@ pub fn install() {
 }
 
 extern "sysv64" fn report(frame: &Frame) -> ! {
+    debug_assert!(super::flags_are_clean());
     let name = usize::try_from(frame.vector)
         .ok()
         .and_then(|vector| NAMES.get(vector))

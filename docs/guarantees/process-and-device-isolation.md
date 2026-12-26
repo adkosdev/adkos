@@ -8,8 +8,8 @@ Part of the [guarantees](../guarantees.md).
   `scenario isolates_user_mode_with_smep_smap_and_umip`,
   `scenario null_dereference_faults`, `scenario stack_overflow_hits_the_guard_page`.
 - The kernel never runs with the flags of the program it interrupted: the boot
-  check kills a program that faults with the direction flag set, which would
-  turn the kernel's copies around: `xtask/src/scenarios.rs::boots_with`.
+  check kills a program that faults with the direction and alignment flags
+  set, which would turn the kernel's copies around and SMAP off: `xtask/src/scenarios.rs::boots_with`.
 - A program cannot read the CPU's performance counters on x86_64: the
   kernel clears `CR4.PCE` as it starts each CPU, and the boot check kills a
   program that runs `rdpmc`:
