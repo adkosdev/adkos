@@ -123,7 +123,7 @@ const LEDGER: &[(&str, usize, &str)] = &[
     ("libs/adkos/src/arch/x86_64.rs", 3, PROGRAMS),
     (
         "libs/adkos/src/lib.rs",
-        19,
+        18,
         "libs/adkos/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
     ),
     (
