@@ -44,6 +44,23 @@ fn dma_stays_inside_its_pages() {
 }
 
 #[test]
+fn dma_stores_a_16_bit_value_only_where_it_is_aligned() {
+    let mut memory = page();
+    let mut dma = Dma {
+        base: memory.0.as_mut_ptr(),
+        len: 4096,
+        physical: 0,
+    };
+    assert!(dma.store_u16(4094, 0x0100));
+    assert_eq!(dma.read(4094), Some([0, 1]));
+    for refused in [1, 4095, 4096, usize::MAX, usize::MAX - 1] {
+        assert!(!dma.store_u16(refused, u16::MAX));
+    }
+    assert_eq!(dma.read(0), Some([0; 4]));
+    assert_eq!(dma.read(4094), Some([0, 1]));
+}
+
+#[test]
 fn shared_moves_bytes_across_words() {
     let words: [AtomicU32; 4] = Default::default();
     let shared = core::mem::ManuallyDrop::new(Shared {

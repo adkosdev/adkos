@@ -604,6 +604,27 @@ impl Dma {
             .all(|(run, at)| self.write_array(at, *run))
     }
 
+    /// Stores `value`, little-endian, in one access, so that a device that
+    /// reads it meanwhile sees the old value or the new one, never half of
+    /// each. False, and nothing stored, at an odd offset or past the end.
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "`base` is page aligned and `offset` a multiple of 2"
+    )]
+    pub fn store_u16(&mut self, offset: usize, value: u16) -> bool {
+        let inside = offset.is_multiple_of(2) && self.holds(offset, size_of::<u16>());
+        if inside {
+            // SAFETY: the kernel mapped `len` page-aligned writable bytes at `base` for the life of the process, only to this value, and the two bytes are aligned and in bounds.
+            unsafe {
+                self.base
+                    .add(offset)
+                    .cast::<u16>()
+                    .write_volatile(value.to_le());
+            }
+        }
+        inside
+    }
+
     fn write_array<const N: usize>(&mut self, offset: usize, bytes: [u8; N]) -> bool {
         let inside = self.holds(offset, N);
         if inside {
