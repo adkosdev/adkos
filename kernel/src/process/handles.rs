@@ -37,7 +37,7 @@ impl<T> Slot<T> {
 
 /// The handle of slot `index` at `generation`.
 const fn number(index: usize, generation: u16) -> u64 {
-    (generation as u64) << SLOT_BITS | index as u64
+    ((generation as u64) << SLOT_BITS).saturating_add(index as u64)
 }
 
 /// The slot a handle names, and its generation. A value past the handles
@@ -300,13 +300,14 @@ mod tests {
     fn a_generation_comes_round_after_every_other_one() {
         let mut table = Table::new(1);
         let first = table.insert(((), Rights::ALL, FOREVER)).unwrap();
-        let mut handle = first;
-        for _ in 0..u16::MAX {
-            assert_eq!(table.close(handle), Ok(()));
-            handle = table.insert(((), Rights::ALL, FOREVER)).unwrap();
+        assert_eq!(table.close(first), Ok(()));
+        let others = if cfg!(miri) { 16 } else { u16::MAX };
+        table.slots[0].generation = u16::MAX - others + 1;
+        for _ in 0..others {
+            let handle = table.insert(((), Rights::ALL, FOREVER)).unwrap();
             assert!(handle != first && handle < 1 << 31);
+            assert_eq!(table.close(handle), Ok(()));
         }
-        assert_eq!(table.close(handle), Ok(()));
         assert_eq!(table.insert(((), Rights::ALL, FOREVER)), Some(first));
     }
 
