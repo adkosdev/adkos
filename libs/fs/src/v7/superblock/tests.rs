@@ -78,7 +78,7 @@ fn the_bytes_are_where_the_document_says() {
 #[test]
 fn a_changed_byte_or_another_key_is_refused() {
     let right = stored(&superblock());
-    for at in (0..BLOCK).step_by(if cfg!(miri) { 1021 } else { 1 }) {
+    for at in (0..BLOCK).step_by(if cfg!(miri) { BLOCK } else { 1 }) {
         let mut raw = right;
         raw[at] ^= 1;
         assert_eq!(
@@ -120,6 +120,10 @@ fn a_genuine_superblock_that_breaks_a_rule_is_refused() {
     for (at, bytes) in cases.into_iter().step_by(STEP) {
         assert_eq!(changed(&right, at, bytes), Err(Refused::Corrupt), "{at}");
     }
+}
+
+#[test]
+fn an_inode_file_of_part_of_a_block_or_none_is_refused() {
     let odd = Superblock {
         inodes: 24,
         inode_file: Inode {
@@ -146,14 +150,7 @@ fn a_genuine_superblock_that_breaks_a_rule_is_refused() {
 
 #[test]
 fn an_unknown_feature_says_what_may_still_be_done() {
-    let with = |flags| {
-        let raw = stored(&Superblock {
-            flags,
-            ..superblock()
-        });
-        Superblock::decode(&raw, &TAG_KEY).map(|read| read.flags)
-    };
-    for bit in [1, 1 << 63].into_iter().step_by(STEP) {
+    for bit in [1, 1 << 63] {
         let compat = Flags {
             compat: bit,
             ..Flags::default()
@@ -166,9 +163,7 @@ fn an_unknown_feature_says_what_may_still_be_done() {
             incompat: bit,
             ..Flags::default()
         };
-        assert_eq!(with(compat), Ok(compat));
-        assert_eq!(with(ro_compat), Ok(ro_compat));
-        assert_eq!(with(incompat), Err(Refused::Unsupported));
+        assert_eq!(incompat.access(), Err(Refused::Unsupported));
         assert_eq!(compat.access(), Ok(Access::Write));
         assert_eq!(ro_compat.access(), Ok(Access::Read));
         assert_eq!(compat.reserved(), Reserved::Any);
@@ -190,31 +185,52 @@ fn an_unknown_feature_says_what_may_still_be_done() {
     assert_eq!(none.reserved_elsewhere(), Reserved::Zero);
 }
 
-/// `superblock` with a re-encryption under way.
-fn with_mark(superblock: &Superblock) -> Block {
-    let mut raw = [0; BLOCK];
-    raw[RE_ENCRYPTION] = 5;
-    superblock.encode(&mut raw, &TAG_KEY);
-    raw
+#[test]
+fn an_unknown_feature_is_read_or_refuses_the_volume() {
+    let cases = [1, 1 << 63].map(|bit| {
+        [(0, bit, 0), (bit, 0, 0), (0, 0, bit)].map(|(compat, ro_compat, incompat)| Flags {
+            compat,
+            ro_compat,
+            incompat,
+        })
+    });
+    for flags in cases.into_iter().flatten().step_by(STEP) {
+        let raw = stored(&Superblock {
+            flags,
+            ..superblock()
+        });
+        let read = Superblock::decode(&raw, &TAG_KEY).map(|read| read.flags);
+        assert_eq!(read, flags.access().map(|_| flags));
+    }
 }
 
-#[test]
-fn what_a_later_release_keeps_in_reserved_bytes_stays() {
-    let later = Superblock {
+/// The superblock of a volume with a `compat` feature of a later release.
+fn later() -> Superblock {
+    Superblock {
         flags: Flags {
             compat: 1,
             ..Flags::default()
         },
         ..superblock()
-    };
+    }
+}
+
+#[test]
+fn a_re_encryption_under_way_is_refused() {
+    let mut raw = [0; BLOCK];
+    raw[RE_ENCRYPTION] = 5;
+    later().encode(&mut raw, &TAG_KEY);
+    assert_eq!(Superblock::decode(&raw, &TAG_KEY), Err(Refused::Corrupt));
+}
+
+#[test]
+fn what_a_later_release_keeps_in_reserved_bytes_stays() {
     let reserved = [58, 63, 225, 479, 488, 551, 552, 4063];
     let mut raw = [0; BLOCK];
-    let mark = Superblock::decode(&with_mark(&later), &TAG_KEY);
-    assert_eq!(mark, Err(Refused::Corrupt));
     for at in reserved {
         raw[at] = 0x55;
     }
-    later.encode(&mut raw, &TAG_KEY);
-    assert_eq!(Superblock::decode(&raw, &TAG_KEY), Ok(later));
+    later().encode(&mut raw, &TAG_KEY);
+    assert_eq!(Superblock::decode(&raw, &TAG_KEY), Ok(later()));
     assert!(reserved.iter().all(|at| raw[*at] == 0x55));
 }
