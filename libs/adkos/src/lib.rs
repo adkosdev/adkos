@@ -614,7 +614,7 @@ impl Dma {
     fn store<T: Copy>(&mut self, offset: usize, value: T) -> bool {
         let fits = offset.is_multiple_of(align_of::<T>()) && self.holds(offset, size_of::<T>());
         if fits {
-            // SAFETY: the kernel mapped `len` page-aligned writable bytes at `base` for the life of the process, only to this value, and `T` is aligned at `offset` and in bounds.
+            // SAFETY: the kernel mapped `len` page-aligned writable bytes at `base` for the life of the process, only to this value, `T` is aligned at `offset` and in bounds, and every caller stores an integer or a byte array, without padding.
             unsafe { self.base.add(offset).cast::<T>().write_volatile(value) };
         }
         fits
