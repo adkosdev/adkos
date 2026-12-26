@@ -375,7 +375,7 @@ impl Queue {
         }
         barrier();
         self.offered = self.offered.wrapping_add(1);
-        if !self.ring.write(self.avail + 2, &self.offered.to_le_bytes()) {
+        if !self.ring.store_u16(self.avail + 2, self.offered) {
             return Err(Error::BadAddress);
         }
         barrier();
