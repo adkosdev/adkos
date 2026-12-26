@@ -11,7 +11,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{Spread, evidence};
+use crate::{REPETITIONS, Spread, evidence};
 
 /// The keys of the timing section: the kernel's clock and stages, then
 /// what the kernel, `ping`, a disk driver and `selftest` measure with the CPU's cycle
@@ -178,11 +178,12 @@ pub fn round_trips(log: &str) -> Vec<(&'static str, String)> {
 pub fn dma_map(log: &str) -> (&'static str, String) {
     let said = evidence::said(log, "dma ");
     let spread = said.into_iter().find_map(|line| {
-        let cycles: Result<Vec<u64>, _> = word(line, "map-cycles=")?
+        let cycles = word(line, "map-cycles=")?;
+        let mut cycles: Vec<u64> = cycles
             .split(',')
-            .map(str::parse)
-            .collect();
-        Spread::of(&mut cycles.ok()?)
+            .map(|taken| taken.parse().ok())
+            .collect::<Option<_>>()?;
+        (cycles.len() == REPETITIONS).then(|| Spread::of(&mut cycles))?
     });
     let shown = spread.map_or_else(|| String::from("none"), |spread| format!("{spread}"));
     ("dma-map-cycles", shown)

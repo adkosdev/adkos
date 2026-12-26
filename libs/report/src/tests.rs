@@ -717,14 +717,15 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
 fn reads_the_cost_of_a_dma_page_only_from_a_started_driver() {
     let started = "adkos: driver xhci for 00:04.0 process=10 isolated=yes\n\
         adkos: driver nvme for 00:05.0 process=11 isolated=yes\n";
-    let others = "adkos: process 12 says nvme dma map-cycles=1\n\
-        adkos: process 10 says nvme dma map-cycles=2\n\
-        adkos: process 11 says nvme iommu map-cycles=3\n\
-        adkos: process 11 says nvme dma map-cycles=4,much\n";
+    let others = "adkos: process 12 says nvme dma map-cycles=1,1,1,1,1,1,1,1,1,1\n\
+        adkos: process 10 says nvme dma map-cycles=2,2,2,2,2,2,2,2,2,2\n\
+        adkos: process 11 says nvme iommu map-cycles=3,3,3,3,3,3,3,3,3,3\n\
+        adkos: process 11 says nvme dma map-cycles=4,4,4,4,4,4,4,4,4,much\n\
+        adkos: process 11 says nvme dma map-cycles=4,4\n";
     let none = ("dma-map-cycles", String::from("none"));
     assert_eq!(dma_map(&format!("{started}{others}")), none);
     let said = "adkos: driver ahci for 00:06.0 process=13 isolated=yes\n\
-        adkos: process 13 says ahci dma map-cycles=7\n\
+        adkos: process 13 says ahci dma map-cycles=7,7,7,7,7,7,7,7,7,7\n\
         adkos: process 11 says nvme dma map-cycles=5,1,2,3,4,6,7,8,9,10\n";
     assert_eq!(
         dma_map(&format!("{started}{others}{said}")),

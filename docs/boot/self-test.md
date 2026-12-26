@@ -196,7 +196,8 @@ account is read; each try also takes and gives back Argon2id's memory, and
 the field is left out when that memory is not there.
 `dma-map-cycles` is what the first disk driver, in the order the kernel started
 them, whose stray DMA the IOMMU blocked measured before it ended, in cycles:
-taking ten pages its device may use, one at a time (`none` when no driver did).
+taking ten pages its device may use, one at a time (`none` when no driver did);
+the driver writes the cycles of each, and the report works out the spread.
 The kernel finds the page, maps it for the driver at a random address, which
 mostly takes three page tables too, maps it in the IOMMU and sees that the
 device may start DMA; other drivers start meanwhile, so a try can wait for a
