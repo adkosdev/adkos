@@ -522,3 +522,36 @@ fn an_adopted_unit_with_reserved_pointer_bits_set_still_takes_commands() {
     kernel.start_remapping(&mut fake, 0).unwrap();
     assert!(kernel.remapping());
 }
+
+#[test]
+fn a_unit_that_did_not_drop_its_cached_entries_is_never_counted_enabled() {
+    let mut fake = Fake::new();
+    fake.frames = 2048;
+    let mut firmware = AmdIommu::new(&mut fake).unwrap();
+    firmware.attach(&mut fake, 0x0018).unwrap();
+    firmware.enable(&mut fake).unwrap();
+    firmware
+        .map(&mut fake, 0x0018, 0x10_0000, 0x5000, 1)
+        .unwrap();
+    let mut loader = AmdIommu::new(&mut fake).unwrap();
+    fake.stuck = true;
+    assert_eq!(loader.enable(&mut fake), Err(Error::Timeout));
+    assert_eq!(loader.enable(&mut fake), Err(Error::Timeout));
+}
+
+#[test]
+fn only_whole_frames_a_page_entry_can_name_are_mapped() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    for (address, physical, pages) in [
+        (0x5000, 0x9200, 1),
+        (0x5100, 0x9000, 1),
+        (0x5000, (1 << 52) - 0x1000, 2),
+    ] {
+        assert_eq!(
+            iommu.map(&mut fake, 0x0018, address, physical, pages),
+            Err(Error::Unsupported)
+        );
+    }
+}

@@ -44,13 +44,16 @@ line with the field names, in the order `pick` names them or else the order
 the records first show them, then one line per record, its columns lined
 up and `-` where a record lacks the field (a value that is `-` itself looks
 the same; `--json` tells them apart). When records are left but none has a
-field to show, a line says how many. A table holds 16 columns of at most 32 characters, the last one of at most
-160; a longer value
+field to show, a line says how many. A table holds 16 columns of at most 32 characters, the last one and `path` of
+at most 160; a longer value
 is cut and ends in `~`, and a line under the table says when fields were
 left out, which `--json` shows whole. Control characters, direction marks,
 spaces other than the plain one and invisible characters are written
-escaped (`\u{3000}`), so no value can fake a column. A table saved with
-`>` is the same text.
+escaped (`\u{3000}`), and so is a plain space at the end of a value and, but in
+the last column, at its start or after another, so no value can fake a column
+or look like another value. A table saved with
+`>` is the same text. The console shows at most 320 bytes of one line and ends
+one that it cuts in `~`; `>` saves the line whole.
 The columns count characters, so a wide character, such as one of Chinese,
 takes two places on the screen and shifts the columns after it.
 
@@ -76,7 +79,7 @@ writes it, so a write that fails leaves the file empty. `ls` takes every
 filter. A file's text is shown
 with its control characters escaped. `cp <from> <to>` copies a file, and
 `mv` and `cp` put it inside `<to>` when that is a directory. `> file` after
-`ls` or `get`, on files and on `proc`, `sys` and `dev`, writes what the
+`ls`, `get` or `grep`, on files and on `proc`, `sys` and `dev`, writes what the
 command shows to a new file, or after the end of one with `--append`.
 `rm` is destructive, and so are `set`, `cp`, `mv` and `>` when they would
 replace a file: the shell shows the path, drops whatever was typed before
@@ -93,11 +96,21 @@ each path it matches and their count, then ask as above: `rm` always, and
 must be a directory. They say so when the pattern matches nothing. A `*`
 before the last name is refused, and so is one where a single file is
 named: after `get`, `cd`, `new` and `set`, in the target of `cp` and `mv`
-and after `>`. A directory of more than 4096 entries, the most a listing
-reads, is refused as a whole. `ls --json` writes the entries as JSON,
+and after `>`. `ls --deep` lists every directory below too, with the whole
+`path` of each entry, so `ls /srv --deep | where name like *.conf` finds
+files by name and `| sort size desc | first 10` the largest. `grep <text>
+[path]` shows the lines that hold a text, as records `path line text`: of a
+file, of the files of a directory, of those a `*` pattern matches or, with
+`--deep`, of all below. It takes upper and lower case as different, passes
+over a line that is not UTF-8, and refuses an answer of more than 4096 lines
+or 1 MiB and files that hold over 64 MiB in all. A listing or
+a search that meets more than 4096 entries is refused as a whole; what it
+cannot read below its start, such as the `users` directory, which is closed to
+the shell, a damaged file or, for `grep`, one over 1 MiB, is left out, and a
+last line says how many. A directory is listed with size 0. `ls --json` writes the entries as JSON,
 as on `proc`. Not built yet: `cp` of a directory,
-options other than `--append`, `--dry`, `--force` and `--json` on `ls`,
-readable sizes and times in the table, `--all`, the levels of other
+`--all`,
+readable sizes and times in the table, `edit`, the levels of other
 kinds and the current directory in the
 prompt.
 

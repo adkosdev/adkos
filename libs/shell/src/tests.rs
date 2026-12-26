@@ -26,7 +26,7 @@ fn show_runs_the_filters_and_escapes_the_records() {
         let parsed = crate::grammar::Line::parse(line).unwrap();
         let mut out = String::new();
         super::show(
-            records,
+            &mut records.lines().collect::<std::vec::Vec<_>>(),
             parsed.filters.iter(),
             super::records::Form::of(parsed.options),
             &mut out,
@@ -44,8 +44,7 @@ fn show_runs_the_filters_and_escapes_the_records() {
         shown(dir, "ls *.x --json | where kind = file | pick name").unwrap(),
         "[\n{\"name\":\"a\"},\n{\"name\":\"c\\u001b[2J\"}\n]\n"
     );
-    let many = "name=a\n".repeat(super::MAX_RECORDS + 1);
-    assert_eq!(shown(&many, "ls"), Err(Error::TooManyRecords));
+    assert_eq!(shown(dir, "ls | count | first 1"), Err(Error::BadFilter));
 }
 
 #[test]

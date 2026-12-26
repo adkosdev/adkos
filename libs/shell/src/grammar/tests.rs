@@ -256,7 +256,7 @@ fn grep_takes_its_text_then_a_file() {
 
 #[test]
 fn bad_lines_say_what_to_type() {
-    let cases: [(&str, Error<'_>); 40] = [
+    let cases: [(&str, Error<'_>); 42] = [
         ("", Error::Empty),
         ("   ", Error::Empty),
         ("| ls", Error::Unknown("|")),
@@ -281,6 +281,8 @@ fn bad_lines_say_what_to_type() {
         ("ls a with b", Error::NotHere("with")),
         ("set proc 42 Prio=high", Error::BadField("Prio=high")),
         ("set proc 42 prio=", Error::BadField("prio=")),
+        ("grep timeout=30 /srv", Error::Unquoted("timeout=30")),
+        ("grep =", Error::Unquoted("=")),
         ("ls a --json b", Error::OutOfOrder("b")),
         (
             "set proc 42 --json prio=high",

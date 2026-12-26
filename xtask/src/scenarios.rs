@@ -45,6 +45,7 @@ type Check = fn(&Path) -> Result;
 /// The boot scenarios, in name order, so that two new scenarios land in
 /// different places of the list.
 const SCENARIOS: &[(&str, Check)] = &[
+    ("answers_what_a_day_asks", answers_what_a_day_asks),
     (
         "boots_after_an_interrupted_variable_write",
         boots_after_an_interrupted_variable_write,
@@ -4812,7 +4813,7 @@ const NO_IOMMU_WARNING: &str =
 const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM need not \
 prove it is genuine, so a device on its bus could read the disk's secret or block its writes";
 /// What the shell asks when the TPM changed and the disk can be sealed again.
-const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user then needs their recovery key";
+const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user may then need their recovery key";
 
 /// What the shell asks when the disk is locked.
 const LOCKED_PROMPT: &str = "adkos: process 9 says disk locked: type its password or recovery code";
@@ -5718,6 +5719,68 @@ fn parts_left(memory: &[u8], secrets: &[&str], keys: &[Vec<u8>]) -> Vec<String> 
         .filter_map(|window| parts.get(window))
         .collect();
     left.into_iter().cloned().collect()
+}
+
+/// What the person who keeps a server types on an ordinary day, each line
+/// with the start of the lines the shell answers.
+const A_DAY: &[(&str, &[&str])] = &[
+    ("new /srv kind=dir", &["ok"]),
+    ("new /srv/web kind=dir", &["ok"]),
+    ("new /srv/web/site.conf text=\"port 80\"", &["ok"]),
+    ("new /srv/web/index.html text=\"a page of text\"", &["ok"]),
+    ("cd /srv/web", &[]),
+    (
+        "ls | sort name | pick name size",
+        &["name", "index.html  14", "site.conf   7"],
+    ),
+    ("get site.conf", &["port 80"]),
+    ("cp site.conf ../site.old", &["ok"]),
+    (
+        "ls /srv --deep | where name like *.conf | pick path",
+        &["path", "/srv/web/site.conf"],
+    ),
+    (
+        "ls /srv --deep | sort size desc | first 1 | pick path size",
+        &["path", "/srv/web/index.html  14"],
+    ),
+    ("grep port /srv --deep | count", &["count=2"]),
+    (
+        "grep port | pick path line text",
+        &["path", "/srv/web/site.conf  1     port 80"],
+    ),
+    ("mv ../site.old site.bak", &["ok"]),
+    ("rm *.bak --force", &["audit: --force", "done for 1 of 1"]),
+    ("ls /srv --deep | count", &["count=3"]),
+    (
+        "ls proc | sort handles desc | first 5 | count",
+        &["count=5"],
+    ),
+    ("ls proc | where id = 9 | pick id", &["id", "9"]),
+    ("get sys mem | pick free", &["free"]),
+    ("proc", &["proc, sys and dev"]),
+    ("get /sys/mem", &["error: "]),
+    ("do /srv/web list", &["error: "]),
+    ("cd", &[]),
+    ("rm /srv/web/site.conf --dry", &["/srv/web/site.conf"]),
+    ("get /srv/web/site.conf", &["port 80"]),
+];
+
+/// The lines of [`A_DAY`], typed one by one, are answered as written there.
+fn answers_what_a_day_asks(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.allow(READ_TIME * u32::try_from(A_DAY.len())?);
+    for (line, answers) in A_DAY {
+        session.type_serial(&format!("{line}\r"))?;
+        session.expect(&format!("{SHELL_SAYS}> {line}"))?;
+        for answer in *answers {
+            session
+                .expect(&format!("{SHELL_SAYS}{answer}"))
+                .map_err(|error| format!("{line}: {error}"))?;
+        }
+    }
+    session.reject("panic")
 }
 
 /// Two lifecycles repeated: a file written and mapped into `shout`, and a

@@ -1,5 +1,5 @@
 //! Files in the grammar ([docs/shell/grammar.md](../../../docs/shell/grammar.md#grammar)):
-//! `ls`, `get`, `cd`, `new`, `set`, `mv`, `cp` and `rm` on a path, which starts
+//! `ls`, `get`, `cd`, `new`, `set`, `mv`, `cp`, `rm` and `grep` on a path, which starts
 //! at the root when it starts with `/` and at the current directory
 //! otherwise. `.` and `..` are resolved here, so the files service always
 //! gets a whole path from the root, and `..` at the root stays there.
@@ -13,7 +13,7 @@
 use core::fmt::{self, Display, Formatter};
 
 use crate::danger::Care;
-use crate::grammar::{Compare, Few, Filter, Head, Line, MAX_FILTERS, Object, Save, Verb};
+use crate::grammar::{Compare, Few, Filter, Head, Line, MAX_FILTERS, Object, Own, Save, Verb};
 use crate::home;
 use crate::records::{self, Form};
 
@@ -84,6 +84,16 @@ impl Place {
         Ok(place)
     }
 
+    /// The entry `name` of this directory, or `None` when `name` is not one
+    /// plain name or the path grows longer than [`MAX_PATH`].
+    #[must_use]
+    pub fn child(&self, name: &str) -> Option<Self> {
+        if matches!(name, "" | "." | "..") || name.contains('/') {
+            return None;
+        }
+        self.join(name).ok()
+    }
+
     fn up(&mut self) {
         let parent = self.as_str().rfind('/').unwrap_or(0);
         self.len = parent.max(1);
@@ -136,17 +146,22 @@ pub struct Request<'a> {
     /// Where `mv` and `cp` take it, and the same place for every other
     /// action.
     pub to: Place,
-    /// The filters `ls` runs on the entries; none for every other action.
+    /// The filters `ls` and `grep` run on their records; none for every other
+    /// action.
     pub filters: Few<Filter<'a>, MAX_FILTERS>,
-    /// The file `>` saves the output of `ls` or `get` to, as typed.
+    /// The file `>` saves the output of `ls`, `get` or `grep` to, as typed.
     pub save: Option<Save<'a>>,
-    /// For `rm`, `cp` and `mv`, the `*` pattern of the names in the
+    /// For `grep`, `rm`, `cp` and `mv`, the `*` pattern of the names in the
     /// directory `at` the verb acts on, one after the other.
     pub pattern: Option<&'a str>,
     /// The line's `--dry` and `--force`.
     pub care: Care,
-    /// How `ls` writes the entries: as fields, or as JSON after `--json`.
+    /// How `ls` and `grep` write their records: as a table, or as JSON after
+    /// `--json`.
     pub form: Form,
+    /// Whether `ls` or `grep` goes into every directory below, after
+    /// `--deep`.
+    pub deep: bool,
 }
 
 impl Request<'_> {
@@ -162,11 +177,8 @@ impl Request<'_> {
     /// than [`MAX_PATH`].
     #[must_use]
     pub fn on(&self, name: &str) -> Option<Self> {
-        if matches!(name, "" | "." | "..") || name.contains('/') {
-            return None;
-        }
         Some(Self {
-            at: self.at.join(name).ok()?,
+            at: self.at.child(name)?,
             pattern: None,
             ..*self
         })
@@ -181,6 +193,9 @@ pub enum Action<'a> {
     List,
     /// `get`: the file's text.
     Read,
+    /// `grep`: the lines that hold `text`, of the file or of the files in the
+    /// directory.
+    Search { text: &'a str },
     /// `cd`: makes it the current directory.
     Enter,
     /// `new`: a directory, or a file with `text`.
@@ -270,13 +285,15 @@ impl Display for Refused<'_> {
 }
 
 /// What `line` asks of the files service from the current directory
-/// `here`, or `None` when it is not one of the eight verbs on a file. `ls`
-/// and `cd` without an object act on `here` and on the root; the grammar
+/// `here`, or `None` when it is neither one of the eight verbs on a file nor
+/// `grep`. `ls` and `grep` without an object act on `here` and `cd` on the root; the grammar
 /// gives every other verb an object.
 #[must_use]
 pub fn request<'a>(line: &Line<'a>, here: &Place) -> Option<Result<Request<'a>, Refused<'a>>> {
-    let Head::Verb(verb) = line.head else {
-        return None;
+    let verb = match (line.head, line.word) {
+        (Head::Verb(verb), _) => verb,
+        (Head::Own(Own::Grep), Some(text)) => return Some(searched(line, text, here)),
+        _ => return None,
     };
     let path = match line.object {
         Some(Object::File { path, pattern }) => Some((path, pattern)),
@@ -287,6 +304,33 @@ pub fn request<'a>(line: &Line<'a>, here: &Place) -> Option<Result<Request<'a>, 
         return None;
     }
     Some(checked(line, verb, path, here))
+}
+
+/// `grep`, which takes what `ls` does.
+fn searched<'a>(line: &Line<'a>, text: &'a str, here: &Place) -> Result<Request<'a>, Refused<'a>> {
+    refuse_other_parts(line, Verb::Ls)?;
+    let (at, pattern) = match line.object {
+        Some(Object::File {
+            path,
+            pattern: true,
+        }) => patterned(here, Verb::Ls, path)?,
+        Some(Object::File { path, .. }) => (resolve(here, path)?, None),
+        _ => (*here, None),
+    };
+    if let Some(save) = line.save {
+        without_pattern(save.path)?;
+    }
+    Ok(Request {
+        action: Action::Search { text },
+        at,
+        to: at,
+        filters: line.filters,
+        save: line.save,
+        pattern,
+        care: Care::of(line.options),
+        form: Form::of(line.options),
+        deep: line.options.has("deep"),
+    })
 }
 
 fn checked<'a>(
@@ -341,6 +385,7 @@ fn checked<'a>(
         pattern,
         care: Care::of(line.options),
         form: Form::of(line.options),
+        deep: line.options.has("deep"),
     };
     if action == Action::List
         && let Some(pattern) = request.pattern.take()
@@ -449,9 +494,10 @@ fn refuse_other_parts(line: &Line<'_>, verb: Verb) -> Result<(), Refused<'static
     let parts = [
         (
             line.options
-                .has_other_than(&["append", "dry", "force", "json"]),
+                .has_other_than(&["append", "dry", "force", "json", "deep"]),
             "an --option",
         ),
+        (verb != Verb::Ls && line.options.has("deep"), "--deep"),
         (verb != Verb::Ls && line.options.has("json"), "--json"),
         (
             line.options.has("json") && line.options.has("append"),

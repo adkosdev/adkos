@@ -98,6 +98,16 @@ const IOTLB_DONE: u64 = 0b11 << 57;
 const COHERENT: u64 = 1;
 const PAGE: u64 = 4096;
 const PAGE_BYTES: usize = 4096;
+/// One past the highest physical address a page entry of either format holds.
+const PHYSICAL_END: u64 = 1 << 52;
+
+/// Whether `bytes` from `physical` are whole frames a page entry can name.
+fn fits_frames(physical: u64, bytes: u64) -> bool {
+    physical.is_multiple_of(PAGE)
+        && physical
+            .checked_add(bytes)
+            .is_some_and(|end| end <= PHYSICAL_END)
+}
 /// Polls before a unit counts as hung; fewer under Miri, where each is slow.
 const SPINS: u32 = if cfg!(miri) { 1_000 } else { 1_000_000 };
 const QUEUE_HEAD: u32 = 0x80;
@@ -346,10 +356,12 @@ impl Iommu {
         if address
             .checked_add(bytes)
             .is_none_or(|end| end > self.address_limit())
-            || physical.checked_add(bytes).is_none()
+            || !fits_frames(physical, bytes)
+            || !address.is_multiple_of(PAGE)
         {
             return Err(Error::Unsupported);
         }
+        let mut replaced = false;
         for offset in (0..bytes).step_by(PAGE_BYTES) {
             let at = address.saturating_add(offset);
             let mut frame = table;
@@ -367,10 +379,15 @@ impl Iommu {
             }
             let index = page_index(at, 0);
             let entry = PageEntry::read_write(physical.saturating_add(offset));
+            let old = *table_entry(hardware, frame, index);
+            replaced |= PageEntry(old).present() && old != entry.0;
             self.write_table(hardware, frame, index, entry.0);
         }
-        self.publish(hardware)?;
-        Ok(())
+        if replaced && self.enabled {
+            self.invalidate(hardware)
+        } else {
+            self.publish(hardware)
+        }
     }
 
     /// Points `source` and its aliases at a fresh, empty table and frees the old one. Only the

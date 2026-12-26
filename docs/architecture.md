@@ -148,9 +148,11 @@ on the one below:
    `Context` and `Paging` (the kernel's own mappings, which every process
    shares, and each process's page tables through `ProcessSpace`) and
    `InterruptController` (device interrupts claimed for a process, and
-   waking another CPU) are there today, and the others replace the
+   waking another CPU) and `Iommu` (each IOMMU unit's translation of
+   device DMA, through `DeviceIsolation`) are there today, and the others replace the
    layer's `x86_64` functions one by one. Routing a legacy interrupt line
-   stays a layer function until the platform has a trait. Starting the timer and the clock still takes `x86_64`
+   stays a layer function until the platform has a trait, and finding and
+   starting the IOMMUs until boot information reaches the layer. Starting the timer and the clock still takes `x86_64`
    inputs (the ACPI power management timer, the counter's reported rate),
    so those stay layer functions until boot information reaches the layer in one form for
    every architecture. `Cpu` covers starting the boot CPU, its number,

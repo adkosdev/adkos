@@ -5,7 +5,7 @@ use std::vec::Vec;
 
 use core::fmt::{self, Write};
 
-use super::{Error, Form, View, apply, each_field, like, table, write_as, write_escaped};
+use super::{Error, Form, Row, View, apply, each_field, like, table, write_as, write_escaped};
 use crate::grammar::Line;
 
 const PROCESSES: &[&str] = &[
@@ -403,5 +403,76 @@ fn the_last_column_grows_to_max_last() {
         let whole = table::MAX_WIDTH + 2 + table::MAX_LAST;
         assert_eq!(row.len(), whole, "{length}");
         assert_eq!(row.ends_with('~'), length > table::MAX_LAST, "{length}");
+    }
+}
+
+#[test]
+fn a_value_of_a_row_is_never_read_for_fields() {
+    let row = |name: &str, kind: &str| Row(std::vec![("name", name.into()), ("kind", kind.into())]);
+    let mut rows = [
+        row("a kind=dir", "file"),
+        row("my notes", "dir"),
+        row("", "file"),
+    ];
+    let line = Line::parse("ls | where kind = file | sort name").unwrap();
+    let view = apply(&mut rows, line.filters.iter()).unwrap();
+    let mut table = String::new();
+    write_as(Form::Table, &rows, view, &mut table).unwrap();
+    assert_eq!(
+        table,
+        "name        kind\n            file\na kind=dir  file\n"
+    );
+    let mut json = String::new();
+    write_as(Form::Json, &rows[1..2], View { len: 1, ..view }, &mut json).unwrap();
+    assert_eq!(json, "[\n{\"name\":\"a kind=dir\",\"kind\":\"file\"}\n]\n");
+}
+
+#[test]
+fn spaces_in_a_name_cannot_fake_a_column_or_another_name() {
+    let shown = |line: &str, names: &[&str]| {
+        let row = |name: &&str| Row(std::vec![("name", (*name).into()), ("kind", "file".into())]);
+        let mut rows: std::vec::Vec<Row> = names.iter().map(row).collect();
+        let line = Line::parse(line).unwrap();
+        let view = apply(&mut rows, line.filters.iter()).unwrap();
+        let mut out = String::new();
+        write_as(Form::Table, &rows, view, &mut out).unwrap();
+        out
+    };
+    assert_eq!(
+        shown("ls", &["b", "b ", "my notes", "a  dir", " c"]),
+        "name         kind\n\
+         b            file\n\
+         b\\u{20}      file\n\
+         my notes     file\n\
+         a \\u{20}dir  file\n\
+         \\u{20}c      file\n"
+    );
+    assert_eq!(
+        shown("ls | pick name", &["b ", "  indented  "]),
+        "name\nb\\u{20}\n  indented \\u{20}\n"
+    );
+}
+
+#[test]
+fn a_blank_character_is_escaped_in_every_form() {
+    for blank in ['\u{3164}', '\u{2800}', '\u{fe0f}', '\u{e0020}'] {
+        let rows = [Row(std::vec![(
+            "name",
+            std::format!("a{blank}{blank}file")
+        )])];
+        let view = View {
+            len: 1,
+            pick: None,
+            count: false,
+        };
+        let mut table = String::new();
+        write_as(Form::Table, &rows, view, &mut table).unwrap();
+        assert!(!table.contains(blank), "{table}");
+        let mut json = String::new();
+        write_as(Form::Json, &rows, view, &mut json).unwrap();
+        assert!(!json.contains(blank), "{json}");
+        if blank == '\u{e0020}' {
+            assert!(json.contains("a\\udb40\\udc20\\udb40\\udc20file"), "{json}");
+        }
     }
 }

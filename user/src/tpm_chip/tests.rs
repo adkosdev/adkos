@@ -447,7 +447,7 @@ fn a_modest_tpm_seals_with_what_it_has(world: &World) -> Outcome {
     let attributes = foreign.len().checked_sub(8).ok_or("no attributes")?;
     foreign[attributes] ^= NO_DA;
     world.run(&foreign, "define")?;
-    same(&tpm.define_counter()?, &true)?;
+    world.refused(tpm.define_counter(), "counter replaced")?;
     world.refused(tpm.epoch(&made.primary), "counter replaced")?;
     world.refused(tpm.advance(&made.primary), "counter replaced")
 }
