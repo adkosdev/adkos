@@ -7,13 +7,14 @@ use core::sync::atomic::Ordering;
 
 use adkos_kernel::Use;
 
-use super::gdt::{USER_CODE, USER_DATA};
+use super::gdt::{KERNEL_CODE, USER_CODE, USER_DATA};
 use super::isolation;
 use super::layout::USER_END;
 use super::trampoline::set_entry_roots;
 use super::{
-    ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT, UNCACHED,
-    USER, WRITABLE, WRITE_COMBINING, entry as table_entry, leaf, root_table, table,
+    ADDRESS, EFER, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT,
+    UNCACHED, USER, WRITABLE, WRITE_COMBINING, entry as table_entry, leaf, read_msr, root_table,
+    table, write_msr,
 };
 use crate::arch::Caching;
 
@@ -75,8 +76,23 @@ global_asm!(
     "pop rbx",
     "pop rbp",
     "ret",
-    ".global adkos_syscall_stub",
+    ".global adkos_syscall_stubs",
+    ".p2align 5",
+    "adkos_syscall_stubs:",
+    ".set adkos_block, 0",
+    ".rept {cpus}",
+    ".p2align 5",
+    "mov [rip + {blocks} + {user_stack} + adkos_block], rsp",
+    "lea rsp, [rip + {blocks} + {top} + adkos_block]",
+    "jmp adkos_syscall_stub",
+    ".set adkos_block, adkos_block + {block}",
+    ".endr",
     "adkos_syscall_stub:",
+    "push {data}",
+    "push [rsp + 32]",
+    "push r11",
+    "push {code}",
+    "push rcx",
     super::trampoline::enter_from_user!("8"),
     super::speculation::entry_barrier!("8"),
     "push rcx", "push rdx", "push rsi", "push rdi",
@@ -91,7 +107,12 @@ global_asm!(
     "add rsp, 8",
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx",
-    super::trampoline::return_to_user!(),
+    super::trampoline::return_from_syscall!(),
+    cpus = const super::MAX_CPUS,
+    blocks = sym super::trampoline::BLOCKS,
+    top = const super::trampoline::TOP,
+    user_stack = const super::trampoline::USER_STACK,
+    block = const super::trampoline::BLOCK_SIZE,
     data = const USER_DATA,
     code = const USER_CODE,
     flags = const USER_FLAGS,
@@ -112,7 +133,36 @@ unsafe extern "sysv64" {
         argument: u64,
     );
     pub(super) fn adkos_leave_user(saved: u64) -> !;
-    pub static adkos_syscall_stub: u8;
+    static adkos_syscall_stubs: u8;
+}
+
+const STAR: u32 = 0xc000_0081;
+const LSTAR: u32 = 0xc000_0082;
+const CSTAR: u32 = 0xc000_0083;
+const FMASK: u32 = 0xc000_0084;
+const SYSENTER_CS: u32 = 0x174;
+const EFER_SYSCALL: u64 = 1;
+/// Every flag a program may set, and the interrupt flag.
+const CLEARED_FLAGS: u64 = 0x0025_7fd5;
+/// `sysretq` takes the stack segment 8 above this selector and the code
+/// segment 16 above it.
+const RETURN_SEGMENTS: u64 = USER_DATA - 8;
+const _: () = assert!(USER_CODE == RETURN_SEGMENTS + 16);
+const STUB_SIZE: u64 = 32;
+
+/// Opens `syscall`, the only way a program calls the kernel, on this CPU,
+/// `cpu`, whose stub finds the CPU's entry stack from its own address, so no
+/// `swapgs` is needed. No program can run 32-bit code, as no segment holds
+/// any, but its `syscall` would come to the same stub, and `sysenter` faults.
+pub(super) fn open_syscalls(cpu: usize) {
+    let stubs = (&raw const adkos_syscall_stubs).addr() as u64;
+    let stub = stubs.saturating_add((cpu as u64).saturating_mul(STUB_SIZE));
+    write_msr(STAR, RETURN_SEGMENTS << 48 | u64::from(KERNEL_CODE) << 32);
+    write_msr(LSTAR, stub);
+    write_msr(CSTAR, stub);
+    write_msr(FMASK, CLEARED_FLAGS);
+    write_msr(SYSENTER_CS, 0);
+    write_msr(EFER, read_msr(EFER) | EFER_SYSCALL);
 }
 
 /// The page tables of a process: `full` maps the whole kernel half too and

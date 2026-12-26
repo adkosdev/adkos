@@ -134,6 +134,7 @@ fn init(physical_offset: u64) {
     write_msr(CPU_INDEX, 0);
     set_page_attributes();
     interrupts::load();
+    user::open_syscalls(0);
     unmap_lower_half(physical_offset);
     KERNEL_ROOT.store(root_table(), Ordering::Relaxed);
     HAS_RDRAND.store(__cpuid(1).ecx & RDRAND != 0, Ordering::Relaxed);

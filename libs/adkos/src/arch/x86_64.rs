@@ -24,7 +24,7 @@ pub(crate) fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u6
     let result;
     // SAFETY: the kernel checks every argument and only touches memory of this process that it validated first.
     unsafe {
-        asm!("int 0x80", inlateout("rax") number => result, in("rdi") first, in("rsi") second, in("rdx") third, in("r10") fourth, options(nostack));
+        asm!("syscall", inlateout("rax") number => result, in("rdi") first, in("rsi") second, in("rdx") third, in("r10") fourth, out("rcx") _, out("r11") _, options(nostack));
     }
     result
 }

@@ -295,7 +295,7 @@ kernel stack of the next thread on every switch.
   table (`xtask/src/jump_tables.rs`).
   Against L1TF, every page table entry that maps nothing is all zeros, so it
   points at frame 0, and the frame allocator never hands out the first MiB.
-- **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
+- **Syscalls.** `syscall` (no gate is open to user code) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
   returns in `rax`; values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
 a code the program does not know reads as `Unknown`, never as a value.

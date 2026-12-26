@@ -288,6 +288,7 @@ fn wait(ticks: u64, done: impl Fn() -> bool) -> bool {
 extern "sysv64" fn processor_main(cpu: usize) -> ! {
     gdt::load(cpu);
     interrupts::install();
+    super::user::open_syscalls(cpu);
     write_msr(CPU_INDEX, cpu as u64);
     super::set_page_attributes();
     if !super::protect() {

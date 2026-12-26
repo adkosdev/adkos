@@ -7,7 +7,7 @@
 use adkos_bootinfo::{PHYSICAL_OFFSET, PHYSICAL_WINDOW_AREA};
 
 /// One past the highest user address: the lower half of the address space.
-pub const USER_END: u64 = 1 << 47;
+pub const USER_END: u64 = (1 << 47) - 4096;
 /// The first address of the kernel half, where the loader starts the
 /// physical window.
 pub const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
