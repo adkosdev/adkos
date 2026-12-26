@@ -154,14 +154,10 @@ impl<T: Copy> Table<T> {
         if self.held >= self.limit {
             return None;
         }
-        let free = self
-            .slots
-            .iter()
-            .enumerate()
-            .find(|(_, slot)| slot.entry.is_none());
-        Some(free.map_or(number(self.slots.len(), 0), |(index, slot)| {
-            number(index, slot.generation)
-        }))
+        let free = self.slots.iter().position(|slot| slot.entry.is_none());
+        let index = free.unwrap_or(self.slots.len());
+        let used = self.slots.get(index).map_or(0, |slot| slot.generation);
+        Some(number(index, used))
     }
 
     pub fn insert(&mut self, entry: Entry<T>) -> Option<u64> {
@@ -178,17 +174,14 @@ impl<T: Copy> Table<T> {
     /// Puts `entry` back under `handle`, if its slot is empty.
     pub fn place(&mut self, handle: u64, entry: Entry<T>) -> bool {
         let (index, generation) = split(handle);
-        let (Ok(index), Ok(generation)) = (usize::try_from(index), u16::try_from(generation))
-        else {
+        let index = index_within(index, self.slots.len());
+        let slot = index.and_then(|index| self.slots.get_mut(index));
+        let (Some(slot), Ok(generation)) = (slot, u16::try_from(generation)) else {
             return false;
         };
-        let Some(slot) = self
-            .slots
-            .get_mut(index)
-            .filter(|slot| slot.entry.is_none())
-        else {
+        if slot.entry.is_some() {
             return false;
-        };
+        }
         *slot = Slot {
             entry: Some(entry),
             generation,
