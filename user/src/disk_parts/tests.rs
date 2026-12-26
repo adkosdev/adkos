@@ -267,10 +267,13 @@ fn a_partition_missing_repeated_or_overlapped_is_not_used() {
 fn only_the_slot_on_trial_that_booted_is_confirmed() {
     let (ram, sectors, _) = installed_disk();
     let [slot_a, (token, trial)] = slots(&ram, sectors);
-    for other in [0, slot_a.0, token + 1, u64::MAX] {
+    let others = [slot_a.0, token + 1, 0, u64::MAX];
+    let others = &others[..if cfg!(miri) { 2 } else { others.len() }];
+    let written = ram.blocks.borrow().clone();
+    for &other in others {
         let console = Console::default();
         split(Rc::clone(&ram), sectors, other, &console);
-        assert_eq!(slots(&ram, sectors), [slot_a, (token, trial)]);
+        assert!(*ram.blocks.borrow() == written, "token {other}");
         assert!(console.0.borrow().is_empty());
     }
     let confirmed = [slot_a, (token, trial.confirmed())];
@@ -283,9 +286,13 @@ fn only_the_slot_on_trial_that_booted_is_confirmed() {
 
 #[test]
 fn a_disk_that_fails_while_a_slot_is_confirmed_keeps_both_slots() {
-    for works in 0.. {
-        let (ram, sectors, _) = installed_disk();
-        let [slot_a, (token, trial)] = slots(&ram, sectors);
+    let (installed, sectors, _) = installed_disk();
+    let [slot_a, (token, trial)] = slots(&installed, sectors);
+    for works in (0..).step_by(if cfg!(miri) { 4 } else { 1 }) {
+        let ram = Rc::new(Ram {
+            blocks: installed.blocks.clone(),
+            ..Ram::default()
+        });
         let console = Console::default();
         ram.left.set(Some(works));
         split(Rc::clone(&ram), sectors, token, &console);
