@@ -277,8 +277,12 @@ pub fn start_interrupt_remapping(mut io_apics: impl Iterator<Item = u8>) -> bool
 /// Claims a vector for `owner` and returns the message `pci` sends for it.
 pub fn claim_message(pci: &Pci, owner: u32) -> Option<adkos_kernel::Message> {
     let vector = super::claim_vector(owner)?;
+    let Some(address) = device_message_address(pci, vector) else {
+        super::interrupts::unclaim(vector);
+        return None;
+    };
     Some(adkos_kernel::Message {
-        address: device_message_address(pci, vector)?,
+        address,
         data: u32::from(vector),
         interrupt: u32::from(vector),
     })

@@ -207,6 +207,18 @@ pub fn claim(owner: u32) -> Option<u8> {
     Some(FIRST_DEVICE.saturating_add(slot as u8))
 }
 
+/// Gives back `vector`, claimed for an interrupt that could not be set up,
+/// so that it can be claimed again. No line was routed and no message given
+/// out for it; a remapping entry a failed submission left behind names only
+/// the device whose setup failed, which at most wakes the next owner.
+pub fn unclaim(vector: u8) {
+    let slot = usize::from(vector.wrapping_sub(FIRST_DEVICE));
+    if let (Some(pending), Some(owner)) = (PENDING.get(slot), OWNERS.get(slot)) {
+        pending.store(false, Ordering::Release);
+        owner.store(0, Ordering::Release);
+    }
+}
+
 /// Whether device interrupt `vector` arrived since the last call, clearing it.
 pub fn take(vector: u32) -> bool {
     PENDING
