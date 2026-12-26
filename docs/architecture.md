@@ -140,13 +140,14 @@ on the one below:
    CPU-specific code. It exposes one trait set for every architecture: `Cpu`
    (bring-up, per-CPU state, features, idle), `Paging`, `InterruptController`,
    `Timer`, `Context` (context switch, user entry and exit, vector state),
-   `Iommu`, `Entropy` and `EarlyConsole`, with atomics and barriers. The aim
+   `Iommu`, `Entropy` and `EarlyConsole`; atomics and barriers are still to
+   be added to it. The aim
    is that adding an architecture means implementing these traits and
    nothing else; that is not shown yet, since only `x86_64` implements them,
    and the `aarch64` kernel so far starts, logs its devices and stops
    without them ([Known debt](debt.md#known-debt)). The traits
-   live in `core/src/arch/traits.rs`, and each architecture implements them
-   on its own `Arch` type; `Entropy`, `Timer`, `Cpu`, `EarlyConsole`,
+   live in `core/src/arch/traits.rs`, and an architecture implements them
+   on its own `Arch` type (today only `x86_64`'s); `Entropy`, `Timer`, `Cpu`, `EarlyConsole`,
    `Context` and `Paging` (the kernel's own mappings, which every process
    shares, and each process's page tables through `ProcessSpace`) and
    `InterruptController` (device interrupts claimed for a process, and
