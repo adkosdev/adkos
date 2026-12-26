@@ -4,8 +4,8 @@
 //! reports while the driver walks down a chain of hubs, and its extended
 //! capability list. The readers must not panic and must keep their answers
 //! inside the limits the driver relies on: ring offsets inside the ring, a
-//! waited-for event only when it is that event (any command completion
-//! answers the one command in flight), routes that fit 20 bits with
+//! waited-for event only when it is that event (a command's names the
+//! command's address), routes that fit 20 bits with
 //! each hub's port in its own four bits, a speed and a translator that fit
 //! their fields of a slot context, and a capability walk that ends.
 #![no_main]

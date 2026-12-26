@@ -514,7 +514,7 @@ or `xhci unused port=<port>`; and for a device it could not set up, `xhci
 port=<port> skipped at <stage>: <error> code=<completion code>`, the stage
 being `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
 `storage` or, for a hub's port, `hub port`, and the code that of the last
-transfer or command the controller failed (0 for none). The `types_on_a_usb_keyboard`
+transfer or command the controller failed for that device (0 for none). The `types_on_a_usb_keyboard`
 scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
 expects both driven, waits for `xhci keyboard port=` from the second, types
 `get sys mem free` through the QEMU monitor, and expects `xhci first key`

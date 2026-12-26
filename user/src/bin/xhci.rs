@@ -214,7 +214,8 @@ struct Controller {
     version: u32,
     /// The scratchpad pages the controller asked for.
     scratchpads: usize,
-    /// The completion code of the last transfer or command that failed.
+    /// The completion code of the last transfer or command that failed for
+    /// the device being set up.
     failed_code: u32,
 }
 
