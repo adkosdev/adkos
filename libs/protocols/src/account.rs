@@ -124,8 +124,9 @@ pub enum Failure {
     /// The TPM no longer releases the disk's secret: only the recovery
     /// code opens it.
     TpmChanged,
-    /// The TPM changed, a new TPM or a new measured boot: the disk
-    /// recovery code seals the disk to it again with `reseal`.
+    /// The TPM changed, a new TPM or a new measured boot, or lost the
+    /// boot counter: the disk recovery code seals the disk to it again
+    /// with `reseal`.
     Reseal,
     /// The boot has options, which keep the TPM's secret: remove them, or
     /// open the disk with its recovery code.
@@ -1376,8 +1377,9 @@ impl wire::arbitrary::Arbitrary<'_> for StartResponse {
 }
 
 /// Opens a locked disk that `start` answered `reseal`, after a new
-/// loader, firmware or TPM, with its recovery `code`; seals a new
-/// machine secret and replaces the disk secret. With a `password`, a
+/// loader, firmware or TPM, or a boot counter the TPM lost, with its
+/// recovery `code`; seals a new machine secret, or the same one when only
+/// the counter was lost, and replaces the disk secret. With a `password`, a
 /// personal machine: it becomes the disk password. With an empty one, a
 /// server: `users` makes a new disk secret and answers it, shown once.
 ///
