@@ -7,12 +7,13 @@ use adkos_bootinfo::{
 };
 use adkos_gpt::installed::Mode;
 
+use crate::arch::{self, AddressSpace, LARGE_PAGE, Table};
 use crate::iommu::{Tables, Takeover};
+use crate::paging::Access;
 use crate::pci::Config;
 use crate::uefi::{
     Firmware, Kept, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status,
 };
-use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
 use crate::{BootError, Kernel, Verified};
 use adkos_acpi::PhysicalMemory;
 
@@ -88,7 +89,7 @@ pub fn prepare(
     command_line: &'static [u8],
     verified: &Verified,
 ) -> Result<Handoff, BootError> {
-    if !x86_64::enable_no_execute() {
+    if !arch::enable_no_execute() {
         return Err(BootError::NoExecuteMissing);
     }
     let info = allocate_info(firmware)?;
@@ -110,8 +111,7 @@ pub fn prepare(
     let room = WINDOW_AREA
         .checked_sub(top)
         .ok_or(Status::OUT_OF_RESOURCES)?;
-    let offset =
-        PHYSICAL_OFFSET.saturating_add(slide(x86_64::random(firmware.random()), room, GIB));
+    let offset = PHYSICAL_OFFSET.saturating_add(slide(arch::random(firmware.random()), room, GIB));
     let (start, end) = kernel.executable.span();
     let kernel_span = (
         start.saturating_add(kernel.slide),
@@ -296,7 +296,7 @@ fn map_window(
     let ram = ram(map);
     let huge = map_physical_memory(
         address_space,
-        (offset, top, x86_64::huge_pages()),
+        (offset, top, arch::huge_pages()),
         &ram,
         &image,
     )?;
@@ -313,18 +313,18 @@ fn map_physical_memory(
     ram: &(impl Iterator<Item = core::ops::Range<u64>> + Clone),
     image: &core::ops::Range<u64>,
 ) -> Result<u64, Status> {
-    let flags = PRESENT | WRITABLE | NO_EXECUTE;
+    let access = Access::Writable;
     let mut huge = 0u64;
     for gibibyte in (0..top).step_by(GIB_STEP) {
         let whole = gibibyte..gibibyte.saturating_add(GIB);
         let holds_image = image.start < whole.end && whole.start < image.end;
         if huge_pages && !holds_image && covers(ram, &whole) {
-            address_space.map_huge(offset.saturating_add(gibibyte), gibibyte, flags)?;
+            address_space.map_huge(offset.saturating_add(gibibyte), gibibyte, access)?;
             huge = huge.saturating_add(1);
             continue;
         }
         for physical in (gibibyte..gibibyte.saturating_add(GIB)).step_by(LARGE_STEP) {
-            address_space.map_large(offset.saturating_add(physical), physical, flags)?;
+            address_space.map_large(offset.saturating_add(physical), physical, access)?;
         }
     }
     Ok(huge)
@@ -346,10 +346,10 @@ fn leave_out_framebuffer(
 }
 
 fn map_trampoline(address_space: &mut AddressSpace) -> Result<(), Status> {
-    let code = (x86_64::enter as *const ()).addr() as u64;
+    let code = (arch::enter as *const ()).addr() as u64;
     let first = code & !(PAGE - 1);
     for page in [first, first.saturating_add(PAGE)] {
-        address_space.map_page(page, page, PRESENT)?;
+        address_space.map_page(page, page, Access::Executable)?;
     }
     Ok(())
 }
@@ -363,24 +363,22 @@ fn map_kernel(
 ) -> Result<(), Status> {
     let protected = kernel.executable.read_only_after_relocation();
     for segment in kernel.executable.segments() {
-        let data = if segment.executable { 0 } else { NO_EXECUTE };
+        if segment.executable && segment.writable {
+            return Err(Status::LOAD_ERROR);
+        }
         let first = segment.address & !(PAGE - 1);
         for page in (first..segment.end()).step_by(PAGE_SIZE) {
             let read_only = protected.is_some_and(|(start, end)| start <= page && page < end);
-            let writable = if segment.writable && !read_only {
-                WRITABLE
-            } else {
-                0
-            };
+            let access = Access::of_segment(segment.executable, segment.writable && !read_only);
             let physical = page
                 .checked_sub(kernel.base)
                 .and_then(|place| kernel.physical.checked_add(place))
                 .ok_or(Status::LOAD_ERROR)?;
             let virtual_address = page.saturating_add(kernel.slide);
-            address_space.map_page(virtual_address, physical, PRESENT | writable | data)?;
-            if writable == 0 {
+            address_space.map_page(virtual_address, physical, access)?;
+            if !access.is_writable() {
                 let alias = offset.saturating_add(physical);
-                address_space.map_page(alias, physical, PRESENT | NO_EXECUTE)?;
+                address_space.map_page(alias, physical, Access::Constant)?;
             }
         }
     }
@@ -456,7 +454,7 @@ impl Handoff {
         info.devicetree = devicetree;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
-        unsafe { x86_64::enter(address_space.root(), entry, argument) }
+        unsafe { arch::enter(address_space.root(), entry, argument) }
     }
 }
 

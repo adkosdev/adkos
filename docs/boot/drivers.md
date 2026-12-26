@@ -179,10 +179,11 @@ device behind a bridge, and no USB controller is taken from the firmware.
   a refused register is left to the firmware.
 - **Then**, before it enters the kernel, it points
   each unit at those tables and turns translation on, or swaps them in under
-  translation the firmware left on; an AMD-Vi unit is turned off, given its
-  tables, its exclusion range cleared (memory a device would reach without
-  translation, which the firmware can leave on), and turned on again, since
-  its base registers may not change while it runs, and then told to drop every device table entry it cached (one
+  translation the firmware left on. An AMD-Vi unit gets its device table in
+  one write, then its exclusion range is cleared (memory a device would reach
+  without translation, which the firmware can leave on) and, once the unit
+  says it no longer uses the firmware's command buffer and event log, those
+  are replaced; it is then told to drop every device table entry it cached (one
   `INVALIDATE_IOMMU_ALL` where the unit offers it, else one command per
   device ID), since an entry the firmware left could otherwise keep translating into memory
   the kernel reuses; the kernel does the same when it swaps in its own
@@ -243,7 +244,7 @@ without ACPI tables has segment 0 alone.
    isolated for a driver: an empty VT-d root table, or an AMD-Vi device table
    whose entries are valid with reads and writes refused. It prints
    `iommu units=N active=yes blocking=N pre-boot=yes|no translating=N`,
-   where `translating` counts the VT-d units that already translated when the
+   where `translating` counts the units that already translated when the
    kernel took them (through the loader's tables, or the firmware's). A VT-d
    unit whose whole scope resolves to display controllers is left as the
    loader or firmware set it while the boot framebuffer is shown, since the
@@ -261,10 +262,10 @@ firmware announced DMA protection before the handover (the DMAR flag
 order above already keeps it, so nothing else depends on it. An AMD-Vi unit
 that runs the loader's tables is adopted as it is: the kernel checks that its
 device table, command buffer and event log have the driver's sizes and lie in
-kernel memory, takes them as its own and never turns the unit off. Any other
-AMD-Vi unit the firmware left on is turned off for a moment while new tables
-are installed, with bus mastering already off; `translating` counts adopted
-AMD-Vi units too. What stays open is in
+kernel memory, takes them as its own and makes the unit drop its cached
+entries again. Any other AMD-Vi unit the firmware
+left on gets the kernel's tables as the loader would give them to it, without
+being turned off. What stays open is in
 [Known debt](../debt.md#known-debt).
 
 ## PCI and disks

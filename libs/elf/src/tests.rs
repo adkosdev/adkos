@@ -150,6 +150,60 @@ fn rejects_object_files_and_other_machines() {
         Executable::parse(&aarch64, Machine::X86_64).unwrap_err(),
         Error::WrongMachine
     );
+    assert!(Executable::parse(&aarch64, Machine::Aarch64).is_ok());
+    assert_eq!(
+        Executable::parse(&kernel_like(), Machine::Aarch64).unwrap_err(),
+        Error::WrongMachine
+    );
+}
+
+/// `bytes` made an image for `machine`.
+fn for_machine(mut bytes: Vec<u8>, machine: Machine) -> Vec<u8> {
+    bytes[18..20].copy_from_slice(&(machine as u16).to_le_bytes());
+    bytes
+}
+
+#[test]
+fn the_aarch64_values_are_the_abi_s() {
+    // EM_AARCH64 and R_AARCH64_RELATIVE in the AArch64 ELF ABI (AAELF64).
+    assert_eq!(Machine::Aarch64 as u16, 183);
+    assert_eq!(Machine::Aarch64.relative_relocation(), 0x403);
+    assert_eq!(Machine::Aarch64.page_size().get(), 4096);
+}
+
+#[test]
+fn each_machine_applies_only_its_own_relative_relocation() {
+    let aarch64 = Machine::Aarch64.relative_relocation();
+    let image = for_machine(position_independent(aarch64, 0x1080), Machine::Aarch64);
+    let executable = Executable::parse(&image, Machine::Aarch64).unwrap();
+    assert_eq!(
+        executable.relocations().collect::<Vec<_>>(),
+        [(0x1080, 0x10)]
+    );
+    // R_AARCH64_GLOB_DAT, JUMP_SLOT, IRELATIVE and ABS64, a relative one that
+    // names a symbol, x86_64's relative one, and a target outside writable data.
+    for (machine, kind, target) in [
+        (Machine::X86_64, aarch64, 0x1080),
+        (
+            Machine::Aarch64,
+            Machine::X86_64.relative_relocation(),
+            0x1080,
+        ),
+        (Machine::Aarch64, (1 << 32) | aarch64, 0x1080),
+        (Machine::Aarch64, 1025, 0x1080),
+        (Machine::Aarch64, 1026, 0x1080),
+        (Machine::Aarch64, 1032, 0x1080),
+        (Machine::Aarch64, 257, 0x1080),
+        (Machine::Aarch64, aarch64, 0x10),
+        (Machine::Aarch64, aarch64, 0x1084),
+    ] {
+        let image = for_machine(position_independent(kind, target), machine);
+        assert_eq!(
+            Executable::parse(&image, machine).unwrap_err(),
+            Error::UnsupportedRelocation,
+            "{machine:?} type {kind:#x} at {target:#x}"
+        );
+    }
 }
 
 #[test]
@@ -362,6 +416,7 @@ fn rejects_other_relocations_and_targets_outside_writable_segments() {
         (1, 0x1080),
         (Machine::X86_64.relative_relocation(), 0x10),
         (Machine::X86_64.relative_relocation(), 0x10fc),
+        (Machine::X86_64.relative_relocation(), 0x1084),
     ] {
         assert_eq!(
             Executable::parse(&position_independent(kind, target), Machine::X86_64).unwrap_err(),
@@ -455,6 +510,9 @@ fn rejects_relocations_the_loaders_do_not_apply() {
         (TAG_TEXT_RELOCATIONS, 0),
         (TAG_PLT_RELOCATIONS, 0x1040),
         (TAG_RELR, 0x1040),
+        (TAG_ANDROID_REL, 0x1040),
+        (TAG_ANDROID_RELA, 0x1040),
+        (TAG_ANDROID_RELR, 0x1040),
         (TAG_FLAGS, FLAG_TEXT_RELOCATIONS),
     ] {
         let mut bytes = position_independent(Machine::X86_64.relative_relocation(), 0x1080);

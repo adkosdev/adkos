@@ -367,15 +367,11 @@ pub fn isolate(pci: &Pci) -> bool {
             shared.push(source);
         }
     }
-    let aliases = if engine.takes_aliases() {
-        topology.aliases(source)
-    } else {
-        Some(Vec::new())
-    };
-    let done = aliases.is_some_and(|aliases| {
+    let done = topology.aliases(source).is_some_and(|aliases| {
         engine.attach(unit, source).is_ok()
             && aliases
                 .into_iter()
+                .chain(engine.firmware_aliases(source))
                 .all(|alias| engine.alias(unit, source, alias).is_ok())
             && engine.enable(unit).is_ok()
     });

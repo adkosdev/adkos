@@ -52,7 +52,9 @@ const CHIPSET_BLOCKS: [(usize, usize, usize); 8] = [
 const CHIPSET_REGISTERS: [usize; 3] = [116, 244, 256];
 /// The FADT's port that takes commands for the firmware's system management mode.
 const FIRMWARE_COMMAND: usize = 48;
+const SYSTEM_MEMORY: u8 = 0;
 const SYSTEM_IO: u8 = 1;
+const EVENT_TIMER_REGISTERS: usize = 40;
 const DMAR_FLAGS: usize = 37;
 const DMA_CTRL_PLATFORM_OPT_IN: u8 = 1 << 2;
 const DMAR_STRUCTURES: usize = 48;
@@ -354,9 +356,15 @@ pub struct AmdUnit<'a> {
 }
 
 impl AmdUnit<'_> {
-    /// Calls `range` with each range of device IDs the unit translates, and
+    /// Calls `range` with each range of device IDs the unit translates,
+    /// `alias` with each range whose DMA carries the ID given last, and
     /// `io_apic` with the ID and source of each I/O APIC it lists.
-    pub fn devices(&self, mut range: impl FnMut(u16, u16), mut io_apic: impl FnMut(u8, u16)) {
+    pub fn devices(
+        &self,
+        mut range: impl FnMut(u16, u16),
+        mut alias: impl FnMut(u16, u16, u16),
+        mut io_apic: impl FnMut(u8, u16),
+    ) {
         let mut bytes = self.entries;
         let mut start = None;
         while let [kind, low, high, ..] = *bytes {
@@ -368,21 +376,27 @@ impl AmdUnit<'_> {
             match (kind, entry) {
                 (1, _) => range(0, u16::MAX),
                 (2 | 0x46, _) => range(device, device),
-                (3 | 0x47, _) => start = Some(device),
+                (3 | 0x47, _) => start = Some((device, None)),
                 (4, _) => {
-                    if let Some(first) = start.take().filter(|&first| first <= device) {
+                    if let Some((first, carried)) = start.take()
+                        && first <= device
+                    {
                         range(first, device);
+                        if let Some(carried) = carried {
+                            alias(first, device, carried);
+                        }
                     }
                 }
                 (0x42, [_, _, _, _, _, low, high, ..]) => {
                     range(device, device);
-                    let alias = le::u16([*low, *high]);
-                    range(alias, alias);
+                    let carried = le::u16([*low, *high]);
+                    range(carried, carried);
+                    alias(device, device, carried);
                 }
                 (0x43, [_, _, _, _, _, low, high, ..]) => {
-                    start = Some(device);
-                    let alias = le::u16([*low, *high]);
-                    range(alias, alias);
+                    let carried = le::u16([*low, *high]);
+                    range(carried, carried);
+                    start = Some((device, Some(carried)));
                 }
                 (0x48, [_, _, _, _, id, low, high, SPECIAL_IO_APIC, ..]) => {
                     io_apic(*id, le::u16([*low, *high]));
@@ -739,6 +753,20 @@ fn has_keyboard_controller(fadt: &[u8]) -> bool {
     let revision = fadt.get(FADT_REVISION).copied().unwrap_or(0);
     let flags = u16_at(fadt, BOOT_FLAGS);
     revision < BOOT_FLAGS_REVISION || flags.is_none_or(|flags| flags & KEYBOARD_CONTROLLER != 0)
+}
+
+/// Where the registers of each HPET (event timer block) start, one table each. A damaged table, or
+/// one whose registers are not in memory, is passed over.
+pub fn event_timers(
+    memory: &impl PhysicalMemory,
+    rsdp: u64,
+) -> Result<impl Iterator<Item = u64> + '_, Error> {
+    let tables = root_tables(memory, rsdp)?;
+    Ok(tables.filter_map(|address| {
+        let table = table(memory, address, *b"HPET").ok()??;
+        let gas = array_at::<ADDRESS_SIZE>(table, EVENT_TIMER_REGISTERS)?;
+        Some(u64_at(gas, 4)).filter(|&start| gas[0] == SYSTEM_MEMORY && start != 0)
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

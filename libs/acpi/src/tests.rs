@@ -259,6 +259,33 @@ fn a_uart_has_no_port_block_the_fadt_gives_the_chipset() {
 }
 
 #[test]
+fn finds_the_registers_of_every_event_timer() {
+    let hpet = |space: u8, start: u64| {
+        let mut body = [0; 20];
+        body[4] = space;
+        body[8..16].copy_from_slice(&start.to_le_bytes());
+        sdt(*b"HPET", &body)
+    };
+    let timers = |memory: &Memory| event_timers(memory, RSDP).map(Iterator::collect::<Vec<_>>);
+    let mut memory = machine(2, standard_madt());
+    assert_eq!(timers(&memory), Ok(Vec::new()));
+    memory.0.insert(FADT, hpet(0, 0xfed0_0000));
+    memory.0.insert(MADT, hpet(0, 0x1_fed0_1000));
+    assert_eq!(timers(&memory), Ok(std::vec![0xfed0_0000, 0x1_fed0_1000]));
+    let mut damaged = hpet(0, 0xfed0_0000);
+    damaged[44] ^= 1;
+    let mut short = hpet(0, 0xfed0_0000);
+    short.truncate(51);
+    short[4] = 51;
+    checksum(&mut short, 9);
+    for passed_over in [hpet(1, 0xfed0_0000), hpet(0, 0), damaged, short] {
+        memory.0.insert(FADT, passed_over);
+        assert_eq!(timers(&memory), Ok(std::vec![0x1_fed0_1000]));
+    }
+    assert!(event_timers(&memory, 0).is_err());
+}
+
+#[test]
 fn finds_the_pm_timer_port_and_width() {
     let timer = |bytes| pm_timer(&with_fadt(bytes), RSDP);
     assert_eq!(
@@ -511,14 +538,15 @@ fn amd_units_list_their_device_ranges_once() {
     assert_eq!(units.len(), 2);
     assert_eq!((units[0].base, units[0].kind), (0xfeb8_0000, 0x11));
     let devices = |unit: &AmdUnit<'_>| {
-        let (mut ranges, mut io_apics) = (Vec::new(), Vec::new());
+        let (mut ranges, mut aliases, mut io_apics) = (Vec::new(), Vec::new(), Vec::new());
         unit.devices(
             |first, last| ranges.push((first, last)),
+            |first, last, alias| aliases.push((first, last, alias)),
             |id, source| io_apics.push((id, source)),
         );
-        (ranges, io_apics)
+        (ranges, aliases, io_apics)
     };
-    let (ranges, io_apics) = devices(&units[0]);
+    let (ranges, aliases, io_apics) = devices(&units[0]);
     assert_eq!(
         ranges,
         [
@@ -530,8 +558,9 @@ fn amd_units_list_their_device_ranges_once() {
             (0x200, 0x20f)
         ]
     );
+    assert_eq!(aliases, [(0x08, 0x08, 0x20), (0x200, 0x20f, 0x30)]);
     assert_eq!(io_apics, [(0, 0xa0)]);
-    assert_eq!(devices(&units[1]), (Vec::new(), Vec::new()));
+    assert_eq!(devices(&units[1]), (Vec::new(), Vec::new(), Vec::new()));
     assert_eq!(
         amd_remapping(&machine(2, standard_madt()), RSDP, |_| {}),
         Ok(false)
@@ -585,7 +614,11 @@ fn amd_units_skip_named_devices_and_unknown_blocks() {
         .iter()
         .map(|unit| {
             let mut ranges = Vec::new();
-            unit.devices(|first, last| ranges.push((first, last)), |_, _| {});
+            unit.devices(
+                |first, last| ranges.push((first, last)),
+                |_, _, _| {},
+                |_, _| {},
+            );
             ranges
         })
         .collect();

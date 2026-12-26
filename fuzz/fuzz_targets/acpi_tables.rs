@@ -309,7 +309,11 @@ fn pci_tables(memory: &Memory, bridges: u8) -> (Vec<u16>, SegmentZero) {
     });
     let _ = adkos_acpi::amd_remapping(memory, RSDP, |unit| {
         segments.push(unit.segment);
-        unit.devices(|first, last| assert!(first <= last), |_, _| {});
+        unit.devices(
+            |first, last| assert!(first <= last),
+            |first, last, _| assert!(first <= last),
+            |_, _| {},
+        );
     });
     (segments, kept)
 }

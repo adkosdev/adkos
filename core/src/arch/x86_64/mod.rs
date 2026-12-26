@@ -44,7 +44,7 @@ pub use apic::{
 };
 pub use clock::start as start_clock;
 pub use interrupts::claim as claim_vector;
-pub use ioapic::keep_routing;
+pub use ioapic::{keep_routing, keep_timers};
 pub use iommu::{start_interrupt_remapping, start_iommus};
 pub use processor::processor;
 pub use smp::start_processors;
