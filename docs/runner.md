@@ -39,7 +39,7 @@ to a disk time out.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch, or in the queue against the entry ahead | a few minutes |
-| `ci-full` | every pull request (boot scenarios, short fuzzing, mutants of the changed lines, and Miri and the big-endian run over the packages its changes reach), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over twelve runners (six on a pull request), each with an equal part of the test time | 5 to 30 min on a pull request, by the packages it reaches; ~25 min in the queue |
+| `ci-full` | every pull request (boot scenarios, short fuzzing, mutants of the changed lines, the two scenarios with little memory under KASAN, and Miri and the big-endian run over the packages its changes reach), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over twelve runners (six on a pull request), each with an equal part of the test time | 5 to 30 min on a pull request, by the packages it reaches; ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
@@ -53,9 +53,9 @@ check, already done on the pull request, and `ci-full` runs every job but
 `checks`, which repeats `ci-fast`, and proves every crate, even for a
 Markdown-only change.
 
-On pull requests, `ci-full` runs only the boot scenarios, the short fuzz and
-the mutants of the changed lines (see below), Miri and the big-endian run, and none of them when
-the pull request changes only Markdown files (`*.md`); lint and host tests
+On pull requests, `ci-full` runs only the boot scenarios, two of them again
+under KASAN, the short fuzz and the mutants of the changed lines (see below),
+Miri and the big-endian run, and none of them when the pull request changes only Markdown files (`*.md`); lint and host tests
 are `ci-fast`'s. The short fuzz builds every fuzz target, so a change that
 breaks one shows on its pull request; there it starts from an empty corpus.
 Miri runs the packages whose files the pull request changes and every
@@ -67,9 +67,11 @@ format libraries those changes reach under Miri on s390x (`cargo xtask
 big-endian --since`); a shard left with no test still lists the
 tests before it stops. Undefined behaviour or a test too slow for Miri then
 shows on the pull request instead of failing its queue entry and every entry
-behind it. The scenarios under KASAN, coverage, the full Miri, Loom and Kani
-run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
-second run. Every job of a run takes a runner from the account's shared pool,
+behind it. For the same reason a pull request boots the two scenarios with
+little memory under KASAN, where a program that grows stops fitting first. The
+rest of the scenarios under KASAN, coverage, the full Miri, Loom and Kani run
+once, in the merge queue, on the exact tree that lands on `main`, so a merge
+gets no second run. Every job of a run takes a runner from the account's shared pool,
 which gives 20 at once, and a full `ci-full` has about 24 jobs, so running it on every push of
 every pull request left jobs waiting longer than they ran. Outside pull
 requests every job but the summary asks for its runner as the run starts, and

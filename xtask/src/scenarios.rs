@@ -2722,6 +2722,12 @@ const KERNEL_STOPPED_FOR_MEMORY: &str = "adkos: stopped: not enough memory: ";
 /// its share of the memory ran out as it began.
 const USERS_UNREACHABLE: &str =
     "adkos: process 9 says error: the users service could not be reached";
+/// What `users` says when `files` found no disk to serve, as when the
+/// driver of the volume's disk ran out of memory.
+const USERS_WITHOUT_STORAGE: &str = "says users unavailable reason=no storage";
+/// How the driver of the volume's disk, without the memory it needs, says
+/// why it ends.
+const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
@@ -2769,6 +2775,9 @@ fn opens_the_disk_with_the_least_memory(esp: &Path) -> Result {
     let mib = least_memory_mib(profile());
     let mut session = Machine::new(esp.to_path_buf()).memory(mib).boot()?;
     let first = first_of(&mut session, LOW_MEMORY_OUTCOMES)?;
+    if first.contains(USERS_WITHOUT_STORAGE) {
+        has_no_disk(&mut session, false).map_err(|error| format!("with {mib} MiB: {error}"))?;
+    }
     if !first.contains(LOCKED_PROMPT) {
         return Err(format!("with {mib} MiB the machine went on to {first:?}").into());
     }
@@ -2798,12 +2807,14 @@ const LOW_MEMORY_OUTCOMES: &[&str] = &[
     LOADER_STOPPED,
     KERNEL_STOPPED_FOR_MEMORY,
     USERS_UNREACHABLE,
+    USERS_WITHOUT_STORAGE,
 ];
 
 /// Boots a machine with less memory than the system is built for. Either the loader stops with an error of its own, or, where
 /// [`may_fall_short`], the kernel stops and says which service the memory
 /// left cannot start, or the shell says `users` cannot be reached and the
-/// disk stays closed, or the shell asks for the disk's password: then,
+/// disk stays closed, or the disk's driver says it had no memory and
+/// `users` that it has no storage, or the shell asks for the disk's password: then,
 /// typed right up to [`LOW_MEMORY_ATTEMPTS`] times, it either opens the
 /// disk and the shell answers a command, or `users` says each time that it
 /// had no memory, which counts as no attempt, and the shell says the disk
@@ -2832,6 +2843,9 @@ pub fn opens_or_lacks_memory(machine: Machine) -> Result {
     if first.contains(USERS_UNREACHABLE) {
         return stays_closed(&mut session, short_allowed);
     }
+    if first.contains(USERS_WITHOUT_STORAGE) {
+        return has_no_disk(&mut session, short_allowed);
+    }
     for _ in 0..LOW_MEMORY_ATTEMPTS {
         match opens_with_the_password(&mut session)? {
             Answer::Opened => {
@@ -2856,6 +2870,23 @@ fn stays_closed(session: &mut Session, short_allowed: bool) -> Result {
         return Err("users ended with enough memory".into());
     }
     session.sees(&format!("{SHELL_SAYS}the disk stays closed"))?;
+    session.settle()?;
+    no_panic_or_exception(session)
+}
+
+/// After `users` said it has no storage, which only a machine short of
+/// memory may: the disk's driver said it had no memory, the shell still
+/// starts, and nothing panics or faults.
+fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
+    let cause = session
+        .saw(DISK_DRIVER_OUT_OF_MEMORY)
+        .ok_or("users has no storage, and the disk's driver did not say it ran out of memory")?;
+    if !short_allowed {
+        return Err(
+            format!("the disk's driver lacked memory on a machine with enough: {cause:?}").into(),
+        );
+    }
+    session.sees(&format!("{SHELL_SAYS}shell ready"))?;
     session.settle()?;
     no_panic_or_exception(session)
 }

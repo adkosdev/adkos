@@ -2,8 +2,8 @@
 # See docs/runner.md.
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
-# only the boot scenarios, the short fuzz (which also shows that every fuzz
-# target still builds), cargo mutants on the lines they change, Miri and the
+# only the boot scenarios (the two with little memory also under KASAN), the
+# short fuzz (which also shows that every fuzz target still builds), cargo mutants on the lines they change, Miri and the
 # big-endian run over the packages their changes reach, and the secret-flow
 # check when they touch the primitives, and none of them when they change only
 # Markdown files; the merge queue tests every pull request in full on top of
@@ -115,8 +115,11 @@ jobs:
 
   # Only this profile builds the kernel with sanitizer instrumentation, so
   # only it shows a change that breaks the loading or the boot of that image.
+  # A pull request boots only the scenarios with little memory, where a
+  # program or a kernel that grows shows first.
   kasan:
-    if: github.event_name != 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -130,7 +133,14 @@ jobs:
           nightly: "true"
           qemu: "true"
           tools: ""
-      - run: cargo xtask kasan
+      - if: github.event_name != 'pull_request'
+        run: cargo xtask kasan
+        env:
+          ADKOS_REQUIRE_TOOLS: "1"
+      - if: github.event_name == 'pull_request'
+        run: |
+          cargo xtask kasan opens_the_disk_with_the_least_memory
+          cargo xtask kasan lacks_memory_cleanly_below_the_least
         env:
           ADKOS_REQUIRE_TOOLS: "1"
 
