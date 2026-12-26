@@ -39,7 +39,10 @@ blocks of a group are marked in use, and so are the journal's and those past
 the end of the volume. The tag slots of the superblock, the
 journal and the tree's own nodes are zeros in the leaves. The last group may
 be shorter, but not below 1024 blocks: a smaller rest is left out of the
-volume. The smallest volume is 1024 blocks (4 MiB).
+volume. The smallest volume is 1024 blocks (4 MiB). Those slots of zeros are
+never read as blocks through a leaf: each of these blocks is checked by its own
+rule. No extent, tree block or attributes
+cross a group or take one of its first blocks or of the journal's.
 
 ## The superblock
 
@@ -50,8 +53,8 @@ Block 0, encrypted like any other:
 | 0 | 8 | magic: `adkfs`, two zeros and 7 |
 | 8 | 8 | blocks of the volume |
 | 16 | 8 | first block of the journal, 136 |
-| 24 | 4 | slots for a block transaction |
-| 28 | 4 | blocks of the logical log |
+| 24 | 4 | slots for a block transaction, 128 to 496 |
+| 28 | 4 | blocks of the logical log, 16 to 1551 |
 | 32 | 8 | `compat` flags |
 | 40 | 8 | `ro_compat` flags |
 | 48 | 8 | `incompat` flags |
@@ -62,13 +65,13 @@ Block 0, encrypted like any other:
 | 112 | 8 | generation, one more at each block commit |
 | 120 | 8 | epoch of the boot counter |
 | 128 | 8 | lowest header generation accepted |
-| 136 | 8 | first orphan inode, or 0 |
+| 136 | 8 | first inode of the [unfinished list](#block-commits), or 0 |
 | 144 | 8 | first free inode, or 0 |
 | 152 | 8 | inodes in the inode file |
 | 160 | 32 | tag of the top tree node |
 | 192 | 32 | digest of the transaction that wrote it |
 | 224 | 256 | the inode of the inode file |
-| 480 | 8 | re-encryption mark: 0 until item 10 uses it |
+| 480 | 8 | re-encryption mark: 0 until item 10 uses it, under an `incompat` flag |
 | 488 | 64 | reserved for the anchor of a commit in the TPM |
 | 552 | 3512 | reserved |
 | 4064 | 32 | its own tag: BLAKE2b-256 under the superblock key over the bytes before it |
@@ -95,6 +98,11 @@ Block 0, encrypted like any other:
   consistent when that version writes), `ro_compat` (it mounts it only to
   read) and `incompat` (it does not mount it). The header keeps only what
   the container needs, such as the suite, the bounds and the slots.
+- A `compat` feature may use reserved bytes of the superblock and of inodes
+  only, which a release that does not know it leaves as they were when it
+  writes over them, except when it frees or makes an inode, which starts
+  from zeros. In the other structures, extents in an inode included, they stay
+  zeros. A `ro_compat` feature may use any reserved bytes.
 - The flags are checked before the journal is replayed, both in the
   superblock in force and in the one the journal would install, since a
   feature may add journal records an older version cannot read.
@@ -111,8 +119,11 @@ Block 0, encrypted like any other:
   used, so 0 ends a list, and the root directory is number 1.
 - Free inodes form a list from the superblock through their `next` field, so
   one is found without a search. When the list is empty the file grows by one
-  block. It grows as files are created, not with the volume, and never
-  shrinks.
+  block, whose other numbers join the list in rising order. It grows as files
+  are created, not with the volume, and never shrinks.
+- Freeing an inode sets it to zeros but for its generation and `next`, and
+  makes it the first of the list. So the order of the list is the same
+  whichever release replays a log.
 - The generation rises whenever a number is used again and is kept while the
   inode is free. A handle to a file names both, so a handle kept from a
   deleted file never opens the file that took its place.
@@ -127,23 +138,23 @@ Block 0, encrypted like any other:
 | 1 | 1 | reserved |
 | 2 | 2 | flags: bit 0, executable for guests; the rest reserved |
 | 4 | 4 | reserved |
-| 8 | 8 | size in bytes |
+| 8 | 8 | size in bytes, at most 2^56; a multiple of 4096 in a directory |
 | 16 | 8 | generation |
 | 24 | 8 | created |
 | 32 | 8 | content changed |
 | 40 | 8 | inode changed |
-| 48 | 8 | next inode of the orphan or free list, or 0 |
+| 48 | 8 | next inode of the free or the unfinished list, or 0 |
 | 56 | 8 | first block of the guest attributes, or 0 |
 | 64 | 4 | bytes of the guest attributes, at most 64 KiB, in consecutive blocks |
 | 68 | 4 | reserved |
-| 72 | 8 | first block of further extents, or 0 |
-| 80 | 64 | the first two extents |
-| 144 | 1 | protection class of the file's key, 0 for a file without one |
-| 145 | 1 | version of the wrap, 0 without a key |
+| 72 | 8 | top block of the [extent tree](#the-extent-tree), or 0 |
+| 80 | 64 | up to two extents, when all of the file's fit here: in order, the first place first, zeros for none |
+| 144 | 1 | protection class of the key, 0 without one; then the bytes up to 231 are zeros |
+| 145 | 1 | version of the wrap |
 | 146 | 6 | reserved |
 | 152 | 16 | nonce |
 | 168 | 32 | the file's own key, encrypted, or for a directory the key of its names |
-| 200 | 32 | tag |
+| 200 | 32 | tag of that wrapped key |
 | 232 | 24 | reserved |
 
 - **The file's key.** A file of a user has a random 32-byte key of its own,
@@ -164,7 +175,12 @@ Block 0, encrypted like any other:
   and `files` and the shell show it but never follow it. Guest attributes are
   `user.*` only, never `security.*`, `trusted.*` or access lists; `files`
   shows them and drops them when a file is shared outside its user. All
-  three stay unused until virtual machines come, under feature flags.
+  three stay unused until virtual machines come. They need no feature flag:
+  every release of this format reads them and keeps them.
+- **Past the size.** The bytes of the last block past the size are zeros: a cut
+  that ends inside a block writes that block again with zeros there, in the
+  commit that lowers the size. Written extents past the size are freed before
+  the size grows again, so what a file held never comes back.
 
 ### Extents
 
@@ -174,15 +190,48 @@ Block 0, encrypted like any other:
 | 8 | 8 | first physical block |
 | 16 | 4 | physical length in blocks |
 | 20 | 4 | logical length in blocks, equal while nothing is compressed |
-| 24 | 1 | flags: bit 0, reserved but never written; bit 1, shared; bit 2, compressed |
+| 24 | 1 | flags: bit 0, reserved but never written; bit 1, shared; bit 2, compressed; the rest reserved |
 | 25 | 1 | compression algorithm, 0 for none |
 | 26 | 2 | reserved |
 | 28 | 4 | key id, 0 for the file's own key |
 
 A reserved extent reads as zeros, so space can be set aside before it is
 written. The shared and compressed flags, the algorithm and the key id stay 0
-until their feature flags are set. The key id lets a shared block keep the key
+until their `incompat` flags are set. The key id lets a shared block keep the key
 it was written with, as APFS does, so a clone never needs its source's key.
+
+### The extent tree
+
+A file of up to two extents keeps them in its inode. When it needs a third,
+all of them move to a tree of blocks sorted by first logical block, and the two
+places in the inode are zeros, so an extent is looked for in one place only.
+A block of the tree starts with 32 bytes:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | level: 0 holds extents, a higher one blocks of the level below; at most 6 |
+| 1 | 1 | reserved |
+| 2 | 2 | entries in use, at least 1 |
+| 4 | 4 | reserved |
+| 8 | 8 | inode number the tree belongs to, 0 for the inode file's |
+| 16 | 8 | generation of that inode |
+| 24 | 8 | reserved |
+
+- Level 0 then holds up to 127 extents. A higher level holds up to 254 pairs of
+  16 bytes: the first logical block below (`u64`) and the block that holds it
+  (`u64`). Places past the ones in use are zeros.
+- Entries rise strictly by logical block, and extents never overlap in the file
+  nor, unless shared, on the disk. Everything
+  below a pair is at or after its first logical block and before that of the
+  next pair, so taking away the first extent of a block changes no block above
+  it, and a block that hangs from the wrong place, or that belongs to another
+  file, is refused.
+- A full block splits in two, and a block left empty is freed. The tree need
+  not balance itself again when a file shrinks, and a tree whose extents would
+  fit in the inode may stay a tree.
+- Extents that follow each other both in the file and on the disk, inside one
+  group, may be joined at any time, also by the replay of the log, when their
+  flags, algorithm and key id are the same and neither is compressed.
 
 ## Names
 
@@ -210,12 +259,52 @@ it was written with, as APFS does, so a clone never needs its source's key.
   reveals nothing, and the same name in two directories gives different
   bytes.
 
+## Directories
+
+The content of a directory is a set of 4096-byte nodes, at the logical blocks
+of its inode, that spread its names by hash. The hash is SipHash-2-4 of the
+stored bytes of the name under the superblock's key, and its bits are taken
+from the highest down. A new directory has no node; the first name
+makes node 0, where every search starts. Each node starts with 16 bytes:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | kind: 1 a leaf, 2 an inner node |
+| 1 | 1 | bits of the hash that everything below shares: 0 to 64 in a leaf, a multiple of 8 up to 56 in an inner node |
+| 2 | 2 | bytes of entries, 0 in an inner node |
+| 4 | 4 | reserved |
+| 8 | 8 | those shared bits, as the highest of a `u64`, the rest zeros |
+
+- **A leaf** then holds its entries one after another, then zeros. An entry is
+  the inode number (`u64`), never 0, the length of the name (`u16`) and the
+  name. No two are of the same name.
+- **An inner node** then holds 256 logical block numbers (`u64`), one for each
+  value of the next 8 bits of the hash; the last 2032 bytes are reserved. None
+  is 0. Several places next to each other lead to the same leaf while the leaf
+  shares fewer bits than the place names.
+- **A full leaf splits by its next bit.** When the number of bits it shares is
+  not a multiple of 8, the names whose next bit is 1 go to a new leaf, which
+  takes the upper half of its places in the inner node above. When it is, the
+  leaf's node becomes an inner node and its names go to two new leaves. So an
+  added name makes one or two nodes at each split, whatever the size of the
+  directory.
+- Below an inner node that shares *d* bits, another inner node shares exactly
+  *d* + 8 and a leaf *d* + 1 to *d* + 8, and a leaf of *d* + *k* bits is named
+  by exactly the 2^(8 − *k*) places those bits lead to. A reader checks this on
+  the way down, and that every name in a leaf hashes to the bits it shares. So
+  a node never leads back to itself, and a name put where a search would not
+  find it is corruption, not a name that is listed and cannot be removed.
+- A full leaf that shares all 64 bits refuses the name.
+- A leaf that empties stays. A directory never shrinks until it is removed.
+
 ## The journal
 
 The journal starts at block 136 with one descriptor block, then the slots of a
-block transaction, then the logical log. It takes 1/64 of the volume, but at
-least 145 blocks and at most 2048 (8 MiB). The log gets 16 blocks, the slots up
-to 496 of what is left, and the log the rest.
+block transaction, then the logical log. Its size is set when the volume is
+made and is read from the superblock ever after, also once the volume grows:
+1/64 of the volume, rounded down, but at least 145 blocks and at most 2048
+(8 MiB). Of the blocks after the descriptor, all but 16 are slots, up to 496 of
+them, and the rest is the log.
 
 A commit takes one of two forms: a **block commit** writes whole blocks, and a
 **logical commit** records a small change as an entry of a few bytes, as ext4's
@@ -253,8 +342,17 @@ goes through the slots.
   read. It adds nothing to what whoever can write the disk could do by hand, as
   with format 6 ([boot](../boot/services.md#file-system)).
 - A transaction counts the tree path of each block it changes and the
-  superblock. At seven levels one metadata block costs at most eight, so the
-  128 slots are twice the room that eight such blocks need.
+  superblock, which takes a slot too. At seven levels one metadata block costs
+  at most eight, so the 128 slots are almost twice the room that eight such
+  blocks need.
+- **A free that does not fit** in one transaction, since each tag set back to
+  zeros changes a leaf of the tree, is done in several, from the end of the
+  file. The first of them, a block commit, puts the inode in the unfinished
+  list, which starts in the superblock and follows the `next` field: as an
+  orphan when it is removed, and with its kind kept and its size lowered when
+  it is cut. The last one takes it out. Whoever mounts the volume to write goes
+  through that list and frees the orphans and the extents past the size of the
+  others. A file that is cut and then removed stays in its place as an orphan.
 
 ### Logical commits
 
@@ -285,7 +383,7 @@ its own number, like any other.
 - **It must fit.** A logical commit is accepted only while everything the log
   then holds, with its tree paths and the superblock, fits in one block
   transaction, and the free blocks its replay needs exist. A block the replay
-  will have to choose itself (a directory's leaf, further extents, the inode
+  will have to choose itself (a directory's leaf, the extent tree, the inode
   file growing) counts as if it fell in a group of its own, with its whole
   tree path, that group's bitmap and the bitmap's leaf, because another release may choose differently. Otherwise, or when the log is full, a block commit comes first.
   So the change from the log to the tree is always a single commit, and a power
@@ -302,7 +400,7 @@ its own number, like any other.
 - Its data goes only to blocks that were free at the block commit in force,
   and a block freed since then is not used again, nor discarded, before the
   next one. Data and log block share one flush, since the tags tell whether
-  both landed.
+  both landed. Space set aside is filled in place only by a block commit.
 
 Each entry starts with its kind (`u8`), a reserved byte, the length of what
 follows (`u16`) and four reserved bytes:
@@ -312,14 +410,16 @@ follows (`u16`) and four reserved bytes:
 | 1 | set an inode | number, generation, size, the three dates (`u64` each) |
 | 2 | add an extent | inode number (`u64`), the extent, a tag for each physical block |
 | 3 | free a range | inode number, first logical block, blocks (`u64` each) |
-| 4 | make an inode | number, generation, created (`u64` each), kind (`u8`), 7 reserved bytes, then the 88 bytes of the inode from offset 144 to 231: class, wrap and key |
+| 4 | make an inode | number (the head of the free list, or the first of a new block of the inode file), generation, created (`u64` each), kind (`u8`), 7 reserved bytes, then the 88 bytes of the inode from offset 144 to 231: class, wrap and key |
 | 5 | add a name | directory and inode number (`u64` each), the stored name |
 | 6 | remove a name | directory and inode number (`u64` each), the stored name |
-| 7 | free an inode | number, generation (`u64` each); its extents are freed by entries of kind 3 before it, and an inode with guest attributes or further extents is freed by a block commit instead |
+| 7 | free an inode | number, generation (`u64` each); its extents are freed by entries of kind 3 before it, and an inode with guest attributes or an extent tree is freed by a block commit instead |
 
-A rename is kinds 6 and 5 in one log block. Setting an inode does not change
+A rename is kinds 6 and 5 in one log block. So are the kinds 6, 3 and 7 that
+remove a file; when they do not fit there, a block commit makes it an orphan
+first. Setting an inode does not change
 its kind, flags or key, which only a block commit does; making one leaves its
-other fields as zeros.
+other fields, the reserved ones too, as zeros.
 
 An unknown kind, or an entry that does not fit the volume, under a right tag
 means the volume is corrupt: a new kind comes under an `incompat` flag, set by
@@ -366,7 +466,7 @@ Until they are built, the snapshots of the
 
 ## Not fixed here yet
 
-The blocks of a directory (today's hash trie, with 4096-byte nodes and `u64`
-inode numbers), the block that holds further extents, the stored form of an
-encrypted name and how a file's content is encrypted under its key are written
-here by the change that builds them, before the first recorded volume. The volume is not frozen without them.
+The stored form of an encrypted name, with its largest length (a leaf has 4080
+bytes for its entries and must hold several), and how a file's
+content is encrypted under its key are written here by the change that builds
+them, before the first recorded volume. The volume is not frozen without them.

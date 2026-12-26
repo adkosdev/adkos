@@ -21,6 +21,7 @@ mod journal;
 mod names;
 mod seal;
 mod superblock;
+pub mod v7;
 
 pub const BLOCK: usize = 512;
 const BLOCK_BYTES: u64 = BLOCK as u64;

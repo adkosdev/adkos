@@ -24,9 +24,9 @@ real machines.
   blocks, never device sectors, so disks of 512-byte and 4 KiB sectors hold
   identical volumes.
 - A reserved byte is written as zero. A reader that finds another value in a
-  structure whose version it knows refuses the structure, except in `adkfs`
-  while an unknown `compat` or `ro_compat` [flag](volume/adkfs.md#feature-flags)
-  is set, which may have given it a meaning.
+  structure whose version it knows refuses the structure, except where an
+  unknown `compat` or `ro_compat` [flag](volume/adkfs.md#feature-flags) of
+  `adkfs` may have given it a meaning.
 - `‖` joins byte strings. Every field joined into a key derivation has a fixed
   length, except a label, which ends in a NUL.
 - An older format is refused with a clear message, never read half-way.
