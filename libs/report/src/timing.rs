@@ -11,7 +11,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::evidence;
+use crate::{Spread, evidence};
 
 /// The keys of the timing section: the kernel's clock and stages, then
 /// what the kernel, `ping`, a disk driver and `selftest` measure with the CPU's cycle
@@ -177,8 +177,15 @@ pub fn round_trips(log: &str) -> Vec<(&'static str, String)> {
 #[must_use]
 pub fn dma_map(log: &str) -> (&'static str, String) {
     let said = evidence::said(log, "dma ");
-    let spread = said.into_iter().find_map(|line| word(line, "map-cycles="));
-    ("dma-map-cycles", String::from(spread.unwrap_or("none")))
+    let spread = said.into_iter().find_map(|line| {
+        let cycles: Result<Vec<u64>, _> = word(line, "map-cycles=")?
+            .split(',')
+            .map(str::parse)
+            .collect();
+        Spread::of(&mut cycles.ok()?)
+    });
+    let shown = spread.map_or_else(|| String::from("none"), |spread| format!("{spread}"));
+    ("dma-map-cycles", shown)
 }
 
 /// In KiB: the usable memory, the part of it at or above 4 GiB, the memory
