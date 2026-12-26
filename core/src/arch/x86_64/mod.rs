@@ -554,19 +554,22 @@ fn unmap_page(virtual_address: u64) -> bool {
 /// `restore_interrupts`, it is a compiler barrier: memory accesses inside
 /// the section it opens stay inside it.
 fn disable_interrupts() -> bool {
+    take_flags() & INTERRUPT_FLAG != 0
+}
+
+/// The flags of the CPU, which it then keeps but for interrupts, disabled.
+fn take_flags() -> u64 {
     let flags: u64;
     // SAFETY: reading the flags and disabling interrupts has no other effect.
     unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
-    flags & INTERRUPT_FLAG != 0
+    flags
 }
 
 /// Whether the CPU runs with the flags the kernel expects: the direction flag
-/// clear, and the alignment flag, which would turn SMAP off, too.
+/// clear, and the alignment flag, which would turn SMAP off, too. An
+/// exception handler, which runs with interrupts disabled, asks.
 fn flags_are_clean() -> bool {
-    let flags: u64;
-    // SAFETY: reading the flags has no other effect.
-    unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(preserves_flags)) };
-    flags & (ALIGNMENT_FLAG | DIRECTION_FLAG) == 0
+    take_flags() & (ALIGNMENT_FLAG | DIRECTION_FLAG) == 0
 }
 
 fn restore_interrupts(enabled: bool) {
