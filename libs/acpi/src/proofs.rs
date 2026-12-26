@@ -46,5 +46,9 @@ fn ivrs_device_entries_from_firmware_never_overrun() {
         kind: 0x10,
         entries: &bytes[..len],
     };
-    unit.devices(|first, last| assert!(first <= last), |_, _| {});
+    unit.devices(
+        |first, last| assert!(first <= last),
+        |first, last, _| assert!(first <= last),
+        |_, _| {},
+    );
 }

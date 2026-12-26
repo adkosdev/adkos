@@ -143,11 +143,19 @@ Part of the [guarantees](../guarantees.md).
   without the IOMMU share a group, and only one device of a group gets DMA:
   `kernel/src/topology/tests.rs::acs_isolation_is_turned_on_and_its_bypasses_off_whatever_the_firmware_left`,
   `kernel/src/topology/tests.rs::a_function_whose_redirect_bypass_stays_on_does_not_isolate`,
+  `kernel/src/topology/tests.rs::the_enhanced_controls_are_set_where_offered_whatever_the_firmware_left`,
+  `kernel/src/topology/tests.rs::a_port_that_offers_to_block_io_requests_and_does_not_never_isolates`,
   `kernel/src/topology/tests.rs::without_acs_devices_behind_one_root_slot_share_a_group`,
   `kernel/src/topology/tests.rs::a_root_port_without_acs_reaches_what_is_below_the_other_ports_of_its_slot`,
   `kernel/src/topology/tests.rs::a_function_without_acs_beside_an_upstream_port_reaches_what_is_below_it`,
   `kernel/src/topology/tests.rs::only_one_device_of_a_group_is_alone`,
   `kernel/src/topology/tests.rs::requests_through_bridges_take_the_ids_linux_would_alias`.
+- A device whose DMA can carry another requester ID, a bridge's or on AMD-Vi
+  one the IVRS table lists, has that ID in its own domain, and no other
+  device gets a domain under it:
+  `libs/iommu/src/tests.rs::bridge_aliases_share_the_device_domain_and_are_cleared_with_it`,
+  `libs/iommu/src/amd/tests.rs::aliases_share_the_device_domain_and_are_cleared_with_it`,
+  `libs/acpi/src/tests.rs::amd_units_list_their_device_ranges_once`.
 - A device behind a port that poses as a PCI bridge takes no DMA from a
   device behind another root port, and splits no group and drops no alias of
   devices that are not behind it:

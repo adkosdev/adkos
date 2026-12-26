@@ -20,6 +20,7 @@ pub mod boot_records;
 pub mod checks;
 pub mod chip;
 pub mod client;
+pub mod disk_parts;
 pub mod driver;
 pub mod handles;
 pub mod headers;

@@ -967,10 +967,10 @@ fn start_drivers(
     let Boot {
         memory,
         initrd,
-        display,
         base_slot,
         ..
     } = *boot;
+    let display = terminal::clear_display(platform, boot.display);
     let present = pci::enumerate(platform, true);
     log_functions(platform, &present);
     let functions = pci::enumerate(platform, false);
@@ -1017,7 +1017,7 @@ fn start_drivers(
         system.keep_tpm(tpm);
         let files_ends = users(system, tpm.ok(), mode);
         let done = terminal::shell_waits(system);
-        let text = display.map(|display| screen(system, display));
+        let text = display.map(|display| terminal::screen(system, display));
         let zones = if mode == Mode::SelfTest {
             grant_selftest(system, done, tpm.ok(), text, usb.len())
         } else {
@@ -1160,22 +1160,6 @@ fn services(
         services.push((ECHO, "echo"));
     }
     services
-}
-
-/// Hands the display to `display` and returns the shell's text channel to it.
-fn screen<L: Locks>(system: &mut process::System<L>, display: process::Display) -> process::Object {
-    use process::{Object, Rights};
-    let [shown, text] = system.channel();
-    system.register("display", Object::Display(display));
-    system.grant(SHELL, text, Rights::WRITE);
-    system.grant(
-        DISPLAY,
-        Object::Display(display),
-        Rights::MAP.with(Rights::READ),
-    );
-    system.grant(DISPLAY, Object::Console, Rights::WRITE);
-    system.grant(DISPLAY, shown, Rights::READ);
-    text
 }
 
 /// The console, the boot log, the channel on which it tells the shell it is
@@ -3619,6 +3603,37 @@ mod tests {
         assert_eq!((first.len(), shared), (2, 1));
         let selftest = u64::from(SHELL) | 2 << REPORTS_COUNT;
         assert!(platform.launched.contains(&(SELFTEST, selftest)));
+    }
+
+    #[test]
+    fn a_display_on_registers_no_program_may_map_is_left_out() {
+        let shown = |base| process::Display {
+            base,
+            size: 0x1000,
+            width: 32,
+            height: 32,
+            stride: 32,
+            format: 0,
+        };
+        let mut platform = FakePlatform {
+            kernel_registers: Vec::from([(0xfed0_0000, 0x1000)]),
+            ..FakePlatform::new()
+        };
+        for (base, clear) in [
+            (0xfecf_f000, true),
+            (0xfed0_0000, false),
+            (0xfed0_0800, false),
+        ] {
+            let kept = terminal::clear_display(&mut platform, Some(shown(base)));
+            assert_eq!(kept, clear.then(|| shown(base)));
+            let refused = platform
+                .console
+                .contains("adkos: display refused registers\n");
+            assert_eq!(refused, !clear);
+        }
+        platform.console.clear();
+        assert_eq!(terminal::clear_display(&mut platform, None), None);
+        assert_eq!(platform.console, "");
     }
 
     #[test]

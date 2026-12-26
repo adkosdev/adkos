@@ -10,7 +10,7 @@ use core::ptr::with_exposed_provenance_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use adkos_acpi::io_apic::VERSION_REGISTER;
-use adkos_acpi::{ISA_LINES, Topology};
+use adkos_acpi::{ISA_LINES, PhysicalMemory, Topology, event_timers};
 
 use adkos_bootinfo::MemoryRegion;
 
@@ -23,8 +23,13 @@ use crate::sync::SpinLock;
 /// the firmware's flash.
 pub const CHIPSET: (u64, u64) = (0xfec0_0000, 0x140_0000);
 /// The parts of [`CHIPSET`] that raise interrupts: where I/O APICs lie, those the firmware does not
-/// list or the kernel leaves out among them, and where a write is an interrupt message.
-const INTERRUPTS: [(u64, u64); 2] = [(0xfec0_0000, 0x10_0000), (0xfee0_0000, 0x10_0000)];
+/// list or the kernel leaves out among them, the four places a chipset can put its HPET, whose
+/// comparators send any interrupt message, and where a write is an interrupt message.
+const INTERRUPTS: [(u64, u64); 3] = [
+    (0xfec0_0000, 0x10_0000),
+    (0xfed0_0000, 0x4000),
+    (0xfee0_0000, 0x10_0000),
+];
 /// Chipsets place I/O APICs at steps of 1 KiB, so the registers of one never cross a page.
 const ALIGNMENT: u64 = 0x400;
 const SELECT: usize = 0;
@@ -36,6 +41,8 @@ const MASKED: u32 = 1 << 16;
 static ROUTED: [AtomicBool; ISA_LINES] = [const { AtomicBool::new(false) }; ISA_LINES];
 
 static ROUTING: SpinLock<Option<Topology>> = SpinLock::new(None);
+/// The HPETs the firmware lists.
+static TIMERS: SpinLock<Vec<u64>> = SpinLock::new(Vec::new());
 /// Held while a redirection entry is written through an I/O APIC's select and window registers.
 static REDIRECTIONS: SpinLock<()> = SpinLock::new(());
 
@@ -52,11 +59,25 @@ pub fn keep_routing(mut topology: Topology, memory: &[MemoryRegion]) {
     *ROUTING.lock() = Some(topology);
 }
 
-/// Every range where an access could raise an interrupt: [`INTERRUPTS`] and the
-/// [`driven_interrupt_controllers`], wherever else they lie.
+/// Keeps where the HPETs the firmware lists are. The kernel uses none; it only keeps programs off
+/// them.
+pub fn keep_timers(firmware: &impl PhysicalMemory, rsdp: u64) {
+    if let Ok(timers) = event_timers(firmware, rsdp) {
+        *TIMERS.lock() = timers.collect();
+    }
+}
+
+/// Every range where an access could raise an interrupt: [`INTERRUPTS`], and the
+/// [`driven_interrupt_controllers`] and the HPETs, wherever else they lie.
 pub fn interrupt_controllers() -> Vec<(u64, u64)> {
     let mut ranges = driven_interrupt_controllers();
     ranges.extend(INTERRUPTS);
+    ranges.extend(
+        TIMERS
+            .lock()
+            .iter()
+            .map(|start| (start & !(PAGE - 1), PAGE)),
+    );
     ranges
 }
 

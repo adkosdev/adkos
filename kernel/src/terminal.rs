@@ -1,12 +1,12 @@
-//! The keyboard and serial console the kernel hands to `input` and the
-//! shell at boot.
+//! The keyboard, serial console and display the kernel hands to `input`,
+//! `display` and the shell at boot.
 //!
 //! Attack: none, grants the keyboard's fixed ports and the serial port
 //! `adkos_acpi::spcr`, attacked there, read, and reads only a firmware flag
 //! the loader already parsed
 
 use crate::say;
-use crate::{INPUT, Platform, SHELL, SerialPort, process};
+use crate::{DISPLAY, INPUT, Platform, SHELL, SerialPort, process, tpm};
 
 pub(crate) const KEYBOARD_LINE: u8 = 1;
 /// The PS/2 controller's data port, and its status port, which takes the
@@ -75,4 +75,36 @@ pub(crate) fn grant<L: crate::lock::Locks>(
     system.grant(SHELL, Object::Console, Rights::ALL);
     system.grant(SHELL, Object::Namespace, Rights::READ);
     system.grant(SHELL, Object::Launcher, Rights::WRITE);
+}
+
+/// The boot framebuffer, unless it reaches registers no program may map.
+pub(crate) fn clear_display(
+    platform: &mut impl Platform,
+    display: Option<process::Display>,
+) -> Option<process::Display> {
+    let registers = platform.kernel_registers();
+    let clear = display.filter(|shown| tpm::apart((shown.base, shown.size), &registers));
+    if clear != display {
+        say!(platform, "adkos: display refused registers");
+    }
+    clear
+}
+
+/// Hands the display to `display` and returns the shell's text channel to it.
+pub(crate) fn screen<L: crate::lock::Locks>(
+    system: &mut process::System<L>,
+    display: process::Display,
+) -> process::Object {
+    use process::{Object, Rights};
+    let [shown, text] = system.channel();
+    system.register("display", Object::Display(display));
+    system.grant(SHELL, text, Rights::WRITE);
+    system.grant(
+        DISPLAY,
+        Object::Display(display),
+        Rights::MAP.with(Rights::READ),
+    );
+    system.grant(DISPLAY, Object::Console, Rights::WRITE);
+    system.grant(DISPLAY, shown, Rights::READ);
+    text
 }
