@@ -815,3 +815,36 @@ fn a_block_half_written_over_another_is_never_committed() {
     volume.commit().unwrap();
     assert_eq!(filled(&mut volume, FREE), Ok(3));
 }
+
+#[test]
+fn a_failed_commit_cannot_put_an_older_volume_in_force() {
+    let mut disk = Disk::default();
+    let mut volume = create(&mut disk, MIN_BLOCKS);
+    volume.put(FREE, &[1; BLOCK]).unwrap();
+    volume.commit().unwrap();
+    let older = volume.device.blocks.clone();
+    volume.put(FREE, &[2; BLOCK]).unwrap();
+    volume.commit().unwrap();
+    drop(volume);
+    for left in 0..8 {
+        let mut disk = disk.clone();
+        let mut volume = mount(&mut disk).unwrap();
+        volume.put(FREE, &[3; BLOCK]).unwrap();
+        volume.device.left = Some(left);
+        if volume.commit().is_ok() {
+            continue;
+        }
+        volume.device.settle();
+        volume.device.left = None;
+        let newer = core::mem::replace(&mut volume.device.blocks, older.clone());
+        let mut content = [0; BLOCK];
+        assert_eq!(volume.read(FREE, &mut content), Err(CORRUPT));
+        assert_eq!(volume.superblock(), Err(CORRUPT));
+        assert_eq!(volume.put(FREE, &[4; BLOCK]), Err(CORRUPT));
+        volume.device.blocks = newer;
+        volume.read(FREE, &mut content).unwrap();
+        assert!([[2; BLOCK], [3; BLOCK]].contains(&content));
+        volume.put(FREE, &[4; BLOCK]).unwrap();
+        volume.commit().unwrap();
+    }
+}

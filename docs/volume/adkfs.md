@@ -352,6 +352,11 @@ replaced when no block is free, so a full volume still counts wrong passwords.
   which must fit the header's length, its digest matches the others, and its
   generation is the one in the descriptor and either follows the superblock in
   force or is the one in force. Anything else is left out.
+- After a commit that failed, the volume is read from the disk again, and only
+  the superblock in force before, with every logical commit that was safe, or
+  the one of that commit is taken. Otherwise a disk that refuses a write could
+  put an older volume in place of the one in use, past the boot counter, which
+  only a mount checks.
 - A commit is whole when its superblock is genuine, of the descriptor's
   generation, which follows the one in force or is that one, and its digest
   matches the others. A whole commit with an unknown `incompat` flag refuses

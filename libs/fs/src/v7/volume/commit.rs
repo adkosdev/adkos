@@ -221,6 +221,7 @@ impl<D: Device> Volume<D> {
         if !is_safe || !prepared.transaction.write(&mut self.device) {
             self.abort();
             self.failed = true;
+            self.in_doubt = Some(prepared.first);
             return Err(Error::Device);
         }
         self.unsafe_writes = false;
@@ -337,14 +338,20 @@ impl<D: Device> Volume<D> {
         self.held.is_none()
     }
 
-    /// After a commit that failed, reads from the disk what is in force.
+    /// After a commit that failed, reads from the disk what is in force. Only
+    /// what was so before or what the commit made is taken, so a disk that
+    /// refuses a write cannot put an older volume in place of this one.
     pub(super) fn recover(&mut self) -> Result<(), Error> {
         if !self.failed {
             return Ok(());
         }
         let found = load(&mut self.device, &self.keys, &self.identity)?;
+        if found.first != self.in_force && Some(&found.first) != self.in_doubt.as_ref() {
+            return Err(CORRUPT);
+        }
         self.nodes.forget();
         self.in_force = found.first;
+        self.in_doubt = None;
         self.current = found.superblock;
         self.held = found.transaction;
         self.failed = false;

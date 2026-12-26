@@ -79,6 +79,8 @@ pub struct Volume<D> {
     identity: Identity,
     /// The superblock in force, with the bytes of a newer release.
     in_force: Box<Block>,
+    /// The superblock of a commit that failed, which the disk may have taken.
+    in_doubt: Option<Box<Block>>,
     current: Superblock,
     /// The superblock the next commit makes.
     next: Superblock,
@@ -148,6 +150,7 @@ impl<D: Device> Volume<D> {
             keys,
             identity,
             in_force,
+            in_doubt: None,
             current: *superblock,
             next: *superblock,
             held: None,
