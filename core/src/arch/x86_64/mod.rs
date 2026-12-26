@@ -93,6 +93,8 @@ const HYGON_VENDOR: u32 = 0x6f67_7948;
 const HYPERVISOR: u32 = 1 << 31;
 const NO_EXECUTE_ENABLE: u64 = 1 << 11;
 const INTERRUPT_FLAG: u64 = 1 << 9;
+const DIRECTION_FLAG: u64 = 1 << 10;
+const ALIGNMENT_FLAG: u64 = 1 << 18;
 
 const CPU_INDEX: u32 = 0xc000_0102;
 
@@ -556,6 +558,15 @@ fn disable_interrupts() -> bool {
     // SAFETY: reading the flags and disabling interrupts has no other effect.
     unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
     flags & INTERRUPT_FLAG != 0
+}
+
+/// Whether the CPU runs with the flags the kernel expects: the direction flag
+/// clear, and the alignment flag, which would turn SMAP off, too.
+fn flags_are_clean() -> bool {
+    let flags: u64;
+    // SAFETY: reading the flags has no other effect.
+    unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(preserves_flags)) };
+    flags & (ALIGNMENT_FLAG | DIRECTION_FLAG) == 0
 }
 
 fn restore_interrupts(enabled: bool) {

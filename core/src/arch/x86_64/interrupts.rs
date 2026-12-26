@@ -147,9 +147,6 @@ global_asm!(
     super::speculation::entry_barrier!("8"),
     "push rax", "push rcx", "push rdx", "push rsi", "push rdi",
     "push r8", "push r9", "push r10", "push r11",
-    "pushfq",
-    "and qword ptr [rsp], -0x40401",
-    "popfq",
     "mov rdi, rsp",
     "call {tick}",
     "call {wipe}",
@@ -173,9 +170,6 @@ global_asm!(
     super::speculation::entry_barrier!("16"),
     "push rcx", "push rdx", "push rsi", "push rdi",
     "push r8", "push r9", "push r10", "push r11",
-    "pushfq",
-    "and qword ptr [rsp], -0x40401",
-    "popfq",
     "mov edi, eax",
     "call {device}",
     "call {wipe}",
@@ -341,6 +335,7 @@ pub fn install() {
 }
 
 extern "sysv64" fn report(frame: &Frame) -> ! {
+    debug_assert!(super::flags_are_clean());
     let name = usize::try_from(frame.vector)
         .ok()
         .and_then(|vector| NAMES.get(vector))

@@ -370,11 +370,12 @@ a code the program does not know reads as `Unknown`, never as a value.
 - **Memory pressure.** `pressure` returns a handle (read, duplicate,
   transfer) that tells how tight memory is for the caller, or for a child
   through its process handle: `none`, `low` when the process has used three
-  quarters of its budget or of its page tables or less than 32 MiB is free, `critical` at fifteen
-  sixteenths or under 16 MiB free (`libs/abi::pressure`). `receive` on it
+  quarters of its budget or of its page tables, `critical` at fifteen
+  sixteenths (`libs/abi::pressure`). The free memory of the system has no
+  part in it, as it would tell a program what the others use. `receive` on it
   gives the level as 8 bytes and acknowledges it; `wait` on it wakes when the
   level rises above the last one read, so a parent or supervisor learns before
-  allocations start failing and decides whether to stop a child. The kernel
+  its budget runs out and decides whether to stop a child. The kernel
   stops nobody by itself. The handle names the process by its serial, so it
   never follows a reused id; when the process ends, waiters wake and
   `receive` answers "peer closed".

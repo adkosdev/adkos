@@ -139,19 +139,10 @@ fn expire_removes_exactly_the_handles_past_their_deadline() {
 
 #[kani::proof]
 fn pressure_never_falls_as_memory_tightens() {
-    let (used, more, budget, free, less) = (
-        kani::any::<u64>(),
-        kani::any::<u64>(),
-        kani::any::<u64>(),
-        kani::any::<u64>(),
-        kani::any::<u64>(),
-    );
-    let level = pressure_level(used, budget, free);
+    let (used, more, budget) = (kani::any::<u64>(), kani::any::<u64>(), kani::any::<u64>());
+    let level = pressure_level(used, budget);
     assert!(level <= pressure::CRITICAL);
-    assert!(pressure_level(used.saturating_add(more), budget, free.saturating_sub(less)) >= level);
-    if budget == UNBOUNDED && free >= 4 * RESERVE_PAGES {
-        assert_eq!(level, pressure::NONE);
-    }
+    assert!(pressure_level(used.saturating_add(more), budget) >= level);
 }
 
 #[kani::proof]
