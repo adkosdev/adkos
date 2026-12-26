@@ -197,6 +197,10 @@ impl Platform for Machine {
         heap::HEAP.lock().mapped()
     }
 
+    fn keep_log(&mut self, keep: bool) {
+        log::keep(keep);
+    }
+
     fn spawn(&mut self, work: Work) -> bool {
         scheduler::spawn(work)
     }

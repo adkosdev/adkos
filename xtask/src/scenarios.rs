@@ -292,6 +292,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("rejects_tampered_initrd", rejects_tampered_initrd),
     ("rejects_truncated_kernel", rejects_truncated_kernel),
     (
+        "repeats_the_checks_without_losing_memory_in_a_long_test",
+        repeats_the_checks_without_losing_memory_in_a_long_test,
+    ),
+    (
         "reports_a_silent_tpm_in_test_mode",
         reports_a_silent_tpm_in_test_mode,
     ),
@@ -3421,10 +3425,10 @@ fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
 /// driven with DMA after the kernel warns of it: no disk is opened, and the shell is ready without one.
 /// `sys/machine` says the machine has a TPM and no IOMMU, so `check sys`
 /// and `install disk` in `strict` and `unproven-tpm` modes stop, and say to install with
-/// `--no-iommu`. `ls disk`
+/// `mode=no-iommu`. `ls disk`
 /// lists both disks, the install image's own the one holding the slot the
 /// loader booted, each serial number cut to the end that tells it from the
-/// other's. `install disk --no-iommu` writes the other once confirmed, and
+/// other's. `install disk mode=no-iommu` writes the other once confirmed, and
 /// that disk then boots as an installed one, its mode measured into PCR 13
 /// and warned of by the kernel, and is set up and sealed in that mode, with
 /// a warning that its TPM, a chip with no EK certificate, is unproven; the
@@ -3451,28 +3455,32 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees(
         "adkos: process 9 says {\"name\":\"machine\",\"tpm\":\"yes\",\"iommu\":\"no\",\"remapping\":\"no\"",
     )?;
-    session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
-    session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
-    session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
-    session.sees("adkos: process 9 says name=virtio0 size=2684354560 serial=et01 own=no model=")?;
     session
-        .type_serial("check sys\rinstall disk virtio0\rinstall disk virtio0 --unproven-tpm\r")?;
+        .type_serial("ls disk --json | pick name serial own\rls disk --json | where own = no\r")?;
+    session
+        .sees("adkos: process 9 says {\"name\":\"virtio0\",\"serial\":\"et01\",\"own\":\"no\"}")?;
+    session
+        .sees("adkos: process 9 says {\"name\":\"virtio1\",\"serial\":\"dkos\",\"own\":\"yes\"}")?;
+    session.sees("adkos: process 9 says {\"name\":\"virtio0\",\"size\":\"2684354560\",\"serial\":\"et01\",\"own\":\"no\",\"model\":")?;
+    session
+        .type_serial("check sys\rinstall disk virtio0\rinstall disk virtio0 mode=unproven-tpm\r")?;
     for _ in 0..3 {
         session.expect("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
     }
-    session
-        .type_serial("install disk virtio1 --no-iommu\rinstall disk virtio0 --no-iommu --dry\r")?;
+    session.type_serial(
+        "install disk virtio1 mode=no-iommu\rinstall disk virtio0 mode=no-iommu --dry\r",
+    )?;
     session.sees("adkos: process 9 says error: that is the install image's own disk")?;
     session.sees("adkos: process 9 says kind=esp first=2048 sectors=")?;
     session.sees("adkos: process 9 says kind=data first=")?;
-    session.type_serial("install disk virtio0 --no-iommu\r")?;
+    session.type_serial("install disk virtio0 mode=no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
     session.expect(
         "adkos: process 9 says this erases virtio0 (2684354560 bytes); to go on, type the end",
     )?;
     session.type_serial("0000\r")?;
     session.sees("adkos: process 9 says error: what was typed does not name that disk")?;
-    session.type_serial("install disk virtio0 --no-iommu\r")?;
+    session.type_serial("install disk virtio0 mode=no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
     session.expect("adkos: process 9 says this erases virtio0")?;
     session.type_serial("et01\r")?;
@@ -3535,6 +3543,23 @@ fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
         }
     }
     Ok(())
+}
+
+/// With `long=1` besides `selftest`, the boot repeats its checks of programs
+/// for a minute, which kill some, start one again and take all the memory
+/// they may have, and loses no page; the boot log keeps none of their
+/// lines, and `selftest` shows the outcome with the other checks.
+fn repeats_the_checks_without_losing_memory_in_a_long_test(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest long=1\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).cpus(2).boot()?;
+    session.allow(Duration::from_secs(60));
+    session.expect("adkos: long test minutes=1")?;
+    session.expect("adkos: process 4 restarted 2 of 2")?;
+    session.expect("adkos: check long ok minutes=1 rounds=")?;
+    session.expect("adkos: time long ms=")?;
+    session.expect("adkos: process 19 says ok   long")?;
+    session.expect("adkos: process 19 says selftest done checks=8 failed=0")?;
+    session.expect("says shell ready").map(drop)
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,
@@ -4338,15 +4363,13 @@ fn opens_after_a_cut_raise(esp: &Path) -> Result {
 }
 
 /// The loader read the Secure Boot state, off on the test firmware, and
-/// copied a non-empty TPM event log for the kernel. Asked in the first
-/// spelling, the shell answers and says how to write it now.
+/// copied a non-empty TPM event log for the kernel.
 fn hands_over_the_event_log(session: &mut Session) -> Result {
-    session.type_serial("get /sys/secureboot\r")?;
-    session.expect("says note: type get sys secureboot; the form with / goes away")?;
-    let line = session.expect("says name=secureboot enabled=0 setup=")?;
+    session.type_serial("get sys secureboot --json\r")?;
+    let line = session.expect("says {\"name\":\"secureboot\",\"enabled\":\"0\",\"setup\":")?;
     let log = line
-        .rsplit_once("log=")
-        .and_then(|(_, len)| len.trim().parse::<u64>().ok());
+        .rsplit_once("\"log\":\"")
+        .and_then(|(_, len)| len.split('"').next()?.parse::<u64>().ok());
     match log {
         Some(len) if len > 0 => Ok(()),
         _ => Err(format!("no TPM event log in {line:?}").into()),
@@ -5720,14 +5743,14 @@ fn lives_once(session: &mut Session) -> Result {
     session.reject("process 9 says error")
 }
 
-/// Checks that `rounds` of a lifecycle gave back what they took: `ls /proc`
+/// Checks that `rounds` of a lifecycle gave back what they took: `ls proc`
 /// lists the same processes with the same handles as `before` them, and
 /// free memory is within a quarter of a page a round of it, so a handle,
 /// page or fixed table slot that each round keeps fails here.
 fn gave_back(before: &(Vec<String>, u64), after: &(Vec<String>, u64), rounds: u32) -> Result {
     if after.0 != before.0 {
         return Err(format!(
-            "after {rounds} rounds ls /proc lists {:?}, before them {:?}",
+            "after {rounds} rounds ls proc lists {:?}, before them {:?}",
             after.0, before.0
         )
         .into());
@@ -5742,25 +5765,29 @@ fn gave_back(before: &(Vec<String>, u64), after: &(Vec<String>, u64), rounds: u3
     Ok(())
 }
 
-/// The `id= handles=` line of each process `ls /proc` lists, and the
+/// The record of each process `ls proc` lists, and the
 /// kernel's free memory in KiB.
 fn held(session: &mut Session) -> Result<(Vec<String>, u64)> {
-    session.type_serial("ls /proc\rget /sys/mem\r")?;
-    session.expect("process 9 says > ls /proc")?;
+    session.type_serial("ls proc --json\rget sys mem --json\r")?;
+    session.expect("process 9 says > ls proc")?;
     let mut processes = Vec::new();
     loop {
         let line = session.expect("process 9 says ")?;
-        if let Some(free) = line.split("name=mem free=").nth(1) {
+        if let Some(free) = line.split("\"name\":\"mem\",\"free\":\"").nth(1) {
             let free = free
-                .trim()
-                .parse()
-                .map_err(|_| format!("unreadable memory line {line:?}"))?;
-            if !processes.iter().any(|line: &String| line.contains("id=9 ")) {
-                return Err(format!("ls /proc listed {processes:?}").into());
+                .split('"')
+                .next()
+                .and_then(|free| free.parse().ok())
+                .ok_or_else(|| format!("unreadable memory line {line:?}"))?;
+            if !processes
+                .iter()
+                .any(|line: &String| line.contains("\"id\":\"9\""))
+            {
+                return Err(format!("ls proc listed {processes:?}").into());
             }
             return Ok((processes, free));
         }
-        if line.contains(" handles=") {
+        if line.contains("\"handles\":") {
             processes.push(line);
         }
     }

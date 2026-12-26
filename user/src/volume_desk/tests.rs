@@ -9,13 +9,14 @@ use crate::account::{
     CreateRequest, Disk as State, DiskRequest, ResealRequest, SetupRequest, StartRequest,
     UnlockRequest,
 };
+use crate::tests::machine::Kernel;
 use world::{PARTITION, World};
 
 const PASSWORD: &str = "correct horse 1";
 const OTHER_PASSWORD: &str = "battery staple 2";
 const WRONG_PASSWORD: &str = "wrong horse 3";
 
-type Service<'w> = VolumeDesk<&'w world::Disk, &'w world::Kernel, &'w world::Chips>;
+type Service<'w> = VolumeDesk<&'w world::Disk, &'w Kernel, &'w world::Chips>;
 
 fn setup(desk: &mut Service<'_>, name: &str, password: &str) -> Result<[String; 3], Failure> {
     let request = SetupRequest::default()

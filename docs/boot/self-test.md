@@ -34,7 +34,8 @@ QEMU without an IOMMU and expects that line and the report saved.
 Each check the boot runs reports one line, `adkos: check <name> ok
 <details>` or `adkos: check <name> failed: <error>`: `page-tables`, `locks`,
 `memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
-`stress`, `stress`. `adkos_user::checks::parse` reads them.
+`stress`, `stress`, and in a [long test](#a-long-test) `long`.
+`adkos_user::checks::parse` reads them.
 
 With `selftest`, the kernel keeps a copy of everything written to the
 serial console from just after its page tables are set up, so that it can
@@ -386,6 +387,35 @@ the memory the driver gave back. Without a stick, without such a driver, when
 it had already crashed on its own, when the first report could not be saved
 or when the boot log is nearly full (past 192 KiB), nothing is crashed and
 `restart` is `untested:` with the reason. The other drivers are not crashed.
+
+### A long test
+
+With `long=<minutes>` besides `selftest`, from 1 to 4,320 (three days), the
+kernel repeats the `user-mode` and `stress` checks for that time before it
+starts the drivers. Each round kills the programs that attack the kernel and
+starts one of them again twice as after a crash, and each `stress` process
+first takes shared memory until the kernel refuses more, gives it all back and
+takes a piece again. The six share the free memory between them; each can take
+at most what its 1,024 handles hold, 2 GiB, so a machine with more than about 12 GiB
+is not filled. Every program must end as expected and free all its frames,
+each check within 60 seconds of timer ticks.
+
+After each round as many pages must be free as after the one before, less
+at most those the kernel's heap took if it grew, which it never gives back;
+otherwise the test stops there. The heap grows while it warms up and now and
+then later, so only one that grew in each of the last five sixths of the
+rounds counts as leaking. At least six rounds run, however long they take.
+The line is `adkos: check long ok minutes=<n> rounds=<n> heap-grown=<n> KiB`,
+or `failed:` with the round and what went wrong, and `selftest` shows and
+reports it like any other check. The boot log, which the rounds would fill,
+keeps none of their lines, but the screen and the serial console show them.
+Without `selftest` the option does nothing but log `needs test mode`.
+
+It runs before the drivers and services, so it says nothing of theirs, and the
+heap it leaves larger counts in the report's `free-kib` and `base-used-kib`:
+compare a long boot only with another. The
+`repeats_the_checks_without_losing_memory_in_a_long_test` scenario runs one
+minute of it.
 
 ### Reports on the stick
 
