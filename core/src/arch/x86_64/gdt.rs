@@ -26,6 +26,7 @@ const FAULT_STACK_SIZE: usize = 16 * 1024 * crate::STACK_SCALE;
 /// The words above the fault stack: where the CPU's entry stack starts, which
 /// the stub reads, and one that keeps the stack aligned.
 const FAULT_HEADER: usize = 2 * size_of::<u64>();
+const FAULT_HEADER_AT: usize = offset_of!(Cpu, fault_stack) + FAULT_STACK_SIZE - FAULT_HEADER;
 
 #[repr(C, packed(4))]
 struct TaskState {
@@ -80,9 +81,7 @@ static mut CPUS: [Cpu; MAX_CPUS] = [const {
 pub fn load(index: usize) {
     let cpu = super::element(&raw mut CPUS, index);
     let field = |offset: usize| cpu.addr().saturating_add(offset);
-    let fault_stack_top = cpu
-        .wrapping_byte_add(offset_of!(Cpu, fault_stack) + FAULT_STACK_SIZE - FAULT_HEADER)
-        .cast::<u64>();
+    let fault_stack_top = cpu.wrapping_byte_add(FAULT_HEADER_AT).cast::<u64>();
     let task_state = field(offset_of!(Cpu, task_state)) as u64;
     let entry_stack_top = super::trampoline::top(index);
     let low = TASK_STATE_LIMIT
