@@ -14,6 +14,7 @@ use crate::uefi::{
 };
 use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
 use crate::{BootError, Kernel, Verified};
+use adkos_acpi::PhysicalMemory;
 
 const GIB: u64 = 1 << 30;
 const GIB_STEP: usize = 1 << 30;
@@ -221,7 +222,12 @@ fn copy_event_log(firmware: &Firmware, offset: u64) -> Result<Span, Status> {
 /// A copy of the firmware's Devicetree blob in memory the kernel keeps, since
 /// firmware does not always place it where the kernel would not reuse it.
 fn copy_devicetree(firmware: &Firmware, offset: u64) -> Result<Span, Status> {
-    let Some(blob) = firmware.devicetree() else {
+    let address = firmware.devicetree();
+    let blob = Tables
+        .read(address, 8)
+        .and_then(|header| adkos_bootinfo::devicetree_size(header.try_into().ok()?))
+        .and_then(|size| Tables.read(address, size));
+    let Some(blob) = blob else {
         return Ok(Span::default());
     };
     let copy = firmware.allocate_array(blob.len(), 0u8)?;
