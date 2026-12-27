@@ -1,0 +1,7 @@
+# Device registers
+
+Device registers: a device behind a bridge gets only a memory BAR inside the memory or prefetchable window of every bridge up to bus 0; a device on bus 0 is trusted to report its BARs, which are still checked against the memory map, the kernel's registers, the chipset range at the top of 4 GiB, the boot framebuffer, the BARs of functions no driver takes and the BARs already claimed, not against the host bridge's windows, so on-board devices are not kept from chipset registers outside those (Intel `MCHBAR`, `DMIBAR` and sideband windows); the BARs and expansion ROMs of bridges and host bridges are not reserved (sizing them turns their decoding off, which would cut off every device behind them), the BARs of a device of a driven kind left without a driver can still be claimed, a function without a driver that reports a huge BAR keeps driven devices from their registers, a VT-d unit the kernel cannot drive is reserved as one page, its registers unread, and MSI-X on a device whose table lies outside its claimed registers (a virtio device's, in QEMU) turns on the decoding of all its memory BARs though only its table's page is claimed.
+
+- Class: Minor
+- Why: Devices on bus 0 are the chipset's own silicon, trusted like the CPU; a pluggable device sits behind a root port, whose windows keep it from the chipset's registers
+- Stage: 3 (item 15: the device manager hands each driver only its resources); the host bridge's windows with the AML interpreter (item 19)

@@ -6,7 +6,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use super::{BLOCK, Block, Refused, Reserved, ensure, half, put};
+use super::{BLOCK, Block, Refused, Reserved, ensure, half, put, zeros};
 use crate::long;
 
 const HEADER: usize = 16;
@@ -141,15 +141,16 @@ impl Node {
 
     /// The bytes of the node; `None` when its entries do not fit.
     #[must_use]
-    pub fn encode(&self) -> Option<Block> {
-        let mut raw = [0; BLOCK];
+    pub fn encode(&self) -> Option<Box<Block>> {
+        let mut block = zeros();
+        let raw = &mut *block;
         raw[1] = self.prefix.len;
-        put::<8, 8, _>(&mut raw, self.prefix.bits.to_le_bytes());
+        put::<8, 8, _>(raw, self.prefix.bits.to_le_bytes());
         match &self.content {
             Content::Leaf(entries) => {
                 raw[0] = LEAF;
-                let used = put_entries(&mut raw, entries)?;
-                put::<2, 2, _>(&mut raw, u16::try_from(used).ok()?.to_le_bytes());
+                let used = put_entries(raw, entries)?;
+                put::<2, 2, _>(raw, u16::try_from(used).ok()?.to_le_bytes());
             }
             Content::Inner(children) => {
                 raw[0] = INNER;
@@ -159,7 +160,7 @@ impl Node {
                 }
             }
         }
-        Some(raw)
+        Some(block)
     }
 
     /// Whether a leaf has room for one more entry of `len` bytes.
