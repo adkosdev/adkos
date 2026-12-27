@@ -392,14 +392,17 @@ claim it as a BAR.
   device has had as many addresses as the machine's longest range of memory
   there holds, which stops no other device. Only where no IOMMU holds the
   device back (`no-iommu` or test mode) is it their physical address, and
-  the frames lie in a row in memory. They are freed with the process.
+  the frames lie in a row in memory. Either way the buffer crosses no
+  multiple of its size rounded up to a power of two, so one of up to 64 KiB
+  never crosses a 64 KiB boundary, which many devices cannot. The frames are
+  freed with the process.
 - **Large DMA buffers.** `map` also takes 512 pages, 2 MiB, for a pool that a
   driver keeps for its life. While the kernel has a free run of memory that
   size, aligned to it, the pool takes one large page in the program's tables
   and one in the domain's, on every AMD-Vi unit and on a VT-d unit that says
   it takes them, so neither the CPU nor the IOMMU looks up 512 entries.
-  Otherwise it takes small pages, in a row in memory for a device no IOMMU
-  holds back. `keeps_late_dma_out_of_new_memory_behind_an_iommu` and its
+  Otherwise it takes small pages, or fails with `NoMemory` for a device no
+  IOMMU holds back. `keeps_late_dma_out_of_new_memory_behind_an_iommu` and its
   AMD-Vi twin, `…_behind_an_amd_iommu`, have a card write into one. No driver of the base asks for one yet.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
