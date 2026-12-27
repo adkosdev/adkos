@@ -98,7 +98,7 @@ fn hashes_follow_no_input() {
     public(adkos_sign::sha512(&secret::<64>()));
     public(adkos_crypto::sha256(&secret::<64>()));
     let mut out = [0; 32];
-    adkos_crypto::blake2b(&mut out, &[&secret::<64>()]);
+    adkos_crypto::blake2b_keyed(&mut out, &secret(), &[&secret::<64>()]);
     public(out);
 }
 

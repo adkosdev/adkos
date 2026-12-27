@@ -243,7 +243,10 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
         name: "properties",
         run: long_properties,
         details: || {
-            format!("{PROPERTY_CASES} cases per long property, {POWER_CUT_MASKS} power-cut masks")
+            format!(
+                "{VOLUME_CASES} cases per property of adkfs, {PROPERTY_CASES} per property of the \
+                 disk encryption, {POWER_CUT_MASKS} power-cut masks"
+            )
         },
     },
     nightly::Stage {
@@ -1228,16 +1231,20 @@ fn existed(base: &str, package: &str, folder: &str) -> Result<bool> {
             .any(|line| line.trim() == named))
 }
 
-/// How many cases the night gives each long property test, as
-/// `PROPTEST_CASES` takes it.
+/// How many cases the night gives each long property test of the disk
+/// encryption, as `PROPTEST_CASES` takes it.
 const PROPERTY_CASES: &str = "200000";
+
+/// The same for `adkfs`, whose cases each make, change and mount a volume:
+/// about seven minutes on four cores.
+const VOLUME_CASES: &str = "10000";
 
 /// How many torn-write masks the night gives each power-cut test, as
 /// `POWER_CUT_MASKS` takes it.
 const POWER_CUT_MASKS: &str = "256";
 
-/// The property tests, with many more cases than the host tests run, and
-/// the slot table's power cuts with every subset of up to eight cached
+/// The property tests and the power cuts of `adkfs`, with many more cases
+/// than the host tests run, and the slot table's power cuts with every subset of up to eight cached
 /// writes at each cut.
 fn long_properties() -> Result {
     run(build::cargo()
@@ -1246,10 +1253,13 @@ fn long_properties() -> Result {
             "--release",
             "--package",
             "adkos-fs",
-            "--package",
-            "adkos-vault",
+            "--",
             "props::",
+            "power_cuts::",
         ])
+        .env("PROPTEST_CASES", VOLUME_CASES))?;
+    run(build::cargo()
+        .args(["test", "--release", "--package", "adkos-vault", "props::"])
         .env("PROPTEST_CASES", PROPERTY_CASES))?;
     run(build::cargo()
         .args([
