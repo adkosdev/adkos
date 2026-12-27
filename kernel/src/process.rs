@@ -279,8 +279,8 @@ pub trait UserAccess {
     fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64>;
     fn port_in(&mut self, port: GrantedPort) -> u32;
     fn port_out(&mut self, port: GrantedPort, value: u32);
-    /// Maps `pages` new zeroed frames in a row for the caller and, if any, its
-    /// `device`, and answers their address and the one the device uses, which
+    /// Maps `pages` new zeroed frames for the caller and, if any, its
+    /// `device`, in a row for both, and answers their address and the one the device uses, which
     /// is their physical address only where no IOMMU domain holds its DMA
     /// back. Fails with whether the caller holds the frames all the same.
     fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool>;

@@ -382,17 +382,17 @@ claim it as a BAR.
   the kernel counts it as isolated from the feature word it offers at boot,
   and trusts the hypervisor to keep its DMA behind the IOMMU whatever its
   driver then accepts, as QEMU does ([Known debt](../debt.md#known-debt)).
-- **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
-  contiguous frames, clears them, maps them writable and never executable at
-  a random address, and returns the address the device uses for them too:
-  one of the device's own domain, below 4 GiB on a machine with 64 MiB of
-  memory in a row there, that says nothing of where the frames lie and is
-  given to no other buffer of that device until reboot. `map` fails with
-  `NoMemory` once a device has had as many addresses as the machine's longest
-  range of memory there holds,
-  which stops no other device. Only where no IOMMU holds the device
-  back (`no-iommu` or test mode) is it their physical address. They are freed
-  with the process.
+- **DMA memory.** `map` on a DMA handle allocates 1 to 16 frames, clears
+  them, maps them writable and never executable at a random address, and
+  returns the address the device uses for them too: one of the device's own
+  domain, below 4 GiB on a machine with 64 MiB of memory in a row there, that
+  says nothing of where the frames lie and is given to no other buffer of
+  that device until reboot. The frames may lie anywhere, since the domain
+  puts them in a row for the device. `map` fails with `NoMemory` once a
+  device has had as many addresses as the machine's longest range of memory
+  there holds, which stops no other device. Only where no IOMMU holds the
+  device back (`no-iommu` or test mode) is it their physical address, and
+  the frames lie in a row in memory. They are freed with the process.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
   size, the start of sector 0, the disk's model and the last four characters

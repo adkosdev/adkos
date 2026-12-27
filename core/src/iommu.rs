@@ -524,12 +524,12 @@ pub fn choose_addresses(memory: &[MemoryRegion]) {
     IOMMU.lock().addresses.choose(free);
 }
 
-/// Maps `pages` frames from `physical` for `pci` and returns the address the
-/// device uses for them: one of its domain, which says nothing of where they
-/// lie, or `physical` where no domain holds its DMA back ([`unconfined`]). A
+/// Maps `frames` in a row for `pci` and returns the address the device uses
+/// for the first: one of its domain, which says nothing of where they lie, or
+/// its physical address where no domain holds its DMA back ([`unconfined`]). A
 /// device that gets no DMA is given an address all the same. `None` if
 /// they could not all be mapped, when the device may still reach some.
-pub fn map(pci: &Pci, physical: u64, pages: u64) -> Option<u64> {
+pub fn map(pci: &Pci, frames: &[u64]) -> Option<u64> {
     let direct = unconfined(pci);
     let State {
         units,
@@ -539,15 +539,18 @@ pub fn map(pci: &Pci, physical: u64, pages: u64) -> Option<u64> {
         ..
     } = &mut *IOMMU.lock();
     let address = if direct {
-        physical
+        *frames.first()?
     } else {
-        addresses.take(source(pci), pages)?
+        addresses.take(source(pci), frames.len() as u64)?
     };
     let Some(Remapper { engine, unit, .. }) = owner(units, lost, source(pci)) else {
         return Some(address);
     };
     let before = unit.taken;
-    let mapped = engine.map(unit, source(pci), address, physical, pages);
+    let mapped = (address..)
+        .step_by(PAGE as usize)
+        .zip(frames)
+        .try_for_each(|(at, &frame)| engine.map(unit, source(pci), at, frame, 1));
     let added = unit.taken.saturating_sub(before);
     match tables.iter_mut().find(|(owner, _)| *owner == source(pci)) {
         Some((_, count)) => *count = count.saturating_add(added),

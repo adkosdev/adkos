@@ -233,8 +233,6 @@ pub trait Paging {
 /// How the CPU caches a mapping of physical memory.
 #[derive(Debug, Clone, Copy)]
 pub enum Caching {
-    /// Memory: cached as usual.
-    WriteBack,
     /// A framebuffer: uncached, with writes gathered and sent in bursts.
     WriteCombining,
     /// Device registers: every access reaches the device, in order.
@@ -322,16 +320,25 @@ pub trait ProcessSpace: Sized {
     fn is_unmapped(&self, address: u64, end: u64) -> bool;
 
     /// Maps `size` bytes of physical memory from the page-aligned
-    /// `physical` at `address`, writable and never executable. `kind` is
-    /// `(owned, caching)`: the space's own (zeroed) if `owned`, else
-    /// borrowed from a device. False if the range is not free user space or
-    /// a table cannot be had.
+    /// `physical` at `address`, borrowed from a device, writable and never
+    /// executable. False if the range is not free user space or a table
+    /// cannot be had.
     fn map_physical(
         &mut self,
         address: u64,
         physical: u64,
         size: u64,
-        kind: (bool, Caching),
+        caching: Caching,
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool;
+
+    /// Maps `frames` at `address`, zeroed, writable and never executable;
+    /// they become the space's own, released with it. False, with none
+    /// taken, if the range is not free user space or a table cannot be had.
+    fn map_owned(
+        &mut self,
+        address: u64,
+        frames: &[u64],
         tables: impl FnMut() -> Option<u64>,
     ) -> bool;
 
