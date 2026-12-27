@@ -38,6 +38,9 @@ pub struct Files<D> {
     /// The inodes that left the list of files to free with blocks they still
     /// have.
     lost: BTreeSet<u64>,
+    /// The bitmaps of the groups where blocks were freed that the disk was not
+    /// told of.
+    to_discard: BTreeSet<u64>,
 }
 
 impl<D: Device> Files<D> {
@@ -48,6 +51,7 @@ impl<D: Device> Files<D> {
             unusable: BTreeMap::new(),
             full: BTreeSet::new(),
             lost: BTreeSet::new(),
+            to_discard: BTreeSet::new(),
         }
     }
 
@@ -60,6 +64,7 @@ impl<D: Device> Files<D> {
 
     /// Puts every change since the last commit on the disk, all or none.
     fn commit(&mut self) -> Result<(), Error> {
+        self.to_discard.extend(self.freed.keys());
         self.volume.commit()?;
         for bitmap in core::mem::take(&mut self.freed).into_keys() {
             self.full.remove(&bitmap);
@@ -75,6 +80,8 @@ impl<D: Device> Files<D> {
     }
 }
 
+#[cfg(test)]
+mod damage_props;
 #[cfg(test)]
 mod props;
 #[cfg(test)]

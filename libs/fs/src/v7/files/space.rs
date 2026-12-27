@@ -4,6 +4,7 @@
 //! `libs/fs/src/v7/files/props.rs::a_file_map_is_what_was_put_in_it`
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::iter;
 
 use super::super::groups::{ARITY, GROUP, bitmap, bitmap_place, mark_used};
@@ -149,6 +150,70 @@ impl<D: Device> Files<D> {
         }
     }
 
+    /// Makes the volume as large as its header says, and says whether it grew.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Volume::grow`](super::super::volume::Volume::grow).
+    pub fn grow(&mut self) -> Result<bool, Error> {
+        self.full.clear();
+        self.volume.grow()
+    }
+
+    /// Tells the disk which blocks are free in one of the groups where some were
+    /// freed since the mount, so that it can erase them, and says whether there
+    /// are more groups. It is for when the disk has little to do.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Volume::discard`](super::super::volume::Volume::discard).
+    pub fn discard_some(&mut self) -> Result<bool, Error> {
+        if let Some(number) = self.to_discard.first().copied() {
+            let done = self.discard_group(number);
+            if done != Err(Error::Device) {
+                self.to_discard.remove(&number);
+            }
+            done?;
+        }
+        Ok(!self.to_discard.is_empty())
+    }
+
+    /// Tells the disk which blocks are free in the group of the bitmap `number`.
+    fn discard_group(&mut self, number: u64) -> Result<(), Error> {
+        let mut used = zeros();
+        self.volume.read(number, &mut used)?;
+        let start = number.saturating_sub(number % GROUP);
+        for leaf in 0..GROUP / ARITY {
+            let first = start.saturating_add(leaf.saturating_mul(ARITY));
+            self.pass_over_used(&mut used, first)?;
+        }
+        for (place, len) in free_runs(&used) {
+            self.volume.discard(start.saturating_add(place), len)?;
+        }
+        Ok(())
+    }
+
+    /// Marks in the bitmap `used` the blocks that their tags do not show to be
+    /// free, of those from `first` on that share a leaf of tags.
+    fn pass_over_used(&mut self, used: &mut Block, first: u64) -> Result<(), Error> {
+        let leaf = first..first.saturating_add(ARITY);
+        for block in leaf.clone() {
+            if is_used(used, block) {
+                continue;
+            }
+            match self.volume.is_free(block) {
+                Ok(true) => {}
+                Ok(false) => mark_used(used, block),
+                Err(Error::Refused(_)) => {
+                    leaf.clone().for_each(|block| mark_used(used, block));
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     /// Frees blocks that hold data, for the commits after the next one.
     pub(super) fn release(&mut self, run: Run) -> Result<(), Error> {
         let number = bitmap(run.first);
@@ -163,6 +228,21 @@ impl<D: Device> Files<D> {
         self.set_aside(run);
         Ok(())
     }
+}
+
+/// The runs of free blocks of a group whose bitmap is `used`, as their first
+/// place and how many.
+fn free_runs(used: &Block) -> Vec<(u64, u64)> {
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for place in (0..GROUP).filter(|place| !is_used(used, *place)) {
+        match runs.last_mut() {
+            Some((first, len)) if first.checked_add(*len) == Some(place) => {
+                *len = len.saturating_add(1);
+            }
+            _ => runs.push((place, 1)),
+        }
+    }
+    runs
 }
 
 /// The first `wanted` bits of `used` at or after `from` that follow each other

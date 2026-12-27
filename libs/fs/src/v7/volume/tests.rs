@@ -37,6 +37,7 @@ pub(in crate::v7) struct Disk {
     pub refuses_reads: bool,
     pub operations: usize,
     pub reads: usize,
+    pub discarded: Vec<(u64, u64)>,
 }
 
 impl Disk {
@@ -109,6 +110,16 @@ impl Device for &mut Disk {
         }
         self.blocks.extend(self.unsafe_writes.drain(..));
         true
+    }
+
+    fn discard(&mut self, first: u64, len: u64) {
+        self.discarded.push((first, len));
+        let end = first + len;
+        self.unsafe_writes
+            .retain(|(at, _)| !(first..end).contains(at));
+        for block in first..end {
+            self.blocks.remove(&block);
+        }
     }
 }
 
@@ -825,6 +836,137 @@ fn a_block_half_written_over_another_is_never_committed() {
     volume.write(FREE, &[[3; BLOCK]]).unwrap();
     volume.commit().unwrap();
     assert_eq!(filled(&mut volume, FREE), Ok(3));
+}
+
+/// The first block of a new volume of this size that nothing uses.
+fn free_of(blocks: u64) -> u64 {
+    Journal::for_volume(blocks).blocks().end + 1
+}
+
+fn volume_of(disk: &mut Disk, available: u64) -> Volume<&mut Disk> {
+    let mut volume = create(disk, available);
+    volume.write(free_of(available), &[[7; BLOCK]]).unwrap();
+    volume.commit().unwrap();
+    volume
+}
+
+const SIZES: [u64; 6] = [
+    MIN_BLOCKS,
+    MIN_BLOCKS + 9,
+    GROUP,
+    GROUP + MIN_BLOCKS,
+    5 * GROUP,
+    200 * GROUP,
+];
+
+#[test]
+fn a_volume_grows_to_any_size_and_keeps_what_it_has() {
+    for (at, from) in SIZES.into_iter().enumerate() {
+        for to in SIZES.into_iter().skip(at + 1) {
+            let mut disk = Disk::default();
+            drop(volume_of(&mut disk, from));
+            let mut volume = mounted(&mut disk, to);
+            assert_eq!(volume.grow(), Ok(true));
+            assert_eq!(volume.grow(), Ok(false));
+            let space = volume.superblock().unwrap().space;
+            assert_eq!(
+                (space.blocks(), space.journal()),
+                (to, Journal::for_volume(from))
+            );
+            let last = to - 1;
+            volume.write(last, &[[8; BLOCK]]).unwrap();
+            volume.commit().unwrap();
+            drop(volume);
+            let mut volume = mounted(&mut disk, to);
+            assert_eq!(filled(&mut volume, free_of(from)), Ok(7));
+            assert_eq!(filled(&mut volume, last), Ok(8));
+            let mut expected = *space.new_bitmap(0);
+            mark_used(&mut expected, free_of(from) - 1);
+            let used = content(&mut volume, bitmap(0)).unwrap();
+            let is_same = used == expected;
+            assert!(is_same, "{from} {to}");
+        }
+    }
+}
+
+#[test]
+fn a_volume_smaller_than_its_header_says_goes_on_growing() {
+    for left in 0..40 {
+        for lands in [0, u64::MAX, 0x5555_5555_5555_5555] {
+            let mut disk = Disk::default();
+            drop(volume_of(&mut disk, GROUP - 3000));
+            disk.settle();
+            disk.left = Some(left);
+            let to = 130 * GROUP;
+            let grown = mounted(&mut disk, to).grow();
+            assert!(matches!(grown, Ok(true) | Err(Error::Device)));
+            disk.lands = lands;
+            disk.lose_power();
+            disk.left = None;
+            let mut volume = mounted(&mut disk, to);
+            let blocks = volume.superblock().unwrap().space.blocks();
+            assert_eq!(volume.grow(), Ok(blocks != to));
+            assert_eq!(volume.superblock().unwrap().space.blocks(), to);
+            assert_eq!(filled(&mut volume, free_of(GROUP - 3000)), Ok(7));
+            assert_eq!(filled(&mut volume, to - 1), Ok(0));
+        }
+    }
+}
+
+#[test]
+fn a_commit_of_the_superblock_alone_changes_no_tag() {
+    let mut disk = Disk::default();
+    let mut volume = volume_of(&mut disk, MIN_BLOCKS);
+    let root = volume.superblock().unwrap().root;
+    volume.superblock_mut().unwrap().epoch += 1;
+    volume.commit().unwrap();
+    assert_eq!(volume.superblock().unwrap().root, root);
+}
+
+#[test]
+fn a_volume_grows_after_the_other_changes_and_never_shrinks() {
+    let mut disk = Disk::default();
+    drop(volume_of(&mut disk, GROUP));
+    assert!(Volume::mount(&mut disk, keys(), identity(GROUP - 1)).is_err());
+    let mut volume = mounted(&mut disk, 2 * GROUP);
+    volume.put(free_of(GROUP) + 1, &[1; BLOCK]).unwrap();
+    assert_eq!(volume.grow(), Ok(true));
+    let generation = volume.superblock().unwrap().generation;
+    assert_eq!(volume.commit(), Ok(()));
+    assert_eq!(volume.superblock().unwrap().generation, generation);
+    assert_eq!(filled(&mut volume, free_of(GROUP) + 1), Ok(1));
+}
+
+#[test]
+fn only_blocks_that_hold_nothing_are_discarded() {
+    let mut disk = Disk::default();
+    let mut volume = volume_of(&mut disk, MIN_BLOCKS);
+    volume.write(FREE + 1, &[[1; BLOCK]]).unwrap();
+    volume.put(FREE + 2, &[2; BLOCK]).unwrap();
+    for (first, len) in [
+        (FREE, 1),
+        (FREE - 1, 5),
+        (FREE + 1, 1),
+        (FREE + 2, 1),
+        (135, 1),
+    ] {
+        assert_eq!(volume.discard(first, len), Err(CORRUPT), "{first}");
+    }
+    assert_eq!(volume.discard(MIN_BLOCKS - 1, 2), Err(CORRUPT));
+    assert_eq!(volume.discard(FREE, u64::MAX), Err(CORRUPT));
+    assert_eq!(volume.discard(FREE + 9, 0), Err(CORRUPT));
+    volume.commit().unwrap();
+    volume.free(FREE).unwrap();
+    assert_eq!(volume.discard(FREE, 1), Err(CORRUPT));
+    volume.commit().unwrap();
+    assert_eq!(volume.discard(FREE, 1), Ok(()));
+    assert_eq!(volume.discard(FREE + 3, MIN_BLOCKS - FREE - 3), Ok(()));
+    assert_eq!(
+        volume.device().discarded,
+        [(FREE, 1), (FREE + 3, MIN_BLOCKS - FREE - 3)]
+    );
+    assert_eq!(filled(&mut volume, FREE), Ok(0));
+    assert_eq!(filled(&mut volume, FREE + 1), Ok(1));
 }
 
 #[test]

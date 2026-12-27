@@ -2,8 +2,9 @@
 
 Part of [the final volume](../volume.md), whose rules for integers, reserved
 bytes and keys hold here too. What `adkfs` format 7 keeps inside the volume.
-No volume uses it yet: the bytes of its structures, the block commits and the
-files and directories are built (`libs/fs/src/v7.rs`), the rest comes with the file system of item 8, and
+No volume uses it yet: the bytes of its structures, the block commits, the
+files and directories, growing and discarding are built
+(`libs/fs/src/v7.rs`), the rest comes with the file system of item 8, and
 today's format is described in [boot](../boot/services.md#file-system).
 
 ## Tags
@@ -471,8 +472,8 @@ follows (`u16`) and four reserved bytes:
 A rename is kinds 6 and 5 in one log block. So are the kinds 6, 3 and 7 that
 remove a file; when they do not fit there, a block commit makes it an orphan
 first. Setting an inode does not change
-its kind, flags, key or the file its tree was made for, which only a block commit does; making one leaves its
-other fields, the reserved ones too, as zeros.
+its kind, flags, key or the file its tree was made for, which only a block
+commit does; making one leaves its other fields, the reserved ones too, as zeros.
 
 An unknown kind, or an entry that does not fit the volume, under a right tag
 means the volume is corrupt: a new kind comes under an `incompat` flag, set by
@@ -495,8 +496,10 @@ as the bitmap of a group never used. A volume never shrinks.
 
 When a block is freed, its tag is set back to zeros in the same transaction.
 The blocks freed are then discarded (TRIM) in batches, never at each delete, so
-the disk can erase them: only after the block commit that frees them is
-finished, its descriptor cleared, and never one used again since.
+the disk can erase them: every free one of a group where some were freed since
+the mount, as its bitmap says, only after the block commit that frees them is
+finished, its descriptor cleared, and never one used again since. What a mount
+finds free waits until something else is freed in its group.
 This shows which blocks are free, as on Android, iOS and APFS, and nothing of
 what they held.
 
