@@ -137,13 +137,12 @@ impl Card {
         }
         let mut receive = Queue::open(device, MEMORY, 0, interrupts).step("queues")?;
         let transmit = Queue::open(device, MEMORY, 1, interrupts).step("queues")?;
-        let mut slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
+        let slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
         let outgoing = Dma::allocate(MEMORY, 1).step("memory")?;
         let count = u16::try_from(slots.len() / SLOT)
             .map_err(|_| Error::BadAddress)
             .step("memory")?
             .min(receive.size());
-        slots.hand_over(0..slots.len()).step("receive buffers")?;
         device.ready();
         for slot in 0..count {
             let physical = slots
@@ -168,9 +167,9 @@ impl Card {
         self.transmitter.send(&mut outgoing, frame)
     }
 
-    /// The next frame's length once copied to `frame`, `None` when there is
-    /// none or it does not fit its slot. A card that names a slot it was
-    /// never given is broken, which ends the driver.
+    /// The length of the next frame, copied to `frame`, if there is one. A
+    /// card that names a slot past the buffers is broken, which ends the
+    /// driver.
     fn receive(&mut self, frame: &mut [u8; FRAME]) -> Result<Option<usize>, Error> {
         let Some((slot, len)) = self.receive.take() else {
             return Ok(None);
@@ -181,10 +180,12 @@ impl Card {
         self.slots.take_back(whole.clone())?;
         let start = at.saturating_add(HEADER);
         #[expect(clippy::indexing_slicing, reason = "len is at most FRAME")]
-        let read = self.slots.read_into(start, &mut frame[..len]);
+        if !self.slots.read_into(start, &mut frame[..len]) {
+            return Err(Error::BadAddress);
+        }
         self.slots.hand_over(whole)?;
         self.receive.offer(&mut self.device, slot)?;
-        Ok(read.then_some(len))
+        Ok(Some(len))
     }
 }
 
@@ -222,7 +223,7 @@ impl Outgoing for Sending<'_> {
             }
             pause(self.line, PAUSE);
         }
-        true
+        self.memory.take_back(0..self.memory.len()).is_ok()
     }
 }
 

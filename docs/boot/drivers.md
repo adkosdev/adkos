@@ -397,9 +397,9 @@ claim it as a BAR.
   buffer changes hands: `Dma::hand_over` before the index or the doorbell
   that makes the device look, `Dma::take_back` before they read a status in
   memory and again before what it covers. The order this needs is in each
-  architecture's layer of the `adkos` library; on `x86_64`, whose DMA is
-  cache coherent and whose loads and stores stay in order, it costs no
-  instruction. `xhci` still uses a full fence (`barrier`).
+  architecture's layer of the `adkos` library, which gets the range; on
+  `x86_64`, whose DMA is cache coherent and which keeps loads in order among
+  themselves and stores too, it costs no instruction. `xhci` still uses a full fence (`barrier`).
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
   size, the start of sector 0, the disk's model and the last four characters
