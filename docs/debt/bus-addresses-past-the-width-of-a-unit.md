@@ -1,4 +1,4 @@
-# Bus addresses past a unit's width
+# Bus addresses past the width of a unit
 
 On a machine with less than 64 MiB of memory in a row below 4 GiB, bus addresses come from its longest range of memory whatever the width each IOMMU unit translates (`libs/iommu/src/bus.rs`), even if a shorter range lies within it.
 

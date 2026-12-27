@@ -151,12 +151,12 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
-        "keeps_late_dma_out_of_new_memory_without_an_iommu",
-        keeps_late_dma_out_of_new_memory_without_an_iommu,
-    ),
-    (
         "keeps_late_dma_out_of_new_memory_behind_an_iommu",
         keeps_late_dma_out_of_new_memory_behind_an_iommu,
+    ),
+    (
+        "keeps_late_dma_out_of_new_memory_without_an_iommu",
+        keeps_late_dma_out_of_new_memory_without_an_iommu,
     ),
     (
         "keeps_no_frames_of_a_driver_killed_behind_an_iommu",
