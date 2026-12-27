@@ -145,7 +145,7 @@ impl<D: Device> Files<D> {
         };
         self.add_extent(INODE_FILE, &mut inode_file, new)?;
         inode_file.size = size;
-        self.volume.put_new(physical, &free_inodes(first, end))?;
+        self.volume.put(physical, &free_inodes(first, end))?;
         let superblock = self.volume.superblock_mut()?;
         superblock.inode_file = inode_file;
         superblock.inodes = end;

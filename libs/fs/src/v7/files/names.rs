@@ -238,7 +238,7 @@ impl<D: Device> Files<D> {
         self.add_extent(owner, inode, extent)?;
         inode.size = size;
         let raw = node.encode().ok_or(CORRUPT)?;
-        self.volume.put_new(physical, &raw)?;
+        self.volume.put(physical, &raw)?;
         Ok(logical)
     }
 }

@@ -401,7 +401,8 @@ replaced when no block is free, so a full volume still counts wrong passwords.
 - **Damage never keeps a new file from being made** while the rest has room. A
   `next` that is no inode ends its list. When the head of the free list is
   refused or is not free, the list is given up and a new one starts with a new
-  block of the inode file. A group whose bitmap is refused has no free blocks.
+  block of the inode file. A group whose bitmap is refused has no free blocks,
+  and neither has a leaf of tags that is refused.
 
 ### Logical commits
 

@@ -20,7 +20,7 @@ use proptest::prelude::*;
 
 use super::super::directory::{self, Content, Node as NameNode};
 use super::super::extents::{Node, Owner, PER_LEAF};
-use super::super::groups::{GROUP, MIN_BLOCKS, bitmap, bitmap_place};
+use super::super::groups::{GROUP, MIN_BLOCKS, bitmap, bitmap_place, tree_node};
 use super::super::inode::{Extent, INODE, Inode, Kind};
 use super::super::volume::tests::{Disk, create, mounted};
 use super::super::{BLOCK, MAX_FILE, Refused, Reserved};
@@ -1149,7 +1149,8 @@ fn an_unfinished_file_with_a_wild_next_leaves_the_volume_usable() {
         let mut files = fresh(&mut disk, MIN_BLOCKS);
         let a = files.create_with("a", &[1; 9], 1).unwrap();
         let mut inode = files.load(a.inode).unwrap();
-        (inode.kind, inode.next) = (Kind::Orphan, FAR);
+        let next = files.volume.superblock().unwrap().inodes;
+        (inode.kind, inode.next) = (Kind::Orphan, next);
         if is_damaged {
             inode.extent_tree = inode.extents[0].take().unwrap().physical;
         }
@@ -1232,6 +1233,34 @@ fn a_group_with_a_damaged_bitmap_leaves_the_others_in_use() {
 }
 
 #[test]
+fn a_damaged_leaf_of_tags_leaves_the_other_blocks_in_use() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    files.create("first", Kind::File, 1).unwrap();
+    files.create_with("a", &vec![1; 200 * BLOCK], 1).unwrap();
+    let next = files.allocate(0, 1).unwrap().first;
+    files.volume.write(next, &[[1; BLOCK]]).unwrap();
+    files.commit().unwrap();
+    drop(files);
+    let leaf = tree_node(0, next);
+    flip(&mut disk, leaf);
+    let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
+    let after = files.allocate(next, 9).unwrap();
+    assert_eq!((tree_node(0, after.first - 1), after.len), (leaf, 9));
+    files.abort();
+    for name in ["b", "c"] {
+        let owner = files.create_with(name, &[4; 9000], 1).unwrap();
+        assert_eq!(files.read(owner, 0, &mut [0; 9001]), Ok(9000));
+        let place = files.open(owner).unwrap().extents[0].unwrap().physical;
+        assert_ne!(tree_node(0, place), leaf);
+    }
+    assert_eq!(files.volume.is_free(next), Ok(false));
+    files.volume.device().refuses_reads = true;
+    files.volume.abort();
+    assert_eq!(files.volume.is_free(next), Err(Error::Device));
+}
+
+#[test]
 fn a_block_in_use_that_a_bitmap_gives_as_free_is_never_written() {
     let mut disk = Disk::default();
     let mut files = fresh(&mut disk, MIN_BLOCKS);
@@ -1244,12 +1273,10 @@ fn a_block_in_use_that_a_bitmap_gives_as_free_is_never_written() {
     used[byte] ^= bit;
     files.volume.put(bitmap(block), &used).unwrap();
     files.commit().unwrap();
-    let refused = Err(Error::Refused(Refused::Corrupt));
-    assert_eq!(files.volume.put_new(block, &used), refused);
-    assert_eq!(
-        files.create("dir/b", Kind::File, 1),
-        Err(Error::Refused(Refused::Corrupt))
-    );
+    for name in ["dir/b", "dir/c"] {
+        files.create_with(name, &[5; 9], 1).unwrap();
+    }
+    assert_eq!(files.volume.is_free(block), Ok(false));
     let mut content = [0; BLOCK];
     assert_eq!(files.read(a, 0, &mut content), Ok(BLOCK));
     assert_eq!(content, [9; BLOCK]);

@@ -3,11 +3,12 @@
 //! Attack: `fuzz fs_v7_files`,
 //! `libs/fs/src/v7/files/props.rs::a_file_map_is_what_was_put_in_it`
 
+use alloc::boxed::Box;
 use core::iter;
 
 use super::super::groups::{GROUP, bitmap, bitmap_place};
 use super::super::volume::{Device, Error};
-use super::super::{Block, Refused, copy, zeros};
+use super::super::{Block, Refused, zeros};
 use super::Files;
 
 const CORRUPT: Error = Error::Refused(Refused::Corrupt);
@@ -23,7 +24,7 @@ impl<D: Device> Files<D> {
     /// Takes the first `wanted` free blocks that follow each other at or after
     /// `near`, in its group or in the first one after it with a free block. It
     /// gives fewer when no place of that group has so many. A group whose bitmap
-    /// is damaged gives none.
+    /// is damaged gives none, nor do blocks whose tags are.
     ///
     /// # Errors
     ///
@@ -44,26 +45,44 @@ impl<D: Device> Files<D> {
     }
 
     /// Takes blocks of the group that starts at `start`, from its block `from`
-    /// on.
+    /// on. Those the bitmap gives as free and are not stay aside.
     fn allocate_in(&mut self, start: u64, from: u64, wanted: u32) -> Result<Option<Run>, Error> {
+        for _ in 0..GROUP {
+            let Some(found) = self.find_free(start, from, wanted)? else {
+                break;
+            };
+            let len = self.count_first(found, true)?;
+            if len != 0 {
+                let first = found.first;
+                let run = Run { first, len };
+                self.take(run)?;
+                return Ok(Some(run));
+            }
+            let len = self.count_first(found, false)?;
+            self.set_aside(Run { len, ..found })?;
+        }
+        Ok(None)
+    }
+
+    /// How many of the first blocks of `run` are free, or are not.
+    fn count_first(&mut self, run: Run, free: bool) -> Result<u32, Error> {
+        let mut count = 0_u32;
+        for block in run.first..run.first.saturating_add(run.len.into()) {
+            if self.volume.is_free(block)? != free {
+                break;
+            }
+            count = count.saturating_add(1);
+        }
+        Ok(count)
+    }
+
+    /// The free blocks to take in the group that starts at `start`, as its bitmap
+    /// has them.
+    fn find_free(&mut self, start: u64, from: u64, wanted: u32) -> Result<Option<Run>, Error> {
         let number = bitmap(start);
-        if self.full.contains(&number) {
+        let Some(taken) = self.taken(number)? else {
             return Ok(None);
-        }
-        let mut used = zeros();
-        match self.volume.read(number, &mut used) {
-            Err(Error::Refused(_)) => {
-                self.full.insert(number);
-                return Ok(None);
-            }
-            read => read?,
-        }
-        let mut taken = copy(&used);
-        if let Some(freed) = self.freed.get(&number) {
-            for (byte, freed) in taken.iter_mut().zip(freed.iter()) {
-                *byte |= freed;
-            }
-        }
+        };
         let Some((place, len)) = free_run(&taken, from, wanted) else {
             if from == 0 {
                 self.full.insert(number);
@@ -71,10 +90,49 @@ impl<D: Device> Files<D> {
             return Ok(None);
         };
         let first = start.saturating_add(place);
-        let run = Run { first, len };
+        Ok(Some(Run { first, len }))
+    }
+
+    /// The bitmap `number` with the blocks set aside in use too, or `None` when
+    /// its group is known to be full or it is damaged.
+    fn taken(&mut self, number: u64) -> Result<Option<Box<Block>>, Error> {
+        if self.full.contains(&number) {
+            return Ok(None);
+        }
+        let mut taken = zeros();
+        match self.volume.read(number, &mut taken) {
+            Err(Error::Refused(_)) => {
+                self.full.insert(number);
+                return Ok(None);
+            }
+            read => read?,
+        }
+        if let Some(freed) = self.freed.get(&number) {
+            for (byte, freed) in taken.iter_mut().zip(freed.iter()) {
+                *byte |= freed;
+            }
+        }
+        Ok(Some(taken))
+    }
+
+    /// Takes the free blocks of `run`.
+    fn take(&mut self, run: Run) -> Result<(), Error> {
+        let number = bitmap(run.first);
+        let mut used = zeros();
+        self.volume.read(number, &mut used)?;
         change(&mut used, run, true)?;
-        self.volume.put(number, &used)?;
-        Ok(Some(run))
+        self.volume.put(number, &used)
+    }
+
+    /// Keeps `run` from being chosen before the next commit.
+    fn set_aside(&mut self, run: Run) -> Result<(), Error> {
+        let aside = self.freed.entry(bitmap(run.first));
+        let aside = aside.or_insert_with(zeros);
+        for block in run.first..run.first.saturating_add(run.len.into()) {
+            let (at, bit) = bitmap_place(block);
+            *aside.get_mut(at).ok_or(CORRUPT)? |= bit;
+        }
+        Ok(())
     }
 
     /// Frees blocks that hold data, for the commits after the next one.
@@ -88,8 +146,7 @@ impl<D: Device> Files<D> {
         for block in run.first..end {
             self.volume.free(block)?;
         }
-        let freed = self.freed.entry(number).or_insert_with(zeros);
-        change(freed, run, true)
+        self.set_aside(run)
     }
 }
 

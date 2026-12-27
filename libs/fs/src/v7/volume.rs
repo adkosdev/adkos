@@ -261,17 +261,6 @@ impl<D: Device> Volume<D> {
         Ok(())
     }
 
-    /// Like [`Volume::put`], for a block that was free.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Volume::put`], and [`Error::Refused`] when the block is in use
-    /// in the volume in force.
-    pub fn put_new(&mut self, block: u64, content: &Block) -> Result<(), Error> {
-        self.check_free(block)?;
-        self.put(block, content)
-    }
-
     /// Writes `contents` from block `first` on, which become part of the volume
     /// with the next commit. The blocks must be free in the volume in force:
     /// a power loss before the commit may leave anything in them.
@@ -358,6 +347,15 @@ impl<D: Device> Volume<D> {
             return Err(CORRUPT);
         }
         Ok(())
+    }
+
+    /// Whether `block` can be written: not when it is in use, or when damage hides
+    /// whether it is.
+    pub(super) fn is_free(&mut self, block: u64) -> Result<bool, Error> {
+        match self.check_free(block) {
+            Err(Error::Refused(_)) => Ok(false),
+            free => free.map(|()| true),
+        }
     }
 
     /// Whether the volume can take changes now.
