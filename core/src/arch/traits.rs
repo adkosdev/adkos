@@ -432,10 +432,9 @@ pub trait DeviceIsolation {
     /// attached, and drops what the unit cached before; `Ok` once it does.
     fn enable(&mut self, unit: &mut Unit) -> Result<(), Self::Error>;
 
-    /// Lets `source` read and write the `pages` pages of 4 KiB at `physical`
-    /// through device address `address`, replacing what those addresses
-    /// translated to. Refused if `source` has no domain, if either address
-    /// is not page-aligned, or if the range leaves the unit's address width
+    /// Lets `source` read and write `frames`, each 4 KiB, as pages in a row
+    /// from device address `address`, replacing what those addresses
+    /// translated to. Refused if `source` has no domain, if any address is not page-aligned, or if the range leaves the unit's address width
     /// or the frames a page entry can name. Refused for want of memory, any
     /// page of the range may translate to its old frame or its new one until
     /// [`DeviceIsolation::clear`] returns `Ok`, so neither may be reused.
@@ -444,8 +443,7 @@ pub trait DeviceIsolation {
         unit: &mut Unit,
         source: u16,
         address: u64,
-        physical: u64,
-        pages: u64,
+        frames: &[u64],
     ) -> Result<(), Self::Error>;
 
     /// The requester IDs that the firmware's tables say `source`'s DMA may

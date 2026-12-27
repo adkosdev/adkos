@@ -206,6 +206,29 @@ fn device_word(fake: &mut Fake, iommu: &AmdIommu, source: u16, word: usize) -> u
 }
 
 #[test]
+fn scattered_frames_are_mapped_in_a_row_with_one_invalidation() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    fake.commands.clear();
+    let frames = [0x9000, 0x5000, 0x7000];
+    iommu
+        .map_frames(&mut fake, 0x0018, 0x10_0000, &frames)
+        .unwrap();
+    assert_eq!(fake.commands, [3, 1]);
+    for (at, frame) in (0x10_0000..).step_by(0x1000).zip(frames) {
+        assert_eq!(fake.translate(0x0018, at), Some(frame));
+    }
+    assert_eq!(fake.translate(0x0018, 0x10_3000), None);
+    for wrong in [[0x5000, 0x5001], [0x5000, crate::PHYSICAL_END]] {
+        let refused = iommu.map_frames(&mut fake, 0x0018, 0x20_0000, &wrong);
+        assert_eq!(refused, Err(Error::Unsupported));
+        assert_eq!(fake.translate(0x0018, 0x20_0000), None);
+    }
+}
+
+#[test]
 fn devices_are_blocked_until_attached_and_reach_only_their_pages() {
     let mut fake = Fake::new();
     let mut iommu = AmdIommu::new(&mut fake).unwrap();

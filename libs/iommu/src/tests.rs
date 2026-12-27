@@ -184,6 +184,33 @@ fn devices_reach_only_the_pages_mapped_for_them() {
 }
 
 #[test]
+fn scattered_frames_are_mapped_in_a_row() {
+    let mut fake = Fake::new(CAPABILITIES | CACHING_MODE, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let flushes = |fake: &Fake| {
+        let flush = (IOTLB, INVALIDATE | IOTLB_GLOBAL);
+        fake.writes.iter().filter(|&&write| write == flush).count()
+    };
+    let before = flushes(&fake);
+    let frames = [0x9000, 0x5000, 0x7000];
+    iommu
+        .map_frames(&mut fake, 0x0018, 0x8000, &frames)
+        .unwrap();
+    assert_eq!(flushes(&fake), before + 1);
+    for (at, frame) in (0x8000..).step_by(0x1000).zip(frames) {
+        assert_eq!(fake.translate(iommu.root, 0x0018, at), Some(frame));
+    }
+    assert_eq!(fake.translate(iommu.root, 0x0018, 0xb000), None);
+    for wrong in [[0x5000, 0x5001], [0x5000, PHYSICAL_END]] {
+        let refused = iommu.map_frames(&mut fake, 0x0018, 0x2_0000, &wrong);
+        assert_eq!(refused, Err(Error::Unsupported));
+        assert_eq!(fake.translate(iommu.root, 0x0018, 0x2_0000), None);
+    }
+}
+
+#[test]
 fn clearing_a_domain_cuts_its_device_off_and_frees_its_tables() {
     let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
     let mut iommu = Iommu::new(&mut fake).unwrap();

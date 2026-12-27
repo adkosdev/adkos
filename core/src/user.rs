@@ -137,7 +137,7 @@ impl UserAccess for Access<'_> {
         };
         let mut bus = frames.first().copied().ok_or(false)?;
         if let Some(pci) = device {
-            bus = crate::iommu::map(&pci, &frames).ok_or(true)?;
+            bus = crate::iommu::map(&pci, &frames, confined).ok_or(true)?;
             if crate::iommu::allows_dma(&pci) {
                 bus_master(&pci, true);
             }
@@ -335,10 +335,10 @@ fn scattered(pages: u64) -> Option<Vec<u64>> {
     Some(frames)
 }
 
-/// The frames of a DMA buffer, not cleared. They lie anywhere for a device
-/// `confined` to its domain, whose bus addresses put them in a row, and a
-/// debug build turns them around, so that no driver works only because they
-/// lay in a row; any other device needs them so.
+/// The frames of a DMA buffer, not cleared. For a device `confined` to the
+/// addresses its domain translates, which put them in a row, they lie
+/// anywhere, and a debug build turns them around, so that no driver works
+/// only because they lay in a row in memory. Any other device needs them so.
 fn dma_frames(pages: u64, confined: bool) -> Option<Vec<u64>> {
     if confined {
         let mut frames = scattered(pages)?;
