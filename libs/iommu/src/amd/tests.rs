@@ -282,9 +282,9 @@ fn a_whole_large_page_takes_one_entry() {
 
     let small = AT + 512 * PAGE;
     iommu
-        .map_frames(&mut fake, 0x0018, small, &row(FROM + PAGE))
+        .map_frames(&mut fake, 0x0018, small, &[0x5000])
         .unwrap();
-    assert_eq!(fake.translate(0x0018, small), Some(FROM + PAGE));
+    assert_eq!(fake.translate(0x0018, small), Some(0x5000));
     let over = iommu.map_frames(&mut fake, 0x0018, small, &row(FROM));
     assert_eq!(over, Err(Error::Unsupported));
 
