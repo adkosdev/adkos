@@ -352,19 +352,46 @@ impl Iommu {
         physical: u64,
         pages: u64,
     ) -> Result<(), Error> {
+        if !fits_frames(physical, pages.saturating_mul(PAGE)) {
+            return Err(Error::Unsupported);
+        }
+        let frames = (0..pages).map(|page| physical.saturating_add(page.saturating_mul(PAGE)));
+        self.map_each(hardware, (source, address), (pages, frames))
+    }
+
+    /// Maps `frames`, wherever each lies, at the pages in a row from `address`, with one
+    /// invalidation for them all.
+    pub fn map_frames(
+        &mut self,
+        hardware: &mut impl Hardware,
+        source: u16,
+        address: u64,
+        frames: &[u64],
+    ) -> Result<(), Error> {
+        if !frames.iter().all(|&frame| fits_frames(frame, PAGE)) {
+            return Err(Error::Unsupported);
+        }
+        let pages = frames.len() as u64;
+        self.map_each(hardware, (source, address), (pages, frames.iter().copied()))
+    }
+
+    fn map_each(
+        &mut self,
+        hardware: &mut impl Hardware,
+        (source, address): (u16, u64),
+        (pages, frames): (u64, impl Iterator<Item = u64>),
+    ) -> Result<(), Error> {
         let table = self.domain(source)?.table;
         let bytes = pages.checked_mul(PAGE).ok_or(Error::Unsupported)?;
         if address
             .checked_add(bytes)
             .is_none_or(|end| end > self.address_limit())
-            || !fits_frames(physical, bytes)
             || !address.is_multiple_of(PAGE)
         {
             return Err(Error::Unsupported);
         }
         let mut replaced = false;
-        for offset in (0..bytes).step_by(PAGE_BYTES) {
-            let at = address.saturating_add(offset);
+        for (at, mapped) in (address..).step_by(PAGE_BYTES).zip(frames) {
             let mut frame = table;
             for level in (1..self.levels).rev() {
                 let index = page_index(at, level);
@@ -379,7 +406,7 @@ impl Iommu {
                 };
             }
             let index = page_index(at, 0);
-            let entry = PageEntry::read_write(physical.saturating_add(offset));
+            let entry = PageEntry::read_write(mapped);
             let old = *table_entry(hardware, frame, index);
             replaced |= PageEntry(old).present() && old != entry.0;
             self.write_table(hardware, frame, index, entry.0);

@@ -7,7 +7,7 @@
 use core::num::NonZeroU64;
 
 use super::super::extents::Owner;
-use super::super::inode::{Inode, Kind};
+use super::super::inode::{Inode, Kind, MAX_FILE_BLOCKS};
 use super::super::volume::{Device, Error};
 use super::super::{BLOCK, Refused};
 use super::Files;
@@ -49,6 +49,7 @@ impl<D: Device> Files<D> {
     /// needs. A file whose structures are damaged leaves the list with its
     /// blocks, so it never keeps the volume from being used.
     pub(super) fn finish(&mut self) -> Result<(), Error> {
+        self.ready()?;
         while let Some(first) = NonZeroU64::new(self.volume.superblock()?.first_unfinished) {
             let mut step = self.finish_first().and_then(|_| self.commit());
             if step == Err(CORRUPT) {
@@ -120,26 +121,44 @@ impl<D: Device> Files<D> {
         if first != 0 {
             let len = u32::try_from(u64::from(bytes).div_ceil(BLOCK as u64)).unwrap_or(u32::MAX);
             self.release(Run { first, len })?;
+            self.record.refuse();
+        }
+        if self.had_tree(owner) {
+            self.record.refuse();
         }
         self.free_inode(owner)?;
         Ok(Freed::All)
+    }
+
+    /// Whether the file had a tree at the last block commit, which its replay may
+    /// have left with more nodes.
+    fn had_tree(&self, owner: Owner) -> bool {
+        let growth = self.record.growth(owner.inode);
+        growth.is_some_and(|growth| growth.had_tree)
     }
 
     /// Frees blocks from the end of the file down to its first `kept` ones, a part
     /// at least and more while this commit has room.
     fn cut(&mut self, owner: Owner, inode: &mut Inode, kept: u64) -> Result<Freed, Error> {
         let mut is_cut = false;
+        let mut last_end = u64::MAX;
         while let Some(last) = self.last_extent(inode)? {
             let end = last.logical_end();
             if end <= kept {
                 break;
             }
+            if end >= last_end {
+                return Err(CORRUPT);
+            }
+            last_end = end;
             if is_cut && !(PART_SLOTS..).contains(&self.volume.room()?) {
                 return Ok(Freed::Part);
             }
             let start = last.logical.max(end.saturating_sub(u64::from(PART)));
-            self.unmap(owner, inode, start.max(kept)..end)?;
-            is_cut = true;
+            is_cut |= self.take_out(owner, inode, start.max(kept)..end)?;
+        }
+        if is_cut {
+            self.record_free(owner, kept..MAX_FILE_BLOCKS);
         }
         Ok(Freed::All)
     }

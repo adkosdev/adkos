@@ -382,17 +382,17 @@ claim it as a BAR.
   the kernel counts it as isolated from the feature word it offers at boot,
   and trusts the hypervisor to keep its DMA behind the IOMMU whatever its
   driver then accepts, as QEMU does ([Known debt](../debt.md#known-debt)).
-- **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
-  contiguous frames, clears them, maps them writable and never executable at
-  a random address, and returns the address the device uses for them too:
-  one of the device's own domain, below 4 GiB on a machine with 64 MiB of
-  memory in a row there, that says nothing of where the frames lie and is
-  given to no other buffer of that device until reboot. `map` fails with
-  `NoMemory` once a device has had as many addresses as the machine's longest
-  range of memory there holds,
-  which stops no other device. Only where no IOMMU holds the device
-  back (`no-iommu` or test mode) is it their physical address. They are freed
-  with the process.
+- **DMA memory.** `map` on a DMA handle allocates 1 to 16 frames, clears
+  them, maps them writable and never executable at a random address, and
+  returns the address the device uses for them too: one of the device's own
+  domain, below 4 GiB on a machine with 64 MiB of memory in a row there, that
+  says nothing of where the frames lie and is given to no other buffer of
+  that device until reboot. The frames may lie anywhere, since the domain
+  puts them in a row for the device. `map` fails with `NoMemory` once a
+  device has had as many addresses as the machine's longest range of memory
+  there holds, which stops no other device. Only where no IOMMU holds the
+  device back (`no-iommu` or test mode) is it their physical address, and
+  the frames lie in a row in memory. They are freed with the process.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
   size, the start of sector 0, the disk's model and the last four characters
@@ -514,9 +514,11 @@ every keyboard without knowing where they come from. The driver:
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
   sets the configuration, the boot protocol and idle rate 0, and configures
   that endpoint;
-- keeps one 8-byte report request queued, and for each report sends every
-  key that was not down in the previous one (US layout with shift, and the
-  arrows, home, end and delete as VT sequences, as `input` sends them);
+- keeps one 8-byte report request queued for each keyboard, and for each
+  report sends every key that was not down in the previous one (US layout with
+  shift, and the arrows, home, end and delete as VT sequences, as `input` sends
+  them); a device that is both a keyboard and a stick is used as a stick once
+  another keyboard was found;
 - gives a command, a control transfer or a bulk transfer one second. After a
   command that takes longer it sends no other until that one's completion
   comes, matched by the address of the command. A device whose control or bulk
@@ -540,19 +542,19 @@ being `reset`, `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
 transfer or command the controller failed for that device (0 for none). Each
 attempt after which the device could be tried again is logged the same way,
 with `attempt failed` for `skipped`. The `types_on_a_usb_keyboard`
-scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
-expects both driven, waits for `xhci keyboard port=` from the second, types
-`get sys mem free` through the QEMU monitor, and expects `xhci first key`
-and the shell's echo of the line. `drives_more_than_four_usb_controllers`
+scenario adds two `qemu-xhci` controllers and two `usb-kbd` on the second,
+expects both driven, waits for both keyboards' `xhci keyboard port=` from the
+second, types `get sys mem free` through the QEMU monitor, which reaches only
+the last one, and expects its `xhci first key slot=2` and the shell's echo of
+the line. `drives_more_than_four_usb_controllers`
 adds six controllers, the keyboard on the fifth, and two at function 2 of
 a device whose function 1 is missing: one beside the sixth controller, which
 gets no driver, and one beside a device no driver takes, which gets one; it
 expects seven driven, each by its own process, `xhci first key` from the
 fifth, the boot log lines of both and the driver of the second.
 
-Hubs are enumerated (five tiers, eight devices; the first keyboard found
-is used): USB 2 hubs, and USB 3 hubs, which the driver reads through their
-USB 3 hub descriptor and tells their depth (SET_HUB_DEPTH), the place their
+Hubs are enumerated (five tiers, eight devices): USB 2 hubs, and USB 3 hubs,
+which the driver reads through their USB 3 hub descriptor and tells their depth (SET_HUB_DEPTH), the place their
 port takes in the route string of the devices below them, and whose ports
 get a warm reset, which also brings back a link left inactive. A device below a
 USB 3 hub is addressed with the SuperSpeed speed id even when it runs

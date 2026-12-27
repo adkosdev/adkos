@@ -8,6 +8,7 @@ fn keys() -> Keys {
         tag: secret(),
         superblock: secret(),
         digest: secret(),
+        log: secret(),
     }
 }
 

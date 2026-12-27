@@ -29,7 +29,7 @@ use super::*;
 pub(super) const BLOCKS: u64 = 2 * GROUP;
 
 /// Each path with what a file holds, or `None` for a directory.
-type Model = BTreeMap<String, Option<Vec<u8>>>;
+pub(super) type Model = BTreeMap<String, Option<Vec<u8>>>;
 
 fn mount(disk: &mut Disk) -> Files<&mut Disk> {
     Files::mount(mounted(disk, BLOCKS)).unwrap()
@@ -56,7 +56,7 @@ fn extents(files: &mut Files<&mut Disk>, inode: &Inode, blocks: &mut Vec<u64>) -
 
 /// Checks that each block in use is of one file or of the volume, and that each
 /// inode has one name or is in the free list.
-fn check_whole(files: &mut Files<&mut Disk>) {
+pub(super) fn check_whole(files: &mut Files<&mut Disk>) {
     let superblock = *files.volume.superblock().unwrap();
     let mut blocks = Vec::new();
     let mut found = extents(files, &superblock.inode_file, &mut blocks);
@@ -78,6 +78,7 @@ fn check_whole(files: &mut Files<&mut Disk>) {
                 .unwrap();
         }
     }
+    inodes.extend(&files.freed_inodes);
     let mut free = superblock.first_free;
     while free != 0 {
         assert!(inodes.insert(free), "{free} is free and in use");
@@ -108,7 +109,7 @@ fn check_whole(files: &mut Files<&mut Disk>) {
 }
 
 /// What the volume holds, as the model has it.
-fn read_all(files: &mut Files<&mut Disk>) -> Model {
+pub(super) fn read_all(files: &mut Files<&mut Disk>) -> Model {
     let mut found = Model::new();
     let mut waiting = vec![(String::new(), ROOT)];
     while let Some((path, owner)) = waiting.pop() {
@@ -353,6 +354,59 @@ fn run(files: &mut Files<&mut Disk>, operation: &Operation) -> Result<(), Error>
     }
 }
 
+/// The power goes after `left` writes and flushes, and after `again` more in the
+/// mount that follows. `lands` and `torn` say which of the last writes reached
+/// the disk.
+struct Cut {
+    left: usize,
+    lands: u64,
+    torn: usize,
+    again: usize,
+}
+
+/// Says whether the power went in a discard.
+fn keeps_whole_operations(operations: &[Operation], count: u32, cut: &Cut) -> bool {
+    let mut disk = Disk::default();
+    let mut model = scattered(&mut disk, count);
+    let mut files = mount(&mut disk);
+    files.volume.device().left = Some(cut.left);
+    let mut under_way = model.clone();
+    let mut last = None;
+    let mut is_in_discard = false;
+    for operation in operations {
+        let (answer, after) = expected(&model, operation);
+        under_way = after;
+        last = Some(operation);
+        let done = run(&mut files, operation);
+        if done == Err(Error::Device) {
+            break;
+        }
+        assert_eq!(done, answer, "{operation:?}");
+        model = under_way.clone();
+        let discarded = files.discard_some();
+        if discarded == Err(Error::Device) {
+            is_in_discard = true;
+            break;
+        }
+        discarded.unwrap();
+    }
+    drop(files);
+    disk.lands = cut.lands;
+    disk.torn = cut.torn;
+    disk.lose_power();
+    disk.left = Some(cut.again);
+    drop(Files::mount(mounted(&mut disk, BLOCKS)));
+    disk.lose_power();
+    disk.left = None;
+    let mut files = mount(&mut disk);
+    check_whole(&mut files);
+    let found = read_all(&mut files);
+    let is_part = matches!(last, Some(Operation::Write(path, ..))
+        if is_written_in_part(&found, &model, &under_way, path));
+    assert!(found == model || found == under_way || is_part);
+    is_in_discard
+}
+
 proptest! {
     #[test]
     fn a_tree_is_what_was_done_to_it(
@@ -385,39 +439,25 @@ proptest! {
         again in 0..60_usize,
         count in blocks_apart(),
     ) {
-        let mut disk = Disk::default();
-        let mut model = scattered(&mut disk, count);
-        let mut files = mount(&mut disk);
-        files.volume.device().left = Some(left);
-        let mut under_way = model.clone();
-        let mut last = None;
-        for operation in &operations {
-            let (answer, after) = expected(&model, operation);
-            under_way = after;
-            last = Some(operation);
-            let done = run(&mut files, operation);
-            if done == Err(Error::Device) {
-                break;
-            }
-            prop_assert_eq!(done, answer, "{:?}", operation);
-            model = under_way.clone();
-            files.discard_some().unwrap();
-        }
-        drop(files);
-        disk.lands = lands;
-        disk.torn = torn;
-        disk.lose_power();
-        disk.left = Some(again);
-        drop(Files::mount(mounted(&mut disk, BLOCKS)));
-        disk.lose_power();
-        disk.left = None;
-        let mut files = mount(&mut disk);
-        check_whole(&mut files);
-        let found = read_all(&mut files);
-        let is_part = matches!(last, Some(Operation::Write(path, ..))
-            if is_written_in_part(&found, &model, &under_way, path));
-        prop_assert!(found == model || found == under_way || is_part);
+        let cut = Cut { left, lands, torn, again };
+        keeps_whole_operations(&operations, count, &cut);
     }
+}
+
+#[test]
+fn a_power_cut_in_a_discard_keeps_whole_operations() {
+    let operations = [Operation::Replace("/a".into(), 1_114_113, 1)];
+    let mut cuts_in_discard = 0;
+    for left in 350..400 {
+        let cut = Cut {
+            left,
+            lands: 0,
+            torn: 0,
+            again: 0,
+        };
+        cuts_in_discard += usize::from(keeps_whole_operations(&operations, 128, &cut));
+    }
+    assert!(cuts_in_discard > 0);
 }
 
 #[test]
@@ -463,6 +503,7 @@ fn a_handle_of_a_removed_file_never_opens_the_one_that_took_its_number() {
     let old = files.create("a", Kind::File, 1).unwrap();
     files.remove("a", 2).unwrap();
     assert_eq!(files.open(old), Err(Error::NotFound));
+    files.commit_blocks().unwrap();
     let new = files.create_with("b", &[1], 3).unwrap();
     assert_eq!((new.inode, new.generation), (old.inode, old.generation + 1));
     assert_eq!(files.write(old, 0, &[2], 4), Err(Error::NotFound));
@@ -619,24 +660,6 @@ fn a_damaged_file_is_lost_alone() {
 }
 
 #[test]
-fn a_small_operation_is_one_commit() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, MIN_BLOCKS);
-    let commits = |files: &mut Files<&mut Disk>| files.volume.superblock().unwrap().generation;
-    let before = commits(&mut files);
-    let a = files.create_with("a", &[1; 5], 1).unwrap();
-    files.replace(a, &[2; 6000], 2).unwrap();
-    files.write(a, 3, &[3; 5], 3).unwrap();
-    files.resize(a, 7, 4).unwrap();
-    files.rename("a", "b", 5).unwrap();
-    files.remove("b", 6).unwrap();
-    assert_eq!(commits(&mut files), before + 6);
-    assert_eq!(files.remove("b", 6), Err(Error::NotFound));
-    assert_eq!(files.open(ROOT).unwrap().content_changed, 6);
-    assert_eq!(commits(&mut files), before + 6);
-}
-
-#[test]
 fn a_guest_link_is_kept_and_never_written() {
     let mut disk = Disk::default();
     let mut files = fresh(&mut disk, MIN_BLOCKS);
@@ -644,7 +667,7 @@ fn a_guest_link_is_kept_and_never_written() {
     let mut inode = files.load(link.inode).unwrap();
     inode.kind = Kind::GuestLink;
     files.store(link.inode, &inode).unwrap();
-    files.commit().unwrap();
+    files.commit_blocks().unwrap();
     assert_eq!(files.write(link, 0, &[1; 5000], 2), Err(Error::ReadOnly));
     assert_eq!(files.replace(link, &[1; 5000], 2), Err(Error::ReadOnly));
     assert_eq!(files.resize(link, 5000, 2), Err(Error::ReadOnly));
@@ -697,7 +720,7 @@ fn a_change_reads_no_more_when_the_disk_is_almost_full() {
     let a = files.create_with("a", &[1; BLOCK], 1).unwrap();
     for group in 0..11 {
         while files.allocate(group * GROUP, u32::MAX).unwrap().first / GROUP == group {
-            files.commit().unwrap();
+            files.commit_blocks().unwrap();
         }
         files.abort();
     }
@@ -738,12 +761,12 @@ fn the_content_of_a_file_of_many_extents_is_replaced_at_once() {
         files.add_extent(a, &mut inode, extent).unwrap();
         if at % 16 == 0 {
             files.store(a.inode, &inode).unwrap();
-            files.commit().unwrap();
+            files.commit_blocks().unwrap();
         }
     }
     inode.size = 2 * count * BLOCK as u64;
     files.store(a.inode, &inode).unwrap();
-    files.commit().unwrap();
+    files.commit_blocks().unwrap();
     for data in [vec![5; 300 * BLOCK], vec![6; 10], vec![7; 300 * BLOCK]] {
         files.replace(a, &data, 2).unwrap();
         assert!(!files.is_unfinished().unwrap());
@@ -778,7 +801,7 @@ fn damaged_files_that_follow_each_other_in_a_circle_leave_the_list() {
         files.store(owner.inode, &circular).unwrap();
     }
     files.volume.superblock_mut().unwrap().first_unfinished = ring[0].inode;
-    files.commit().unwrap();
+    files.commit_blocks().unwrap();
     files.finish().unwrap();
     assert_eq!(files.lost(), 3);
     assert!(!files.is_unfinished().unwrap());
@@ -794,7 +817,7 @@ fn a_free_inode_in_the_unfinished_list_keeps_its_place_among_the_free() {
     let free = superblock.first_free;
     let before = files.load(free).unwrap();
     assert_ne!(before.next, 0);
-    files.commit().unwrap();
+    files.commit_blocks().unwrap();
     files.finish().unwrap();
     assert_eq!(files.load(free), Ok(before));
 }
@@ -869,7 +892,7 @@ fn space_set_aside_past_the_size_lets_a_file_grow() {
         assert_eq!(files.check_growth(&inode).is_ok(), grows);
     }
     files.store(a.inode, &inode).unwrap();
-    files.commit().unwrap();
+    files.commit_blocks().unwrap();
     files.write(a, 0, &[2; 10], 2).unwrap();
     let grown = files.write(a, 5 * BLOCK as u64, &[2], 2);
     assert_eq!(grown, Err(Error::Refused(Refused::Corrupt)));
@@ -886,6 +909,7 @@ fn a_damaged_inode_hides_no_other_name() {
     let inode_file = files.volume.superblock().unwrap().inode_file;
     let mut blocks = Vec::new();
     let found = extents(&mut files, &inode_file, &mut blocks);
+    files.commit_blocks().unwrap();
     let holder = found.iter().find_map(|extent| {
         let inside = (last.inode / 16).checked_sub(extent.logical)?;
         (inside < extent.len.into()).then_some(extent.physical + inside)
@@ -956,188 +980,6 @@ fn what_is_added_to_a_file_follows_it_on_the_disk() {
 }
 
 #[test]
-fn a_later_group_is_discarded_where_it_is() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, BLOCKS);
-    let run = files.allocate(GROUP + 5000, 9).unwrap();
-    files.commit().unwrap();
-    files.release(run).unwrap();
-    files.commit().unwrap();
-    while files.discard_some().unwrap() {}
-    let discarded = files.volume.device().discarded.clone();
-    let is_whole = |&(at, len): &(u64, u64)| at <= run.first && run.first + 9 <= at + len;
-    assert!(discarded.iter().any(is_whole));
-    assert!(discarded.iter().all(|&(at, _)| at >= GROUP));
-}
-
-#[test]
-fn an_inode_outside_the_inode_file_is_refused() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, MIN_BLOCKS);
-    let inodes = files.volume.superblock().unwrap().inodes;
-    for number in [0, inodes, u64::MAX] {
-        assert_eq!(files.load(number), Err(Error::Refused(Refused::Corrupt)));
-    }
-    assert!(files.load(inodes - 1).is_ok());
-    let inode_file = &mut files.volume.superblock_mut().unwrap().inode_file;
-    for extent in inode_file.extents.iter_mut().flatten() {
-        extent.unwritten = true;
-    }
-    assert_eq!(files.load(1), Err(Error::Refused(Refused::Corrupt)));
-}
-
-#[test]
-fn extreme_the_inode_file_ends_at_max_file() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, MIN_BLOCKS);
-    let superblock = files.volume.superblock_mut().unwrap();
-    superblock.first_free = 0;
-    superblock.inode_file.size = MAX_FILE - BLOCK as u64;
-    superblock.inodes = superblock.inode_file.size / INODE as u64;
-    files.create("a", Kind::File, 1).unwrap();
-    let superblock = files.volume.superblock_mut().unwrap();
-    assert_eq!(superblock.inode_file.size, MAX_FILE);
-    superblock.first_free = 0;
-    files.commit().unwrap();
-    assert_eq!(files.create("b", Kind::File, 1), Err(Error::Full));
-}
-
-/// A file of many parts is freed in few commits: each one takes all it has room
-/// for, not one part.
-#[test]
-fn a_commit_frees_as_many_parts_as_fit() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, BLOCKS);
-    let a = files.create("a", Kind::File, 1).unwrap();
-    for part in 0..40 {
-        let at = part * 256 * BLOCK as u64;
-        files.write(a, at, &vec![1; 256 * BLOCK], 1).unwrap();
-    }
-    files.commit().unwrap();
-    let before = files.volume.superblock().unwrap().generation;
-    files.remove("a", 2).unwrap();
-    let commits = files.volume.superblock().unwrap().generation - before;
-    assert!(commits <= 1, "{commits}");
-}
-
-#[test]
-fn names_are_spread_under_the_key_of_the_volume() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, MIN_BLOCKS);
-    let key = files.volume.superblock().unwrap().name_key;
-    let [low, high] = files.name_key().unwrap().map(u64::to_le_bytes);
-    assert_eq!([low, high].as_flattened(), key);
-}
-
-#[test]
-fn a_node_past_the_size_of_a_directory_or_never_written_is_refused() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, MIN_BLOCKS);
-    files.create("a", Kind::File, 1).unwrap();
-    let mut root = files.open(ROOT).unwrap();
-    assert!(files.find_name(&root, b"a").unwrap().is_some());
-    let whole = root.size;
-    root.size = 1;
-    assert!(files.find_name(&root, b"a").is_err());
-    root.size = whole;
-    root.extents[0].as_mut().unwrap().unwritten = true;
-    assert!(files.find_name(&root, b"a").is_err());
-}
-
-#[test]
-fn extreme_a_directory_or_a_file_ends_at_max_file() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, MIN_BLOCKS);
-    let node = NameNode {
-        prefix: directory::Prefix::default(),
-        content: Content::Leaf(Vec::new()),
-    };
-    let mut inode = Inode {
-        kind: Kind::Directory,
-        size: MAX_FILE - BLOCK as u64,
-        ..Inode::default()
-    };
-    assert!(files.new_name_node(ROOT, &mut inode, &node).is_ok());
-    assert_eq!(inode.size, MAX_FILE);
-    let refused = files.new_name_node(ROOT, &mut inode, &node);
-    assert_eq!(refused, Err(Error::Full));
-    files.abort();
-    let a = files.create("a", Kind::File, 1).unwrap();
-    assert_eq!(files.resize(a, MAX_FILE, 1), Ok(()));
-    assert_eq!(files.resize(a, MAX_FILE + 1, 1), Err(Error::TooLarge));
-}
-
-/// Up to a mebibyte goes in one commit, and more through a file without a name.
-#[test]
-fn a_mebibyte_is_the_most_of_one_commit() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, BLOCKS);
-    let a = files.create("a", Kind::File, 1).unwrap();
-    let most = 256 * BLOCK;
-    for len in [most, most + 1, most + BLOCK] {
-        let content = vec![1; len];
-        files.commit().unwrap();
-        let before = files.volume.superblock().unwrap().generation;
-        files.create_with(&format!("{len}"), &content, 1).unwrap();
-        let created = files.volume.superblock().unwrap().generation;
-        files.replace(a, &content, 1).unwrap();
-        let replaced = files.volume.superblock().unwrap().generation;
-        let commits = [created - before, replaced - created];
-        assert_eq!(commits.map(|commits| commits == 1), [len == most; 2]);
-    }
-}
-
-/// With one free block in each group, a part of a write needs more slots than a
-/// commit has, and goes in smaller ones.
-#[test]
-fn a_write_to_scattered_space_takes_smaller_parts() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, 300 * GROUP);
-    let a = files.create("a", Kind::File, 1).unwrap();
-    for group in 0..300 {
-        let mut used = [0xff; BLOCK];
-        if group > 0 {
-            let (byte, bit) = bitmap_place(5000);
-            used[byte] &= !bit;
-        }
-        files.volume.put(bitmap(group * GROUP), &used).unwrap();
-        if group % 50 == 49 {
-            files.commit().unwrap();
-        }
-    }
-    let content: Vec<u8> = (0..256 * BLOCK).map(|at| (at / 5000) as u8).collect();
-    files.write(a, 0, &content, 2).unwrap();
-    let mut read = vec![0; content.len()];
-    assert_eq!(files.read(a, 0, &mut read), Ok(content.len()));
-    assert!(read == content);
-}
-
-#[test]
-fn a_full_disk_is_full_from_any_place() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, BLOCKS);
-    for group in 0..BLOCKS / GROUP {
-        let used = [0xff; BLOCK];
-        files.volume.put(bitmap(group * GROUP), &used).unwrap();
-    }
-    for near in [0, BLOCKS - 1, BLOCKS, u64::MAX] {
-        assert_eq!(files.allocate(near, 1), Err(Error::Full));
-    }
-}
-
-#[test]
-fn a_new_file_has_the_date_it_was_made() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, MIN_BLOCKS);
-    for kind in [Kind::File, Kind::Directory] {
-        let owner = files.create(&format!("{kind:?}"), kind, 9).unwrap();
-        let inode = files.open(owner).unwrap();
-        let dates = [inode.created, inode.content_changed, inode.inode_changed];
-        assert_eq!(dates, [9; 3]);
-    }
-}
-
-#[test]
 fn a_full_disk_takes_more_files_once_it_grows() {
     let mut disk = Disk::default();
     let mut files = fresh(&mut disk, MIN_BLOCKS);
@@ -1158,6 +1000,19 @@ fn a_full_disk_takes_more_files_once_it_grows() {
     let is_same = found == more;
     assert!(is_same);
     check_whole(&mut files);
+}
+
+#[test]
+fn a_full_group_that_grows_has_free_blocks_again() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, GROUP + 2000);
+    files.create("a", Kind::File, 1).unwrap();
+    drop(files);
+    let mut files = Files::mount(mounted(&mut disk, 2 * GROUP)).unwrap();
+    while files.allocate(GROUP, 2000).unwrap().first >= GROUP {}
+    files.commit_blocks().unwrap();
+    assert_eq!(files.grow(), Ok(true));
+    assert_eq!(files.allocate(GROUP, 1).unwrap().first, GROUP + 2000);
 }
 
 #[test]
@@ -1224,7 +1079,7 @@ fn what_an_uncertain_commit_freed_is_discarded_and_a_grown_disk_is_not_full() {
         assert_eq!(files.volume.device().blocks.len() < before - 40, is_gone);
         files.create_with("a", &vec![3; 100 * BLOCK], 3).unwrap();
         while files.allocate(0, u32::MAX).is_ok() {
-            files.commit().unwrap();
+            files.commit_blocks().unwrap();
         }
         files.volume.device().left = Some(left);
         let _grown = files.grow();
@@ -1246,6 +1101,188 @@ fn a_group_waits_to_be_discarded_while_the_disk_refuses() {
     files.volume.device().refuses_reads = false;
     assert_eq!(files.discard_some(), Ok(false));
     assert_ne!(files.volume.device().discarded, []);
+}
+
+#[test]
+fn a_later_group_is_discarded_where_it_is() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    let run = files.allocate(GROUP + 5000, 9).unwrap();
+    files.commit_blocks().unwrap();
+    files.release(run).unwrap();
+    files.commit_blocks().unwrap();
+    while files.discard_some().unwrap() {}
+    let discarded = files.volume.device().discarded.clone();
+    let is_whole = |&(at, len): &(u64, u64)| at <= run.first && run.first + 9 <= at + len;
+    assert!(discarded.iter().any(is_whole));
+    assert!(discarded.iter().all(|&(at, _)| at >= GROUP));
+}
+
+#[test]
+fn an_inode_outside_the_inode_file_is_refused() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let inodes = files.volume.superblock().unwrap().inodes;
+    for number in [0, inodes, u64::MAX] {
+        assert_eq!(files.load(number), Err(Error::Refused(Refused::Corrupt)));
+    }
+    assert!(files.load(inodes - 1).is_ok());
+    let inode_file = &mut files.volume.superblock_mut().unwrap().inode_file;
+    for extent in inode_file.extents.iter_mut().flatten() {
+        extent.unwritten = true;
+    }
+    assert_eq!(files.load(1), Err(Error::Refused(Refused::Corrupt)));
+}
+
+#[test]
+fn extreme_the_inode_file_ends_at_max_file() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let superblock = files.volume.superblock_mut().unwrap();
+    superblock.first_free = 0;
+    superblock.inode_file.size = MAX_FILE - BLOCK as u64;
+    superblock.inodes = superblock.inode_file.size / INODE as u64;
+    files.create("a", Kind::File, 1).unwrap();
+    let superblock = files.volume.superblock_mut().unwrap();
+    assert_eq!(superblock.inode_file.size, MAX_FILE);
+    superblock.first_free = 0;
+    files.commit_blocks().unwrap();
+    assert_eq!(files.create("b", Kind::File, 1), Err(Error::Full));
+}
+
+/// A file of many parts is freed in few commits: each one takes all it has room
+/// for, not one part.
+#[test]
+fn a_commit_frees_as_many_parts_as_fit() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    let a = files.create("a", Kind::File, 1).unwrap();
+    for part in 0..40 {
+        let at = part * 256 * BLOCK as u64;
+        files.write(a, at, &vec![1; 256 * BLOCK], 1).unwrap();
+    }
+    files.commit_blocks().unwrap();
+    let before = files.volume.superblock().unwrap().generation;
+    files.remove("a", 2).unwrap();
+    let commits = files.volume.superblock().unwrap().generation - before;
+    assert!(commits <= 1, "{commits}");
+}
+
+#[test]
+fn names_are_spread_under_the_key_of_the_volume() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let key = files.volume.superblock().unwrap().name_key;
+    let [low, high] = files.name_key().unwrap().map(u64::to_le_bytes);
+    assert_eq!([low, high].as_flattened(), key);
+}
+
+#[test]
+fn a_node_past_the_size_of_a_directory_or_never_written_is_refused() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    files.create("a", Kind::File, 1).unwrap();
+    let mut root = files.open(ROOT).unwrap();
+    assert!(files.find_name(&root, b"a").unwrap().is_some());
+    let whole = root.size;
+    root.size = 1;
+    assert!(files.find_name(&root, b"a").is_err());
+    root.size = whole;
+    root.extents[0].as_mut().unwrap().unwritten = true;
+    assert!(files.find_name(&root, b"a").is_err());
+}
+
+#[test]
+fn extreme_a_directory_or_a_file_ends_at_max_file() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let node = NameNode {
+        prefix: directory::Prefix::default(),
+        content: Content::Leaf(Vec::new()),
+    };
+    let mut inode = Inode {
+        kind: Kind::Directory,
+        size: MAX_FILE - BLOCK as u64,
+        ..Inode::default()
+    };
+    assert!(files.new_name_node(ROOT, &mut inode, &node).is_ok());
+    assert_eq!(inode.size, MAX_FILE);
+    let refused = files.new_name_node(ROOT, &mut inode, &node);
+    assert_eq!(refused, Err(Error::Full));
+    files.abort();
+    let a = files.create("a", Kind::File, 1).unwrap();
+    assert_eq!(files.resize(a, MAX_FILE, 1), Ok(()));
+    assert_eq!(files.resize(a, MAX_FILE + 1, 1), Err(Error::TooLarge));
+}
+
+/// Up to a mebibyte goes in one commit, and more through a file without a name.
+#[test]
+fn a_mebibyte_is_the_most_of_one_commit() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    let a = files.create("a", Kind::File, 1).unwrap();
+    let most = 256 * BLOCK;
+    for len in [most, most + 1, most + BLOCK] {
+        let content = vec![1; len];
+        files.commit_blocks().unwrap();
+        let before = files.volume.superblock().unwrap().generation;
+        files.create_with(&format!("{len}"), &content, 1).unwrap();
+        let created = files.volume.superblock().unwrap().generation;
+        files.replace(a, &content, 1).unwrap();
+        let replaced = files.volume.superblock().unwrap().generation;
+        let commits = [created - before, replaced - created];
+        assert_eq!(commits.map(|commits| commits == 1), [len == most; 2]);
+    }
+}
+
+/// With one free block in each group, a part of a write needs more slots than a
+/// commit has, and goes in smaller ones.
+#[test]
+fn a_write_to_scattered_space_takes_smaller_parts() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, 300 * GROUP);
+    let a = files.create("a", Kind::File, 1).unwrap();
+    for group in 0..300 {
+        let mut used = [0xff; BLOCK];
+        if group > 0 {
+            let (byte, bit) = bitmap_place(5000);
+            used[byte] &= !bit;
+        }
+        files.volume.put(bitmap(group * GROUP), &used).unwrap();
+        if group % 50 == 49 {
+            files.commit_blocks().unwrap();
+        }
+    }
+    let content: Vec<u8> = (0..256 * BLOCK).map(|at| (at / 5000) as u8).collect();
+    files.write(a, 0, &content, 2).unwrap();
+    let mut read = vec![0; content.len()];
+    assert_eq!(files.read(a, 0, &mut read), Ok(content.len()));
+    assert!(read == content);
+}
+
+#[test]
+fn a_full_disk_is_full_from_any_place() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    for group in 0..BLOCKS / GROUP {
+        let used = [0xff; BLOCK];
+        files.volume.put(bitmap(group * GROUP), &used).unwrap();
+    }
+    for near in [0, BLOCKS - 1, BLOCKS, u64::MAX] {
+        assert_eq!(files.allocate(near, 1), Err(Error::Full));
+    }
+}
+
+#[test]
+fn a_new_file_has_the_date_it_was_made() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    for kind in [Kind::File, Kind::Directory] {
+        let owner = files.create(&format!("{kind:?}"), kind, 9).unwrap();
+        let inode = files.open(owner).unwrap();
+        let dates = [inode.created, inode.content_changed, inode.inode_changed];
+        assert_eq!(dates, [9; 3]);
+    }
 }
 
 #[test]
