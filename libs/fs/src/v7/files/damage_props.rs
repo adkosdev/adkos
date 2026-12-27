@@ -115,6 +115,59 @@ fn a_damaged_leaf_of_tags_keeps_only_its_own_blocks_from_being_discarded() {
     assert_eq!(total, GROUP - of_the_volume - ARITY);
 }
 
+/// Files with free blocks to discard in the second group, next to one in use
+/// that its bitmap has as free.
+fn with_a_wrong_bitmap(disk: &mut Disk) -> (Files<&mut Disk>, u64) {
+    let mut files = fresh(disk, BLOCKS);
+    let freed = files.allocate(GROUP + 700, 3).unwrap();
+    files.volume.write(freed.first, &[[1; BLOCK]; 3]).unwrap();
+    files.commit().unwrap();
+    let used = files.allocate(GROUP + 5000, 1).unwrap().first;
+    files.volume.write(used, &[[1; BLOCK]]).unwrap();
+    files.abort();
+    files.volume.write(used, &[[1; BLOCK]]).unwrap();
+    files.release(freed).unwrap();
+    files.commit().unwrap();
+    (files, used)
+}
+
+#[test]
+fn a_block_in_use_that_its_bitmap_has_as_free_is_not_discarded() {
+    let mut disk = Disk::default();
+    let (mut files, used) = with_a_wrong_bitmap(&mut disk);
+    assert_eq!(files.discard_some(), Ok(false));
+    let discarded = &files.volume.device().discarded;
+    let has = |block| {
+        let mut runs = discarded.iter();
+        runs.any(|(at, len)| (*at..at + len).contains(&block))
+    };
+    assert!(has(used - 1) && !has(used) && has(used + 1));
+}
+
+#[test]
+fn a_group_is_discarded_later_when_the_disk_fails_first() {
+    for read in 1.. {
+        let mut disk = Disk::default();
+        let (mut files, _) = with_a_wrong_bitmap(&mut disk);
+        files.volume.device().left = Some(0);
+        let _forgets_the_tree = files.create("a", Kind::File, 1);
+        let disk = files.volume.device();
+        disk.left = None;
+        let refused = disk.reads + read;
+        disk.refused_read = Some(refused);
+        let done = files.discard_some();
+        if files.volume.device().reads < refused {
+            assert_eq!(done, Ok(false));
+            assert_ne!(read, 1);
+            break;
+        }
+        assert_eq!(done, Err(Error::Device), "{read}");
+        assert!(files.volume.device().discarded.is_empty());
+        assert_eq!(files.discard_some(), Ok(false));
+        assert!(!files.volume.device().discarded.is_empty());
+    }
+}
+
 /// The leaf in memory says nothing of the node above it on the disk.
 #[test]
 fn a_volume_grows_when_a_node_above_a_leaf_in_memory_is_damaged() {

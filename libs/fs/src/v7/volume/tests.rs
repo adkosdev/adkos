@@ -35,6 +35,8 @@ pub(in crate::v7) struct Disk {
     pub lands: u64,
     pub torn: usize,
     pub refuses_reads: bool,
+    /// Which of the reads, from 1 on, is refused.
+    pub refused_read: Option<usize>,
     pub operations: usize,
     pub reads: usize,
     pub discarded: Vec<(u64, u64)>,
@@ -84,7 +86,7 @@ impl Device for &mut Disk {
             *block = self.seen(number);
         }
         self.reads += 1;
-        !self.refuses_reads
+        !self.refuses_reads && self.refused_read != Some(self.reads)
     }
 
     fn write(&mut self, first: u64, blocks: &[Block]) -> bool {

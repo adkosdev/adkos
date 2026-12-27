@@ -495,13 +495,13 @@ as the bitmap of a group never used. A volume never shrinks.
 ## Freed blocks
 
 When a block is freed, its tag is set back to zeros in the same transaction.
-The blocks freed are then discarded (TRIM) in batches, never at each delete, so
-the disk can erase them: every free one of a group where some were freed since
-the mount, as its bitmap says, only after the block commit that frees them is
-finished, its descriptor cleared, and never one used again since. What a mount
-finds free waits until something else is freed in its group.
-This shows which blocks are free, as on Android, iOS and APFS, and nothing of
-what they held.
+The blocks freed are then discarded (TRIM) in batches, never at each delete,
+so the disk can erase them: every free one of a group where some were freed
+since the mount, as its bitmap and its tag say, only after the block commit
+that frees them is finished, its descriptor cleared, and never one used again
+since. The blocks of a damaged leaf of tags are left out. What a mount finds
+free waits until something else is freed in its group. This shows which
+blocks are free, as on Android, iOS and APFS, and nothing of what they held.
 
 ## Compression
 

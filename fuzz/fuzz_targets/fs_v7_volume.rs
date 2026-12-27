@@ -217,9 +217,8 @@ fn change(volume: &mut Volume<&mut Disk>, model: &mut Model, step: &Step, is_for
             model.changed = model.committed;
         }
         Step::Grow => {
-            if volume.grow() == Ok(true) {
-                model.committed = model.changed;
-            }
+            change(volume, model, &Step::Commit, is_forged);
+            let _grown = volume.grow();
         }
         Step::Discard(at) => {
             if volume.discard(PLACES[place(at)], 1).is_ok() {
