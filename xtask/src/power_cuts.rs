@@ -29,9 +29,8 @@ const FORMATS: &[(&str, Cover)] = &[
     (
         "adkfs",
         Cover::Tested(&[
-            "libs/fs/src/props.rs::a_power_cut_keeps_whole_operations",
-            "libs/fs/src/props.rs::a_power_cut_while_formatting_leaves_no_volume_or_an_empty_one",
             "libs/fs/src/v7/volume/power_cuts.rs::a_power_cut_keeps_whole_commits",
+            "libs/fs/src/v7/files/tree_props.rs::a_power_cut_keeps_whole_operations",
         ]),
     ),
     (

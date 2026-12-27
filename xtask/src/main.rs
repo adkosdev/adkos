@@ -506,7 +506,6 @@ const VERIFIED: &[&str] = &[
     "libs/hid",
     "libs/tpm",
     "libs/ring",
-    "libs/fs",
     "libs/gpt",
     "libs/keys",
     "libs/initrd",
