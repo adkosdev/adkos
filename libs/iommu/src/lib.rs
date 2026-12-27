@@ -106,7 +106,8 @@ const PHYSICAL_END: u64 = 1 << 52;
 
 /// Whether `frames`, mapped from `address`, can be one large page: as many as
 /// a table names, in a row, both ends aligned to the size of them all.
-fn fills_a_large_page(address: u64, frames: &[u64]) -> bool {
+#[must_use]
+pub fn fills_a_large_page(address: u64, frames: &[u64]) -> bool {
     let size = 1 << level_shift(1);
     let Some(&first) = frames.first() else {
         return false;
@@ -260,6 +261,12 @@ impl Iommu {
     /// Writes entry `index` of the table at `frame`.
     fn write_table(&self, hardware: &mut impl Hardware, frame: u64, index: usize, value: u64) {
         *table_entry(hardware, frame, index) = value;
+        self.flush_table(hardware, frame);
+    }
+
+    /// Makes what was written to the table at `frame` reach memory, for a unit that does not
+    /// look in the CPU's caches.
+    fn flush_table(&self, hardware: &mut impl Hardware, frame: u64) {
         if self.extended & COHERENT == 0 {
             hardware.flush(frame);
         }
@@ -422,36 +429,60 @@ impl Iommu {
             return Err(Error::Unsupported);
         }
         let mut replaced = false;
-        for (at, mapped) in (address..).step_by(size as usize).zip(pages) {
-            let mut frame = table;
-            for level in (last.saturating_add(1)..self.levels).rev() {
-                let index = page_index(at, level);
-                let entry = PageEntry(*table_entry(hardware, frame, index));
-                frame = if entry.is_large() {
+        let mut written = None;
+        let filled = (address..)
+            .step_by(size as usize)
+            .zip(pages)
+            .try_for_each(|(at, page)| {
+                let frame = self.table_for(hardware, table, at, last)?;
+                if let Some(full) = written.replace(frame).filter(|&full| full != frame) {
+                    self.flush_table(hardware, full);
+                }
+                let slot = table_entry(hardware, frame, page_index(at, last));
+                let (old, new) = (PageEntry(*slot), PageEntry::page(page, last));
+                if last > 0 && old.present() && !old.is_large() {
                     return Err(Error::Unsupported);
-                } else if entry.present() {
-                    entry.frame()
-                } else {
-                    let child = hardware.allocate().ok_or(Error::NoMemory)?;
-                    let entry = PageEntry::read_write(child);
-                    self.write_table(hardware, frame, index, entry.0);
-                    child
-                };
-            }
-            let index = page_index(at, last);
-            let entry = PageEntry::page(mapped, last);
-            let old = *table_entry(hardware, frame, index);
-            if last > 0 && PageEntry(old).present() && !PageEntry(old).is_large() {
-                return Err(Error::Unsupported);
-            }
-            replaced |= PageEntry(old).present() && old != entry.0;
-            self.write_table(hardware, frame, index, entry.0);
+                }
+                replaced |= old.present() && old != new;
+                *slot = new.0;
+                Ok(())
+            });
+        if let Some(frame) = written {
+            self.flush_table(hardware, frame);
         }
-        if replaced && self.enabled {
+        let seen = if replaced && self.enabled {
             self.invalidate(hardware)
         } else {
             self.publish(hardware)
+        };
+        filled.and(seen)
+    }
+
+    /// The table at level `last` under `table` that holds the entry of `address`, with those
+    /// above it made if missing. `Unsupported` where a large page covers `address`.
+    fn table_for(
+        &self,
+        hardware: &mut impl Hardware,
+        table: u64,
+        address: u64,
+        last: u32,
+    ) -> Result<u64, Error> {
+        let mut frame = table;
+        for level in (last.saturating_add(1)..self.levels).rev() {
+            let index = page_index(address, level);
+            let entry = PageEntry(*table_entry(hardware, frame, index));
+            frame = if entry.is_large() {
+                return Err(Error::Unsupported);
+            } else if entry.present() {
+                entry.frame()
+            } else {
+                let child = hardware.allocate().ok_or(Error::NoMemory)?;
+                let entry = PageEntry::read_write(child);
+                self.write_table(hardware, frame, index, entry.0);
+                child
+            };
         }
+        Ok(frame)
     }
 
     /// Points `source` and its aliases at a fresh, empty table and frees the old one. Only the

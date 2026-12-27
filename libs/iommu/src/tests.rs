@@ -275,6 +275,41 @@ fn a_whole_large_page_takes_one_entry() {
 }
 
 #[test]
+fn a_mapping_that_stops_midway_still_drops_what_it_replaced() {
+    const AT: u64 = 0x40_0000;
+    let mut fake = Fake::new(CAPABILITIES | LARGE_PAGES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    iommu
+        .map_frames(&mut fake, 0x0018, AT, &row(0x60_0000, 512))
+        .unwrap();
+    let last = AT - PAGE;
+    iommu
+        .map_frames(&mut fake, 0x0018, last, &[0x5000])
+        .unwrap();
+    let writes = fake.writes.len();
+    let stopped = iommu.map_frames(&mut fake, 0x0018, last, &[0x7000, 0x8000]);
+    assert_eq!(stopped, Err(Error::Unsupported));
+    assert!(fake.writes[writes..].contains(&(IOTLB, INVALIDATE | IOTLB_GLOBAL)));
+}
+
+#[test]
+fn each_table_written_is_flushed_once_for_a_unit_that_needs_it() {
+    let mut fake = Fake::new(CAPABILITIES, 0x10 << 8);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu
+        .map_frames(&mut fake, 0x0018, 0x40_0000 - PAGE, &[0x5000, 0x6000])
+        .unwrap();
+    let flushed = fake.flushed;
+    iommu
+        .map_frames(&mut fake, 0x0018, 0x40_0000 - 9 * PAGE, &row(0x9000, 17))
+        .unwrap();
+    assert_eq!(fake.flushed, flushed + 2);
+}
+
+#[test]
 fn what_is_not_a_whole_large_page_takes_small_ones() {
     const AT: u64 = 0x4000_0000;
     const FROM: u64 = 0x60_0000;

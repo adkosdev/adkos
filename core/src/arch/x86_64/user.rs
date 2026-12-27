@@ -467,13 +467,7 @@ impl AddressSpace {
     ) -> bool {
         let count = frames.len() as u64;
         if let Some(&first) = frames.first()
-            && count == LARGE / PAGE
-            && first.is_multiple_of(LARGE)
-            && address.is_multiple_of(LARGE)
-            && frames
-                .iter()
-                .copied()
-                .eq((first..).step_by(PAGE as usize).take(frames.len()))
+            && adkos_iommu::fills_a_large_page(address, frames)
         {
             return self.map_large(address, first, allocate);
         }

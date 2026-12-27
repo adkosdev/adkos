@@ -429,31 +429,28 @@ impl AmdIommu {
         {
             return Err(Error::Unsupported);
         }
-        for (at, mapped) in (address..).step_by(size as usize).zip(pages) {
-            let mut frame = table;
-            for level in (last.saturating_add(1)..4).rev() {
-                let index = page_index(at, level);
-                let entry = PageEntry(*table_entry(hardware, frame, index));
-                frame = if entry.is_page() {
+        let mut written = None;
+        let filled = (address..)
+            .step_by(size as usize)
+            .zip(pages)
+            .try_for_each(|(at, page)| {
+                let frame = table_for(hardware, table, at, last)?;
+                if let Some(full) = written.replace(frame).filter(|&full| full != frame) {
+                    hardware.flush(full);
+                }
+                let slot = table_entry(hardware, frame, page_index(at, last));
+                let old = PageEntry(*slot);
+                if old.present() && !old.is_page() {
                     return Err(Error::Unsupported);
-                } else if entry.present() {
-                    entry.frame()
-                } else {
-                    let child = hardware.allocate().ok_or(Error::NoMemory)?;
-                    *table_entry(hardware, frame, index) =
-                        PageEntry::table(child, u64::from(level)).0;
-                    hardware.flush(frame);
-                    child
-                };
-            }
-            let slot = table_entry(hardware, frame, page_index(at, last));
-            if PageEntry(*slot).present() && !PageEntry(*slot).is_page() {
-                return Err(Error::Unsupported);
-            }
-            *slot = PageEntry::page(mapped).0;
+                }
+                *slot = PageEntry::page(page).0;
+                Ok(())
+            });
+        if let Some(frame) = written {
             hardware.flush(frame);
         }
-        self.submit(hardware, &[command::invalidate_pages(id)])
+        let seen = self.submit(hardware, &[command::invalidate_pages(id)]);
+        filled.and(seen)
     }
 
     pub fn clear(&mut self, hardware: &mut impl Hardware, source: u16) -> Result<(), Error> {
@@ -538,6 +535,32 @@ fn set_every_device(hardware: &mut impl Hardware, devices: u64, word: usize, val
         }
         hardware.flush(frame);
     }
+}
+
+/// The table at level `last` under `table` that holds the entry of `address`, with those above
+/// it made if missing. `Unsupported` where a large page covers `address`.
+fn table_for(
+    hardware: &mut impl Hardware,
+    table: u64,
+    address: u64,
+    last: u32,
+) -> Result<u64, Error> {
+    let mut frame = table;
+    for level in (last.saturating_add(1)..4).rev() {
+        let index = page_index(address, level);
+        let entry = PageEntry(*table_entry(hardware, frame, index));
+        frame = if entry.is_page() {
+            return Err(Error::Unsupported);
+        } else if entry.present() {
+            entry.frame()
+        } else {
+            let child = hardware.allocate().ok_or(Error::NoMemory)?;
+            *table_entry(hardware, frame, index) = PageEntry::table(child, u64::from(level)).0;
+            hardware.flush(frame);
+            child
+        };
+    }
+    Ok(frame)
 }
 
 fn release(hardware: &mut impl Hardware, frame: u64, level: u32) {

@@ -80,11 +80,11 @@ fn main(start: u64) -> u64 {
 /// Has the card write packets to this program's memory and returns `true`,
 /// for it to die so. A program that finds the card already set, by the dead
 /// one or by the firmware, waits for a packet before it takes any memory, then
-/// takes some, waits for a packet and says whether the dead
-/// program's page was given out again or the packet landed in any page; then
-/// it resets the card, as a driver does, and checks that the next packet
-/// lands where it asked, inside a large buffer. It says when it is ready for each packet, and
-/// returns `false`.
+/// takes some, waits for a packet and says whether the dead program's page
+/// was given out again or the packet landed in any page; then it resets the
+/// card, as a driver does, and checks that the next packet lands where it
+/// asked, inside a large buffer. It says when it is ready for each packet,
+/// and returns `false`.
 fn late_dma() -> Result<bool, Error> {
     let mut card = Registers::map(REGISTERS)?;
     let old = u64::from(card.read(BUFFER));

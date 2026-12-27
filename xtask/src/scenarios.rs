@@ -151,6 +151,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "keeps_late_dma_out_of_new_memory_behind_an_amd_iommu",
+        keeps_late_dma_out_of_new_memory_behind_an_amd_iommu,
+    ),
+    (
         "keeps_late_dma_out_of_new_memory_behind_an_iommu",
         keeps_late_dma_out_of_new_memory_behind_an_iommu,
     ),
@@ -3991,6 +3995,11 @@ fn keeps_late_dma_out_of_new_memory_behind_an_iommu(esp: &Path) -> Result {
     keeps_late_dma_out_of_new_memory(boot_with_a_late_card(esp, Some(qemu::INTEL_IOMMU))?)
 }
 
+/// The same with AMD's tables, whose large pages have a format of their own.
+fn keeps_late_dma_out_of_new_memory_behind_an_amd_iommu(esp: &Path) -> Result {
+    keeps_late_dma_out_of_new_memory(boot_with_a_late_card(esp, Some(amd_iommu()))?)
+}
+
 fn keeps_late_dma_out_of_new_memory((mut session, network): (Session, TcpListener)) -> Result {
     session.sees("adkos: process 6 restarted 1 of 3")?;
     let (mut card, _) = network.accept()?;
@@ -4002,6 +4011,7 @@ fn keeps_late_dma_out_of_new_memory((mut session, network): (Session, TcpListene
     if !landed.ends_with("late dma held back, new dma ok") {
         return Err(landed.into());
     }
+    session.sees("adkos: process 6 large-pages=1")?;
     session.reject("panic")
 }
 

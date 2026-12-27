@@ -34,6 +34,7 @@ struct Fake {
     commands: Vec<u64>,
     head: u64,
     freed: usize,
+    flushed: Vec<u64>,
     stuck: bool,
     /// Status bits of the rings the unit never lets go of.
     busy: u64,
@@ -58,6 +59,7 @@ impl Fake {
             commands: Vec::new(),
             head: 0,
             freed: 0,
+            flushed: Vec::new(),
             stuck: false,
             busy: 0,
             blocked_interrupts: false,
@@ -192,6 +194,7 @@ impl Hardware for Fake {
     }
 
     fn flush(&mut self, frame: u64) {
+        self.flushed.push(frame);
         let table = self.registers.get(&DEVICE_TABLE).copied().unwrap_or(0) & ADDRESS;
         self.blocked_interrupts |=
             frame == table && self.table(frame)[device::INTERRUPTS] == INTERRUPTS_CHECKED;
@@ -210,6 +213,36 @@ fn device_word(fake: &mut Fake, iommu: &AmdIommu, source: u16, word: usize) -> u
         .saturating_add(u64::from(source).saturating_mul(32));
     let index = ((address & 0xfff) / 8) as usize;
     fake.table(address & !0xfff)[index.saturating_add(word)]
+}
+
+#[test]
+fn each_table_written_is_flushed_once_even_when_a_mapping_stops_midway() {
+    const AT: u64 = 0x40_0000;
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let around = [0x5000, 0x6000, 0x7000, 0x8000];
+    iommu
+        .map_frames(&mut fake, 0x0018, AT - 2 * PAGE, &around)
+        .unwrap();
+    fake.flushed.clear();
+    iommu
+        .map_frames(&mut fake, 0x0018, AT - 2 * PAGE, &around)
+        .unwrap();
+    assert_eq!(fake.flushed.len(), 2);
+    assert_ne!(fake.flushed[0], fake.flushed[1]);
+
+    let large: Vec<u64> = (0x60_0000..).step_by(0x1000).take(512).collect();
+    iommu.map_frames(&mut fake, 0x0018, 2 * AT, &large).unwrap();
+    iommu
+        .map_frames(&mut fake, 0x0018, 2 * AT - PAGE, &[0x5000])
+        .unwrap();
+    fake.flushed.clear();
+    fake.commands.clear();
+    let stopped = iommu.map_frames(&mut fake, 0x0018, 2 * AT - PAGE, &[0x7000, 0x8000]);
+    assert_eq!(stopped, Err(Error::Unsupported));
+    assert_eq!((fake.flushed.len(), fake.commands.len()), (1, 2));
 }
 
 #[test]
