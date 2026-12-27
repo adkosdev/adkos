@@ -4,7 +4,7 @@ use std::string::ToString;
 use std::vec;
 use std::vec::Vec;
 
-use super::{Error, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE};
+use super::{Error, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE, rights};
 
 #[test]
 fn errors_are_small_negative_codes_that_decode_back() {
