@@ -168,13 +168,16 @@ impl Card {
     }
 
     /// The length of the next frame, copied to `frame`, if there is one. A
-    /// card that names a slot past the buffers is broken, which ends the
-    /// driver.
+    /// card that names a slot past its queue or the buffers is broken, which
+    /// ends the driver.
     fn receive(&mut self, frame: &mut [u8; FRAME]) -> Result<Option<usize>, Error> {
         let Some((slot, len)) = self.receive.take() else {
             return Ok(None);
         };
         let len = len.saturating_sub(HEADER).min(FRAME);
+        if slot >= self.receive.size() {
+            return Err(Error::BadAddress);
+        }
         let at = usize::from(slot).saturating_mul(SLOT);
         let whole = at..at.saturating_add(SLOT);
         self.slots.take_back(whole.clone())?;

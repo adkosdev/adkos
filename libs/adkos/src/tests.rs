@@ -72,6 +72,11 @@ fn dma_changes_hands_only_inside_its_pages() {
         assert_eq!(dma.hand_over(inside.clone()), Ok(()));
         assert_eq!(dma.take_back(inside), Ok(()));
     }
+    let part = dma.part(&(1..3)).unwrap();
+    assert_eq!(
+        (part.cast(), part.len()),
+        (dma.base.wrapping_add(1).cast_const(), 2)
+    );
     #[expect(clippy::reversed_empty_ranges, reason = "a caller may compute one")]
     for outside in [0..4097, 4097..4097, 4096..usize::MAX, 2..1] {
         assert_eq!(dma.hand_over(outside.clone()), Err(Error::BadAddress));

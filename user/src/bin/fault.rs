@@ -99,10 +99,10 @@ fn late_dma() -> Result<bool, Error> {
     }
     log(CONSOLE, b"ready for a late packet");
     wait_for_a_packet(&card, filled);
-    let landed = |page: &Dma| page.word(0) != Some(0);
+    let landed = |page: &mut Dma| page.take_back(0..4).is_err() || page.word(0) != Some(0);
     let late = pages
-        .iter()
-        .chain([&own])
+        .iter_mut()
+        .chain([&mut own])
         .any(|page| page.physical() == old || landed(page));
     card.write_byte(COMMAND, RESET);
     receive(&mut card, &own)?;
@@ -110,7 +110,7 @@ fn late_dma() -> Result<bool, Error> {
     wait_for_a_packet(&card, 0);
     log(
         CONSOLE,
-        match (late, landed(&own)) {
+        match (late, landed(&mut own)) {
             (true, _) => b"late dma reached new memory",
             (false, true) => b"late dma held back, new dma ok",
             (false, false) => b"late dma held back, no new dma",

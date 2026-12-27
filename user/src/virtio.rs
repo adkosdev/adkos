@@ -387,6 +387,9 @@ impl Queue {
         clippy::arithmetic_side_effects,
         reason = "a queue of at most MOST_ENTRIES entries keeps every offset small, and its size is not zero"
     )]
+    /// The head and the length of the next chain the device is done with, if
+    /// any. The device chooses both; a head too large for any queue reads as
+    /// `u16::MAX`.
     pub fn take(&mut self) -> Option<(u16, usize)> {
         self.ring.take_back(self.used..self.used + 4).ok()?;
         let done = u16::try_from(self.ring.word(self.used)? >> 16).ok()?;
@@ -399,7 +402,8 @@ impl Queue {
         self.taken = self.taken.wrapping_add(1);
         let element = Fields::new(&element);
         let (head, len) = (element.u32_le(0)?, element.u32_le(4)?);
-        Some((u16::try_from(head).ok()?, usize::try_from(len).ok()?))
+        let head = u16::try_from(head).unwrap_or(u16::MAX);
+        Some((head, usize::try_from(len).ok()?))
     }
 }
 

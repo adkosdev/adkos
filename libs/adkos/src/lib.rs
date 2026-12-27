@@ -533,7 +533,8 @@ impl Dma {
     /// before it sees any later write, such as the index or the doorbell
     /// that makes it look. The driver takes back what the device writes
     /// before it reads it, and leaves alone what the device reads until it is
-    /// done. New memory is already handed over. `BadAddress`, and nothing handed over, when they pass the end.
+    /// done. New memory is already handed over. `BadAddress`, and nothing
+    /// handed over, when they pass the end.
     pub fn hand_over(&mut self, bytes: Range<usize>) -> Result<(), Error> {
         arch::hand_to_device(self.part(&bytes)?);
         Ok(())

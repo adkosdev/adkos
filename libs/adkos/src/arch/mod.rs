@@ -1,7 +1,7 @@
 //! What the `adkos` library needs from the CPU: the system call instruction,
-//! the barrier drivers put between their memory and their device's DMA, a
-//! cycle counter for test mode's measurements, and the faults test
-//! programs raise on purpose.
+//! what orders a driver's memory against its device's DMA when a buffer
+//! changes hands, a cycle counter for test mode's measurements, and the
+//! faults test programs raise on purpose.
 //!
 //! Attack: none, declares modules, re-exports and the `Fault` enum, with no logic
 
