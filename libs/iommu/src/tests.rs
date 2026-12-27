@@ -352,31 +352,43 @@ fn a_mapping_the_unit_was_not_told_of_is_an_error() {
 }
 
 #[test]
-fn what_is_not_a_whole_large_page_takes_small_ones() {
+fn only_a_whole_aligned_row_fills_a_large_page() {
     const AT: u64 = 0x4000_0000;
     const FROM: u64 = 0x60_0000;
+    assert!(fills_a_large_page(AT, &row(FROM, 512)));
     let mut swapped = row(FROM, 512);
     swapped.swap(510, 511);
-    let cases = [
-        (0, AT, row(FROM, 512)),
-        (LARGE_PAGES, AT, swapped),
-        (LARGE_PAGES, AT, row(FROM + PAGE, 512)),
-        (LARGE_PAGES, AT + PAGE, row(FROM, 512)),
-        (LARGE_PAGES, AT, row(FROM, 511)),
-        (LARGE_PAGES, AT, row(FROM, 513)),
-    ];
-    for (extra, address, frames) in cases {
-        let mut fake = Fake::new(CAPABILITIES | extra, EXTENDED_CAPABILITIES);
-        let mut iommu = Iommu::new(&mut fake).unwrap();
-        iommu.attach(&mut fake, 0x0018).unwrap();
-        let tables = fake.tables.len();
-        iommu
-            .map_frames(&mut fake, 0x0018, address, &frames)
-            .unwrap();
-        assert!(fake.tables.len() >= tables + 3);
-        for (at, &frame) in (address..).step_by(0x1000).zip(&frames) {
-            assert_eq!(fake.translate(iommu.root, 0x0018, at), Some(frame));
-        }
+    for (address, frames) in [
+        (AT, swapped),
+        (AT, row(FROM + PAGE, 512)),
+        (AT + PAGE, row(FROM, 512)),
+        (AT, row(FROM, 511)),
+        (AT, row(FROM, 513)),
+        (AT, Vec::new()),
+    ] {
+        let (first, count) = (frames.first(), frames.len());
+        assert!(
+            !fills_a_large_page(address, &frames),
+            "{count} from {first:x?} at {address:#x}"
+        );
+    }
+}
+
+#[test]
+fn a_unit_without_large_pages_takes_small_ones() {
+    const AT: u64 = 0x4000_0000;
+    const FROM: u64 = 0x60_0000;
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    let tables = fake.tables.len();
+    iommu
+        .map_frames(&mut fake, 0x0018, AT, &row(FROM, 512))
+        .unwrap();
+    assert_eq!(fake.tables.len(), tables + 3);
+    for offset in [0, PAGE, 511 * PAGE] {
+        let found = fake.translate(iommu.root, 0x0018, AT + offset);
+        assert_eq!(found, Some(FROM + offset));
     }
 }
 
