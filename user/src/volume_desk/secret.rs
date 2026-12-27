@@ -11,7 +11,9 @@ use adkos_gpt::installed::Mode;
 use adkos_tpm::Hash;
 use adkos_vault::header::{Header, Kind as RecordKind, SECRET};
 
-use super::{Disk, Failure, Machine, OldSeal, Seal, Storage, VolumeDesk, Writer, sealing};
+use super::{
+    Disk, Failure, Machine, OldSeal, Revocation, Seal, Storage, VolumeDesk, Writer, sealing,
+};
 use crate::chip::{Chip, MachineSecret, Pinned, Sealable, SealedBlob, WriterKey};
 use crate::refusal::NOT_HELD;
 
@@ -56,7 +58,8 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         self.random_secret::<SECRET>()
     }
 
-    /// The `machine` secret sealed with `auth` to the release index (see
+    /// The `machine` secret of the volume with `header` sealed with `auth` to
+    /// a new [revocation index](Self::define_revocation) and to the release index (see
     /// [TPM hardening](../../../docs/tpm.md#rollback)): the one the `old`
     /// seal's writer writes, as it stands, when this TPM holds it, or else
     /// one a [new writer](Self::new_writer) writes.
@@ -64,6 +67,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         &mut self,
         machine: MachineSecret,
         auth: &[u8],
+        header: &Header,
         old: Option<OldSeal<'_>>,
     ) -> Result<Seal, Failure> {
         let Some(tpm) = self.tpm.as_mut() else {
@@ -71,6 +75,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 machine,
                 sealed: SealedBlob::default(),
                 writer: None,
+                generation: 0,
                 mode: Mode::Strict,
             });
         };
@@ -88,17 +93,16 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             Some((kept, pinned)) => (kept, pinned.ok_or(NOT_HELD)?),
             None => self.proved_writer(boot.hash, boot.mode)?,
         };
-        let release = adkos_tpm::Requirement {
-            writer: &writer.name,
-            values: writer.values,
-        };
+        let revocation = self.define_revocation(header, &writer, &proved)?;
+        let required = revocation.required(&writer.name, writer.values, 0);
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let sealed = tpm.seal((&machine, auth), &boot, release, None, &proved)?;
+        let sealed = tpm.seal((&machine, auth), &boot, required, None, &proved)?;
         self.pinned = Pinned::of(&sealed.blob);
         Ok(Seal {
             machine,
             sealed,
             writer: Some(writer),
+            generation: revocation.generation,
             mode: boot.mode,
         })
     }
@@ -172,25 +176,30 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
 }
 
 /// `header` with the object of every password slot of the TPM sealed again
-/// to `release`, or also to the values a raise moves it to, each with the
-/// auth value that the `machine` secret keeps for it.
+/// to the `values` its `writer` gave the release index, or also to those a
+/// raise moves it to, each with its own bit and the auth value that the
+/// `machine` secret keeps for it.
 pub(super) fn seal_slots(
     tpm: &mut impl Chip,
     header: &Header,
     machine: &MachineSecret,
-    (release, raised): (adkos_tpm::Requirement<'_>, Option<(u64, u64)>),
+    writer: &[u8],
+    (values, raised): ((u64, u64), Option<(u64, u64)>),
     pinned: &Pinned,
 ) -> Result<Header, Failure> {
     let boot = same_mode(
         tpm.sealable()?,
         sealing::mode_value(header.record(RecordKind::Mode, 0)),
     )?;
+    let profile = header.tpm_profile().ok_or("tampered")?;
+    let revocation = Revocation::of(header, &profile);
     let mut changed = header.clone();
     for slot in header.slots(RecordKind::TpmPassword) {
         let auth = header.slot_auth(slot.id(), machine).ok_or("tampered")?;
         let bit = slot.sealed().ok_or("tampered")?.bit;
-        let sealed = tpm.seal((machine, auth.expose()), &boot, release, raised, pinned)?;
-        sealing::slot(&sealed.blob, sealed.branches, bit)
+        let required = revocation.required(writer, values, bit);
+        let sealed = tpm.seal((machine, auth.expose()), &boot, required, raised, pinned)?;
+        sealing::slot(&sealed.blob, sealed.branches)
             .and_then(|sealed| changed.seal_again(slot.id(), sealed))
             .ok_or("corrupt seal")?;
     }

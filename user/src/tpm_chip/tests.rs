@@ -3,6 +3,7 @@ use core::cell::{Cell, RefCell};
 
 use adkos_secure_boot::{SecureBootKey, certificate_list};
 use adkos_tpm::Requirement;
+use adkos_tpm::revocation::{HANDLES, Index};
 use adkos_vault::account::{WAIT, WRONG};
 use adkos_vault::header::SECRET;
 
@@ -215,8 +216,19 @@ struct Made {
 
 impl Made {
     fn at(&self, values: (u64, u64)) -> Requirement<'_> {
-        let writer = &self.writer.name;
-        Requirement { writer, values }
+        Requirement {
+            values,
+            revocation: self.index(HANDLES[0]),
+            bit: 0,
+        }
+    }
+
+    fn index(&self, handle: u32) -> Index<'_> {
+        Index {
+            handle,
+            writer: &self.writer.name,
+            reference: &[0x55; 32],
+        }
     }
 }
 
@@ -233,6 +245,7 @@ fn set_up(tpm: &mut impl Chip) -> Result<Made, Failure> {
         writer,
         sealed: Vec::new(),
     };
+    tpm.define_revocation(&made.writer, WRITER, &made.index(HANDLES[0]))?;
     let secret = (&Secret::new(MACHINE), &PASSWORD[..]);
     let sealed = tpm.seal(secret, &boot, made.at(FIRST), None, &made.primary)?;
     made.sealed = sealed.blob;
@@ -284,7 +297,31 @@ fn a_disk_lives(world: &World) -> Outcome {
 
     let mut tpm = world.boot(&BOOT, Some(RAISED))?;
     world.refused(tpm.release(&made.sealed, PASSWORD), "locked")?;
-    released(tpm.release(&either.blob, PASSWORD))
+    released(tpm.release(&either.blob, PASSWORD))?;
+    a_new_index_revokes_the_old(world, &mut tpm, (&made, &either.blob))
+}
+
+/// A seal to the next revocation index opens beside the `old` one, which
+/// opens no more once its index is deleted, also when it was defined again.
+fn a_new_index_revokes_the_old(
+    world: &World,
+    tpm: &mut impl Chip,
+    (made, old): (&Made, &[u8]),
+) -> Outcome {
+    let secret = (&Secret::new(MACHINE), &PASSWORD[..]);
+    let boot = tpm.sealable()?;
+    let next = made.index(HANDLES[1]);
+    tpm.define_revocation(&made.writer, WRITER, &next)?;
+    let mut required = made.at(RAISED);
+    required.revocation = next;
+    let sealed = tpm.seal(secret, &boot, required, None, &made.primary)?;
+    released(tpm.release(old, PASSWORD))?;
+    tpm.remove_revocation(HANDLES[0])?;
+    tpm.remove_revocation(HANDLES[0])?;
+    world.refused(tpm.release(old, PASSWORD), "locked")?;
+    world.run(&made.index(HANDLES[0]).define(), "define")?;
+    world.refused(tpm.release(old, PASSWORD), "locked")?;
+    released(tpm.release(&sealed.blob, PASSWORD))
 }
 
 /// The Secure Boot key signs to its auth value alone, from the TPM or from

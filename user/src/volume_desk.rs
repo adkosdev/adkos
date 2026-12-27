@@ -30,11 +30,13 @@ use crate::{MAX_MESSAGE, account, refusal, seal as sealing, volume};
 mod answers;
 mod lockout;
 mod release;
+mod revocation;
 mod secret;
 mod secure_boot;
 mod serving;
 
 pub use lockout::report as report_lockout;
+use revocation::Revocation;
 use secret::counter_for_reseal;
 pub use serving::Channels;
 
@@ -151,6 +153,8 @@ struct Seal {
     machine: MachineSecret,
     sealed: SealedBlob,
     writer: Option<Writer>,
+    /// The generation of the revocation index the seal requires.
+    generation: u32,
     /// The mode the boot that sealed measured, which the header records.
     mode: Mode,
 }
@@ -338,6 +342,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         self.disk = disk;
         self.machine = machine;
         self.raise_pending();
+        self.remove_old_revocation();
         let lags = core::mem::take(&mut self.release_lags);
         if lags {
             self.machine = Err(NOT_RAISED);
@@ -557,7 +562,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let secret = self.new_secret(pin)?;
         let auth = secret.factor.auth();
         let machine = self.new_machine_secret()?;
-        let seal = self.fresh(machine, auth.expose(), None)?;
+        let seal = self.fresh(machine, auth.expose(), &header, None)?;
         self.fill_header(&mut header, key.expose(), &secret, &seal)?;
         let lockout = self.lockout_to_set(&mut header, &seal.machine);
         let first = header.encode_first(key.expose()).ok_or("too large")?;
@@ -613,7 +618,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             .filter(|_| header.lockout_auth(&seal.machine).is_some())
             .map(Vec::from);
         let blob = &seal.sealed.blob;
-        let profile = sealing::profile(blob).and_then(|profile| profile.encode());
+        let profile = sealing::profile(blob, seal.generation).and_then(|profile| profile.encode());
         let writer = seal.writer.as_ref();
         let mode = (seal.mode != Mode::Strict).then(|| alloc::vec![seal.mode.value()]);
         for (kind, body) in [
@@ -640,12 +645,10 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let slot = if blob.is_empty() {
             NewSlot::Password { password }
         } else {
-            let bit = header.free_bit().ok_or("corrupt seal")?;
             NewSlot::TpmPassword {
                 password,
                 machine: &seal.machine,
-                sealed: sealing::slot(blob, seal.sealed.branches.clone(), bit)
-                    .ok_or("corrupt seal")?,
+                sealed: sealing::slot(blob, seal.sealed.branches.clone()).ok_or("corrupt seal")?,
                 auth_nonce: self.random()?,
             }
         };
@@ -804,7 +807,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             writer: record(RecordKind::Writer)?,
             key: record(RecordKind::WriterKey)?,
         };
-        let seal = self.fresh(machine, auth.expose(), Some(old))?;
+        let seal = self.fresh(machine, auth.expose(), &opened.header, Some(old))?;
         let (mut header, key) = (opened.header.clone(), opened.key.expose());
         self.fill_header(&mut header, key, &typed, &seal)?;
         let lockout = self.lockout_to_set(&mut header, &seal.machine);

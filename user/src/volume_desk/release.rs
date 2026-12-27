@@ -74,16 +74,12 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         let raised = (values != index).then_some(values);
         let seen = header.release_seen().unwrap_or(NOTHING_SEEN);
         let next = on_open(&seen, release(index), release(loader));
-        let resealing = raised.is_some() || format != Format::Release;
+        let resealing = raised.is_some() || !matches!(format, Format::Release(_));
         if !resealing && next == seen {
             return Ok(None);
         }
-        let requirement = adkos_tpm::Requirement {
-            writer,
-            values: index,
-        };
         let resealed = if resealing {
-            seal_slots(tpm, header, machine, (requirement, raised), pinned)
+            seal_slots(tpm, header, machine, writer, (index, raised), pinned)
         } else {
             Ok(header.clone())
         };

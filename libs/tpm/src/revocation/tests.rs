@@ -88,6 +88,19 @@ fn an_index_is_found_and_deleted_by_its_handle() {
 }
 
 #[test]
+fn the_next_index_takes_the_other_handle() {
+    assert_eq!(next_handle(0), HANDLES[0]);
+    assert_eq!(next_handle(HANDLES[0]), HANDLES[1]);
+    assert_eq!(next_handle(HANDLES[1]), HANDLES[0]);
+}
+
+#[test]
+fn a_bit_set_and_an_index_gone_revoke_a_seal() {
+    assert!([0x126, 0x28b, 0x14a].into_iter().all(is_revoked));
+    assert!(![0, 0x9a2, 0x121].into_iter().any(is_revoked));
+}
+
+#[test]
 fn bits_are_set_and_read_under_the_index_name() {
     let session = test_session(Hash::Sha256);
     let (begin, revoke) = (INDEX.begin(), INDEX.revoke(5));
@@ -107,8 +120,11 @@ fn bits_are_set_and_read_under_the_index_name() {
 #[test]
 fn a_seal_requires_its_bit_clear() {
     let last = BITS - 1;
-    let clear = INDEX.policy_clear(0x0300_0000, last);
-    assert_eq!(clear, Some(hex(CLEAR_LAST)));
+    let clear = |number| {
+        let handle = INDEX.handle;
+        policy_clear(0x0300_0000, Bit { handle, number })
+    };
+    assert_eq!(clear(last), Some(hex(CLEAR_LAST)));
     for (hash, digest) in [
         (
             Hash::Sha256,
@@ -127,7 +143,7 @@ fn a_seal_requires_its_bit_clear() {
         assert_ne!(INDEX.clear_policy(hash, &start, 0), Some(hex(digest)));
     }
     for past in [BITS, u8::MAX] {
-        assert_eq!(INDEX.policy_clear(0x0300_0000, past), None);
+        assert_eq!(clear(past), None);
         assert_eq!(INDEX.clear_policy(Hash::Sha256, &[0; 32], past), None);
     }
 }

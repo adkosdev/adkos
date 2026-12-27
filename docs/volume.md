@@ -369,6 +369,7 @@ slots of a header have the same bit; a header where they do is refused.
   added to the bits of record 12, flushes, and then sets the bit in the TPM.
   Every open sets the bits of record 12 that the TPM does not have yet, once
   the volume is accepted, so a power loss between the two is made good.
+  *Not built yet:* no slot is removed or replaced on its own so far.
 - The index is written only through `PolicySecret` with the machine's Secure
   Boot key, as the release index is ([TPM hardening](tpm.md)). `users` writes
   it once when it defines it, with no bit set, since `PolicyNV` fails on an
@@ -380,12 +381,17 @@ slots of a header have the same bit; a header where they do is refused.
   `users` defines always takes a generation above the header's, also when it
   finds the index missing or never written, as one that someone deleted and
   defined again is, so it never comes back with its bits clear.
-- An index holds 64 bits. When they run out, `users` defines the next
-  generation at the other of two handles, `0x0180ad02` and `0x0180ad03`,
-  seals every remaining slot to it with bits from 0, and deletes the old one
-  once that header is flushed; every object sealed to the old index then
-  opens no more. An index at the two handles that the header does not name is
-  removed once the volume is accepted.
+- Sealing the disk again with the recovery code, which drops every TPM slot,
+  sets no bits: `users` defines the next generation at the other of two
+  handles, `0x0180ad02` and `0x0180ad03`, seals the new slot to it, and deletes
+  the old index once that header is flushed; every object sealed to the old
+  index then opens no more. An index at the two handles that the header does
+  not name is removed once the volume is accepted, so a power loss between the
+  two is made good. An index holds 64 bits; when they run out, the remaining
+  slots go to the next generation in the same way, with bits from 0.
+- A TPM slot whose index is missing, never written or not named by the header
+  (generation 0, as in disks made before the index was used) is locked, and
+  the recovery code seals the disk again.
 - That key's auth value comes from the volume key, so whoever holds the volume
   key (the recovery code, a compromised `files`) can bring back an index with
   its bits clear. If a former user may have known the recovery code, the

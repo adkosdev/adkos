@@ -3,6 +3,7 @@ mod world;
 
 use alloc::vec;
 
+use adkos_tpm::revocation::HANDLES;
 use adkos_vault::attempts;
 use adkos_vault::header::MAX_HEADER;
 use adkos_wire::Text;
@@ -92,6 +93,17 @@ fn opens(world: &World, password: &str) -> Result<(), Failure> {
     unlock(&mut desk)
 }
 
+/// The revocation indexes the TPM holds, by handle.
+fn revocations(world: &World) -> Vec<u32> {
+    world.chip.borrow().revocations.keys().copied().collect()
+}
+
+/// The handle and the generation of the index the disk's seal needs.
+fn revocation(world: &World) -> (u32, u32) {
+    let profile = world.disk.header().tpm_profile().unwrap();
+    (profile.revocation_index, profile.revocation_generation)
+}
+
 fn values(world: &World) -> (u64, u64) {
     world.chip.borrow().index.as_ref().unwrap().1
 }
@@ -157,6 +169,7 @@ fn a_setup_the_tpm_fails_leaves_no_volume() {
     for call in [
         "random",
         "proved_primary",
+        "define_revocation",
         "seal",
         "define_counter",
         "advance",
@@ -661,7 +674,7 @@ fn a_reseal_on_the_same_tpm_keeps_the_index_and_its_key() {
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_busy_tpm_fails_a_reseal_and_loses_nothing() {
-    for call in ["writer_release", "seal", "epoch"] {
+    for call in ["writer_release", "define_revocation", "seal", "epoch"] {
         let (world, recovery) = ready();
         let kept = world.chip.borrow().index.clone();
         let counted = world.chip.borrow().counter;
@@ -902,4 +915,84 @@ fn every_seal_has_a_salt_of_its_own() {
     let mut desk = world.boot();
     assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
     assert_ne!(salt(), first);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_reseal_revokes_every_older_copy_of_the_header() {
+    let (world, recovery) = ready();
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    assert_eq!(revocation(&world), (HANDLES[0], 1));
+    let older = world.disk.copies.borrow().clone();
+    for generation in 2..5 {
+        world.chip.borrow_mut().counter = None;
+        let before = revocations(&world);
+        let mut desk = world.boot();
+        let password = if generation == 2 {
+            PASSWORD
+        } else {
+            OTHER_PASSWORD
+        };
+        assert_eq!(start(&mut desk, password), Err("reseal"));
+        assert!(reseal(&mut desk, &recovery, OTHER_PASSWORD).is_ok());
+        let (handle, held) = revocation(&world);
+        assert_eq!((held, revocations(&world)), (generation, vec![handle]));
+        assert_ne!(before, [handle]);
+    }
+    let current = world.disk.copies.replace(older);
+    assert_eq!(start(&mut world.boot(), PASSWORD), Err("reseal"));
+    world.disk.copies.replace(current);
+    assert_eq!(opens(&world, OTHER_PASSWORD), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_reseal_cut_before_the_disk_has_it_leaves_the_old_seal_open() {
+    let (world, recovery) = ready();
+    index_at(&world, (4, 5));
+    world.disk.worn.set(true);
+    assert!(resealed(&world, &recovery).is_err());
+    assert_eq!(revocations(&world), HANDLES);
+    world.disk.worn.set(false);
+    index_at(&world, (3, 5));
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    assert_eq!(revocations(&world), [HANDLES[0]]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn an_old_index_is_deleted_on_the_next_boot_that_can() {
+    let (world, recovery) = ready();
+    world.chip.borrow_mut().counter = None;
+    world.fail("remove_revocation", "gone");
+    assert!(resealed(&world, &recovery).is_ok());
+    assert!(world.told("users warning replaced seals may still open reason=gone"));
+    assert_eq!(revocations(&world), HANDLES);
+    world.mend();
+    assert_eq!(start(&mut world.boot(), &recovery), Ok(()));
+    assert_eq!(revocations(&world), HANDLES, "the volume was not accepted");
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
+    assert_eq!(revocations(&world), [HANDLES[1]]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_seal_without_its_index_is_made_again_with_the_recovery_code() {
+    let (world, recovery) = ready();
+    world.chip.borrow_mut().revocations.clear();
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
+    assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
+    assert_eq!(revocation(&world), (HANDLES[1], 2));
+
+    let (world, recovery) = ready();
+    let mut before = world.disk.header();
+    let mut profile = before.tpm_profile().unwrap();
+    (profile.revocation_index, profile.revocation_generation) = (0, 0);
+    before.set_record(RecordKind::TpmProfile, 0, profile.encode().unwrap());
+    let key = world.disk.key();
+    world.disk.put(&before, &key);
+    assert!(resealed(&world, &recovery).is_ok());
+    assert_eq!(revocation(&world), (HANDLES[0], 1));
+    assert_eq!(start(&mut world.boot(), PASSWORD), Ok(()));
 }

@@ -40,11 +40,15 @@ Part of the [guarantees](../guarantees.md).
   ([isolation](process-and-device-isolation.md)). The keys that a running
   service keeps are a row of [Known debt](../debt.md#known-debt).
 - The machine secret is sealed to the loader, the Secure Boot state, the
-  boot options, the root key and the release index, so another loader or
+  boot options, the root key and the TPM's two indexes, so another loader or
   options cannot release it:
-  `libs/tpm/src/tests.rs::the_seal_policy_binds_the_boot_and_the_release_index_with_no_options_and_pcr_15_reset`,
+  `libs/tpm/src/tests.rs::the_seal_policy_binds_the_boot_and_both_indexes_with_no_options_and_pcr_15_reset`,
   `libs/tpm/src/tests.rs::the_seal_policy_requires_exactly_the_release_values`,
   `xtask/src/scenarios.rs::keeps_the_seal_from_another_loader_and_options`.
+- Sealing the disk again revokes every older copy of its header, also for
+  someone who knows its password:
+  `user/src/volume_desk/tests.rs::a_reseal_revokes_every_older_copy_of_the_header`,
+  `user/src/tpm_chip/tests.rs::every_story_ends_as_it_did_on_a_tpm`.
 - Each file has its own key, and a changed or moved file fails to open:
   `libs/vault/src/tests.rs::files_have_their_own_key_and_detect_tampering_or_renaming`.
 - A password can change, and the old one stops opening the account:

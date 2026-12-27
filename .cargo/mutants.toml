@@ -69,6 +69,7 @@ examine_globs = [
     "user/src/volume_desk/secret.rs",
     "user/src/volume_desk/serving.rs",
     "user/src/volume_desk/release.rs",
+    "user/src/volume_desk/revocation.rs",
     "user/src/volume_desk/lockout.rs",
     "user/src/tpm_chip.rs",
     "user/src/tpm_chip/counter.rs",
