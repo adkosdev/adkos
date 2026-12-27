@@ -28,6 +28,8 @@ Part of the [guarantees](../guarantees.md).
 - No program runs on a CPU that would leave the kernel open to it:
   `kernel/src/speculation.rs::user_code_runs_only_when_nothing_is_left_open`,
   `scenario runs_no_programs_on_a_cpu_without_branch_controls`.
-
-- Planned: an NMI or machine check that lands inside another entry repeats
-  its barriers, a row of [Known debt](../debt.md#known-debt).
+- An exception, an NMI among them, that lands inside another entry, where the
+  page tables and the stack may still be those of user mode, has a stack of
+  its own, loads the kernel's page tables and repeats the barriers:
+  `scenario reports_an_nmi_in_an_entry`,
+  `scenario kills_only_the_program_an_nmi_interrupts`.

@@ -6,13 +6,12 @@ use core::arch::{asm, global_asm};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use super::gdt::{DOUBLE_FAULT_STACK, KERNEL_CODE, Pointer};
+use super::gdt::{FAULT_STACK, KERNEL_CODE, Pointer};
 use super::halt;
 use crate::console::Serial;
 
 const EXCEPTIONS: usize = 32;
 const STUB_SIZE: u64 = 16;
-const DOUBLE_FAULT: u8 = 8;
 const PAGE_FAULT: u64 = 14;
 const INTERRUPT_GATE: u64 = 0x8e;
 const USER_GATE: u64 = 0xee;
@@ -71,11 +70,7 @@ global_asm!(
     "push 0",
     ".endif",
     "push \\vector",
-    ".if \\vector == 8",
-    "jmp 20f",
-    ".else",
     "jmp 3f",
-    ".endif",
     ".endm",
     ".section .text.user_entry, \"ax\"",
     ".p2align 4",
@@ -104,12 +99,22 @@ global_asm!(
     "exception_stub 30, 1",
     "exception_stub 31, 0",
     "3:",
-    super::trampoline::enter_from_user!("24"),
-    "20:",
-    super::speculation::entry_barrier!("24"),
+    super::trampoline::leave_fault_stack!(),
+    super::speculation::clear_flags!(),
+    super::speculation::barriers!(),
+    "lfence",
     "mov rdi, rsp",
     "and rsp, -16",
     "call {report}",
+    "ud2",
+    ".global adkos_nmi_in_entry",
+    "adkos_nmi_in_entry:",
+    "test rdi, rdi",
+    "jz 2f",
+    "mov cr3, rdi",
+    "2:",
+    "xor esp, esp",
+    "int 2",
     "ud2",
     report = sym report,
     entry = sym super::speculation::ENTRY_WORK,
@@ -176,6 +181,10 @@ unsafe extern "C" {
     static adkos_timer_stub: u8;
     static adkos_spurious_stub: u8;
     static adkos_device_stubs: u8;
+    /// Raises an NMI as if it landed on the first instruction of an entry
+    /// from user mode: in the kernel, but still on the root of user mode, if
+    /// there is one, and on a stack the program chose.
+    pub(super) fn adkos_nmi_in_entry(user_root: u64) -> !;
 }
 
 pub const TIMER_VECTOR: u8 = 32;
@@ -267,12 +276,10 @@ const fn gate(handler: u64, stack: u8, kind: u64) -> [u64; 2] {
 pub fn load() {
     let stubs = (&raw const adkos_exception_stubs).addr() as u64;
     for (index, vector) in (0..=u8::MAX).take(EXCEPTIONS).enumerate() {
-        let stack = if vector == DOUBLE_FAULT {
-            DOUBLE_FAULT_STACK
-        } else {
-            0
-        };
-        set(vector, gate(stub(stubs, index), stack, INTERRUPT_GATE));
+        set(
+            vector,
+            gate(stub(stubs, index), FAULT_STACK, INTERRUPT_GATE),
+        );
     }
     let timer = (&raw const adkos_timer_stub).addr() as u64;
     set(TIMER_VECTOR, gate(timer, 0, INTERRUPT_GATE));

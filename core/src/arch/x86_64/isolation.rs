@@ -68,6 +68,11 @@ pub fn build(mut allocate: impl FnMut() -> Option<u64>) -> bool {
     copied && hides_kernel
 }
 
+/// A root that maps nothing but the entry pages, or zero without isolation.
+pub fn template() -> u64 {
+    TEMPLATE.load(Ordering::Relaxed)
+}
+
 /// Fills the upper half of a new user root from the template.
 ///
 /// # Safety
@@ -75,7 +80,7 @@ pub fn build(mut allocate: impl FnMut() -> Option<u64>) -> bool {
 /// `user_root` is a page table owned by the caller and mapped through the
 /// physical window.
 pub unsafe fn share_entry_pages(user_root: u64) {
-    let template = TEMPLATE.load(Ordering::Relaxed);
+    let template = template();
     // SAFETY: the template is built before any process exists and never changes; the caller owns `user_root`.
     unsafe {
         let (new, template) = (&mut *table(user_root), &*table(template));

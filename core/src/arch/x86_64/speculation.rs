@@ -72,7 +72,15 @@ pub(super) use exit_barrier;
 
 /// Clears the flags a program may have chosen: with its direction flag the
 /// kernel's copies would run backwards, and its alignment flag turns SMAP
-/// off. Then, when the interrupt frame whose code segment sits `$cs` bytes
+/// off. It needs a stack.
+macro_rules! clear_flags {
+    () => {
+        "push 2\npopfq\n"
+    };
+}
+pub(super) use clear_flags;
+
+/// Clears the flags. Then, when the interrupt frame whose code segment sits `$cs` bytes
 /// above `rsp` came from user mode, runs what `ENTRY_WORK` asks for: the
 /// kernel value of `IA32_SPEC_CTRL` before the first indirect branch, IBPB
 /// before the first return, and the branch history clear. The LFENCE keeps a
@@ -82,14 +90,29 @@ pub(super) use exit_barrier;
 macro_rules! entry_barrier {
     ($cs:literal) => {
         concat!(
-            "push 2\n",
-            "popfq\n",
+            super::speculation::clear_flags!(),
             "cmp byte ptr [rip + {entry}], 0\n",
             "je 8f\n",
             "test byte ptr [rsp + ",
             $cs,
             "], 3\n",
             "jz 7f\n",
+            super::speculation::barriers!(),
+            "\n7:\n",
+            "lfence\n",
+            "8:",
+        )
+    };
+}
+pub(super) use entry_barrier;
+
+/// What `entry_barrier!` runs, without its checks, for an entry that may have
+/// landed before those of the one it interrupted: every part of it that
+/// `ENTRY_WORK` asks for. It needs a stack and the kernel root, and an LFENCE
+/// after it.
+macro_rules! barriers {
+    () => {
+        concat!(
             "push rax\n",
             "push rcx\n",
             "push rdx\n",
@@ -113,14 +136,11 @@ macro_rules! entry_barrier {
             "5:\n",
             "pop rdx\n",
             "pop rcx\n",
-            "pop rax\n",
-            "7:\n",
-            "lfence\n",
-            "8:",
+            "pop rax",
         )
     };
 }
-pub(super) use entry_barrier;
+pub(super) use barriers;
 
 /// Read by `entry_barrier!` and `exit_barrier!`: `ENTRY_IBPB`,
 /// `ENTRY_CLEAR_HISTORY` and `ENTRY_IBRS`. The
