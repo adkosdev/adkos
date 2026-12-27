@@ -135,7 +135,7 @@ pub trait Hardware {
     /// A frame of zeros, which a unit that does not look in the CPU's caches sees too: a table
     /// is linked before it is written.
     fn allocate(&mut self) -> Option<u64>;
-    /// `pages` such frames in a row.
+    /// `pages` frames of zeros in a row, for the caller to flush before a unit reads them.
     fn allocate_run(&mut self, pages: u32) -> Option<u64>;
     fn free(&mut self, frame: u64);
     fn table(&mut self, frame: u64) -> &mut [u64; 512];
