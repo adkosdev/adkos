@@ -1,4 +1,4 @@
-use std::fs;
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -206,6 +206,7 @@ pub fn kasan_lint() -> Command {
 fn kasan_kernel(features: &[&str]) -> Result<PathBuf> {
     let toolchain = std::env::var("ADKOS_NIGHTLY").unwrap_or_else(|_| "nightly".into());
     let target = target_directory().join("kasan");
+    let _alone = lock_builds(&target)?;
     let mut command = Command::new("rustup");
     command
         .current_dir(workspace())
@@ -707,6 +708,7 @@ fn compile(
     target: &Path,
     features: &[&str],
 ) -> Result<PathBuf> {
+    let _alone = lock_builds(target)?;
     command
         .args([
             "build",
@@ -729,6 +731,17 @@ fn compile(
         crate::jump_tables::check(&built)?;
     }
     Ok(built)
+}
+
+/// Keeps every other build into `target`, of this process or another, waiting
+/// until the file returned is dropped. Cargo's own lock ends with Cargo, and
+/// each run writes the lists `compiled_files` reads again, even with nothing
+/// to build, so a build beside this one could leave them empty as they are read.
+fn lock_builds(target: &Path) -> Result<File> {
+    fs::create_dir_all(target)?;
+    let lock = File::create(target.join("xtask-builds.lock"))?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 /// The root public key `command` builds with.
@@ -768,6 +781,7 @@ fn initrd(
     scenarios: bool,
     target: &Path,
 ) -> Result<Vec<u8>> {
+    let _alone = lock_builds(target)?;
     command
         .env("CARGO_PROFILE_RELEASE_LTO", "false")
         .args([
@@ -837,4 +851,21 @@ pub fn install(source: &Path, destination: &Path) -> Result {
     }
     fs::copy(source, destination)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_into_one_directory_wait_for_each_other() {
+        let target =
+            std::env::temp_dir().join(format!("adkos-build-lock-{}/target", std::process::id()));
+        let first = lock_builds(&target).unwrap();
+        let second = File::open(target.join("xtask-builds.lock")).unwrap();
+        assert!(second.try_lock().is_err());
+        drop(first);
+        assert!(second.try_lock().is_ok());
+        fs::remove_dir_all(target.parent().unwrap()).unwrap();
+    }
 }
