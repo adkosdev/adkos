@@ -135,7 +135,8 @@ impl UserAccess for Access<'_> {
             _ => frames.first().copied(),
         };
         let end = first.and_then(|first| first.checked_add(pages.checked_mul(PAGE)?));
-        if !end.is_some_and(|end| end.saturating_sub(1) <= last) {
+        let reached = end.is_some_and(|end| end.saturating_sub(1) <= last);
+        if !reached {
             frames.into_iter().for_each(crate::free_frame);
             return Err(false);
         }
