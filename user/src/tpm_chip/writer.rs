@@ -302,7 +302,7 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         let proved = self
             .call(&adkos_tpm::policy_secret(
                 key,
-                policy.handle,
+                (policy.handle, &[]),
                 &keyed,
                 &fresh,
             ))

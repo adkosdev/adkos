@@ -986,9 +986,15 @@ fn counter_name() -> Vec<u8> {
 /// written by them.
 #[must_use]
 pub fn writer_policy(writer: &[u8]) -> Vec<u8> {
+    secret_policy(writer, &[])
+}
+
+/// The digest of a policy of only `PolicySecret` with the key named `writer`
+/// and the `policyRef` `reference`.
+fn secret_policy(writer: &[u8], reference: &[u8]) -> Vec<u8> {
     let zeros = [0; 32];
     let secret = RELEASE_HASH.digest(&[&zeros[..], &POLICY_SECRET.to_be_bytes(), writer].concat());
-    RELEASE_HASH.digest(&secret)
+    RELEASE_HASH.digest(&[&secret[..], reference].concat())
 }
 
 /// The public area of the [`RELEASE`] index written with `writer`'s
@@ -1034,9 +1040,14 @@ pub fn define_release(writer: &[u8]) -> Vec<u8> {
 /// be defined again for a new writer.
 #[must_use]
 pub fn undefine_release() -> Vec<u8> {
+    undefine_space(RELEASE)
+}
+
+/// `TPM2_NV_UndefineSpace` of `index` with the owner's empty password.
+fn undefine_space(index: u32) -> Vec<u8> {
     Command::new(true, NV_UNDEFINE_SPACE)
         .u32(OWNER)
-        .u32(RELEASE)
+        .u32(index)
         .authorized(PASSWORD)
         .finish()
 }
@@ -1086,16 +1097,17 @@ pub fn signature(response: &[u8], session: &Session, nonce: &[u8]) -> Result<[u8
 }
 
 /// `PolicySecret` with the key `key`, named `name`, in the policy session
-/// `policy`: the key's auth value is proved through `session`, a salted HMAC
+/// `policy`, with the `policyRef` `reference`, empty for the release index:
+/// the key's auth value is proved through `session`, a salted HMAC
 /// session keyed with the session key followed by that auth value.
 #[must_use]
 pub fn policy_secret(
     (key, name): (u32, &[u8]),
-    policy: u32,
+    (policy, reference): (u32, &[u8]),
     session: &Session,
     nonce: &[u8],
 ) -> Vec<u8> {
-    let parameters = Command(Vec::new()).u16(0).u16(0).u16(0).u32(0).0;
+    let parameters = Command(Vec::new()).u16(0).u16(0).sized(reference).u32(0).0;
     let cp_hash = session.hash.digest(
         &[
             &POLICY_SECRET.to_be_bytes()[..],
@@ -1160,14 +1172,21 @@ pub fn read_release(writer: &[u8], session: &Session, nonce: &[u8]) -> Vec<u8> {
 /// auth value.
 #[must_use]
 pub fn policy_release(session: u32, (version, floor): (u64, u64)) -> Vec<u8> {
+    policy_nv(session, RELEASE, &release_bytes(version, floor), EQUAL)
+}
+
+/// `PolicyNV` in the policy session `session`: `index`, read with the owner
+/// hierarchy's empty auth value, must compare to `operand` as `operation`
+/// says.
+fn policy_nv(session: u32, index: u32, operand: &[u8], operation: u16) -> Vec<u8> {
     Command::new(true, POLICY_NV)
         .u32(OWNER)
-        .u32(RELEASE)
+        .u32(index)
         .u32(session)
         .authorized(PASSWORD)
-        .sized(&release_bytes(version, floor))
+        .sized(operand)
         .u16(0)
-        .u16(EQUAL)
+        .u16(operation)
         .finish()
 }
 
@@ -1180,17 +1199,19 @@ pub fn release_policy(
     writer: &[u8],
     (version, floor): (u64, u64),
 ) -> Vec<u8> {
-    let operand = Command(Vec::new())
-        .bytes(&release_bytes(version, floor))
-        .u16(0)
-        .u16(EQUAL)
-        .0;
+    let name = release_name(writer, true);
+    nv_policy(hash, digest, &name, &release_bytes(version, floor), EQUAL)
+}
+
+/// `digest` extended with [`policy_nv`] on the index named `name`.
+fn nv_policy(hash: Hash, digest: &[u8], name: &[u8], operand: &[u8], operation: u16) -> Vec<u8> {
+    let compared = Command(Vec::new()).bytes(operand).u16(0).u16(operation).0;
     hash.digest(
         &[
             digest,
             &POLICY_NV.to_be_bytes(),
-            &hash.digest(&operand),
-            &release_name(writer, true),
+            &hash.digest(&compared),
+            name,
         ]
         .concat(),
     )
@@ -1829,5 +1850,6 @@ pub mod manufacturers;
 pub mod probe;
 #[cfg(kani)]
 mod proofs;
+pub mod revocation;
 #[cfg(test)]
 mod tests;
