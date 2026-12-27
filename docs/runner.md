@@ -97,6 +97,9 @@ as missed. The property tests draw the same cases in every run of the
 mutants, so on the same code the queue misses none that the pull request
 caught by chance; every other run, the nightly's long property tests among
 them, draws new ones.
+Cargo builds each mutant incrementally, which it otherwise leaves out where
+`CI` is set: a mutant changes one line, and most of its time goes into the
+build.
 So a change whose tests miss a mutant, or let one hang, shows it on its own
 pull request, stops before it merges and not the night after, wherever its
 code lives. Four runners share the mutants, three minutes each for a
