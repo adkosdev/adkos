@@ -1,0 +1,87 @@
+/// One endpoint of a USB device, as `usb_device` opens it. The bus driver
+/// owns the controller: a client names memory it lent, never an address, and
+/// has as many transfers in flight as fit on its lane, which end in the order
+/// they were asked. Once one ends with `stalled` or `failed`, those after it
+/// end with `cancelled`, and so does every new one until `clear`, so none
+/// runs past an error its client has not seen.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
+protocol usb_endpoint = 19 @since(0) {
+    /// The most bytes in a message: three packets of 1024 bytes, all an
+    /// interrupt endpoint moves in one interval at high speed or faster.
+    const MAX_DATA = 3072;
+    /// The most isochronous packets in one call: 8 ms of them at one per
+    /// microframe.
+    const MAX_PACKETS = 64;
+
+    enum Transfer : u8 { bulk = 0, interrupt = 1, isochronous = 2 }
+
+    enum Failure : u32 {
+        /// Memory not lent or past its end, more than `most`, or a call that
+        /// this kind or direction of endpoint does not take.
+        refused = 1,
+        /// The device stalled the endpoint.
+        stalled = 2,
+        /// The bus gave up on the transfer, or the device sent more than was
+        /// asked.
+        failed = 3,
+        /// Dropped by `cancel`, or by an earlier transfer's failure.
+        cancelled = 4,
+        /// The device was unplugged, or its interface was given another
+        /// setting.
+        gone = 5,
+    }
+
+    struct Description {
+        transfer: Transfer;
+        /// The most bytes of one packet.
+        packet: u16;
+        /// How many packets the endpoint moves in one service interval.
+        burst: u16;
+        /// The service interval in microseconds; 0 for a bulk endpoint.
+        interval: u32;
+        /// How many bulk streams it has, numbered from 1; 0 for none.
+        streams: u16;
+        /// The most bytes of one `transfer`.
+        most: u32;
+    }
+
+    enum Outcome : u8 { done = 0, missed = 1, failed = 2 }
+
+    /// How one isochronous packet ended.
+    struct Packet {
+        length: u16;
+        outcome: Outcome;
+    }
+
+    @1 describe() -> (description: Description) ! Failure;
+    /// Lends memory for the transfers of this endpoint, which name it by the
+    /// number returned.
+    @2 lend(memory: handle<memory>) -> (region: u32) ! Failure;
+    /// Returns once the device can no longer reach the region.
+    @3 take_back(region: u32) -> () ! Failure;
+    /// Moves `length` bytes at `offset` of a region, in the endpoint's own
+    /// direction, on `stream`, or 0 on an endpoint without streams. An input
+    /// ends early at a short packet. With `close`, an output that fills its
+    /// last packet is followed by an empty one. Returns the bytes moved.
+    @4 transfer(region: u32, offset: u64, length: u32, stream: u16, close: bool) -> (length: u32) ! Failure;
+    /// Like `transfer`, with the bytes to send in the message.
+    @5 send(data: bytes<MAX_DATA>) -> () ! Failure;
+    /// Like `transfer`, with the bytes that came in the answer, at most
+    /// `length`.
+    @6 receive(length: u16) -> (data: bytes<MAX_DATA>) ! Failure;
+    /// Moves one isochronous packet of each of `lengths`, in a row from
+    /// `offset` of a region, each at the place its asked length gives it, one
+    /// per service interval from `interval` on, or as soon as can be when it
+    /// is 0. Intervals count up from 1 since the endpoint was opened. Returns
+    /// the interval of the first and how each ended.
+    @7 stream(region: u32, offset: u64, interval: u64, lengths: vec<u16, MAX_PACKETS>) -> (interval: u64, packets: vec<Packet, MAX_PACKETS>) ! Failure;
+    /// Drops every transfer in flight; returns once the device moves none.
+    @8 cancel() -> () ! Failure;
+    /// Clears a stall, on both sides, and lets transfers run again. Those
+    /// asked before it that have not ended are dropped.
+    @9 clear() -> () ! Failure;
+
+    lane { transfer, send, receive, stream }
+}

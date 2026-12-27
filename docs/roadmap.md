@@ -321,7 +321,8 @@ are fixed in part A, before any driver outside the project depends on them:
 - Buses as protocols: `usb_device`, `i2c`, `spi` and `gpio`, each limited to
   the devices granted, so class and vendor drivers run as processes apart from
   the bus driver, with no registers or DMA of their own: the bus driver maps
-  their buffers in its domain.
+  their buffers in its domain. (started: defined in `idl/` at level 0, served by
+  no driver yet)
 - The device classes complete before they are frozen: `block` (atomic write
   unit, placement hints, several queues), `network` (queues, RSS, flow rules,
   offloads, header split, registered regions, a MAC address the system sets, random per network by default),

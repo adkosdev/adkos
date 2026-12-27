@@ -9,7 +9,7 @@ Rust and without a runtime of ours.
 `echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`,
 `block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format, and every protocol served today runs on it. The
-others (`device` and the unserved device classes) are defined in the IDL and
+others (`device`, the buses and the unserved device classes) are defined in the IDL and
 are served on it when their drivers come.
 
 ## Messages
