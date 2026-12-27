@@ -79,6 +79,16 @@ impl Default for BusAddresses {
     }
 }
 
+/// Whether a device that reaches no address past `last` reaches all of the
+/// `pages` that lie in a row from `first`.
+#[must_use]
+pub fn reaches(first: u64, pages: u64, last: u64) -> bool {
+    pages
+        .checked_mul(PAGE)
+        .and_then(|bytes| first.checked_add(bytes.checked_sub(1)?))
+        .is_some_and(|end| end <= last)
+}
+
 /// The longest range of `memory` between the first MiB and `end`.
 fn longest(memory: impl Iterator<Item = Range<u64>>, end: u64) -> Option<Range<u64>> {
     memory
@@ -139,6 +149,20 @@ mod tests {
         assert_eq!(addresses.take(2, 1), Some(MIB));
         assert_eq!(addresses.take(1, 1), Some(MIB + 2 * PAGE));
         assert_eq!(addresses.take(2, 1), Some(MIB + PAGE));
+    }
+
+    #[test]
+    fn a_device_reaches_a_buffer_only_up_to_its_last_byte() {
+        let last = 4 * GIB - 1;
+        assert!(reaches(4 * GIB - 2 * PAGE, 2, last));
+        assert!(!reaches(4 * GIB - PAGE, 2, last));
+        assert!(!reaches(4 * GIB, 1, last));
+        assert!(!reaches(4 * GIB - 2 * PAGE, 2, last - 1));
+        assert!(reaches(MIB, 1, u64::MAX));
+        assert!(reaches(0_u64.wrapping_sub(PAGE), 1, u64::MAX));
+        assert!(!reaches(0_u64.wrapping_sub(PAGE), 2, u64::MAX));
+        assert!(!reaches(MIB, u64::MAX, u64::MAX));
+        assert!(!reaches(MIB, 0, u64::MAX));
     }
 
     #[test]

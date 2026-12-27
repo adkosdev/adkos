@@ -9,6 +9,7 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
+use adkos_iommu::bus::reaches;
 use adkos_kernel::process::{
     CONFIG_BYTES, CallQueue, Error, GrantedPort, Image, Outcome, Pci, Stats, UserAccess,
     answer_alone,
@@ -129,14 +130,13 @@ impl UserAccess for Access<'_> {
         device: Option<Pci>,
     ) -> Result<(u64, u64), bool> {
         let confined = device.is_some_and(|pci| !crate::iommu::unconfined(&pci));
+        let reached = |first: Option<u64>| first.is_some_and(|first| reaches(first, pages, last));
+        let next = device.and_then(|pci| crate::iommu::next_address(&pci, pages));
+        if confined && !reached(next) {
+            return Err(false);
+        }
         let frames = dma_frames(pages, confined).ok_or(false)?;
-        let first = match device {
-            Some(pci) if confined => crate::iommu::next_address(&pci, pages),
-            _ => frames.first().copied(),
-        };
-        let end = first.and_then(|first| first.checked_add(pages.checked_mul(PAGE)?));
-        let reached = end.is_some_and(|end| end.saturating_sub(1) <= last);
-        if !reached {
+        if !confined && !reached(frames.first().copied()) {
             frames.into_iter().for_each(crate::free_frame);
             return Err(false);
         }

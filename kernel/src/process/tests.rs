@@ -40,6 +40,8 @@ struct User {
     released: Vec<(u64, u64)>,
     freed_heap: Vec<(u64, u64)>,
     held: u64,
+    /// The last address the device of the last DMA mapping reaches.
+    last: u64,
     frames: Vec<(u64, u64, Vec<u8>)>,
     stuck_clock: bool,
     /// Page tables that a mapping which fails partway leaves behind.
@@ -132,6 +134,7 @@ impl UserAccess for User {
     }
 
     fn map_memory(&mut self, pages: u64, last: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
+        self.last = last;
         let bytes = pages << 12;
         let mapped = match pages {
             _ if bytes.saturating_mul(2) > last.saturating_add(1) => Err(false),

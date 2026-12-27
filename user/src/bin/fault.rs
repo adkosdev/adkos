@@ -43,6 +43,9 @@ const BROADCASTS: u32 = 1 << 3;
 /// The pages the driver started again takes, to be given the dead one's if
 /// the kernel freed it.
 const PAGES: usize = 12;
+/// How many large buffers are refused before one is given: more than the
+/// memory of the scenario holds, so a refusal that kept one would show.
+const REFUSALS: usize = 300;
 /// Where in a buffer of [`LARGE_DMA_PAGES`] the new packet is to land: past
 /// its middle, so in no page that one entry for 4 KiB would map.
 const NEW_AT: usize = 0x12_3000;
@@ -110,8 +113,10 @@ fn late_dma() -> Result<bool, Error> {
         .chain([&mut own])
         .any(|page| page.address() == old || landed(page));
     card.write_byte(COMMAND, RESET);
-    if Dma::allocate_within(MEMORY, 1, 20).err() != Some(Error::NoMemory) {
-        return Err(Error::BadAddress);
+    for _ in 0..REFUSALS {
+        if Dma::allocate_within(MEMORY, LARGE_DMA_PAGES, 20).err() != Some(Error::NoMemory) {
+            return Err(Error::BadAddress);
+        }
     }
     let mut large = Dma::allocate_within(MEMORY, LARGE_DMA_PAGES, 32)?;
     receive(&mut card, large.bus(NEW_AT)?)?;

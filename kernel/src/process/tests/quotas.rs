@@ -187,6 +187,11 @@ fn a_dma_buffer_whose_last_byte_a_device_cannot_reach_is_refused_and_charges_not
         assert_eq!(answer, Error::NoMemory.code(), "{bits} bits");
     }
     assert_eq!((system.processes[A].used, user.held), (0, 0));
+    for kind in [map::ANY, map::DMA] {
+        let mapped = call(&mut system, &mut user, A, call::MAP, [dma, 1, 0x2000, kind]);
+        assert_eq!(mapped, 0x7000_0000, "kind {kind}");
+        assert_eq!(user.last, u64::MAX, "kind {kind}");
+    }
     for bits in [13, 32, 63, 64] {
         let answer = map_within(&mut system, &mut user, dma, &[32, 1, bits, 0]);
         assert_eq!(answer, 0x7000_0000, "{bits} bits");
