@@ -31,7 +31,7 @@ pub(crate) fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u6
 
 /// Raises `kind` on purpose, which kills this process.
 pub fn fault(kind: Fault) {
-    // SAFETY: each case faults in user mode on purpose: a read of the kernel half, the privileged `cli` with the alignment and direction flags set, which the kernel must not take over, `rdpmc` while CR4.PCE is clear (as the kernel keeps it), a write to this process's own read-only code, or an SSE or x87 instruction while the kernel keeps them off, which faults before it changes any register. The kernel kills this process instead of running it.
+    // SAFETY: each case faults in user mode on purpose: a read of the kernel half, the privileged `cli` with the alignment and direction flags set, which the kernel must not take over, `rdpmc` while CR4.PCE is clear (as the kernel keeps it), a write to this process's own read-only code, an SSE or x87 instruction while the kernel keeps them off, which faults before it changes any register, an interrupt no program may raise, or a system call that does not exist made with the trap flag set. The kernel kills this process instead of running it.
     unsafe {
         match kind {
             Fault::ReadKernel => asm!(
@@ -58,6 +58,16 @@ pub fn fault(kind: Fault) {
             }
             Fault::Vector => asm!("xorps xmm0, xmm0", options(nomem, nostack)),
             Fault::FloatingPoint => asm!("fninit", options(nomem, nostack)),
+            Fault::OldEntry => asm!("int 0x80", options(nomem, nostack)),
+            Fault::SteppedCall => asm!(
+                "pushfq",
+                "or qword ptr [rsp], 0x100",
+                "popfq",
+                "syscall",
+                inout("rax") u64::MAX => _,
+                out("rcx") _,
+                out("r11") _,
+            ),
         }
     }
 }

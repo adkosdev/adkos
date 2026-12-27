@@ -1392,11 +1392,14 @@ fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
 fn finds_no_registers(session: &Session, user_mode: bool) -> Result {
     let mut found = 0;
     for _ in 0..ENTRY_LOOKS {
-        let (in_user_mode, words) = entry_stack(session)?;
+        let (in_user_mode, words, no_stack_pointer) = entry_stack(session)?;
         let (below, frame) = words.split_at(words.len().saturating_sub(FRAME_WORDS));
         let halfway = !in_user_mode && frame.iter().any(|&word| word != 0);
         if !halfway && let Some(place) = below.iter().rposition(|&word| word != 0) {
             return Err(format!("entry stack word {place} is left, user={in_user_mode}").into());
+        }
+        if !halfway && !no_stack_pointer {
+            return Err("a system call left the program's stack pointer".into());
         }
         found += usize::from(!halfway && in_user_mode == user_mode);
         if found == ENTRY_LOOKS_EXPECTED {
@@ -1411,8 +1414,9 @@ fn finds_no_registers(session: &Session, user_mode: bool) -> Result {
 const FRAME_WORDS: usize = 5;
 
 /// Whether the stopped CPU was in user mode, and its entry stack up to the
-/// address where the task state starts it.
-fn entry_stack(session: &Session) -> Result<(bool, Vec<u64>)> {
+/// address where the task state starts it, and whether the header above keeps
+/// no stack pointer of a program that made a system call.
+fn entry_stack(session: &Session) -> Result<(bool, Vec<u64>, bool)> {
     session.monitor("stop")?;
     let registers = session.monitor("info registers")?;
     let task_state = registers
@@ -1425,8 +1429,9 @@ fn entry_stack(session: &Session) -> Result<(bool, Vec<u64>)> {
         .ok_or("the task state has no entry stack")?;
     let bottom = top & !4095;
     let words = guest_words(session, bottom, (top - bottom) / 8)?;
+    let user_stack = guest_words(session, top + 24, 1)?;
     session.monitor("cont")?;
-    Ok((registers.contains("CPL=3"), words))
+    Ok((registers.contains("CPL=3"), words, user_stack == [0]))
 }
 
 /// The `count` words of the guest from the virtual `address`.
@@ -2388,7 +2393,7 @@ fn stops_a_program(session: &mut Session) -> Result {
 }
 
 fn runs_programs(session: &mut Session) -> Result {
-    session.type_serial("run hello\rrun fault 1\rrun fault 7\rrun fault 8\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
+    session.type_serial("run hello\rrun fault 1\rrun fault 7\rrun fault 8\rrun fault 10\rrun fault 11\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
     for line in [
         "process 9 says > run hello",
         "process 100 says hello from user mode",
@@ -2399,6 +2404,10 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says killed invalid-opcode",
         "process 9 says > run fault 8",
         "process 9 says killed device-not-available",
+        "process 9 says > run fault 10",
+        "process 9 says killed general-protection",
+        "process 9 says > run fault 11",
+        "process 9 says killed debug",
         "process 9 says > run net",
         "process 9 says error: no command or program has that name",
         "process 9 says > run fault x",

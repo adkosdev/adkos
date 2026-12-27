@@ -90,6 +90,7 @@ global_asm!(
     "adkos_syscall_stub:",
     "push {data}",
     "push [rsp + 32]",
+    "mov qword ptr [rsp + 40], 0",
     "push r11",
     "push {code}",
     "push rcx",

@@ -31,6 +31,11 @@ pub enum Fault {
     Vector,
     /// Uses the CPU's floating-point unit, kept off for the same reason.
     FloatingPoint,
+    /// Enters the kernel by the interrupt that system calls once used.
+    OldEntry,
+    /// Calls the kernel with single stepping on, which must stop this
+    /// process and not the kernel.
+    SteppedCall,
 }
 
 /// No cycle counter is read on this architecture yet, so test mode leaves

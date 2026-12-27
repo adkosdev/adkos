@@ -79,7 +79,7 @@ impl Machine {
 }
 
 impl UserAccess for Machine {
-    const USER_END: u64 = 1 << 47;
+    const USER_END: u64 = (1 << 47) - 4096;
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         if let Some(bytes) = self.page(address, len) {
             return Some(bytes.to_vec());
