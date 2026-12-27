@@ -1,0 +1,7 @@
+# Rowhammer
+
+Rowhammer: page tables, IOMMU tables, the maps of free memory and what the loader leaves the kernel (its image, its tables and the initrd) lie apart from every frame a program or a device can write, with guard rows between ([physical memory zones](../boot/kernel.md#physical-memory-zones)). Four things are not covered. The kernel's heap and thread stacks may lie beside a program's rows, once the guards are full, and so may another program's memory. A program that makes the CPU walk its page tables over and over hammers table rows from inside the zone (PThammer). And the guard, 32 MiB from 2 GiB of RAM up unless its free memory lies in small pieces, and at least 4 MiB otherwise, holds only where neighbouring rows are at most 2 MiB of addresses apart, as on the desktop and laptop memory whose mapping is published: a server that interleaves many channels, a module that renumbers its rows inside or a virtual machine may have a thinner guard or none.
+
+- Class: Critical
+- Why: On a machine whose RAM is vulnerable, a program already running on it, with no handle beyond its own memory, could flip bits in the kernel's data, in another program's or, through the walks, in a page table, and take the machine. It takes both conditions, vulnerable RAM and code already running, and no such attack on adkos is known. Software cannot stop the flips; it only moves away what they reach
+- Stage: Accepted: no fix is planned for what is left. ECC memory lowers the risk and does not remove it
