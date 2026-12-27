@@ -936,8 +936,8 @@ impl Controller {
                     error,
                     code: self.failed_code,
                 };
-                let stuck = self.give_up(index).is_err() || self.late.is_some();
-                if stuck || error == Error::NoMemory || clock() >= self.retries_end {
+                let over = error == Error::NoMemory || clock() >= self.retries_end;
+                if over || self.give_up(index).is_err() || self.late.is_some() {
                     return Failed::Final(skipped);
                 }
                 say_failed(socket, "attempt failed", &skipped);
@@ -950,18 +950,19 @@ impl Controller {
         socket: Socket,
         attempt: Attempt,
     ) -> Result<Option<Identified>, (&'static str, Error)> {
-        let place = match socket {
-            Socket::Root(port) => self
-                .reset(port, attempt)
-                .at("reset")?
-                .map(|speed| Place::root(port, speed)),
+        let (stage, place) = match socket {
+            Socket::Root(port) => {
+                let speed = self.reset(port, attempt);
+                let place = speed.map(|speed| speed.map(|speed| Place::root(port, speed)));
+                ("reset", place)
+            }
             Socket::Hub { device, port, .. } => {
-                self.hub_port_place(device, port, attempt).at("hub port")?
+                ("hub port", self.hub_port_place(device, port, attempt))
             }
         };
-        let place = match place {
+        let place = match place.at(stage)? {
             Some(place) => place,
-            None if attempt.again => return Err(("reset", Error::NotFound)),
+            None if attempt.again => return Err((stage, Error::NotFound)),
             None => return Ok(None),
         };
         let device = self.devices.len();

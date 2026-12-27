@@ -492,8 +492,9 @@ every keyboard without knowing where they come from. The driver:
   the port's reset on, with 50 and then 200 ms of recovery: some keyboards miss
   the first request after a reset that finds them already configured, as when
   the driver starts again after a crash. In between it frees the device's slot
-  (Disable Slot). When the controller does not free it or still owes an answer
-  to a command, or 10 seconds after the ports got power, no device is tried again (`adkos_hid::xhci::identify`, tested on the host);
+  (Disable Slot). A device is not tried again when the controller does not
+  free its slot or still owes an answer to a command, nor 10 seconds after
+  the ports got power (`adkos_hid::xhci::identify`, tested on the host);
 - reads the configuration descriptor and looks for a HID boot keyboard
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
   sets the configuration, the boot protocol and idle rate 0, and configures
@@ -504,7 +505,8 @@ every keyboard without knowing where they come from. The driver:
 - gives a command, a control transfer or a bulk transfer one second. After a
   command that takes longer it sends no other until that one's completion
   comes, matched by the address of the command. A device whose control or bulk
-  transfer takes longer gets no more of that kind until the next boot. Each
+  transfer takes longer gets no more of that kind until the next boot, unless
+  it is tried again from its port's reset on. Each
   device has its own buffers, so one that answers late changes nothing of
   another's.
 
@@ -521,8 +523,8 @@ port=<port> skipped at <stage>: <error> code=<completion code>`, the stage
 being `reset`, `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
 `storage` or, for a hub's port, `hub port`, and the code that of the last
 transfer or command the controller failed for that device (0 for none). Each
-attempt that failed, the last one too, is logged the same way, with `attempt failed` for
-`skipped`. The `types_on_a_usb_keyboard`
+attempt after which the device could be tried again is logged the same way,
+with `attempt failed` for `skipped`. The `types_on_a_usb_keyboard`
 scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
 expects both driven, waits for `xhci keyboard port=` from the second, types
 `get sys mem free` through the QEMU monitor, and expects `xhci first key`
