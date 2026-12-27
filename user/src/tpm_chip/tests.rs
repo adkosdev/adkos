@@ -332,7 +332,8 @@ fn a_new_index_revokes_the_old(
 }
 
 /// Another system's index at the handle of the one that `sealed` needs, which
-/// the owner hierarchy cannot read, counts as that index gone, so the recovery code can seal the disk again.
+/// the owner hierarchy cannot read, counts as that index gone, so the recovery
+/// code can seal the disk again.
 fn a_planted_index_locks_the_seal(
     world: &World,
     tpm: &mut impl Chip,

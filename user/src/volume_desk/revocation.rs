@@ -71,9 +71,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         pinned: &Pinned,
     ) -> Result<Revocation, Failure> {
         let number = be::u32(self.random()?).max(1);
-        let own = header
-            .tpm_profile()
-            .map_or(0, |profile| profile.revocation_index);
+        let own = header.tpm_profile().map(|profile| profile.revocation_index);
         let key = WriterKey::new(&writer.name, Some(&writer.blob), Some(pinned))
             .ok_or("corrupt signing key")?;
         let auth = self.signing_auth.as_ref().ok_or("no signing auth")?;
@@ -101,14 +99,14 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     }
 }
 
-/// The handle for the index that follows the one a header has at `own`: the
-/// other one, unless that is taken and `own` is free. Then the header is an
-/// older copy, or lost its index, and the one taken may belong to the copy
-/// that the disk's owner wants back.
-fn handle_for_reseal(tpm: &mut impl Chip, own: u32) -> Result<u32, Failure> {
+/// The handle for the index that follows the one a header has at `own`, or
+/// at none: the other one, unless that is taken and `own` is free. Then the
+/// header is an older copy, or lost its index, and the one taken may belong to
+/// the copy that the disk's owner wants back.
+fn handle_for_reseal(tpm: &mut impl Chip, own: Option<u32>) -> Result<u32, Failure> {
+    let [first, second] = HANDLES;
+    let own = own.filter(|handle| *handle == first).unwrap_or(second);
     let other = next_handle(own);
-    let is_older = HANDLES.contains(&own)
-        && tpm.revocation_is_taken(other)?
-        && !tpm.revocation_is_taken(own)?;
+    let is_older = tpm.revocation_is_taken(other)? && !tpm.revocation_is_taken(own)?;
     Ok(if is_older { own } else { other })
 }

@@ -64,6 +64,8 @@ pub(super) struct Disk {
     /// The request it waits for an answer to.
     asked: Cell<Option<u32>>,
     pub(super) refused: Cell<u32>,
+    /// The lowest header generation its volume takes.
+    pub(super) lowest: Cell<u64>,
     memories: RefCell<BTreeMap<u64, Vec<Vec<u8>>>>,
     handles: Cell<u64>,
 }
@@ -134,6 +136,12 @@ impl Disk {
 
     fn open(&self, answer: &volume::OpenResponse<'_>) {
         assert_eq!(answer.key.0, &self.key.borrow()[..]);
+        if self.header().generation() < self.lowest.get() {
+            if let Some(header) = answer.header {
+                Client::release(&self, header.raw());
+            }
+            return;
+        }
         let mut kept = false;
         if let Some(header) = answer.header {
             let [stored] = self.given(header.raw(), [answer.length]);
@@ -159,6 +167,7 @@ impl Disk {
         let next = answer.epoch.checked_add(1).unwrap();
         if answer.adopt || [answer.epoch, next].contains(&self.epoch.get()) {
             self.epoch.set(next);
+            self.lowest.set(self.header().generation());
             let advance = volume::AdvanceRequest::default().with_kept(kept);
             self.ask(&volume::Request::Advance(advance));
         }

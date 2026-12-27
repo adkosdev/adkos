@@ -952,25 +952,57 @@ fn a_reseal_revokes_every_older_copy_of_the_header() {
     assert_eq!(opens(&world, OTHER_PASSWORD), Ok(()));
 }
 
+/// Puts the header of a disk made before its seals needed a revocation index
+/// in place of the one `world` has.
+fn name_no_index(world: &World) {
+    let mut before = world.disk.header();
+    let mut profile = before.tpm_profile().unwrap();
+    (profile.revocation_index, profile.revocation_number) = (0, 0);
+    before.set_record(RecordKind::TpmProfile, 0, profile.encode().unwrap());
+    let key = world.disk.key();
+    world.disk.put(&before, &key);
+    world.disk.put(&before, &key);
+    world.chip.borrow_mut().revocations.clear();
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn sealing_an_older_header_again_spares_the_index_in_use() {
-    for reseals in [1, 2] {
+    for (reseals, named) in [(1, true), (2, true), (1, false), (2, false)] {
         let (world, recovery) = ready();
+        if !named {
+            name_no_index(&world);
+        }
         let older = world.disk.copies.borrow().clone();
         for _ in 0..reseals {
             reseal_after_a_lost_counter(&world, &recovery, PASSWORD, PASSWORD);
         }
         let used = revocation(&world);
         let current = world.disk.copies.replace(older);
-        world.disk.worn.set(true);
-        assert!(resealed(&world, &recovery).is_err());
+        assert_eq!(resealed(&world, &recovery).err(), Some(NO_STORAGE));
         assert_eq!(revocations(&world), HANDLES);
-        world.disk.worn.set(false);
         world.disk.copies.replace(current);
-        assert_eq!(opens(&world, PASSWORD), Ok(()));
+        assert_eq!(
+            opens(&world, PASSWORD).err(),
+            Some("tpm changed").filter(|_| !named)
+        );
         assert_eq!(revocations(&world), [used.0]);
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_reseal_that_fails_twice_leaves_the_old_seal_open() {
+    let (world, recovery) = ready();
+    index_at(&world, (4, 5));
+    world.fail("seal", "cut");
+    for _ in 0..3 {
+        assert_eq!(resealed(&world, &recovery).err(), Some("cut"));
+        assert_eq!(revocations(&world), HANDLES);
+    }
+    world.mend();
+    index_at(&world, (3, 5));
+    assert_eq!(opens(&world, PASSWORD), Ok(()));
 }
 
 #[test]
@@ -980,6 +1012,7 @@ fn two_seals_from_the_same_header_need_different_indexes() {
     let first = world.disk.copies.borrow().clone();
     reseal_after_a_lost_counter(&world, &recovery, PASSWORD, OTHER_PASSWORD);
     let second = world.disk.copies.replace(first);
+    world.disk.lowest.set(0);
     reseal_after_a_lost_counter(&world, &recovery, PASSWORD, PASSWORD);
     world.disk.copies.replace(second);
     assert_eq!(start(&mut world.boot(), OTHER_PASSWORD), Err("reseal"));
@@ -1012,12 +1045,7 @@ fn a_seal_without_its_index_is_made_again_with_the_recovery_code() {
     assert_eq!(revocation(&world).0, HANDLES[1]);
 
     let (world, recovery) = ready();
-    let mut before = world.disk.header();
-    let mut profile = before.tpm_profile().unwrap();
-    (profile.revocation_index, profile.revocation_number) = (0, 0);
-    before.set_record(RecordKind::TpmProfile, 0, profile.encode().unwrap());
-    let key = world.disk.key();
-    world.disk.put(&before, &key);
+    name_no_index(&world);
     assert!(resealed(&world, &recovery).is_ok());
     assert_ne!(revocation(&world).1, 0);
     assert_eq!(start(&mut world.boot(), PASSWORD), Ok(()));
