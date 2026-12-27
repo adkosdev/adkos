@@ -535,12 +535,17 @@ pub trait Wire<'a>: Sized {
 macro_rules! empty {
     ($name:ident) => {
         impl $crate::Wire<'_> for $name {
-            fn encode(&self, _encoder: &mut $crate::Encoder<'_>) -> Result<(), $crate::Error> {
-                Ok(())
+            fn encode(
+                &self,
+                _encoder: &mut $crate::Encoder<'_>,
+            ) -> ::core::result::Result<(), $crate::Error> {
+                ::core::result::Result::Ok(())
             }
 
-            fn decode(_decoder: &mut $crate::Decoder<'_>) -> Result<Self, $crate::Error> {
-                Ok(Self)
+            fn decode(
+                _decoder: &mut $crate::Decoder<'_>,
+            ) -> ::core::result::Result<Self, $crate::Error> {
+                ::core::result::Result::Ok(Self)
             }
         }
     };

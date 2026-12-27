@@ -1109,7 +1109,7 @@ const ROUND_TRIP: &str = "    macro_rules! round_trip {
 const LANE_TEST: &str = "
     #[test]
     fn only_the_calls_listed_travel_on_the_lane() {
-        for method in (0..=0xff).chain([wire::CONTROL]) {
+        for method in (0..=0xff).chain(LANE).chain([wire::CONTROL]) {
             assert_eq!(on_lane(method), LANE.contains(&method));
         }
     }
