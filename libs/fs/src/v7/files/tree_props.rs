@@ -96,7 +96,7 @@ fn check_whole(files: &mut Files<&mut Disk>) {
     let count = blocks.len();
     let blocks: BTreeSet<u64> = blocks.into_iter().collect();
     assert_eq!(blocks.len(), count, "a block is used twice");
-    for group in 0..BLOCKS / GROUP {
+    for group in 0..superblock.space.blocks().div_ceil(GROUP) {
         let mut bits = [0; BLOCK];
         files.volume.read(bitmap(group * GROUP), &mut bits).unwrap();
         for block in group * GROUP..(group + 1) * GROUP {
@@ -1300,5 +1300,113 @@ fn listing_none_gives_none_and_a_name_for_no_file_has_no_kind() {
         files.store(a.inode, &inode).unwrap();
         let listed = files.list(ROOT, 0, 9).unwrap();
         assert_eq!((listed[0].kind, listed[0].size), (None, 0));
+    }
+}
+
+#[test]
+fn a_directory_in_use_stays_and_never_goes_below_itself() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    files.create("d", Kind::Directory, 1).unwrap();
+    files.create("d/e", Kind::Directory, 1).unwrap();
+    assert_eq!(files.remove("d", 2), Err(Error::NotEmpty));
+    for below in ["d/x", "d/e/x"] {
+        assert_eq!(files.rename("d", below, 2), Err(Error::BadName));
+    }
+    assert!(files.lookup("d/e").is_ok());
+    files.rename("d/e", "e", 2).unwrap();
+    files.remove("d", 2).unwrap();
+}
+
+#[test]
+fn only_a_file_takes_the_place_of_a_file() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    for name in ["d", "e"] {
+        files.create(name, Kind::Directory, 1).unwrap();
+        files
+            .create_with(&format!("{name}-file"), &[1; 9], 1)
+            .unwrap();
+    }
+    for (from, to) in [("d", "e"), ("d", "e-file"), ("d-file", "e")] {
+        assert_eq!(files.rename(from, to, 2), Err(Error::Exists), "{from}");
+    }
+    let (moved, _) = files.lookup("d-file").unwrap();
+    files.rename("d-file", "e-file", 2).unwrap();
+    assert_eq!(files.lookup("e-file").unwrap().0, moved);
+    assert_eq!(files.lookup("d-file"), Err(Error::NotFound));
+    check_whole(&mut files);
+}
+
+#[test]
+fn extreme_a_write_ends_at_max_file() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let a = files.create("a", Kind::File, 1).unwrap();
+    assert_eq!(files.write(a, MAX_FILE - 1, &[3], 1), Ok(()));
+    assert_eq!(files.open(a).unwrap().size, MAX_FILE);
+    let refused = files.write(a, MAX_FILE - 1, &[3; 2], 1);
+    assert_eq!(refused, Err(Error::TooLarge));
+}
+
+#[test]
+fn the_attributes_of_a_guest_go_with_its_file() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let a = files.create_with("a", &[1; 10], 1).unwrap();
+    let run = files.allocate(0, 2).unwrap();
+    files.volume.write(run.first, &[[1; BLOCK]; 2]).unwrap();
+    let mut inode = files.open(a).unwrap();
+    inode.guest_attributes = (run.first, 5000);
+    files.store(a.inode, &inode).unwrap();
+    files.commit().unwrap();
+    files.remove("a", 2).unwrap();
+    check_whole(&mut files);
+}
+
+/// The blocks are set aside and not written, which is quick.
+#[test]
+fn a_file_too_large_for_one_commit_is_freed_in_several() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, 8 * GROUP);
+    let a = files.create("a", Kind::File, 1).unwrap();
+    let mut inode = files.open(a).unwrap();
+    let mut logical = 0;
+    while logical < 100_000 {
+        let run = files.allocate(0, 16_000).unwrap();
+        let aside = Extent {
+            logical,
+            physical: run.first,
+            len: run.len,
+            unwritten: true,
+        };
+        logical += u64::from(run.len);
+        files.add_extent(a, &mut inode, aside).unwrap();
+    }
+    files.store(a.inode, &inode).unwrap();
+    files.commit().unwrap();
+    files.remove("a", 2).unwrap();
+    assert!(!files.is_unfinished().unwrap());
+    assert_eq!(files.lost(), 0);
+    check_whole(&mut files);
+}
+
+#[test]
+fn extents_never_share_a_block_of_the_file() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let a = files.create("a", Kind::File, 1).unwrap();
+    let physical = files.allocate(0, 4).unwrap().first;
+    let aside = |logical| Extent {
+        logical,
+        physical,
+        len: 4,
+        unwritten: true,
+    };
+    let mut inode = files.open(a).unwrap();
+    files.add_extent(a, &mut inode, aside(10)).unwrap();
+    for logical in [8, 10, 12] {
+        let shared = files.add_extent(a, &mut inode, aside(logical));
+        assert_eq!(shared, Err(Error::Refused(Refused::Corrupt)), "{logical}");
     }
 }

@@ -3,6 +3,8 @@
 //! Attack: `fuzz fs_v7_files`,
 //! `libs/fs/src/v7/files/props.rs::a_file_map_is_what_was_put_in_it`
 
+use core::iter;
+
 use super::super::groups::{GROUP, bitmap, bitmap_place};
 use super::super::volume::{Device, Error};
 use super::super::{Block, Refused, copy, zeros};
@@ -28,16 +30,15 @@ impl<D: Device> Files<D> {
     /// [`Error::Full`] when no block is free.
     pub(super) fn allocate(&mut self, near: u64, wanted: u32) -> Result<Run, Error> {
         let blocks = self.volume.superblock()?.space.blocks();
-        let near = if near < blocks { near } else { 0 };
-        let first_group = near / GROUP;
-        let groups = (first_group..blocks.div_ceil(GROUP)).chain(0..=first_group);
-        let mut from = near % GROUP;
-        for group in groups {
+        let (first, from) = (near / GROUP, near % GROUP);
+        let all = 0..blocks.div_ceil(GROUP);
+        let others = (first.saturating_add(1)..all.end).chain(all);
+        let groups = others.map(|group| (group, 0));
+        for (group, from) in iter::once((first, from)).chain(groups) {
             let start = group.saturating_mul(GROUP);
             if let Some(run) = self.allocate_in(start, from, wanted)? {
                 return Ok(run);
             }
-            from = 0;
         }
         Err(Error::Full)
     }

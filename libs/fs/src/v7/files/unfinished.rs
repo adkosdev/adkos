@@ -134,7 +134,7 @@ impl<D: Device> Files<D> {
             if end <= kept {
                 break;
             }
-            if is_cut && self.volume.room()? < PART_SLOTS {
+            if is_cut && !(PART_SLOTS..).contains(&self.volume.room()?) {
                 return Ok(Freed::Part);
             }
             let start = last.logical.max(end.saturating_sub(u64::from(PART)));
