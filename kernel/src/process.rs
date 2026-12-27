@@ -107,7 +107,7 @@ const LEAST_TABLES: u64 = start_tables(1) + tables_for(1);
 const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 /// One past the highest call number.
-const CALLS: u64 = call::UNMAP + 1;
+const CALLS: u64 = call::NARROW + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -1019,12 +1019,7 @@ impl<L: Locks> System<L> {
         rights: Rights,
         expires: u64,
     ) -> Result<u64, Error> {
-        let (object, held) = self.check(call, handle, Rights::DUPLICATE, "duplicate")?;
-        if !held.contains(rights) {
-            let detail = format_args!("denied widening handle {handle}");
-            self.audit(call, "denied a handle", detail);
-            return Err(Error::AccessDenied);
-        }
+        let object = self.check_fewer(call, handle, Rights::DUPLICATE, rights, "duplicate")?;
         let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
         let slot = process
             .handles
@@ -1032,6 +1027,40 @@ impl<L: Locks> System<L> {
         self.expiry = self.expiry.min(expires);
         self.retain(object);
         Ok(slot)
+    }
+
+    fn narrow(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        rights: Rights,
+        expires: u64,
+    ) -> Result<u64, Error> {
+        self.check_fewer(call, handle, Rights::NONE, rights, "narrow")?;
+        let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
+        process
+            .handles
+            .with(|handles| handles.narrow(handle, rights, expires))?;
+        self.expiry = self.expiry.min(expires);
+        Ok(0)
+    }
+
+    /// The object of `handle`, if it has the right `needed` and all of `rights`.
+    fn check_fewer(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        needed: Rights,
+        rights: Rights,
+        operation: &str,
+    ) -> Result<Object, Error> {
+        let (object, held) = self.check(call, handle, needed, operation)?;
+        if held.contains(rights) {
+            return Ok(object);
+        }
+        let detail = format_args!("denied widening handle {handle}");
+        self.audit(call, "denied a handle", detail);
+        Err(Error::AccessDenied)
     }
 
     fn expire(&mut self, call: &mut Call<'_, impl UserAccess>, now: u64) {

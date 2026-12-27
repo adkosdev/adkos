@@ -184,6 +184,15 @@ pub fn duplicate_until(handle: u64, rights: u64, expires: u64) -> Result<u64, Er
     checked(call::DUPLICATE, [handle, rights, expires, 0])
 }
 
+/// Leaves `handle` with `rights` alone; see `call::NARROW`.
+pub fn narrow(handle: u64, rights: u64) -> Result<u64, Error> {
+    narrow_until(handle, rights, FOREVER)
+}
+
+pub fn narrow_until(handle: u64, rights: u64, expires: u64) -> Result<u64, Error> {
+    checked(call::NARROW, [handle, rights, expires, 0])
+}
+
 pub fn close(handle: u64) -> Result<u64, Error> {
     checked(call::CLOSE, [handle, 0, 0, 0])
 }

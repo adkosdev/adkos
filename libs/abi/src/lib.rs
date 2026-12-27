@@ -42,8 +42,9 @@ pub mod call {
     pub const SEND: u64 = 5;
     /// Takes the next message and returns its length in the low half of the
     /// result. The high half has the protocol rights (`rights::PROTOCOL`) of
-    /// the handle it was sent through, so a server knows what each message may
-    /// ask for even when several handles reach the same end.
+    /// the handle it was sent through, as they were then, so a server knows
+    /// what each message may ask for; they are zero from a process or a
+    /// pressure handle.
     pub const RECEIVE: u64 = 6;
     pub const YIELD: u64 = 7;
     /// Maps the object behind a handle; the fourth argument names the kind
@@ -84,6 +85,12 @@ pub mod call {
     /// address is `BadAddress`. Dropping `adkos::Shared` calls it.
     /// Numbers 28 and 29 are reserved (`docs/roadmap.md`).
     pub const UNMAP: u64 = 30;
+    /// Leaves a handle with the rights of the second argument, all of which it
+    /// must have, until the time of the third at the latest. It needs no
+    /// right, and works on what cannot be copied, such as the end of a
+    /// channel: a program narrows its end before it hands it on. What was
+    /// mapped or sent through the handle before stays as it was.
+    pub const NARROW: u64 = 31;
 
     /// How many of the four argument words call `number` reads. The rest are
     /// reserved and must be zero, or the call fails with `BadCall`, so a
@@ -95,7 +102,7 @@ pub mod call {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT => 0,
             EXIT | CLOSE | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
             DESCRIBE | ENTROPY | ALLOCATE | FREE => 2,
-            WRITE | DUPLICATE | PORT_IN | WAIT => 3,
+            WRITE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
             _ => 4,
         }
     }
@@ -148,7 +155,6 @@ pub mod queue {
 /// which mean the same on every object that has them; the high half belongs
 /// to the protocol spoken over a channel. The kernel keeps and narrows both
 /// alike, but never reads the high half: it only hands it to the receiver.
-/// No right over a process gives its memory or its threads.
 pub mod rights {
     /// `RECEIVE` returns a length and these rights in one word, which must
     /// not reach the error range.

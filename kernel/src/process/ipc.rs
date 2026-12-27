@@ -22,7 +22,7 @@ const WAIT_CHUNK: usize = 32;
 impl<L: Locks> System<L> {
     pub(super) fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
         let [first, second] = self.channel();
-        let rights = Rights::ALL.without(Rights::MAP);
+        let rights = Rights::READ.with(Rights::WRITE).with(Rights::TRANSFER);
         let Some(one) = self.grant(call.id, first, rights) else {
             self.retain(first);
             self.release(first);

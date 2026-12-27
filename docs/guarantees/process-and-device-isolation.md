@@ -20,10 +20,12 @@ Part of the [guarantees](../guarantees.md).
   and an expired handle is revoked:
   `kernel/src/process/proofs.rs::check_grants_only_held_rights`,
   `kernel/src/process/proofs.rs::duplicate_never_widens_rights_or_passes_the_limit`,
+  `kernel/src/process/proofs.rs::narrow_never_widens_rights_or_changes_the_object`,
   `kernel/src/process/proofs.rs::expire_removes_exactly_the_handles_past_their_deadline`,
   `kernel/src/process/tests.rs::duplicates_only_narrow_rights_and_denials_are_audited`,
   `kernel/src/process/tests.rs::a_handle_without_the_duplicate_right_is_not_copied`,
-  `kernel/src/process/tests.rs::each_message_brings_the_protocol_rights_of_the_handle_it_was_sent_through`,
+  `kernel/src/process/tests.rs::each_message_brings_the_protocol_rights_its_handle_had`,
+  `kernel/src/process/tests.rs::a_narrowed_handle_keeps_its_rights_when_it_moves_and_never_outlives_its_end`,
   `kernel/src/process/tests.rs::expired_handles_are_revoked_and_release_their_objects`,
   `kernel/src/process/tests.rs::duplicates_never_outlive_the_handle_they_come_from`.
 - A peer that reads slowly holds at most 16 of a sender's messages, so

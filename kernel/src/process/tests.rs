@@ -817,46 +817,75 @@ fn connected() -> (System, User) {
 }
 
 #[test]
-fn each_message_brings_the_protocol_rights_of_the_handle_it_was_sent_through() {
+fn each_message_brings_the_protocol_rights_its_handle_had() {
     const APPEND: u64 = 1 << 32;
     const RENAME: u64 = 1 << 63;
+    let (mut system, mut user) = connected();
+    user.memory.insert(0x2000, b"note".to_vec());
+    let both = rights::READ | rights::WRITE;
+    let wide = both | APPEND | RENAME;
+    let steps = [rights::PROTOCOL | both, wide, both | APPEND, both];
+    for rights in steps {
+        let narrow = [1, rights, FOREVER, 0];
+        assert_eq!(call(&mut system, &mut user, A, call::NARROW, narrow), 0);
+        let sent = [1, 0x2000, 4, NO_HANDLE];
+        assert_eq!(call(&mut system, &mut user, A, call::SEND, sent), 4);
+        let wider = [1, rights | rights::TRANSFER | APPEND << 1, FOREVER, 0];
+        assert_eq!(
+            call(&mut system, &mut user, A, call::NARROW, wider),
+            Error::AccessDenied.code()
+        );
+    }
+    let regain = [1, wide, FOREVER, 0];
+    assert_eq!(
+        call(&mut system, &mut user, A, call::NARROW, regain),
+        Error::AccessDenied.code()
+    );
+    for rights in steps {
+        let received = [0, 0x5000, 64, 0x6000];
+        let result = submit(&mut system, &mut user, B, call::RECEIVE, received);
+        assert_eq!(result, Outcome::Return(rights & rights::PROTOCOL | 4));
+    }
+}
+
+#[test]
+fn a_narrowed_handle_keeps_its_rights_when_it_moves_and_never_outlives_its_end() {
+    const APPEND: u64 = 1 << 32;
     let (mut system, mut user) = connected();
     let pair = call(&mut system, &mut user, A, call::CHANNEL, [0; 4]);
     let (near, far) = (pair & 0xffff_ffff, pair >> 32);
     user.memory.insert(0x2000, b"note".to_vec());
-    let copy = |system: &mut System, user: &mut User, handle, rights| {
-        call(
-            system,
-            user,
-            A,
-            call::DUPLICATE,
-            [handle, rights, FOREVER, 0],
-        )
-    };
-    let writer = rights::WRITE | rights::DUPLICATE;
-    let narrow = copy(&mut system, &mut user, near, writer | APPEND);
-    let bare = copy(&mut system, &mut user, narrow, writer);
-    for wider in [APPEND | RENAME, rights::PROTOCOL] {
+    let rights = rights::WRITE | rights::TRANSFER | APPEND;
+    for (expires, until) in [(100, 100), (FOREVER, 100)] {
+        let narrow = [near, rights, expires, 0];
+        assert_eq!(call(&mut system, &mut user, A, call::NARROW, narrow), 0);
+        let entry = system.processes[A]
+            .handles
+            .with(|handles| handles.entry(near));
         assert_eq!(
-            copy(&mut system, &mut user, narrow, writer | wider),
-            Error::AccessDenied.code()
+            entry.map(|(_, rights, end)| (rights.0, end)),
+            Some((rights, until))
         );
     }
-    let cases = [
-        (near, rights::PROTOCOL),
-        (narrow, APPEND),
-        (bare, 0),
-        (narrow, APPEND),
-    ];
-    for (handle, _) in cases {
-        let sent = [handle, 0x2000, 4, NO_HANDLE];
-        assert_eq!(call(&mut system, &mut user, A, call::SEND, sent), 4);
-    }
+    let sent = [1, 0x2000, 4, near];
+    assert_eq!(call(&mut system, &mut user, A, call::SEND, sent), 4);
+    let received = [0, 0x5000, 64, 0x6000];
+    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, received), 4);
+    let [moved] = words(&user, 0x6000);
+    let sent = [moved, 0x2000, 4, NO_HANDLE];
+    assert_eq!(call(&mut system, &mut user, B, call::SEND, sent), 4);
     let received = [far, 0x5000, 64, 0x6000];
-    for (_, rights) in cases {
-        let result = submit(&mut system, &mut user, A, call::RECEIVE, received);
-        assert_eq!(result, Outcome::Return(rights | 4));
-    }
+    let result = submit(&mut system, &mut user, A, call::RECEIVE, received);
+    assert_eq!(result, Outcome::Return(APPEND | 4));
+    user.now = 100;
+    assert_eq!(
+        call(&mut system, &mut user, B, call::SEND, sent),
+        Error::BadHandle.code()
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::RECEIVE, received),
+        Error::PeerClosed.code()
+    );
 }
 
 #[test]
