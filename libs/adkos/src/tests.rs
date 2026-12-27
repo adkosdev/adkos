@@ -2,7 +2,7 @@ extern crate std;
 
 use adkos_bytes::le;
 
-use super::{Dma, Framebuffer, Global, Patience, RUN, Registers, Shared, Text};
+use super::{Dma, Error, Framebuffer, Global, Patience, RUN, Registers, Shared, Text};
 use core::alloc::{GlobalAlloc, Layout};
 use core::fmt::Write;
 use core::ptr::NonNull;
@@ -58,6 +58,25 @@ fn dma_stores_a_16_bit_value_only_where_it_is_aligned() {
     }
     assert_eq!(dma.read(0), Some([0; 4]));
     assert_eq!(dma.read(4094), Some([0, 1]));
+}
+
+#[test]
+fn dma_changes_hands_only_inside_its_pages() {
+    let mut memory = page();
+    let mut dma = Dma {
+        base: memory.0.as_mut_ptr(),
+        len: 4096,
+        physical: 0,
+    };
+    for inside in [0..0, 0..4096, 1..2, 4095..4096, 4096..4096] {
+        assert_eq!(dma.hand_over(inside.clone()), Ok(()));
+        assert_eq!(dma.take_back(inside), Ok(()));
+    }
+    #[expect(clippy::reversed_empty_ranges, reason = "a caller may compute one")]
+    for outside in [0..4097, 4097..4097, 4096..usize::MAX, 2..1] {
+        assert_eq!(dma.hand_over(outside.clone()), Err(Error::BadAddress));
+        assert_eq!(dma.take_back(outside), Err(Error::BadAddress));
+    }
 }
 
 #[test]

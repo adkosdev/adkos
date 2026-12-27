@@ -20,6 +20,7 @@ pub mod socket;
 mod waiting;
 
 use alloc::vec::Vec;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 #[cfg(target_os = "none")]
@@ -525,6 +526,32 @@ impl Dma {
         (offset <= self.len)
             .then(|| self.physical.checked_add(offset as u64))
             .flatten()
+            .ok_or(Error::BadAddress)
+    }
+
+    /// Hands `bytes` to the device: it sees what the driver wrote there
+    /// before it sees any later write, such as the index or the doorbell
+    /// that makes it look. The driver leaves them alone until it takes them
+    /// back. `BadAddress`, and nothing handed over, when they pass the end.
+    pub fn hand_over(&mut self, bytes: Range<usize>) -> Result<(), Error> {
+        self.check(&bytes)?;
+        arch::hand_to_device();
+        Ok(())
+    }
+
+    /// Takes `bytes` back from the device once it said it is done with them:
+    /// the driver then reads what the device wrote there before it said so.
+    /// Also taken before each look at a status in memory. `BadAddress` when
+    /// they pass the end.
+    pub fn take_back(&mut self, bytes: Range<usize>) -> Result<(), Error> {
+        self.check(&bytes)?;
+        arch::take_from_device();
+        Ok(())
+    }
+
+    fn check(&self, bytes: &Range<usize>) -> Result<(), Error> {
+        (bytes.start <= bytes.end && bytes.end <= self.len)
+            .then_some(())
             .ok_or(Error::BadAddress)
     }
 

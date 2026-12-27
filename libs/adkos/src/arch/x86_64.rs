@@ -19,6 +19,21 @@ pub fn barrier() {
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
 }
 
+/// Makes every write before it reach the device before any later one, a
+/// doorbell included. DMA is cache coherent on `x86_64` and stores leave
+/// the CPU in order, also to device registers, so only the compiler has to
+/// keep them so.
+pub(crate) fn hand_to_device() {
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+}
+
+/// Makes every read after it happen after the ones before it, of which one
+/// said that the device is done. Loads happen in order on `x86_64`, so only
+/// the compiler has to keep them so.
+pub(crate) fn take_from_device() {
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+}
+
 /// Enters the kernel with system call `number` and its four arguments.
 pub(crate) fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
     let result;
