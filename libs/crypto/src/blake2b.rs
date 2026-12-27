@@ -27,8 +27,9 @@ pub fn blake2b(out: &mut [u8], parts: &[&[u8]]) {
 }
 
 /// Writes the 32-byte `BLAKE2b` digest of the joined `parts` under `key`
-/// into `out`. The library frees its copy of the key without wiping it, so
-/// `key` must not be a secret.
+/// into `out`. The library frees its copy of the key without wiping it, so a
+/// secret `key` may stay in the memory of the process: use one only where the
+/// process holds it anyway for as long as it lives.
 pub fn blake2b_keyed(out: &mut [u8; 32], key: &[u8; 32], parts: &[&[u8]]) {
     if let Err(error) = keyed_digest(out, key, parts) {
         refuse(&error);

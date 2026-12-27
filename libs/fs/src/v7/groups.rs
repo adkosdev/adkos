@@ -4,9 +4,11 @@
 //!
 //! Attack: `fuzz fs_v7_structures`
 
+use alloc::boxed::Box;
+
 use core::ops::Range;
 
-use super::TAG;
+use super::{BLOCK, Block, TAG, zeros};
 
 /// The tags a tree node holds.
 pub const ARITY: u64 = 128;
@@ -32,12 +34,12 @@ const LEVEL_BITS: u32 = ARITY.ilog2();
 
 const MIN_JOURNAL: u64 = 145;
 const MAX_JOURNAL: u64 = 2048;
-const MIN_SLOTS: u32 = 128;
+pub(super) const MIN_SLOTS: u32 = 128;
 /// The most blocks of a block transaction.
 pub const MAX_SLOTS: u32 = 496;
 const MIN_LOG: u32 = 16;
 
-const _: () = assert!(ARITY * TAG as u64 == super::BLOCK as u64);
+const _: () = assert!(ARITY * TAG as u64 == BLOCK as u64);
 const _: () = assert!(JOURNAL + MAX_JOURNAL < GROUP);
 const _: () = assert!(JOURNAL + MIN_JOURNAL < MIN_BLOCKS);
 const _: () = assert!(MAX_BLOCKS <= 1 << (LEVEL_BITS * MAX_LEVELS));
@@ -106,6 +108,35 @@ pub const fn bitmap_place(block: u64) -> (usize, u8) {
     ((place / 8) as usize, 1 << (place % 8))
 }
 
+/// Marks `block` in use in its bitmap.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a group has as many blocks as half a bitmap has bits"
+)]
+pub fn mark_used(bitmap: &mut Block, block: u64) {
+    let (byte, bit) = bitmap_place(block);
+    bitmap[byte] |= bit;
+}
+
+/// The tag that leads to `block` in a `node` of `level`.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`tag_place` is below ARITY, the tags of a node"
+)]
+#[must_use]
+pub fn tag_of(node: &Block, level: u32, block: u64) -> [u8; TAG] {
+    node.as_chunks().0[tag_place(level, block)]
+}
+
+/// Puts `tag` where [`tag_of`] finds it.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`tag_place` is below ARITY, the tags of a node"
+)]
+pub fn set_tag(node: &mut Block, level: u32, block: u64, tag: [u8; TAG]) {
+    node.as_chunks_mut().0[tag_place(level, block)] = tag;
+}
+
 /// The first block of the group of `block`.
 const fn group_of(block: u64) -> u64 {
     block.saturating_sub(block % GROUP)
@@ -136,6 +167,19 @@ impl Space {
     #[must_use]
     pub const fn journal(self) -> Journal {
         self.journal
+    }
+
+    /// The bitmap of the group of `block` while nothing in it was ever used.
+    #[must_use]
+    pub fn new_bitmap(self, block: u64) -> Box<Block> {
+        let first = group_of(block);
+        let mut bitmap = zeros();
+        for number in first..first.saturating_add(GROUP) {
+            if !self.holds_data(number, 1) {
+                mark_used(&mut bitmap, number);
+            }
+        }
+        bitmap
     }
 
     /// Whether `len` blocks from `first` may hold data: inside the volume, in
