@@ -434,8 +434,9 @@ pub trait DeviceIsolation {
 
     /// Lets `source` read and write `frames`, each 4 KiB, as pages in a row
     /// from device address `address`, replacing what those addresses
-    /// translated to. Refused if `source` has no domain, if any address is not page-aligned, or if the range leaves the unit's address width
-    /// or the frames a page entry can name. Refused for want of memory, any
+    /// translated to. Refused if `source` has no domain, if any address is
+    /// not page-aligned, or if the range leaves the unit's address width or
+    /// a frame is past those a page entry can name. Refused for want of memory, any
     /// page of the range may translate to its old frame or its new one until
     /// [`DeviceIsolation::clear`] returns `Ok`, so neither may be reused.
     fn map(

@@ -282,7 +282,8 @@ pub trait UserAccess {
     /// Maps `pages` new zeroed frames as one buffer for the caller and, if
     /// any, its `device`, and answers its address and the one the device
     /// uses, which is the physical one only where no IOMMU domain holds the
-    /// device's DMA back. Fails with whether the caller holds the frames all the same.
+    /// device's DMA back. Fails with whether the caller holds the frames all
+    /// the same.
     fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool>;
     /// Maps `pages` zeroed pages at `place`, if it is free, or at a random
     /// place, and answers their address.

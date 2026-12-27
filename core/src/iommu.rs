@@ -526,10 +526,11 @@ pub fn choose_addresses(memory: &[MemoryRegion]) {
 
 /// Maps `frames` in a row for `pci` and returns the address the device uses
 /// for the first: one of its domain, which says nothing of where they lie, or
-/// its physical address if it is not `confined`, as [`unconfined`] says when
-/// the frames are taken, which must then lie in a row in memory. A device that
-/// gets no DMA is given an address all the same. `None` if they could not all
-/// be mapped, when the device may still reach some.
+/// its physical address if the device is not `confined`. That is the opposite
+/// of what [`unconfined`] said when the frames were taken; if false, they must
+/// lie in a row in memory. A device that gets no DMA is given an address all
+/// the same. `None` if they could not all be mapped, when the device may
+/// still reach some.
 pub fn map(pci: &Pci, frames: &[u64], confined: bool) -> Option<u64> {
     let State {
         units,
