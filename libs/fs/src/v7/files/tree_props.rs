@@ -363,13 +363,15 @@ struct Cut {
     again: usize,
 }
 
-fn keeps_whole_operations(operations: &[Operation], count: u32, cut: &Cut) {
+/// Says whether the power went in a discard.
+fn keeps_whole_operations(operations: &[Operation], count: u32, cut: &Cut) -> bool {
     let mut disk = Disk::default();
     let mut model = scattered(&mut disk, count);
     let mut files = mount(&mut disk);
     files.volume.device().left = Some(cut.left);
     let mut under_way = model.clone();
     let mut last = None;
+    let mut is_in_discard = false;
     for operation in operations {
         let (answer, after) = expected(&model, operation);
         under_way = after;
@@ -380,10 +382,12 @@ fn keeps_whole_operations(operations: &[Operation], count: u32, cut: &Cut) {
         }
         assert_eq!(done, answer, "{operation:?}");
         model = under_way.clone();
-        match files.discard_some() {
-            Err(Error::Device) => break,
-            done => drop(done.unwrap()),
+        let discarded = files.discard_some();
+        if discarded == Err(Error::Device) {
+            is_in_discard = true;
+            break;
         }
+        discarded.unwrap();
     }
     drop(files);
     disk.lands = cut.lands;
@@ -399,6 +403,7 @@ fn keeps_whole_operations(operations: &[Operation], count: u32, cut: &Cut) {
     let is_part = matches!(last, Some(Operation::Write(path, ..))
         if is_written_in_part(&found, &model, &under_way, path));
     assert!(found == model || found == under_way || is_part);
+    is_in_discard
 }
 
 proptest! {
@@ -441,15 +446,17 @@ proptest! {
 #[test]
 fn a_power_cut_in_a_discard_keeps_whole_operations() {
     let operations = [Operation::Replace("/a".into(), 1_114_113, 1)];
-    for left in 350..360 {
+    let mut cuts_in_discard = 0;
+    for left in 350..400 {
         let cut = Cut {
             left,
             lands: 0,
             torn: 0,
             again: 0,
         };
-        keeps_whole_operations(&operations, 128, &cut);
+        cuts_in_discard += usize::from(keeps_whole_operations(&operations, 128, &cut));
     }
+    assert!(cuts_in_discard > 0);
 }
 
 #[test]
