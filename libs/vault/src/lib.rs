@@ -3,16 +3,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-#[expect(
-    unused_imports,
-    reason = "`vec!` is for cargo-mutants, which replaces a body that returns a `Vec` with one"
-)]
 #[macro_use]
 extern crate alloc;
 
 pub mod account;
 pub mod attempts;
 pub mod disk_secret;
+pub mod file_key;
 pub mod header;
 pub mod items;
 pub mod keyring;
