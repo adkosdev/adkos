@@ -356,7 +356,7 @@ impl<L: Locks> System<L> {
             .ok()
             .filter(|&most| most <= MAX_MESSAGE_HANDLES)
             .ok_or(Error::BadCall)?;
-        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::READ, "limit")?
+        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::READ, "admit")?
         else {
             return Err(Error::WrongObject);
         };

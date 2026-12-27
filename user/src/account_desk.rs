@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use adkos_crypto::{Cost, Secret};
-use adkos_protocols::account::Request;
+use adkos_protocols::account::{MESSAGE_HANDLES, Request};
 use adkos_vault::account::manage::{Accounts, Homes, Owner, owner_may_remove};
 use adkos_vault::account::{self as records, Attempt, NO_MEMORY, Record, valid};
 use adkos_vault::attempts::Attempts;
@@ -19,7 +19,7 @@ use adkos_vault::{AFTER_FIRST_UNLOCK, FILE_RANDOM, Key, UNLOCKED};
 
 use crate::account;
 use crate::account_answers::Answer;
-use crate::protocol::Session;
+use crate::protocol::{self, Session};
 
 type Failure = &'static str;
 
@@ -336,6 +336,7 @@ impl<F: Files, S: System> Desk<F, S> {
             return Err(failure);
         }
         let (channel, far) = ends;
+        protocol::limit(channel, MESSAGE_HANDLES);
         self.sessions.push(UserSession {
             channel,
             name: String::from(name),

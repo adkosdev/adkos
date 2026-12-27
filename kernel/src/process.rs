@@ -109,7 +109,7 @@ const LEAST_TABLES: u64 = start_tables(1) + tables_for(1);
 const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 /// One past the highest call number.
-const CALLS: u64 = call::LIMIT + 1;
+const CALLS: u64 = call::ADMIT + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the

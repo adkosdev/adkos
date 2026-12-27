@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 
 use adkos_crypto::Secret;
-use adkos_protocols::account::Request;
+use adkos_protocols::account::{MESSAGE_HANDLES, Request};
 use zeroize::Zeroize;
 
 use super::{Failure, Machine, Storage, VolumeDesk};
@@ -40,6 +40,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// used, where keys were moved and hashed. All that a request makes `users`
     /// wait for is bounded together, however many answers it takes.
     pub fn serve(&mut self, channels: &impl Channels, shell: u64) {
+        protocol::limit(shell, MESSAGE_HANDLES);
         let mut buffer = Secret::new([0; MAX_MESSAGE]);
         let mut wire = protocol::Session::default();
         loop {

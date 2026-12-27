@@ -457,7 +457,7 @@ fn a_receiver_that_takes_fewer_handles_never_sees_more() {
     assert_eq!(system.grant(B, server, both), Some(1));
     let other = system.grant(A, client, both).unwrap();
     let limit = |system: &mut System, user: &mut User, id, handle, most| {
-        call(system, user, id, call::LIMIT, [handle, most, 0, 0])
+        call(system, user, id, call::ADMIT, [handle, most, 0, 0])
     };
     for most in [1, 0] {
         assert_eq!(limit(&mut system, &mut user, B, 0, most), 0);
@@ -506,12 +506,12 @@ fn only_who_receives_sets_a_limit_and_for_its_own_end_alone() {
         (console + 1, 0, Error::BadHandle),
     ] {
         assert_eq!(
-            call(&mut system, &mut user, B, call::LIMIT, [handle, most, 0, 0]),
+            call(&mut system, &mut user, B, call::ADMIT, [handle, most, 0, 0]),
             refused.code()
         );
     }
     assert_eq!(
-        call(&mut system, &mut user, B, call::LIMIT, [0, 0, 0, 0]),
+        call(&mut system, &mut user, B, call::ADMIT, [0, 0, 0, 0]),
         0
     );
     let list = consoles(&mut system, B, 1);
@@ -524,7 +524,7 @@ fn only_who_receives_sets_a_limit_and_for_its_own_end_alone() {
 fn a_limit_acts_on_what_is_sent_after_it() {
     let (mut system, mut user) = connected();
     let limit = |system: &mut System, user: &mut User, most| {
-        call(system, user, B, call::LIMIT, [0, most, 0, 0])
+        call(system, user, B, call::ADMIT, [0, most, 0, 0])
     };
     let early = consoles(&mut system, A, 2);
     assert_eq!(send_listed(&mut system, &mut user, A, (1, 4), &early), 4);

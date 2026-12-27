@@ -120,7 +120,7 @@ pub mod call {
     /// `SEND` with more fails with `AccessDenied` and keeps them all. It needs
     /// the read right, so only who receives decides, stays when the end
     /// changes hands, and leaves what was sent before as it was.
-    pub const LIMIT: u64 = 33;
+    pub const ADMIT: u64 = 33;
 
     /// How many of the four argument words call `number` reads. The rest are
     /// reserved and must be zero, or the call fails with `BadCall`, so a
@@ -131,7 +131,7 @@ pub mod call {
         match number {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT => 0,
             EXIT | CLOSE | DISCARD | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
-            DESCRIBE | LIMIT | ENTROPY | ALLOCATE | FREE => 2,
+            DESCRIBE | ADMIT | ENTROPY | ALLOCATE | FREE => 2,
             WRITE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
             _ => 4,
         }

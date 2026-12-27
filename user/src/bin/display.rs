@@ -11,7 +11,7 @@ use adkos_console::{
     BACKGROUND, CURSOR, Cell, Grid, HEIGHT, LEVELS, MARGIN, MAX_COLUMNS, MAX_ROWS, PALETTE, Screen,
     Shades, WIDTH, glyph, glyph_row, mix,
 };
-use adkos_user::screen::{Request, SINCE, TextRequest};
+use adkos_user::screen::{MESSAGE_HANDLES, Request, SINCE, TextRequest};
 use adkos_user::{Framebuffer, MAX_MESSAGE, Text, clock, display, driver, protocol, write};
 use zeroize::Zeroize;
 
@@ -137,7 +137,7 @@ fn main(argument: u64) -> u64 {
     if write(CONSOLE, line.as_bytes()).is_err() {
         return 3;
     }
-    protocol::limit(TEXT, screen::MESSAGE_HANDLES);
+    protocol::limit(TEXT, MESSAGE_HANDLES);
     let mut buffer = [0; MAX_MESSAGE];
     loop {
         let Ok((header, body, handle)) = protocol::wait_message(TEXT, &mut buffer) else {

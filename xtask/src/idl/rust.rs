@@ -159,7 +159,7 @@ impl Writer<'_> {
         );
         let _ = writeln!(
             self.out,
-            "\nuse adkos_wire as wire;\n\n/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.\n#[derive(Debug)]\npub enum Endpoint {{}}\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};\n/// The first API level with this protocol.\npub const SINCE: u32 = {};\n/// The most handles a message of this protocol brings, for `call::LIMIT`.\npub const MESSAGE_HANDLES: usize = {};\n",
+            "\nuse adkos_wire as wire;\n\n/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.\n#[derive(Debug)]\npub enum Endpoint {{}}\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};\n/// The first API level with this protocol.\npub const SINCE: u32 = {};\n/// The most handles a message of this protocol brings, for `call::ADMIT`.\npub const MESSAGE_HANDLES: usize = {};\n",
             literal(protocol.id),
             protocol.since,
             self.message_handles()

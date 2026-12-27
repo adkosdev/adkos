@@ -169,7 +169,7 @@ fn the_checker_refuses_more_handles_than_a_message_carries() {
     assert!(compile(&fits, "t.adl", false, KNOWN).is_ok());
 }
 
-/// The constant a server gives `call::LIMIT` counts replies, events, nested
+/// The constant a server gives `call::ADMIT` counts replies, events, nested
 /// types and the memory that opens a lane.
 #[test]
 fn a_module_says_the_most_handles_a_message_brings() {
