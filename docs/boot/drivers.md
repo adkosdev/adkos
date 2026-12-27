@@ -385,9 +385,12 @@ claim it as a BAR.
 - **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
   contiguous frames, clears them, maps them writable and never executable at
   a random address, and returns the address the device uses for them too:
-  one of the device's own domain, below 4 GiB on any machine with memory
-  there, that says nothing of where the frames lie and is given to no other
-  buffer of that device until reboot. Only where no IOMMU holds the device
+  one of the device's own domain, below 4 GiB on a machine with 64 MiB of
+  memory in a row there, that says nothing of where the frames lie and is
+  given to no other buffer of that device until reboot. `map` fails with
+  `NoMemory` once a device has had as many addresses as the machine's longest
+  range of memory there holds,
+  which stops no other device. Only where no IOMMU holds the device
   back (`no-iommu` or test mode) is it their physical address. They are freed
   with the process.
 - **Driver.** `block` sets up one virtqueue and sends each request as one

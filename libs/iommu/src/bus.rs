@@ -13,6 +13,9 @@ use crate::PAGE;
 const FIRST: u64 = 0x10_0000;
 /// One past what a device that takes 32-bit addresses reaches.
 const LOW_END: u64 = 1 << 32;
+/// The least memory below [`LOW_END`] worth giving up what lies above: far
+/// more than the drivers of the base take until reboot.
+const LOW_LEAST: u64 = 64 << 20;
 
 /// The bus addresses of every domain. Each domain counts up through the same
 /// range and never gives an address twice, so what a device still writes for
@@ -35,11 +38,12 @@ impl BusAddresses {
     }
 
     /// Takes the addresses of the longest range of `memory` below 4 GiB, or
-    /// of the longest anywhere when none lies there. A bridge never routes
+    /// of the longest anywhere when less than 64 MiB lies there. A bridge never routes
     /// the address of memory to another device's registers, so DMA at these
     /// always reaches the IOMMU.
     pub fn choose(&mut self, memory: impl Iterator<Item = Range<u64>> + Clone) {
         self.range = longest(memory.clone(), LOW_END)
+            .filter(|low| low.end.saturating_sub(low.start) >= LOW_LEAST)
             .or_else(|| longest(memory, u64::MAX))
             .unwrap_or_default();
     }
@@ -87,6 +91,10 @@ mod tests {
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;
 
+    const fn once(range: Range<u64>) -> [Range<u64>; 1] {
+        [range]
+    }
+
     fn chosen(memory: &[Range<u64>]) -> BusAddresses {
         let mut addresses = BusAddresses::new();
         addresses.choose(memory.iter().cloned());
@@ -95,22 +103,24 @@ mod tests {
 
     #[test]
     fn addresses_come_from_the_longest_memory_below_4_gib() {
-        let memory = [0..2 * MIB, 16 * MIB..64 * MIB, 3 * GIB..3 * GIB + MIB];
-        assert_eq!(chosen(&memory).range, 16 * MIB..64 * MIB);
+        let memory = [0..2 * MIB, 16 * MIB..80 * MIB, 8 * GIB..32 * GIB];
+        assert_eq!(chosen(&memory).range, 16 * MIB..80 * MIB);
         let across = [MIB..GIB, 2 * GIB..8 * GIB];
         assert_eq!(chosen(&across).range, 2 * GIB..4 * GIB);
     }
 
     #[test]
-    fn a_machine_with_no_memory_below_4_gib_uses_what_it_has() {
+    fn a_machine_with_little_or_no_memory_below_4_gib_uses_the_longest_it_has() {
+        let little = [16 * MIB..80 * MIB - PAGE, 8 * GIB..32 * GIB];
+        assert_eq!(chosen(&little).range, 8 * GIB..32 * GIB);
         let memory = [0..MIB, 8 * GIB..9 * GIB, 16 * GIB..32 * GIB];
         assert_eq!(chosen(&memory).range, 16 * GIB..32 * GIB);
     }
 
     #[test]
     fn the_first_mib_is_never_given() {
-        assert_eq!(chosen(&[0..2 * MIB]).take(1, 1), Some(MIB));
-        assert_eq!(chosen(&[0..MIB]).take(1, 1), None);
+        assert_eq!(chosen(&once(0..2 * MIB)).take(1, 1), Some(MIB));
+        assert_eq!(chosen(&once(0..MIB)).take(1, 1), None);
     }
 
     #[test]
@@ -120,7 +130,7 @@ mod tests {
 
     #[test]
     fn a_device_never_gets_an_address_twice_and_devices_count_apart() {
-        let mut addresses = chosen(&[MIB..GIB]);
+        let mut addresses = chosen(&once(MIB..GIB));
         assert_eq!(addresses.take(1, 1), Some(MIB));
         assert_eq!(addresses.take(1, 1), Some(MIB + PAGE));
         assert_eq!(addresses.take(2, 1), Some(MIB));
@@ -130,7 +140,7 @@ mod tests {
 
     #[test]
     fn addresses_are_aligned_to_their_size_rounded_up() {
-        let mut addresses = chosen(&[MIB + PAGE..GIB]);
+        let mut addresses = chosen(&once(MIB + PAGE..GIB));
         assert_eq!(addresses.take(1, 1), Some(MIB + PAGE));
         assert_eq!(addresses.take(1, 3), Some(MIB + 4 * PAGE));
         assert_eq!(addresses.take(1, 16), Some(MIB + 16 * PAGE));
@@ -138,7 +148,7 @@ mod tests {
 
     #[test]
     fn a_range_is_given_to_its_last_page_and_a_refusal_takes_nothing() {
-        let mut addresses = chosen(&[MIB..MIB + 4 * PAGE]);
+        let mut addresses = chosen(&once(MIB..MIB + 4 * PAGE));
         for pages in [5, 40, 1 << 52, u64::MAX] {
             assert_eq!(addresses.take(1, pages), None, "{pages} pages");
         }

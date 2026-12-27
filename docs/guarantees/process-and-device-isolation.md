@@ -143,6 +143,7 @@ Part of the [guarantees](../guarantees.md).
   of its memory: it gets bus addresses of the device's own domain, which are
   addresses of memory, so that no bridge takes them for another device's
   registers:
+  `scenario keeps_late_dma_out_of_new_memory_behind_an_iommu`,
   `libs/iommu/src/bus.rs::addresses_come_from_the_longest_memory_below_4_gib`,
   `libs/iommu/src/bus.rs::the_first_mib_is_never_given`.
 - A frame a program gives back, or leaves when it ends, is wiped before it is
