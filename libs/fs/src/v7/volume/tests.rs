@@ -144,7 +144,7 @@ pub(super) fn identity(available: u64) -> Identity {
     }
 }
 
-const NEW: New = New {
+pub(super) const NEW: New = New {
     name_key: [4; 16],
     epoch: 5,
     header_generation: 6,

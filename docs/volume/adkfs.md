@@ -93,7 +93,7 @@ Block 0, encrypted like any other:
   memory at each commit. Those are already on the disk; the reserved bytes are
   for what the TPM asks to be stored beside them. Until then, whoever cuts the
   end of the logical log or puts back a commit of the same boot goes
-  unnoticed, as with format 6.
+  unnoticed.
 
 ## Feature flags
 

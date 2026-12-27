@@ -150,7 +150,7 @@ fn formats() -> Vec<(&'static str, Answer)> {
     let release = || pending("COB-4", "fuzz the boot handoff and the release index");
     let vault = || attacked(&["fuzz volume_header"]);
     vec![
-        ("adkfs", attacked(&["fuzz fs_image"])),
+        ("adkfs", attacked(&["fuzz fs_v7_structures", "fuzz fs_v7_volume"])),
         ("GPT", attacked(&["fuzz gpt_table"])),
         ("adkos-crypt5", vault()),
         ("adkos-keys-2", release()),
@@ -216,7 +216,6 @@ const STARTING_PENDING: &[&str] = &[
     "libs/crypto/src/lib.rs",
     "libs/crypto/src/p256.rs",
     "libs/crypto/src/sha256.rs",
-    "libs/fs/src/seal.rs",
     "libs/gpt/src/installed.rs",
     "libs/iommu/src/amd.rs",
     "libs/iommu/src/amd/format.rs",
