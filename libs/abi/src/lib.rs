@@ -179,7 +179,9 @@ pub mod rights {
     pub const DUPLICATE: u64 = 4;
     pub const TRANSFER: u64 = 8;
     pub const MAP: u64 = 16;
-    /// Every right of the kernel's half.
+    /// Every right of the kernel's half that a call gives without being asked
+    /// for it by name. It never grows: a right added later comes only from a
+    /// new call or option, so no program gains a power it does not know.
     pub const ALL: u64 = 31;
     /// The half each protocol gives its own meaning. A channel's first
     /// handles have all of it.
