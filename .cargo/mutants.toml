@@ -132,6 +132,9 @@ exclude_re = [
     "^libs/hid/src/xhci\\.rs:\\d+:\\d+: replace \\| with \\^ in Place::below$",
     # hid: the high scratchpad bits sit above the low ones, never on them.
     "^libs/hid/src/xhci/capabilities\\.rs:\\d+:\\d+: replace \\| with \\^ in scratchpad_pages$",
+    # iommu: the flag of a large page lies below the address of its frame, which
+    # carries no other bit there.
+    "^libs/iommu/src/entry\\.rs:\\d+:26: replace \\| with \\^ in PageEntry::page$",
     # disk: the low and high bits of FLBAS's format index share no bit, so
     # joining them with | or ^ gives the same index.
     "^libs/disk/src/nvme\\.rs:\\d+:\\d+: replace \\| with \\^ in namespace_sectors$",
