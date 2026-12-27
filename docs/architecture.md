@@ -394,9 +394,7 @@ after, and the simple path stays as the reference it must match.
    instruction when it exists and always keeps a generic path, and CI tests
    both. The kernel uses no SIMD. In order: `rep movsb`/`stosb` (ERMS) to
    copy and clear memory in the kernel (page cache, IPC copies, cleared
-   pages); CRC32C in hardware (SSE4.2, ARMv8 CRC32) for `adkfs` and its
-   journal, with a table as the fallback, replacing today's CRC32 and so
-   changing the on-disk format; accelerated cryptography (AES-NI or ARMv8 Crypto, SHA,
+   pages); accelerated cryptography (AES-NI or ARMv8 Crypto, SHA,
    AVX2 for ML-DSA, and for Argon2 once `argon2` can detect it without an
    operating system) in user-space services, always in constant
    time; bit operations (`trailing_zeros`) in the frame allocator and bitmaps;

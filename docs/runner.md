@@ -40,7 +40,7 @@ to a disk time out.
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch, or in the queue against the entry ahead | a few minutes |
 | `ci-full` | every pull request (boot scenarios, short fuzzing, mutants of the changed lines, the two scenarios with little memory under KASAN, and Miri and the big-endian run over the packages its changes reach), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over twelve runners (six on a pull request), each with an equal part of the test time | 5 to 30 min on a pull request, by the packages it reaches; ~25 min in the queue |
-| `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
+| `nightly` | every night at 03:17 UTC                 | the stages of `cargo xtask nightly` over six runners | ~1 h 30 min, set by the longest part |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
 | `weekly-count` | every Monday at 05:23 UTC | `.github/scripts/weekly-count.mjs` over the last seven days of `ci-full` in the merge queue and on the schedule | a few minutes |
@@ -85,8 +85,8 @@ Each pull request, and the queue again, runs cargo mutants on the lines the chan
 the files of `.cargo/mutants.toml` and in every other file of the kernel and
 the libraries, whose host tests cover them; not the boot loader, `core`, the
 `adkos` library and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --file ...`;
-the nightly runs `cargo xtask mutants`, with as many mutants at a time as
-the runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
+the nightly runs them all in three parts, each with as many mutants at a
+time as its runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.
 The tests of the limit mutants run under the same cap: a test that fills a
 limit asks for twice the memory once the limit is doubled.
@@ -159,14 +159,21 @@ each harness keeps its unwinding bound as low as its loops need: a bound of
 40 on the ring's harnesses once took about 10 GB for one of them and the
 runner went down.
 
-`nightly` runs every stage even after one fails, and ends with a report on
-the page of the run and in its `nightly-report` artifact: the commit, the
-runner's CPU, cores, memory, KVM, QEMU and compilers, and for each stage
+`nightly` shares its stages out over six runners, as all of them on one no
+longer fit in the time a job is given: `fuzz`; the long property tests, the
+long limit tests and the limit mutants; the sanitizers, the scenarios under
+KASAN and the kept chaos seeds; and the mutants in three parts, one runner
+each. `cargo xtask nightly` without arguments runs them all in turn, and with
+the names of some runs those; a test checks that the workflow leaves none out.
+
+Each runner runs every stage it has even after one fails, and ends with a
+report on the page of the run and in its `nightly-report-<part>` artifact:
+the commit, the runner's CPU, cores, memory, KVM, QEMU and compilers, and for each stage
 whether it passed, how long it took and a few details, with the error of
-each one that failed. The details of `fuzz` and `mutants` are counted from
-what they leave: the targets, the inputs their corpus holds and the findings
+each one that failed. The details of `fuzz` and of each part of the mutants
+are counted from what they leave: the targets, the inputs their corpus holds and the findings
 saved, and the mutants caught, missed, timed out and unviable. A failed
-`mutants` lists the mutants no test caught. The details of the other stages
+part lists the mutants no test caught. The details of the other stages
 are what they are set to cover: the cases of each long property test, the
 sanitizers and the number of scenarios under KASAN.
 The report is rewritten after each stage, so a night cut short still
@@ -184,16 +191,14 @@ a test checks, and of the warnings the first ten minutes of little room.
 The report also compares the night with the ones before it. `cargo xtask
 nightly` keeps one line per night in `target/nightly/history.tsv` (the
 commit, the CPU, and each stage with how it ended and its seconds), and the
-workflow carries the file from one night to the next in
+workflow carries the file of each part from one night to the next in
 the Actions cache and uploads it with the report. Beside the time of each
 stage the report gives the time of its last pass and its usual time, the
 median of its last seven passes. A stage's time is only comparable between
 nights on the same CPU, so both come from nights on the CPU of this one. The
-report ends with the number of clean nights in a row and with what is worth
-a look: a stage that failed after passing the last time it ran, and a stage
+report ends with what is worth a look: a stage that failed after passing the last time it ran, and a stage
 that took over 20 % longer than usual. A night cut short before its last
-stage is not added to the history, so the count of clean nights is of the
-nights the history holds.
+stage is not added to the history.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
@@ -213,8 +218,8 @@ night after compares with the new numbers. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
 green; editing one of those lines turns it red until its entry is checked. An
 entry that no longer matches any mutant, as when its function was renamed,
-fails every run of the mutants, on a pull request too. The
-report is kept as an artifact of the run. One run goes at a time: a scheduled
+fails every run of the mutants, on a pull request too. Each
+runner's report is kept as an artifact of the run. One run goes at a time: a scheduled
 or hand-started run waits for the one in progress, and of several waiting only
 the newest is kept (the others show as cancelled without having started).
 

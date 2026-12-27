@@ -14,7 +14,7 @@ use super::super::volume::{Device, Error};
 use super::super::{BLOCK, MAX_FILE, Refused, zeros};
 use super::Files;
 use super::map::Spot;
-use crate::names::siphash;
+use crate::siphash::siphash;
 
 const CORRUPT: Error = Error::Refused(Refused::Corrupt);
 const BLOCK_BYTES: u64 = BLOCK as u64;

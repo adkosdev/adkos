@@ -2,14 +2,13 @@
 
 Part of the [guarantees](../guarantees.md).
 
-- The handle table, rings, the wire decoder and the `adkfs` journal are
+- The handle table, rings and the wire decoder are
   proved for bounded inputs:
   `kernel/src/process/proofs.rs::contains_is_the_subset_relation`,
   `kernel/src/process/proofs.rs::close_frees_only_the_named_slot_and_its_handle_stays_closed`,
   `kernel/src/process/proofs.rs::memory_is_freed_once_after_its_last_reference`,
   `libs/ring/src/proofs.rs::hostile_shared_words_never_break_the_ring`,
-  `libs/wire/src/proofs.rs::hostile_handles_never_break_the_decoder`,
-  `libs/fs/src/proofs.rs::a_hostile_descriptor_never_targets_the_journal`.
+  `libs/wire/src/proofs.rs::hostile_handles_never_break_the_decoder`.
 - The kernel's walk of a device's PCI configuration space ends, reads and
   writes only that device's dwords and hands out only MSI and MSI-X
   capability offsets that fit, whatever the device answers; scans, BAR sizing
@@ -137,7 +136,7 @@ Part of the [guarantees](../guarantees.md).
   `libs/gpt/src/proofs.rs::a_kept_table_lies_outside_the_partitions`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz wire_hello`, `fuzz protocols`, `fuzz serve_block`,
-  `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz fs_v7_structures`,
+  `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_v7_structures`,
   `fuzz fs_v7_files`, `fuzz fs_v7_volume`, `fuzz net_frames`, `fuzz dns_answer`.
 - Any text typed as a shell line never panics the parser of the
   [shell's grammar](../shell/grammar.md#grammar), and a line that parses reads back the

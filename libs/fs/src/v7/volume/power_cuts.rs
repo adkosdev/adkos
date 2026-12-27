@@ -12,7 +12,7 @@ use std::vec::Vec;
 use proptest::prelude::*;
 
 use super::super::groups::GROUP;
-use super::tests::{Disk, create, filled, mounted};
+use super::tests::{Disk, NEW, content, create, filled, identity, keys, mounted};
 use super::*;
 
 const BLOCKS: u64 = 2 * GROUP;
@@ -189,6 +189,38 @@ proptest! {
         disk.settle();
         prop_assert_eq!(read(&mut mounted(&mut disk, BLOCKS)), state);
     }
+}
+
+/// Every operation of making a volume on an empty disk.
+#[test]
+fn a_power_cut_while_making_a_volume_leaves_none_or_an_empty_one() {
+    let empty = read(&mut mounted(&mut new_disk(), BLOCKS));
+    let mut refused = false;
+    let mut made = false;
+    for left in 0..20 {
+        for lands in [0, u64::MAX, 0x5555_5555_5555_5555, 1, 2, 4, 8, !1, !2, !4] {
+            for torn in [0, 512, 4095] {
+                let mut disk = Disk::default();
+                Cut { left, lands, torn }.set(&mut disk);
+                let _cut = Volume::create(&mut disk, keys(), identity(BLOCKS), &NEW).is_ok();
+                power_back(&mut disk);
+                match Volume::mount(&mut disk, keys(), identity(BLOCKS)) {
+                    Ok(mut volume) => {
+                        assert_eq!(read(&mut volume), empty);
+                        let inodes = volume.space.journal().blocks().end;
+                        assert_eq!(content(&mut volume, inodes), Ok(*new_inodes(NEW.created)));
+                        made = true;
+                    }
+                    Err(error) => {
+                        assert_eq!(error, CORRUPT);
+                        refused = true;
+                    }
+                }
+                assert_eq!(read(&mut create(&mut disk, BLOCKS)), empty);
+            }
+        }
+    }
+    assert!(refused && made);
 }
 
 /// Every operation of one commit, with the writes since the last flush landing

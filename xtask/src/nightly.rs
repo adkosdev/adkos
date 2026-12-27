@@ -1,10 +1,10 @@
-//! `cargo xtask nightly` runs every stage, even after one fails, and leaves
-//! a report a person reads in a minute: the machine it ran on, and how each
-//! stage ended and how long it took. The workflow shows the report on the
-//! page of the run. `history.tsv`, beside the report, keeps the nights before
-//! this one, and the report compares the night with them. Each stage starts
-//! with a line of the disk and memory left (see `room`), for the night a
-//! runner does not live to report.
+//! `cargo xtask nightly` runs every stage, or those it is given, even after
+//! one fails, and leaves a report a person reads in a minute: the machine it
+//! ran on, and how each stage ended and how long it took. The workflow shows
+//! the report on the page of the run. `history.tsv`, beside the report, keeps
+//! the nights before this one, and the report compares the night with them.
+//! Each stage starts with a line of the disk and memory left (see `room`), for
+//! the night a runner does not live to report.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -40,11 +40,13 @@ struct Outcome {
     details: String,
 }
 
-/// Runs each of `stages` in turn, whatever the ones before it did, and
-/// fails if one failed. The report is written again after every stage, so
-/// that a night cut short still leaves what it had finished. A night that
-/// ran every stage is added to the history.
-pub fn run(stages: &[Stage]) -> Result {
+/// Runs each of `stages` that `names` asks for in turn, or all of them if it
+/// is empty, whatever the ones before it did, and fails if one failed. The
+/// report is written again after every stage, so that a night cut short still
+/// leaves what it had finished. A night that ran to its last stage is added to
+/// the history.
+pub fn run(stages: &[Stage], names: &[String]) -> Result {
+    let stages = chosen(stages, names)?;
     let machine = machine_facts();
     let directory = build::target_directory().join("nightly");
     fs::create_dir_all(&directory)?;
@@ -73,6 +75,21 @@ pub fn run(stages: &[Stage]) -> Result {
     Ok(saved?)
 }
 
+/// The stages that `names` asks for, in the order of `stages`, or all of them
+/// if it is empty. A name that no stage has fails.
+fn chosen<'a>(stages: &'a [Stage], names: &[String]) -> Result<Vec<&'a Stage>> {
+    if let Some(unknown) = names
+        .iter()
+        .find(|name| stages.iter().all(|stage| stage.name != *name))
+    {
+        return Err(format!("the night has no stage `{unknown}`").into());
+    }
+    Ok(stages
+        .iter()
+        .filter(|stage| names.is_empty() || names.iter().any(|name| name == stage.name))
+        .collect())
+}
+
 /// The night as the history keeps it.
 fn night(machine: &[(&str, String)], outcomes: &[Outcome]) -> Night {
     Night {
@@ -98,19 +115,14 @@ fn fact(machine: &[(&str, String)], name: &str) -> String {
 }
 
 /// What the end of the report says of the night against the `earlier` ones:
-/// the clean nights in a row, and each stage that failed after passing or
-/// took much longer than usual.
+/// each stage that failed after passing or took much longer than usual, or
+/// nothing.
 fn comparison(tonight: &Night, earlier: &[Night]) -> String {
-    let clean = if tonight.is_clean() {
-        history::clean_in_a_row(earlier) + 1
-    } else {
-        0
-    };
-    let mut text = format!("\nClean nights in a row: {clean}\n");
     let changes = changes(tonight, earlier);
-    if !changes.is_empty() {
-        text.push_str("\nWorth a look:\n\n");
+    if changes.is_empty() {
+        return String::new();
     }
+    let mut text = String::from("\nWorth a look:\n\n");
     for change in changes {
         let _ = writeln!(text, "- {change}");
     }
@@ -354,25 +366,6 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_night_adds_one_to_the_clean_nights_before_it() {
-        let earlier = [
-            earlier_night(&[("fuzz", false, 100)]),
-            earlier_night(&[("fuzz", true, 100)]),
-        ];
-        let tonight = earlier_night(&[("fuzz", true, 120)]);
-        assert_eq!(
-            comparison(&tonight, &earlier),
-            "\nClean nights in a row: 2\n"
-        );
-    }
-
-    #[test]
-    fn the_first_night_is_one_clean_night_if_it_is_clean() {
-        let tonight = earlier_night(&[("fuzz", true, 120)]);
-        assert_eq!(comparison(&tonight, &[]), "\nClean nights in a row: 1\n");
-    }
-
-    #[test]
     fn a_stage_is_slow_only_past_a_fifth_over_its_usual_time() {
         assert!(!is_slow(120, 100));
         assert!(is_slow(121, 100));
@@ -385,13 +378,34 @@ mod tests {
         let tonight = earlier_night(&[("fuzz", false, 5), ("kasan", true, 121)]);
         assert_eq!(
             comparison(&tonight, &earlier),
-            "\nClean nights in a row: 0\n\nWorth a look:\n\n\
+            "\nWorth a look:\n\n\
              - fuzz failed, and it passed the last time it ran\n\
              - kasan took 0 h 02 min 01 s, and on this CPU it usually takes 0 h 01 min 40 s\n"
         );
         let again = earlier_night(&[("fuzz", false, 5), ("kasan", true, 100)]);
         let earlier = [earlier_night(&[("fuzz", false, 5), ("kasan", true, 100)])];
-        assert_eq!(comparison(&again, &earlier), "\nClean nights in a row: 0\n");
+        assert_eq!(comparison(&again, &earlier), "");
+    }
+
+    #[test]
+    fn runs_the_stages_it_is_given_or_all_of_them() {
+        let stages = ["first", "second", "third"].map(|name| Stage {
+            name,
+            run: || Ok(()),
+            details: String::new,
+        });
+        let chosen = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+            chosen(&stages, &names)
+                .map(|stages| stages.iter().map(|stage| stage.name).collect::<Vec<_>>())
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(chosen(&[]), Ok(vec!["first", "second", "third"]));
+        assert_eq!(chosen(&["third", "first"]), Ok(vec!["first", "third"]));
+        assert_eq!(
+            chosen(&["first", "fourth"]),
+            Err("the night has no stage `fourth`".to_owned())
+        );
     }
 
     #[test]

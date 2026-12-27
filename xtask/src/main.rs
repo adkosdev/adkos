@@ -92,6 +92,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask miri-times <junit.xml>... | --since <rev>
        cargo xtask big-endian [--since <rev>]
        cargo xtask report <before> <after>
+       cargo xtask nightly [<stage>...]
        cargo xtask vet [--update]
        cargo xtask release --root-public <file>
 
@@ -229,7 +230,9 @@ commands:
              KASAN, the kept chaos seeds, then mutants: every stage runs
              even after one fails, and target/nightly/report.md says how each
              ended, how long it took and what it did, beside the nights before
-             it";
+             it; with stages named, runs only those, for parallel runners: fuzz,
+             properties, limits, limit-mutants, sanitizers, kasan, chaos-seeds,
+             mutants-0, mutants-1 and mutants-2 (a third of the mutants each)";
 
 /// The stages of `cargo xtask nightly`, in the order they run. The details
 /// of the stages in the middle are what they are set to cover.
@@ -243,7 +246,10 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
         name: "properties",
         run: long_properties,
         details: || {
-            format!("{PROPERTY_CASES} cases per long property, {POWER_CUT_MASKS} power-cut masks")
+            format!(
+                "{VOLUME_CASES} cases per property of adkfs, {PROPERTY_CASES} per property of the \
+                 disk encryption, {POWER_CUT_MASKS} power-cut masks"
+            )
         },
     },
     nightly::Stage {
@@ -252,7 +258,7 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
         details: || "the `extreme_*` tests far over each limit".to_owned(),
     },
     nightly::Stage {
-        name: "limit mutants",
+        name: "limit-mutants",
         run: || limit_mutants::run(&build::workspace()),
         details: || "each tested limit doubled in turn".to_owned(),
     },
@@ -272,9 +278,19 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
         details: || "the kept chaos seeds, in release".to_owned(),
     },
     nightly::Stage {
-        name: "mutants",
-        run: || mutants(&["--jobs".to_owned(), mutant_jobs(cores()).to_string()]),
-        details: || nightly::figures::mutants(&mutants_output()),
+        name: "mutants-0",
+        run: || mutants_part(0),
+        details: mutants_figures,
+    },
+    nightly::Stage {
+        name: "mutants-1",
+        run: || mutants_part(1),
+        details: mutants_figures,
+    },
+    nightly::Stage {
+        name: "mutants-2",
+        run: || mutants_part(2),
+        details: mutants_figures,
     },
 ];
 
@@ -325,6 +341,7 @@ fn check_options(command: Option<&str>, options: &[String]) -> Result {
                 | "big-endian"
                 | "size"
                 | "mutants"
+                | "nightly"
         )
     ) || command == Some("release");
     let checked: &[String] = if checks_its_own_options { &[] } else { options };
@@ -404,7 +421,7 @@ fn execute(args: &[String]) -> Result {
         Some("report") => report::compare(options),
         Some("ci-fast") => ci_fast(),
         Some("ci" | "ci-full") => ci_full(),
-        Some("nightly") => nightly::run(NIGHTLY_STAGES),
+        Some("nightly") => nightly::run(NIGHTLY_STAGES, options),
         _ => Err(USAGE.into()),
     }
 }
@@ -506,7 +523,6 @@ const VERIFIED: &[&str] = &[
     "libs/hid",
     "libs/tpm",
     "libs/ring",
-    "libs/fs",
     "libs/gpt",
     "libs/keys",
     "libs/initrd",
@@ -1229,17 +1245,21 @@ fn existed(base: &str, package: &str, folder: &str) -> Result<bool> {
             .any(|line| line.trim() == named))
 }
 
-/// How many cases the night gives each long property test, as
-/// `PROPTEST_CASES` takes it.
+/// How many cases the night gives each long property test of the disk
+/// encryption, as `PROPTEST_CASES` takes it.
 const PROPERTY_CASES: &str = "200000";
+
+/// The same for `adkfs`, whose cases each make, change and mount a volume:
+/// about seven minutes on four cores.
+const VOLUME_CASES: &str = "10000";
 
 /// How many torn-write masks the night gives each power-cut test, as
 /// `POWER_CUT_MASKS` takes it.
 const POWER_CUT_MASKS: &str = "256";
 
-/// The property tests, with many more cases than the host tests run, and
-/// the slot table's power cuts with every subset of up to eight cached
-/// writes at each cut.
+/// The property tests and the power cuts of `adkfs`, with many more cases
+/// than the host tests run, and the slot table's power cuts with every subset
+/// of up to eight cached writes at each cut.
 fn long_properties() -> Result {
     run(build::cargo()
         .args([
@@ -1247,10 +1267,13 @@ fn long_properties() -> Result {
             "--release",
             "--package",
             "adkos-fs",
-            "--package",
-            "adkos-vault",
+            "--",
             "props::",
+            "power_cuts::",
         ])
+        .env("PROPTEST_CASES", VOLUME_CASES))?;
+    run(build::cargo()
+        .args(["test", "--release", "--package", "adkos-vault", "props::"])
         .env("PROPTEST_CASES", PROPERTY_CASES))?;
     run(build::cargo()
         .args([
@@ -1345,6 +1368,28 @@ fn mutants(options: &[String]) -> Result {
     })
 }
 
+/// In how many parts the night tests the mutants, each a stage of its own, so
+/// that a runner takes one: all of them on one runner no longer fit in the
+/// time a job is given.
+const MUTANT_PARTS: usize = 3;
+
+/// Tests part `index`, from 0, of the mutants.
+fn mutants_part(index: usize) -> Result {
+    mutants(&[
+        "--jobs".to_owned(),
+        mutant_jobs(cores()).to_string(),
+        "--shard".to_owned(),
+        format!("{index}/{MUTANT_PARTS}"),
+        "--sharding".to_owned(),
+        "round-robin".to_owned(),
+    ])
+}
+
+/// What the last run of the mutants left, for the nightly report.
+fn mutants_figures() -> String {
+    nightly::figures::mutants(&mutants_output())
+}
+
 /// The cores of this machine, or one where it does not say.
 fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
@@ -1405,6 +1450,35 @@ mod tests {
     #[test]
     fn every_stage_of_the_night_fits_in_the_notices_github_shows() {
         assert!(NIGHTLY_STAGES.len() <= 10);
+    }
+
+    #[test]
+    fn the_night_tests_every_part_of_the_mutants() {
+        let stages: Vec<&str> = NIGHTLY_STAGES
+            .iter()
+            .map(|stage| stage.name)
+            .filter(|name| name.starts_with("mutants-"))
+            .collect();
+        let parts: Vec<String> = (0..MUTANT_PARTS)
+            .map(|index| format!("mutants-{index}"))
+            .collect();
+        assert_eq!(stages, parts);
+    }
+
+    #[test]
+    fn the_runners_of_the_night_share_out_every_stage() -> Result {
+        let workflow =
+            std::fs::read_to_string(build::workspace().join(".github/workflows/nightly.yml"))?;
+        let mut shared: Vec<&str> = workflow
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("stages: "))
+            .flat_map(str::split_whitespace)
+            .collect();
+        let mut stages: Vec<&str> = NIGHTLY_STAGES.iter().map(|stage| stage.name).collect();
+        shared.sort_unstable();
+        stages.sort_unstable();
+        assert_eq!(shared, stages);
+        Ok(())
     }
 
     fn options(text: &str) -> Vec<String> {
