@@ -1244,8 +1244,8 @@ const VOLUME_CASES: &str = "10000";
 const POWER_CUT_MASKS: &str = "256";
 
 /// The property tests and the power cuts of `adkfs`, with many more cases
-/// than the host tests run, and the slot table's power cuts with every subset of up to eight cached
-/// writes at each cut.
+/// than the host tests run, and the slot table's power cuts with every subset
+/// of up to eight cached writes at each cut.
 fn long_properties() -> Result {
     run(build::cargo()
         .args([

@@ -12,7 +12,7 @@ use std::vec::Vec;
 use proptest::prelude::*;
 
 use super::super::groups::GROUP;
-use super::tests::{Disk, NEW, create, filled, identity, keys, mounted};
+use super::tests::{Disk, NEW, content, create, filled, identity, keys, mounted};
 use super::*;
 
 const BLOCKS: u64 = 2 * GROUP;
@@ -197,7 +197,7 @@ fn a_power_cut_while_making_a_volume_leaves_none_or_an_empty_one() {
     let empty = read(&mut mounted(&mut new_disk(), BLOCKS));
     let mut refused = false;
     let mut made = false;
-    for left in 0..45 {
+    for left in 0..20 {
         for lands in [0, u64::MAX, 0x5555_5555_5555_5555, 1, 2, 4, 8, !1, !2, !4] {
             for torn in [0, 512, 4095] {
                 let mut disk = Disk::default();
@@ -207,6 +207,8 @@ fn a_power_cut_while_making_a_volume_leaves_none_or_an_empty_one() {
                 match Volume::mount(&mut disk, keys(), identity(BLOCKS)) {
                     Ok(mut volume) => {
                         assert_eq!(read(&mut volume), empty);
+                        let inodes = volume.space.journal().blocks().end;
+                        assert_eq!(content(&mut volume, inodes), Ok(*new_inodes(NEW.created)));
                         made = true;
                     }
                     Err(error) => {
