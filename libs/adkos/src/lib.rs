@@ -25,12 +25,12 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 #[cfg(target_os = "none")]
 use adkos_abi::MAX_ALLOCATION_PAGES;
-use adkos_abi::map;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
     CHANNEL_DEPTH, Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota,
     SERVICE_MESSAGES, VERSION, call, display, pressure, process, queue, rights,
 };
+use adkos_abi::{DmaOptions, map};
 use adkos_bytes::le;
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
@@ -556,11 +556,25 @@ impl Dma {
             .ok_or(Error::BadAddress)
     }
 
+    /// `pages` of 4 KiB for a device that reaches every address.
     pub fn allocate(handle: u64, pages: u64) -> Result<Self, Error> {
+        Self::allocate_within(handle, pages, 64)
+    }
+
+    /// `pages` of 4 KiB for a device that reaches `address_bits` bits of
+    /// address, up to 64: `NoMemory` when none so low are left.
+    pub fn allocate_within(handle: u64, pages: u64, address_bits: u64) -> Result<Self, Error> {
+        let asked = DmaOptions {
+            bytes: pages.checked_mul(4096).ok_or(Error::BadCall)?,
+            address_bits,
+            subdomain: 0,
+        };
+        let options = asked.words().map(u64::to_le);
         let mut bus = 0_u64;
+        let [at, answer] = [options.as_ptr().addr(), (&raw mut bus).addr()];
         let base = checked(
             call::MAP,
-            [handle, pages, (&raw mut bus).addr() as u64, map::DMA],
+            [handle, at as u64, answer as u64, map::DMA_WITHIN],
         )?;
         let mut memory = Self {
             base: core::ptr::with_exposed_provenance_mut(

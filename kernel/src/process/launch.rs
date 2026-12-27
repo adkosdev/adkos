@@ -14,17 +14,24 @@ use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
     LAUNCH_SHARE, LEAST_TABLES, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message,
     Object, Owner, PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess,
-    read_message, store,
+    options_size, read_message, store,
 };
 
 /// The most page tables a program is lent past its part of the caller's.
 pub(super) const MOST_SMALL_TABLES: u64 = 256;
 
-fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
+/// The options a caller passes at `address`, as long as they say they are.
+pub(super) fn read_options(
+    call: &mut Call<'_, impl UserAccess>,
+    address: u64,
+) -> Result<Vec<u8>, Error> {
     let first = call.user.read(address, 8).ok_or(Error::BadAddress)?;
-    let size = Launch::size(&first)?;
-    let bytes = call.user.read(address, size).ok_or(Error::BadAddress)?;
-    Launch::decode(&bytes)
+    let size = options_size(&first)?;
+    call.user.read(address, size).ok_or(Error::BadAddress)
+}
+
+fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
+    Launch::decode(&read_options(call, address)?)
 }
 
 const fn share(spare: u64, asked: u64) -> u64 {

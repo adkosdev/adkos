@@ -207,6 +207,8 @@ struct Controller {
     runtime: usize,
     doorbells: usize,
     stride: usize,
+    /// How many bits of address the controller takes.
+    address_bits: u64,
     ports: usize,
     commands: Ring,
     /// The command that ran out of time, until its completion comes.
@@ -321,7 +323,7 @@ const fn bus_address(memory: &Dma, at: usize) -> u64 {
 /// at most [`SCRATCH_CHUNK`] pages. Scratchpad pages have the controller's
 /// page size, so a controller that asks for more than [`MAX_SCRATCH`] pages,
 /// or for any without taking 4 KiB pages, is refused.
-fn scratchpad(pages: usize, sizes: u32) -> Result<Vec<Dma>, Error> {
+fn scratchpad(pages: usize, sizes: u32, address_bits: u64) -> Result<Vec<Dma>, Error> {
     if pages > MAX_SCRATCH || (pages > 0 && sizes & 1 == 0) {
         return Err(Error::NoMemory);
     }
@@ -329,7 +331,7 @@ fn scratchpad(pages: usize, sizes: u32) -> Result<Vec<Dma>, Error> {
     let mut left = pages;
     while left > 0 {
         let chunk = left.min(SCRATCH_CHUNK);
-        buffers.push(Dma::allocate(MEMORY, chunk as u64)?);
+        buffers.push(Dma::allocate_within(MEMORY, chunk as u64, address_bits)?);
         left = left.saturating_sub(chunk);
     }
     Ok(buffers)
@@ -400,14 +402,16 @@ impl Controller {
             take_ownership(&mut registers, extended).step("firmware handoff")?;
         }
         halt_and_reset(&mut registers, operational).step("reset")?;
-        let memory = Dma::allocate(MEMORY, BASE_PAGES).step("memory")?;
+        let address_bits = capabilities::address_bits(features);
+        let memory = Dma::allocate_within(MEMORY, BASE_PAGES, address_bits).step("memory")?;
         let sizes = registers.read(operational.saturating_add(PAGE_SIZES));
-        let buffers = scratchpad(scratch, sizes).step("scratchpad")?;
+        let buffers = scratchpad(scratch, sizes, address_bits).step("scratchpad")?;
         let mut controller = Self {
             operational,
             runtime: capabilities::runtime_offset(registers.read(RUNTIME)),
             doorbells: capabilities::doorbell_offset(registers.read(DOORBELLS)),
             stride: capabilities::context_size(features),
+            address_bits,
             ports: capabilities::root_ports(structure),
             registers,
             memory,
@@ -709,7 +713,8 @@ impl Controller {
             return Err(Error::NoMemory);
         }
         let spare = self.spare.take();
-        let mut memory = spare.map_or_else(|| Dma::allocate(MEMORY, DEVICE_PAGES), Ok)?;
+        let allocate = || Dma::allocate_within(MEMORY, DEVICE_PAGES, self.address_bits);
+        let mut memory = spare.map_or_else(allocate, Ok)?;
         let slot = match self.command(Trb::command(0, ENABLE_SLOT, 0)) {
             Ok(slot @ 1..=MAX_DEVICES) => slot,
             other => {

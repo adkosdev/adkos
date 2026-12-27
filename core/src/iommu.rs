@@ -525,6 +525,12 @@ pub fn choose_addresses(memory: &[MemoryRegion]) {
     IOMMU.lock().addresses.choose(free);
 }
 
+/// The address [`map`] would give `pages` of a confined `pci`; `None` once
+/// its domain has no room for them.
+pub fn next_address(pci: &Pci, pages: u64) -> Option<u64> {
+    IOMMU.lock().addresses.next(source(pci), pages)
+}
+
 /// Maps `frames` in a row for `pci` and returns the address the device uses
 /// for the first: one of its domain, which says nothing of where they lie, or
 /// its physical address if the device is not `confined`. That is the opposite
