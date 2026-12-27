@@ -8,7 +8,7 @@ use alloc::vec;
 use core::ops::Range;
 
 use super::super::extents::Owner;
-use super::super::inode::{Extent, Inode, MAX_FILE_BLOCKS};
+use super::super::inode::{Extent, Inode};
 use super::super::volume::{Device, Error};
 use super::super::{BLOCK, Block, MAX_FILE, Refused, zeros};
 use super::Files;
@@ -97,16 +97,20 @@ impl<D: Device> Files<D> {
     }
 
     /// Refuses to make a file longer while it still has blocks written past its
-    /// size, whose old content would come back.
+    /// size, whose old content would come back. The hole that nothing follows
+    /// ends where the longest file does, and so does a search from there.
     pub(super) fn check_growth(&mut self, inode: &Inode) -> Result<(), Error> {
         let mut at = inode.size.div_ceil(BLOCK_BYTES);
         loop {
-            at = match self.find(inode, at)? {
+            let next = match self.find(inode, at)? {
                 Spot::Extent(extent) if extent.unwritten => extent.logical_end(),
                 Spot::Extent(_) => return Err(CORRUPT),
-                Spot::Hole(MAX_FILE_BLOCKS) => return Ok(()),
                 Spot::Hole(end) => end,
             };
+            if next == at {
+                return Ok(());
+            }
+            at = next;
         }
     }
 
