@@ -353,6 +353,59 @@ fn run(files: &mut Files<&mut Disk>, operation: &Operation) -> Result<(), Error>
     }
 }
 
+/// The power goes after `left` writes and flushes, and after `again` more in the
+/// mount that follows. `lands` and `torn` say which of the last writes reached
+/// the disk.
+struct Cut {
+    left: usize,
+    lands: u64,
+    torn: usize,
+    again: usize,
+}
+
+/// Says whether the power went in a discard.
+fn keeps_whole_operations(operations: &[Operation], count: u32, cut: &Cut) -> bool {
+    let mut disk = Disk::default();
+    let mut model = scattered(&mut disk, count);
+    let mut files = mount(&mut disk);
+    files.volume.device().left = Some(cut.left);
+    let mut under_way = model.clone();
+    let mut last = None;
+    let mut is_in_discard = false;
+    for operation in operations {
+        let (answer, after) = expected(&model, operation);
+        under_way = after;
+        last = Some(operation);
+        let done = run(&mut files, operation);
+        if done == Err(Error::Device) {
+            break;
+        }
+        assert_eq!(done, answer, "{operation:?}");
+        model = under_way.clone();
+        let discarded = files.discard_some();
+        if discarded == Err(Error::Device) {
+            is_in_discard = true;
+            break;
+        }
+        discarded.unwrap();
+    }
+    drop(files);
+    disk.lands = cut.lands;
+    disk.torn = cut.torn;
+    disk.lose_power();
+    disk.left = Some(cut.again);
+    drop(Files::mount(mounted(&mut disk, BLOCKS)));
+    disk.lose_power();
+    disk.left = None;
+    let mut files = mount(&mut disk);
+    check_whole(&mut files);
+    let found = read_all(&mut files);
+    let is_part = matches!(last, Some(Operation::Write(path, ..))
+        if is_written_in_part(&found, &model, &under_way, path));
+    assert!(found == model || found == under_way || is_part);
+    is_in_discard
+}
+
 proptest! {
     #[test]
     fn a_tree_is_what_was_done_to_it(
@@ -385,39 +438,25 @@ proptest! {
         again in 0..60_usize,
         count in blocks_apart(),
     ) {
-        let mut disk = Disk::default();
-        let mut model = scattered(&mut disk, count);
-        let mut files = mount(&mut disk);
-        files.volume.device().left = Some(left);
-        let mut under_way = model.clone();
-        let mut last = None;
-        for operation in &operations {
-            let (answer, after) = expected(&model, operation);
-            under_way = after;
-            last = Some(operation);
-            let done = run(&mut files, operation);
-            if done == Err(Error::Device) {
-                break;
-            }
-            prop_assert_eq!(done, answer, "{:?}", operation);
-            model = under_way.clone();
-            files.discard_some().unwrap();
-        }
-        drop(files);
-        disk.lands = lands;
-        disk.torn = torn;
-        disk.lose_power();
-        disk.left = Some(again);
-        drop(Files::mount(mounted(&mut disk, BLOCKS)));
-        disk.lose_power();
-        disk.left = None;
-        let mut files = mount(&mut disk);
-        check_whole(&mut files);
-        let found = read_all(&mut files);
-        let is_part = matches!(last, Some(Operation::Write(path, ..))
-            if is_written_in_part(&found, &model, &under_way, path));
-        prop_assert!(found == model || found == under_way || is_part);
+        let cut = Cut { left, lands, torn, again };
+        keeps_whole_operations(&operations, count, &cut);
     }
+}
+
+#[test]
+fn a_power_cut_in_a_discard_keeps_whole_operations() {
+    let operations = [Operation::Replace("/a".into(), 1_114_113, 1)];
+    let mut cuts_in_discard = 0;
+    for left in 350..400 {
+        let cut = Cut {
+            left,
+            lands: 0,
+            torn: 0,
+            again: 0,
+        };
+        cuts_in_discard += usize::from(keeps_whole_operations(&operations, 128, &cut));
+    }
+    assert!(cuts_in_discard > 0);
 }
 
 #[test]
