@@ -15,7 +15,9 @@ use super::super::groups::{JOURNAL, levels, set_tag, tree_node};
 use super::super::journal::{Descriptor, FIRST_SLOT};
 use super::super::superblock::Superblock;
 use super::super::{BLOCK, Block, Refused, Reserved, copy, zeros};
-use super::{CORRUPT, Device, Error, Identity, Volume};
+use super::changes::Changes;
+use super::log::{self, Next};
+use super::{CORRUPT, Device, Error, Identity, LogUse, State, Volume};
 
 /// The blocks of a commit, encrypted.
 pub(super) struct Transaction {
@@ -210,45 +212,57 @@ impl<D: Device> Volume<D> {
             self.abort();
             return Err(Error::Device);
         }
-        if !self.is_changed() {
+        let was_logged = self.is_logged();
+        if !self.is_changed() && !was_logged {
             return Ok(());
         }
+        self.keep();
         let prepared = match self.prepare() {
             Ok(prepared) => prepared,
             Err(error) => {
-                self.abort();
-                self.failed = matches!(error, Error::Refused(_));
+                self.forget();
+                if was_logged {
+                    self.state = State::Failed;
+                }
                 return Err(error);
             }
         };
         let is_safe = !self.unsafe_writes || self.device.flush();
         if !is_safe || !prepared.transaction.write(&mut self.device) {
-            self.abort();
-            self.failed = true;
+            self.forget();
+            self.state = State::Failed;
             self.in_doubt = Some(prepared.first);
             return Err(Error::Device);
         }
         self.unsafe_writes = false;
+        self.log_end = Next::after(&prepared.first);
+        self.log_use = LogUse::Open;
         self.in_force = prepared.first;
         self.current = prepared.superblock;
         for (number, node) in prepared.nodes {
             self.nodes.keep(number, node);
         }
-        self.abort();
+        self.forget();
         Ok(())
+    }
+
+    /// Forgets every change on top of the superblock in force.
+    fn forget(&mut self) {
+        self.logged = Changes::on(&self.current);
+        self.abort();
     }
 
     /// The transaction that makes the changes, with nothing written yet.
     fn prepare(&mut self) -> Result<Prepared, Error> {
         let mut blocks = BTreeMap::new();
-        let mut tags = self.tags.clone();
-        for (number, content) in &self.changed {
+        let mut tags = self.logged.tags.clone();
+        for (number, content) in &self.logged.contents {
             let mut stored = content.clone();
             self.keys.encrypt(*number, &mut stored);
             tags.insert(*number, self.keys.tag(*number, &stored));
             blocks.insert(*number, stored);
         }
-        let mut superblock = self.next;
+        let mut superblock = self.logged.superblock;
         let mut nodes = Vec::new();
         let top = levels(self.current.space.blocks());
         for level in 0..levels(self.space.blocks()) {
@@ -367,21 +381,38 @@ impl<D: Device> Volume<D> {
     /// After a commit that failed, reads from the disk what is in force. Only
     /// what was so before or what the commit made is taken, so a disk that
     /// refuses a write cannot put an older volume in place of this one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] while the log holds changes that were not taken.
     pub(super) fn recover(&mut self) -> Result<(), Error> {
-        if !self.failed {
+        self.reload()?;
+        if self.found.as_ref().is_some_and(|log| !log.is_empty()) {
+            return Err(CORRUPT);
+        }
+        Ok(())
+    }
+
+    pub(super) fn reload(&mut self) -> Result<(), Error> {
+        if self.state != State::Failed {
             return Ok(());
         }
         let found = load(&mut self.device, &self.keys, &self.identity)?;
         if found.first != self.in_force && Some(&found.first) != self.in_doubt.as_ref() {
             return Err(CORRUPT);
         }
+        let safe = (found.first == self.in_force).then_some(self.log_end);
+        let (log, log_end) = log::load(&mut self.device, &self.keys, &found, safe)?;
+        self.log_use = LogUse::after_reading(&log);
+        self.found = Some(log);
+        self.log_end = safe.unwrap_or(log_end);
         self.nodes.forget();
         self.in_force = found.first;
         self.in_doubt = None;
         self.current = found.superblock;
         self.held = found.transaction;
-        self.failed = false;
-        self.abort();
+        self.state = State::InUse;
+        self.forget();
         Ok(())
     }
 }

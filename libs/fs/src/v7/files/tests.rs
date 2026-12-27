@@ -55,12 +55,12 @@ fn a_freed_block_is_taken_only_after_the_commit() {
     let mut files = Files::new(create(&mut disk, MIN_BLOCKS));
     let all = files.allocate(0, u32::MAX).unwrap();
     assert_eq!(u64::from(all.len), MIN_BLOCKS - FREE);
-    files.commit().unwrap();
+    files.commit_blocks().unwrap();
     let one = Run { first: 500, len: 1 };
     files.release(one).unwrap();
     assert_eq!(files.release(one), Err(CORRUPT));
     assert_eq!(files.allocate(0, 1), Err(Error::Full));
-    files.commit().unwrap();
+    files.commit_blocks().unwrap();
     assert_eq!(files.allocate(0, 7), Ok(one));
     assert_eq!(files.allocate(0, 1), Err(Error::Full));
     files.abort();
@@ -74,7 +74,7 @@ fn a_full_disk_keeps_what_it_had_and_takes_more_once_there_is_room() {
     let mut inode = file();
     let content = vec![7; 700 * BLOCK];
     files.write_content(OWNER, &mut inode, 0, &content).unwrap();
-    files.commit().unwrap();
+    files.commit_blocks().unwrap();
     let mut other = file();
     let refused = files.write_content(OWNER, &mut other, 0, &content);
     assert_eq!(refused, Err(Error::Full));
@@ -84,7 +84,7 @@ fn a_full_disk_keeps_what_it_had_and_takes_more_once_there_is_room() {
     assert!(read == content);
     files.unmap(OWNER, &mut inode, 0..MAX_FILE_BLOCKS).unwrap();
     inode.size = 0;
-    files.commit().unwrap();
+    files.commit_blocks().unwrap();
     assert_eq!(inode, file());
     other = file();
     files.write_content(OWNER, &mut other, 0, &content).unwrap();
@@ -157,10 +157,10 @@ fn deep(files: &mut Files<&mut Disk>, count: u64) -> Inode {
     for at in 0..count {
         files.add_extent(OWNER, &mut inode, single(at)).unwrap();
         if at % 5000 == 0 {
-            files.commit().unwrap();
+            files.commit_blocks().unwrap();
         }
     }
-    files.commit().unwrap();
+    files.commit_blocks().unwrap();
     inode
 }
 
@@ -192,7 +192,7 @@ fn a_tree_grows_a_level_at_a_time_and_goes_away_when_empty() {
     for at in 0..count {
         files.remove_extent(&mut inode, single(at)).unwrap();
         if at % 5000 == 0 {
-            files.commit().unwrap();
+            files.commit_blocks().unwrap();
         }
     }
     assert_eq!(inode, file());
@@ -299,4 +299,39 @@ fn an_extent_loses_its_end_or_its_start_without_being_split() {
         ..extent
     };
     assert_eq!(inode.extents, [Some(both_lost), None]);
+}
+
+/// The service that has the volume runs with a stack of 128 KiB, and its own
+/// calls take half of it.
+#[test]
+fn a_volume_is_used_with_little_stack() {
+    let used = std::thread::Builder::new().stack_size(64 * 1024).spawn(|| {
+        let mut disk = Disk::default();
+        let volume = create(&mut disk, MIN_BLOCKS);
+        drop(Files::mount(volume).unwrap());
+        let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
+        files.create("d", Kind::Directory, 1).unwrap();
+        let path = |at: u32| std::format!("d/{at:0100}");
+        for at in 0..100 {
+            files.create(&path(at), Kind::File, 1).unwrap();
+        }
+        let number = files.create("a", Kind::File, 1).unwrap();
+        files.write(number, 0, &vec![1; 200 * BLOCK], 1).unwrap();
+        files.replace(number, &vec![2; 100 * BLOCK], 1).unwrap();
+        files.rename("a", "d/a", 1).unwrap();
+        files.remove(&path(0), 1).unwrap();
+        files.grow().unwrap();
+        while files.discard_some().unwrap() {}
+        files.create("b", Kind::File, 1).unwrap();
+        files.volume.device().left = Some(0);
+        assert_eq!(files.commit_blocks(), Err(Error::Device));
+        files.volume.device().left = None;
+        for path in ["c", "e"] {
+            files.create(path, Kind::File, 1).unwrap();
+        }
+        assert_ne!(files.volume.log_len(), 0);
+        drop(files);
+        Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
+    });
+    used.unwrap().join().unwrap();
 }

@@ -10,11 +10,15 @@ use super::inode::{Extent, INODE, Inode, Kind, PER_BLOCK};
 use super::superblock::{Access, Flags, Superblock};
 use super::{BLOCK, Block, Refused, zeros};
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
+use changes::{Change, Changes};
 use commit::Transaction;
+use log::Log;
 
+mod changes;
 mod commit;
+mod log;
 mod nodes;
 
 /// The disk under a volume, in blocks of 4096 bytes.
@@ -95,26 +99,57 @@ pub struct Volume<D> {
     /// The superblock of a commit that failed, which the disk may have taken.
     in_doubt: Option<Box<Block>>,
     current: Superblock,
-    /// The superblock the next commit makes.
-    next: Superblock,
     /// The blocks the volume has after the next commit.
     space: Space,
     /// A transaction the disk may not have taken home yet.
     held: Option<Transaction>,
     nodes: nodes::Checked,
-    /// Changed blocks, which go through the journal.
-    changed: BTreeMap<u64, Box<Block>>,
-    /// The tags of blocks written straight to free places, and of freed ones.
-    tags: BTreeMap<u64, Tag>,
-    /// The tree nodes that the next commit changes.
-    path: BTreeSet<u64>,
+    /// What the logical commits since the superblock in force changed, which
+    /// the next block commit carries out.
+    logged: Changes,
+    /// What changed since the last commit.
+    pending: Changes,
+    /// Where the logical commits known to be safe end.
+    log_end: log::Next,
+    log_use: LogUse,
+    /// The log as the disk had it, until it is carried out.
+    found: Option<Log>,
+    state: State,
     /// Whether blocks were written that no flush has made safe.
     unsafe_writes: bool,
     /// Whether the disk refused blocks written straight to their places, so
     /// what they hold is unknown and the changes cannot be kept.
     half_written: bool,
-    /// Whether a commit failed, so only the disk knows what is in force.
-    failed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    InUse,
+    /// The changes of the log are being made again, in memory only.
+    Replaying,
+    /// A commit failed, so only the disk knows what is in force.
+    Failed,
+}
+
+/// Whether the log takes more: not before a block commit, once it was read, so
+/// no block of it is written twice under one generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogUse {
+    Open,
+    /// The disk had none.
+    Closed,
+    /// The disk had one, which only a block commit makes stale.
+    Old,
+}
+
+impl LogUse {
+    fn after_reading(log: &Log) -> Self {
+        if log.is_empty() {
+            Self::Closed
+        } else {
+            Self::Old
+        }
+    }
 }
 
 impl<D: Device> Volume<D> {
@@ -148,8 +183,13 @@ impl<D: Device> Volume<D> {
     /// refuses.
     pub fn mount(mut device: D, keys: Keys, identity: Identity) -> Result<Self, Error> {
         let found = commit::load(&mut device, &keys, &identity)?;
+        let (log, log_end) = log::load(&mut device, &keys, &found, None)?;
         let mut volume = Self::with(device, keys, identity, found.first, &found.superblock);
         volume.held = found.transaction;
+        volume.unsafe_writes = !log.is_empty();
+        volume.log_use = LogUse::after_reading(&log);
+        volume.found = Some(log);
+        volume.log_end = log_end;
         Ok(volume)
     }
 
@@ -164,19 +204,20 @@ impl<D: Device> Volume<D> {
             device,
             keys,
             identity,
+            log_end: log::Next::after(&in_force),
+            log_use: LogUse::Closed,
             in_force,
             in_doubt: None,
             current: *superblock,
-            next: *superblock,
             space: superblock.space,
             held: None,
             nodes: nodes::Checked::new(),
-            changed: BTreeMap::new(),
-            tags: BTreeMap::new(),
-            path: BTreeSet::new(),
+            logged: Changes::on(superblock),
+            pending: Changes::on(superblock),
+            found: None,
+            state: State::InUse,
             unsafe_writes: false,
             half_written: false,
-            failed: false,
         }
     }
 
@@ -187,7 +228,7 @@ impl<D: Device> Volume<D> {
     /// Those of [`Volume::mount`], after a commit that failed.
     pub fn superblock(&mut self) -> Result<&Superblock, Error> {
         self.recover()?;
-        Ok(&self.next)
+        Ok(&self.pending.superblock)
     }
 
     /// The superblock, to change what the next commit writes in it. The commit
@@ -199,7 +240,7 @@ impl<D: Device> Volume<D> {
     /// [`Error::ReadOnly`], and [`Error::Device`] when the disk refuses.
     pub fn superblock_mut(&mut self) -> Result<&mut Superblock, Error> {
         self.check_writable()?;
-        Ok(&mut self.next)
+        Ok(&mut self.pending.superblock)
     }
 
     /// Reads `block`, which holds data or is a bitmap.
@@ -210,12 +251,12 @@ impl<D: Device> Volume<D> {
     pub fn read(&mut self, block: u64, content: &mut Block) -> Result<(), Error> {
         self.recover()?;
         self.check_place(block)?;
-        if let Some(changed) = self.changed.get(&block) {
-            *content = **changed;
-            return Ok(());
-        }
-        let tag = match self.tags.get(&block) {
-            Some(tag) => *tag,
+        let tag = match self.change(block) {
+            Some(Change::Content(changed)) => {
+                *content = *changed;
+                return Ok(());
+            }
+            Some(Change::Tag(tag)) => tag,
             None => self.tag_in_force(block)?,
         };
         if tag == NO_TAG && block == bitmap(block) {
@@ -233,16 +274,19 @@ impl<D: Device> Volume<D> {
     pub fn read_run(&mut self, first: u64, contents: &mut [Block]) -> Result<(), Error> {
         let end = first.checked_add(contents.len() as u64).ok_or(CORRUPT)?;
         self.recover()?;
-        if self.held.is_some() || self.changed.range(first..end).next().is_some() {
+        let in_memory = [&self.logged, &self.pending]
+            .iter()
+            .any(|changes| changes.contents.range(first..end).next().is_some());
+        if self.held.is_some() || in_memory {
             let mut blocks = (first..end).zip(contents);
             return blocks.try_for_each(|(block, content)| self.read(block, content));
         }
         let mut tags = Vec::with_capacity(contents.len());
         for block in first..end {
             self.check_place(block)?;
-            tags.push(match self.tags.get(&block) {
-                Some(tag) => *tag,
-                None => self.tag_in_force(block)?,
+            tags.push(match self.change(block) {
+                Some(Change::Tag(tag)) => tag,
+                _ => self.tag_in_force(block)?,
             });
         }
         if !self.device.read(first, contents) {
@@ -261,10 +305,12 @@ impl<D: Device> Volume<D> {
     /// [`Error::TooLarge`] when the commit has no room for it, and nothing
     /// changes.
     pub fn put(&mut self, block: u64, content: &Block) -> Result<(), Error> {
-        let own = usize::from(!self.changed.contains_key(&block));
+        let is_new = [&self.logged, &self.pending]
+            .iter()
+            .all(|changes| !changes.contents.contains_key(&block));
+        let own = usize::from(is_new);
         self.reserve([block], own)?;
-        self.tags.remove(&block);
-        self.changed.insert(block, Box::new(*content));
+        self.pending.put(block, Box::new(*content));
         Ok(())
     }
 
@@ -295,8 +341,7 @@ impl<D: Device> Volume<D> {
             return Err(Error::Device);
         }
         for (number, block) in numbers.zip(&stored) {
-            self.changed.remove(&number);
-            self.tags.insert(number, self.keys.tag(number, block));
+            self.pending.tag(number, self.keys.tag(number, block));
         }
         Ok(())
     }
@@ -311,8 +356,7 @@ impl<D: Device> Volume<D> {
             return Err(CORRUPT);
         }
         self.reserve([block], 0)?;
-        self.changed.remove(&block);
-        self.tags.insert(block, NO_TAG);
+        self.pending.tag(block, NO_TAG);
         Ok(())
     }
 
@@ -333,7 +377,7 @@ impl<D: Device> Volume<D> {
         self.commit()?;
         let space = Space::new(blocks, old.journal()).ok_or(CORRUPT)?;
         self.open_last_group(space)?;
-        (self.space, self.next.space) = (space, space);
+        (self.space, self.pending.superblock.space) = (space, space);
         self.commit()?;
         Ok(true)
     }
@@ -374,12 +418,8 @@ impl<D: Device> Volume<D> {
             return Err(CORRUPT);
         }
         for block in first..first.checked_add(len).ok_or(CORRUPT)? {
-            self.check_place(block)?;
-            let is_free = block != bitmap(block)
-                && self.tag_in_force(block)? == NO_TAG
-                && !self.tags.contains_key(&block)
-                && !self.changed.contains_key(&block);
-            if !is_free {
+            self.check_free(block)?;
+            if self.pending.get(block).is_some() {
                 return Err(CORRUPT);
             }
         }
@@ -405,26 +445,28 @@ impl<D: Device> Volume<D> {
     /// Those of [`Volume::superblock`].
     pub fn room(&mut self) -> Result<usize, Error> {
         let slots = self.superblock()?.space.journal().slots() as usize;
-        let used = self.changed.len().saturating_add(self.path.len());
-        Ok(slots.saturating_sub(used).saturating_sub(1))
+        Ok(slots.saturating_sub(self.logged.slots(&self.pending)))
     }
 
     /// Forgets every change since the last commit.
     pub fn abort(&mut self) {
-        self.changed.clear();
-        self.tags.clear();
-        self.path.clear();
+        self.pending = Changes::on(&self.logged.superblock);
         self.half_written = false;
-        self.next = self.current;
         self.space = self.current.space;
     }
 
-    /// Whether there is anything to commit.
-    fn is_changed(&self) -> bool {
-        !self.changed.is_empty() || !self.tags.is_empty() || self.next != self.current
+    /// Whether anything changed since the last commit.
+    pub(super) fn is_changed(&self) -> bool {
+        !self.pending.is_empty(&self.logged.superblock)
     }
 
-    /// Refuses a block of the volume that is in use.
+    /// What `block` is since the superblock in force, if it changed.
+    fn change(&self, block: u64) -> Option<Change<'_>> {
+        self.pending.get(block).or_else(|| self.logged.get(block))
+    }
+
+    /// Refuses a block that a power loss could still bring back, or that is not
+    /// for data.
     fn check_free(&mut self, block: u64) -> Result<(), Error> {
         if self.is_free(block)? {
             Ok(())
@@ -433,15 +475,22 @@ impl<D: Device> Volume<D> {
         }
     }
 
-    /// Whether `block` is for data and holds none in the volume in force.
+    /// Whether `block` is for data and holds none in the volume in force nor in
+    /// the log.
     pub(super) fn is_free(&mut self, block: u64) -> Result<bool, Error> {
-        let is_data = self.check_place(block).is_ok() && block != bitmap(block);
-        Ok(is_data && self.tag_in_force(block)? == NO_TAG)
+        let may_hold = self.check_place(block).is_ok()
+            && block != bitmap(block)
+            && self.logged.get(block).is_none();
+        Ok(may_hold && self.tag_in_force(block)? == NO_TAG)
     }
 
-    /// Whether the volume can take changes now.
+    /// Whether the volume can take changes now. A replay changes only what is in
+    /// memory.
     fn check_writable(&mut self) -> Result<(), Error> {
         self.recover()?;
+        if self.state == State::Replaying {
+            return Ok(());
+        }
         if self.current.flags.access() != Ok(Access::Write) {
             return Err(Error::ReadOnly);
         }
@@ -452,21 +501,37 @@ impl<D: Device> Volume<D> {
     }
 
     /// Makes room in the next commit for the tags of `blocks` and for `own` more
-    /// slots, or changes nothing.
+    /// slots, or changes nothing. Damage to those tags is met here, so that no
+    /// change goes in the log that a block commit cannot carry out.
     fn reserve(&mut self, blocks: impl IntoIterator<Item = u64>, own: usize) -> Result<(), Error> {
         self.check_writable()?;
         let top = levels(self.current.space.blocks());
         let mut above = BTreeSet::new();
         for block in blocks {
             self.check_place(block)?;
+            self.check_way(block, top)?;
             above.extend((0..top).map(|level| tree_node(level, block)));
         }
-        let new = above.difference(&self.path).count();
-        let used = [1, self.changed.len(), self.path.len(), new, own];
+        above.retain(|node| !self.logged.path.contains(node));
+        let new = above.difference(&self.pending.path).count();
+        let used = [self.logged.slots(&self.pending), new, own];
         if used.iter().sum::<usize>() > self.current.space.journal().slots() as usize {
             return Err(Error::TooLarge);
         }
-        self.path.extend(above);
+        self.pending.path.extend(above);
+        Ok(())
+    }
+
+    /// Refuses a block with damage in the tree nodes of the levels below `top` on
+    /// the way to it. None stays in memory then, or it would hide the damage
+    /// above it from whoever looks for another block.
+    fn check_way(&mut self, block: u64, top: u32) -> Result<(), Error> {
+        for level in 0..top {
+            if let Err(error) = self.node(level, block) {
+                self.nodes.forget();
+                return Err(error);
+            }
+        }
         Ok(())
     }
 
