@@ -125,7 +125,7 @@ ci-fast warns about any time a change lowers (`cargo xtask miri-times --since
 <rev>`). A cargo-nextest test fails with its name once it passes its limit: five
 minutes, or three times its listed time for a test the file lists, never
 more than 30 minutes, so one test that hangs under Miri cannot use up its
-runner's 45-minute job. A new test that needs more than five minutes under
+runner's 45-minute job. A new test that needs more than 40 seconds under
 Miri gets its line in `xtask/miri-times.txt` in the same pull request,
 and none may list more than 600 seconds, a third of that cap, or it
 shrinks its cases under `cfg(miri)`. The run also warns, naming the test,
@@ -133,11 +133,13 @@ when a test takes more than twice its listed time (counted as at least 100
 seconds), or more than 100 seconds if the file does not list it, so the
 change that slows a test can record its new time from that run's report.
 On a pull request whose other tests pass, a test over 100 seconds that the
-file does not list fails the run, which prints the line to add. Such a test
-could still reach its five minutes in the merge queue, because its time under
-Miri changes up to two and a half times with the runner and the tests that
-share it. A slow runner can thus fail a pull request over a test it did not
-change; the added line settles it for every later run. Other slow times only
+file does not list, or over 40 if the pull request adds or moves it, fails
+the run, which prints the line to add. A test's time
+under Miri changes up to two and a half times with the runner and the tests
+that share it, so one near 100 seconds could still reach its five minutes in
+the merge queue, and a new one near 40 could pass 100 later, in a pull request
+that did not touch it. That can still happen to a test that was already there;
+the added line settles it for every later run. Other slow times only
 warn, as do all of them in the queue and the nightly.
 The shared setup action (`.github/actions/setup`) first prints the
 runner's CPU model, its cores and the time it takes to hash 256 MiB (about
