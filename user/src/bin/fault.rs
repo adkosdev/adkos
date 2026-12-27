@@ -83,14 +83,9 @@ fn main(start: u64) -> u64 {
 /// takes some, waits for a packet and says whether the dead program's page
 /// was given out again or the packet landed in any page; then it resets the
 /// card, as a driver does, and checks that the next packet lands where it
-<<<<<<< HEAD
-/// asked, inside a large buffer, and that memory for a device that reaches
-/// only the first MiB is refused. It says when it is ready for each packet,
-/// and returns `false`.
-=======
 /// asked, inside a large buffer: it says at the start of which page one did.
-/// It says when it is ready for each packet, and returns `false`.
->>>>>>> claude/project-thread-johugr-aligned
+/// Memory for a device that reaches only the first MiB is refused. It says
+/// when it is ready for each packet, and returns `false`.
 fn late_dma() -> Result<bool, Error> {
     let mut card = Registers::map(REGISTERS)?;
     let old = u64::from(card.read(BUFFER));
