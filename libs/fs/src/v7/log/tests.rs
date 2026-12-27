@@ -9,6 +9,7 @@ use adkos_crypto::{Secret, Xts};
 use super::super::groups::Journal;
 use super::*;
 
+const STEP: usize = if cfg!(miri) { 40 } else { 1 };
 const PLACE: Place = Place {
     sequence: 3,
     generation: 9,
@@ -104,8 +105,15 @@ fn bytes(entries: &[Entry]) -> Vec<u8> {
     bytes
 }
 
+/// A block of `entries` without its tag, which `decode` leaves to `check` and
+/// takes 12 s under Miri.
 fn block(entries: &[u8]) -> Block {
-    *encode(PLACE, entries, &BEFORE, &keys()).unwrap().0
+    let mut raw = [0; BLOCK];
+    put::<0, 8, _>(&mut raw, MAGIC);
+    put::<8, 1, _>(&mut raw, [LOGICAL_COMMIT]);
+    put::<10, 2, _>(&mut raw, (entries.len() as u16).to_le_bytes());
+    raw[ENTRIES..][..entries.len()].copy_from_slice(entries);
+    raw
 }
 
 fn decoded(raw: &Block) -> Result<Vec<Entry>, Refused> {
@@ -115,7 +123,7 @@ fn decoded(raw: &Block) -> Result<Vec<Entry>, Refused> {
 #[test]
 fn the_entries_come_back_as_they_were() {
     let entries = one_of_each();
-    let raw = block(&bytes(&entries));
+    let (raw, _) = encode(PLACE, &bytes(&entries), &BEFORE, &keys()).unwrap();
     assert_eq!(decoded(&raw), Ok(entries));
     assert_eq!(decoded(&block(&[])), Ok(Vec::new()));
 }
@@ -128,7 +136,7 @@ fn an_entry_is_as_the_document_says() {
     let made = bytes(&[make(Kind::Directory)]);
     assert_eq!(made[..4], [4, 0, 120, 0]);
     assert_eq!((made[24], made[32], made[40], made[127]), (12, 2, 1, 2));
-    let raw = block(&set);
+    let (raw, _) = encode(PLACE, &set, &BEFORE, &keys()).unwrap();
     assert_eq!(raw[..8], *b"adkjrnl\x03");
     assert_eq!((raw[8], raw[10], raw[12], raw[16]), (2, 56, 3, 9));
     assert_eq!(raw[64..120], set[..]);
@@ -150,7 +158,7 @@ fn only_the_next_block_of_the_log_is_taken() {
     ] {
         assert_eq!(check(&raw, place, &BEFORE, &keys()), None);
     }
-    for at in (0..80).chain([BLOCK - 1]) {
+    for at in (0..80).step_by(STEP).chain([BLOCK - 1]) {
         let mut changed = *raw;
         changed[at] ^= 1;
         assert_eq!(check(&changed, PLACE, &BEFORE, &keys()), None, "{at}");
@@ -180,7 +188,7 @@ fn extreme_entries_past_log_bytes_do_not_fit() {
 fn a_block_cut_or_with_anything_left_over_is_refused() {
     for entry in one_of_each() {
         let whole = bytes(&[entry]);
-        for end in 1..whole.len() {
+        for end in (1..whole.len()).step_by(STEP) {
             assert_eq!(decoded(&block(&whole[..end])), Err(Refused::Corrupt));
         }
         for len in [0, whole.len() - 9, whole.len() - 7] {
