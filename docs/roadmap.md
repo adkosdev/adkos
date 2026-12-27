@@ -198,7 +198,8 @@ instruction (`syscall` on `x86_64`, `svc #0` on `aarch64`, `ecall` on
 the registers the hardware clobbers are fixed per architecture; quotas,
 `Launch`, `ALLOCATE`, `FREE`, `MAP` and `SHARE` count bytes in multiples of a
 page size the CPU query reports, since `aarch64` may use 16 or 64 KiB pages; the system call queue
-gets its final header of eight words, each index written by one side only;
+gets its final header of eight words, each index written by one side only (done:
+`queue`);
 errors take the range −4095 to −1 (done: `MAX_ERROR_CODE`, with
 `NO_HANDLE` just below it); reserved fields must be zero (done for the
 argument words a call does not read: `call::arguments`) and every
