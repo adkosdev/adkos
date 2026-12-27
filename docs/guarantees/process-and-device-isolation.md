@@ -42,10 +42,8 @@ Part of the [guarantees](../guarantees.md).
   many channels to it as it serves and more, 624 more runs of the first and
   another of the second, in test mode,
   where QEMU's card reaches the network:
-  `scenario uses_the_network_in_test_mode`. The file system's page
-  cache and its cache of verified tree nodes are each allocated once at
-  mount, and rewriting files and making and removing directories allocates
-  nothing that stays: `libs/fs/tests/cache_memory.rs::the_caches_never_grow_after_mount`.
+  `scenario uses_the_network_in_test_mode`. The file service answers
+  the same requests over and over in the memory it took for the first: `libs/serve/tests/steady.rs::files_answer_the_same_requests_forever_in_the_memory_of_the_first`.
 - No ambient authority: a program gets only the handles it is given, a bad
   handle, address or call is an error, and devices are reached only through
   their rights:

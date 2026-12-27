@@ -5,7 +5,7 @@ use std::vec::Vec;
 use aes::cipher::{BlockEncrypt, KeyInit};
 
 use super::{
-    Aes256, Cost, Secret, Sha256, Xts, argon2id, blake2b, blake2b_keyed, derive, hmac, hmac_sha256,
+    Aes256, Cost, Secret, Sha256, Xts, argon2id, blake2b_keyed, derive, hmac, hmac_sha256,
     hmac_sha384, open, same_bytes, seal, sha256,
 };
 
@@ -66,20 +66,6 @@ fn hashes_match_reference_values() {
         sha256(&[b'a'; 1000]).to_vec(),
         hex("41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3")
     );
-    let mut long = [0; 64];
-    blake2b(&mut long, &[b"a", b"bc"]);
-    assert_eq!(
-        long.to_vec(),
-        hex(
-            "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
-        )
-    );
-    let mut short = [0; 32];
-    blake2b(&mut short, &[&b"adkos".repeat(50)]);
-    assert_eq!(
-        short.to_vec(),
-        hex("9a97131c560a404cbad6a92913a61c36c7ca18bcfbd9f5f6c91d07f612a0bf64")
-    );
     let mut keyed = [0; 32];
     blake2b_keyed(
         &mut keyed,
@@ -89,6 +75,15 @@ fn hashes_match_reference_values() {
     assert_eq!(
         keyed.to_vec(),
         hex("d63a32d3e44738d7907f964316c241adaba0abfeabc32349677578a15a203f7f")
+    );
+    blake2b_keyed(
+        &mut keyed,
+        &core::array::from_fn(|at| at as u8),
+        &[&b"adkos".repeat(50)],
+    );
+    assert_eq!(
+        keyed.to_vec(),
+        hex("b7b14ff13e101b9ef0a5da41956ca2b0a40592aaadd07bcb68376aef8324f5fc")
     );
     assert_eq!(
         hmac(
