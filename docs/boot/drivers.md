@@ -481,13 +481,19 @@ every keyboard without knowing where they come from. The driver:
   with interrupts on;
 - powers every root port the reset left off (controllers with port power
   control) and waits 200 ms for devices to show up;
-- resets every connected port that is not yet enabled, waits the 10 ms
-  reset recovery of USB 2.0, then enables a slot and addresses the device
-  with its port speed; for a full-speed device it reads the first 8 bytes of
+- resets every connected port, but a USB 3 one already enabled, waits the
+  10 ms reset recovery of USB 2.0, then enables a slot, addresses the device
+  with its port speed and gives it 2 ms to take the address; for a full-speed device it reads the first 8 bytes of
   the device descriptor and, when the control endpoint takes larger packets
   (16, 32 or 64 bytes), tells the controller with Evaluate Context, since a
   longer reply would otherwise end as babble; any other size, which USB 2.0
   does not allow, leaves the device unused (`libs/hid`, tested on the host);
+- tries a device that fails before its descriptors are read twice more, from
+  the port's reset on, with 50 and then 200 ms of recovery: some keyboards miss
+  the first request after a reset that finds them already configured, as when
+  the driver starts again after a crash. In between it frees the device's slot
+  (Disable Slot), and when the controller does not free it, the device is not
+  tried again (`adkos_hid::xhci::identify`, tested on the host);
 - reads the configuration descriptor and looks for a HID boot keyboard
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
   sets the configuration, the boot protocol and idle rate 0, and configures
@@ -512,9 +518,11 @@ interfaces (each one's first alternate setting, as many as fit the line), the po
 `5.2`; then what it made of it, `xhci hub`, `xhci keyboard`, `xhci storage`
 or `xhci unused port=<port>`; and for a device it could not set up, `xhci
 port=<port> skipped at <stage>: <error> code=<completion code>`, the stage
-being `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
+being `reset`, `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
 `storage` or, for a hub's port, `hub port`, and the code that of the last
-transfer or command the controller failed for that device (0 for none). The `types_on_a_usb_keyboard`
+transfer or command the controller failed for that device (0 for none). Each
+attempt that failed before is logged the same way, with `attempt failed` for
+`skipped`. The `types_on_a_usb_keyboard`
 scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
 expects both driven, waits for `xhci keyboard port=` from the second, types
 `get sys mem free` through the QEMU monitor, and expects `xhci first key`
