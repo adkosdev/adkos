@@ -982,10 +982,8 @@ fn sealing_an_older_header_again_spares_the_index_in_use() {
         assert_eq!(resealed(&world, &recovery).err(), Some(NO_STORAGE));
         assert_eq!(revocations(&world), HANDLES);
         world.disk.copies.replace(current);
-        assert_eq!(
-            opens(&world, PASSWORD).err(),
-            Some("tpm changed").filter(|_| !named)
-        );
+        let accounts = if named { Ok(()) } else { Err("tpm changed") };
+        assert_eq!(opens(&world, PASSWORD), accounts);
         assert_eq!(revocations(&world), [used.0]);
     }
 }
