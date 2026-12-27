@@ -169,6 +169,11 @@ pub(crate) fn unkeyed(name: &str) -> u64 {
 
 /// SipHash-2-4 of `name` under the volume's key.
 pub(crate) fn hash(key: [u64; 2], name: &str) -> u64 {
+    siphash(key, name.as_bytes())
+}
+
+/// SipHash-2-4 of `bytes`.
+pub(crate) fn siphash(key: [u64; 2], bytes: &[u8]) -> u64 {
     fn round(v: &mut [u64; 4]) {
         v[0] = v[0].wrapping_add(v[1]);
         v[1] = v[1].rotate_left(13) ^ v[0];
@@ -194,7 +199,6 @@ pub(crate) fn hash(key: [u64; 2], name: &str) -> u64 {
         key[0] ^ 0x6c79_6765_6e65_7261,
         key[1] ^ 0x7465_6462_7974_6573,
     ];
-    let bytes = name.as_bytes();
     let (chunks, rest) = bytes.as_chunks();
     for chunk in chunks {
         compress(&mut v, le::u64(*chunk), 2);

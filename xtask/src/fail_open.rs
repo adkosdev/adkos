@@ -19,6 +19,7 @@ const TEST_ONLY: &[&str] = &[
     "libs/fs/src/props.rs",
     "libs/gpt/src/power_cuts.rs",
     "libs/fs/src/v7/volume/power_cuts.rs",
+    "libs/fs/src/v7/files/tree_props.rs",
 ];
 
 /// The sites allowed to turn an absent value into `true`: the file, a part

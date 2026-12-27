@@ -1,0 +1,146 @@
+//! The unfinished list: files removed or cut whose blocks may take several
+//! commits to free. A power loss in between leaves the rest to the next mount.
+//!
+//! Attack: `fuzz fs_v7_files`,
+//! `libs/fs/src/v7/files/tree_props.rs::a_power_cut_keeps_whole_operations`
+
+use core::num::NonZeroU64;
+
+use super::super::extents::Owner;
+use super::super::inode::{Inode, Kind};
+use super::super::volume::{Device, Error};
+use super::super::{BLOCK, Refused};
+use super::Files;
+use super::space::Run;
+
+const CORRUPT: Error = Error::Refused(Refused::Corrupt);
+/// The blocks freed at once.
+const PART: u32 = 2048;
+/// The slots that freeing a part may need: its tags, and the way to each block
+/// of a tree of seven levels, to its bitmap and to its inode.
+const PART_SLOTS: usize = 100;
+
+/// What a commit frees of the blocks that a file has to give up.
+pub(super) enum Freed {
+    All,
+    /// The rest waits for the next commit.
+    Part,
+}
+
+impl<D: Device> Files<D> {
+    /// Puts the file of `owner`, just removed or cut, in the list, as `inode`
+    /// says. Each operation leaves the list empty before the next one.
+    pub(super) fn begin(&mut self, owner: Owner, mut inode: Inode) -> Result<(), Error> {
+        let superblock = self.volume.superblock_mut()?;
+        if superblock.first_unfinished != 0 {
+            return Err(CORRUPT);
+        }
+        superblock.first_unfinished = owner.inode;
+        inode.next = 0;
+        self.store(owner.inode, &inode)
+    }
+
+    /// Whether a file waits to be freed.
+    pub(super) fn is_unfinished(&mut self) -> Result<bool, Error> {
+        Ok(self.volume.superblock()?.first_unfinished != 0)
+    }
+
+    /// Frees what the files of the list have left, in as many commits as it
+    /// needs. A file whose structures are damaged leaves the list with its
+    /// blocks, so it never keeps the volume from being used.
+    pub(super) fn finish(&mut self) -> Result<(), Error> {
+        while let Some(first) = NonZeroU64::new(self.volume.superblock()?.first_unfinished) {
+            let mut step = self.finish_first().and_then(|_| self.commit());
+            if step == Err(CORRUPT) {
+                self.abort();
+                step = self.give_up(first.get()).and_then(|given_up| {
+                    self.volume.superblock_mut()?.first_unfinished = given_up.next;
+                    self.commit()
+                });
+            }
+            if step.is_err() {
+                self.abort();
+                return step;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends the wait of the file `first`, which keeps the blocks it has, and gives
+    /// its inode as it was: an empty one, with nothing after it in the list, when
+    /// it cannot be read or is of a kind that is never there.
+    fn give_up(&mut self, first: u64) -> Result<Inode, Error> {
+        self.lost.insert(first);
+        match self.load(first) {
+            Ok(inode) if matches!(inode.kind, Kind::Free | Kind::Directory) => Ok(Inode::default()),
+            Ok(given_up) => {
+                let mut alone = given_up;
+                alone.next = 0;
+                self.store(first, &alone)?;
+                Ok(given_up)
+            }
+            Err(Error::Refused(_)) => Ok(Inode::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Frees what fits in this commit of the first file of the list, and takes
+    /// it out when nothing is left.
+    pub(super) fn finish_first(&mut self) -> Result<Freed, Error> {
+        let number = self.volume.superblock()?.first_unfinished;
+        let mut inode = self.load(number)?;
+        let owner = Owner {
+            inode: number,
+            generation: inode.generation,
+        };
+        let is_orphan = match inode.kind {
+            Kind::Orphan => true,
+            Kind::File | Kind::GuestLink => false,
+            Kind::Free | Kind::Directory => return Err(CORRUPT),
+        };
+        let kept = if is_orphan {
+            0
+        } else {
+            inode.size.div_ceil(BLOCK as u64)
+        };
+        match self.cut(owner, &mut inode, kept)? {
+            Freed::Part => {
+                self.store(number, &inode)?;
+                return Ok(Freed::Part);
+            }
+            Freed::All => {}
+        }
+        self.volume.superblock_mut()?.first_unfinished = inode.next;
+        if !is_orphan {
+            inode.next = 0;
+            self.store(number, &inode)?;
+            return Ok(Freed::All);
+        }
+        let (first, bytes) = inode.guest_attributes;
+        if first != 0 {
+            let len = u32::try_from(u64::from(bytes).div_ceil(BLOCK as u64)).unwrap_or(u32::MAX);
+            self.release(Run { first, len })?;
+        }
+        self.free_inode(owner)?;
+        Ok(Freed::All)
+    }
+
+    /// Frees blocks from the end of the file down to its first `kept` ones, a part
+    /// at least and more while this commit has room.
+    fn cut(&mut self, owner: Owner, inode: &mut Inode, kept: u64) -> Result<Freed, Error> {
+        let mut is_cut = false;
+        while let Some(last) = self.last_extent(inode)? {
+            let end = last.logical_end();
+            if end <= kept {
+                break;
+            }
+            if is_cut && !(PART_SLOTS..).contains(&self.volume.room()?) {
+                return Ok(Freed::Part);
+            }
+            let start = last.logical.max(end.saturating_sub(u64::from(PART)));
+            self.unmap(owner, inode, start.max(kept)..end)?;
+            is_cut = true;
+        }
+        Ok(Freed::All)
+    }
+}

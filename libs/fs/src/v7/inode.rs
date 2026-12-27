@@ -2,6 +2,7 @@
 //!
 //! Attack: `fuzz fs_v7_structures`
 
+use super::extents::Owner;
 use super::groups::Space;
 use super::superblock::Flags;
 use super::{BLOCK, MAX_FILE, Refused, Reserved, ensure, half, put};
@@ -149,6 +150,9 @@ pub struct Inode {
     pub guest_attributes: (u64, u32),
     /// The top block of the extent tree, or 0.
     pub extent_tree: u64,
+    /// The file the tree was made for, which its blocks name; the default
+    /// without a tree.
+    pub tree_owner: Owner,
     /// The extents of a file without an extent tree, in order.
     pub extents: [Option<Extent>; INLINE],
     /// The file's own key, wrapped, which only `users` reads; zeros without
@@ -169,6 +173,7 @@ impl Default for Inode {
             next: 0,
             guest_attributes: (0, 0),
             extent_tree: 0,
+            tree_owner: Owner::default(),
             extents: [None; INLINE],
             key: [0; FILE_KEY],
         }
@@ -196,12 +201,16 @@ impl Inode {
             next: long::<48, _>(raw),
             guest_attributes: (long::<56, _>(raw), word::<64, _>(raw)),
             extent_tree: long::<72, _>(raw),
+            tree_owner: Owner {
+                inode: long::<232, _>(raw),
+                generation: long::<240, _>(raw),
+            },
             extents: inline_extents(raw, space, volume.reserved_elsewhere())?,
             key: field::<144, FILE_KEY, _>(raw),
         };
         reserved.check(&raw[1..2])?;
         reserved.check(&(flags & !EXECUTABLE).to_le_bytes())?;
-        for bytes in [&raw[4..8], &raw[68..72], &raw[146..152], &raw[232..]] {
+        for bytes in [&raw[4..8], &raw[68..72], &raw[146..152], &raw[248..]] {
             reserved.check(bytes)?;
         }
         inode.check(space)?;
@@ -224,7 +233,11 @@ impl Inode {
         if self.extent_tree != 0 {
             ensure(space.holds_data(self.extent_tree, 1))?;
             ensure(self.extents == [None; INLINE])?;
+            let is_inode_file = self.generation == 0;
+            ensure((self.tree_owner.inode == 0) == is_inode_file)?;
+            ensure((self.tree_owner.generation == 0) == is_inode_file)?;
         }
+        ensure(self.extent_tree != 0 || self.tree_owner == Owner::default())?;
         if let [first, Some(second)] = self.extents {
             ensure(first.is_some_and(|first| first.logical_end() <= second.logical))?;
         }
@@ -256,6 +269,8 @@ impl Inode {
         put::<80, EXTENT, _>(raw, first);
         put::<112, EXTENT, _>(raw, second);
         put::<144, FILE_KEY, _>(raw, self.key);
+        put::<232, 8, _>(raw, self.tree_owner.inode.to_le_bytes());
+        put::<240, 8, _>(raw, self.tree_owner.generation.to_le_bytes());
     }
 }
 

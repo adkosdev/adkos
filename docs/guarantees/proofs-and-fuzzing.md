@@ -138,7 +138,7 @@ Part of the [guarantees](../guarantees.md).
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz wire_hello`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz fs_v7_structures`,
-  `fuzz fs_v7_volume`, `fuzz net_frames`, `fuzz dns_answer`.
+  `fuzz fs_v7_files`, `fuzz fs_v7_volume`, `fuzz net_frames`, `fuzz dns_answer`.
 - Any text typed as a shell line never panics the parser of the
   [shell's grammar](../shell/grammar.md#grammar), and a line that parses reads back the
   same from the canonical form the parser writes:
