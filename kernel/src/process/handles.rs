@@ -52,9 +52,9 @@ const fn split(handle: u64) -> (u64, u64) {
 ///
 /// Invariant: `held` is the number of occupied slots; `check_count` asserts
 /// it in debug builds whenever a slot changes. `held` stays within `limit`
-/// except while a failed launch puts back the handles it moved: `place`
-/// does not check `limit`, and the handles lent for the launch come back
-/// later through `repay`.
+/// except while a failed launch puts back the handles it moved, or a process
+/// receives handles still charged to itself: `place` does not check `limit`,
+/// and the handles lent come back right after through `repay`.
 #[derive(Debug)]
 pub struct Table<T> {
     slots: Vec<Slot<T>>,
@@ -148,18 +148,18 @@ impl<T: Copy> Table<T> {
         slot.entry.map(|_| number(index, slot.generation))
     }
 
-    /// The handles the next [`spare`](Self::spare) entries get, in order, when
-    /// each is put at its own with [`insert_at`](Self::insert_at).
+    /// The handles the next entries get, in order, when each is put at its own
+    /// with [`insert_at`](Self::insert_at). Whether there is
+    /// [`spare`](Self::spare) room for them is the caller's to check.
     pub fn vacancies(&self) -> impl Iterator<Item = u64> {
         let free = self.slots.iter().enumerate();
         free.filter(|(_, slot)| slot.entry.is_none())
             .map(|(index, slot)| number(index, slot.generation))
             .chain((self.slots.len()..MAX_HANDLES).map(|index| number(index, 0)))
-            .take(self.spare())
     }
 
     pub fn insert(&mut self, entry: Entry<T>) -> Option<u64> {
-        let handle = self.vacancies().next()?;
+        let handle = self.vacancies().next().filter(|_| self.spare() > 0)?;
         self.insert_at(handle, entry).then_some(handle)
     }
 

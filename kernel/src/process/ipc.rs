@@ -12,7 +12,7 @@ use crate::lock::Locks;
 
 use super::handles::Table;
 use super::{
-    CHANNEL_DEPTH, Call, Channel, Error, FOREVER, Handle, Inbox, MAX_MESSAGE, MAX_MESSAGE_HANDLES,
+    CHANNEL_DEPTH, Call, Carried, Channel, Error, FOREVER, Inbox, MAX_MESSAGE, MAX_MESSAGE_HANDLES,
     Message, NO_HANDLE, Object, Owner, Rights, System, UserAccess, message, peer, take_first,
 };
 
@@ -133,13 +133,14 @@ impl<L: Locks> System<L> {
 
     /// Takes the handles `listed`, which [`check_listed`](Self::check_listed)
     /// passed, from process `id` into a message. They stay in its quota.
-    fn lend_handles(&mut self, id: u32, listed: &[u64]) -> Vec<Option<Handle>> {
+    fn lend_handles(&mut self, id: u32, listed: &[u64]) -> Carried {
         let Some(process) = self.processes.get_mut(id).filter(|_| !listed.is_empty()) else {
-            return Vec::new();
+            return Carried::new();
         };
         process.handles.with(|table| {
-            let taken: Vec<_> = listed.iter().map(|&handle| table.take(handle)).collect();
-            table.lend(taken.len());
+            let taken: Carried = listed.iter().map(|&handle| table.take(handle)).collect();
+            let lent = table.lend(taken.len());
+            debug_assert!(lent, "handles just taken leave their room");
             taken
         })
     }
@@ -320,7 +321,8 @@ impl<L: Locks> System<L> {
         let channel = self.channel_lock(id).ok_or(Error::BadHandle)?;
         let slot = process.handles.with(|handles| {
             channel.with(|channel| {
-                channel.take_message(end, call, handles, (address, capacity), (list, count))
+                let receiver = (process.serial, handles);
+                channel.take_message(end, call, receiver, (address, capacity), (list, count))
             })
         })?;
         let Some(message) = slot.front() else {
@@ -433,14 +435,16 @@ fn read_handles(
 impl Channel {
     /// Takes the first message at `end`, as a list of its own, into the
     /// receiver's buffer at `address` of `capacity` bytes, and its handles
-    /// into `table`, writing their new numbers, or [`NO_HANDLE`] for one that
-    /// expired, to the `list` with room for `count`. A message that does not
-    /// fit stays queued.
+    /// into its `table`, writing their new numbers, or [`NO_HANDLE`] for one
+    /// that expired, to the `list` with room for `count`. A message that does
+    /// not fit stays queued. The handles of a message charged to the receiver
+    /// itself, sent by it or by a program it started, already have their room
+    /// in its quota, which the caller then repays.
     fn take_message(
         &mut self,
         end: usize,
         call: &mut Call<'_, impl UserAccess>,
-        table: &mut Table<Object>,
+        (serial, table): (u64, &mut Table<Object>),
         (address, capacity): (u64, usize),
         (list, count): (u64, usize),
     ) -> Result<Inbox, Error> {
@@ -452,9 +456,11 @@ impl Channel {
             });
         };
         let arrived = message.handles.iter().flatten();
+        let own = message.sender == Some((call.id, serial));
+        let kept = if own { message.handles.len() } else { 0 };
         if message.bytes.len() > capacity
             || message.handles.len() > count
-            || arrived.count() > table.spare()
+            || arrived.count() > table.spare().saturating_add(kept)
         {
             return Err(Error::NoMemory);
         }

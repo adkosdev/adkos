@@ -6,6 +6,11 @@
 
 #![no_std]
 
+#[expect(
+    unused_imports,
+    reason = "cargo-mutants replaces function bodies with `vec![...]`"
+)]
+#[macro_use]
 extern crate alloc;
 
 pub mod app;
@@ -278,16 +283,15 @@ pub fn discard(handle: u64) -> Result<u64, Error> {
     checked(call::DISCARD, [handle, 0, 0, 0])
 }
 
-/// Receives a message that brings at most one handle: the rest of those in
-/// a message with more are closed.
+/// Receives a message that brings at most one handle: any other in it is
+/// closed, and `None` stands for one that expired on its way.
 pub fn receive(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
     let mut list = [NO_HANDLE; MAX_MESSAGE_HANDLES];
     let arrived = receive_handles(handle, buffer, &mut list)?;
-    let came = list.iter().take(arrived.handles);
-    let mut held = came.copied().filter(|&handle| handle != NO_HANDLE);
-    let first = held.next();
-    held.for_each(release);
-    Ok((arrived.len, first))
+    let [first, rest @ ..] = list;
+    let held = |handle: &u64| *handle != NO_HANDLE;
+    rest.into_iter().filter(held).for_each(release);
+    Ok((arrived.len, Some(first).filter(held)))
 }
 
 pub fn wait(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {

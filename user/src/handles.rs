@@ -18,8 +18,8 @@ use alloc::vec::Vec;
 
 use adkos::{
     Arrived, CHANNEL_DEPTH, Error, MAX_MESSAGE_HANDLES, NO_HANDLE, Shared, channel, close,
-    deadline, duplicate, duplicate_until, fill, narrow, receive, receive_handles, release, rights,
-    send, send_handles, share, sleep,
+    deadline, discard, duplicate, duplicate_until, fill, narrow, receive, receive_handles, release,
+    rights, send, send_handles, share, sleep,
 };
 
 /// More handles than any program may hold.
@@ -208,7 +208,7 @@ fn messages_stay_within_depth(own: &Own) -> bool {
     let filled =
         take_all() == CHANNEL_DEPTH && send(own.left, b"over", None) == Err(Error::WouldBlock);
     let room = receive(own.right, &mut [0; 8]) == Ok((4, None)) && take_all() == 1;
-    while receive(own.right, &mut [0; 8]).is_ok() {}
+    while discard(own.right).is_ok() {}
     filled && room
 }
 

@@ -19,7 +19,7 @@ fn a_received_message_leaves_its_sender_a_wiped_slot() {
     let slot = spare.front().expect("the slot went back to its sender");
     assert_eq!(spare.len(), 1);
     assert!(slot.bytes.is_empty() && slot.bytes.capacity() >= MAX_MESSAGE);
-    assert_eq!((slot.handles.capacity(), slot.sender), (0, None));
+    assert_eq!((slot.handles.len(), slot.sender), (0, None));
     assert_eq!(system.processes[A].messages, QUOTA.messages);
 }
 
@@ -111,7 +111,7 @@ fn a_slot_that_carried_a_handle_comes_back_without_it() {
         .spare
         .front()
         .expect("the slot came back");
-    assert_eq!(slot.handles.capacity(), 0);
+    assert_eq!(slot.handles.len(), 0);
 }
 
 #[test]

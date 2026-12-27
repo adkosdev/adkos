@@ -101,12 +101,13 @@ fn a_refused_message_leaves_every_handle_with_its_sender() {
 }
 
 #[test]
-fn a_word_with_too_many_handles_or_a_reserved_bit_is_refused() {
+fn a_word_far_past_sixteen_handles_or_with_a_reserved_bit_is_refused() {
     let (mut system, mut user) = connected();
     for number in [call::SEND, call::RECEIVE] {
         for (word, list) in [
             (message::word(4, MAX_MESSAGE_HANDLES + 1), LIST),
             (message::word(4, MAX_MESSAGE_HANDLES * 10), LIST),
+            (message::word(4, usize::MAX), LIST),
             (message::word(4, 1) | 1 << 13, LIST),
             (message::word(4, 1) | 1 << 19, LIST),
             (message::word(4, 1) | 1 << 32, LIST),
@@ -239,6 +240,119 @@ fn handles_an_ended_child_left_on_their_way_stay_charged_to_its_parent() {
         call(&mut system, &mut user, A, call::CLOSE, [handle, 0, 0, 0]);
     }
     assert_eq!(spare(&system, A), room);
+}
+
+#[test]
+fn a_full_process_receives_the_handles_still_charged_to_it() {
+    let (mut system, mut user, launcher) = launcher();
+    let (_, talk) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 60));
+    let handles = consoles(&mut system, FIRST_LAUNCHED, 2);
+    let sent = send_listed(&mut system, &mut user, FIRST_LAUNCHED, (0, 1), &handles);
+    assert_eq!(sent, 1);
+    system.finish(FIRST_LAUNCHED, crate::UserRun::default());
+    let [near, far] = system
+        .channel()
+        .map(|end| system.grant(A, end, Rights::ALL).unwrap());
+    let handles = consoles(&mut system, A, 3);
+    let sent = send_listed(&mut system, &mut user, A, (near, 1), &handles);
+    assert_eq!(sent, 1);
+    let free = spare(&system, A);
+    consoles(&mut system, A, free);
+    for (from, count) in [(far, 3), (talk, 2)] {
+        let received = [from, 0x3000, message::word(8, count), LIST];
+        let came = call(&mut system, &mut user, A, call::RECEIVE, received);
+        assert_eq!(came, message::word(1, count));
+        assert_eq!(spare(&system, A), 0);
+        let (held, limit) = system.processes[A]
+            .handles
+            .with(|handles| (handles.held(), handles.limit()));
+        assert!(held <= limit);
+    }
+}
+
+#[test]
+fn an_expired_handle_of_an_ended_child_goes_back_to_its_parents_quota() {
+    let (mut system, mut user, launcher) = launcher();
+    let room = spare(&system, A);
+    let (process, talk) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 60));
+    let child = FIRST_LAUNCHED;
+    let brief = consoles(&mut system, child, 1);
+    let narrow = [brief[0], rights::TRANSFER, 100, 0];
+    assert_eq!(call(&mut system, &mut user, child, call::NARROW, narrow), 0);
+    let sent = send_listed(&mut system, &mut user, child, (0, 1), &brief);
+    assert_eq!(sent, 1);
+    user.now = 20;
+    call(&mut system, &mut user, A, call::VERSION, [0; 4]);
+    system.finish(child, crate::UserRun::default());
+    let discard = [talk, 0, 0, 0];
+    assert_eq!(call(&mut system, &mut user, A, call::DISCARD, discard), 0);
+    for handle in [process, talk] {
+        call(&mut system, &mut user, A, call::CLOSE, [handle, 0, 0, 0]);
+    }
+    assert_eq!(spare(&system, A), room);
+}
+
+#[test]
+fn a_discarded_message_frees_its_cycles_and_gives_its_slot_back() {
+    let (mut system, mut user) = connected();
+    let (live, room) = (system.live(), spare(&system, A));
+    let [(near, inner), (other, last)] = [(); 2].map(|()| {
+        let [one, two] = system.channel();
+        let mut grant = |end| system.grant(A, end, Rights::ALL).unwrap();
+        (grant(one), grant(two))
+    });
+    for (through, carried) in [(near, &[last][..]), (other, &[inner]), (1, &[near, other])] {
+        let sent = send_listed(&mut system, &mut user, A, (through, 1), carried);
+        assert_eq!(sent, 1);
+    }
+    let writer = [0, rights::WRITE, FOREVER, 0];
+    let discard = [0, 0, 0, 0];
+    assert_eq!(call(&mut system, &mut user, B, call::DISCARD, discard), 0);
+    assert_eq!((system.live(), spare(&system, A)), (live, room));
+    assert_eq!(system.processes[A].spare.len(), 1);
+    assert_eq!(call(&mut system, &mut user, B, call::NARROW, writer), 0);
+    assert_eq!(
+        call(&mut system, &mut user, B, call::DISCARD, discard),
+        Error::AccessDenied.code()
+    );
+}
+
+#[test]
+fn every_channel_in_a_message_outlives_a_collection() {
+    let (mut system, mut user) = connected();
+    let mut list = consoles(&mut system, A, 1);
+    let mut pair = || {
+        system
+            .channel()
+            .map(|end| system.grant(A, end, Rights::ALL).unwrap())
+    };
+    let ([near, far], [lone, _]) = (pair(), pair());
+    list.extend([near, far]);
+    assert_eq!(send_listed(&mut system, &mut user, A, (1, 1), &list), 1);
+    call(&mut system, &mut user, A, call::CLOSE, [lone, 0, 0, 0]);
+    assert_eq!(receive(&mut system, &mut user, 3), message::word(1, 3));
+    let [_, near, _] = words(&user, LIST);
+    let sent = [near, 0x2000, 1, 0];
+    assert_eq!(call(&mut system, &mut user, B, call::SEND, sent), 1);
+}
+
+#[test]
+fn every_handle_in_a_message_expires_at_its_own_time() {
+    let (mut system, mut user) = connected();
+    let handles = consoles(&mut system, A, 3);
+    for (handle, until) in [(handles[1], 200), (handles[2], 100)] {
+        let narrow = [handle, rights::TRANSFER, until, 0];
+        assert_eq!(call(&mut system, &mut user, A, call::NARROW, narrow), 0);
+    }
+    assert_eq!(send_listed(&mut system, &mut user, A, (1, 1), &handles), 1);
+    for now in [10, 110] {
+        user.now = now;
+        call(&mut system, &mut user, A, call::VERSION, [0; 4]);
+    }
+    assert_eq!(receive(&mut system, &mut user, 3), message::word(1, 3));
+    let [first, brief, briefer] = words(&user, LIST);
+    assert_ne!(first, NO_HANDLE);
+    assert_eq!([brief, briefer], [NO_HANDLE; 2]);
 }
 
 /// The handles in messages process `id` sent that nobody received yet.

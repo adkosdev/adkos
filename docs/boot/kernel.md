@@ -420,8 +420,8 @@ a code the program does not know reads as `Unknown`, never as a value.
   `users` also mixes the TPM's `GetRandom` into every secret it draws.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB,
   refusing more as a bad address (larger data goes through shared memory),
-  and can move one handle with the `transfer` right to the other side, where
-  `receive` installs it. A sender keeps at most 16 messages queued in
+  and moves up to 16 handles with the `transfer` right to the other side, all
+  or none, where `receive` installs them. A sender keeps at most 16 messages queued in
   each direction of a channel, so a peer that reads slowly cannot take its
   sender's whole message quota from the sender's other channels, and a
   sender flooding an end it shares leaves the others their room; a sender

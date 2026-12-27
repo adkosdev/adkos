@@ -2799,7 +2799,7 @@ fn handles_are_only_placed_in_empty_slots() {
     assert_eq!(table.duplicate(1, Rights::NONE, 9), Err(Error::BadHandle));
     assert_eq!(table.duplicate(0, Rights::NONE, FOREVER), Ok(1));
     assert_eq!(table.entry(1), Some((2, Rights::NONE, 50)));
-    assert_eq!(table.vacancies().next(), None);
+    assert_eq!(table.insert((3, Rights::NONE, 50)), None);
     assert_eq!(table.objects().collect::<Vec<_>>(), [2, 2]);
     assert_eq!(table.next_expiry(), 50);
     assert_eq!(table.expire(49), []);
@@ -3459,7 +3459,7 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
             system.channels[inbox / 2].as_mut().unwrap().get_mut().inbox[inbox % 2].push_back(
                 Message {
                     bytes: Vec::new(),
-                    handles: vec![Some((object(end), Rights::ALL, FOREVER))],
+                    handles: [Some((object(end), Rights::ALL, FOREVER))].into(),
                     sender: Some((2, serial)),
                     rights: Rights::NONE,
                 },
@@ -4067,7 +4067,9 @@ fn what_is_set_aside_for_quotas_covers_the_kernel_records() {
     let slot = size_of::<handles::Slot<Object>>();
     let waiting = size_of::<Object>() + size_of::<u32>();
     let shares = size_of::<Option<Channel>>() + size_of::<Option<Exit>>();
-    assert!((4 * (slot + waiting) + shares) as u64 <= HANDLE_BYTES);
+    let listed = size_of::<Option<Handle>>() + 2 * size_of::<usize>();
+    let listed = listed.next_power_of_two();
+    assert!((4 * (slot + waiting) + shares + listed) as u64 <= HANDLE_BYTES);
     let node = size_of::<Message>() + 2 * size_of::<usize>();
     assert!((MAX_MESSAGE + 2 * node) as u64 <= MESSAGE_BYTES);
     assert!(

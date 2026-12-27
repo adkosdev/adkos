@@ -44,6 +44,7 @@ use crate::speculation;
 pub(crate) const FIRST_LAUNCHED: u32 = 100;
 /// Kernel heap bytes that one handle of a quota can take at most: its slot,
 /// its place in a wait list and on the waited channel end's list of waiters,
+/// its place in a message that carries it,
 /// arrays that grow by doubling and leave their old blocks in the kernel
 /// heap, and its share of a channel or exit.
 const HANDLE_BYTES: u64 = 768;
@@ -334,14 +335,18 @@ type Owner = (u32, u64);
 /// slot moves between lists without the kernel heap.
 type Inbox = LinkedList<Message>;
 
+/// The handles a message carries, `None` for one that expired on its way:
+/// one block for each, all of one size, so that lists of every length reuse
+/// the same blocks.
+type Carried = LinkedList<Option<Handle>>;
+
 /// A queued message. Its bytes are wiped when it is dropped, received or
 /// not, so a secret it carried is not left in the kernel's freed heap.
 #[derive(Debug)]
 struct Message {
     bytes: Vec<u8>,
-    /// The handles it carries, `None` for one that expired on its way. They
-    /// count in its sender's quota, which pays for this list.
-    handles: Vec<Option<Handle>>,
+    /// They count in its sender's quota, which pays for this list.
+    handles: Carried,
     sender: Option<Owner>,
     /// The rights of the handle it was sent through.
     rights: Rights,
@@ -352,7 +357,7 @@ impl Message {
     fn slot() -> Self {
         Self {
             bytes: Vec::with_capacity(MAX_MESSAGE),
-            handles: Vec::new(),
+            handles: Carried::new(),
             sender: None,
             rights: Rights::NONE,
         }
@@ -363,7 +368,7 @@ impl Message {
     fn wipe(&mut self) {
         self.bytes.as_mut_slice().zeroize();
         self.bytes.clear();
-        self.handles = Vec::new();
+        self.handles.clear();
         self.sender = None;
         self.rights = Rights::NONE;
     }

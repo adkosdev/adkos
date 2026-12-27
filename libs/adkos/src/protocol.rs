@@ -1,5 +1,5 @@
 //! Messages in the IDL wire format (`docs/wire.md`), whose types `adkos_protocols`
-//! generates. The kernel moves at most one handle per message for now.
+//! generates. What receives here takes one handle from each message.
 //!
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
@@ -163,7 +163,8 @@ pub fn send_waiting(
     }
 }
 
-/// A channel of this process.
+/// A channel of this process. A message the process has no room for is
+/// dropped, so that it does not hold back the next ones.
 pub(crate) struct Channel(pub u64);
 
 impl Line for Channel {
@@ -172,7 +173,12 @@ impl Line for Channel {
     }
 
     fn receive(&mut self, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
-        super::receive(self.0, buffer)
+        super::receive(self.0, buffer).or_else(|error| {
+            if error == Error::NoMemory {
+                super::discard(self.0)?;
+            }
+            Err(error)
+        })
     }
 
     fn release(&mut self, handle: u64) {
