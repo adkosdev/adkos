@@ -393,14 +393,6 @@ claim it as a BAR.
   which stops no other device. Only where no IOMMU holds the device
   back (`no-iommu` or test mode) is it their physical address. They are freed
   with the process.
-- **Who holds a buffer.** The disk and network drivers say when a DMA
-  buffer changes hands: `Dma::hand_over` before the index or the doorbell
-  that makes the device look, `Dma::take_back` before they read a status in
-  memory and again before what it covers. The order this needs is in each
-  architecture's layer of the `adkos` library, which gets the range; on
-  `x86_64`, whose DMA is cache coherent and which keeps loads in order among
-  themselves and stores too, it costs no instruction. `xhci` still uses a
-  full fence (`barrier`).
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
   size, the start of sector 0, the disk's model and the last four characters
@@ -438,6 +430,14 @@ claim it as a BAR.
   buffers, so the driver then refuses every later request. The device is reset
   before the driver exits, so it can no longer reach the DMA memory that is
   freed with the process.
+- **Who holds a buffer.** The disk and network drivers say when a DMA
+  buffer changes hands: `Dma::hand_over` before the index or the doorbell
+  that makes the device look, `Dma::take_back` before they read a status in
+  memory and again before what it covers. The order this needs is in each
+  architecture's layer of the `adkos` library, which gets the range; on
+  `x86_64`, whose DMA is cache coherent and which keeps loads in order among
+  themselves and stores too, it costs no instruction. `xhci` still uses a
+  full fence (`barrier`).
 
 Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
 with interrupt remapping where every unit supports it). While interrupts are
