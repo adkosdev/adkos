@@ -678,7 +678,8 @@ impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
 }
 
 /// Reports `trigger` on a pin from now on, until it is watched for
-/// `none`.
+/// `none`. Edges seen before are forgotten, and a pin already reported
+/// still waits for `rearm`.
 ///
 /// Fails with [`Failure`].
 pub const WATCH: u32 = 5;

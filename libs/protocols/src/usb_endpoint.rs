@@ -3,10 +3,10 @@
 //! owns the controller: a client names memory it lent, never an address.
 //!
 //! Calls take effect in the order they were asked, so a client that opened a
-//! lane sends every call the lane takes there and none on the channel. An
-//! answer waits for room on the lane.
+//! lane sends every call the lane takes there and none on the channel. While
+//! an answer waits for room, the driver takes no more calls from the client.
 //!
-//! Several transfers may be in flight, which end in the order they were
+//! Several transfers may be in flight, each until it is answered, which end in the order they were
 //! asked, on each stream. Once one ends with `stalled` or `failed`, all those
 //! in flight end with `cancelled`, and so does every new one until `clear`,
 //! so none runs past an error its client has not seen. However a transfer
@@ -94,9 +94,9 @@ impl wire::arbitrary::Arbitrary<'_> for Transfer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
-    /// Memory not lent, past its end or still in use, a length or a
-    /// number of transfers over what `describe` allows, or a call that
-    /// this kind or direction of endpoint does not take.
+    /// Memory not lent, past its end or still in use, or that `lend` does
+    /// not take; more than `describe` allows; or a call that this kind or
+    /// direction of endpoint does not take.
     #[default]
     Refused,
     /// The device stalled the endpoint.
@@ -171,6 +171,10 @@ pub struct Description {
     pub streams: u16,
     /// How many transfers may be in flight, at least 1.
     pub in_flight: u16,
+    /// How many regions may be lent at once, at least 1.
+    pub regions: u16,
+    /// The most bytes of all the regions lent.
+    pub lent: u64,
     /// The most bytes of one `transfer`.
     pub most: u32,
     /// The service interval in microseconds; 0 for a bulk endpoint.
@@ -209,6 +213,20 @@ impl Description {
         self
     }
 
+    /// Sets `regions`.
+    #[must_use]
+    pub const fn with_regions(mut self, regions: u16) -> Self {
+        self.regions = regions;
+        self
+    }
+
+    /// Sets `lent`.
+    #[must_use]
+    pub const fn with_lent(mut self, lent: u64) -> Self {
+        self.lent = lent;
+        self
+    }
+
     /// Sets `most`.
     #[must_use]
     pub const fn with_most(mut self, most: u32) -> Self {
@@ -237,6 +255,8 @@ impl wire::Wire<'_> for Description {
         wire::Wire::encode(&self.packet, encoder)?;
         wire::Wire::encode(&self.streams, encoder)?;
         wire::Wire::encode(&self.in_flight, encoder)?;
+        wire::Wire::encode(&self.regions, encoder)?;
+        wire::Wire::encode(&self.lent, encoder)?;
         wire::Wire::encode(&self.most, encoder)?;
         wire::Wire::encode(&self.interval, encoder)?;
         wire::Wire::encode(&self.interval_bytes, encoder)?;
@@ -249,6 +269,8 @@ impl wire::Wire<'_> for Description {
             packet: wire::Wire::decode(decoder)?,
             streams: wire::Wire::decode(decoder)?,
             in_flight: wire::Wire::decode(decoder)?,
+            regions: wire::Wire::decode(decoder)?,
+            lent: wire::Wire::decode(decoder)?,
             most: wire::Wire::decode(decoder)?,
             interval: wire::Wire::decode(decoder)?,
             interval_bytes: wire::Wire::decode(decoder)?,
@@ -264,6 +286,8 @@ impl wire::arbitrary::Arbitrary<'_> for Description {
             packet: wire::arbitrary::Arbitrary::arbitrary(source, level),
             streams: wire::arbitrary::Arbitrary::arbitrary(source, level),
             in_flight: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            regions: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            lent: wire::arbitrary::Arbitrary::arbitrary(source, level),
             most: wire::arbitrary::Arbitrary::arbitrary(source, level),
             interval: wire::arbitrary::Arbitrary::arbitrary(source, level),
             interval_bytes: wire::arbitrary::Arbitrary::arbitrary(source, level),
@@ -439,7 +463,8 @@ impl wire::arbitrary::Arbitrary<'_> for DescribeResponse {
 }
 
 /// Lends memory for the transfers of this endpoint, which name it by the
-/// number returned.
+/// number returned. Refused for memory the client holds for a limited
+/// time or, on an endpoint whose device sends, only to read.
 ///
 /// Fails with [`Failure`].
 pub const LEND: u32 = 2;
@@ -866,10 +891,12 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ReceiveResponse<'a> {
 /// Moves the data of consecutive service intervals, `lengths` bytes in
 /// each, which lie in a row from `offset` of a region; an input that
 /// comes short leaves the rest of its place as it was. It starts at
-/// `interval`, which counts from 1 since the endpoint was opened, or with
-/// 0 right after the transfer before it, or as soon as can be. Returns
-/// the interval of the first and what each moved: one that failed does
-/// not fail the call.
+/// `interval`, which counts from 1 since the endpoint was opened, or at
+/// the first after it that the controller can still start at; with 0,
+/// right after the transfer before it, or as soon as can be. Refused
+/// further ahead than the controller can plan. Returns the interval it
+/// started at and what each moved: one that failed does not fail the
+/// call.
 ///
 /// Fails with [`Failure`].
 pub const ISOCHRONOUS: u32 = 7;
@@ -1382,6 +1409,8 @@ mod tests {
                 .with_packet(<u16>::default())
                 .with_streams(<u16>::default())
                 .with_in_flight(<u16>::default())
+                .with_regions(<u16>::default())
+                .with_lent(<u64>::default())
                 .with_most(<u32>::default())
                 .with_interval(<u32>::default())
                 .with_interval_bytes(<u32>::default()),

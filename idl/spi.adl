@@ -46,7 +46,8 @@ protocol spi = 22 @since(0) {
     enum Failure : u32 {
         /// Settings the bus cannot give, a transfer before any, no
         /// operations, one that is not whole words, more than `MAX_DATA` to
-        /// receive in all, or `data` that is not what the operations send.
+        /// receive in all, a transfer that would hold the bus for over 100
+        /// milliseconds, or `data` that is not what the operations send.
         refused = 1,
         /// The controller did not finish the transfer.
         failed = 2,

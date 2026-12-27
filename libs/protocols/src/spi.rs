@@ -282,7 +282,8 @@ impl wire::arbitrary::Arbitrary<'_> for Operation {
 pub enum Failure {
     /// Settings the bus cannot give, a transfer before any, no
     /// operations, one that is not whole words, more than `MAX_DATA` to
-    /// receive in all, or `data` that is not what the operations send.
+    /// receive in all, a transfer that would hold the bus for over 100
+    /// milliseconds, or `data` that is not what the operations send.
     #[default]
     Refused,
     /// The controller did not finish the transfer.

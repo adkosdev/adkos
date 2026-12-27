@@ -71,7 +71,8 @@ protocol gpio = 23 @since(0) {
     /// one is refused, none; at once where the controller can.
     @4 write(pins: u32, high: u32) -> () ! Failure;
     /// Reports `trigger` on a pin from now on, until it is watched for
-    /// `none`.
+    /// `none`. Edges seen before are forgotten, and a pin already reported
+    /// still waits for `rearm`.
     @5 watch(pin: u8, trigger: Trigger) -> () ! Failure;
     /// Pins that triggered, and when the last did, in nanoseconds of the
     /// monotonic clock. A pin reported is not reported again until `rearm`,

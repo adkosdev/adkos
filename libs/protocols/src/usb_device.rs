@@ -572,7 +572,8 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for DescriptorResponse<'a> {
 /// so, and be one of these:
 ///
 /// - a class request to an interface granted, which is the low byte of
-///   `index` or, for a printer's `GET_DEVICE_ID`, the high one;
+///   `index` or, for `GET_DEVICE_ID` (type 0xA1, request 0), the high one
+///   when that interface is a printer;
 /// - a class request to an endpoint of an interface granted, whose
 ///   address is the low byte of `index`;
 /// - a class request to the device, or a vendor request to any of the
