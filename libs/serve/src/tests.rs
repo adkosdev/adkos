@@ -240,6 +240,7 @@ fn rename<'a>(from: &'a str, to: &'a str) -> file::Request<'a> {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a volume takes many minutes under Miri")]
 fn no_new_name_starts_or_ends_with_white_space() {
     let mut disk = RamDisk::new(1024);
     let mut files = new_files(&mut disk);
@@ -271,6 +272,7 @@ fn no_new_name_starts_or_ends_with_white_space() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a volume takes many minutes under Miri")]
 fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
     let mut disk = RamDisk::new(1024);
     let mut files = new_files(&mut disk);
@@ -353,6 +355,7 @@ fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a volume takes many minutes under Miri")]
 fn map_copies_a_file_into_lent_memory_as_far_as_it_fits() {
     let mut disk = RamDisk::new(1024);
     let mut files = new_files(&mut disk);
@@ -392,6 +395,7 @@ fn map_copies_a_file_into_lent_memory_as_far_as_it_fits() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a volume takes many minutes under Miri")]
 fn map_copies_a_file_longer_than_a_message_whole() {
     let mut disk = RamDisk::new(1024);
     let mut files = new_files(&mut disk);
@@ -438,6 +442,7 @@ impl Device for Counted<'_> {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a volume takes many minutes under Miri")]
 fn map_reads_each_block_of_a_file_once() {
     let mut disk = RamDisk::new(1024);
     let mut files = files_on(Counted(&mut disk, 0), 1024);
@@ -475,6 +480,7 @@ fn mapped(files: &mut Files<&mut RamDisk>, room: usize) -> (String, Vec<u8>) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a volume takes many minutes under Miri")]
 fn map_fails_only_for_damage_up_to_the_first_block_that_does_not_fit() {
     let mut disk = RamDisk::new(1024);
     let content = vec![7; 16 * BLOCK];
@@ -509,6 +515,7 @@ fn map_fails_only_for_damage_up_to_the_first_block_that_does_not_fit() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a volume takes many minutes under Miri")]
 fn pages_of_a_large_directory_list_each_entry_once() {
     let mut disk = RamDisk::new(1024);
     let mut files = new_files(&mut disk);

@@ -185,7 +185,6 @@
 61 adkos-secure-boot tests::secure_boot_off_or_another_pk_gives_no_key
 37 adkos-secure-boot tests::secure_boot_on_with_our_keys_gives_the_enrolled_key
 51 adkos-secure-boot tests::the_configuration_must_end_with_the_separator_and_never_follow_it
-45 adkos-serve tests::pages_of_a_large_directory_list_each_entry_once
 78 adkos-shell home::tests::names_are_held_to_their_limit
 51 adkos-shell records::tests::like_agrees_with_a_full_search
 34 adkos-shell steps::tests::a_directory_is_listed_whole_with_the_names_as_they_are
