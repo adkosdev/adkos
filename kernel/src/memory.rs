@@ -132,6 +132,9 @@ impl<'a> FrameAllocator<'a> {
         Some(Frame(address_of(word, bit)))
     }
 
+    /// Takes `count` free frames in a row: fewer than 64, aligned so that they
+    /// cross no multiple of their size rounded up to a power of two, or a
+    /// multiple of 64, aligned to 64 frames.
     pub fn allocate_contiguous(&mut self, count: u32) -> Option<u64> {
         if count >= u64::BITS && count.is_multiple_of(u64::BITS) {
             let words = (count / u64::BITS) as usize;
@@ -151,12 +154,14 @@ impl<'a> FrameAllocator<'a> {
             return None;
         }
         let mask = (1_u64 << count).saturating_sub(1);
+        let align = count.next_power_of_two();
         let (word, bits, bit) = self
             .free_map
             .iter_mut()
             .enumerate()
             .find_map(|(word, bits)| {
                 let bit = (0..=u64::BITS.saturating_sub(count))
+                    .step_by(align as usize)
                     .find(|&bit| *bits >> bit & mask == mask)?;
                 Some((word, bits, bit))
             })?;
@@ -426,13 +431,21 @@ mod tests {
     }
 
     #[test]
-    fn a_small_run_starts_at_the_first_free_frames_of_a_word() {
-        with_allocator(&machine(), |allocator, storage| {
-            let single = allocator.allocate().unwrap().address();
-            assert_eq!(single, storage.end);
-            let run = allocator.allocate_contiguous(2).unwrap();
-            assert_eq!(run, single + PAGE_SIZE);
-        });
+    fn a_small_run_crosses_no_multiple_of_its_size_rounded_up() {
+        for count in 1..64_u32 {
+            let size = u64::from(count) * PAGE_SIZE;
+            let align = u64::from(count.next_power_of_two()) * PAGE_SIZE;
+            with_allocator(&machine(), |allocator, _| {
+                let single = allocator.allocate().unwrap().address();
+                let mut last = single;
+                while let Some(run) = allocator.allocate_contiguous(count) {
+                    assert_eq!(run % align, 0, "{count} frames at {run:#x}");
+                    assert!(run > last, "{count} frames at {run:#x}");
+                    last = run + size - PAGE_SIZE;
+                }
+                assert_ne!(last, single, "{count} frames");
+            });
+        }
     }
 
     #[test]

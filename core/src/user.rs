@@ -341,27 +341,27 @@ fn scattered(pages: u64) -> Option<Vec<u64>> {
 /// addresses its domain translates, which put them in a row, they lie
 /// anywhere, and a debug build turns them around, so that no driver works
 /// only because they lay in a row in memory. Any other device needs them so.
-/// Those of a large page are one, if one is free.
+/// Those of a large page are one, if one is free. In a row, they cross no
+/// multiple of their size rounded up to a power of two, as the addresses of a
+/// domain do not either.
 fn dma_frames(pages: u64, confined: bool) -> Option<Vec<u64>> {
-    if pages == LARGE / PAGE
-        && let Some(first) = crate::allocate_large()
-    {
-        return Some(in_a_row(first, pages));
-    }
-    if confined {
+    let run = if pages == LARGE / PAGE {
+        crate::allocate_large()
+    } else if confined {
+        None
+    } else {
+        crate::allocate_contiguous(u32::try_from(pages).ok()?, Use::Program)
+    };
+    if run.is_none() && confined {
         let mut frames = scattered(pages)?;
         if cfg!(debug_assertions) {
             frames.reverse();
         }
         return Some(frames);
     }
-    let first = crate::allocate_contiguous(u32::try_from(pages).ok()?, Use::Program)?;
-    Some(in_a_row(first, pages))
-}
-
-fn in_a_row(first: u64, pages: u64) -> Vec<u64> {
+    let first = run?;
     let frame = |page: u64| first.saturating_add(page.saturating_mul(PAGE));
-    (0..pages).map(frame).collect()
+    Some((0..pages).map(frame).collect())
 }
 
 /// A random page of the region from `start`, or `None` without randomness.
