@@ -1317,6 +1317,9 @@ const SAME_CASES: &[(&str, &str)] = &[
 /// `.cargo/mutants.toml`. The lists of an earlier run are removed first, so
 /// that what is read afterwards is this run's. A failure names the mutants no
 /// test caught. A pattern that leaves out a mutant that is gone fails first.
+/// Cargo builds incrementally, which it does not where `CI` is set: each
+/// mutant changes one line, and building its whole library again takes most of
+/// the run.
 fn mutants(options: &[String]) -> Result {
     let output = mutants_output();
     if output.exists() {
@@ -1327,6 +1330,7 @@ fn mutants(options: &[String]) -> Result {
     command
         .env("NEXTEST_PROFILE", "mutants")
         .envs(SAME_CASES.iter().copied())
+        .env("CARGO_INCREMENTAL", "1")
         .args(["mutants", "--caught", "--unviable", "--output"])
         .arg(build::target_directory())
         .args(options);

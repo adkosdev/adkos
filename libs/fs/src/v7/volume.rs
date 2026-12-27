@@ -26,6 +26,10 @@ pub trait Device {
     /// Makes every write that returned true safe from a power loss, past any
     /// cache of the disk. Until then one may drop or reorder them.
     fn flush(&mut self) -> bool;
+    /// Tells the disk that nothing needs what `len` blocks from `first` on
+    /// hold, so it may erase them. A write after it stays. The disk may ignore
+    /// it.
+    fn discard(&mut self, first: u64, len: u64);
 }
 
 /// Why the volume did not do what was asked.
@@ -93,6 +97,8 @@ pub struct Volume<D> {
     current: Superblock,
     /// The superblock the next commit makes.
     next: Superblock,
+    /// The blocks the volume has after the next commit.
+    space: Space,
     /// A transaction the disk may not have taken home yet.
     held: Option<Transaction>,
     nodes: nodes::Checked,
@@ -162,6 +168,7 @@ impl<D: Device> Volume<D> {
             in_doubt: None,
             current: *superblock,
             next: *superblock,
+            space: superblock.space,
             held: None,
             nodes: nodes::Checked::new(),
             changed: BTreeMap::new(),
@@ -309,6 +316,77 @@ impl<D: Device> Volume<D> {
         Ok(())
     }
 
+    /// Makes the volume take the whole of what its header says it has, which
+    /// loses nothing: a volume never shrinks. The changes since the last commit
+    /// go in a commit before it. The answer says whether it grew.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Volume::commit`].
+    pub fn grow(&mut self) -> Result<bool, Error> {
+        self.check_writable()?;
+        let old = self.current.space;
+        let blocks = groups::volume_blocks(self.identity.available).ok_or(CORRUPT)?;
+        if blocks == old.blocks() {
+            return Ok(false);
+        }
+        self.commit()?;
+        let space = Space::new(blocks, old.journal()).ok_or(CORRUPT)?;
+        self.open_last_group(space)?;
+        (self.space, self.next.space) = (space, space);
+        self.commit()?;
+        Ok(true)
+    }
+
+    /// Frees the blocks that `space` adds to the last group, in its bitmap if
+    /// it was ever used. When that bitmap or its tag is damaged the group has none
+    /// free.
+    fn open_last_group(&mut self, space: Space) -> Result<(), Error> {
+        let old = self.current.space;
+        let last = bitmap(old.blocks().saturating_sub(1));
+        self.nodes.forget();
+        match self.tag_in_force(last) {
+            Ok(NO_TAG) | Err(Error::Refused(_)) => return Ok(()),
+            tag => tag?,
+        };
+        let mut used = zeros();
+        match self.read(last, &mut used) {
+            Err(Error::Refused(_)) => return Ok(()),
+            read => read?,
+        }
+        let (before, after) = (old.new_bitmap(last), space.new_bitmap(last));
+        for ((byte, before), after) in used.iter_mut().zip(before).zip(after) {
+            *byte &= !(before & !after);
+        }
+        self.put(last, &used)
+    }
+
+    /// Tells the disk that it may erase blocks that hold nothing in the volume in
+    /// force.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when one of them is in use or there is none, with
+    /// nothing discarded, and those of [`Volume::commit`].
+    pub fn discard(&mut self, first: u64, len: u64) -> Result<(), Error> {
+        self.check_writable()?;
+        if len == 0 {
+            return Err(CORRUPT);
+        }
+        for block in first..first.checked_add(len).ok_or(CORRUPT)? {
+            self.check_place(block)?;
+            let is_free = block != bitmap(block)
+                && self.tag_in_force(block)? == NO_TAG
+                && !self.tags.contains_key(&block)
+                && !self.changed.contains_key(&block);
+            if !is_free {
+                return Err(CORRUPT);
+            }
+        }
+        self.device.discard(first, len);
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(super) const fn device(&mut self) -> &mut D {
         &mut self.device
@@ -338,6 +416,12 @@ impl<D: Device> Volume<D> {
         self.path.clear();
         self.half_written = false;
         self.next = self.current;
+        self.space = self.current.space;
+    }
+
+    /// Whether there is anything to commit.
+    fn is_changed(&self) -> bool {
+        !self.changed.is_empty() || !self.tags.is_empty() || self.next != self.current
     }
 
     /// Refuses a block of the volume that is in use.

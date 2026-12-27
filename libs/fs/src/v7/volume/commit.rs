@@ -210,7 +210,7 @@ impl<D: Device> Volume<D> {
             self.abort();
             return Err(Error::Device);
         }
-        if self.changed.is_empty() && self.tags.is_empty() && self.next == self.current {
+        if !self.is_changed() {
             return Ok(());
         }
         let prepared = match self.prepare() {
@@ -250,7 +250,11 @@ impl<D: Device> Volume<D> {
         }
         let mut superblock = self.next;
         let mut nodes = Vec::new();
-        for level in 0..levels(self.current.space.blocks()) {
+        let top = levels(self.current.space.blocks());
+        for level in 0..levels(self.space.blocks()) {
+            if level == top {
+                self.lead_to_old_top(&mut tags);
+            }
             tags = self.prepare_level(level, &tags, &mut nodes, &mut blocks)?;
         }
         if let Some(root) = tags.into_values().next() {
@@ -293,7 +297,7 @@ impl<D: Device> Volume<D> {
         let key = self.keys.superblock.expose();
         let mut first = self.in_force.clone();
         superblock.encode(&mut first, key);
-        let is_same = superblock.space == self.current.space
+        let is_same = superblock.space == self.space
             && superblock.name_key == self.current.name_key
             && is_of(superblock, &self.identity);
         if is_same && Superblock::decode(&first, key)? == *superblock {
@@ -316,7 +320,7 @@ impl<D: Device> Volume<D> {
         for (block, tag) in tags {
             let (_, node) = match changed.entry(tree_node(level, *block)) {
                 Entry::Occupied(known) => known.into_mut(),
-                Entry::Vacant(new) => new.insert((*block, copy(self.node(level, *block)?))),
+                Entry::Vacant(new) => new.insert((*block, self.old_node(level, *block)?)),
             };
             set_tag(node, level, *block, *tag);
         }
@@ -329,6 +333,24 @@ impl<D: Device> Volume<D> {
             blocks.insert(number, stored);
         }
         Ok(above)
+    }
+
+    /// Makes the first level that the volume lacks lead to the top node it has:
+    /// `tags` already does when that node changes, and is empty otherwise.
+    fn lead_to_old_top(&self, tags: &mut BTreeMap<u64, Tag>) {
+        if tags.is_empty() {
+            tags.insert(0, self.current.root);
+        }
+    }
+
+    /// The tree node to change of `level` on the way to `block`: an empty one at
+    /// a level the volume does not have yet, whose first node leads to all of it.
+    fn old_node(&mut self, level: u32, block: u64) -> Result<Box<Block>, Error> {
+        if level < levels(self.current.space.blocks()) {
+            self.node(level, block).map(copy)
+        } else {
+            Ok(zeros())
+        }
     }
 
     /// Writes a transaction the journal still holds home, all of it again: the

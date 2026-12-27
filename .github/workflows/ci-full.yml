@@ -369,8 +369,8 @@ jobs:
   # change whose tests miss a mutant, or let one hang, shows it on its own
   # run and stops before it merges. A pull request diffs against the `main`
   # its merge commit is built on (HEAD^1). A change without Rust sources
-  # skips the setup. Four runners share the mutants, since a mutant of a new
-  # library takes about 15 s and one runner cannot test 200 in its time.
+  # skips the setup. Four runners share the mutants, since a new
+  # library has hundreds, each with a build of its own.
   mutants:
     needs: changes
     if: >-

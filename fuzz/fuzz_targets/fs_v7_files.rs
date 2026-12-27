@@ -92,6 +92,13 @@ impl Device for &mut Disk {
     fn flush(&mut self) -> bool {
         true
     }
+
+    fn discard(&mut self, first: u64, len: u64) {
+        for number in first..first + len {
+            assert!(number < BLOCKS);
+            self.blocks.remove(&number);
+        }
+    }
 }
 
 fn keys() -> Keys {
@@ -318,6 +325,7 @@ fuzz_target!(|data: &[u8]| {
             }
             change(&mut files, &mut model, step);
         }
+        while files.discard_some().is_ok_and(|has_more| has_more) {}
         check(&mut files, &model, is_forged);
         assert!(is_forged || files.lost() == 0);
         drop(files);
