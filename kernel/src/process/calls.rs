@@ -66,7 +66,8 @@ impl CallQueue {
     /// queue is full, or a call yields, blocks, ends the program or cannot be
     /// read or answered. Each call it goes on after has taken a slot of the
     /// completion queue, so no header can make it run more than
-    /// [`queue::SLOTS`] calls.
+    /// [`queue::SLOTS`] calls. It writes only its own two indices, and
+    /// never undoes what the program wrote to the others.
     fn submit<U: UserAccess>(
         self,
         user: &mut U,
@@ -76,13 +77,18 @@ impl CallQueue {
         let Some(base) = self.address else {
             return Outcome::Return(Error::BadCall.code());
         };
-        let Some(mut header) = read_words::<{ queue::HEADER_WORDS }>(user, base) else {
+        let Some([submitted, mut taken, mut completed, read, reserved @ ..]) =
+            read_words::<{ queue::HEADER_WORDS }>(user, base)
+        else {
             return bad;
         };
+        if reserved != [0; 4] {
+            return Outcome::Return(Error::BadCall.code());
+        }
         let mut done = 0_u64;
         let mut outcome = None;
-        while header[0] != header[1] && header[2].wrapping_sub(header[3]) < queue::SLOTS {
-            let slot = (header[1] % queue::SLOTS).saturating_mul(queue::ENTRY_WORDS as u64);
+        while submitted != taken && completed.wrapping_sub(read) < queue::SLOTS {
+            let slot = (taken % queue::SLOTS).saturating_mul(queue::ENTRY_WORDS as u64);
             let entry = queue_word(base, queue::SUBMISSIONS.saturating_add(slot));
             let Some([tag, number, arguments @ ..]) =
                 read_words::<{ queue::ENTRY_WORDS }>(user, entry)
@@ -108,20 +114,21 @@ impl CallQueue {
                 }
                 end => return end,
             };
-            let slot = (header[2] % queue::SLOTS).saturating_mul(2);
+            let slot = (completed % queue::SLOTS).saturating_mul(2);
             let completion = queue_word(base, queue::COMPLETIONS.saturating_add(slot));
             if !write_words(user, completion, [tag, value]) {
                 outcome = Some(bad);
                 break;
             }
-            header[1] = header[1].wrapping_add(1);
-            header[2] = header[2].wrapping_add(1);
+            taken = taken.wrapping_add(1);
+            completed = completed.wrapping_add(1);
             done = done.saturating_add(1);
             if outcome.is_some() {
                 break;
             }
         }
-        if !write_words(user, base, header) {
+        let own = queue_word(base, queue::TAKEN);
+        if !write_words(user, own, [taken, completed]) {
             return bad;
         }
         outcome.unwrap_or(Outcome::Return(done))

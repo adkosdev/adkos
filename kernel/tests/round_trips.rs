@@ -335,6 +335,7 @@ fn round_trips_reuse_the_senders_slots_and_allocate_nothing() {
         programs: 1,
     };
     let mut memory = Memory(vec![b'x'; SIZE], CallQueue::default());
+    memory.0[..PAGE].fill(0);
     let [client, server] = system.channel();
     for (id, end) in [(CLIENT, client), (SERVER, server)] {
         assert!(system.create(id, quota));

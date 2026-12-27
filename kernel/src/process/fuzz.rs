@@ -72,6 +72,15 @@ impl Machine {
         }
     }
 
+    /// Submits with reserved word `word` of the header set, which must be
+    /// refused.
+    fn submit_reserved(&mut self, system: &mut System, caller: u32, word: u64) {
+        self.store(word, 1);
+        let refused = self.enter(system, caller, call::SUBMIT, [0; 4]);
+        assert_eq!(refused, Outcome::Return(Error::BadCall.code()));
+        self.store(word, 0);
+    }
+
     fn load(&mut self, word: u64) -> u64 {
         self.page(queue_address(word), 8)
             .map_or(0, |bytes| le::u64(bytes.try_into().unwrap_or_default()))
@@ -392,6 +401,7 @@ fn random_system_calls_never_panic_or_leak() {
                     let _ = machine.enter(&mut system, caller, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
                 }
                 1 => machine.store(random.next() % 4, random.pick(&VALUES)),
+                2 => machine.submit_reserved(&mut system, caller, 4 + random.next() % 4),
                 _ => {
                     let head = machine.load(0);
                     for step in 0..=random.next() % 4 {
