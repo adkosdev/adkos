@@ -19,10 +19,10 @@ const PAGE: &str = "docs/debt.md";
 const ROWS: &str = "docs/debt";
 
 /// The points a row ends with, in order.
-const POINTS: [&str; 3] = ["- Class: ", "- Why: ", "- Stage: "];
+const POINTS: &[&str] = &["- Class: ", "- Why: ", "- Stage: "];
 
 /// The classes `PAGE` defines. A row may add when its class changes.
-const CLASSES: [&str; 2] = ["Critical", "Minor"];
+const CLASSES: &[&str] = &["Critical", "Minor"];
 
 /// The most crates of the lock files one row may name.
 const CRATES_PER_ROW: usize = 3;
