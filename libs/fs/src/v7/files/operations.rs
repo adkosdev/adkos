@@ -6,9 +6,10 @@
 
 use alloc::vec::Vec;
 
-use super::super::directory::is_name;
+use super::super::directory::{self, is_name};
 use super::super::extents::Owner;
 use super::super::inode::{Inode, Kind, MAX_FILE_BLOCKS};
+use super::super::log::Entry;
 use super::super::superblock::Access;
 use super::super::volume::{Device, Error, Volume};
 use super::super::{BLOCK, MAX_FILE, Refused, zeros};
@@ -43,6 +44,7 @@ impl<D: Device> Files<D> {
     /// Those of [`Volume::read`] and [`Volume::commit`].
     pub fn mount(volume: Volume<D>) -> Result<Self, Error> {
         let mut files = Self::new(volume);
+        files.ready()?;
         if files.volume.superblock()?.flags.access() == Ok(Access::Write) {
             files.finish()?;
         }
@@ -70,6 +72,7 @@ impl<D: Device> Files<D> {
     ///
     /// [`Error::NotFound`] when the file was removed.
     pub fn open(&mut self, owner: Owner) -> Result<Inode, Error> {
+        self.ready()?;
         let inode = self.load(owner.inode)?;
         if inode.generation != owner.generation || matches!(inode.kind, Kind::Free | Kind::Orphan) {
             return Err(Error::NotFound);
@@ -203,6 +206,7 @@ impl<D: Device> Files<D> {
             return Err(Error::Full);
         }
         start.copy_from_slice(data);
+        self.record.refuse();
         self.volume.put(block, &content)?;
         inode.size = data.len() as u64;
         (inode.content_changed, inode.inode_changed) = (now, now);
@@ -290,15 +294,16 @@ impl<D: Device> Files<D> {
             if inode.kind == Kind::Directory {
                 files.check_empty(&inode)?;
             }
-            files.unlink(parent, name, now)?;
+            files.unlink(parent, name, owner, now)?;
             files.discard(owner, inode)
         })
     }
 
     fn remove_damaged(&mut self, parent: Owner, name: &[u8], now: u64) -> Result<(), Error> {
         let directory = self.open_directory(parent)?;
-        self.find_name(&directory, name)?.ok_or(Error::NotFound)?;
-        self.unlink(parent, name, now)
+        let inode = self.find_name(&directory, name)?.ok_or(Error::NotFound)?;
+        let generation = 0;
+        self.unlink(parent, name, Owner { inode, generation }, now)
     }
 
     /// Moves what is at `from` to `to`, all or nothing. A file there is replaced
@@ -321,12 +326,12 @@ impl<D: Device> Files<D> {
                 return Err(Error::BadName);
             }
             let replaced = files.named(target.0, target.1)?;
-            files.unlink(source.0, source.1, now)?;
+            files.unlink(source.0, source.1, owner, now)?;
             if let Some((old, replaced)) = replaced {
                 if replaced.kind == Kind::Directory || inode.kind == Kind::Directory {
                     return Err(Error::Exists);
                 }
-                files.unlink(target.0, target.1, now)?;
+                files.unlink(target.0, target.1, old, now)?;
                 files.discard(old, replaced)?;
             }
             files.link(target.0, target.1, owner, now)
@@ -362,9 +367,23 @@ impl<D: Device> Files<D> {
         }
     }
 
+    /// Makes `change` in one commit. When the volume has no room for it on top of
+    /// what the log has, that goes in a block commit of its own first.
     fn transaction<T>(
         &mut self,
-        change: impl FnOnce(&mut Self) -> Result<T, Error>,
+        mut change: impl FnMut(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let done = self.attempt(&mut change);
+        if matches!(done, Err(Error::TooLarge | Error::Full)) && self.volume.is_logged() {
+            self.commit_blocks()?;
+            return self.attempt(&mut change);
+        }
+        done
+    }
+
+    fn attempt<T>(
+        &mut self,
+        change: &mut impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let done = change(self).and_then(|value| self.commit().map(|()| value));
         if done.is_err() {
@@ -380,7 +399,7 @@ impl<D: Device> Files<D> {
         &mut self,
         data: &[u8],
         now: u64,
-        take: impl FnOnce(&mut Self, Owner, Inode) -> Result<T, Error>,
+        take: impl Fn(&mut Self, Owner, Inode) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.finish()?;
         let spare = self.transaction(|files| {
@@ -501,7 +520,7 @@ impl<D: Device> Files<D> {
         }
     }
 
-    fn check_empty(&mut self, inode: &Inode) -> Result<(), Error> {
+    pub(super) fn check_empty(&mut self, inode: &Inode) -> Result<(), Error> {
         let mut is_empty = true;
         self.each_name(inode, |_| {
             is_empty = false;
@@ -517,13 +536,27 @@ impl<D: Device> Files<D> {
     fn link(&mut self, directory: Owner, name: &[u8], to: Owner, now: u64) -> Result<(), Error> {
         let mut inode = self.open_directory(directory)?;
         self.add_name(directory, &mut inode, name, to.inode)?;
+        self.record.add(&Entry::AddName {
+            directory: directory.inode,
+            name: named(name, to),
+        });
         (inode.content_changed, inode.inode_changed) = (now, now);
         self.store(directory.inode, &inode)
     }
 
-    fn unlink(&mut self, directory: Owner, name: &[u8], now: u64) -> Result<(), Error> {
+    fn unlink(
+        &mut self,
+        directory: Owner,
+        name: &[u8],
+        from: Owner,
+        now: u64,
+    ) -> Result<(), Error> {
         let mut inode = self.open_directory(directory)?;
         self.remove_name(&inode, name)?;
+        self.record.add(&Entry::RemoveName {
+            directory: directory.inode,
+            name: named(name, from),
+        });
         (inode.content_changed, inode.inode_changed) = (now, now);
         self.store(directory.inode, &inode)
     }
@@ -535,6 +568,14 @@ impl<D: Device> Files<D> {
             ..inode
         };
         self.begin(owner, orphan)
+    }
+}
+
+/// `name` for the file of `owner`, as the log has it.
+fn named(name: &[u8], owner: Owner) -> directory::Entry {
+    directory::Entry {
+        inode: owner.inode,
+        name: name.into(),
     }
 }
 

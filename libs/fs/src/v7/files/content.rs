@@ -8,7 +8,8 @@ use alloc::vec;
 use core::ops::Range;
 
 use super::super::extents::Owner;
-use super::super::inode::{Extent, Inode};
+use super::super::inode::{Extent, INLINE, Inode};
+use super::super::log::Entry;
 use super::super::volume::{Device, Error};
 use super::super::{BLOCK, Block, MAX_FILE, Refused, zeros};
 use super::Files;
@@ -185,6 +186,12 @@ impl<D: Device> Files<D> {
                 len,
                 unwritten: false,
             };
+            let entry = Entry::AddExtent {
+                inode: owner.inode,
+                extent,
+                tags: self.volume.written_tags(first, len),
+            };
+            self.record.add(&entry);
             self.add_extent(owner, inode, extent)?;
             at = extent.logical_end();
             left = later;
@@ -212,6 +219,7 @@ impl<D: Device> Files<D> {
         let Some(block) = self.run(inode, size / BLOCK_BYTES, 1)?.first else {
             return Ok(());
         };
+        self.record.refuse();
         let mut content = zeros();
         self.volume.read(block, &mut content)?;
         content.get_mut(place(size)..).unwrap_or_default().fill(0);
@@ -226,6 +234,31 @@ impl<D: Device> Files<D> {
         inode: &mut Inode,
         range: Range<u64>,
     ) -> Result<(), Error> {
+        if self.take_out(owner, inode, range.clone())? {
+            self.record_free(owner, range);
+        }
+        Ok(())
+    }
+
+    /// Records that a file has nothing in `range`.
+    pub(super) fn record_free(&mut self, owner: Owner, range: Range<u64>) {
+        self.record.add(&Entry::FreeRange {
+            inode: owner.inode,
+            logical: range.start,
+            blocks: range.end.saturating_sub(range.start),
+        });
+    }
+
+    /// Does what [`Files::unmap`] says without recording it, and says whether
+    /// there was anything.
+    pub(super) fn take_out(
+        &mut self,
+        owner: Owner,
+        inode: &mut Inode,
+        range: Range<u64>,
+    ) -> Result<bool, Error> {
+        self.watch(owner, inode)?;
+        let mut had_extents = false;
         let mut at = range.start;
         while at != range.end {
             let extent = match self.find(inode, at)? {
@@ -235,6 +268,7 @@ impl<D: Device> Files<D> {
                     continue;
                 }
             };
+            had_extents = true;
             let taken = extent.logical.max(range.start)..extent.logical_end().min(range.end);
             let middle = part(extent, taken.clone());
             self.release(Run {
@@ -254,7 +288,10 @@ impl<D: Device> Files<D> {
             }
             at = taken.end;
         }
-        Ok(())
+        if inode.extent_tree == 0 && inode.extents == [None; INLINE] {
+            self.record.empty(owner.inode);
+        }
+        Ok(had_extents)
     }
 }
 

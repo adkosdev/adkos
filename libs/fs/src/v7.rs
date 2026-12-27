@@ -23,6 +23,7 @@ pub mod files;
 pub mod groups;
 pub mod inode;
 pub mod journal;
+pub mod log;
 pub mod superblock;
 pub mod volume;
 

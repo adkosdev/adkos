@@ -45,7 +45,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn new(kind: u8) -> Result<Self, Refused> {
+    pub(super) fn new(kind: u8) -> Result<Self, Refused> {
         Ok(match kind {
             0 => Self::Free,
             1 => Self::File,
@@ -56,7 +56,7 @@ impl Kind {
         })
     }
 
-    const fn code(self) -> u8 {
+    pub(super) const fn code(self) -> u8 {
         match self {
             Self::Free => 0,
             Self::File => 1,
@@ -217,7 +217,7 @@ impl Inode {
         Ok(inode)
     }
 
-    fn check(&self, space: Space) -> Result<(), Refused> {
+    pub(super) fn check(&self, space: Space) -> Result<(), Refused> {
         ensure(match self.kind {
             Kind::Directory => self.size.is_multiple_of(BLOCK as u64) && self.size <= MAX_FILE,
             Kind::GuestLink => self.size <= MAX_GUEST_LINK,

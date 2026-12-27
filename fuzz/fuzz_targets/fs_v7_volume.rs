@@ -120,6 +120,7 @@ fn keys() -> Keys {
         tag: Secret::new([1; 32]),
         superblock: Secret::new([2; 32]),
         digest: Secret::new([3; 32]),
+        log: Secret::new([4; 32]),
     }
 }
 

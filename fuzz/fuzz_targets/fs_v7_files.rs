@@ -9,11 +9,14 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use adkos_crypto::{Secret, Xts};
 use adkos_fs::v7::crypt::Keys;
+use adkos_fs::v7::directory::Entry as Name;
+use adkos_fs::v7::extents::Owner;
 use adkos_fs::v7::files::{Files, ROOT};
 use adkos_fs::v7::groups::GROUP;
-use adkos_fs::v7::inode::Kind;
+use adkos_fs::v7::inode::{Extent, FILE_KEY, Kind};
+use adkos_fs::v7::log::Entry;
 use adkos_fs::v7::volume::{Device, Error, Identity, New, Volume};
-use adkos_fs::v7::{BLOCK, Block};
+use adkos_fs::v7::{BLOCK, Block, TAG};
 use libfuzzer_sys::arbitrary::{Result, Unstructured};
 use libfuzzer_sys::fuzz_target;
 
@@ -42,13 +45,15 @@ enum Step {
     Forge(u16, Vec<(u16, u8)>),
     /// Sets the first inode of each list and the count of inodes.
     ForgeLists(u8, u8, u8),
+    /// Writes entries of the log, under a genuine tag.
+    ForgeLog(Vec<Entry>),
     Remount,
 }
 
 impl Step {
     fn read(input: &mut Unstructured<'_>) -> Result<Self> {
         let (step, at, other): (u8, u8, u8) = input.arbitrary()?;
-        Ok(match step % 13 {
+        Ok(match step % 14 {
             0 => Self::Create(at, false),
             1 => Self::Create(at, true),
             2 => Self::CreateWith(at, input.arbitrary()?, other),
@@ -61,9 +66,74 @@ impl Step {
             9 => Self::Scatter(at, other),
             10 => Self::Forge(u16::from_le_bytes([at, other]), input.arbitrary()?),
             11 => Self::ForgeLists(at, other, input.arbitrary()?),
-            _ => Self::Remount,
+            12 => Self::Remount,
+            _ => Self::ForgeLog(entries(input)?),
         })
     }
+}
+
+/// Entries whose numbers are small, so that they often name what there is.
+fn entries(input: &mut Unstructured<'_>) -> Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    while entries.len() < 16 && input.arbitrary()? {
+        let (kind, inode, other): (u8, u8, u8) = input.arbitrary()?;
+        let (inode, other) = (u64::from(inode % 24), u64::from(other));
+        let owner = Owner {
+            inode,
+            generation: other % 4,
+        };
+        entries.push(match kind % 7 {
+            0 => Entry::Set {
+                owner,
+                size: u64::from(input.arbitrary::<u16>()?),
+                created: 1,
+                content_changed: 2,
+                inode_changed: 3,
+            },
+            1 => {
+                let (at, len): (u16, u8) = input.arbitrary()?;
+                Entry::AddExtent {
+                    inode,
+                    extent: Extent {
+                        logical: other,
+                        physical: u64::from(at) % BLOCKS,
+                        len: u32::from(len % 8),
+                        unwritten: true,
+                    },
+                    tags: vec![[0; TAG]; usize::from(len % 8)],
+                }
+            }
+            2 => Entry::FreeRange {
+                inode,
+                logical: other,
+                blocks: input.arbitrary::<u32>()?.into(),
+            },
+            3 => Entry::Make {
+                owner,
+                created: 1,
+                kind: if other < 128 {
+                    Kind::File
+                } else {
+                    Kind::Directory
+                },
+                key: [0; FILE_KEY],
+            },
+            kind @ (4 | 5) => {
+                let name = Name {
+                    inode,
+                    name: Box::from(&b"abde"[usize::from(input.arbitrary::<u8>()? % 4)..][..1]),
+                };
+                let directory = other % 24;
+                if kind == 4 {
+                    Entry::AddName { directory, name }
+                } else {
+                    Entry::RemoveName { directory, name }
+                }
+            }
+            _ => Entry::Free(owner),
+        });
+    }
+    Ok(entries)
 }
 
 #[derive(Default)]
@@ -107,6 +177,7 @@ fn keys() -> Keys {
         tag: Secret::new([1; 32]),
         superblock: Secret::new([2; 32]),
         digest: Secret::new([3; 32]),
+        log: Secret::new([4; 32]),
     }
 }
 
@@ -156,6 +227,14 @@ fn write(files: &mut Files<&mut Disk>, model: &mut Model, path: &str, at: usize,
     {
         put(content, at, data);
     }
+}
+
+/// Whether a step is an operation on the files, and not on the disk under them.
+fn is_change(step: &Step) -> bool {
+    !matches!(
+        step,
+        Step::Forge(..) | Step::ForgeLists(..) | Step::ForgeLog(_) | Step::Remount
+    )
 }
 
 fn change(files: &mut Files<&mut Disk>, model: &mut Model, step: &Step) {
@@ -217,7 +296,7 @@ fn change(files: &mut Files<&mut Disk>, model: &mut Model, step: &Step) {
                 write(files, model, path(at), 2 * part * BLOCK, &[1]);
             }
         }
-        Step::Forge(..) | Step::ForgeLists(..) | Step::Remount => {}
+        Step::Forge(..) | Step::ForgeLists(..) | Step::ForgeLog(_) | Step::Remount => {}
     }
 }
 
@@ -288,6 +367,16 @@ fn forge(
             superblock.first_unfinished = u64::from(*unfinished);
             superblock.inodes = u64::from(*inodes) * 16;
         }
+        Step::ForgeLog(entries) => {
+            volume.superblock_mut()?.epoch += 1;
+            volume.commit()?;
+            for entry in entries {
+                let mut bytes = Vec::new();
+                entry.encode(&mut bytes);
+                volume.log(&bytes, 0)?;
+            }
+            return Ok(());
+        }
         _ => {}
     }
     volume.commit()
@@ -319,7 +408,7 @@ fuzz_target!(|data: &[u8]| {
         };
         let mut outside = None;
         for step in steps.by_ref() {
-            if matches!(step, Step::Forge(..) | Step::ForgeLists(..) | Step::Remount) {
+            if !is_change(step) {
                 outside = Some(step);
                 break;
             }
@@ -329,7 +418,9 @@ fuzz_target!(|data: &[u8]| {
         check(&mut files, &model, is_forged);
         assert!(is_forged || files.lost() == 0);
         drop(files);
-        if let Some(step @ (Step::Forge(..) | Step::ForgeLists(..))) = outside {
+        if let Some(step) = outside
+            && !matches!(step, Step::Remount)
+        {
             is_forged = true;
             let used = disk.blocks.keys().copied();
             let places: Vec<u64> = used.filter(|at| space.holds_data(*at, 1)).collect();

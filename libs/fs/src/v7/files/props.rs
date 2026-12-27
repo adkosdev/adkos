@@ -159,7 +159,7 @@ proptest! {
                     model.resize(size as usize, 0);
                 }
                 Change::Commit => {
-                    files.commit().unwrap();
+                    files.commit_blocks().unwrap();
                     committed = (inode, model.clone());
                 }
                 Change::Abort => {
@@ -202,7 +202,7 @@ proptest! {
         }
         check_blocks(&mut files, &inode, &before);
         prop_assert_eq!(walk(&mut files, &inode).0, model.values().copied().collect::<Vec<_>>());
-        files.commit().unwrap();
+        files.commit_blocks().unwrap();
         for logical in (0..1024 * stride).step_by(7) {
             match (files.find(&inode, logical).unwrap(), model.get(&logical)) {
                 (Spot::Extent(found), Some(extent)) => prop_assert_eq!(found, *extent),
