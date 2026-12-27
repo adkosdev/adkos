@@ -97,9 +97,9 @@ const DRIFT_FACTOR: f64 = 2.0;
 const UNLISTED_DRIFT_SECONDS: f64 = 100.0;
 
 /// The seconds a test a pull request adds may take before `TIMES` must list
-/// it: `UNLISTED_DRIFT_SECONDS` over the 2.5 times longer a slower runner may take,
-/// so that a new test that needs a line gets it in the pull request that adds
-/// it, instead of failing a later one that did not touch it.
+/// it: `UNLISTED_DRIFT_SECONDS` over the 2.5 times longer it may take on a
+/// slower runner, so that a new test gets its line in the pull request that
+/// adds it, instead of failing a later one that did not touch it.
 const NEW_TEST_SECONDS: f64 = 40.0;
 
 /// The minutes any test may take, as `.config/nextest.toml` sets them.
@@ -260,8 +260,8 @@ fn warn_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) {
 /// Fails if a test `TIMES` does not list took more than
 /// `UNLISTED_DRIFT_SECONDS`, or `NEW_TEST_SECONDS` if its function is one of
 /// `added`, giving the lines that list it: such a test can pass on its pull
-/// request and then reach `DEFAULT_LIMIT_MINUTES` on a slower runner of the
-/// merge queue.
+/// request and then, on a slower runner, reach `DEFAULT_LIMIT_MINUTES` in the
+/// merge queue or fail this check in a later pull request.
 fn refuse_unlisted(
     times: &BTreeMap<Test, u32>,
     measured: &[(Test, f64)],
@@ -284,30 +284,35 @@ fn refuse_unlisted(
         return Ok(());
     }
     Err(format!(
-        "tests over {UNLISTED_DRIFT_SECONDS} s under Miri, or {NEW_TEST_SECONDS} s if this change adds them, without a line in {TIMES}, which could reach their {DEFAULT_LIMIT_MINUTES} minutes in the merge queue; shrink them under cfg(miri), or add:\n{}",
+        "tests over {UNLISTED_DRIFT_SECONDS} s under Miri, or {NEW_TEST_SECONDS} s if this change adds them, without a line in {TIMES}, which a slower runner could stop at {DEFAULT_LIMIT_MINUTES} minutes in the merge queue or refuse in a later pull request; shrink them under cfg(miri), or add:\n{}",
         times_lines(&slow)
     )
     .into())
 }
 
-/// The names of the functions the changes from `since` to `HEAD` add.
+/// The names of the functions on the lines the changes from `since` to `HEAD`
+/// add: a test moved to another file counts, as its name in `TIMES` changes.
 fn added_functions(since: &str) -> Result<BTreeSet<String>> {
     let diff = size::git(
         &build::workspace(),
-        &["diff", "--unified=0", since, "HEAD", "--", "*.rs"],
+        &[
+            "diff",
+            "--no-renames",
+            "--unified=0",
+            since,
+            "HEAD",
+            "--",
+            "*.rs",
+        ],
     )?;
     Ok(functions_added_by(&diff))
 }
 
-/// The functions on the added lines of a diff that no removed line holds, so
-/// that one moved, or given another signature, does not count as new.
+/// The functions declared on the added lines of `diff`.
 fn functions_added_by(diff: &str) -> BTreeSet<String> {
-    let on_lines = |sign: char| -> BTreeSet<String> {
-        diff.lines()
-            .filter_map(|line| function_name(line.strip_prefix(sign)?))
-            .collect()
-    };
-    &on_lines('+') - &on_lines('-')
+    diff.lines()
+        .filter_map(|line| function_name(line.strip_prefix('+')?))
+        .collect()
 }
 
 /// The name of the function a line of Rust declares.
@@ -525,7 +530,7 @@ pub fn write_times(reports: &[String]) -> Result {
     let path = build::workspace().join(TIMES);
     let old = read(&path)?;
     let mut measured = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for report in reports {
         if !seen.insert(std::fs::canonicalize(report)?) {
             return Err(format!("{report} is given twice").into());
@@ -721,7 +726,7 @@ mod tests {
     }
 
     #[test]
-    fn only_functions_that_were_not_there_count_as_added() {
+    fn functions_on_added_lines_are_found() {
         let diff = "\
 --- a/libs/fs/src/lib.rs
 +++ b/libs/fs/src/lib.rs
@@ -736,7 +741,7 @@ mod tests {
 ";
         assert_eq!(
             functions_added_by(diff),
-            ["generic", "new_test"].map(str::to_owned).into()
+            ["generic", "moved", "new_test"].map(str::to_owned).into()
         );
     }
 
