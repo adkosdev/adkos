@@ -53,9 +53,9 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   target on its own;
   a crash the fuzzer finds is minimized (`cargo fuzz tmin`) and saved in
   `fuzz/regressions/<target>/` by the pull request that fixes it.
-- No new fixed limit, shortcut or temporary code without an entry in
-  [Known debt](docs/debt.md#known-debt) that gives the reason and the stage
-  that removes it.
+- No new fixed limit, shortcut or temporary code without its file in
+  `docs/debt/`, a row of [Known debt](docs/debt.md#known-debt) that gives the
+  reason and the stage that removes it.
 - Post-quantum cryptography only: classical public-key algorithms never
   protect anything alone, keys are 256 bits and new hashes at least 384.
 - A new external crate is proposed in an issue first: say what it does, why

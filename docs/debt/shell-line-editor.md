@@ -1,0 +1,7 @@
+# Shell line editor
+
+Shell line editor: lines of 160 bytes, longer input dropped; 32 past lines kept in memory only, lost on restart; a password typed by mistake on a line on a user shows on the screen as it is typed (the log and the history leave it out, and the line is refused); the text of a `set` below `~` is left out of the log and the history too.
+
+- Class: Minor
+- Why: It refuses work; the password is shown only to the person typing it
+- Stage: 2 (the shell rebuilt before the rewrites)

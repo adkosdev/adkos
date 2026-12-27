@@ -141,7 +141,7 @@ fn items(text: &str) -> Vec<String> {
 }
 
 /// The anchor GitHub gives a heading.
-fn anchor(heading: &str) -> String {
+pub fn anchor(heading: &str) -> String {
     heading
         .trim()
         .to_lowercase()

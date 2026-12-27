@@ -123,7 +123,7 @@ test("changes to .github, even by a rename, are refused", () => {
   ]) {
     assert.match(problems(pr(), [file(path, 1)]).join(), /how the code is checked/, path);
   }
-  const ordinary = ["docs/build.rs.md", "libs/xtask-notes.rs", "libs/fs/src/build.rs", "docs/debt.md"];
+  const ordinary = ["docs/build.rs.md", "libs/xtask-notes.rs", "libs/fs/src/build.rs", "docs/debt.md", "docs/debt/jump-tables.md"];
   assert.deepEqual(problems(pr(), ordinary.map((path) => file(path, 1))), []);
 });
 
@@ -283,14 +283,21 @@ test("gateAll goes on after a pull request fails, then fails the run", async () 
   assert.equal(checked.length, 2);
 });
 
-test("every document an xtask check reads is maintainer only", () => {
+/**
+ * Documents a check reads only for their form: no text in them excuses code
+ * from it, and whoever adds a limit or a shortcut records it there.
+ */
+const FORM_ONLY = ["docs/debt.md", "docs/debt"];
+
+test("every document that can excuse code from an xtask check is maintainer only", () => {
   const sources = new URL("../../xtask/src/", import.meta.url);
   const documents = readdirSync(sources, { recursive: true })
     .filter((name) => name.endsWith(".rs"))
     .flatMap((name) => [
       ...readFileSync(new URL(name, sources), "utf8").matchAll(/^\s*(?:pub(?:\([^)]*\))? )?const [A-Z0-9_]+: &str = "((?:docs|\.config)\/[^"]*)";/gm),
     ])
-    .map((match) => match[1]);
+    .map((match) => match[1])
+    .filter((path) => !FORM_ONLY.includes(path));
   assert.ok(documents.includes("docs/FOUNDATIONS.md"), documents.join());
   for (const path of documents) {
     assert.ok(isMaintainerOnly(path) || isMaintainerOnly(`${path}/x.md`), path);

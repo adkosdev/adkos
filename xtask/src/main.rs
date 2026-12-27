@@ -19,6 +19,8 @@ mod clocks;
 mod compiled_files;
 #[cfg(test)]
 mod deadlines;
+#[cfg(test)]
+mod debt;
 mod discarded;
 mod doc_lines;
 mod ek;
@@ -54,8 +56,6 @@ mod release;
 mod report;
 mod scenarios;
 mod secrets;
-#[cfg(test)]
-mod shared_lists;
 mod size;
 mod slots;
 mod stub_kernel;
