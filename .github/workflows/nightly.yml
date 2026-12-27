@@ -18,9 +18,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The stages of `cargo xtask nightly`, shared out so that every part ends
+  # well within its limit; a test of xtask checks that none is left out.
   nightly:
+    name: nightly (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: fuzz
+            stages: fuzz
+          - part: limits
+            stages: properties limits limit-mutants
+          - part: sanitizers
+            stages: sanitizers kasan chaos-seeds
+          - part: mutants-0
+            stages: mutants-0
+          - part: mutants-1
+            stages: mutants-1
+          - part: mutants-2
+            stages: mutants-2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,13 +50,15 @@ jobs:
           nightly: "true"
           qemu: "true"
           tools: cargo-deny,cargo-fuzz,cargo-mutants,cargo-nextest
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: matrix.part == 'fuzz'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
       # The code each fuzz target reached the night before.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: matrix.part == 'fuzz'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/nightly/fuzz-coverage.tsv
           key: nightly-fuzz-coverage-${{ github.run_id }}-${{ github.run_attempt }}
@@ -46,10 +67,14 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/nightly/history.tsv
-          key: nightly-history-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: nightly-history-
-      - run: cargo xtask attack-map --report > attack-map.txt
-      - run: cargo xtask nightly
+          key: nightly-history-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: nightly-history-${{ matrix.part }}-
+      - if: matrix.part == 'fuzz'
+        run: cargo xtask attack-map --report > attack-map.txt
+      # Unquoted, so that each stage is an argument.
+      - run: cargo xtask nightly $STAGES
+        env:
+          STAGES: ${{ matrix.stages }}
       - if: always()
         run: |
           if [ -f target/nightly/report.md ]; then
@@ -60,7 +85,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/nightly/history.tsv
-          key: nightly-history-${{ github.run_id }}-${{ github.run_attempt }}
+          key: nightly-history-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Kept on a night that failed too, so a fall is reported once.
       - if: always() && hashFiles('target/nightly/fuzz-coverage.tsv') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -71,7 +96,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:
-          name: nightly-report
+          name: nightly-report-${{ matrix.part }}
           path: |
             fuzz/artifacts/
             target/mutants.out/missed.txt
