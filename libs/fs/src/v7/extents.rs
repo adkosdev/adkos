@@ -3,11 +3,12 @@
 //!
 //! Attack: `fuzz fs_v7_structures`
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::groups::Space;
 use super::inode::{EXTENT, Extent, MAX_FILE_BLOCKS};
-use super::{BLOCK, Block, Refused, Reserved, ensure, half, put};
+use super::{BLOCK, Block, Refused, Reserved, ensure, half, put, zeros};
 use crate::long;
 
 const HEADER: usize = 32;
@@ -96,23 +97,24 @@ impl Node {
     /// The bytes of the block in the tree of `owner`; `None` when it holds
     /// nothing or more than fits.
     #[must_use]
-    pub fn encode(&self, owner: Owner) -> Option<Block> {
-        let mut raw = [0; BLOCK];
+    pub fn encode(&self, owner: Owner) -> Option<Box<Block>> {
+        let mut block = zeros();
+        let raw = &mut *block;
         let count = match self {
             Self::Extents(extents) => {
-                fill(&mut raw, extents.iter().map(|extent| extent.encode()))?;
+                fill(raw, extents.iter().map(|extent| extent.encode()))?;
                 extents.len()
             }
             Self::Inner(_, below) => {
-                fill(&mut raw, below.iter().map(|below| below.encode()))?;
+                fill(raw, below.iter().map(|below| below.encode()))?;
                 below.len()
             }
         };
         raw[0] = self.level();
-        put::<2, 2, _>(&mut raw, u16::try_from(count).ok()?.to_le_bytes());
-        put::<8, 8, _>(&mut raw, owner.inode.to_le_bytes());
-        put::<16, 8, _>(&mut raw, owner.generation.to_le_bytes());
-        (count != 0).then_some(raw)
+        put::<2, 2, _>(raw, u16::try_from(count).ok()?.to_le_bytes());
+        put::<8, 8, _>(raw, owner.inode.to_le_bytes());
+        put::<16, 8, _>(raw, owner.generation.to_le_bytes());
+        (count != 0).then_some(block)
     }
 }
 
