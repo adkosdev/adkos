@@ -1299,6 +1299,12 @@ fn extreme_passed(report: &str) -> usize {
         .count()
 }
 
+/// The seed of the property tests in a run of mutants, any fixed number. With
+/// a new one each time, a mutant that only a rare case catches could pass on a
+/// pull request and then be missed by the merge queue on the same code. The
+/// tests still draw new cases wherever they run without mutants.
+const MUTANTS_SEED: &str = "1";
+
 /// Runs cargo-mutants with `options`, printing every mutant as it finishes so
 /// a run cut short still shows the last one, each process with its heap
 /// capped. cargo-nextest runs the tests under its
@@ -1315,6 +1321,7 @@ fn mutants(options: &[String]) -> Result {
     let mut command = build::cargo_with_capped_heap();
     command
         .env("NEXTEST_PROFILE", "mutants")
+        .env("PROPTEST_RNG_SEED", MUTANTS_SEED)
         .args(["mutants", "--caught", "--unviable", "--output"])
         .arg(build::target_directory())
         .args(options);
