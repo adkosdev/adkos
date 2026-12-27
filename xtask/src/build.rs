@@ -203,7 +203,7 @@ pub fn kasan_lint() -> Command {
 }
 
 /// The kernel under KASAN: nightly, with `core` and `alloc` instrumented too.
-fn kasan_kernel(features: &[&str]) -> Result<PathBuf> {
+fn kasan_kernel(features: &[&str]) -> Result<Vec<u8>> {
     let toolchain = std::env::var("ADKOS_NIGHTLY").unwrap_or_else(|_| "nightly".into());
     let target = target_directory().join("kasan");
     let _alone = lock_builds(&target)?;
@@ -229,7 +229,8 @@ fn kasan_kernel(features: &[&str]) -> Result<PathBuf> {
     })?;
     let built = target.join(KERNEL.target).join("release").join(KERNEL.file);
     crate::compiled_files::check(&workspace(), &built, &public_key_path())?;
-    Ok(built)
+    crate::jump_tables::check(&built)?;
+    Ok(fs::read(built)?)
 }
 
 pub fn workspace() -> PathBuf {
@@ -416,7 +417,6 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
     for artifact in [LOADER, KERNEL] {
         if matches!(profile, Profile::Kasan) && artifact.package == KERNEL.package {
             let kernel = kasan_kernel(features)?;
-            crate::jump_tables::check(&kernel)?;
             install(&kernel, &esp.join(artifact.destination))?;
             continue;
         }
@@ -478,7 +478,7 @@ pub fn use_aarch64_kernel(esp: &Path) -> Result {
         &target_directory(),
         &[],
     )?;
-    use_aarch64(esp, &fs::read(built)?)
+    use_aarch64(esp, &built)
 }
 
 /// Builds the payload of a release into `payload`: the loader, the kernel,
@@ -700,14 +700,14 @@ fn toml_list(values: &[String]) -> String {
 
 /// Builds `artifact` with `command`, a Cargo command set up by the caller
 /// but given no subcommand yet, and with `features`, into `target`; returns
-/// the path of the file built.
+/// the file built, read before another build can replace it.
 fn compile(
     command: &mut Command,
     artifact: &Artifact,
     profile: Profile,
     target: &Path,
     features: &[&str],
-) -> Result<PathBuf> {
+) -> Result<Vec<u8>> {
     let _alone = lock_builds(target)?;
     command
         .args([
@@ -730,7 +730,7 @@ fn compile(
     if artifact.package == KERNEL.package && artifact.target == KERNEL.target {
         crate::jump_tables::check(&built)?;
     }
-    Ok(built)
+    Ok(fs::read(built)?)
 }
 
 /// Keeps every other build into `target`, of this process or another, waiting
@@ -845,11 +845,11 @@ fn commit() -> Option<(String, &'static str)> {
     Some((String::from(commit), tree))
 }
 
-pub fn install(source: &Path, destination: &Path) -> Result {
+fn install(image: &[u8], destination: &Path) -> Result {
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::copy(source, destination)?;
+    fs::write(destination, image)?;
     Ok(())
 }
 
@@ -865,7 +865,7 @@ mod tests {
         let second = File::open(target.join("xtask-builds.lock")).unwrap();
         assert!(second.try_lock().is_err());
         drop(first);
-        assert!(second.try_lock().is_ok());
+        second.lock().unwrap();
         fs::remove_dir_all(target.parent().unwrap()).unwrap();
     }
 }
