@@ -396,6 +396,12 @@ claim it as a BAR.
   multiple of its size rounded up to a power of two, so one of up to 64 KiB
   never crosses a 64 KiB boundary, which many devices cannot. The frames are
   freed with the process.
+- **What a device reaches.** A driver asks for DMA memory with `DmaOptions`
+  (`libs/abi`), passed by pointer as `Launch` is: the size in bytes, how many
+  bits of address the device takes, and a sub-domain (PASID), which must be 0,
+  for none. When any byte of the buffer would lie past those bits, `map` fails
+  with `NoMemory` and keeps nothing. `ahci` and `xhci` ask for 32 bits when
+  their controller says it takes no more.
 - **Large DMA buffers.** `map` also takes 512 pages, 2 MiB, for a pool that a
   driver keeps for its life. While the kernel has a free run of memory that
   size, aligned to it, the pool takes one large page in the program's tables

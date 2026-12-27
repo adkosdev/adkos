@@ -48,25 +48,28 @@ impl BusAddresses {
             .unwrap_or_default();
     }
 
-    /// Addresses for `pages` in a row that `source` never had, aligned so
-    /// that they cross no multiple of their size rounded up to a power of
-    /// two; `None` once the range has no room for them.
+    /// Takes the addresses [`Self::next`] answers.
     pub fn take(&mut self, source: u16, pages: u64) -> Option<u64> {
-        let align = pages.checked_next_power_of_two()?.checked_mul(PAGE)?;
-        let known = self.unused.iter().position(|&(owner, _)| owner == source);
-        let from = known
-            .and_then(|at| self.unused.get(at))
-            .map_or(self.range.start, |&(_, from)| from);
-        let start = from.checked_next_multiple_of(align)?;
+        let start = self.next(source, pages)?;
         let end = start.checked_add(pages.checked_mul(PAGE)?)?;
-        if end > self.range.end {
-            return None;
-        }
-        match known.and_then(|at| self.unused.get_mut(at)) {
+        match self.unused.iter_mut().find(|(owner, _)| *owner == source) {
             Some((_, unused)) => *unused = end,
             None => self.unused.push((source, end)),
         }
         Some(start)
+    }
+
+    /// The first of the addresses for `pages` in a row that `source` never
+    /// had, aligned so that they cross no multiple of their size rounded up
+    /// to a power of two; `None` once the range has no room for them.
+    #[must_use]
+    pub fn next(&self, source: u16, pages: u64) -> Option<u64> {
+        let align = pages.checked_next_power_of_two()?.checked_mul(PAGE)?;
+        let known = self.unused.iter().find(|&&(owner, _)| owner == source);
+        let from = known.map_or(self.range.start, |&(_, from)| from);
+        let start = from.checked_next_multiple_of(align)?;
+        let end = start.checked_add(pages.checked_mul(PAGE)?)?;
+        (end <= self.range.end).then_some(start)
     }
 }
 
@@ -152,7 +155,9 @@ mod tests {
         for pages in [5, 40, 1 << 52, u64::MAX] {
             assert_eq!(addresses.take(1, pages), None, "{pages} pages");
         }
+        assert_eq!(addresses.next(1, 2), Some(MIB));
         assert_eq!(addresses.take(1, 2), Some(MIB));
+        assert_eq!(addresses.next(1, 2), Some(MIB + 2 * PAGE));
         assert_eq!(addresses.take(1, 4), None);
         assert_eq!(addresses.take(1, 2), Some(MIB + 2 * PAGE));
         assert_eq!(addresses.take(1, 1), None);

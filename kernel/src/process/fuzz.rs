@@ -115,7 +115,7 @@ impl UserAccess for Machine {
         0
     }
     fn port_out(&mut self, _: GrantedPort, _: u32) {}
-    fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
+    fn map_memory(&mut self, pages: u64, _: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
         Ok((0x7000_0000, pages << 12))
     }
     fn unmap_heap(&mut self, _: u64, _: u64) -> bool {

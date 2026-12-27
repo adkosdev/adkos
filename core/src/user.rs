@@ -122,9 +122,23 @@ impl UserAccess for Access<'_> {
         self.map_physical(physical, size, Caching::Uncached)
     }
 
-    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool> {
+    fn map_memory(
+        &mut self,
+        pages: u64,
+        last: u64,
+        device: Option<Pci>,
+    ) -> Result<(u64, u64), bool> {
         let confined = device.is_some_and(|pci| !crate::iommu::unconfined(&pci));
         let frames = dma_frames(pages, confined).ok_or(false)?;
+        let first = match device {
+            Some(pci) if confined => crate::iommu::next_address(&pci, pages),
+            _ => frames.first().copied(),
+        };
+        let end = first.and_then(|first| first.checked_add(pages.checked_mul(PAGE)?));
+        if !end.is_some_and(|end| end.saturating_sub(1) <= last) {
+            frames.into_iter().for_each(crate::free_frame);
+            return Err(false);
+        }
         let align = if pages == LARGE / PAGE { LARGE } else { PAGE };
         let mapped = (0..8)
             .filter_map(|_| random_page(CODE_START))
