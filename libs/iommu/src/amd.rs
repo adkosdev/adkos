@@ -378,17 +378,43 @@ impl AmdIommu {
         physical: u64,
         pages: u64,
     ) -> Result<(), Error> {
+        if !fits_frames(physical, pages.saturating_mul(PAGE)) {
+            return Err(Error::Unsupported);
+        }
+        let frames = (0..pages).map(|page| physical.saturating_add(page.saturating_mul(PAGE)));
+        self.map_each(hardware, (source, address), (pages, frames))
+    }
+
+    /// Maps `frames`, wherever each lies, at the pages in a row from `address`, with one
+    /// invalidation for them all.
+    pub fn map_frames(
+        &mut self,
+        hardware: &mut impl Hardware,
+        source: u16,
+        address: u64,
+        frames: &[u64],
+    ) -> Result<(), Error> {
+        if !frames.iter().all(|&frame| fits_frames(frame, PAGE)) {
+            return Err(Error::Unsupported);
+        }
+        let pages = frames.len() as u64;
+        self.map_each(hardware, (source, address), (pages, frames.iter().copied()))
+    }
+
+    fn map_each(
+        &mut self,
+        hardware: &mut impl Hardware,
+        (source, address): (u16, u64),
+        (pages, frames): (u64, impl Iterator<Item = u64>),
+    ) -> Result<(), Error> {
         let domain = self.domain(source).ok_or(Error::Unsupported)?;
         let (table, id) = (domain.table, domain.id);
         let bytes = pages.checked_mul(PAGE).ok_or(Error::Unsupported)?;
-        if address.checked_add(bytes).is_none_or(|end| end > LIMIT)
-            || !fits_frames(physical, bytes)
-            || !address.is_multiple_of(PAGE)
+        if address.checked_add(bytes).is_none_or(|end| end > LIMIT) || !address.is_multiple_of(PAGE)
         {
             return Err(Error::Unsupported);
         }
-        for offset in (0..bytes).step_by(PAGE_BYTES) {
-            let at = address.saturating_add(offset);
+        for (at, mapped) in (address..).step_by(PAGE_BYTES).zip(frames) {
             let mut frame = table;
             for level in (1..4).rev() {
                 let index = page_index(at, level);
@@ -403,8 +429,7 @@ impl AmdIommu {
                     child
                 };
             }
-            *table_entry(hardware, frame, page_index(at, 0)) =
-                PageEntry::page(physical.saturating_add(offset)).0;
+            *table_entry(hardware, frame, page_index(at, 0)) = PageEntry::page(mapped).0;
             hardware.flush(frame);
         }
         self.submit(hardware, &[command::invalidate_pages(id)])

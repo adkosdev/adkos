@@ -80,10 +80,11 @@ Part of the [guarantees](../guarantees.md).
   `libs/adkos/src/tests.rs::dma_stays_inside_its_pages`,
   `scenario isolates_device_dma_with_an_iommu`,
   `scenario isolates_device_dma_with_an_amd_iommu`.
-- DMA runs are whole frames that overlap neither each other, the kernel
+- DMA buffers are whole frames that overlap neither each other, the kernel
   image nor the allocator's own map, so two buffers, however small, never
   share a frame:
   `kernel/src/memory.rs::small_runs_for_two_owners_never_share_a_frame`,
+  `kernel/src/memory.rs::allocated_frames_are_unique_usable_and_exhaust_memory`,
   `kernel/src/memory.rs::contiguous_runs_are_free_aligned_and_taken_whole`.
 - Only a device isolated by an IOMMU with interrupt remapping gets DMA:
   `kernel/src/lib.rs::only_devices_isolated_by_an_iommu_get_dma`,

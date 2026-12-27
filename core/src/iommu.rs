@@ -524,13 +524,14 @@ pub fn choose_addresses(memory: &[MemoryRegion]) {
     IOMMU.lock().addresses.choose(free);
 }
 
-/// Maps `pages` frames from `physical` for `pci` and returns the address the
-/// device uses for them: one of its domain, which says nothing of where they
-/// lie, or `physical` where no domain holds its DMA back ([`unconfined`]). A
-/// device that gets no DMA is given an address all the same. `None` if
-/// they could not all be mapped, when the device may still reach some.
-pub fn map(pci: &Pci, physical: u64, pages: u64) -> Option<u64> {
-    let direct = unconfined(pci);
+/// Maps `frames` in a row for `pci` and returns the address the device uses
+/// for the first: one of its domain, which says nothing of where they lie, or
+/// its physical address if the device is not `confined`. That is the opposite
+/// of what [`unconfined`] said when the frames were taken; if false, they must
+/// lie in a row in memory. A device that gets no DMA is given an address all
+/// the same. `None` if they could not all be mapped, when the device may
+/// still reach some.
+pub fn map(pci: &Pci, frames: &[u64], confined: bool) -> Option<u64> {
     let State {
         units,
         lost,
@@ -538,16 +539,16 @@ pub fn map(pci: &Pci, physical: u64, pages: u64) -> Option<u64> {
         addresses,
         ..
     } = &mut *IOMMU.lock();
-    let address = if direct {
-        physical
+    let address = if confined {
+        addresses.take(source(pci), frames.len() as u64)?
     } else {
-        addresses.take(source(pci), pages)?
+        *frames.first()?
     };
     let Some(Remapper { engine, unit, .. }) = owner(units, lost, source(pci)) else {
         return Some(address);
     };
     let before = unit.taken;
-    let mapped = engine.map(unit, source(pci), address, physical, pages);
+    let mapped = engine.map(unit, source(pci), address, frames);
     let added = unit.taken.saturating_sub(before);
     match tables.iter_mut().find(|(owner, _)| *owner == source(pci)) {
         Some((_, count)) => *count = count.saturating_add(added),
@@ -611,8 +612,7 @@ pub fn probe(
     // SAFETY: the frame was just allocated and is mapped through the physical window.
     unsafe { window::<u64>(from).write_volatile(PATTERN) };
     let mapped = with_domain(pci, |iommu, unit| {
-        iommu.map(unit, source(pci), MAPPED, from, 1).is_ok()
-            && iommu.map(unit, source(pci), MAPPED + 0x1000, to, 1).is_ok()
+        iommu.map(unit, source(pci), MAPPED, &[from, to]).is_ok()
     }) == Some(true);
     let register = |offset: u64| window::<u64>(bar.saturating_add(offset));
     let transfer = |source: u64, target: u64, command: u64| {

@@ -184,6 +184,59 @@ fn devices_reach_only_the_pages_mapped_for_them() {
 }
 
 #[test]
+fn scattered_frames_are_mapped_in_a_row() {
+    let mut fake = Fake::new(CAPABILITIES | CACHING_MODE, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let flushes = |fake: &Fake| {
+        let flush = (IOTLB, INVALIDATE | IOTLB_GLOBAL);
+        fake.writes.iter().filter(|&&write| write == flush).count()
+    };
+    let before = flushes(&fake);
+    let frames = [0x9000, 0x5000, 0x7000];
+    iommu
+        .map_frames(&mut fake, 0x0018, 0x8000, &frames)
+        .unwrap();
+    assert_eq!(flushes(&fake), before + 1);
+    for (at, frame) in (0x8000..).step_by(0x1000).zip(frames) {
+        assert_eq!(fake.translate(iommu.root, 0x0018, at), Some(frame));
+    }
+    assert_eq!(fake.translate(iommu.root, 0x0018, 0xb000), None);
+    for wrong in [[0x5000, 0x5001], [0x5000, PHYSICAL_END]] {
+        let refused = iommu.map_frames(&mut fake, 0x0018, 0x2_0000, &wrong);
+        assert_eq!(refused, Err(Error::Unsupported));
+        assert_eq!(fake.translate(iommu.root, 0x0018, 0x2_0000), None);
+    }
+    let end = iommu.address_limit();
+    for wrong in [0x2_0800, end - 0x1000, u64::MAX - 0xfff] {
+        let refused = iommu.map_frames(&mut fake, 0x0018, wrong, &[0x5000, 0x6000]);
+        assert_eq!(refused, Err(Error::Unsupported), "{wrong:#x}");
+    }
+    iommu
+        .map_frames(&mut fake, 0x0018, end - 0x2000, &[0x5000, 0x6000])
+        .unwrap();
+    assert_eq!(
+        fake.translate(iommu.root, 0x0018, end - 0x1000),
+        Some(0x6000)
+    );
+}
+
+#[test]
+fn one_replaced_page_of_a_buffer_drops_what_the_unit_cached() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    iommu.map(&mut fake, 0x0018, 0x8000, 0x5000, 1).unwrap();
+    let writes = fake.writes.len();
+    iommu
+        .map_frames(&mut fake, 0x0018, 0x8000, &[0x9000, 0x7000])
+        .unwrap();
+    assert!(fake.writes[writes..].contains(&(IOTLB, INVALIDATE | IOTLB_GLOBAL)));
+}
+
+#[test]
 fn clearing_a_domain_cuts_its_device_off_and_frees_its_tables() {
     let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
     let mut iommu = Iommu::new(&mut fake).unwrap();
@@ -726,6 +779,7 @@ fn only_whole_frames_a_page_entry_can_name_are_mapped() {
         (0x5000, 0x9200, 1),
         (0x5100, 0x9000, 1),
         (0x5000, (1 << 52) - 0x1000, 2),
+        (0, 0, 1 << 52),
     ] {
         assert_eq!(
             iommu.map(&mut fake, 0x0018, address, physical, pages),
