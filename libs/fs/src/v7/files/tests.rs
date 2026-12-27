@@ -245,3 +245,15 @@ fn a_block_of_extents_splits_only_when_it_has_no_room() {
     files.add_extent(OWNER, &mut inode, next).unwrap();
     assert_eq!(level(&mut files, &inode), 1);
 }
+
+/// Another try could put a commit on top of one that the disk may still have.
+#[test]
+fn a_change_that_the_disk_refuses_is_not_tried_again() {
+    let mut disk = Disk::default();
+    let mut files = Files::mount(create(&mut disk, MIN_BLOCKS)).unwrap();
+    files.create("a", Kind::File, 1).unwrap();
+    let before = files.volume.device().operations;
+    files.volume.device().left = Some(0);
+    assert_eq!(files.create("b", Kind::File, 1), Err(Error::Device));
+    assert_eq!(files.volume.device().operations, before + 1);
+}
