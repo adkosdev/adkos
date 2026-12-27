@@ -9,6 +9,8 @@ use super::*;
 
 mod limits;
 
+/// Bits 11:9 of a page entry, 0 for a page.
+const NEXT_LEVEL: u64 = 7 << 9;
 const VALID: u64 = 1;
 const TRANSLATED: u64 = 1 << 1;
 const READ_WRITE: u64 = 3 << 61;
@@ -106,6 +108,11 @@ impl Fake {
                 return None;
             }
             frame = entry & ADDRESS;
+            if level > 0 && entry & NEXT_LEVEL == 0 {
+                let inside = ADDRESS & !(u64::MAX << shift);
+                assert_eq!((level, frame & inside), (1, 0));
+                return Some(frame | address & inside);
+            }
         }
         Some(frame)
     }
@@ -203,6 +210,41 @@ fn device_word(fake: &mut Fake, iommu: &AmdIommu, source: u16, word: usize) -> u
         .saturating_add(u64::from(source).saturating_mul(32));
     let index = ((address & 0xfff) / 8) as usize;
     fake.table(address & !0xfff)[index.saturating_add(word)]
+}
+
+#[test]
+fn a_whole_large_page_takes_one_entry() {
+    const AT: u64 = 0x4000_0000;
+    const FROM: u64 = 0x60_0000;
+    let row = |first: u64| -> Vec<u64> { (first..).step_by(0x1000).take(512).collect() };
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let tables = fake.tables.len();
+    iommu.map_frames(&mut fake, 0x0018, AT, &row(FROM)).unwrap();
+    assert_eq!(fake.tables.len(), tables + 2);
+    for offset in [0, PAGE, 511 * PAGE] {
+        assert_eq!(fake.translate(0x0018, AT + offset), Some(FROM + offset));
+    }
+    for beside in [AT - PAGE, AT + 512 * PAGE] {
+        assert_eq!(fake.translate(0x0018, beside), None);
+    }
+    let inside = iommu.map_frames(&mut fake, 0x0018, AT + PAGE, &[0x5000]);
+    assert_eq!(inside, Err(Error::Unsupported));
+
+    let small = AT + 512 * PAGE;
+    iommu
+        .map_frames(&mut fake, 0x0018, small, &row(FROM + PAGE))
+        .unwrap();
+    assert_eq!(fake.translate(0x0018, small), Some(FROM + PAGE));
+    let over = iommu.map_frames(&mut fake, 0x0018, small, &row(FROM));
+    assert_eq!(over, Err(Error::Unsupported));
+
+    let freed = fake.freed;
+    iommu.clear(&mut fake, 0x0018).unwrap();
+    assert_eq!(fake.freed, freed + 4);
+    assert_eq!(fake.translate(0x0018, AT), None);
 }
 
 #[test]

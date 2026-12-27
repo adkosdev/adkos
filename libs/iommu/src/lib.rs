@@ -96,11 +96,29 @@ const DRAINS_WRITES: u64 = 1 << 54;
 const FLUSH_WRITES: u32 = 1 << 27;
 const CONTEXT_DONE: u64 = 0b11 << 59;
 const IOTLB_DONE: u64 = 0b11 << 57;
+/// The unit takes 2 MiB pages in the second level of its tables.
+const LARGE_PAGES: u64 = 1 << 34;
 const COHERENT: u64 = 1;
 const PAGE: u64 = 4096;
 const PAGE_BYTES: usize = 4096;
 /// One past the highest physical address a page entry of either format holds.
 const PHYSICAL_END: u64 = 1 << 52;
+
+/// Whether `frames`, mapped from `address`, can be one large page: as many as
+/// a table names, in a row, both ends aligned to the size of them all.
+fn fills_a_large_page(address: u64, frames: &[u64]) -> bool {
+    let size = 1 << level_shift(1);
+    let Some(&first) = frames.first() else {
+        return false;
+    };
+    frames.len() == 512
+        && address.is_multiple_of(size)
+        && first.is_multiple_of(size)
+        && frames
+            .iter()
+            .zip((first..).step_by(PAGE_BYTES))
+            .all(|(&frame, expected)| frame == expected)
+}
 
 /// Whether `bytes` from `physical` are whole frames a page entry can name.
 fn fits_frames(physical: u64, bytes: u64) -> bool {
@@ -356,11 +374,12 @@ impl Iommu {
             return Err(Error::Unsupported);
         }
         let frames = (0..pages).map(|page| physical.saturating_add(page.saturating_mul(PAGE)));
-        self.map_each(hardware, (source, address), (pages, frames))
+        self.map_each(hardware, (source, address), (pages, frames), 0)
     }
 
     /// Maps `frames`, wherever each lies, at the pages in a row from `address`, with one
-    /// invalidation for them all.
+    /// invalidation for them all. Where they fill a large page and the unit takes one, they
+    /// take one entry; no other call may then map part of it.
     pub fn map_frames(
         &mut self,
         hardware: &mut impl Hardware,
@@ -371,32 +390,46 @@ impl Iommu {
         if !frames.iter().all(|&frame| fits_frames(frame, PAGE)) {
             return Err(Error::Unsupported);
         }
+        if self.capability & LARGE_PAGES != 0 && fills_a_large_page(address, frames) {
+            let first = frames.iter().copied().take(1);
+            return self.map_each(hardware, (source, address), (1, first), 1);
+        }
         let pages = frames.len() as u64;
-        self.map_each(hardware, (source, address), (pages, frames.iter().copied()))
+        self.map_each(
+            hardware,
+            (source, address),
+            (pages, frames.iter().copied()),
+            0,
+        )
     }
 
+    /// Maps `count` pages, each one entry of the tables at `last`: 4 KiB at 0, 2 MiB at 1.
     fn map_each(
         &mut self,
         hardware: &mut impl Hardware,
         (source, address): (u16, u64),
-        (pages, frames): (u64, impl Iterator<Item = u64>),
+        (count, pages): (u64, impl Iterator<Item = u64>),
+        last: u32,
     ) -> Result<(), Error> {
         let table = self.domain(source)?.table;
-        let bytes = pages.checked_mul(PAGE).ok_or(Error::Unsupported)?;
+        let size = 1_u64 << level_shift(last);
+        let bytes = count.checked_mul(size).ok_or(Error::Unsupported)?;
         if address
             .checked_add(bytes)
             .is_none_or(|end| end > self.address_limit())
-            || !address.is_multiple_of(PAGE)
+            || !address.is_multiple_of(size)
         {
             return Err(Error::Unsupported);
         }
         let mut replaced = false;
-        for (at, mapped) in (address..).step_by(PAGE_BYTES).zip(frames) {
+        for (at, mapped) in (address..).step_by(size as usize).zip(pages) {
             let mut frame = table;
-            for level in (1..self.levels).rev() {
+            for level in (last.saturating_add(1)..self.levels).rev() {
                 let index = page_index(at, level);
                 let entry = PageEntry(*table_entry(hardware, frame, index));
-                frame = if entry.present() {
+                frame = if entry.is_large() {
+                    return Err(Error::Unsupported);
+                } else if entry.present() {
                     entry.frame()
                 } else {
                     let child = hardware.allocate().ok_or(Error::NoMemory)?;
@@ -405,9 +438,12 @@ impl Iommu {
                     child
                 };
             }
-            let index = page_index(at, 0);
-            let entry = PageEntry::read_write(mapped);
+            let index = page_index(at, last);
+            let entry = PageEntry::page(mapped, last);
             let old = *table_entry(hardware, frame, index);
+            if last > 0 && PageEntry(old).present() && !PageEntry(old).is_large() {
+                return Err(Error::Unsupported);
+            }
             replaced |= PageEntry(old).present() && old != entry.0;
             self.write_table(hardware, frame, index, entry.0);
         }
@@ -743,7 +779,10 @@ fn wait(mut done: impl FnMut() -> bool) -> Result<(), Error> {
 fn release(hardware: &mut impl Hardware, frame: u64, level: u32) {
     if level > 0 {
         let children = hardware.table(frame).map(PageEntry);
-        for entry in children.iter().filter(|entry| entry.present()) {
+        for entry in children
+            .iter()
+            .filter(|entry| entry.present() && !entry.is_large())
+        {
             release(hardware, entry.frame(), level.saturating_sub(1));
         }
     }

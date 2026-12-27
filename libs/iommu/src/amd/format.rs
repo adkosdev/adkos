@@ -79,6 +79,7 @@ pub(super) struct PageEntry(pub(super) u64);
 
 impl PageEntry {
     const PRESENT: u64 = 1;
+    const NEXT_LEVEL: u64 = 0b111 << 9;
 
     /// Points at `table`, a table of level `level` (1 to 3), allowing reads
     /// and writes through it.
@@ -87,7 +88,8 @@ impl PageEntry {
         Self(table | level << 9 | READ_WRITE | Self::PRESENT)
     }
 
-    /// Lets the device read and write `frame`.
+    /// Lets the device read and write the page at `frame`, as large as what
+    /// one entry of the table that holds this one maps.
     pub(super) fn page(frame: u64) -> Self {
         debug_assert_eq!(frame & !FRAME, 0);
         Self(frame | READ_WRITE | Self::PRESENT)
@@ -95,6 +97,11 @@ impl PageEntry {
 
     pub(super) const fn present(self) -> bool {
         self.0 & Self::PRESENT != 0
+    }
+
+    /// Whether it is a page, whatever its size, not a table.
+    pub(super) const fn is_page(self) -> bool {
+        self.present() && self.0 & Self::NEXT_LEVEL == 0
     }
 
     pub(super) const fn frame(self) -> u64 {

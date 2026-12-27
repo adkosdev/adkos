@@ -14,6 +14,7 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
+use adkos_abi::LARGE_DMA_PAGES;
 use adkos_user::{Dma, Error, Fault, Registers, log, sleep};
 
 adkos_user::entry!(main);
@@ -42,6 +43,9 @@ const BROADCASTS: u32 = 1 << 3;
 /// The pages the driver started again takes, to be given the dead one's if
 /// the kernel freed it.
 const PAGES: usize = 12;
+/// Where in a buffer of [`LARGE_DMA_PAGES`] the new packet is to land: past
+/// its middle, so in no page that one entry for 4 KiB would map.
+const NEW_AT: usize = 0x12_3000;
 
 fn main(start: u64) -> u64 {
     let number = adkos_user::number(start).unwrap_or(start);
@@ -79,13 +83,13 @@ fn main(start: u64) -> u64 {
 /// takes some, waits for a packet and says whether the dead
 /// program's page was given out again or the packet landed in any page; then
 /// it resets the card, as a driver does, and checks that the next packet
-/// lands where it asked. It says when it is ready for each packet, and
+/// lands where it asked, inside a large buffer. It says when it is ready for each packet, and
 /// returns `false`.
 fn late_dma() -> Result<bool, Error> {
     let mut card = Registers::map(REGISTERS)?;
     let old = u64::from(card.read(BUFFER));
     if old == 0 {
-        receive(&mut card, &Dma::allocate(MEMORY, 1)?)?;
+        receive(&mut card, Dma::allocate(MEMORY, 1)?.physical())?;
         return Ok(true);
     }
     log(CONSOLE, b"ready for an early packet");
@@ -99,18 +103,20 @@ fn late_dma() -> Result<bool, Error> {
     }
     log(CONSOLE, b"ready for a late packet");
     wait_for_a_packet(&card, filled);
-    let landed = |page: &mut Dma| page.take_back(0..4).is_err() || page.word(0) != Some(0);
+    let landed =
+        |page: &mut Dma, at| page.take_back(0..page.len()).is_err() || page.word(at) != Some(0);
     let late = pages
         .iter_mut()
         .chain([&mut own])
-        .any(|page| page.physical() == old || landed(page));
+        .any(|page| page.physical() == old || landed(page, 0));
     card.write_byte(COMMAND, RESET);
-    receive(&mut card, &own)?;
+    let mut large = Dma::allocate(MEMORY, LARGE_DMA_PAGES)?;
+    receive(&mut card, large.bus(NEW_AT)?)?;
     log(CONSOLE, b"ready for a new packet");
     wait_for_a_packet(&card, 0);
     log(
         CONSOLE,
-        match (late, landed(&mut own)) {
+        match (late, landed(&mut large, NEW_AT)) {
             (true, _) => b"late dma reached new memory",
             (false, true) => b"late dma held back, new dma ok",
             (false, false) => b"late dma held back, no new dma",
@@ -119,8 +125,8 @@ fn late_dma() -> Result<bool, Error> {
     Ok(false)
 }
 
-fn receive(card: &mut Registers, page: &Dma) -> Result<(), Error> {
-    let address = u32::try_from(page.physical()).map_err(|_| Error::BadAddress)?;
+fn receive(card: &mut Registers, buffer: u64) -> Result<(), Error> {
+    let address = u32::try_from(buffer).map_err(|_| Error::BadAddress)?;
     card.write(BUFFER, address);
     card.write_byte(COMMAND, RECEIVE);
     card.write(ACCEPT, BROADCASTS);

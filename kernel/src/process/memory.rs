@@ -10,9 +10,9 @@ use alloc::vec::Vec;
 use crate::lock::Locks;
 
 use super::{
-    Call, Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_MAPPINGS, MAX_SHARED_PAGES,
-    Mapping, Memory, NO_HANDLE, Object, PAGE_BYTES, RESERVE_PAGES, Rights, System, UserAccess,
-    audit, pressure, pressure_level, store, tables_for,
+    Call, Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_MAPPINGS,
+    MAX_SHARED_PAGES, Mapping, Memory, NO_HANDLE, Object, PAGE_BYTES, RESERVE_PAGES, Rights,
+    System, UserAccess, audit, pressure, pressure_level, store, tables_for,
 };
 
 impl<L: Locks> System<L> {
@@ -52,7 +52,7 @@ impl<L: Locks> System<L> {
                     Err(Error::BadAddress)
                 }
             }
-            Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
+            Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) || pages == LARGE_DMA_PAGES => {
                 if !call.user.write(physical, &[0; 8]) {
                     return Err(Error::BadAddress);
                 }

@@ -76,6 +76,11 @@ impl Fake {
                 return None;
             }
             frame = entry & ADDRESS;
+            if level > 0 && entry & 1 << 7 != 0 {
+                let inside = ADDRESS & !(u64::MAX << shift);
+                assert_eq!((level, frame & inside), (1, 0));
+                return Some(frame | address & inside);
+            }
         }
         Some(frame)
     }
@@ -220,6 +225,82 @@ fn scattered_frames_are_mapped_in_a_row() {
         fake.translate(iommu.root, 0x0018, end - 0x1000),
         Some(0x6000)
     );
+}
+
+fn row(first: u64, pages: usize) -> Vec<u64> {
+    (first..).step_by(PAGE_BYTES).take(pages).collect()
+}
+
+#[test]
+fn a_whole_large_page_takes_one_entry() {
+    const AT: u64 = 0x4000_0000;
+    const FROM: u64 = 0x60_0000;
+    let mut fake = Fake::new(CAPABILITIES | LARGE_PAGES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let tables = fake.tables.len();
+    let frames = row(FROM, 512);
+    iommu.map_frames(&mut fake, 0x0018, AT, &frames).unwrap();
+    assert_eq!(fake.tables.len(), tables + 2);
+    for offset in [0, PAGE, 511 * PAGE] {
+        let found = fake.translate(iommu.root, 0x0018, AT + offset);
+        assert_eq!(found, Some(FROM + offset));
+    }
+    for beside in [AT - PAGE, AT + 512 * PAGE] {
+        assert_eq!(fake.translate(iommu.root, 0x0018, beside), None);
+    }
+    let writes = fake.writes.len();
+    iommu
+        .map_frames(&mut fake, 0x0018, AT, &row(2 * FROM, 512))
+        .unwrap();
+    assert!(fake.writes[writes..].contains(&(IOTLB, INVALIDATE | IOTLB_GLOBAL)));
+    assert_eq!(fake.translate(iommu.root, 0x0018, AT), Some(2 * FROM));
+
+    let inside = iommu.map_frames(&mut fake, 0x0018, AT + PAGE, &[0x5000]);
+    assert_eq!(inside, Err(Error::Unsupported));
+    let small = AT + 512 * PAGE;
+    iommu
+        .map_frames(&mut fake, 0x0018, small, &[0x5000])
+        .unwrap();
+    let over = iommu.map_frames(&mut fake, 0x0018, small, &frames);
+    assert_eq!(over, Err(Error::Unsupported));
+    assert_eq!(fake.translate(iommu.root, 0x0018, small), Some(0x5000));
+
+    fake.freed.clear();
+    iommu.clear(&mut fake, 0x0018).unwrap();
+    assert_eq!(fake.freed.len(), 4);
+    assert!(!fake.freed.contains(&FROM) && !fake.freed.contains(&(2 * FROM)));
+    assert_eq!(fake.translate(iommu.root, 0x0018, AT), None);
+}
+
+#[test]
+fn what_is_not_a_whole_large_page_takes_small_ones() {
+    const AT: u64 = 0x4000_0000;
+    const FROM: u64 = 0x60_0000;
+    let mut swapped = row(FROM, 512);
+    swapped.swap(510, 511);
+    let cases = [
+        (0, AT, row(FROM, 512)),
+        (LARGE_PAGES, AT, swapped),
+        (LARGE_PAGES, AT, row(FROM + PAGE, 512)),
+        (LARGE_PAGES, AT + PAGE, row(FROM, 512)),
+        (LARGE_PAGES, AT, row(FROM, 511)),
+        (LARGE_PAGES, AT, row(FROM, 513)),
+    ];
+    for (extra, address, frames) in cases {
+        let mut fake = Fake::new(CAPABILITIES | extra, EXTENDED_CAPABILITIES);
+        let mut iommu = Iommu::new(&mut fake).unwrap();
+        iommu.attach(&mut fake, 0x0018).unwrap();
+        let tables = fake.tables.len();
+        iommu
+            .map_frames(&mut fake, 0x0018, address, &frames)
+            .unwrap();
+        assert!(fake.tables.len() >= tables + 3);
+        for (at, &frame) in (address..).step_by(0x1000).zip(&frames) {
+            assert_eq!(fake.translate(iommu.root, 0x0018, at), Some(frame));
+        }
+    }
 }
 
 #[test]

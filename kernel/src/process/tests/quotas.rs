@@ -77,6 +77,8 @@ fn dma_buffers_over_the_largest_are_refused() {
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
     for pages in [
         MAX_DMA_PAGES + 1,
+        LARGE_DMA_PAGES - 1,
+        LARGE_DMA_PAGES + 1,
         MAX_DMA_PAGES * 10,
         u64::from(u32::MAX),
         u64::MAX,
@@ -104,6 +106,13 @@ fn dma_buffers_over_the_largest_are_refused() {
         ),
         0x7000_0000
     );
+    let before = system.processes[A].used;
+    let large = [dma, LARGE_DMA_PAGES, 0x2000, 0];
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, large),
+        0x7000_0000
+    );
+    assert_eq!(system.processes[A].used, before + LARGE_DMA_PAGES);
 }
 
 /// Maps `memory` `attempts` times and returns the addresses of the
