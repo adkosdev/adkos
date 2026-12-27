@@ -164,6 +164,15 @@ fn window<T>(physical: u64) -> *mut T {
     with_exposed_provenance_mut(arch::physical_window(physical))
 }
 
+impl Unit {
+    /// Clears `frame` and writes that back to memory, where a unit that does
+    /// not look in the CPU's caches would find what the frame held before.
+    fn blank(&mut self, frame: u64) {
+        arch::clear_frame(frame);
+        self.flush(frame);
+    }
+}
+
 impl Hardware for Unit {
     fn read(&mut self, offset: u32, wide: bool) -> u64 {
         let at = self.base.saturating_add(u64::from(offset));
@@ -191,7 +200,7 @@ impl Hardware for Unit {
 
     fn allocate(&mut self) -> Option<u64> {
         let frame = crate::allocate_table()?;
-        arch::clear_frame(frame);
+        self.blank(frame);
         self.taken = self.taken.saturating_add(1);
         Some(frame)
     }
@@ -199,7 +208,7 @@ impl Hardware for Unit {
     fn allocate_run(&mut self, pages: u32) -> Option<u64> {
         let first = crate::allocate_contiguous(pages, Use::Table)?;
         (0..u64::from(pages))
-            .for_each(|page| arch::clear_frame(first.saturating_add(page.saturating_mul(PAGE))));
+            .for_each(|page| self.blank(first.saturating_add(page.saturating_mul(PAGE))));
         Some(first)
     }
 

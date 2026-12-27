@@ -257,10 +257,16 @@ impl Unit<'_> {
         core::ptr::with_exposed_provenance_mut(self.base.saturating_add(u64::from(offset)) as usize)
     }
 
+    /// `count` pages of zeros in a row, written back to memory (see [`Hardware::allocate`]).
     fn pages(&mut self, count: usize) -> Option<u64> {
         let pages = self.firmware?.allocate_kept(count).ok()?;
         pages.fill(0);
-        Some(pages.as_ptr().addr() as u64)
+        let first = pages.as_ptr().addr() as u64;
+        (first..)
+            .step_by(PAGE_SIZE)
+            .take(count)
+            .for_each(|page| self.flush(page));
+        Some(first)
     }
 }
 
