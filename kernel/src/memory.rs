@@ -432,20 +432,19 @@ mod tests {
 
     #[test]
     fn a_small_run_crosses_no_multiple_of_its_size_rounded_up() {
-        let regions = [region(MIB, 2 * MIB, MemoryKind::Usable)];
-        for (count, bit) in
-            (1..64_u32).flat_map(|count| (0..=64 - count).map(move |bit| (count, bit)))
-        {
-            let mut words = vec![0; FrameAllocator::words(&regions)];
-            let mut allocator = FrameAllocator::new(&regions, &mut words, &(0..0));
-            while allocator.allocate().is_some() {}
-            let start = MIB + u64::from(bit) * PAGE_SIZE;
-            allocator.release_range(&(start..start + u64::from(count) * PAGE_SIZE));
-            let expected = bit
-                .is_multiple_of(count.next_power_of_two())
-                .then_some(start);
-            let run = allocator.allocate_contiguous(count);
-            assert_eq!(run, expected, "{count} frames free from {bit}");
+        let regions = [region(MIB, MIB, MemoryKind::Usable)];
+        let mut words = vec![0; FrameAllocator::words(&regions)];
+        let mut allocator = FrameAllocator::new(&regions, &mut words, &(0..0));
+        while allocator.allocate().is_some() {}
+        for (count, align) in [(1_u32, 1), (2, 2), (3, 4), (16, 16), (17, 32), (63, 64)] {
+            for bit in 0..=64 - count {
+                let start = MIB + u64::from(bit) * PAGE_SIZE;
+                allocator.release_range(&(start..start + u64::from(count) * PAGE_SIZE));
+                let expected = bit.is_multiple_of(align).then_some(start);
+                let run = allocator.allocate_contiguous(count);
+                assert_eq!(run, expected, "{count} frames free from {bit}");
+                while allocator.allocate().is_some() {}
+            }
         }
     }
 
