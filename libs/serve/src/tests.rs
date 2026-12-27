@@ -167,27 +167,33 @@ fn new_files(memory: &mut RamDisk) -> Files<&mut RamDisk> {
     files_on(memory, len)
 }
 
-fn files_on<D: Device>(device: D, len: u64) -> Files<D> {
+fn keys() -> Keys {
     let key = || Secret::new([7; KEY]);
-    let keys = Keys {
+    Keys {
         data: Xts::new(&[7; 64]),
         tag: key(),
         superblock: key(),
         digest: key(),
         log: key(),
-    };
-    let identity = Identity {
+    }
+}
+
+const fn identity(len: u64) -> Identity {
+    Identity {
         suite: 1,
         volume: [1; 32],
         available: len,
-    };
+    }
+}
+
+fn files_on<D: Device>(device: D, len: u64) -> Files<D> {
     let new = New {
         name_key: [3; 16],
         epoch: 0,
         header_generation: 1,
         created: 0,
     };
-    Files::mount(Volume::create(device, keys, identity, &new).unwrap()).unwrap()
+    Files::mount(Volume::create(device, keys(), identity(len), &new).unwrap()).unwrap()
 }
 
 /// Lent memory of a fixed size that records what lands in it.
@@ -454,6 +460,52 @@ fn map_reads_each_block_of_a_file_once() {
     assert!(lent.0 == content);
     let read = files.device().1;
     assert!((256..=288).contains(&read), "{read}");
+}
+
+/// The reply to a `map` of `/file`, with the memory it was copied into.
+fn mapped(files: &mut Files<&mut RamDisk>, room: usize) -> (String, Vec<u8>) {
+    let mut lent = Window(vec![0; room]);
+    let map = file::MapRequest::default()
+        .with_path(path("/file"))
+        .with_into(Handle::new(1));
+    let (mut data, mut listed) = ([0; file::MAX_DATA], Vec::new());
+    let request = file::Request::Map(map);
+    let reply = crate::file::answer(files, &mut lent, false, &request, &mut data, &mut listed);
+    (std::format!("{reply:?}"), lent.0)
+}
+
+#[test]
+fn map_fails_only_for_damage_up_to_the_first_block_that_does_not_fit() {
+    let mut disk = RamDisk::new(1024);
+    let content = vec![7; 16 * BLOCK];
+    let room = 2 * BLOCK;
+    let mut files = new_files(&mut disk);
+    files.create_with("/file", &content, 0).unwrap();
+    files.record_boot(1, 1).unwrap();
+    drop(files);
+    let mut harmless = 0;
+    for number in disk.blocks.keys() {
+        let mut damaged = disk.clone();
+        damaged.blocks.get_mut(number).unwrap()[9] ^= 1;
+        let Ok(volume) = Volume::mount(&mut damaged, keys(), identity(1024)) else {
+            continue;
+        };
+        let Ok(mut files) = Files::mount(volume) else {
+            continue;
+        };
+        let mut start = vec![0; room + BLOCK];
+        let is_readable = files
+            .lookup("/file")
+            .and_then(|(owner, _)| files.read(owner, 0, &mut start))
+            .is_ok();
+        let (reply, copied) = mapped(&mut files, room);
+        assert_eq!(reply == "Map(65536)", is_readable, "{number}: {reply}");
+        if is_readable {
+            assert!(copied == content[..room]);
+            harmless += 1;
+        }
+    }
+    assert!(harmless >= 13, "{harmless}");
 }
 
 #[test]

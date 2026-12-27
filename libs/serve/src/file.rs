@@ -203,7 +203,8 @@ fn read<D: Device>(
 }
 
 /// Copies the file at `path` into lent memory as far as it fits, and returns
-/// its size.
+/// its size. Where a read fails it goes on one block at a time, so damage past
+/// the first block that does not fit does no harm.
 fn copy<D: Device>(
     files: &mut Files<D>,
     path: &str,
@@ -213,7 +214,10 @@ fn copy<D: Device>(
     let mut buffer = vec![[0; BLOCK]; COPY_BLOCKS];
     let mut offset = 0;
     loop {
-        let read = files.read(owner, offset, buffer.as_flattened_mut())?;
+        let read = match files.read(owner, offset, buffer.as_flattened_mut()) {
+            Ok(read) => read,
+            Err(_) => files.read(owner, offset, buffer.first_mut().ok_or(Error::Full)?)?,
+        };
         if read == 0 {
             return Ok(inode.size);
         }
