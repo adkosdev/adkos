@@ -1020,6 +1020,9 @@ impl<L: Locks> System<L> {
         expires: u64,
     ) -> Result<u64, Error> {
         let object = self.check_fewer(call, handle, Rights::DUPLICATE, rights, "duplicate")?;
+        if matches!(object, Object::Channel { .. }) {
+            return Err(Error::AccessDenied);
+        }
         let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
         let slot = process
             .handles

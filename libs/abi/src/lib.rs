@@ -36,12 +36,15 @@ pub const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 pub mod call {
     pub const EXIT: u64 = 0;
     pub const WRITE: u64 = 1;
+    /// Makes another handle to the same object, with no more rights and no
+    /// later end. A channel's end has one holder, so it is never copied,
+    /// whatever its rights: two holders would take each other's messages.
     pub const DUPLICATE: u64 = 2;
     pub const CLOSE: u64 = 3;
     pub const VERSION: u64 = 4;
     pub const SEND: u64 = 5;
-    /// Takes the next message and returns its length in the low half of the
-    /// result. The high half has the protocol rights (`rights::PROTOCOL`) of
+    /// Takes the next message and returns its length in bits 0 to 12 of the
+    /// result. Bits 13 to 31 are reserved and zero, and the high half has the protocol rights (`rights::PROTOCOL`) of
     /// the handle it was sent through, as they were then, so a server knows
     /// what each message may ask for; they are zero from a process or a
     /// pressure handle.
@@ -89,7 +92,8 @@ pub mod call {
     /// must have, until the time of the third at the latest. It needs no
     /// right, and works on what cannot be copied, such as the end of a
     /// channel: a program narrows its end before it hands it on. What was
-    /// mapped or sent through the handle before stays as it was.
+    /// mapped or sent through the handle before stays as it was, and so do
+    /// its copies: this revokes nothing.
     pub const NARROW: u64 = 31;
 
     /// How many of the four argument words call `number` reads. The rest are
@@ -155,6 +159,8 @@ pub mod queue {
 /// which mean the same on every object that has them; the high half belongs
 /// to the protocol spoken over a channel. The kernel keeps and narrows both
 /// alike, but never reads the high half: it only hands it to the receiver.
+/// Who makes a channel has every protocol right on both ends, so those of a
+/// message mean something only to a receiver that made the channel itself.
 pub mod rights {
     /// `RECEIVE` returns a length and these rights in one word, which must
     /// not reach the error range.

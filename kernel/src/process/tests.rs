@@ -938,6 +938,18 @@ fn a_narrowed_handle_launches_with_its_rights_and_end_or_stays_with_its_owner() 
 }
 
 #[test]
+fn a_channel_end_is_never_copied_whatever_its_rights() {
+    let (mut system, mut user) = system();
+    let [end, _] = system.channel();
+    let handle = system.grant(A, end, Rights::ALL).unwrap();
+    let copy = [handle, rights::WRITE, FOREVER, 0];
+    assert_eq!(
+        call(&mut system, &mut user, A, call::DUPLICATE, copy),
+        Error::AccessDenied.code()
+    );
+}
+
+#[test]
 fn any_handle_narrows_without_a_right_and_kernel_objects_bring_no_protocol_rights() {
     let (mut system, mut user) = system();
     let own = [NO_HANDLE, 0, 0, 0];
@@ -2866,19 +2878,15 @@ fn expiring() -> (System, User) {
 #[test]
 fn expired_handles_are_revoked_and_release_their_objects() {
     let (mut system, mut user) = expiring();
-    let lent = call(&mut system, &mut user, A, call::DUPLICATE, [1, 1, 100, 0]);
-    assert_eq!(lent, 2);
-    assert_eq!(
-        call(&mut system, &mut user, A, call::CLOSE, [1, 0, 0, 0]),
-        0
-    );
+    let brief = [1, rights::WRITE, 100, 0];
+    assert_eq!(call(&mut system, &mut user, A, call::NARROW, brief), 0);
     assert_eq!(
         call(
             &mut system,
             &mut user,
             A,
             call::SEND,
-            [2, 0x2000, 1, NO_HANDLE]
+            [1, 0x2000, 1, NO_HANDLE]
         ),
         1
     );
@@ -2889,7 +2897,7 @@ fn expired_handles_are_revoked_and_release_their_objects() {
             &mut user,
             A,
             call::SEND,
-            [2, 0x2000, 1, NO_HANDLE]
+            [1, 0x2000, 1, NO_HANDLE]
         ),
         Error::BadHandle.code()
     );
@@ -2908,7 +2916,7 @@ fn expired_handles_are_revoked_and_release_their_objects() {
         user.audit,
         [
             "process 7 handles expired: 1",
-            "process 7 used bad handle 2 to send"
+            "process 7 used bad handle 1 to send"
         ]
     );
 }
@@ -2996,9 +3004,10 @@ fn handles_expire_while_queued_in_a_message() {
 #[test]
 fn a_waiter_wakes_when_its_handle_expires() {
     let (mut system, mut user) = expiring();
-    let lent = call(&mut system, &mut user, A, call::DUPLICATE, [1, 2, 100, 0]);
+    let brief = [1, rights::READ, 100, 0];
+    assert_eq!(call(&mut system, &mut user, A, call::NARROW, brief), 0);
     assert_eq!(
-        wait(&mut system, &mut user, A, &[lent], FOREVER),
+        wait(&mut system, &mut user, A, &[1], FOREVER),
         Outcome::Block(FOREVER)
     );
     user.now = 10;
@@ -3008,7 +3017,7 @@ fn a_waiter_wakes_when_its_handle_expires() {
     );
     assert_eq!(system.wakes(), [A]);
     assert_eq!(
-        wait(&mut system, &mut user, A, &[lent], FOREVER),
+        wait(&mut system, &mut user, A, &[1], FOREVER),
         Outcome::Return(Error::BadHandle.code())
     );
     assert_eq!(

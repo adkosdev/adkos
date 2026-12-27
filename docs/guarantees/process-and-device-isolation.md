@@ -24,6 +24,7 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/process/proofs.rs::expire_removes_exactly_the_handles_past_their_deadline`,
   `kernel/src/process/tests.rs::duplicates_only_narrow_rights_and_denials_are_audited`,
   `kernel/src/process/tests.rs::a_handle_without_the_duplicate_right_is_not_copied`,
+  `kernel/src/process/tests.rs::a_channel_end_is_never_copied_whatever_its_rights`,
   `kernel/src/process/tests.rs::each_message_brings_the_protocol_rights_its_handle_had`,
   `kernel/src/process/tests.rs::a_narrowed_handle_keeps_its_rights_when_it_moves_and_never_outlives_its_end`,
   `kernel/src/process/tests.rs::expired_handles_are_revoked_and_release_their_objects`,
