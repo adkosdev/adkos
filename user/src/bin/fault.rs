@@ -103,7 +103,7 @@ fn late_dma() -> Result<bool, Error> {
     let late = pages
         .iter_mut()
         .chain([&mut own])
-        .any(|page| page.physical() == old || landed(page));
+        .any(|page| page.address() == old || landed(page));
     card.write_byte(COMMAND, RESET);
     receive(&mut card, &own)?;
     log(CONSOLE, b"ready for a new packet");
@@ -120,7 +120,7 @@ fn late_dma() -> Result<bool, Error> {
 }
 
 fn receive(card: &mut Registers, page: &Dma) -> Result<(), Error> {
-    let address = u32::try_from(page.physical()).map_err(|_| Error::BadAddress)?;
+    let address = u32::try_from(page.address()).map_err(|_| Error::BadAddress)?;
     card.write(BUFFER, address);
     card.write_byte(COMMAND, RECEIVE);
     card.write(ACCEPT, BROADCASTS);

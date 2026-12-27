@@ -35,7 +35,7 @@ use adkos_bytes::le;
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
-pub use arch::{Fault, NAME as ARCH, barrier, cycles, fault};
+pub use arch::{Fault, NAME as ARCH, cycles, fault};
 
 #[macro_export]
 macro_rules! entry {
@@ -498,7 +498,7 @@ const fn after<const N: usize>(offset: usize, runs: &[[u8; N]]) -> usize {
 pub struct Dma {
     base: *mut u8,
     len: usize,
-    physical: u64,
+    address: u64,
 }
 
 impl Dma {
@@ -516,15 +516,15 @@ impl Dma {
 
     /// The address a device uses for the first byte.
     #[must_use]
-    pub const fn physical(&self) -> u64 {
-        self.physical
+    pub const fn address(&self) -> u64 {
+        self.address
     }
 
     /// The address a device uses for byte `offset` of this memory, or
     /// `BadAddress` when `offset` lies past its end.
     pub fn bus(&self, offset: usize) -> Result<u64, Error> {
         (offset <= self.len)
-            .then(|| self.physical.checked_add(offset as u64))
+            .then(|| self.address.checked_add(offset as u64))
             .flatten()
             .ok_or(Error::BadAddress)
     }
@@ -557,10 +557,10 @@ impl Dma {
     }
 
     pub fn allocate(handle: u64, pages: u64) -> Result<Self, Error> {
-        let mut physical = 0_u64;
+        let mut bus = 0_u64;
         let address = checked(
             call::MAP,
-            [handle, pages, (&raw mut physical).addr() as u64, map::DMA],
+            [handle, pages, (&raw mut bus).addr() as u64, map::DMA],
         )?;
         let mut memory = Self {
             base: core::ptr::with_exposed_provenance_mut(
@@ -570,7 +570,7 @@ impl Dma {
                 .checked_mul(4096)
                 .and_then(|len| usize::try_from(len).ok())
                 .ok_or(Error::BadAddress)?,
-            physical,
+            address: bus,
         };
         memory.hand_over(0..memory.len)?;
         Ok(memory)

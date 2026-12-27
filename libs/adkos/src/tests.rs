@@ -22,7 +22,7 @@ fn dma_stays_inside_its_pages() {
     let mut dma = Dma {
         base: memory.0.as_mut_ptr(),
         len: 4096,
-        physical: 0,
+        address: 0,
     };
     assert!(dma.write(4092, &[1, 2, 3, 4]));
     assert_eq!(dma.read::<4>(4092), Some([1, 2, 3, 4]));
@@ -49,7 +49,7 @@ fn dma_stores_a_16_bit_value_only_where_it_is_aligned() {
     let mut dma = Dma {
         base: memory.0.as_mut_ptr(),
         len: 4096,
-        physical: 0,
+        address: 0,
     };
     assert!(dma.store_u16(4094, 0x0100));
     assert_eq!(dma.read(4094), Some([0, 1]));
@@ -66,7 +66,7 @@ fn dma_changes_hands_only_inside_its_pages() {
     let mut dma = Dma {
         base: memory.0.as_mut_ptr(),
         len: 4096,
-        physical: 0,
+        address: 0,
     };
     for inside in [0..0, 0..4096, 1..2, 4095..4096, 4096..4096] {
         assert_eq!(dma.hand_over(inside.clone()), Ok(()));
@@ -145,7 +145,7 @@ fn dma_moves_whole_runs_and_the_bytes_after_them() {
         let mut dma = Dma {
             base: memory.0.as_mut_ptr(),
             len: 4096,
-            physical: 0,
+            address: 0,
         };
         let bytes: Vec<u8> = (1..=u8::MAX).cycle().take(len).collect();
         assert!(dma.write(3, &bytes));
@@ -293,12 +293,12 @@ fn dma_bus_addresses_stay_inside_the_memory() {
     let mut dma = Dma {
         base: memory.0.as_mut_ptr(),
         len: 4096,
-        physical: 0x1000,
+        address: 0x1000,
     };
     assert_eq!(dma.bus(0), Ok(0x1000));
     assert_eq!(dma.bus(4096), Ok(0x2000));
     assert_eq!(dma.bus(4097), Err(crate::Error::BadAddress));
-    dma.physical = u64::MAX;
+    dma.address = u64::MAX;
     assert_eq!(dma.bus(1), Err(crate::Error::BadAddress));
 }
 
