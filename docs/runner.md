@@ -85,8 +85,8 @@ Each pull request, and the queue again, runs cargo mutants on the lines the chan
 the files of `.cargo/mutants.toml` and in every other file of the kernel and
 the libraries, whose host tests cover them; not the boot loader, `core`, the
 `adkos` library and programs, or `xtask` (`cargo xtask mutants --in-diff <diff> --file ...`;
-the nightly runs `cargo xtask mutants`, with as many mutants at a time as
-the runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
+the nightly runs them all in three parts, each with as many mutants at a
+time as its runner has cores, less one). On Linux each of its processes gets at most 4 GiB of heap, so a
 mutant that allocates without end fails alone instead of taking the runner down.
 The tests of the limit mutants run under the same cap: a test that fills a
 limit asks for twice the memory once the limit is doubled.
@@ -218,8 +218,8 @@ night after compares with the new numbers. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
 green; editing one of those lines turns it red until its entry is checked. An
 entry that no longer matches any mutant, as when its function was renamed,
-fails every run of the mutants, on a pull request too. The
-report is kept as an artifact of the run. One run goes at a time: a scheduled
+fails every run of the mutants, on a pull request too. Each
+runner's report is kept as an artifact of the run. One run goes at a time: a scheduled
 or hand-started run waits for the one in progress, and of several waiting only
 the newest is kept (the others show as cancelled without having started).
 

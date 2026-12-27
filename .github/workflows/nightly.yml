@@ -44,6 +44,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # One cache for every part: six would push others out of the space the
+      # repository has, to save minutes of a part that takes an hour.
       - uses: ./.github/actions/setup
         with:
           cache-key: nightly
