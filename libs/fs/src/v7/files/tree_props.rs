@@ -10,7 +10,6 @@
 
 extern crate std;
 
-use core::ops::Range;
 use std::collections::{BTreeMap, BTreeSet};
 use std::format;
 use std::string::String;
@@ -21,13 +20,13 @@ use proptest::prelude::*;
 
 use super::super::directory::{self, Content, Node as NameNode};
 use super::super::extents::{Node, Owner, PER_LEAF};
-use super::super::groups::{ARITY, GROUP, MIN_BLOCKS, bitmap, bitmap_place, tree_node};
+use super::super::groups::{GROUP, MIN_BLOCKS, bitmap, bitmap_place, tree_node};
 use super::super::inode::{Extent, INODE, Inode, Kind};
 use super::super::volume::tests::{Disk, create, mounted};
 use super::super::{BLOCK, MAX_FILE, Refused, Reserved};
 use super::*;
 
-const BLOCKS: u64 = 2 * GROUP;
+pub(super) const BLOCKS: u64 = 2 * GROUP;
 
 /// Each path with what a file holds, or `None` for a directory.
 type Model = BTreeMap<String, Option<Vec<u8>>>;
@@ -367,6 +366,7 @@ proptest! {
             let (answer, after) = expected(&model, operation);
             prop_assert_eq!(run(&mut files, operation), answer, "{:?}", operation);
             model = after;
+            files.discard_some().unwrap();
         }
         check_whole(&mut files);
         prop_assert!(read_all(&mut files) == model);
@@ -401,6 +401,7 @@ proptest! {
             }
             prop_assert_eq!(done, answer, "{:?}", operation);
             model = under_way.clone();
+            files.discard_some().unwrap();
         }
         drop(files);
         disk.lands = lands;
@@ -479,7 +480,7 @@ fn a_bad_name_is_refused() {
     files.create(&"x".repeat(255), Kind::File, 1).unwrap();
 }
 
-fn fresh(disk: &mut Disk, blocks: u64) -> Files<&mut Disk> {
+pub(super) fn fresh(disk: &mut Disk, blocks: u64) -> Files<&mut Disk> {
     Files::mount(create(disk, blocks)).unwrap()
 }
 
@@ -955,6 +956,21 @@ fn what_is_added_to_a_file_follows_it_on_the_disk() {
 }
 
 #[test]
+fn a_later_group_is_discarded_where_it_is() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, BLOCKS);
+    let run = files.allocate(GROUP + 5000, 9).unwrap();
+    files.commit().unwrap();
+    files.release(run).unwrap();
+    files.commit().unwrap();
+    while files.discard_some().unwrap() {}
+    let discarded = files.volume.device().discarded.clone();
+    let is_whole = |&(at, len): &(u64, u64)| at <= run.first && run.first + 9 <= at + len;
+    assert!(discarded.iter().any(is_whole));
+    assert!(discarded.iter().all(|&(at, _)| at >= GROUP));
+}
+
+#[test]
 fn an_inode_outside_the_inode_file_is_refused() {
     let mut disk = Disk::default();
     let mut files = fresh(&mut disk, MIN_BLOCKS);
@@ -1122,6 +1138,117 @@ fn a_new_file_has_the_date_it_was_made() {
 }
 
 #[test]
+fn a_full_disk_takes_more_files_once_it_grows() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let a = files.create("a", Kind::File, 1).unwrap();
+    let mut size = 0;
+    while files.write(a, size, &[4; BLOCK], 1).is_ok() {
+        size += BLOCK as u64;
+    }
+    assert_eq!(files.grow(), Ok(false));
+    drop(files);
+    let mut files = Files::mount(mounted(&mut disk, BLOCKS)).unwrap();
+    assert_eq!(files.write(a, size, &[4; BLOCK], 1), Err(Error::Full));
+    assert_eq!(files.grow(), Ok(true));
+    let more = vec![5; 1500 * BLOCK];
+    files.write(a, size, &more, 2).unwrap();
+    let mut found = vec![0; more.len()];
+    assert_eq!(files.read(a, size, &mut found), Ok(more.len()));
+    let is_same = found == more;
+    assert!(is_same);
+    check_whole(&mut files);
+}
+
+#[test]
+fn a_volume_whose_last_bitmap_is_damaged_still_grows() {
+    for damaged in [bitmap(GROUP), tree_node(0, bitmap(GROUP))] {
+        let mut disk = Disk::default();
+        let mut files = fresh(&mut disk, GROUP + 2000);
+        let run = files.allocate(GROUP, 1).unwrap();
+        files.volume.write(run.first, &[[1; BLOCK]]).unwrap();
+        files.commit().unwrap();
+        drop(files);
+        flip(&mut disk, damaged);
+        let mut files = Files::mount(mounted(&mut disk, 3 * GROUP)).unwrap();
+        assert_eq!(files.grow(), Ok(true));
+        assert!(files.allocate(GROUP, 1).unwrap().first >= 2 * GROUP);
+        files.abort();
+        files.create_with("a", &[1; 9], 1).unwrap();
+    }
+}
+
+#[test]
+fn what_a_removed_file_held_leaves_the_disk() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    files.create_with("kept", &[1; 9 * 1000], 1).unwrap();
+    let gone = files.create_with("gone", &vec![2; 50 * BLOCK], 1).unwrap();
+    let extent = files.open(gone).unwrap().extents[0].unwrap();
+    let blocks = extent.physical..extent.physical_end();
+    files.remove("gone", 2).unwrap();
+    assert!(
+        blocks
+            .clone()
+            .all(|at| files.volume.device().blocks.contains_key(&at))
+    );
+    assert_eq!(files.discard_some(), Ok(false));
+    assert!(
+        !blocks
+            .clone()
+            .any(|at| files.volume.device().blocks.contains_key(&at))
+    );
+    let times = files.volume.device().discarded.len();
+    assert_eq!(files.discard_some(), Ok(false));
+    assert_eq!(files.volume.device().discarded.len(), times);
+    let (kept, _) = files.lookup("kept").unwrap();
+    assert_eq!(files.read(kept, 0, &mut [0; 9000]), Ok(9000));
+}
+
+#[test]
+fn what_an_uncertain_commit_freed_is_discarded_and_a_grown_disk_is_not_full() {
+    for left in 0..40 {
+        let mut disk = Disk::default();
+        let mut files = fresh(&mut disk, MIN_BLOCKS);
+        files.create_with("gone", &vec![2; 50 * BLOCK], 1).unwrap();
+        drop(files);
+        disk.settle();
+        let before = disk.blocks.len();
+        let mut files = Files::mount(mounted(&mut disk, BLOCKS)).unwrap();
+        files.volume.device().left = Some(left);
+        let _removed = files.remove("gone", 2);
+        files.volume.device().left = None;
+        let is_gone = files.lookup("gone").is_err();
+        while files.discard_some().unwrap() {}
+        files.volume.device().settle();
+        assert_eq!(files.volume.device().blocks.len() < before - 40, is_gone);
+        files.create_with("a", &vec![3; 100 * BLOCK], 3).unwrap();
+        while files.allocate(0, u32::MAX).is_ok() {
+            files.commit().unwrap();
+        }
+        files.volume.device().left = Some(left);
+        let _grown = files.grow();
+        files.volume.device().left = None;
+        let has_room = files.create_with("b", &vec![3; 100 * BLOCK], 3).is_ok();
+        let blocks = files.volume.superblock().unwrap().space.blocks();
+        assert_eq!(has_room, blocks == BLOCKS, "{left}");
+    }
+}
+
+#[test]
+fn a_group_waits_to_be_discarded_while_the_disk_refuses() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    files.create_with("gone", &vec![2; 50 * BLOCK], 1).unwrap();
+    files.remove("gone", 2).unwrap();
+    files.volume.device().refuses_reads = true;
+    assert_eq!(files.discard_some(), Err(Error::Device));
+    files.volume.device().refuses_reads = false;
+    assert_eq!(files.discard_some(), Ok(false));
+    assert_ne!(files.volume.device().discarded, []);
+}
+
+#[test]
 fn the_first_of_the_longest_places_is_taken() {
     let mut disk = Disk::default();
     let mut files = fresh(&mut disk, BLOCKS);
@@ -1138,7 +1265,7 @@ fn the_first_of_the_longest_places_is_taken() {
 const FAR: u64 = u64::MAX >> 1;
 
 /// Damages the `block` of a volume that is not mounted.
-fn flip(disk: &mut Disk, block: u64) {
+pub(super) fn flip(disk: &mut Disk, block: u64) {
     disk.settle();
     disk.blocks.get_mut(&block).unwrap()[9] ^= 1;
 }
@@ -1440,75 +1567,4 @@ fn extents_never_share_a_block_of_the_file() {
         let shared = files.add_extent(a, &mut inode, aside(logical));
         assert_eq!(shared, Err(Error::Refused(Refused::Corrupt)), "{logical}");
     }
-}
-
-/// The files of a volume whose blocks from 1024 on are free, after a mount that
-/// finds those of the `damaged` leaves of tags damaged.
-fn with_damaged_leaves(disk: &mut Disk, damaged: Range<u64>) -> Files<&mut Disk> {
-    let mut files = fresh(disk, BLOCKS);
-    files.create("first", Kind::File, 1).unwrap();
-    let before = 1024 - files.allocate(0, 1).unwrap().first;
-    files.abort();
-    for (name, blocks) in [("before", before as usize), ("free", 15_300)] {
-        let content = vec![1; blocks * BLOCK];
-        files.create_with(name, &content, 1).unwrap();
-    }
-    files.remove("free", 1).unwrap();
-    drop(files);
-    for leaf in damaged {
-        flip(disk, tree_node(0, leaf * ARITY));
-    }
-    Files::mount(mounted(disk, BLOCKS)).unwrap()
-}
-
-#[test]
-fn a_run_of_free_blocks_ends_where_damage_starts() {
-    let mut disk = Disk::default();
-    let mut files = with_damaged_leaves(&mut disk, 9..11);
-    let written = vec![4; 90 * BLOCK];
-    let mut ends = Vec::new();
-    for name in ["a", "b"] {
-        let owner = files.create_with(name, &written, 1).unwrap();
-        let mut content = vec![0; 90 * BLOCK];
-        assert_eq!(files.read(owner, 0, &mut content), Ok(90 * BLOCK));
-        assert!(content == written);
-        let extents = files.open(owner).unwrap().extents;
-        ends.extend(extents.into_iter().flatten().map(Extent::physical_end));
-    }
-    assert!(ends.contains(&(9 * ARITY)), "{ends:?}");
-}
-
-/// A search looks for the damage only once.
-#[test]
-fn many_damaged_leaves_of_tags_do_not_slow_every_file_down() {
-    let mut disk = Disk::default();
-    let mut files = with_damaged_leaves(&mut disk, 8..127);
-    let mut reads = Vec::new();
-    for name in ["a", "b", "c"] {
-        let before = files.volume.device().reads;
-        files.create_with(name, &[4; 9], 1).unwrap();
-        reads.push(files.volume.device().reads - before);
-    }
-    assert!(
-        reads[0] < 600 && reads[1] < 30 && reads[2] < 30,
-        "{reads:?}"
-    );
-}
-
-/// The commit meets the damage above a leaf that is in memory.
-#[test]
-fn damage_after_the_mount_stops_no_new_file() {
-    let mut disk = Disk::default();
-    let mut files = fresh(&mut disk, 4 * GROUP);
-    files.create("first", Kind::File, 1).unwrap();
-    files.volume.put(bitmap(0), &[0xff; BLOCK]).unwrap();
-    files.commit().unwrap();
-    let a = files.create_with("a", &[1; 9], 1).unwrap();
-    let place = files.open(a).unwrap().extents[0].unwrap().physical;
-    assert_eq!(place / GROUP, 1);
-    let far = files.allocate(3 * GROUP + 122 * ARITY, 1).unwrap().first;
-    files.volume.write(far, &[[1; BLOCK]]).unwrap();
-    files.commit().unwrap();
-    flip(files.volume.device(), tree_node(1, GROUP));
-    files.create_with("b", &[2; 9], 1).unwrap();
 }
