@@ -640,6 +640,21 @@ fn each_key_of_the_file_system_is_of_its_label_suite_and_volume() {
 }
 
 #[test]
+fn each_volume_and_generation_has_a_revocation_index_of_its_own() {
+    let reference = |volume, generation| {
+        Header::new(Suite::AesXts, [volume; 32], 4096).revocation_reference(generation)
+    };
+    let made_apart = [
+        0x75, 0x91, 0xbe, 0xa8, 0xa5, 0x28, 0xc8, 0x52, 0x38, 0x1f, 0xeb, 0xab, 0x68, 0x03, 0x46,
+        0x10, 0x1c, 0x4a, 0x72, 0x24, 0xea, 0xa9, 0xf1, 0x68, 0x53, 0xf9, 0xa9, 0x10, 0x90, 0x70,
+        0x90, 0xe1,
+    ];
+    assert_eq!(reference(9, 0x0102_0304), made_apart);
+    assert_ne!(reference(9, 0x0102_0305), made_apart);
+    assert_ne!(reference(8, 0x0102_0304), made_apart);
+}
+
+#[test]
 fn only_a_finished_header_is_ready() {
     let mut making = header();
     making.state = State::BeingMade;

@@ -8,7 +8,7 @@ use adkos_bytes::be;
 
 use super::*;
 
-fn hex(text: &str) -> Vec<u8> {
+pub(crate) fn hex(text: &str) -> Vec<u8> {
     text.as_bytes()
         .chunks(2)
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
@@ -22,7 +22,7 @@ fn sum(parts: &[usize]) -> usize {
         .unwrap()
 }
 
-fn response(code: u32, body: &[u8]) -> Vec<u8> {
+pub(crate) fn response(code: u32, body: &[u8]) -> Vec<u8> {
     let len = u32::try_from(sum(&[HEADER, body.len()])).unwrap();
     [
         &NO_SESSIONS.to_be_bytes()[..],
@@ -676,9 +676,24 @@ fn the_session_is_salted_and_encrypts_with_xor() {
     assert!(strong.ends_with(&[&hex(SHARED_Y)[..], &hex("01000a000c000c")].concat()));
     let hmac_only = hmac_session(0x8000_0001, &ours, &tpm_point(), Hash::Sha256);
     assert!(hmac_only.ends_with(&[&hex(SHARED_Y)[..], &hex("00000a000b000b")].concat()));
-    let answer = response(0, &[3, 0, 0, 0, 0, 2, 7, 8]);
-    let (handle, nonce) = started(&answer).unwrap();
-    assert_eq!((handle, nonce), (0x0300_0000, &[7, 8][..]));
+}
+
+#[test]
+fn a_session_starts_only_with_a_whole_nonce() {
+    let answer = |nonce: &[u8]| {
+        let size = u16::try_from(nonce.len()).unwrap().to_be_bytes();
+        response(0, &[&[3, 0, 0, 0][..], &size, nonce].concat())
+    };
+    for hash in [Hash::Sha256, Hash::Sha384] {
+        let nonce = vec![7; hash.size()];
+        assert_eq!(
+            started(&answer(&nonce), hash),
+            Ok((0x0300_0000, &nonce[..]))
+        );
+        for len in [0, 1, hash.size() - 1, hash.size() + 1] {
+            assert_eq!(started(&answer(&vec![7; len]), hash), Err(MALFORMED));
+        }
+    }
 }
 
 #[test]
@@ -1010,7 +1025,7 @@ fn a_persistent_writer_is_taken_only_by_the_name_its_public_area_hashes_to() {
     }
 }
 
-fn test_session(hash: Hash) -> Session {
+pub(crate) fn test_session(hash: Hash) -> Session {
     Session {
         handle: 0x0200_0000,
         hash,
@@ -1020,7 +1035,7 @@ fn test_session(hash: Hash) -> Session {
 }
 
 const PARENT_NAME: [u8; 6] = [0, 0x0b, 1, 2, 3, 4];
-const CALLER_NONCE: [u8; 4] = [0x33; 4];
+pub(crate) const CALLER_NONCE: [u8; 4] = [0x33; 4];
 
 fn parent(session: &Session) -> Authorized<'_> {
     Authorized {
@@ -1134,7 +1149,7 @@ fn a_created_object_is_taken_only_with_the_tpm_hmac() {
     assert_eq!(created(&genuine, &session, &[0x55; 4]), Err(MALFORMED));
 }
 
-const WRITER: [u8; 34] = {
+pub(crate) const WRITER: [u8; 34] = {
     let mut name = [0x77; 34];
     name[0] = 0;
     name[1] = 0x0b;
@@ -1164,9 +1179,10 @@ const READ_RELEASE: &str = concat!(
     "00100000"
 );
 const POLICY_SECRET_COMMAND: &str = concat!(
-    "80020000004d0000015181000001030000000000002d02000000000433333333000020",
-    "d938f0f13d772793de17d15f2f46ba238f326e6301627ea66b1c45046c570d27",
-    "00000000000000000000"
+    "80020000008d0000015181000001030000000000002d0200000000043333333300002009a300",
+    "a3910da7a153f985bd2a134254a0bc5e1cd23d82e36ce5f0fdad497017002066666666666666",
+    "66666666666666666666666666666666666666666666666666002053f67354e3b85927db119a",
+    "546a8873a0439fad2b1eff1b2c9307df18384f47c700000000003c"
 );
 const POLICY_RELEASE: &str = concat!(
     "800200000039000001494000000101",
@@ -1206,10 +1222,10 @@ fn the_release_index_is_written_only_with_the_writer_key() {
 #[test]
 fn the_release_index_commands_match_the_specification_encoding() {
     let session = test_session(Hash::Sha256);
-    let first = write_release(&session, &CALLER_NONCE, &hex(FRESH_RELEASE), (3, 5));
-    assert_eq!(first, hex(FIRST_WRITE));
-    let later = write_release(&session, &CALLER_NONCE, &hex(WRITTEN_RELEASE), (3, 5));
-    assert_eq!(later, hex(LATER_WRITE));
+    let first = write_release(&WRITER, false, (3, 5));
+    assert_eq!(first.command(&session, &CALLER_NONCE), hex(FIRST_WRITE));
+    let later = write_release(&WRITER, true, (3, 5));
+    assert_eq!(later.command(&session, &CALLER_NONCE), hex(LATER_WRITE));
     assert_eq!(
         read_release(&WRITER, &session, &CALLER_NONCE),
         hex(READ_RELEASE)
@@ -1219,7 +1235,13 @@ fn the_release_index_commands_match_the_specification_encoding() {
         key: adkos_crypto::Secret::new([&session.key.expose()[..], &auth[..32]].concat()),
         ..test_session(Hash::Sha256)
     };
-    let secret = policy_secret((0x8100_0001, &WRITER), 0x0300_0000, &keyed, &CALLER_NONCE);
+    let policy = Session {
+        handle: 0x0300_0000,
+        nonce: vec![0x66; 32],
+        ..test_session(Hash::Sha256)
+    };
+    let key = (0x8100_0001, &WRITER[..]);
+    let secret = policy_secret(key, (&policy, &[]), &later, &keyed, &CALLER_NONCE);
     assert_eq!(secret, hex(POLICY_SECRET_COMMAND));
     assert_eq!(policy_release(0x0300_0000, (3, 5)), hex(POLICY_RELEASE));
 }
@@ -1245,19 +1267,31 @@ fn the_seal_policy_requires_exactly_the_release_values() {
     }
 }
 
+/// The answer to the command `code` with `parameters`, under the session of
+/// [`test_session`] with `key`.
+pub(crate) fn authenticated_answer(code: u32, parameters: &[u8], key: &[u8]) -> Vec<u8> {
+    let fresh = [0x44; 4];
+    let rp_hash = Hash::Sha256.digest(&[&[0; 4][..], &code.to_be_bytes(), parameters].concat());
+    let proof = hmac(Hash::Sha256, key, &[&rp_hash, &fresh, &CALLER_NONCE, &[0]]);
+    let size = u32::try_from(parameters.len()).unwrap().to_be_bytes();
+    let body = [
+        &size[..],
+        parameters,
+        &[0, 4],
+        &fresh,
+        &[0, 0, 0x20],
+        &proof,
+    ]
+    .concat();
+    let mut bytes = response(0, &body);
+    bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
+    bytes
+}
+
 #[test]
 fn release_values_are_taken_only_with_the_tpm_hmac() {
     let session = test_session(Hash::Sha256);
-    let fresh = [0x44; 4];
-    let answer = |code: u32, values: &[u8], key: &[u8]| {
-        let rp_hash = Hash::Sha256.digest(&[&[0; 4][..], &code.to_be_bytes(), values].concat());
-        let proof = hmac(Hash::Sha256, key, &[&rp_hash, &fresh, &CALLER_NONCE, &[0]]);
-        let size = u32::try_from(values.len()).unwrap().to_be_bytes();
-        let body = [&size[..], values, &[0, 4], &fresh, &[0, 0, 0x20], &proof].concat();
-        let mut bytes = response(0, &body);
-        bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
-        bytes
-    };
+    let answer = authenticated_answer;
     let values = hex("001000000000000000030000000000000005");
     let read = |answer: Vec<u8>| release_values(&answer, &session, &CALLER_NONCE);
     assert_eq!(
@@ -1280,7 +1314,10 @@ fn release_values_are_taken_only_with_the_tpm_hmac() {
         Err(MALFORMED)
     );
     let empty = answer(NV_WRITE, &[], session.key.expose());
-    assert_eq!(release_written(&empty, &session, &CALLER_NONCE), Ok(()));
+    let write = write_release(&WRITER, true, (3, 5));
+    assert_eq!(write.done(&empty, &session, &CALLER_NONCE), Ok(()));
+    let more = answer(NV_WRITE, &[0], session.key.expose());
+    assert_eq!(write.done(&more, &session, &CALLER_NONCE), Err(MALFORMED));
     assert_eq!(
         secret_proved(&empty, &session, &CALLER_NONCE),
         Err(MALFORMED)

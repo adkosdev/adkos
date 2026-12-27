@@ -59,6 +59,7 @@ const RESERVED: [(usize, usize); 2] = [(31, 1), (104, 24)];
 const MAC_LABEL: &[u8] = b"adkos-crypt5 header\0";
 const SECURE_BOOT_LABEL: &[u8] = b"adkos-crypt5 secure boot\0";
 const STAGING_LABEL: &[u8] = b"adkos-crypt5 staging\0";
+const REVOCATION_LABEL: &[u8] = b"adkos-crypt5 revocation\0";
 const DATA_LABEL: &[u8] = b"adkos-crypt5 data\0";
 const TAG_LABEL: &[u8] = b"adkos-crypt5 tag\0";
 const SUPERBLOCK_LABEL: &[u8] = b"adkos-crypt5 super\0";
@@ -529,6 +530,14 @@ impl Header {
     #[must_use]
     pub fn staging_key(&self, key: &Key) -> Secret<Key> {
         self.subkey(key, STAGING_LABEL)
+    }
+
+    /// What sets the TPM's revocation index of `generation` apart from those
+    /// of other volumes and generations. It is no secret.
+    #[must_use]
+    pub fn revocation_reference(&self, generation: u32) -> [u8; 32] {
+        let info = [REVOCATION_LABEL, &generation.to_le_bytes()].concat();
+        *slots::first_half(&Secret::new(derive(&self.volume, &[], &info))).expose()
     }
 
     /// The keys of the file system, from the volume `key`, and what its

@@ -609,6 +609,21 @@ fn an_answer_cut_after_its_handle_ends_what_reads_the_rest() {
 
 #[test]
 #[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
+fn a_session_with_an_empty_nonce_is_not_used() {
+    let ends = break_each(Break::NoNonce, |command, answer| {
+        let command = told_apart(command);
+        command.0 == START_ENDORSEMENT_SESSION.0
+            && command != START_ENDORSEMENT_SESSION
+            && adkos_tpm::done(answer).is_ok()
+    });
+    assert!(!ends.is_empty());
+    for end in ends {
+        assert!(!end.went_on(), "{:x?} {:?}", end.command, end.outcome);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
 fn a_tpm_that_does_not_open_the_credential_is_not_genuine() {
     for how in [Break::OtherCredential, Break::Failed] {
         let ends = break_each(how, |command, _| told_apart(command).0 == ACTIVATE);
