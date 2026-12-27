@@ -56,8 +56,8 @@ Part of the [guarantees](../guarantees.md).
   `scenario shows_every_check_in_selftest`.
 - Test mode shows the kernel refusing a program that abuses its handles:
   forged, moved, closed and expired ones, wider rights, another kind of
-  object, more messages than one sender may queue in a channel and more
-  handles than it may hold; the size of the handle quota and the message, memory and program
+  object, more messages than one sender may queue in a channel, more
+  handles in a message than its receiver takes and more than it may hold; the size of the handle quota and the message, memory and program
   quotas are not tried:
   `scenario shows_every_check_in_selftest`.
 - A long test repeats the checks of programs for up to three days, some killed

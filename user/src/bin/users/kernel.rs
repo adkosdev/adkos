@@ -42,6 +42,10 @@ impl System for Kernel {
         channel().ok()
     }
 
+    fn limit(&self, channel: u64, most: usize) {
+        protocol::limit(channel, most);
+    }
+
     fn release(&self, handle: u64) {
         release(handle);
     }
@@ -111,6 +115,10 @@ impl Channels for Kernel {
 
     fn channel(&self, handle: u64) -> Channel {
         Channel(handle)
+    }
+
+    fn limit(&self, channel: u64, most: usize) {
+        protocol::limit(channel, most);
     }
 
     fn ready(&self, channels: &[u64]) -> Result<usize, Error> {

@@ -79,6 +79,7 @@ struct Fake {
     /// No channel is left.
     full: Cell<bool>,
     released: RefCell<Vec<u64>>,
+    limits: RefCell<Vec<(u64, usize)>>,
     said: RefCell<Vec<String>>,
 }
 
@@ -91,6 +92,10 @@ impl System for &Fake {
         let near = self.next.get();
         self.next.set(near.checked_add(2).unwrap());
         (!self.full.get()).then(|| (near, near.checked_add(1).unwrap()))
+    }
+
+    fn limit(&self, channel: u64, most: usize) {
+        self.limits.borrow_mut().push((channel, most));
     }
 
     fn release(&self, handle: u64) {
@@ -108,6 +113,7 @@ const fn fake() -> Fake {
         next: Cell::new(10),
         full: Cell::new(false),
         released: RefCell::new(Vec::new()),
+        limits: RefCell::new(Vec::new()),
         said: RefCell::new(Vec::new()),
     }
 }
@@ -306,6 +312,7 @@ fn an_account_is_created_by_the_owner_and_claimed_once() {
     };
     assert_eq!(*system.released.borrow(), [10, 11]);
     assert_eq!((office.channels(), session), (vec![12], 13));
+    assert_eq!(*system.limits.borrow(), [(12, 1)]);
     assert_eq!(refused(office.ask(&claim("ana", &code, "x"))), "exists");
     assert_eq!(office.unlock("ana", "pw"), Ok(17));
 }

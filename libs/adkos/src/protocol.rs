@@ -192,9 +192,10 @@ impl Line for Channel {
 
 /// Has the kernel refuse, when it is sent, a message to this end of `channel`
 /// with more than `most` handles: the `MESSAGE_HANDLES` of the protocol a
-/// server answers on it. A server calls it before the first message, so no
-/// client can fill the handles it needs for the others. It fails only for an
-/// end this program does not hold or may not read, which serves nothing.
+/// server answers on it. A server calls it before it serves, so no client
+/// can go on filling the handles it needs for the others; the few messages
+/// already queued keep theirs. It fails only for an end this program does
+/// not hold or may not read, which serves nothing.
 pub fn limit(channel: u64, most: usize) {
     #[expect(
         clippy::let_underscore_must_use,

@@ -63,6 +63,8 @@ impl System for &Kernel {
         Some((next(&self.channels), next(&self.channels)))
     }
 
+    fn limit(&self, _: u64, _: usize) {}
+
     fn release(&self, _: u64) {}
 
     fn say(&self, line: core::fmt::Arguments<'_>) {

@@ -3,7 +3,8 @@
 //! memory of its own and then tries a handle it was never given, one it
 //! moved, one it closed and one that expired, more rights than a handle has,
 //! a handle on an object of another kind, more messages than one sender may
-//! queue in a channel and more handles than it may hold, each of which must
+//! queue in a channel, more handles than the receiver takes and more than it
+//! may hold, each of which must
 //! fail with the error the interface gives for it. A copy asked to outlive
 //! its handle must end with it, and a message must arrive with the protocol
 //! rights left to the handle it was sent through. It touches no handle it was started with.

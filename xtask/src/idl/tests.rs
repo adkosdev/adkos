@@ -487,4 +487,6 @@ fn handles_carry_what_they_refer_to() {
         error("protocol memory = 3 @since(1) {}").ends_with("memory is kept for a kind of handle")
     );
     assert!(error(&wrap("struct Endpoint { a: u8; }")).ends_with("Endpoint is declared twice"));
+    let handles = error(&wrap("const MESSAGE_HANDLES = 1;"));
+    assert!(handles.ends_with("MESSAGE_HANDLES is declared twice"));
 }

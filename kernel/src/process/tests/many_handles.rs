@@ -518,8 +518,30 @@ fn only_who_receives_sets_a_limit_and_for_its_own_end_alone() {
     assert_eq!(send_listed(&mut system, &mut user, B, (0, 4), &list), 4);
 }
 
-/// A limit leaves what was sent before it as it was, may be raised again,
-/// and stays with the end when another handle to it is all there is.
+/// An end keeps its limit when it moves to another process, which may set
+/// another.
+#[test]
+fn a_limit_stays_with_an_end_that_moves() {
+    let (mut system, mut user) = connected();
+    let [end, peer] = system.channel();
+    let end = system.grant(A, end, Rights::ALL).unwrap();
+    let peer = system.grant(A, peer, Rights::WRITE).unwrap();
+    let limit = [end, 0, 0, 0];
+    assert_eq!(call(&mut system, &mut user, A, call::ADMIT, limit), 0);
+    let sent = send_listed(&mut system, &mut user, A, (1, 4), &[end]);
+    assert_eq!(sent, 4);
+    receive(&mut system, &mut user, 1);
+    let [moved] = words::<1>(&user, LIST);
+    let one = consoles(&mut system, A, 1);
+    let sent = send_listed(&mut system, &mut user, A, (peer, 4), &one);
+    assert_eq!(sent, Error::AccessDenied.code());
+    let limit = [moved, 1, 0, 0];
+    assert_eq!(call(&mut system, &mut user, B, call::ADMIT, limit), 0);
+    let sent = send_listed(&mut system, &mut user, A, (peer, 4), &one);
+    assert_eq!(sent, 4);
+}
+
+/// A limit leaves what was sent before it as it was, and may be raised again.
 #[test]
 fn a_limit_acts_on_what_is_sent_after_it() {
     let (mut system, mut user) = connected();

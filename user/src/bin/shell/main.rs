@@ -96,7 +96,7 @@ impl Machine for Granted {
     }
 
     fn program(&self, child: Child) -> Started {
-        Started(child)
+        Started::new(child)
     }
 
     fn wait_for_checks(&self) {

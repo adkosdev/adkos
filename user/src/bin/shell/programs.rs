@@ -11,14 +11,29 @@ use adkos_user::lending::Lender;
 use adkos_user::run_steps::{Next, Program};
 use adkos_user::{
     Child, Ended, Error, FOREVER, MAX_MESSAGE, account, file, input, net_steps, protocol, receive,
-    release, send, sleep, wait_any,
+    release, send, sleep, socket, wait_any,
 };
 
 use super::services::Net;
 use super::{FILES, INPUT};
 
 /// A program that was started, on its channel.
-pub struct Started(pub Child);
+pub struct Started(Child);
+
+/// The most handles a message brings of the protocols the shell answers a
+/// program on.
+const MESSAGE_HANDLES: usize = if file::MESSAGE_HANDLES > socket::MESSAGE_HANDLES {
+    file::MESSAGE_HANDLES
+} else {
+    socket::MESSAGE_HANDLES
+};
+
+impl Started {
+    pub fn new(child: Child) -> Self {
+        protocol::limit(child.channel, MESSAGE_HANDLES);
+        Self(child)
+    }
+}
 
 impl Program for Started {
     fn next(&self) -> Result<Next, Error> {

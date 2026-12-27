@@ -345,7 +345,7 @@ impl<L: Locks> System<L> {
         Ok(result)
     }
 
-    /// Drops the message `receive` would take next, and closes its handles.
+    /// Sets the most handles a message sent to `handle`'s end may bring.
     pub(super) fn limit_handles(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
@@ -365,6 +365,7 @@ impl<L: Locks> System<L> {
         Ok(0)
     }
 
+    /// Drops the message `receive` would take next, and closes its handles.
     pub(super) fn discard_next(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,

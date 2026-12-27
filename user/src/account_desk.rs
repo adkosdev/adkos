@@ -19,7 +19,7 @@ use adkos_vault::{AFTER_FIRST_UNLOCK, FILE_RANDOM, Key, UNLOCKED};
 
 use crate::account;
 use crate::account_answers::Answer;
-use crate::protocol::{self, Session};
+use crate::protocol::Session;
 
 type Failure = &'static str;
 
@@ -40,6 +40,8 @@ pub trait System {
     fn clock(&self) -> u64;
     /// The two ends of a new channel.
     fn channel(&self) -> Option<(u64, u64)>;
+    /// Lets a message to `channel` bring at most `most` handles.
+    fn limit(&self, channel: u64, most: usize);
     fn release(&self, handle: u64);
     fn say(&self, line: fmt::Arguments<'_>);
 }
@@ -336,7 +338,7 @@ impl<F: Files, S: System> Desk<F, S> {
             return Err(failure);
         }
         let (channel, far) = ends;
-        protocol::limit(channel, MESSAGE_HANDLES);
+        self.system.limit(channel, MESSAGE_HANDLES);
         self.sessions.push(UserSession {
             channel,
             name: String::from(name),

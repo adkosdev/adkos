@@ -20,6 +20,8 @@ pub trait Channels {
     /// One of them, which takes the answers.
     type Channel: Client;
     fn channel(&self, handle: u64) -> Self::Channel;
+    /// Lets a message to `channel` bring at most `most` handles.
+    fn limit(&self, channel: u64, most: usize);
     /// Waits until one of `channels` holds a message or is closed, and says
     /// which.
     fn ready(&self, channels: &[u64]) -> Result<usize, Error>;
@@ -40,7 +42,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// used, where keys were moved and hashed. All that a request makes `users`
     /// wait for is bounded together, however many answers it takes.
     pub fn serve(&mut self, channels: &impl Channels, shell: u64) {
-        protocol::limit(shell, MESSAGE_HANDLES);
+        channels.limit(shell, MESSAGE_HANDLES);
         let mut buffer = Secret::new([0; MAX_MESSAGE]);
         let mut wire = protocol::Session::default();
         loop {
