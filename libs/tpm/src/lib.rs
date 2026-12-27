@@ -1021,12 +1021,18 @@ pub fn release_name(writer: &[u8], written: bool) -> Vec<u8> {
     }
 }
 
-/// The name of the index `public` once written, with `TPMA_NV_WRITTEN` set.
-fn written_name(mut public: Vec<u8>) -> Vec<u8> {
+/// The public area of the index `public` once written, with
+/// `TPMA_NV_WRITTEN` set.
+fn written(mut public: Vec<u8>) -> Vec<u8> {
     if let Some(attributes) = public.get_mut(6..).and_then(<[u8]>::first_chunk_mut) {
         *attributes = (be::u32(*attributes) | WRITTEN).to_be_bytes();
     }
-    name(Hash::Sha256, &public)
+    public
+}
+
+/// The name of the index `public` once written.
+fn written_name(public: Vec<u8>) -> Vec<u8> {
+    name(Hash::Sha256, &written(public))
 }
 
 /// Defines the [`RELEASE`] index under the owner hierarchy, written only
@@ -1096,18 +1102,71 @@ pub fn signature(response: &[u8], session: &Session, nonce: &[u8]) -> Result<[u8
     signature.try_into().map_err(|_| MALFORMED)
 }
 
+/// A command that writes an NV index whose policy is `PolicySecret` of its
+/// writer key: [`policy_secret`] proves that key for this command alone, and
+/// [`Self::command`] then runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexWrite {
+    code: u32,
+    index: u32,
+    /// The index's name, which its first write changes.
+    name: Vec<u8>,
+    parameters: Vec<u8>,
+}
+
+impl IndexWrite {
+    fn cp_hash(&self) -> Vec<u8> {
+        RELEASE_HASH.digest(
+            &[
+                &self.code.to_be_bytes()[..],
+                &self.name,
+                &self.name,
+                &self.parameters,
+            ]
+            .concat(),
+        )
+    }
+
+    /// The command through `session`, a salted policy session on
+    /// [`RELEASE_HASH`] that has run [`policy_secret`] for it.
+    #[must_use]
+    pub fn command(&self, session: &Session, nonce: &[u8]) -> Vec<u8> {
+        Command::new(true, self.code)
+            .u32(self.index)
+            .u32(self.index)
+            .session_auth(session, nonce, 0, &self.cp_hash())
+            .bytes(&self.parameters)
+            .finish()
+    }
+
+    /// Checks the answer to [`Self::command`] by its HMAC.
+    pub fn done(&self, response: &[u8], session: &Session, nonce: &[u8]) -> Result<(), u32> {
+        let (parameters, _, _) = authenticated(response, self.code, session, nonce)?;
+        parameters.is_empty().then_some(()).ok_or(MALFORMED)
+    }
+}
+
 /// `PolicySecret` with the key `key`, named `name`, in the policy session
 /// `policy`, with the `policyRef` `reference`, empty for the release index:
 /// the key's auth value is proved through `session`, a salted HMAC
-/// session keyed with the session key followed by that auth value.
+/// session on [`RELEASE_HASH`] keyed with the session key followed by that
+/// auth value. The proof holds only for `write`: a device on the TPM's bus
+/// that puts a session of its own at the handle `policy` can run no other
+/// command with it.
 #[must_use]
 pub fn policy_secret(
     (key, name): (u32, &[u8]),
     (policy, reference): (u32, &[u8]),
+    write: &IndexWrite,
     session: &Session,
     nonce: &[u8],
 ) -> Vec<u8> {
-    let parameters = Command(Vec::new()).u16(0).u16(0).sized(reference).u32(0).0;
+    let parameters = Command(Vec::new())
+        .u16(0)
+        .sized(&write.cp_hash())
+        .sized(reference)
+        .u32(0)
+        .0;
     let cp_hash = session.hash.digest(
         &[
             &POLICY_SECRET.to_be_bytes()[..],
@@ -1125,29 +1184,19 @@ pub fn policy_secret(
         .finish()
 }
 
-/// Writes `version` and `floor` to the [`RELEASE`] index, named `name`,
-/// through `session`, a salted policy session that has run
-/// [`policy_secret`] with the writer key.
+/// Writes `version` and `floor` to the [`RELEASE`] index of `writer`;
+/// `written` tells whether it was written before, which changes its name.
 #[must_use]
-pub fn write_release(
-    session: &Session,
-    nonce: &[u8],
-    name: &[u8],
-    (version, floor): (u64, u64),
-) -> Vec<u8> {
-    let parameters = Command(Vec::new())
-        .sized(&release_bytes(version, floor))
-        .u16(0)
-        .0;
-    let cp_hash = session
-        .hash
-        .digest(&[&NV_WRITE.to_be_bytes()[..], name, name, &parameters].concat());
-    Command::new(true, NV_WRITE)
-        .u32(RELEASE)
-        .u32(RELEASE)
-        .session_auth(session, nonce, 0, &cp_hash)
-        .bytes(&parameters)
-        .finish()
+pub fn write_release(writer: &[u8], written: bool, (version, floor): (u64, u64)) -> IndexWrite {
+    IndexWrite {
+        code: NV_WRITE,
+        index: RELEASE,
+        name: release_name(writer, written),
+        parameters: Command(Vec::new())
+            .sized(&release_bytes(version, floor))
+            .u16(0)
+            .0,
+    }
 }
 
 /// Reads the written [`RELEASE`] index, written with `writer`, with the
@@ -1785,11 +1834,6 @@ fn nv_bytes<const N: usize>(
 /// Checks the answer to [`policy_secret`] by its HMAC.
 pub fn secret_proved(response: &[u8], session: &Session, nonce: &[u8]) -> Result<(), u32> {
     authenticated(response, POLICY_SECRET, session, nonce).map(drop)
-}
-
-/// Checks the answer to [`write_release`] by its HMAC.
-pub fn release_written(response: &[u8], session: &Session, nonce: &[u8]) -> Result<(), u32> {
-    authenticated(response, NV_WRITE, session, nonce).map(drop)
 }
 
 /// The key list version and the floor in the [`RELEASE`] index, once the

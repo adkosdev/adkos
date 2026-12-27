@@ -17,12 +17,11 @@ const PUBLIC: &str = concat!(
     "00207ce1c8094d915b8fb699fa6d4378b29815e3168e4c5b18aac2eabb3e3503141e",
     "0008"
 );
-const SET_FIRST: &str = concat!(
-    "80020000004b000001350180ad020180ad020000002d02000000000433333333000020",
-    "e3b97c99caa92dda47b498f3bdd808f12a225f710ffae549b9109f6e750e21d9",
-    "0000000000000005"
+const BEGIN: &str = concat!(
+    "80020000004b000001350180ad020180ad020000002d020000000004333333330000204977e7",
+    "6d8dc1f1f71262fd8d415d9974c886536bc730c4d6120ab7ddf4da7bf20000000000000000"
 );
-const SET_LATER: &str = concat!(
+const REVOKE: &str = concat!(
     "80020000004b000001350180ad020180ad020000002d02000000000433333333000020",
     "16fe4e4a2362cdc596174a6daa70273001a7e81c69e57bd892a8904ecb6afe0b",
     "0000000000000005"
@@ -39,15 +38,14 @@ const CLEAR_LAST: &str = concat!(
     "00000b"
 );
 const PROVE_WRITER: &str = concat!(
-    "80020000006d0000015181000001030000000000002d02000000000433333333000020",
-    "2770eb5a14e43d9a9e980a8b4a97556ad6136789b432cf6d67c87f298b539ad2",
-    "000000000020",
-    "5555555555555555555555555555555555555555555555555555555555555555",
-    "00000000"
+    "80020000008d0000015181000001030000000000002d02000000000433333333000020286400",
+    "b2b0216eeb7b34cba662cf5bd546a0c5f783a795347201fb53b89d93b000000020b559f5a2d5",
+    "b0d15bdba3c2c8e312e2e14b4e426dd33f882d8c8d9a5970f761850020555555555555555555",
+    "555555555555555555555555555555555555555555555500000000"
 );
 
 #[test]
-fn an_index_is_defined_for_its_writer_and_reference_alone() {
+fn an_index_is_held_once_written_for_its_writer_and_reference_alone() {
     let define = "80020000004d0000012a40000001000000094000000900000000000000002e";
     assert_eq!(INDEX.define(), hex(&[define, PUBLIC].concat()));
     let answer = |public: &[u8]| {
@@ -56,24 +54,23 @@ fn an_index_is_defined_for_its_writer_and_reference_alone() {
     };
     let mut written = hex(PUBLIC);
     written[6] |= 0x20;
-    for public in [hex(PUBLIC), written] {
-        assert_eq!(INDEX.is_held(&answer(&public)), Ok(true));
-        for other in [
-            Index {
-                handle: HANDLES[1],
-                ..INDEX
-            },
-            Index {
-                writer: &[0x77; 34],
-                ..INDEX
-            },
-            Index {
-                reference: &[0x56; 32],
-                ..INDEX
-            },
-        ] {
-            assert_eq!(other.is_held(&answer(&public)), Ok(false));
-        }
+    assert_eq!(INDEX.is_held(&answer(&written)), Ok(true));
+    assert_eq!(INDEX.is_held(&answer(&hex(PUBLIC))), Ok(false));
+    for other in [
+        Index {
+            handle: HANDLES[1],
+            ..INDEX
+        },
+        Index {
+            writer: &[0x77; 34],
+            ..INDEX
+        },
+        Index {
+            reference: &[0x56; 32],
+            ..INDEX
+        },
+    ] {
+        assert_eq!(other.is_held(&answer(&written)), Ok(false));
     }
     assert_eq!(INDEX.is_held(&response(0x18b, &[])), Err(0x18b));
 }
@@ -92,11 +89,13 @@ fn an_index_is_found_and_deleted_by_its_handle() {
 #[test]
 fn bits_are_set_and_read_under_the_index_name() {
     let session = test_session(Hash::Sha256);
-    assert_eq!(INDEX.set(5, false, &session, &CALLER_NONCE), hex(SET_FIRST));
-    assert_eq!(INDEX.set(5, true, &session, &CALLER_NONCE), hex(SET_LATER));
+    let (begin, revoke) = (INDEX.begin(), INDEX.revoke(5));
+    assert_eq!(begin.command(&session, &CALLER_NONCE), hex(BEGIN));
+    assert_eq!(revoke.command(&session, &CALLER_NONCE), hex(REVOKE));
     assert_eq!(INDEX.read(&session, &CALLER_NONCE), hex(READ));
     let policy = (0x0300_0000, &REFERENCE[..]);
-    let proved = policy_secret((0x8100_0001, &WRITER), policy, &session, &CALLER_NONCE);
+    let key = (0x8100_0001, &WRITER[..]);
+    let proved = policy_secret(key, policy, &revoke, &session, &CALLER_NONCE);
     assert_eq!(proved, hex(PROVE_WRITER));
 }
 
@@ -144,19 +143,15 @@ fn answers_count_only_with_the_tpm_hmac() {
     assert_eq!(read(NV_READ, &five, &[0x12; 32]), Err(MALFORMED));
     assert_eq!(read(NV_WRITE, &five, own), Err(MALFORMED));
     assert_eq!(read(NV_READ, &five[..9], own), Err(MALFORMED));
-    let set = |code, parameters: &[u8], key: &[u8]| {
-        is_set(
-            &authenticated_answer(code, parameters, key),
-            &session,
-            &CALLER_NONCE,
-        )
-    };
-    assert_eq!(set(NV_SET_BITS, &[], own), Ok(()));
-    assert_eq!(set(NV_SET_BITS, &[], &[0x12; 32]), Err(MALFORMED));
-    assert_eq!(set(NV_SET_BITS, &[0], own), Err(MALFORMED));
-    assert_eq!(set(POLICY_SECRET, &[], own), Err(MALFORMED));
-    assert_eq!(
-        is_set(&response(0x14a, &[]), &session, &CALLER_NONCE),
-        Err(0x14a)
-    );
+    let revoked = |answer: &[u8]| INDEX.revoke(5).done(answer, &session, &CALLER_NONCE);
+    let answer = authenticated_answer;
+    assert_eq!(revoked(&answer(NV_SET_BITS, &[], own)), Ok(()));
+    for wrong in [
+        answer(NV_SET_BITS, &[], &[0x12; 32]),
+        answer(NV_SET_BITS, &[0], own),
+        answer(POLICY_SECRET, &[], own),
+    ] {
+        assert_eq!(revoked(&wrong), Err(MALFORMED));
+    }
+    assert_eq!(revoked(&response(0x14a, &[])), Err(0x14a));
 }

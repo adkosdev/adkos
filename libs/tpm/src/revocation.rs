@@ -10,9 +10,9 @@ use alloc::vec::Vec;
 use adkos_bytes::be;
 
 use super::{
-    Command, Hash, MALFORMED, NO_DA, NV_READ_PUBLIC, OWNER, OWNER_READ, POLICY_WRITE, RELEASE_HASH,
-    Session, authenticated, define_space, index_is, name, nv_bytes, nv_policy, nv_read, policy_nv,
-    secret_policy, undefine_space, written_name,
+    Command, Hash, IndexWrite, MALFORMED, NO_DA, NV_READ_PUBLIC, OWNER, OWNER_READ, POLICY_WRITE,
+    RELEASE_HASH, Session, body, define_space, name, nv_bytes, nv_policy, nv_read, policy_nv,
+    secret_policy, undefine_space, written, written_name,
 };
 
 /// Where an index may be: the next one is defined at the handle that the
@@ -51,45 +51,47 @@ impl Index<'_> {
             .0
     }
 
-    /// The index's name: before its first write, and once `written`.
-    fn name(&self, written: bool) -> Vec<u8> {
-        if written {
-            written_name(self.public())
-        } else {
-            name(RELEASE_HASH, &self.public())
-        }
+    /// The index's name once written.
+    fn name(&self) -> Vec<u8> {
+        written_name(self.public())
     }
 
     /// Defines the index under the owner hierarchy. No policy holds on it
-    /// until [`Self::set`] writes it once, with no bit.
+    /// until [`Self::begin`] writes it.
     #[must_use]
     pub fn define(&self) -> Vec<u8> {
         define_space(&self.public())
     }
 
     /// Checks, from an answer to [`read_public`], that the TPM holds this
-    /// index and no other at its handle.
+    /// index at its handle, written before. One that never was counts as
+    /// missing: someone else deleted the index and defined it again, or a
+    /// power loss came before its first write.
     pub fn is_held(&self, response: &[u8]) -> Result<bool, u32> {
-        index_is(response, &self.public())
+        let public = body(response)?.sized().ok_or(MALFORMED)?;
+        Ok(public == written(self.public()))
     }
 
-    /// `TPM2_NV_SetBits`: sets `bits`, besides those set before, through
-    /// `session`, a salted policy session that has run
-    /// [`super::policy_secret`] with the writer and the reference; `written`
-    /// tells whether the index was written before, which changes its name.
+    /// The first write of the index just defined, with every bit clear.
     #[must_use]
-    pub fn set(&self, bits: u64, written: bool, session: &Session, nonce: &[u8]) -> Vec<u8> {
-        let name = self.name(written);
-        let parameters = bits.to_be_bytes();
-        let cp_hash = session
-            .hash
-            .digest(&[&NV_SET_BITS.to_be_bytes()[..], &name, &name, &parameters].concat());
-        Command::new(true, NV_SET_BITS)
-            .u32(self.handle)
-            .u32(self.handle)
-            .session_auth(session, nonce, 0, &cp_hash)
-            .bytes(&parameters)
-            .finish()
+    pub fn begin(&self) -> IndexWrite {
+        self.set(0, name(RELEASE_HASH, &self.public()))
+    }
+
+    /// Sets `bits`, besides those set before, in the written index.
+    #[must_use]
+    pub fn revoke(&self, bits: u64) -> IndexWrite {
+        self.set(bits, self.name())
+    }
+
+    /// `TPM2_NV_SetBits` of `bits` in the index while it is named `name`.
+    fn set(&self, bits: u64, name: Vec<u8>) -> IndexWrite {
+        IndexWrite {
+            code: NV_SET_BITS,
+            index: self.handle,
+            name,
+            parameters: Vec::from(bits.to_be_bytes()),
+        }
     }
 
     /// Reads the written index with the owner hierarchy's empty auth value
@@ -98,7 +100,7 @@ impl Index<'_> {
     pub fn read(&self, session: &Session, nonce: &[u8]) -> Vec<u8> {
         nv_read(
             (OWNER, &OWNER.to_be_bytes()),
-            (self.handle, &self.name(true)),
+            (self.handle, &self.name()),
             SIZE,
             session,
             nonce,
@@ -117,7 +119,7 @@ impl Index<'_> {
     #[must_use]
     pub fn clear_policy(&self, hash: Hash, digest: &[u8], bit: u8) -> Option<Vec<u8>> {
         let operand = mask(bit)?.to_be_bytes();
-        let name = self.name(true);
+        let name = self.name();
         Some(nv_policy(hash, digest, &name, &operand, BIT_CLEAR))
     }
 }
@@ -137,12 +139,6 @@ pub fn read_public(handle: u32) -> Vec<u8> {
 #[must_use]
 pub fn undefine(handle: u32) -> Option<Vec<u8>> {
     HANDLES.contains(&handle).then(|| undefine_space(handle))
-}
-
-/// Checks the answer to [`Index::set`] by its HMAC.
-pub fn is_set(response: &[u8], session: &Session, nonce: &[u8]) -> Result<(), u32> {
-    let (parameters, _, _) = authenticated(response, NV_SET_BITS, session, nonce)?;
-    parameters.is_empty().then_some(()).ok_or(MALFORMED)
 }
 
 /// The bits set in an answer to [`Index::read`], once the response HMAC of

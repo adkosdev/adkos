@@ -372,13 +372,13 @@ slots of a header have the same bit; a header where they do is refused.
 - The index is written only through `PolicySecret` with the machine's Secure
   Boot key, as the release index is ([TPM hardening](tpm.md)). `users` writes
   it once when it defines it, with no bit set, since `PolicyNV` fails on an
-  index never written.
+  index never written. Each proof of that key holds for one write alone.
 - The policy's `policyRef` is HKDF-SHA512 of the volume id, no salt, with info
   `adkos-crypt5 revocation ‖ generation (u32)`, cut to 32 bytes, which every
   TPM takes, so each generation's index has a name of its own. An index that
   `users` defines always takes a generation above the header's, also when it
-  finds the index missing, so an index someone deleted never comes back with
-  its bits clear.
+  finds the index missing or never written, as one that someone deleted and
+  defined again is, so it never comes back with its bits clear.
 - An index holds 64 bits. When they run out, `users` defines the next
   generation at the other of two handles, `0x0180ad02` and `0x0180ad03`,
   seals every remaining slot to it with bits from 0, and deletes the old one

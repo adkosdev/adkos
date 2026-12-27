@@ -136,10 +136,9 @@ fn check_forged_answers(data: &[u8]) {
     assert!(adkos_tpm::signature(data, session, NONCE).is_err());
     assert!(adkos_tpm::counter_value(data, session, NONCE).is_err());
     assert!(adkos_tpm::secret_proved(data, session, NONCE).is_err());
-    assert!(adkos_tpm::release_written(data, session, NONCE).is_err());
     assert!(adkos_tpm::release_values(data, session, NONCE).is_err());
     assert!(revocation::bits(data, session, NONCE).is_err());
-    assert!(revocation::is_set(data, session, NONCE).is_err());
+    assert!(REVOCATION.begin().done(data, session, NONCE).is_err());
 }
 
 /// The real answer with the fuzzer's bytes XORed in from a chosen place and

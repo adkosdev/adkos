@@ -1164,9 +1164,9 @@ const READ_RELEASE: &str = concat!(
     "00100000"
 );
 const POLICY_SECRET_COMMAND: &str = concat!(
-    "80020000004d0000015181000001030000000000002d02000000000433333333000020",
-    "d938f0f13d772793de17d15f2f46ba238f326e6301627ea66b1c45046c570d27",
-    "00000000000000000000"
+    "80020000006d0000015181000001030000000000002d02000000000433333333000020cb214c",
+    "0344d46fbe7d55f9621d4dd20f1237ce9ccd6f83b13d52eb28bf2c35750000002053f67354e3",
+    "b85927db119a546a8873a0439fad2b1eff1b2c9307df18384f47c7000000000000"
 );
 const POLICY_RELEASE: &str = concat!(
     "800200000039000001494000000101",
@@ -1206,10 +1206,10 @@ fn the_release_index_is_written_only_with_the_writer_key() {
 #[test]
 fn the_release_index_commands_match_the_specification_encoding() {
     let session = test_session(Hash::Sha256);
-    let first = write_release(&session, &CALLER_NONCE, &hex(FRESH_RELEASE), (3, 5));
-    assert_eq!(first, hex(FIRST_WRITE));
-    let later = write_release(&session, &CALLER_NONCE, &hex(WRITTEN_RELEASE), (3, 5));
-    assert_eq!(later, hex(LATER_WRITE));
+    let first = write_release(&WRITER, false, (3, 5));
+    assert_eq!(first.command(&session, &CALLER_NONCE), hex(FIRST_WRITE));
+    let later = write_release(&WRITER, true, (3, 5));
+    assert_eq!(later.command(&session, &CALLER_NONCE), hex(LATER_WRITE));
     assert_eq!(
         read_release(&WRITER, &session, &CALLER_NONCE),
         hex(READ_RELEASE)
@@ -1219,12 +1219,9 @@ fn the_release_index_commands_match_the_specification_encoding() {
         key: adkos_crypto::Secret::new([&session.key.expose()[..], &auth[..32]].concat()),
         ..test_session(Hash::Sha256)
     };
-    let secret = policy_secret(
-        (0x8100_0001, &WRITER),
-        (0x0300_0000, &[]),
-        &keyed,
-        &CALLER_NONCE,
-    );
+    let policy = (0x0300_0000, &[][..]);
+    let key = (0x8100_0001, &WRITER[..]);
+    let secret = policy_secret(key, policy, &later, &keyed, &CALLER_NONCE);
     assert_eq!(secret, hex(POLICY_SECRET_COMMAND));
     assert_eq!(policy_release(0x0300_0000, (3, 5)), hex(POLICY_RELEASE));
 }
@@ -1297,7 +1294,10 @@ fn release_values_are_taken_only_with_the_tpm_hmac() {
         Err(MALFORMED)
     );
     let empty = answer(NV_WRITE, &[], session.key.expose());
-    assert_eq!(release_written(&empty, &session, &CALLER_NONCE), Ok(()));
+    let write = write_release(&WRITER, true, (3, 5));
+    assert_eq!(write.done(&empty, &session, &CALLER_NONCE), Ok(()));
+    let more = answer(NV_WRITE, &[0], session.key.expose());
+    assert_eq!(write.done(&more, &session, &CALLER_NONCE), Err(MALFORMED));
     assert_eq!(
         secret_proved(&empty, &session, &CALLER_NONCE),
         Err(MALFORMED)
