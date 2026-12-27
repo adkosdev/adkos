@@ -972,8 +972,9 @@ impl Controller {
         }))
     }
 
-    /// Logs what the device is, and sets it up as a hub, the keyboard or a
-    /// stick, or logs it as unused.
+    /// Logs what the device is, and sets it up as a hub, a keyboard or a
+    /// stick, or logs it as unused. One that is both a keyboard and a stick
+    /// is a stick once another keyboard was found.
     fn set_up(
         &mut self,
         identified: &Identified,
@@ -1005,20 +1006,24 @@ impl Controller {
             }
             return Ok(());
         }
-        if found.keyboard.is_none()
+        let storage = find_storage(configuration);
+        if (found.keyboards.is_empty() || storage.is_none())
             && let Some(keyboard) = find_keyboard(configuration)
         {
             let target = self.keyboard(device, keyboard).at("keyboard")?;
-            line.add(format_args!("keyboard port={place}"));
-            line.add(format_args!(
-                " slot={}",
-                self.device(device).at("keyboard")?.slot
-            ));
+            let slot = self.device(device).at("keyboard")?.slot;
+            line.add(format_args!("keyboard port={place} slot={slot}"));
             say_text(&line);
-            found.keyboard = Some((device, target));
+            found.keyboards.push(Typing {
+                device,
+                target,
+                slot,
+                previous: [0; REPORT],
+                typed: false,
+            });
             return Ok(());
         }
-        if let Some(storage) = find_storage(configuration) {
+        if let Some(storage) = storage {
             let (stick, head) = self.storage(device, storage).at("storage")?;
             found.stick.get_or_insert(stick);
             line.add(format_args!("storage port={place}"));
@@ -1344,18 +1349,16 @@ impl Controller {
         Ok(())
     }
 
-    /// Passes the keyboard's keys on and serves the reports zone, until
-    /// neither is left.
-    fn run(&mut self, mut keyboard: Option<Typing>, mut zone: Option<Zone>) -> Result<(), Error> {
-        if let Some(typing) = &keyboard {
+    /// Passes the keys of every keyboard on and serves the reports zone,
+    /// until neither is left.
+    fn run(&mut self, mut keyboards: Vec<Typing>, mut zone: Option<Zone>) -> Result<(), Error> {
+        for typing in &keyboards {
             self.listen(typing.device, typing.target)?;
         }
         let mut received = [0; MAX_MESSAGE];
         loop {
             if let Some(event) = self.next_event()? {
-                if let Some(typing) = &mut keyboard
-                    && typing.owns(event)
-                {
+                if let Some(typing) = keyboards.iter_mut().find(|typing| typing.owns(event)) {
                     self.key(typing, event, zone.is_some())?;
                 }
                 continue;
@@ -1373,7 +1376,7 @@ impl Controller {
                     }
                 }
             }
-            if keyboard.is_none() && zone.is_none() {
+            if keyboards.is_empty() && zone.is_none() {
                 return Ok(());
             }
             self.acknowledge();
@@ -1411,7 +1414,7 @@ impl Controller {
             pressed(&typing.previous, &report, |key| {
                 if !typing.typed {
                     typing.typed = true;
-                    say(format_args!("xhci first key"));
+                    say(format_args!("xhci first key slot={}", typing.slot));
                 }
                 failed = failed || send(KEYS, key).is_err();
             });
@@ -1549,7 +1552,7 @@ struct Zone {
     server: Server,
 }
 
-/// The keyboard: its transfer endpoint and the keys its last report held.
+/// A keyboard: its transfer endpoint and the keys its last report held.
 struct Typing {
     device: usize,
     target: u32,
@@ -1570,7 +1573,7 @@ impl Typing {
 
 #[derive(Default)]
 struct Found {
-    keyboard: Option<(usize, u32)>,
+    keyboards: Vec<Typing>,
     stick: Option<Stick>,
 }
 
@@ -1712,23 +1715,13 @@ fn main(argument: u64) -> u64 {
     for port in (1..).take(controller.ports) {
         controller.connect(Socket::Root(port), &mut found);
     }
-    let typing = found.keyboard.and_then(|(device, target)| {
-        let slot = controller.device(device).ok()?.slot;
-        Some(Typing {
-            device,
-            target,
-            slot,
-            previous: [0; REPORT],
-            typed: false,
-        })
-    });
-    if typing.is_none() {
+    if found.keyboards.is_empty() {
         say(format_args!("xhci found no keyboard"));
     }
     let zone = (argument & driver::TEST_MODE != 0)
         .then(|| controller.zone(found.stick, INTERRUPT.saturating_add(interrupts)))
         .flatten();
-    let code = u64::from(controller.run(typing, zone).is_err());
+    let code = u64::from(controller.run(found.keyboards, zone).is_err());
     controller.operational(COMMAND, 0);
     code
 }
