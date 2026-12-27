@@ -20,6 +20,7 @@ pub mod socket;
 mod waiting;
 
 use alloc::vec::Vec;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 #[cfg(target_os = "none")]
@@ -528,13 +529,40 @@ impl Dma {
             .ok_or(Error::BadAddress)
     }
 
+    /// Hands `bytes` to the device: it sees what the driver wrote there
+    /// before it sees any later write, such as the index or the doorbell
+    /// that makes it look. The driver takes back what the device writes
+    /// before it reads it, and leaves alone what the device reads until it is
+    /// done. New memory is already handed over. `BadAddress`, and nothing
+    /// handed over, when they pass the end.
+    pub fn hand_over(&mut self, bytes: Range<usize>) -> Result<(), Error> {
+        arch::hand_to_device(self.part(&bytes)?);
+        Ok(())
+    }
+
+    /// Takes `bytes` back from the device once it said it is done with them:
+    /// the driver then reads what the device wrote there before it said so.
+    /// Also taken before each look at a status in memory. `BadAddress` when
+    /// they pass the end.
+    pub fn take_back(&mut self, bytes: Range<usize>) -> Result<(), Error> {
+        arch::take_from_device(self.part(&bytes)?);
+        Ok(())
+    }
+
+    fn part(&self, bytes: &Range<usize>) -> Result<*const [u8], Error> {
+        let len = bytes.end.checked_sub(bytes.start);
+        len.filter(|_| bytes.end <= self.len)
+            .map(|len| core::ptr::slice_from_raw_parts(self.base.wrapping_add(bytes.start), len))
+            .ok_or(Error::BadAddress)
+    }
+
     pub fn allocate(handle: u64, pages: u64) -> Result<Self, Error> {
         let mut physical = 0_u64;
         let address = checked(
             call::MAP,
             [handle, pages, (&raw mut physical).addr() as u64, map::DMA],
         )?;
-        Ok(Self {
+        let mut memory = Self {
             base: core::ptr::with_exposed_provenance_mut(
                 usize::try_from(address).map_err(|_| Error::BadAddress)?,
             ),
@@ -543,7 +571,9 @@ impl Dma {
                 .and_then(|len| usize::try_from(len).ok())
                 .ok_or(Error::BadAddress)?,
             physical,
-        })
+        };
+        memory.hand_over(0..memory.len)?;
+        Ok(memory)
     }
 
     #[must_use]

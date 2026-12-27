@@ -1,7 +1,7 @@
 //! What the `adkos` library needs from the CPU: the system call instruction,
-//! the barrier drivers put between their memory and their device's DMA, a
-//! cycle counter for test mode's measurements, and the faults test
-//! programs raise on purpose.
+//! what orders a driver's memory against its device's DMA when a buffer
+//! changes hands, a cycle counter for test mode's measurements, and the
+//! faults test programs raise on purpose.
 //!
 //! Attack: none, declares modules, re-exports and the `Fault` enum, with no logic
 
@@ -9,9 +9,9 @@
 mod x86_64;
 
 #[cfg(target_arch = "x86_64")]
-pub(crate) use x86_64::enter;
-#[cfg(target_arch = "x86_64")]
 pub use x86_64::{NAME, barrier, cycles, fault};
+#[cfg(target_arch = "x86_64")]
+pub(crate) use x86_64::{enter, hand_to_device, take_from_device};
 
 /// A fault a test program raises on purpose, to show the kernel kills it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
