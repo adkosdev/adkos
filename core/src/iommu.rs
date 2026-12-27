@@ -192,6 +192,7 @@ impl Hardware for Unit {
     fn allocate(&mut self) -> Option<u64> {
         let frame = crate::allocate_table()?;
         arch::clear_frame(frame);
+        self.flush(frame);
         self.taken = self.taken.saturating_add(1);
         Some(frame)
     }
