@@ -21,23 +21,26 @@ that release unsealed the machine secret like any other.
 the key list version, then the floor, each a big-endian `u64`.
 
 - **Only a genuine boot raises them.** The index is written only through a
-  policy (`TPMA_NV_POLICYWRITE`): `PolicySecret` with the machine's
-  [Secure Boot](secure-boot.md) key, whose auth value is derived from the
-  volume key and is proved through a salted HMAC session, so it never
-  crosses the bus. The proof names the hash of the one write it is for
-  (`cpHashA`) and lapses a minute after its session began, or when the TPM is
+  policy (`TPMA_NV_POLICYWRITE`): `PolicySecret` with the machine's [Secure
+  Boot](secure-boot.md) key, whose auth value is derived from the volume key
+  and is proved through a salted HMAC session, so it never crosses the bus. The
+  proof names the hash of the one write it is for (`cpHashA`) and lapses a
+  minute of the TPM's own clock after its session began, or when the TPM is
   powered off, so a device on the bus that takes it over with a session of its
-  own can write nothing else with it, nor keep it to undo a later raise. The policy is part of the index's name, so an index
-  someone deletes and defines again in its place, with the same name, can
-  only be written with that key; with any other policy its name changes and
-  the seal's `PolicyNV` fails. `users` computes the key's name from the
-  public area in its own blob, never from the TPM's answer. The loader cannot write it, since it never
-  holds the volume key the key's auth value is derived from: it passes the version and floor it accepted to `users` in the
-  boot information, and `users` raises the index, never lowers it, once it
-  has released the secret and loaded the key, writing the larger of each
-  value it reads from the index and the loader's. The index is read with the owner hierarchy's empty auth
-  (`OWNERREAD`), so the loader and the seal's `PolicyNV` read it without
-  the secret.
+  own can write nothing else with it, nor keep it past that minute to undo a
+  later raise. `users` refuses a session whose nonce from the TPM is not a
+  whole digest, since an empty one would lift that time limit. The policy is
+  part of the index's name, so an index someone deletes and defines again in
+  its place, with the same name, can only be written with that key; with any
+  other policy its name changes and the seal's `PolicyNV` fails. `users`
+  computes the key's name from the public area in its own blob, never from the
+  TPM's answer. The loader cannot write it, since it never holds the volume key
+  the key's auth value is derived from: it passes the version and floor it
+  accepted to `users` in the boot information, and `users` raises the index,
+  never lowers it, once it has released the secret and loaded the key, writing
+  the larger of each value it reads from the index and the loader's. The index
+  is read with the owner hierarchy's empty auth (`OWNERREAD`), so the loader
+  and the seal's `PolicyNV` read it without the secret.
 - **The loader enforces and measures them.** It reads the index through
   the firmware's TCG2 protocol, refuses a key list or a release below it or
   below the UEFI variables, which it keeps as a second copy, and extends

@@ -676,9 +676,24 @@ fn the_session_is_salted_and_encrypts_with_xor() {
     assert!(strong.ends_with(&[&hex(SHARED_Y)[..], &hex("01000a000c000c")].concat()));
     let hmac_only = hmac_session(0x8000_0001, &ours, &tpm_point(), Hash::Sha256);
     assert!(hmac_only.ends_with(&[&hex(SHARED_Y)[..], &hex("00000a000b000b")].concat()));
-    let answer = response(0, &[3, 0, 0, 0, 0, 2, 7, 8]);
-    let (handle, nonce) = started(&answer).unwrap();
-    assert_eq!((handle, nonce), (0x0300_0000, &[7, 8][..]));
+}
+
+#[test]
+fn a_session_starts_only_with_a_whole_nonce() {
+    let answer = |nonce: &[u8]| {
+        let size = u16::try_from(nonce.len()).unwrap().to_be_bytes();
+        response(0, &[&[3, 0, 0, 0][..], &size, nonce].concat())
+    };
+    for hash in [Hash::Sha256, Hash::Sha384] {
+        let nonce = vec![7; hash.size()];
+        assert_eq!(
+            started(&answer(&nonce), hash),
+            Ok((0x0300_0000, &nonce[..]))
+        );
+        for len in [0, 1, hash.size() - 1, hash.size() + 1] {
+            assert_eq!(started(&answer(&vec![7; len]), hash), Err(MALFORMED));
+        }
+    }
 }
 
 #[test]

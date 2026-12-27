@@ -103,7 +103,9 @@ fn check_plain_answers(data: &[u8]) {
     let _ = adkos_tpm::done(data);
     let _ = adkos_tpm::handle(data);
     let _ = adkos_tpm::banks(data);
-    let _ = adkos_tpm::started(data);
+    for hash in [Hash::Sha256, Hash::Sha384] {
+        let _ = adkos_tpm::started(data, hash);
+    }
     let _ = adkos_tpm::lockout_owned(data);
     let _ = adkos_tpm::counter_is_genuine(data);
     let _ = adkos_tpm::counter_is_new(data);

@@ -1102,8 +1102,8 @@ pub fn signature(response: &[u8], session: &Session, nonce: &[u8]) -> Result<[u8
     signature.try_into().map_err(|_| MALFORMED)
 }
 
-/// How long a proof of [`policy_secret`] holds, in seconds from the start of
-/// its policy session: enough for the few commands up to its write.
+/// How long a proof of [`policy_secret`] holds, in seconds of the TPM's clock
+/// from the start of its policy session: enough for the few commands up to its write.
 const PROOF_SECONDS: u32 = 60;
 
 /// A command that writes an NV index whose policy is `PolicySecret` of its
@@ -1154,10 +1154,10 @@ impl IndexWrite {
 /// `policy`, with the `policyRef` `reference`, empty for the release index:
 /// the key's auth value is proved through `session`, a salted HMAC
 /// session on [`RELEASE_HASH`] keyed with the session key followed by that
-/// auth value. The proof holds only for `write` and for a minute from
-/// the start of `policy`, and never past a power off of the TPM: a device on the TPM's
-/// bus that puts a session of its own in its place can run no other command
-/// with it, nor keep it for later.
+/// auth value. The proof holds only for `write`, for a minute of the TPM's
+/// clock from the start of `policy` and never past a power off: a device on
+/// the TPM's bus that puts another session in place of `policy` can run no
+/// other command with it, nor keep it past that minute.
 #[must_use]
 pub fn policy_secret(
     (key, name): (u32, &[u8]),
@@ -1637,11 +1637,15 @@ fn kdfe(
     Some((share, Secret::new(hash.digest(input.expose()))))
 }
 
-/// The handle and the TPM's nonce from a session's start.
-pub fn started(response: &[u8]) -> Result<(u32, &[u8]), u32> {
+/// The handle and the TPM's nonce from the start of a session on `hash`. The
+/// answer is not authenticated, so a nonce of any other length than a digest
+/// is refused: with an empty one, [`policy_secret`] would be tied to no
+/// session and its time would count from the TPM's power on.
+pub fn started(response: &[u8], hash: Hash) -> Result<(u32, &[u8]), u32> {
     let mut reader = body(response)?;
     let handle = reader.u32().ok_or(MALFORMED)?;
-    Ok((handle, reader.sized().ok_or(MALFORMED)?))
+    let nonce = reader.sized().filter(|nonce| nonce.len() == hash.size());
+    Ok((handle, nonce.ok_or(MALFORMED)?))
 }
 
 #[must_use]
