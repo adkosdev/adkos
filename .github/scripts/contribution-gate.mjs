@@ -29,9 +29,8 @@ const MAINTAINER_PERMISSIONS = new Set(["admin", "maintain", "write"]);
  * could weaken a check in the very pull request it lets through, or bring in
  * a crate nobody chose: a new crate is proposed in an issue first. A
  * document an `xtask` check reads is named by a `const` in `xtask/src`, and
- * a test keeps every such document in this list, because its text can
- * excuse code from the check (a guarantee marked planned, a constant listed
- * as no limit).
+ * a test keeps in this list every such document whose text can excuse code
+ * from the check (a guarantee marked planned, a constant listed as no limit).
  */
 export const MAINTAINER_ONLY = [
   /^\.github\//,
