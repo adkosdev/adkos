@@ -145,10 +145,10 @@ impl Card {
             .min(receive.size());
         device.ready();
         for slot in 0..count {
-            let physical = slots
+            let address = slots
                 .bus(usize::from(slot).saturating_mul(SLOT))
                 .step("receive buffers")?;
-            if !receive.describe(slot, physical, SLOT_LEN, DEVICE_WRITES) {
+            if !receive.describe(slot, address, SLOT_LEN, DEVICE_WRITES) {
                 return Err(Error::BadAddress).step("receive buffers");
             }
             receive.offer(device, slot).step("receive buffers")?;
