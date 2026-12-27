@@ -89,7 +89,7 @@ fn late_dma() -> Result<bool, Error> {
     let mut card = Registers::map(REGISTERS)?;
     let old = u64::from(card.read(BUFFER));
     if old == 0 {
-        receive(&mut card, Dma::allocate(MEMORY, 1)?.physical())?;
+        receive(&mut card, Dma::allocate(MEMORY, 1)?.address())?;
         return Ok(true);
     }
     log(CONSOLE, b"ready for an early packet");
@@ -108,7 +108,7 @@ fn late_dma() -> Result<bool, Error> {
     let late = pages
         .iter_mut()
         .chain([&mut own])
-        .any(|page| page.physical() == old || landed(page, 0));
+        .any(|page| page.address() == old || landed(page, 0));
     card.write_byte(COMMAND, RESET);
     let mut large = Dma::allocate(MEMORY, LARGE_DMA_PAGES)?;
     receive(&mut card, large.bus(NEW_AT)?)?;

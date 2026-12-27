@@ -3510,22 +3510,25 @@ fn shows_the_boot_log_until_the_kernel_stops(esp: &Path) -> Result {
     Err("the screen does not show the boot log".into())
 }
 
-/// Two USB controllers are each driven, and keys typed on a keyboard on the
-/// second reach the shell.
+/// Two USB controllers are each driven, and keys typed on the second of the
+/// two keyboards on the second reach the shell: QEMU types on the keyboard
+/// it made last.
 fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .option("-device", "qemu-xhci,id=usb")
         .option("-device", "qemu-xhci,id=second")
         .option("-device", "usb-kbd,bus=second.0")
+        .option("-device", "usb-kbd,bus=second.0")
         .boot()?;
     session.sees("adkos: process 17 says xhci ok ports=8")?;
     session.sees("adkos: process 26 says xhci ok ports=8")?;
-    session.sees("adkos: process 26 says xhci keyboard port=")?;
+    session.sees("adkos: process 26 says xhci keyboard port=5 slot=1")?;
+    session.sees("adkos: process 26 says xhci keyboard port=6 slot=2")?;
     opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     session.sees("adkos: process 18 says users ok")?;
     session.press_keys("get sys mem free\n")?;
-    session.sees("adkos: process 26 says xhci first key")?;
+    session.sees("adkos: process 26 says xhci first key slot=2")?;
     session.sees("adkos: process 9 says > get sys mem free")?;
     session.press_keys("run fault 5\n")?;
     session.sees("adkos: process 9 says > run fault 5")?;

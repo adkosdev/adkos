@@ -10,15 +10,6 @@ use super::Fault;
 /// The architecture's name, as a report gives it.
 pub const NAME: &str = "x86_64";
 
-/// Orders a driver's memory accesses against its device's DMA: every write
-/// before it reaches memory before the device can see a later doorbell or
-/// descriptor, and every read after it sees what the device wrote before
-/// the status the driver just read. On `x86_64` DMA is cache coherent, so a
-/// full fence is enough; another architecture puts its own DMA barrier here.
-pub fn barrier() {
-    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-}
-
 /// Makes every write to `_bytes` before it reach the device before any
 /// later write, a doorbell included. DMA is cache coherent on `x86_64` and
 /// stores leave the CPU in order, also to device registers, so only the

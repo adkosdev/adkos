@@ -438,14 +438,13 @@ claim it as a BAR.
   buffers, so the driver then refuses every later request. The device is reset
   before the driver exits, so it can no longer reach the DMA memory that is
   freed with the process.
-- **Who holds a buffer.** The disk and network drivers say when a DMA
+- **Who holds a buffer.** The drivers say when a DMA
   buffer changes hands: `Dma::hand_over` before the index or the doorbell
   that makes the device look, `Dma::take_back` before they read a status in
   memory and again before what it covers. The order this needs is in each
   architecture's layer of the `adkos` library, which gets the range; on
   `x86_64`, whose DMA is cache coherent and which keeps loads in order among
-  themselves and stores too, it costs no instruction. `xhci` still uses a
-  full fence (`barrier`).
+  themselves and stores too, it costs no instruction.
 
 Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
 with interrupt remapping where every unit supports it). While interrupts are
@@ -522,9 +521,11 @@ every keyboard without knowing where they come from. The driver:
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
   sets the configuration, the boot protocol and idle rate 0, and configures
   that endpoint;
-- keeps one 8-byte report request queued, and for each report sends every
-  key that was not down in the previous one (US layout with shift, and the
-  arrows, home, end and delete as VT sequences, as `input` sends them);
+- keeps one 8-byte report request queued for each keyboard, and for each
+  report sends every key that was not down in the previous one (US layout with
+  shift, and the arrows, home, end and delete as VT sequences, as `input` sends
+  them); a device that is both a keyboard and a stick is used as a stick once
+  another keyboard was found;
 - gives a command, a control transfer or a bulk transfer one second. After a
   command that takes longer it sends no other until that one's completion
   comes, matched by the address of the command. A device whose control or bulk
@@ -548,19 +549,19 @@ being `reset`, `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
 transfer or command the controller failed for that device (0 for none). Each
 attempt after which the device could be tried again is logged the same way,
 with `attempt failed` for `skipped`. The `types_on_a_usb_keyboard`
-scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
-expects both driven, waits for `xhci keyboard port=` from the second, types
-`get sys mem free` through the QEMU monitor, and expects `xhci first key`
-and the shell's echo of the line. `drives_more_than_four_usb_controllers`
+scenario adds two `qemu-xhci` controllers and two `usb-kbd` on the second,
+expects both driven, waits for both keyboards' `xhci keyboard port=` from the
+second, types `get sys mem free` through the QEMU monitor, which reaches only
+the last one, and expects its `xhci first key slot=2` and the shell's echo of
+the line. `drives_more_than_four_usb_controllers`
 adds six controllers, the keyboard on the fifth, and two at function 2 of
 a device whose function 1 is missing: one beside the sixth controller, which
 gets no driver, and one beside a device no driver takes, which gets one; it
 expects seven driven, each by its own process, `xhci first key` from the
 fifth, the boot log lines of both and the driver of the second.
 
-Hubs are enumerated (five tiers, eight devices; the first keyboard found
-is used): USB 2 hubs, and USB 3 hubs, which the driver reads through their
-USB 3 hub descriptor and tells their depth (SET_HUB_DEPTH), the place their
+Hubs are enumerated (five tiers, eight devices): USB 2 hubs, and USB 3 hubs,
+which the driver reads through their USB 3 hub descriptor and tells their depth (SET_HUB_DEPTH), the place their
 port takes in the route string of the devices below them, and whose ports
 get a warm reset, which also brings back a link left inactive. A device below a
 USB 3 hub is addressed with the SuperSpeed speed id even when it runs
