@@ -289,6 +289,15 @@ fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
     }
 }
 
+/// The same for a word, in one write that the controller cannot see half of.
+fn put_word(memory: &mut Dma, at: usize, word: u32) -> Result<(), Error> {
+    if memory.store_u32(at, word) {
+        memory.hand_over(at..at.saturating_add(4))
+    } else {
+        Err(Error::BadAddress)
+    }
+}
+
 /// The `N` bytes at `at` in `memory`, as the controller left them once it
 /// said, in an event or its cycle bit, that they are there.
 fn taken<const N: usize>(memory: &mut Dma, at: usize) -> Result<[u8; N], Error> {
@@ -335,17 +344,16 @@ fn link(memory: &mut Dma, at: usize) -> Result<(), Error> {
     put(memory, at.saturating_add(LINK_AT), &trb.bytes(0))
 }
 
-/// Adds `trb` to `ring`: the half with its cycle bit goes last, since a
+/// Adds `trb` to `ring`: the word with its cycle bit goes last, since a
 /// controller already running the ring may look at any time.
 fn push(memory: &mut Dma, ring: &mut Ring, trb: Trb) -> Result<(), Error> {
-    let trb = trb.bytes(ring.cycle());
-    let (parameter, rest) = trb.split_at(STATUS_WORD);
-    put(memory, ring.current(), parameter)?;
-    put(memory, ring.current().saturating_add(STATUS_WORD), rest)?;
+    let (at, cycle) = (ring.current(), ring.cycle());
+    put(memory, at, trb.bytes(cycle).split_at(CONTROL_WORD).0)?;
+    put_word(memory, at.saturating_add(CONTROL_WORD), trb.control | cycle)?;
     if let Some(cycle) = ring.produced() {
         let control = LINK_CONTROL | cycle;
         let at = ring.start().saturating_add(LINK_AT + CONTROL_WORD);
-        put(memory, at, &control.to_le_bytes())?;
+        put_word(memory, at, control)?;
     }
     Ok(())
 }
@@ -1343,8 +1351,11 @@ impl Controller {
             Some(Outcome::Failed) => return Err(Error::AccessDenied),
             _ => return Err(Error::BadAddress),
         }
-        memory.take_back(BULK_AT..BULK_AT + PAGE)?;
-        if !inward || memory.read_into(BULK_AT, data) {
+        if !inward {
+            return Ok(());
+        }
+        memory.take_back(BULK_AT..BULK_AT.saturating_add(data.len()))?;
+        if memory.read_into(BULK_AT, data) {
             Ok(())
         } else {
             Err(Error::BadAddress)

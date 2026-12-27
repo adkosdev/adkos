@@ -61,6 +61,23 @@ fn dma_stores_a_16_bit_value_only_where_it_is_aligned() {
 }
 
 #[test]
+fn dma_stores_a_32_bit_value_only_where_it_is_aligned() {
+    let mut memory = page();
+    let mut dma = Dma {
+        base: memory.0.as_mut_ptr(),
+        len: 4096,
+        address: 0,
+    };
+    assert!(dma.store_u32(4092, 0x0403_0201));
+    assert_eq!(dma.read(4092), Some([1, 2, 3, 4]));
+    for refused in [2, 4094, 4096, usize::MAX, usize::MAX - 3] {
+        assert!(!dma.store_u32(refused, u32::MAX));
+    }
+    assert_eq!(dma.read(0), Some([0; 8]));
+    assert_eq!(dma.read(4092), Some([1, 2, 3, 4]));
+}
+
+#[test]
 fn dma_changes_hands_only_inside_its_pages() {
     let mut memory = page();
     let mut dma = Dma {
