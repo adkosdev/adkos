@@ -49,6 +49,10 @@ fn sealed_memory_is_never_written_again() {
         call(system, user, id, call::FILL, [handle, 0x2000, 8, 0])
     };
     assert_eq!(fill(&mut system, &mut user, B, lent), 8);
+    let other = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let open = map(&mut system, &mut user, A, (other, map::LENT));
+    assert!(open < User::USER_END, "other memory in use changes nothing");
+    user.shared.clear();
     assert_eq!(seal(&mut system, &mut user, A, memory), 0);
     assert_eq!(seal(&mut system, &mut user, A, memory), 0);
     let denied = Error::AccessDenied.code();
@@ -131,4 +135,63 @@ fn a_receiver_that_demands_a_seal_gets_no_less() {
     let other = call(&mut system, &mut user, B, call::SHARE, [1, 0, 0, 0]);
     let open = map(&mut system, &mut user, B, (other, map::LENT));
     assert!(open < User::USER_END, "a seal is of one memory alone");
+}
+
+/// Whether the memory behind `handle` of `id` is sealed, by its behaviour.
+fn is_sealed(system: &mut System, user: &mut User, id: u32, handle: u64) -> bool {
+    let filled = call(system, user, id, call::FILL, [handle, 0x2000, 8, 0]);
+    let mapped = map(system, user, id, (handle, map::SEALED));
+    filled == Error::AccessDenied.code() && mapped < User::USER_END
+}
+
+#[test]
+fn a_seal_holds_after_its_maker_restarts() {
+    let (mut system, mut user, memory) = owner();
+    system.supervise(A, None, 1);
+    let lent = lend(&mut system, memory, Rights::ALL);
+    assert_eq!(seal(&mut system, &mut user, A, memory), 0);
+    assert!(system.restart(A, true).is_some());
+    for (id, handle) in [(A, memory), (B, lent)] {
+        assert!(is_sealed(&mut system, &mut user, id, handle));
+    }
+}
+
+/// The parent of an ended maker answers for its memory: a seal stays, and
+/// memory left open is the parent's to seal, not before.
+#[test]
+fn memory_of_an_ended_child_is_its_parents_to_seal() {
+    let (mut system, mut user, launcher) = launcher();
+    system.processes.get_mut(A).unwrap().budget = 100;
+    let child = FIRST_LAUNCHED;
+    launch(&mut system, &mut user, launcher, (0x2000, 5), 60);
+    let shared = [(); 2].map(|()| {
+        let memory = call(&mut system, &mut user, child, call::SHARE, [1, 0, 0, 0]);
+        let handles = &system.processes[child].handles;
+        let (object, _) = handles.with(|table| table.get(memory)).unwrap();
+        (memory, system.grant(A, object, Rights::ALL).unwrap())
+    });
+    let [(own, sealed), (_, open)] = shared;
+    assert_eq!(seal(&mut system, &mut user, child, own), 0);
+    let denied = Error::AccessDenied.code();
+    assert_eq!(seal(&mut system, &mut user, A, open), denied);
+    system.finish(child, crate::UserRun::default());
+    user.memory.insert(0x2000, vec![5; 8]);
+    assert!(is_sealed(&mut system, &mut user, A, sealed));
+    assert!(!is_sealed(&mut system, &mut user, A, open));
+    assert_eq!(seal(&mut system, &mut user, A, open), 0);
+}
+
+#[test]
+fn a_new_process_with_the_number_of_the_maker_does_not_seal() {
+    let (mut system, mut user, memory) = owner();
+    let lent = lend(&mut system, memory, Rights::ALL);
+    let (object, _) = system.processes[B]
+        .handles
+        .with(|table| table.get(lent))
+        .unwrap();
+    system.remove(A);
+    assert!(system.create(A, QUOTA));
+    let handle = system.grant(A, object, Rights::ALL).unwrap();
+    let sealed = seal(&mut system, &mut user, A, handle);
+    assert_eq!(sealed, Error::AccessDenied.code());
 }

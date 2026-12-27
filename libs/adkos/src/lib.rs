@@ -700,6 +700,9 @@ impl Shared {
         Ok((handle, Self::map(handle)?))
     }
 
+    /// Maps memory with the rights of `handle`. A write to it ends this
+    /// program when the handle has no write right or the memory is sealed, so
+    /// memory of a peer to write in takes [`Self::map_lent`].
     pub fn map(handle: u64) -> Result<Self, Error> {
         Self::map_as(handle, map::MEMORY)
     }
@@ -711,9 +714,10 @@ impl Shared {
         Self::map_as(handle, map::LENT)
     }
 
-    /// Unmaps this memory and makes it read-only for good, for every holder
-    /// of `handle`, the one it was created with; see `call::SEAL`. It is
-    /// [`Error::WouldBlock`] while a peer still has it mapped to write.
+    /// Unmaps this memory, whose `handle` is the one it was created with, and
+    /// makes it read-only for good, for every handle to it; see `call::SEAL`.
+    /// It is [`Error::WouldBlock`] while a peer still has it mapped to write;
+    /// this mapping is gone all the same.
     pub fn seal(self, handle: u64) -> Result<u64, Error> {
         drop(self);
         checked(call::SEAL, [handle, 0, 0, 0])

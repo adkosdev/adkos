@@ -126,7 +126,8 @@ pub mod call {
     /// Only the process that made the memory seals it, or the parent that
     /// answers for it once that process ended, through a handle with the write
     /// right; while any process has it mapped to write the call is
-    /// `WouldBlock`. Sealing it again changes nothing.
+    /// `WouldBlock`, and nothing says when that ends: the peer does, or the
+    /// maker gives up. Sealing it again changes nothing.
     pub const SEAL: u64 = 34;
 
     /// How many of the four argument words call `number` reads. The rest are
@@ -271,8 +272,9 @@ pub enum Error {
     AccessDenied = 3,
     /// An address, length or width lies outside what the call accepts.
     BadAddress = 4,
-    /// The call cannot finish now: nothing has arrived yet, or the channel
-    /// or the sender's message quota is full.
+    /// The call cannot finish now: nothing has arrived yet, the channel or
+    /// the sender's message quota is full, or someone still has the memory
+    /// to seal mapped to write.
     WouldBlock = 5,
     /// The other end is gone: a closed channel, or a process that ended.
     PeerClosed = 6,
@@ -336,7 +338,9 @@ impl Error {
             Self::BadAddress => {
                 "pass memory the process owns, with a length or width the call takes"
             }
-            Self::WouldBlock => "wait on the handle until it is ready, then try again",
+            Self::WouldBlock => {
+                "wait until the channel is ready, or the peer unmaps the memory, then try again"
+            }
             Self::PeerClosed => "the other end is gone: drop the handle and start over",
             Self::WrongObject => "pass a handle to the kind of object the call takes",
             Self::NoMemory => {
