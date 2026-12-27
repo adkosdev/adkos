@@ -679,21 +679,14 @@ impl Controller {
         ]
     }
 
-    /// Memory for a device's contexts, rings and buffers, all zero.
-    fn device_memory(&mut self) -> Result<Dma, Error> {
-        match self.spare.take() {
-            Some(memory) => Ok(memory),
-            None => Dma::allocate(MEMORY, DEVICE_PAGES),
-        }
-    }
-
     /// Gives a slot and an address to the device at `place`. A device that
     /// takes no address stays in `devices` for [`Self::give_up`].
     fn address(&mut self, place: Place) -> Result<(), Error> {
         if self.devices.len() >= MAX_DEVICES as usize {
             return Err(Error::NoMemory);
         }
-        let mut memory = self.device_memory()?;
+        let spare = self.spare.take();
+        let mut memory = spare.map_or_else(|| Dma::allocate(MEMORY, DEVICE_PAGES), Ok)?;
         let slot = match self.command(Trb::command(0, ENABLE_SLOT, 0)) {
             Ok(slot @ 1..=MAX_DEVICES) => slot,
             other => {
