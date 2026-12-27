@@ -1,10 +1,10 @@
 //! `cargo xtask nightly` runs every stage, or those it is given, even after
 //! one fails, and leaves a report a person reads in a minute: the machine it
-//! ran on, and how each stage ended and how long it took. The workflow shows the report on the
-//! page of the run. `history.tsv`, beside the report, keeps the nights before
-//! this one, and the report compares the night with them. Each stage starts
-//! with a line of the disk and memory left (see `room`), for the night a
-//! runner does not live to report.
+//! ran on, and how each stage ended and how long it took. The workflow shows
+//! the report on the page of the run. `history.tsv`, beside the report, keeps
+//! the nights before this one, and the report compares the night with them.
+//! Each stage starts with a line of the disk and memory left (see `room`), for
+//! the night a runner does not live to report.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -41,9 +41,10 @@ struct Outcome {
 }
 
 /// Runs each of `stages` that `names` asks for in turn, or all of them if it
-/// is empty, whatever the ones before it did, and fails if one failed. The report is written again after every stage, so
-/// that a night cut short still leaves what it had finished. A night that
-/// ran to its last stage is added to the history.
+/// is empty, whatever the ones before it did, and fails if one failed. The
+/// report is written again after every stage, so that a night cut short still
+/// leaves what it had finished. A night that ran to its last stage is added to
+/// the history.
 pub fn run(stages: &[Stage], names: &[String]) -> Result {
     let stages = chosen(stages, names)?;
     let machine = machine_facts();
