@@ -233,7 +233,8 @@ fn each_table_written_is_flushed_once_even_when_a_mapping_stops_midway() {
     let [first, second, ring] = fake.flushed[..] else {
         panic!("{:x?}", fake.flushed);
     };
-    assert!(first != second && second != ring);
+    assert_ne!(first, second);
+    assert_eq!(ring, fake.registers[&COMMAND_BUFFER] & ADDRESS);
 
     let large: Vec<u64> = (0x60_0000..).step_by(0x1000).take(512).collect();
     iommu.map_frames(&mut fake, 0x0018, 2 * AT, &large).unwrap();
@@ -245,6 +246,17 @@ fn each_table_written_is_flushed_once_even_when_a_mapping_stops_midway() {
     let stopped = iommu.map_frames(&mut fake, 0x0018, 2 * AT - PAGE, &[0x7000, 0x8000]);
     assert_eq!(stopped, Err(Error::Unsupported));
     assert_eq!((fake.flushed.len(), fake.commands.len()), (2, 2));
+    assert_eq!(fake.flushed[1], ring);
+
+    fake.flushed.clear();
+    iommu
+        .map_frames(&mut fake, 0x0018, 4 * AT, &[0x5000])
+        .unwrap();
+    assert_eq!(fake.flushed.len(), 3);
+
+    fake.stuck = true;
+    let untold = iommu.map_frames(&mut fake, 0x0018, 4 * AT, &[0x7000]);
+    assert_eq!(untold, Err(Error::Timeout));
 }
 
 #[test]

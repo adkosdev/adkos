@@ -32,6 +32,10 @@ struct Fake {
     pinned: u32,
 }
 
+/// Stands in [`Fake::writes`] for the flush of the frame beside it, so that
+/// its order against the register writes shows.
+const FLUSH: u32 = u32::MAX;
+
 impl Fake {
     fn new(capability: u64, extended: u64) -> Self {
         Self {
@@ -144,7 +148,8 @@ impl Hardware for Fake {
         self.tables.get_mut(&frame).unwrap()
     }
 
-    fn flush(&mut self, _: u64) {
+    fn flush(&mut self, frame: u64) {
+        self.writes.push((FLUSH, frame));
         self.flushed = self.flushed.saturating_add(1);
     }
 
@@ -307,6 +312,43 @@ fn each_table_written_is_flushed_once_for_a_unit_that_needs_it() {
         .map_frames(&mut fake, 0x0018, 0x40_0000 - 9 * PAGE, &row(0x9000, 17))
         .unwrap();
     assert_eq!(fake.flushed, flushed + 2);
+}
+
+#[test]
+fn what_a_mapping_wrote_is_flushed_before_the_unit_is_told() {
+    const AT: u64 = 0x40_0000;
+    let told = (IOTLB, INVALIDATE | IOTLB_GLOBAL);
+    let flushes = |writes: &[(u32, u64)]| {
+        let at = writes.iter().position(|&write| write == told).unwrap();
+        let count = |part: &[(u32, u64)]| part.iter().filter(|write| write.0 == FLUSH).count();
+        (count(&writes[..at]), count(&writes[at..]))
+    };
+    let mut fake = Fake::new(CAPABILITIES | CACHING_MODE | LARGE_PAGES, 0x10 << 8);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    fake.writes.clear();
+    iommu
+        .map_frames(&mut fake, 0x0018, AT, &row(0x60_0000, 512))
+        .unwrap();
+    assert_eq!(flushes(&fake.writes), (3, 0));
+
+    fake.writes.clear();
+    let stopped = iommu.map_frames(&mut fake, 0x0018, AT - PAGE, &[0x7000, 0x8000]);
+    assert_eq!(stopped, Err(Error::Unsupported));
+    assert_eq!(flushes(&fake.writes), (2, 0));
+}
+
+#[test]
+fn a_mapping_the_unit_was_not_told_of_is_an_error() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    iommu.map(&mut fake, 0x0018, 0x8000, 0x5000, 1).unwrap();
+    fake.refused = Some(IOTLB);
+    let refused = iommu.map(&mut fake, 0x0018, 0x8000, 0x7000, 1);
+    assert_eq!(refused, Err(Error::Unsupported));
 }
 
 #[test]
