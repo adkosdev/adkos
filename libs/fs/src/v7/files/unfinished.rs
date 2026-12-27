@@ -21,8 +21,7 @@ const PART: u32 = 2048;
 const PART_SLOTS: usize = 100;
 
 /// What a commit frees of the blocks that a file has to give up.
-#[derive(PartialEq, Eq)]
-enum Freed {
+pub(super) enum Freed {
     All,
     /// The rest waits for the next commit.
     Part,
@@ -51,7 +50,7 @@ impl<D: Device> Files<D> {
     /// blocks, so it never keeps the volume from being used.
     pub(super) fn finish(&mut self) -> Result<(), Error> {
         while let Some(first) = NonZeroU64::new(self.volume.superblock()?.first_unfinished) {
-            let mut step = self.finish_first().and_then(|()| self.commit());
+            let mut step = self.finish_first().and_then(|_| self.commit());
             if step == Err(CORRUPT) {
                 self.abort();
                 step = self.give_up(first.get()).and_then(|given_up| {
@@ -87,7 +86,7 @@ impl<D: Device> Files<D> {
 
     /// Frees what fits in this commit of the first file of the list, and takes
     /// it out when nothing is left.
-    pub(super) fn finish_first(&mut self) -> Result<(), Error> {
+    pub(super) fn finish_first(&mut self) -> Result<Freed, Error> {
         let number = self.volume.superblock()?.first_unfinished;
         let mut inode = self.load(number)?;
         let owner = Owner {
@@ -104,20 +103,26 @@ impl<D: Device> Files<D> {
         } else {
             inode.size.div_ceil(BLOCK as u64)
         };
-        if self.cut(owner, &mut inode, kept)? == Freed::Part {
-            return self.store(number, &inode);
+        match self.cut(owner, &mut inode, kept)? {
+            Freed::Part => {
+                self.store(number, &inode)?;
+                return Ok(Freed::Part);
+            }
+            Freed::All => {}
         }
         self.volume.superblock_mut()?.first_unfinished = inode.next;
         if !is_orphan {
             inode.next = 0;
-            return self.store(number, &inode);
+            self.store(number, &inode)?;
+            return Ok(Freed::All);
         }
         let (first, bytes) = inode.guest_attributes;
         if first != 0 {
             let len = u32::try_from(u64::from(bytes).div_ceil(BLOCK as u64)).unwrap_or(u32::MAX);
             self.release(Run { first, len })?;
         }
-        self.free_inode(owner)
+        self.free_inode(owner)?;
+        Ok(Freed::All)
     }
 
     /// Frees blocks from the end of the file down to its first `kept` ones, a part
