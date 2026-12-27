@@ -30,7 +30,10 @@ pub struct Files<D> {
     /// in. A power loss may still bring back what they held, so nothing takes
     /// them before.
     freed: BTreeMap<u64, Box<Block>>,
-    /// The bitmaps without a free block, so they are not searched again.
+    /// The blocks that their bitmap gives as free and nothing may take, since they
+    /// are in use or their tags are damaged, as bits of that bitmap.
+    unusable: BTreeMap<u64, Box<Block>>,
+    /// The bitmaps without a free block or damaged, so they are not searched again.
     full: BTreeSet<u64>,
     /// The inodes that left the list of files to free with blocks they still
     /// have.
@@ -42,6 +45,7 @@ impl<D: Device> Files<D> {
         Self {
             volume,
             freed: BTreeMap::new(),
+            unusable: BTreeMap::new(),
             full: BTreeSet::new(),
             lost: BTreeSet::new(),
         }

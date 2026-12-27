@@ -342,20 +342,17 @@ impl<D: Device> Volume<D> {
 
     /// Refuses a block of the volume that is in use.
     fn check_free(&mut self, block: u64) -> Result<(), Error> {
-        self.check_place(block)?;
-        if self.tag_in_force(block)? != NO_TAG || block == bitmap(block) {
-            return Err(CORRUPT);
+        if self.is_free(block)? {
+            Ok(())
+        } else {
+            Err(CORRUPT)
         }
-        Ok(())
     }
 
-    /// Whether `block` can be written: not when it is in use, or when damage hides
-    /// whether it is.
+    /// Whether `block` is for data and holds none in the volume in force.
     pub(super) fn is_free(&mut self, block: u64) -> Result<bool, Error> {
-        match self.check_free(block) {
-            Err(Error::Refused(_)) => Ok(false),
-            free => free.map(|()| true),
-        }
+        let is_data = self.check_place(block).is_ok() && block != bitmap(block);
+        Ok(is_data && self.tag_in_force(block)? == NO_TAG)
     }
 
     /// Whether the volume can take changes now.

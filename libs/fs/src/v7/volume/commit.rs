@@ -217,6 +217,7 @@ impl<D: Device> Volume<D> {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.abort();
+                self.failed = matches!(error, Error::Refused(_));
                 return Err(error);
             }
         };
