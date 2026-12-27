@@ -1299,11 +1299,16 @@ fn extreme_passed(report: &str) -> usize {
         .count()
 }
 
-/// The seed of the property tests in a run of mutants, any fixed number. With
-/// a new one each time, a mutant that only a rare case catches could pass on a
-/// pull request and then be missed by the merge queue on the same code. The
-/// tests still draw new cases wherever they run without mutants.
-const MUTANTS_SEED: &str = "1";
+/// What makes the property tests draw the same cases in every run of the
+/// mutants: a fixed seed, any number, and no replay of the cases that failed
+/// for an earlier mutant, which proptest saves beside the tests. Otherwise a
+/// mutant that only a rare case catches could pass on a pull request and then
+/// be missed by the merge queue on the same code. The tests still draw new
+/// cases wherever they run without mutants.
+const SAME_CASES: &[(&str, &str)] = &[
+    ("PROPTEST_RNG_SEED", "1"),
+    ("PROPTEST_DISABLE_FAILURE_PERSISTENCE", "true"),
+];
 
 /// Runs cargo-mutants with `options`, printing every mutant as it finishes so
 /// a run cut short still shows the last one, each process with its heap
@@ -1321,7 +1326,7 @@ fn mutants(options: &[String]) -> Result {
     let mut command = build::cargo_with_capped_heap();
     command
         .env("NEXTEST_PROFILE", "mutants")
-        .env("PROPTEST_RNG_SEED", MUTANTS_SEED)
+        .envs(SAME_CASES.iter().copied())
         .args(["mutants", "--caught", "--unviable", "--output"])
         .arg(build::target_directory())
         .args(options);
