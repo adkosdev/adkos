@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 32;
+pub const VERSION: u64 = 33;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
@@ -121,6 +121,13 @@ pub mod call {
     /// the read right, so only who receives decides, stays when the end
     /// changes hands, and leaves what was sent before as it was.
     pub const ADMIT: u64 = 33;
+    /// Makes shared memory read-only for good, for every handle to it, so who
+    /// receives it can demand memory nobody writes any more (`map::SEALED`).
+    /// Only the process that made the memory seals it, or the parent that
+    /// answers for it once that process ended, through a handle with the write
+    /// right; while any process has it mapped to write the call is
+    /// `WouldBlock`. Sealing it again changes nothing.
+    pub const SEAL: u64 = 34;
 
     /// How many of the four argument words call `number` reads. The rest are
     /// reserved and must be zero, or the call fails with `BadCall`, so a
@@ -130,7 +137,7 @@ pub mod call {
     pub const fn arguments(number: u64) -> usize {
         match number {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT => 0,
-            EXIT | CLOSE | DISCARD | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
+            EXIT | CLOSE | DISCARD | SEAL | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
             DESCRIBE | ADMIT | ENTROPY | ALLOCATE | FREE => 2,
             WRITE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
             _ => 4,
@@ -481,6 +488,11 @@ pub mod map {
     /// mapped: a handle without the write right, or that expires, is
     /// `AccessDenied`, as using that mapping would later end the caller.
     pub const LENT: u64 = 5;
+    /// Shared memory that is sealed (`call::SEAL`), to read only, for as long
+    /// as it stays mapped: memory still open to writes, or a handle that
+    /// expires, is `AccessDenied`. What the caller checks there cannot change
+    /// before it is used.
+    pub const SEALED: u64 = 6;
 }
 
 pub mod display {

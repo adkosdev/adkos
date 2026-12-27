@@ -20,6 +20,7 @@ mod entropy;
 mod extreme;
 mod message_slots;
 mod quotas;
+mod sealed;
 
 #[derive(Default)]
 struct User {
@@ -4473,9 +4474,15 @@ fn outside_test_mode_children_alive_together_share_their_parents_audit_line() {
     assert_eq!(user.audit.len(), 1, "{:?}", user.audit);
 }
 
+/// What holds after every system call, whatever it was.
+pub(super) fn check_invariants(system: &System) {
+    assert!(waiters_match(system));
+    assert!(sealed::no_seal_is_broken(system));
+}
+
 /// Whether each channel end lists exactly the processes whose wait names
 /// it, each once.
-pub(super) fn waiters_match(system: &System) -> bool {
+fn waiters_match(system: &System) -> bool {
     let listed_times = |id: usize, end: usize, waiter: u32| {
         system
             .channels
@@ -4686,11 +4693,12 @@ fn a_map_that_names_a_kind_refuses_every_other_kind() {
         map::DMA,
         map::MEMORY,
         map::LENT,
-        6,
+        map::SEALED,
+        7,
         u64::MAX,
     ];
     for (handle, own) in handles {
-        let lent = |kind| own == map::MEMORY && kind == map::LENT;
+        let lent = |kind| own == map::MEMORY && [map::LENT, map::SEALED].contains(&kind);
         for kind in kinds.into_iter().filter(|&kind| kind != own && !lent(kind)) {
             assert_eq!(
                 call(

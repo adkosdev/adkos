@@ -209,6 +209,7 @@ impl<L: Locks> System<L> {
             call::FREE => self.free(&mut call, first, second),
             call::UNMAP => self.unmap(&mut call, first),
             call::SHARE => self.share(&mut call, first),
+            call::SEAL => self.seal(&mut call, first),
             call::SPAWN => self.spawn(&mut call, first, second, third, fourth),
             call::LOAD => self.load(&mut call, first, second, third, fourth),
             call::CHANNEL => self.pair(&mut call),

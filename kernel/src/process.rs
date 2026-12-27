@@ -109,7 +109,7 @@ const LEAST_TABLES: u64 = start_tables(1) + tables_for(1);
 const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 /// One past the highest call number.
-const CALLS: u64 = call::ADMIT + 1;
+const CALLS: u64 = call::SEAL + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -557,6 +557,7 @@ struct Mapping {
     address: u64,
     pages: u64,
     until: u64,
+    writable: bool,
 }
 
 #[derive(Debug)]
@@ -564,6 +565,8 @@ struct Memory {
     frames: Vec<u64>,
     references: usize,
     owner: Owner,
+    /// Nobody writes it any more.
+    sealed: bool,
 }
 
 #[derive(Debug)]
@@ -1027,12 +1030,11 @@ impl<L: Locks> System<L> {
             (Object::Console, None) => {}
             (Object::Memory { id }, Some(offset)) => {
                 let memory = self.memories.get(id).and_then(Option::as_ref);
-                fill(
-                    call.user,
-                    &memory.ok_or(Error::BadHandle)?.frames,
-                    offset,
-                    &bytes,
-                )?;
+                let memory = memory.ok_or(Error::BadHandle)?;
+                if memory.sealed {
+                    return Err(Error::AccessDenied);
+                }
+                fill(call.user, &memory.frames, offset, &bytes)?;
             }
             _ => return Err(Error::WrongObject),
         }

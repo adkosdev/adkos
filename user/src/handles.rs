@@ -18,7 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos::{
-    Arrived, CHANNEL_DEPTH, Error, MAX_MESSAGE_HANDLES, NO_HANDLE, Shared, channel, close,
+    Arrived, CHANNEL_DEPTH, Error, MAX_MESSAGE_HANDLES, NO_HANDLE, Sealed, Shared, channel, close,
     deadline, discard, duplicate, duplicate_until, fill, limit_handles, narrow, receive,
     receive_handles, release, rights, send, send_handles, share, sleep,
 };
@@ -56,7 +56,7 @@ pub fn proof() -> String {
         right,
         memory,
     };
-    let checks: [(&str, Refused); 11] = [
+    let checks: [(&str, Refused); 12] = [
         ("a forged handle", forged_is_refused),
         ("a moved handle", moved_is_refused),
         ("a message sent in part", messages_go_whole),
@@ -71,6 +71,7 @@ pub fn proof() -> String {
         ),
         ("more handles than a limit", handles_stay_within_a_limit),
         ("more handles than a receiver takes", receivers_set_a_limit),
+        ("writes to sealed memory", sealed_memory_stays_as_it_was),
     ];
     let failed = checks.into_iter().find(|(_, refused)| !refused(&own));
     [left, right, memory].into_iter().for_each(release);
@@ -227,6 +228,26 @@ fn receivers_set_a_limit(own: &Own) -> bool {
         && receive(own.right, &mut [0; 8]) == Ok((5, None))
         && close(sent) == Ok(0);
     refused && limit(MAX_MESSAGE_HANDLES) == Ok(0)
+}
+
+/// Memory is sealed only once nobody has it mapped to write; then it cannot
+/// be written, and what was written before is there to read.
+fn sealed_memory_stays_as_it_was(_: &Own) -> bool {
+    let Ok((memory, first)) = Shared::create(1) else {
+        return false;
+    };
+    let Ok(second) = Shared::map(memory) else {
+        return false;
+    };
+    let kept = first.write_bytes(0, b"sealed") == 6
+        && Sealed::map(memory).err() == Some(Error::AccessDenied)
+        && first.seal(memory) == Err(Error::WouldBlock)
+        && second.seal(memory) == Ok(0)
+        && fill(memory, 0, b"broken") == Err(Error::AccessDenied)
+        && Shared::map_lent(memory).err() == Some(Error::AccessDenied)
+        && Sealed::map(memory).is_ok_and(|sealed| sealed.bytes().starts_with(b"sealed"));
+    release(memory);
+    kept
 }
 
 /// Copies of a handle end in [`Error::NoMemory`], and closing one makes room

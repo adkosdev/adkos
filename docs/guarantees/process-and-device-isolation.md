@@ -36,6 +36,13 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/process/tests/many_handles.rs::handles_on_their_way_count_in_the_senders_quota_until_received_or_discarded`,
   `kernel/src/process/tests/many_handles.rs::handles_an_ended_child_left_on_their_way_stay_charged_to_its_parent`,
   `kernel/src/process/tests/many_handles.rs::a_receiver_without_room_loses_nothing_and_discards_to_go_on`.
+- Memory its maker sealed is never written again, by anyone, and is sealed
+  only while nobody has it mapped to write; who receives memory can demand
+  that:
+  `kernel/src/process/tests/sealed.rs::sealed_memory_is_never_written_again`,
+  `kernel/src/process/tests/sealed.rs::memory_someone_still_writes_is_not_sealed`,
+  `kernel/src/process/tests/sealed.rs::only_who_made_the_memory_seals_it_with_the_write_right`,
+  `kernel/src/process/tests/sealed.rs::a_receiver_that_demands_a_seal_gets_no_less`.
 - Who receives on a channel sets the most handles a message to it may bring,
   and one with more is refused when it is sent, so no client fills a server's
   handles:

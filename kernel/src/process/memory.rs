@@ -71,21 +71,33 @@ impl<L: Locks> System<L> {
                 }
             }
             Object::Dma => Err(Error::BadAddress),
-            Object::Memory { .. }
-                if kind == map::LENT && !(rights.contains(Rights::WRITE) && until == FOREVER) =>
-            {
-                Err(Error::AccessDenied)
+            Object::Memory { id } => {
+                let sealed = self.memory(id)?.sealed;
+                let writable = rights.contains(Rights::WRITE) && !sealed;
+                let refused = match kind {
+                    map::LENT => !writable || until != FOREVER,
+                    map::SEALED => !sealed || until != FOREVER,
+                    _ => false,
+                };
+                if refused {
+                    return Err(Error::AccessDenied);
+                }
+                self.map_memory(call, (id, until), writable, physical)
             }
-            Object::Memory { id } => self.map_memory(call, (id, until), rights, physical),
             _ => Err(Error::WrongObject),
         }
+    }
+
+    fn memory(&self, id: usize) -> Result<&Memory, Error> {
+        let memory = self.memories.get(id).and_then(Option::as_ref);
+        memory.ok_or(Error::BadHandle)
     }
 
     fn map_memory(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         (id, until): (usize, u64),
-        rights: Rights,
+        writable: bool,
         pages: u64,
     ) -> Result<u64, Error> {
         let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
@@ -93,24 +105,14 @@ impl<L: Locks> System<L> {
         if mappings.saturating_add(process.reserved.len()) >= MAX_MAPPINGS {
             return Err(Error::NoMemory);
         }
-        let memory = self
-            .memories
-            .get(id)
-            .and_then(Option::as_ref)
-            .ok_or(Error::BadHandle)?;
-        let count = memory.frames.len() as u64;
+        let count = self.memory(id)?.frames.len() as u64;
         if !call.user.write(pages, &count.to_le_bytes()) {
             return Err(Error::BadAddress);
         }
         self.charge(call, 0, tables_for(count))?;
-        let memory = self
-            .memories
-            .get(id)
-            .and_then(Option::as_ref)
-            .ok_or(Error::BadHandle)?;
         let address = call
             .user
-            .map_shared(&memory.frames, rights.contains(Rights::WRITE))
+            .map_shared(&self.memory(id)?.frames, writable)
             .ok_or(Error::NoMemory)?;
         if let Some(process) = self.processes.get_mut(call.id) {
             process.mapped.push(Mapping {
@@ -118,6 +120,7 @@ impl<L: Locks> System<L> {
                 address,
                 pages: count,
                 until,
+                writable,
             });
         }
         self.retain(Object::Memory { id });
@@ -224,10 +227,40 @@ impl<L: Locks> System<L> {
             frames,
             references: 0,
             owner: (call.id, process.serial),
+            sealed: false,
         };
         let id = store(&mut self.memories, memory);
         self.grant(call.id, Object::Memory { id }, Rights::ALL)
             .ok_or(Error::NoMemory)
+    }
+
+    /// Seals memory the caller made. A mapping whose handle expired counts
+    /// until it is closed, as its process may still write through it.
+    pub(super) fn seal(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Memory { id }, _) = self.check(call, handle, Rights::WRITE, "seal")? else {
+            return Err(Error::WrongObject);
+        };
+        let serial = self.processes.get(call.id).map(|process| process.serial);
+        let memory = self.memory(id)?;
+        if serial.map(|serial| (call.id, serial)) != Some(memory.owner) {
+            return Err(Error::AccessDenied);
+        }
+        let written = self
+            .processes
+            .values()
+            .flat_map(|process| process.mapped.iter().chain(&process.revoked))
+            .any(|mapping| mapping.memory == id && mapping.writable);
+        if written {
+            return Err(Error::WouldBlock);
+        }
+        if let Some(memory) = self.memories.get_mut(id).and_then(Option::as_mut) {
+            memory.sealed = true;
+        }
+        Ok(0)
     }
 
     pub(super) fn allocate(
@@ -427,7 +460,7 @@ fn is_kind(object: &Object, kind: u64) -> bool {
         Object::Display(_) => matches!(kind, map::ANY | map::DISPLAY),
         Object::Registers { .. } => matches!(kind, map::ANY | map::REGISTERS),
         Object::Dma => matches!(kind, map::ANY | map::DMA),
-        Object::Memory { .. } => matches!(kind, map::ANY | map::MEMORY | map::LENT),
+        Object::Memory { .. } => matches!(kind, map::ANY | map::MEMORY | map::LENT | map::SEALED),
         _ => true,
     }
 }
