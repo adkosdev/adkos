@@ -1,4 +1,4 @@
-# Size counts lines
+# Size check counts lines, not tokens
 
 `cargo xtask size` counts lines, not Rust tokens.
 

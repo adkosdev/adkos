@@ -1,4 +1,4 @@
-# Staging header put back
+# Older staging header put back
 
 A staging header put back after a later one still passes its MAC, as every header staged under the volume's key does.
 

@@ -46,32 +46,47 @@ fn crates_named<'a>(text: &'a str, crates: &BTreeSet<&str>) -> BTreeSet<&'a str>
         .collect()
 }
 
-/// What is wrong with the row `name`.md, whose text is `text`.
+/// What is wrong with the row `name`.md, whose text is `text`: a heading,
+/// one or more paragraphs and the points, with a blank line between them.
 fn row_problems(name: &str, text: &str, crates: &BTreeSet<&str>) -> Vec<String> {
     let mut problems = Vec::new();
-    let heading = text.lines().next().and_then(|line| line.strip_prefix("# "));
+    let mut blocks: Vec<&str> = text.trim_end().split("\n\n").collect();
+    let points = blocks.pop().unwrap_or_default();
+    let (first, paragraphs) = blocks.split_first().unwrap_or((&"", &[]));
+    let heading = first.strip_prefix("# ");
     if heading.map(guarantees::anchor).as_deref() != Some(name) {
         problems.push("is not named after its `# ` heading".to_owned());
     }
-    let points: Vec<&str> = text.lines().filter(|line| line.starts_with("- ")).collect();
-    let has_points = points.len() == POINTS.len()
-        && points.iter().zip(POINTS).all(|(line, point)| {
-            line.strip_prefix(point)
-                .is_some_and(|rest| !rest.trim().is_empty())
-        });
-    if !has_points {
-        problems.push(format!("does not end with the points {POINTS:?}"));
-    } else if !CLASSES
-        .iter()
-        .any(|class| points[0].trim_start_matches(POINTS[0]).starts_with(class))
-    {
-        problems.push(format!("has a class other than {CLASSES:?}"));
+    if !are_points(points) {
+        problems.push(format!(
+            "does not end with the points {POINTS:?}, of a class of {CLASSES:?}"
+        ));
+    }
+    if paragraphs.is_empty() {
+        problems.push("does not say what the debt is".to_owned());
+    }
+    if paragraphs.iter().any(|block| block.starts_with('#')) {
+        problems.push("holds a second heading: each row is a file of its own".to_owned());
     }
     let named = crates_named(text, crates).len();
     if named > CRATES_PER_ROW {
         problems.push(format!("lists {named} crates, so every new crate edits it"));
     }
     problems
+}
+
+/// Whether `block` is `POINTS`, one a line, each with its text, and its
+/// class is one of `CLASSES`.
+fn are_points(block: &str) -> bool {
+    let texts: Vec<&str> = block
+        .lines()
+        .zip(POINTS)
+        .filter_map(|(line, point)| line.strip_prefix(point))
+        .filter(|text| !text.trim().is_empty())
+        .collect();
+    block.lines().count() == POINTS.len()
+        && texts.len() == POINTS.len()
+        && CLASSES.iter().any(|class| texts[0].starts_with(class))
 }
 
 #[test]
@@ -111,6 +126,12 @@ fn a_row_without_its_parts_is_found() {
     for (name, text) in [
         ("other", row.to_owned()),
         ("no-x-yet", row.replace("# ", "")),
+        (
+            "no-x-yet",
+            row.replace("It has `a`, `b`, `c` and `a`.\n\n", ""),
+        ),
+        ("no-x-yet", row.replace("It has", "## It has")),
+        ("no-x-yet", format!("{row}\nMore.\n")),
         ("no-x-yet", row.replace("- Why: y\n", "")),
         ("no-x-yet", row.replace("- Why: y", "- Why: ")),
         ("no-x-yet", row.replace("Minor", "Small")),
