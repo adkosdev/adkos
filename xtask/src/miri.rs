@@ -7,7 +7,7 @@
 //! shard starts its listed tests longest first. `--since <rev>` keeps only
 //! the packages the changes since `rev` reach.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -95,6 +95,12 @@ const DRIFT_FACTOR: f64 = 2.0;
 /// least this long, so that short tests, whose times vary most, warn only
 /// past twice this, still under `DEFAULT_LIMIT_MINUTES`.
 const UNLISTED_DRIFT_SECONDS: f64 = 100.0;
+
+/// The seconds a test a pull request adds may take before `TIMES` must list
+/// it: `UNLISTED_DRIFT_SECONDS` over the 2.5 times longer a slower runner may take,
+/// so that a new test that needs a line gets it in the pull request that adds
+/// it, instead of failing a later one that did not touch it.
+const NEW_TEST_SECONDS: f64 = 40.0;
 
 /// The minutes any test may take, as `.config/nextest.toml` sets them.
 const DEFAULT_LIMIT_MINUTES: u64 = 5;
@@ -226,8 +232,8 @@ pub fn miri(options: &Options) -> Result {
             .map_err(|error| format!("{error}: the run left no JUnit report to time its tests"))?;
         let measured = junit_times(&junit)?;
         warn_drift(&times, &measured);
-        if options.since.is_some() {
-            refuse_unlisted(&times, &measured)?;
+        if let Some(since) = &options.since {
+            refuse_unlisted(&times, &measured, &added_functions(since)?)?;
         }
         Ok(())
     });
@@ -252,23 +258,64 @@ fn warn_drift(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) {
 }
 
 /// Fails if a test `TIMES` does not list took more than
-/// `UNLISTED_DRIFT_SECONDS`, giving the lines that list it: such a test can
-/// pass on its pull request and then reach `DEFAULT_LIMIT_MINUTES` on a
-/// slower runner of the merge queue.
-fn refuse_unlisted(times: &BTreeMap<Test, u32>, measured: &[(Test, f64)]) -> Result {
+/// `UNLISTED_DRIFT_SECONDS`, or `NEW_TEST_SECONDS` if its function is one of
+/// `added`, giving the lines that list it: such a test can pass on its pull
+/// request and then reach `DEFAULT_LIMIT_MINUTES` on a slower runner of the
+/// merge queue.
+fn refuse_unlisted(
+    times: &BTreeMap<Test, u32>,
+    measured: &[(Test, f64)],
+    added: &BTreeSet<String>,
+) -> Result {
+    let allowed = |(_, name): &Test| {
+        let function = name.rsplit("::").next().unwrap_or(name);
+        if added.contains(function) {
+            NEW_TEST_SECONDS
+        } else {
+            UNLISTED_DRIFT_SECONDS
+        }
+    };
     let slow: BTreeMap<Test, f64> = measured
         .iter()
-        .filter(|(test, seconds)| *seconds > UNLISTED_DRIFT_SECONDS && !times.contains_key(test))
+        .filter(|(test, seconds)| *seconds > allowed(test) && !times.contains_key(test))
         .cloned()
         .collect();
     if slow.is_empty() {
         return Ok(());
     }
     Err(format!(
-        "tests over {UNLISTED_DRIFT_SECONDS} s under Miri without a line in {TIMES}, which could reach their {DEFAULT_LIMIT_MINUTES} minutes in the merge queue; shrink them under cfg(miri), or add:\n{}",
+        "tests over {UNLISTED_DRIFT_SECONDS} s under Miri, or {NEW_TEST_SECONDS} s if this change adds them, without a line in {TIMES}, which could reach their {DEFAULT_LIMIT_MINUTES} minutes in the merge queue; shrink them under cfg(miri), or add:\n{}",
         times_lines(&slow)
     )
     .into())
+}
+
+/// The names of the functions the changes from `since` to `HEAD` add.
+fn added_functions(since: &str) -> Result<BTreeSet<String>> {
+    let diff = size::git(
+        &build::workspace(),
+        &["diff", "--unified=0", since, "HEAD", "--", "*.rs"],
+    )?;
+    Ok(functions_added_by(&diff))
+}
+
+/// The functions on the added lines of a diff that no removed line holds, so
+/// that one moved, or given another signature, does not count as new.
+fn functions_added_by(diff: &str) -> BTreeSet<String> {
+    let on_lines = |sign: char| -> BTreeSet<String> {
+        diff.lines()
+            .filter_map(|line| function_name(line.strip_prefix(sign)?))
+            .collect()
+    };
+    &on_lines('+') - &on_lines('-')
+}
+
+/// The name of the function a line of Rust declares.
+fn function_name(line: &str) -> Option<String> {
+    let (before, after) = line.split_once("fn ")?;
+    let is_declaration = before.is_empty() || before.ends_with(' ');
+    let name = after.split(['(', '<']).next()?;
+    (is_declaration && !name.is_empty()).then(|| name.to_owned())
 }
 
 /// Each measured test slower than `DRIFT_FACTOR` times its listed time (at
@@ -638,17 +685,59 @@ mod tests {
     #[test]
     fn a_slow_test_without_a_line_is_refused_with_the_line_to_add() {
         let times = BTreeMap::from([(test("adkos-fs", "listed"), 100)]);
+        let none = BTreeSet::new();
         let measured = [
             (test("adkos-fs", "listed"), 280.0),
             (test("adkos-fs", "quick"), 100.0),
         ];
-        assert!(refuse_unlisted(&times, &measured).is_ok());
+        assert!(refuse_unlisted(&times, &measured, &none).is_ok());
         let measured = [
             (test("adkos-fs", "quick"), 100.0),
             (test("adkos-fs", "slow"), 100.6),
         ];
-        let error = refuse_unlisted(&times, &measured).unwrap_err().to_string();
+        let error = refuse_unlisted(&times, &measured, &none)
+            .unwrap_err()
+            .to_string();
         assert!(error.ends_with("or add:\n101 adkos-fs slow\n"), "{error}");
+    }
+
+    #[test]
+    fn a_new_test_needs_its_line_sooner_than_an_old_one() {
+        let times = BTreeMap::from([(test("adkos-fs", "tests::listed"), 90)]);
+        let added = ["listed", "new", "quick"].map(str::to_owned).into();
+        let measured = [
+            (test("adkos-fs", "tests::listed"), 90.0),
+            (test("adkos-fs", "tests::new"), 40.6),
+            (test("adkos-fs", "tests::old"), 90.0),
+            (test("adkos-fs", "tests::quick"), 40.0),
+        ];
+        let error = refuse_unlisted(&times, &measured, &added)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.ends_with("or add:\n41 adkos-fs tests::new\n"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn only_functions_that_were_not_there_count_as_added() {
+        let diff = "\
+--- a/libs/fs/src/lib.rs
++++ b/libs/fs/src/lib.rs
+@@ -1,2 +1,5 @@
+-    fn moved() {
+-pub fn removed() {}
++    fn new_test() -> Result {
++    fn moved() -> Result {
++pub const fn generic<T>(value: T) {}
++    let call: fn (u8) = often(1);
++    // no declaration
+";
+        assert_eq!(
+            functions_added_by(diff),
+            ["generic", "new_test"].map(str::to_owned).into()
+        );
     }
 
     #[test]
@@ -658,6 +747,7 @@ mod tests {
             UNLISTED_DRIFT_SECONDS * 3.0
                 <= f64::from(u32::try_from(DEFAULT_LIMIT_MINUTES * 60).unwrap())
         );
+        const { assert!(NEW_TEST_SECONDS * 2.5 <= UNLISTED_DRIFT_SECONDS) }
         assert!(
             DRIFT_FACTOR * UNLISTED_DRIFT_SECONDS
                 < f64::from(u32::try_from(DEFAULT_LIMIT_MINUTES * 60).unwrap())
