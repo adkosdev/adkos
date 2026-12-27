@@ -24,10 +24,10 @@ const fn clear_bit(format: Format<'_>) -> Option<Bit> {
 }
 
 /// The profile that the header of a volume sealed as `blob` records, with
-/// the revocation index of `generation` it was sealed to and no bit set;
+/// the revocation index of `number` it was sealed to and no bit set;
 /// `None` when `blob` is no seal.
 #[must_use]
-pub fn profile(blob: &[u8], generation: u32) -> Option<TpmProfile> {
+pub fn profile(blob: &[u8], number: u32) -> Option<TpmProfile> {
     let sealed = adkos_tpm::unpin(blob)?;
     let clear = clear_bit(sealed.format)?;
     Some(TpmProfile {
@@ -35,7 +35,7 @@ pub fn profile(blob: &[u8], generation: u32) -> Option<TpmProfile> {
         aes: sealed.profile.aes,
         pcrs: sealed_pcrs(),
         revocation_index: clear.handle,
-        revocation_generation: generation,
+        revocation_number: number,
         revoked: 0,
         primary: Vec::from(sealed.pinned),
     })
@@ -126,7 +126,7 @@ mod tests {
         handle: HANDLES[1],
         number: 5,
     };
-    const GENERATION: u32 = 3;
+    const NUMBER: u32 = 3;
 
     /// A `TPM2B_PRIVATE` and the `TPM2B_PUBLIC` of a sealed object.
     fn object() -> Vec<u8> {
@@ -179,10 +179,10 @@ mod tests {
         ] {
             let stored = sealed(format);
             let kept = slot(&stored, branches).unwrap();
-            let profile = profile(&stored, GENERATION).unwrap();
+            let profile = profile(&stored, NUMBER).unwrap();
             assert_eq!((kept.bit, profile.aes), (5, 256));
             assert_eq!(profile.revocation_index, HANDLES[1]);
-            assert_eq!((profile.revocation_generation, profile.revoked), (3, 0));
+            assert_eq!((profile.revocation_number, profile.revoked), (NUMBER, 0));
             assert_eq!(blob(&profile, &kept), Some(stored));
         }
     }
@@ -191,7 +191,7 @@ mod tests {
     fn what_this_release_does_not_seal_makes_no_blob() {
         let stored = sealed(Format::Release(CLEAR));
         let kept = slot(&stored, std::vec![DIGEST.to_vec()]).unwrap();
-        let right = profile(&stored, GENERATION).unwrap();
+        let right = profile(&stored, NUMBER).unwrap();
         for change in [
             |profile: &mut TpmProfile| profile.bank = 4,
             |profile: &mut TpmProfile| profile.aes = 192,
@@ -209,13 +209,13 @@ mod tests {
             };
             assert_eq!(blob(&right, &kept), None);
         }
-        assert_eq!(profile(&[0], GENERATION), None);
+        assert_eq!(profile(&[0], NUMBER), None);
         assert_eq!(slot(&[], Vec::new()), None);
     }
 
     #[test]
     fn the_profile_names_the_pcrs_the_seal_is_bound_to() {
-        let set = profile(&sealed(Format::Release(CLEAR)), GENERATION)
+        let set = profile(&sealed(Format::Release(CLEAR)), NUMBER)
             .unwrap()
             .pcrs;
         assert_eq!(set, 1 << 4 | 1 << 7 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 15);
@@ -226,7 +226,7 @@ mod tests {
         let header = |primary: Option<u8>| {
             let mut header = Header::new(Suite::AesXts, [9; 32], 4096);
             if let Some(byte) = primary {
-                let mut profile = profile(&sealed(Format::Release(CLEAR)), GENERATION).unwrap();
+                let mut profile = profile(&sealed(Format::Release(CLEAR)), NUMBER).unwrap();
                 profile.primary = std::vec![byte; 50];
                 assert!(header.set_record(Kind::TpmProfile, 0, profile.encode().unwrap()));
             }
@@ -250,7 +250,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Argon2id takes too long")]
     fn a_disk_prompt_without_a_tpm_slot_has_no_seal() {
-        let right = profile(&sealed(Format::Release(CLEAR)), GENERATION).unwrap();
+        let right = profile(&sealed(Format::Release(CLEAR)), NUMBER).unwrap();
         assert!(kept(None, Some(&right)).is_empty());
         let wrap = |kept| tpm_slot(&right, kept);
         let stored = sealed(Format::Release(CLEAR));

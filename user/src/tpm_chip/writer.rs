@@ -272,6 +272,11 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         .map_err(|_| REVOCATION)
     }
 
+    /// Whether an index is at `handle`.
+    pub(super) fn revocation_is_taken(&mut self, handle: u32) -> Result<bool, Failure> {
+        revocation::is_taken(&self.call(&revocation::read_public(handle))?).map_err(|_| REVOCATION)
+    }
+
     /// Deletes the revocation index at `handle`, if there is one.
     pub(super) fn remove_revocation(&mut self, handle: u32) -> Result<(), Failure> {
         let remove = revocation::undefine(handle).ok_or(REVOCATION)?;

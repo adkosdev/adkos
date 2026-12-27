@@ -667,6 +667,11 @@ impl Chip for &Chips {
         Ok(())
     }
 
+    fn revocation_is_taken(&mut self, handle: u32) -> Result<bool, Failure> {
+        self.borrow().works("revocation_is_taken")?;
+        Ok(self.borrow().revocations.contains_key(&handle))
+    }
+
     fn remove_revocation(&mut self, handle: u32) -> Result<(), Failure> {
         self.borrow().works("remove_revocation")?;
         self.borrow_mut().revocations.remove(&handle);

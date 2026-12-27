@@ -5,47 +5,33 @@
 //!
 //! Attack: `mutants user/src/volume_desk/revocation.rs`
 
+use adkos_bytes::be;
 use adkos_tpm::Requirement;
-use adkos_tpm::revocation::{Index, next_handle};
+use adkos_tpm::revocation::{HANDLES, Index, next_handle};
 use adkos_vault::header::{Header, TpmProfile};
 
 use super::{Disk, Failure, Machine, Storage, VolumeDesk, Writer};
 use crate::chip::{Chip, Pinned, WriterKey};
 
-/// The revocation index of a volume's seals: its handle, its generation and
-/// what sets it apart from those of other volumes and generations.
+/// The revocation index of a volume's seals: its handle, its number and what
+/// sets it apart from those of other volumes and numbers.
 pub(super) struct Revocation {
-    pub(super) handle: u32,
-    pub(super) generation: u32,
+    handle: u32,
+    pub(super) number: u32,
     reference: [u8; 32],
 }
 
 impl Revocation {
     /// The index the seals of `header` need, by its `profile`.
     pub(super) fn of(header: &Header, profile: &TpmProfile) -> Self {
-        Self::new(
-            header,
-            profile.revocation_index,
-            profile.revocation_generation,
-        )
+        Self::new(header, profile.revocation_index, profile.revocation_number)
     }
 
-    /// The index to define for new seals of the volume with `header`: of the
-    /// next generation, at the handle its own does not take. `None` past the
-    /// last generation.
-    fn next(header: &Header) -> Option<Self> {
-        let (handle, generation) = header.tpm_profile().map_or((0, 0), |profile| {
-            (profile.revocation_index, profile.revocation_generation)
-        });
-        let generation = generation.checked_add(1)?;
-        Some(Self::new(header, next_handle(handle), generation))
-    }
-
-    fn new(header: &Header, handle: u32, generation: u32) -> Self {
+    fn new(header: &Header, handle: u32, number: u32) -> Self {
         Self {
             handle,
-            generation,
-            reference: header.revocation_reference(generation),
+            number,
+            reference: header.revocation_reference(number),
         }
     }
 
@@ -75,19 +61,24 @@ impl Revocation {
 
 impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
     /// Defines the index for new seals of the volume with `header`, which the
-    /// `writer` under the `pinned` primary writes. The index of the seals it
-    /// has stays until [`Self::remove_old_revocation`].
+    /// `writer` under the `pinned` primary writes. Its random number keeps any
+    /// index before it from ever coming back. The index of the seals it has
+    /// stays until [`Self::remove_old_revocation`].
     pub(super) fn define_revocation(
         &mut self,
         header: &Header,
         writer: &Writer,
         pinned: &Pinned,
     ) -> Result<Revocation, Failure> {
-        let next = Revocation::next(header).ok_or("sealed too often")?;
+        let number = be::u32(self.random()?).max(1);
+        let own = header
+            .tpm_profile()
+            .map_or(0, |profile| profile.revocation_index);
         let key = WriterKey::new(&writer.name, Some(&writer.blob), Some(pinned))
             .ok_or("corrupt signing key")?;
         let auth = self.signing_auth.as_ref().ok_or("no signing auth")?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
+        let next = Revocation::new(header, handle_for_reseal(tpm, own)?, number);
         tpm.define_revocation(&key, auth.expose(), &next.index(&writer.name))?;
         Ok(next)
     }
@@ -108,4 +99,16 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             ));
         }
     }
+}
+
+/// The handle for the index that follows the one a header has at `own`: the
+/// other one, unless that is taken and `own` is free. Then the header is an
+/// older copy, or lost its index, and the one taken may belong to the copy
+/// that the disk's owner wants back.
+fn handle_for_reseal(tpm: &mut impl Chip, own: u32) -> Result<u32, Failure> {
+    let other = next_handle(own);
+    let is_older = HANDLES.contains(&own)
+        && tpm.revocation_is_taken(other)?
+        && !tpm.revocation_is_taken(own)?;
+    Ok(if is_older { own } else { other })
 }

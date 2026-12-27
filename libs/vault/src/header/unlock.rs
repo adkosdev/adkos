@@ -122,7 +122,7 @@ mod tests {
             aes: 256,
             pcrs: 1,
             revocation_index: 0,
-            revocation_generation: 0,
+            revocation_number: 0,
             revoked: 0,
             primary: std::vec![1; 34],
         };

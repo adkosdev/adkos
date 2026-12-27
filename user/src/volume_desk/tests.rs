@@ -98,10 +98,10 @@ fn revocations(world: &World) -> Vec<u32> {
     world.chip.borrow().revocations.keys().copied().collect()
 }
 
-/// The handle and the generation of the index the disk's seal needs.
+/// The handle and the number of the index the disk's seal needs.
 fn revocation(world: &World) -> (u32, u32) {
     let profile = world.disk.header().tpm_profile().unwrap();
-    (profile.revocation_index, profile.revocation_generation)
+    (profile.revocation_index, profile.revocation_number)
 }
 
 fn values(world: &World) -> (u64, u64) {
@@ -674,7 +674,13 @@ fn a_reseal_on_the_same_tpm_keeps_the_index_and_its_key() {
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_busy_tpm_fails_a_reseal_and_loses_nothing() {
-    for call in ["writer_release", "define_revocation", "seal", "epoch"] {
+    for call in [
+        "writer_release",
+        "revocation_is_taken",
+        "define_revocation",
+        "seal",
+        "epoch",
+    ] {
         let (world, recovery) = ready();
         let kept = world.chip.borrow().index.clone();
         let counted = world.chip.borrow().counter;
@@ -917,46 +923,66 @@ fn every_seal_has_a_salt_of_its_own() {
     assert_ne!(salt(), first);
 }
 
+/// Seals the disk again because its boot counter is gone.
+fn reseal_after_a_lost_counter(world: &World, code: &str, before: &str, after: &str) {
+    world.chip.borrow_mut().counter = None;
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, before), Err("reseal"));
+    assert!(reseal(&mut desk, code, after).is_ok());
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
 fn a_reseal_revokes_every_older_copy_of_the_header() {
     let (world, recovery) = ready();
     assert_eq!(opens(&world, PASSWORD), Ok(()));
-    assert_eq!(revocation(&world), (HANDLES[0], 1));
-    let older = world.disk.copies.borrow().clone();
-    for generation in 2..5 {
-        world.chip.borrow_mut().counter = None;
-        let before = revocations(&world);
-        let mut desk = world.boot();
-        let password = if generation == 2 {
-            PASSWORD
-        } else {
-            OTHER_PASSWORD
-        };
-        assert_eq!(start(&mut desk, password), Err("reseal"));
-        assert!(reseal(&mut desk, &recovery, OTHER_PASSWORD).is_ok());
-        let (handle, held) = revocation(&world);
-        assert_eq!((held, revocations(&world)), (generation, vec![handle]));
-        assert_ne!(before, [handle]);
+    let mut older = vec![(revocation(&world), world.disk.copies.borrow().clone())];
+    for before in [PASSWORD, OTHER_PASSWORD, OTHER_PASSWORD] {
+        reseal_after_a_lost_counter(&world, &recovery, before, OTHER_PASSWORD);
+        let (handle, number) = revocation(&world);
+        assert_eq!(revocations(&world), [handle]);
+        for ((_, revoked), copies) in &older {
+            assert_ne!(*revoked, number);
+            let current = world.disk.copies.replace(copies.clone());
+            assert_eq!(start(&mut world.boot(), before), Err("reseal"));
+            world.disk.copies.replace(current);
+        }
+        older.push((revocation(&world), world.disk.copies.borrow().clone()));
     }
-    let current = world.disk.copies.replace(older);
-    assert_eq!(start(&mut world.boot(), PASSWORD), Err("reseal"));
-    world.disk.copies.replace(current);
     assert_eq!(opens(&world, OTHER_PASSWORD), Ok(()));
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
-fn a_reseal_cut_before_the_disk_has_it_leaves_the_old_seal_open() {
+fn sealing_an_older_header_again_spares_the_index_in_use() {
+    for reseals in [1, 2] {
+        let (world, recovery) = ready();
+        let older = world.disk.copies.borrow().clone();
+        for _ in 0..reseals {
+            reseal_after_a_lost_counter(&world, &recovery, PASSWORD, PASSWORD);
+        }
+        let used = revocation(&world);
+        let current = world.disk.copies.replace(older);
+        world.disk.worn.set(true);
+        assert!(resealed(&world, &recovery).is_err());
+        assert_eq!(revocations(&world), HANDLES);
+        world.disk.worn.set(false);
+        world.disk.copies.replace(current);
+        assert_eq!(opens(&world, PASSWORD), Ok(()));
+        assert_eq!(revocations(&world), [used.0]);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn two_seals_from_the_same_header_need_different_indexes() {
     let (world, recovery) = ready();
-    index_at(&world, (4, 5));
-    world.disk.worn.set(true);
-    assert!(resealed(&world, &recovery).is_err());
-    assert_eq!(revocations(&world), HANDLES);
-    world.disk.worn.set(false);
-    index_at(&world, (3, 5));
-    assert_eq!(opens(&world, PASSWORD), Ok(()));
-    assert_eq!(revocations(&world), [HANDLES[0]]);
+    let first = world.disk.copies.borrow().clone();
+    reseal_after_a_lost_counter(&world, &recovery, PASSWORD, OTHER_PASSWORD);
+    let second = world.disk.copies.replace(first);
+    reseal_after_a_lost_counter(&world, &recovery, PASSWORD, PASSWORD);
+    world.disk.copies.replace(second);
+    assert_eq!(start(&mut world.boot(), OTHER_PASSWORD), Err("reseal"));
 }
 
 #[test]
@@ -983,16 +1009,16 @@ fn a_seal_without_its_index_is_made_again_with_the_recovery_code() {
     let mut desk = world.boot();
     assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
     assert!(reseal(&mut desk, &recovery, PASSWORD).is_ok());
-    assert_eq!(revocation(&world), (HANDLES[1], 2));
+    assert_eq!(revocation(&world).0, HANDLES[1]);
 
     let (world, recovery) = ready();
     let mut before = world.disk.header();
     let mut profile = before.tpm_profile().unwrap();
-    (profile.revocation_index, profile.revocation_generation) = (0, 0);
+    (profile.revocation_index, profile.revocation_number) = (0, 0);
     before.set_record(RecordKind::TpmProfile, 0, profile.encode().unwrap());
     let key = world.disk.key();
     world.disk.put(&before, &key);
     assert!(resealed(&world, &recovery).is_ok());
-    assert_eq!(revocation(&world), (HANDLES[0], 1));
+    assert_ne!(revocation(&world).1, 0);
     assert_eq!(start(&mut world.boot(), PASSWORD), Ok(()));
 }

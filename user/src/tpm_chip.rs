@@ -370,6 +370,10 @@ impl<D: Device, S: Machine> Chip for TpmChip<D, S> {
         Self::define_revocation(self, key, auth, index)
     }
 
+    fn revocation_is_taken(&mut self, handle: u32) -> Result<bool, Failure> {
+        Self::revocation_is_taken(self, handle)
+    }
+
     fn remove_revocation(&mut self, handle: u32) -> Result<(), Failure> {
         Self::remove_revocation(self, handle)
     }

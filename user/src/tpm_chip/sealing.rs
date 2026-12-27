@@ -1,5 +1,5 @@
-//! The machine secret sealed to the measured boot, the release index and an
-//! auth value, and its release.
+//! The machine secret sealed to the measured boot, the TPM's two indexes and
+//! an auth value, and its release.
 //!
 //! Attack: `fuzz tpm_responses`, `mutants user/src/tpm_chip/sealing.rs`
 
@@ -79,17 +79,18 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         secret
     }
 
-    /// Seals `secret` to the loader the firmware ran (PCR 4), the Secure Boot
-    /// state (PCR 7), the root key the loader measured (PCR 12), the
-    /// release index (PCR 14 as the loader will measure it, and the index
-    /// itself) and the clear bit that are `required`, PCR 13 as the loader leaves it in the mode the boot
-    /// measured and PCR 15 at its reset value, in the bank
-    /// [`Self::bank`] picks, under a primary with AES-256 when the TPM has
-    /// it, and tells the console which. A boot that left PCR 4 or 12
-    /// unmeasured is refused, since another system could reach the same
-    /// values, and so is a boot with options. The object's auth value is
-    /// `auth`, derived from the disk secret, so the TPM releases it only to
-    /// someone who typed that secret. While a raise moves the index to
+    /// Seals `secret` with the auth value `auth` to the measured `boot` and to
+    /// what is `required` of the TPM's indexes: the loader the firmware ran
+    /// (PCR 4), the Secure Boot state (PCR 7), the root key the loader
+    /// measured (PCR 12), PCR 13 as the loader leaves it in the mode the boot
+    /// measured, the release index (PCR 14 as the loader will measure it, and
+    /// the index itself), PCR 15 at its reset value and the slot's bit of the
+    /// revocation index, clear. It goes under the `proved` primary, in the
+    /// bank [`Self::bank`] picks, and the console is told which. A boot that
+    /// left PCR 4 or 12 unmeasured is refused, since another system could
+    /// reach the same values, and so is a boot with options. The auth value is
+    /// derived from the disk secret, so the TPM releases the object only to
+    /// someone who typed that secret. While a raise moves the release index to
     /// `raised`, the seal opens under the values it holds or the raised ones
     /// (see [`adkos_tpm::ReleasePolicy`]).
     pub(super) fn seal(

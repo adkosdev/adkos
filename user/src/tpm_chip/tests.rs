@@ -2,8 +2,8 @@ use alloc::collections::BTreeSet;
 use core::cell::{Cell, RefCell};
 
 use adkos_secure_boot::{SecureBootKey, certificate_list};
-use adkos_tpm::Requirement;
-use adkos_tpm::revocation::{HANDLES, Index};
+use adkos_tpm::revocation::{Bit, HANDLES, Index};
+use adkos_tpm::{Format, Requirement};
 use adkos_vault::account::{WAIT, WRONG};
 use adkos_vault::header::SECRET;
 
@@ -67,10 +67,14 @@ const ACTIVATE: u32 = 0x147;
 const UNSEAL: u32 = 0x15e;
 const READ_RELEASE: Command = (0x14e, OWNER);
 const TEST_PARMS: u32 = 0x18a;
+const UNDEFINE: u32 = 0x122;
 const PCR_EXTEND: u32 = 0x182;
 /// The first byte of the attributes of an index whose wrong auth values do
 /// not count.
 const NO_DA: u8 = 0x02;
+/// The second byte: who may read the index.
+const OWNER_READ: u8 = 0x02;
+const AUTH_READ: u8 = 0x04;
 
 const MACHINE: [u8; SECRET] = [0x5a; SECRET];
 const PASSWORD: &[u8; SECRET] = &[7; SECRET];
@@ -90,7 +94,7 @@ const LIMIT_TRIES: Command = (0x13a, 0x4000_000a);
 const DISPENSABLE: [Command; 7] = [
     PERSIST_WRITER,
     EVICT_WRITER,
-    (0x122, OWNER),
+    (UNDEFINE, OWNER),
     LIMIT_TRIES,
     (0x169, adkos_tpm::RELEASE),
     (0x173, adkos_tpm::WRITER_HANDLE),
@@ -319,9 +323,45 @@ fn a_new_index_revokes_the_old(
     tpm.remove_revocation(HANDLES[0])?;
     tpm.remove_revocation(HANDLES[0])?;
     world.refused(tpm.release(old, PASSWORD), "locked")?;
+    holds(!tpm.revocation_is_taken(HANDLES[0])? && tpm.revocation_is_taken(HANDLES[1])?)?;
     world.run(&made.index(HANDLES[0]).define(), "define")?;
     world.refused(tpm.release(old, PASSWORD), "locked")?;
+    a_planted_index_locks_the_seal(world, tpm, (made, old))?;
+    world.refused(tpm.ready(&without_index(old)?), "locked")?;
     released(tpm.release(&sealed.blob, PASSWORD))
+}
+
+/// Another system's index at the handle of the one that `sealed` needs, which
+/// the owner hierarchy cannot read, counts as that index gone, so the recovery code can seal the disk again.
+fn a_planted_index_locks_the_seal(
+    world: &World,
+    tpm: &mut impl Chip,
+    (made, sealed): (&Made, &[u8]),
+) -> Outcome {
+    let mut planted = made.index(HANDLES[0]).define();
+    let attributes = planted.len().checked_sub(39).ok_or("no attributes")?;
+    planted[attributes] ^= OWNER_READ | AUTH_READ;
+    tpm.remove_revocation(HANDLES[0])?;
+    world.run(&planted, "define")?;
+    world.refused(tpm.release(sealed, PASSWORD), "locked")?;
+    world.answer(Some((UNDEFINE, FAILED.to_vec())));
+    world.refused(tpm.remove_revocation(HANDLES[0]), "revocation index")
+}
+
+/// `sealed`, of a header that names no revocation index.
+fn without_index(sealed: &[u8]) -> Result<Vec<u8>, Failure> {
+    let blob = adkos_tpm::unpin(sealed).ok_or("corrupt")?;
+    let none = Bit {
+        handle: 0,
+        number: 0,
+    };
+    let format = Format::Release(none);
+    Ok(adkos_tpm::pin(
+        blob.profile,
+        blob.object,
+        blob.pinned,
+        format,
+    ))
 }
 
 /// The Secure Boot key signs to its auth value alone, from the TPM or from

@@ -58,11 +58,11 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         self.random_secret::<SECRET>()
     }
 
-    /// The `machine` secret of the volume with `header` sealed with `auth` to
-    /// a new [revocation index](Self::define_revocation) and to the release index (see
-    /// [TPM hardening](../../../docs/tpm.md#rollback)): the one the `old`
-    /// seal's writer writes, as it stands, when this TPM holds it, or else
-    /// one a [new writer](Self::new_writer) writes.
+    /// The `machine` secret of the volume with `header`, sealed with `auth` to
+    /// a new [revocation index](Self::define_revocation) and to the release
+    /// index (see [TPM hardening](../../../docs/tpm.md#rollback)): the one the
+    /// `old` seal's writer writes, as it stands, when this TPM holds it, or
+    /// else one a [new writer](Self::new_writer) writes.
     pub(super) fn fresh(
         &mut self,
         machine: MachineSecret,
@@ -75,7 +75,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
                 machine,
                 sealed: SealedBlob::default(),
                 writer: None,
-                generation: 0,
+                revocation: 0,
                 mode: Mode::Strict,
             });
         };
@@ -102,7 +102,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             machine,
             sealed,
             writer: Some(writer),
-            generation: revocation.generation,
+            revocation: revocation.number,
             mode: boot.mode,
         })
     }

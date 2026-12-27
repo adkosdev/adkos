@@ -2,7 +2,7 @@
 //! and 3.
 
 use crate::tests::{CALLER_NONCE, WRITER, authenticated_answer, hex, response, test_session};
-use crate::{NV_READ, NV_WRITE, POLICY_SECRET, policy_secret};
+use crate::{MALFORMED, NV_READ, NV_WRITE, POLICY_SECRET, policy_secret};
 
 use super::*;
 
@@ -46,17 +46,9 @@ const PROVE_WRITER: &str = concat!(
 );
 
 #[test]
-fn an_index_is_held_once_written_for_its_writer_and_reference_alone() {
+fn an_index_is_named_by_its_handle_writer_and_reference() {
     let define = "80020000004d0000012a40000001000000094000000900000000000000002e";
     assert_eq!(INDEX.define(), hex(&[define, PUBLIC].concat()));
-    let answer = |public: &[u8]| {
-        let len = u16::try_from(public.len()).unwrap().to_be_bytes();
-        response(0, &[&len[..], public, &[0, 0]].concat())
-    };
-    let mut written = hex(PUBLIC);
-    written[6] |= 0x20;
-    assert_eq!(INDEX.is_held(&answer(&written)), Ok(true));
-    assert_eq!(INDEX.is_held(&answer(&hex(PUBLIC))), Ok(false));
     for other in [
         Index {
             handle: HANDLES[1],
@@ -71,9 +63,8 @@ fn an_index_is_held_once_written_for_its_writer_and_reference_alone() {
             ..INDEX
         },
     ] {
-        assert_eq!(other.is_held(&answer(&written)), Ok(false));
+        assert_ne!(other.name(), INDEX.name());
     }
-    assert_eq!(INDEX.is_held(&response(0x18b, &[])), Err(0x18b));
 }
 
 #[test]
@@ -95,9 +86,21 @@ fn the_next_index_takes_the_other_handle() {
 }
 
 #[test]
-fn a_bit_set_and_an_index_gone_revoke_a_seal() {
-    assert!([0x126, 0x28b, 0x14a].into_iter().all(is_revoked));
-    assert!(![0, 0x9a2, 0x121].into_iter().any(is_revoked));
+fn a_handle_is_free_only_when_the_tpm_says_it_holds_nothing() {
+    assert_eq!(is_taken(&response(0, &hex(PUBLIC))), Ok(true));
+    assert_eq!(is_taken(&response(0x18b, &[])), Ok(false));
+    assert_eq!(is_taken(&response(0x922, &[])), Err(0x922));
+    assert_eq!(is_taken(&[]), Err(MALFORMED));
+}
+
+#[test]
+fn a_bit_set_and_an_index_gone_or_replaced_revoke_a_seal() {
+    assert!(
+        [0x126, 0x28b, 0x14a, 0x148, 0x149, 0x1d5]
+            .into_iter()
+            .all(is_revoked)
+    );
+    assert!(![0, 0x9a2, 0x121, 0x922].into_iter().any(is_revoked));
 }
 
 #[test]

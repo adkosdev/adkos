@@ -153,8 +153,8 @@ struct Seal {
     machine: MachineSecret,
     sealed: SealedBlob,
     writer: Option<Writer>,
-    /// The generation of the revocation index the seal requires.
-    generation: u32,
+    /// The number of the revocation index the seal requires.
+    revocation: u32,
     /// The mode the boot that sealed measured, which the header records.
     mode: Mode,
 }
@@ -618,7 +618,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             .filter(|_| header.lockout_auth(&seal.machine).is_some())
             .map(Vec::from);
         let blob = &seal.sealed.blob;
-        let profile = sealing::profile(blob, seal.generation).and_then(|profile| profile.encode());
+        let profile = sealing::profile(blob, seal.revocation).and_then(|profile| profile.encode());
         let writer = seal.writer.as_ref();
         let mode = (seal.mode != Mode::Strict).then(|| alloc::vec![seal.mode.value()]);
         for (kind, body) in [

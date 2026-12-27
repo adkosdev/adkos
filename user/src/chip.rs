@@ -156,6 +156,8 @@ pub trait Chip: Measured {
         auth: &[u8],
         index: &Index<'_>,
     ) -> Result<(), Failure>;
+    /// Whether an index is at `handle`.
+    fn revocation_is_taken(&mut self, handle: u32) -> Result<bool, Failure>;
     /// Deletes the revocation index at `handle`, if there is one: what was
     /// sealed to it opens no more.
     fn remove_revocation(&mut self, handle: u32) -> Result<(), Failure>;
