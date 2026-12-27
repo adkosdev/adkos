@@ -4,7 +4,7 @@ use std::string::ToString;
 use std::vec;
 use std::vec::Vec;
 
-use super::{Error, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE, rights};
+use super::{DmaOptions, Error, LARGE_DMA, MAX_DMA, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE, rights};
 
 #[test]
 fn errors_are_small_negative_codes_that_decode_back() {
@@ -101,7 +101,7 @@ fn the_queue_layout_is_fixed() {
     assert!(queue::COMPLETIONS + 2 * queue::SLOTS <= u64::try_from(queue::WORDS).unwrap());
 }
 
-fn sized_launch(size: usize, fill: u8) -> Vec<u8> {
+fn sized_options(size: usize, fill: u8) -> Vec<u8> {
     let mut bytes = vec![fill; size];
     if let Some(first) = bytes.get_mut(..8) {
         first.copy_from_slice(&(size as u64).to_le_bytes());
@@ -120,12 +120,12 @@ fn shorter_launch_options_read_their_missing_fields_as_zero() {
     let mut older = full.encode()[..40].to_vec();
     older[..8].copy_from_slice(&40_u64.to_le_bytes());
     assert_eq!(Launch::decode(&older), Ok(full));
-    assert_eq!(Launch::decode(&sized_launch(8, 0)), Ok(Launch::default()));
+    assert_eq!(Launch::decode(&sized_options(8, 0)), Ok(Launch::default()));
 }
 
 #[test]
 fn longer_launch_options_pass_only_with_zero_words_past_the_known_fields() {
-    use super::process::{Launch, MAX_LAUNCH};
+    use super::{MAX_OPTIONS, process::Launch};
     let mut newer = Launch::default().encode().to_vec();
     newer.resize(Launch::SIZE + 8, 0);
     newer[..8].copy_from_slice(&((Launch::SIZE + 8) as u64).to_le_bytes());
@@ -133,42 +133,115 @@ fn longer_launch_options_pass_only_with_zero_words_past_the_known_fields() {
     newer[Launch::SIZE] = 1;
     assert_eq!(Launch::decode(&newer), Err(Error::BadCall));
     assert_eq!(
-        Launch::decode(&sized_launch(MAX_LAUNCH, 0)),
+        Launch::decode(&sized_options(MAX_OPTIONS, 0)),
         Ok(Launch::default())
     );
-    let mut last = sized_launch(MAX_LAUNCH, 0);
-    last[MAX_LAUNCH - 1] = 1;
+    let mut last = sized_options(MAX_OPTIONS, 0);
+    last[MAX_OPTIONS - 1] = 1;
     assert_eq!(Launch::decode(&last), Err(Error::BadCall));
 }
 
 #[test]
 fn launch_option_sizes_past_the_limit_or_not_whole_words_are_refused() {
-    use super::process::{Launch, MAX_LAUNCH};
+    use super::{MAX_OPTIONS, options_size, process::Launch};
     for size in [
         0,
         1,
         7,
         9,
         Launch::SIZE as u64 - 1,
-        MAX_LAUNCH as u64 + 8,
-        MAX_LAUNCH as u64 * 10,
+        MAX_OPTIONS as u64 + 8,
+        MAX_OPTIONS as u64 * 10,
         1 << 32,
         u64::MAX,
     ] {
         assert_eq!(
-            Launch::size(&size.to_le_bytes()),
+            options_size(&size.to_le_bytes()),
             Err(Error::BadCall),
             "{size}"
         );
     }
-    assert_eq!(Launch::size(&[8, 0, 0]), Err(Error::BadAddress));
+    assert_eq!(options_size(&[8, 0, 0]), Err(Error::BadAddress));
     assert_eq!(
-        Launch::decode(&sized_launch(MAX_LAUNCH * 10, 0)),
+        Launch::decode(&sized_options(MAX_OPTIONS * 10, 0)),
         Err(Error::BadCall)
     );
     let mut lying = Launch::default().encode();
     lying[..8].copy_from_slice(&16_u64.to_le_bytes());
     assert_eq!(Launch::decode(&lying), Err(Error::BadCall));
+}
+
+fn dma_options(words: [u64; 4]) -> Result<DmaOptions, Error> {
+    DmaOptions::decode(words.map(u64::to_le_bytes).as_flattened())
+}
+
+#[test]
+fn dma_options_round_trip_and_take_only_the_sizes_there_are() {
+    for bytes in [1, 4096, 4097, MAX_DMA, LARGE_DMA] {
+        let asked = DmaOptions {
+            bytes,
+            address_bits: 32,
+            subdomain: 0,
+        };
+        assert_eq!(dma_options(asked.words()), Ok(asked));
+    }
+    for bytes in [
+        0,
+        MAX_DMA + 1,
+        MAX_DMA * 10,
+        LARGE_DMA - 1,
+        LARGE_DMA + 1,
+        LARGE_DMA * 10,
+        u64::MAX,
+    ] {
+        assert_eq!(
+            dma_options([32, bytes, 0, 0]),
+            Err(Error::BadCall),
+            "{bytes}"
+        );
+    }
+}
+
+#[test]
+fn dma_options_say_the_last_address_a_device_reaches() {
+    for (bits, last) in [
+        (0, u64::MAX),
+        (1, 1),
+        (12, 0xfff),
+        (32, 0xffff_ffff),
+        (63, u64::MAX / 2),
+        (64, u64::MAX),
+    ] {
+        let asked = dma_options([32, 1, bits, 0]).unwrap();
+        assert_eq!(asked.last_address(), last, "{bits} bits");
+    }
+    for bits in [65, 128, u64::MAX] {
+        assert_eq!(dma_options([32, 1, bits, 0]), Err(Error::BadCall), "{bits}");
+    }
+}
+
+#[test]
+fn dma_options_name_no_subdomain_yet_and_zero_anything_newer() {
+    for subdomain in [1, 1 << 20, u64::MAX] {
+        assert_eq!(dma_options([32, 1, 0, subdomain]), Err(Error::BadCall));
+    }
+    let mut newer = sized_options(40, 0);
+    newer[8] = 1;
+    assert!(DmaOptions::decode(&newer).is_ok());
+    newer[32] = 1;
+    assert_eq!(DmaOptions::decode(&newer), Err(Error::BadCall));
+    let mut older = sized_options(16, 0);
+    older[8] = 1;
+    let least = DmaOptions {
+        bytes: 1,
+        ..DmaOptions::default()
+    };
+    assert_eq!(DmaOptions::decode(&older), Ok(least));
+    assert_eq!(
+        DmaOptions::decode(&sized_options(8, 0)),
+        Err(Error::BadCall)
+    );
+    assert_eq!(dma_options([16, 1, 0, 0]), Err(Error::BadCall));
 }
 
 #[test]

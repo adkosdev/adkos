@@ -11,7 +11,7 @@ use adkos_disk::nvme::{
 };
 use adkos_user::protocol::patience;
 use adkos_user::{
-    Dma, Error, Patience, Registers, barrier,
+    Dma, Error, Patience, Registers,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
     blocked_dma,
     driver::{self, Failure, Step},
@@ -246,13 +246,15 @@ impl Controller {
         if !self.memory.write(slot, command) {
             return Err(Error::BadAddress);
         }
+        self.memory.hand_over(slot..slot + COMMAND)?;
+        self.memory.hand_over(DATA..DATA + PAGE)?;
         queue.tail = (queue.tail + 1) % depth;
-        barrier();
         let doorbell = DOORBELLS + 2 * usize::from(queue.id) * stride;
         self.registers.write(doorbell, u32::from(queue.tail));
         let mut patience = Patience::new(wait);
         loop {
             let entry = queue.completions + usize::from(queue.head.index) * COMPLETION;
+            self.memory.take_back(entry..entry + COMPLETION)?;
             let word = self.memory.word(entry + 12).ok_or(Error::BadAddress)?;
             let completion = Completion::read(word, queue.head.phase, self.next);
             if completion == Completion::Pending {
@@ -262,7 +264,7 @@ impl Controller {
                 pause(self.line, PAUSE);
                 continue;
             }
-            barrier();
+            self.memory.take_back(DATA..DATA + PAGE)?;
             queue.head.advance(depth);
             self.registers
                 .write(doorbell + stride, u32::from(queue.head.index));
@@ -384,6 +386,7 @@ impl driver::StrayDma for Stray {
         if !self.memory.write(0, &command) {
             return Err(Error::BadAddress);
         }
+        self.memory.hand_over(0..COMMAND)?;
         self.registers.write(ADMIN_DEPTHS, 1 << 16 | 1);
         for (offset, address) in [
             (ADMIN_SUBMISSIONS, self.submissions),
@@ -398,7 +401,6 @@ impl driver::StrayDma for Stray {
     }
 
     fn stray(&mut self) {
-        barrier();
         self.registers.write(DOORBELLS, 1);
     }
 

@@ -176,7 +176,7 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         };
         let started = self.call(&start)?;
         let handle = adkos_tpm::handle(&started).map_err(|_| "refused")?;
-        let Ok((_, theirs)) = adkos_tpm::started(&started) else {
+        let Ok((_, theirs)) = adkos_tpm::started(&started, hash) else {
             self.device.flush(handle);
             return Err("refused");
         };

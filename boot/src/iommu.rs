@@ -286,7 +286,9 @@ impl Hardware for Unit<'_> {
     }
 
     fn allocate(&mut self) -> Option<u64> {
-        self.pages(1)
+        let page = self.pages(1)?;
+        self.flush(page);
+        Some(page)
     }
 
     fn allocate_run(&mut self, pages: u32) -> Option<u64> {

@@ -45,6 +45,7 @@ fn file() -> Inode {
         next: 6,
         guest_attributes: (1200, 4097),
         extent_tree: 0,
+        tree_owner: Owner::default(),
         extents: [Some(extent(0, 2000, 7)), Some(extent(7, 3000, 9))],
         key: core::array::from_fn(|at| {
             if (2..8).contains(&at) {
@@ -88,11 +89,28 @@ fn the_bytes_are_where_the_document_says() {
     assert_eq!(decode(&raw), Ok(file()));
     let tree = Inode {
         extent_tree: 5000,
+        tree_owner: Owner {
+            inode: 7,
+            generation: 8,
+        },
         extents: [None; 2],
         ..file()
     };
-    assert_eq!(number(&stored(&tree), 72), 5000);
-    assert_eq!(decode(&stored(&tree)), Ok(tree));
+    let raw = stored(&tree);
+    assert_eq!(
+        [72, 232, 240, 248].map(|at| number(&raw, at)),
+        [5000, 7, 8, 0]
+    );
+    assert_eq!(decode(&raw), Ok(tree));
+    for at in [232, 240] {
+        assert_eq!(decode(&with(&raw, at, &[0])), Err(Refused::Corrupt));
+        assert_eq!(
+            decode(&with(&with(&raw, 16, &[0]), at, &[0])),
+            Err(Refused::Corrupt)
+        );
+        let owned = with(&stored(&file()), at, &[1]);
+        assert_eq!(decode(&owned), Err(Refused::Corrupt));
+    }
 }
 
 fn number(raw: &[u8], at: usize) -> u64 {
@@ -173,7 +191,7 @@ fn a_file_without_a_key_has_zeros_for_it() {
 #[test]
 fn reserved_bytes_are_refused_or_left_as_they_were() {
     let raw = stored(&file());
-    for at in [1, 3, 4, 7, 68, 71, 232, 255] {
+    for at in [1, 3, 4, 7, 68, 71, 248, 255] {
         let changed = with(&raw, at, &[0x80]);
         assert_eq!(decode(&changed), Err(Refused::Corrupt), "{at}");
         assert_eq!(Inode::decode(&changed, space(), COMPAT), Ok(file()));

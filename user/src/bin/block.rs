@@ -103,10 +103,13 @@ impl Disk {
         if !ready {
             return Err(Error::BadAddress);
         }
+        let whole = 0..self.buffer.len();
+        self.buffer.hand_over(whole.clone())?;
         self.queue.offer(&mut self.device, 0)?;
         let mut patience = Patience::new(if kind == FLUSH { FLUSH_LIMIT } else { LIMIT });
         loop {
             if self.queue.take().is_some() {
+                self.buffer.take_back(whole)?;
                 if self.buffer.read::<1>(RESULT) != Some([0]) {
                     return Err(Error::BadAddress);
                 }
@@ -163,6 +166,7 @@ impl driver::StrayDma for Stray {
         if !ready {
             return Err(Error::BadAddress);
         }
+        self.buffer.hand_over(0..self.buffer.len())?;
         self.device.ready();
         self.queue = Some(queue);
         Ok(())

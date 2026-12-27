@@ -7,11 +7,9 @@ encrypted volume: its header, cipher suite, key slots and what it keeps for
 the TPM. [The file system](volume/adkfs.md) fixes the `adkfs` blocks inside it
 and their journal.
 
-The [header](#the-header) and its slots are built and every new disk has
-them, as [boot](boot/encrypted-users.md#encrypted-users-and-the-tpm)
-describes; the file system inside is still today's format 6
-([boot](boot/services.md#file-system)), whose data and tag keys are not the
-ones below yet. What is still to build, and what each part leaves open until
+The [header](#the-header), its slots and the file system are built, and every
+new disk has them, as [boot](boot/encrypted-users.md#encrypted-users-and-the-tpm)
+describes. What is still to build, and what each part leaves open until
 then, is in [Known debt](debt.md#known-debt). One change of format brings everything
 below, so no volume is converted twice. A byte layout here is normative for
 the code that builds it, and is frozen only once that code exists, has been
@@ -29,9 +27,9 @@ real machines.
   `adkfs` may have given it a meaning.
 - `‖` joins byte strings. Every field joined into a key derivation has a fixed
   length, except a label, which ends in a NUL.
-- An older format is refused with a clear message, never read half-way.
-  Volumes of format 6 hold no real data when this format ships, so it is
-  one of the exceptions of
+- An older format is refused, never read half-way. `adkfs` 6 cannot be told
+  from a damaged volume, since the keys of its tags were others. Its volumes
+  held no real data when this format shipped, so it is one of the exceptions of
   [names and versions](naming.md#on-disk-and-signed-formats) to reading the
   previous format.
 
@@ -356,9 +354,9 @@ release with the same values works as before. So a raise that fails on
 every boot, as a device on the TPM's bus can force, no longer lets the release
 before the update open accounts, as long as that release knows this record.
 The older release checks this itself, and whoever holds the volume key can
-rewrite it, as a copy of the header from before the update put back on the
-disk can lower it (the superblock does not record the lowest header
-generation yet), so the guarantee is the TPM's index once it has risen.
+rewrite it, so the guarantee is the TPM's index once it has risen. A copy of
+the header from before the update put back alone does not lower it, since the
+superblock records the lowest header generation.
 
 ## Revoking a slot
 
@@ -374,13 +372,14 @@ slots of a header have the same bit; a header where they do is refused.
 - The index is written only through `PolicySecret` with the machine's Secure
   Boot key, as the release index is ([TPM hardening](tpm.md)). `users` writes
   it once when it defines it, with no bit set, since `PolicyNV` fails on an
-  index never written.
+  index never written. Each proof of that key holds for one write alone and
+  lapses as those of the release index do.
 - The policy's `policyRef` is HKDF-SHA512 of the volume id, no salt, with info
   `adkos-crypt5 revocation ‖ generation (u32)`, cut to 32 bytes, which every
   TPM takes, so each generation's index has a name of its own. An index that
   `users` defines always takes a generation above the header's, also when it
-  finds the index missing, so an index someone deleted never comes back with
-  its bits clear.
+  finds the index missing or never written, as one that someone deleted and
+  defined again is, so it never comes back with its bits clear.
 - An index holds 64 bits. When they run out, `users` defines the next
   generation at the other of two handles, `0x0180ad02` and `0x0180ad03`,
   seals every remaining slot to it with bits from 0, and deletes the old one
@@ -416,7 +415,7 @@ slots of a header have the same bit; a header where they do is refused.
 
 ## An older disk
 
-The superblock keeps the boot counter's epoch, as format 6 does
+The superblock keeps the boot counter's epoch
 ([boot](boot/drivers.md#pci-and-disks)), so a whole disk copied back from an
 earlier boot is refused. A counter below the epoch, more than the step a power
 loss explains, means that the TPM's own state was put back, and is refused and

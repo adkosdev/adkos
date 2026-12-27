@@ -9,6 +9,7 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
+use adkos_iommu::bus::reaches;
 use adkos_kernel::process::{
     CONFIG_BYTES, CallQueue, Error, GrantedPort, Image, Outcome, Pci, Stats, UserAccess,
     answer_alone,
@@ -115,37 +116,50 @@ impl UserAccess for Access<'_> {
 
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
         crate::screen::release(physical, size, Arch::unmap_page);
-        self.map_physical(physical, size, (false, Caching::WriteCombining))
+        self.map_physical(physical, size, Caching::WriteCombining)
     }
 
     fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64> {
-        self.map_physical(physical, size, (false, Caching::Uncached))
+        self.map_physical(physical, size, Caching::Uncached)
     }
 
-    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool> {
-        let physical = u32::try_from(pages)
-            .ok()
-            .and_then(|pages| crate::allocate_contiguous(pages, Use::Program))
-            .ok_or(false)?;
-        let Some(address) = self.map_physical(
-            physical,
-            pages.saturating_mul(PAGE),
-            (true, Caching::WriteBack),
-        ) else {
-            for page in 0..pages {
-                crate::free_frame(physical.saturating_add(page.saturating_mul(PAGE)));
-            }
+    fn map_memory(
+        &mut self,
+        pages: u64,
+        last: u64,
+        device: Option<Pci>,
+    ) -> Result<(u64, u64), bool> {
+        let confined = device.is_some_and(|pci| !crate::iommu::unconfined(&pci));
+        let reached = |first: Option<u64>| first.is_some_and(|first| reaches(first, pages, last));
+        let next = device.and_then(|pci| crate::iommu::next_address(&pci, pages));
+        if confined && !reached(next) {
+            return Err(false);
+        }
+        let frames = dma_frames(pages, confined).ok_or(false)?;
+        if !confined && !reached(frames.first().copied()) {
+            frames.into_iter().for_each(crate::free_frame);
+            return Err(false);
+        }
+        let align = if pages == LARGE / PAGE { LARGE } else { PAGE };
+        let mapped = (0..8)
+            .filter_map(|_| random_page(CODE_START))
+            .map(|start| start.next_multiple_of(align))
+            .find(|&address| {
+                self.space
+                    .map_owned(address, &frames, crate::allocate_table)
+            });
+        let Some(address) = mapped else {
+            frames.into_iter().for_each(crate::free_frame);
             return Err(false);
         };
+        let mut bus = frames.first().copied().ok_or(false)?;
         if let Some(pci) = device {
-            if !crate::iommu::map(&pci, physical, pages) {
-                return Err(true);
-            }
+            bus = crate::iommu::map(&pci, &frames, confined).ok_or(true)?;
             if crate::iommu::allows_dma(&pci) {
                 bus_master(&pci, true);
             }
         }
-        Ok((address, physical))
+        Ok((address, bus))
     }
 
     fn map_heap(&mut self, pages: u64, place: Option<u64>) -> Option<u64> {
@@ -243,15 +257,8 @@ impl UserAccess for Access<'_> {
     }
 
     fn share(&mut self, pages: u64) -> Option<Vec<u64>> {
-        let mut frames = Vec::with_capacity(usize::try_from(pages).ok()?);
-        for _ in 0..pages {
-            let Some(frame) = crate::allocate_frame() else {
-                frames.into_iter().for_each(crate::free_frame);
-                return None;
-            };
-            arch::clear_frame(frame);
-            frames.push(frame);
-        }
+        let frames = scattered(pages)?;
+        frames.iter().copied().for_each(arch::clear_frame);
         Some(frames)
     }
 
@@ -314,12 +321,12 @@ impl UserAccess for Access<'_> {
 }
 
 impl Access<'_> {
-    fn map_physical(&mut self, physical: u64, size: u64, kind: (bool, Caching)) -> Option<u64> {
+    fn map_physical(&mut self, physical: u64, size: u64, caching: Caching) -> Option<u64> {
         (0..8)
             .filter_map(|_| random_page(CODE_START))
             .find(|&address| {
                 self.space
-                    .map_physical(address, physical, size, kind, crate::allocate_table)
+                    .map_physical(address, physical, size, caching, crate::allocate_table)
             })
     }
 }
@@ -330,6 +337,46 @@ struct Session<'a> {
     device: Option<Pci>,
     queue: CallQueue,
     outcome: Option<UserOutcome>,
+}
+
+/// `pages` frames from anywhere, not cleared, or none.
+fn scattered(pages: u64) -> Option<Vec<u64>> {
+    let mut frames = Vec::with_capacity(usize::try_from(pages).ok()?);
+    for _ in 0..pages {
+        let Some(frame) = crate::allocate_frame() else {
+            frames.into_iter().for_each(crate::free_frame);
+            return None;
+        };
+        frames.push(frame);
+    }
+    Some(frames)
+}
+
+/// The frames of a DMA buffer, not cleared. For a device `confined` to the
+/// addresses its domain translates, which put them in a row, they lie
+/// anywhere, and a debug build turns them around, so that no driver works
+/// only because they lay in a row in memory. Any other device needs them so.
+/// Those of a large page are one, if one is free. In a row, they cross no
+/// multiple of their size rounded up to a power of two, as the addresses of a
+/// domain do not either.
+fn dma_frames(pages: u64, confined: bool) -> Option<Vec<u64>> {
+    let run = if pages == LARGE / PAGE {
+        crate::allocate_large()
+    } else if confined {
+        None
+    } else {
+        crate::allocate_contiguous(u32::try_from(pages).ok()?, Use::Program)
+    };
+    if run.is_none() && confined {
+        let mut frames = scattered(pages)?;
+        if cfg!(debug_assertions) {
+            frames.reverse();
+        }
+        return Some(frames);
+    }
+    let first = run?;
+    let frame = |page: u64| first.saturating_add(page.saturating_mul(PAGE));
+    Some((0..pages).map(frame).collect())
 }
 
 /// A random page of the region from `start`, or `None` without randomness.
@@ -542,13 +589,7 @@ pub fn check_page_tables() -> bool {
         space.map_shared(TOP, &[frame], true, crate::allocate_table)
             && space.write(TOP, &[0])
             && space.release_shared(TOP, 1, crate::free_frame)
-            && space.map_physical(
-                TOP,
-                frame,
-                PAGE,
-                (false, Caching::Uncached),
-                crate::allocate_table,
-            )
+            && space.map_physical(TOP, frame, PAGE, Caching::Uncached, crate::allocate_table)
             && !space.write(TOP, &[0])
             && space.release_shared(TOP, 1, crate::free_frame)
             && space.map_shared(TOP, &[frame], true, crate::allocate_table)

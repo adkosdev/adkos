@@ -13,5 +13,8 @@ adkos-net.workspace = true
 adkos-protocols.workspace = true
 adkos-wire.workspace = true
 
+[dev-dependencies]
+adkos-crypto.workspace = true
+
 [lints]
 workspace = true

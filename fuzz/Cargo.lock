@@ -67,7 +67,6 @@ version = "0.1.0"
 dependencies = [
  "adkos-bytes",
  "adkos-crypto",
- "crc32fast",
 ]
 
 [[package]]
@@ -226,6 +225,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-bytes",
  "adkos-crypto",
+ "adkos-fs",
 ]
 
 [[package]]

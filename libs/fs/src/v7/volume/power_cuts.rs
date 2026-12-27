@@ -12,7 +12,7 @@ use std::vec::Vec;
 use proptest::prelude::*;
 
 use super::super::groups::GROUP;
-use super::tests::{Disk, create, filled, identity, keys};
+use super::tests::{Disk, NEW, content, create, filled, identity, keys, mounted};
 use super::*;
 
 const BLOCKS: u64 = 2 * GROUP;
@@ -81,10 +81,6 @@ fn read(volume: &mut Volume<&mut Disk>) -> State {
     (places, volume.superblock().unwrap().epoch)
 }
 
-fn mounted(disk: &mut Disk) -> Volume<&mut Disk> {
-    Volume::mount(disk, keys(), identity(BLOCKS)).ok().unwrap()
-}
-
 /// A disk whose power goes after `left` operations.
 #[derive(Debug, Clone, Copy)]
 struct Cut {
@@ -116,7 +112,7 @@ fn power_back(disk: &mut Disk) {
 /// Commits each of `commits` until the power goes, and checks what is left
 /// after it, and again after it goes during the change that repairs it.
 fn check(disk: &mut Disk, commits: &[Vec<Change>], first: Cut, second: Cut) {
-    let mut volume = mounted(disk);
+    let mut volume = mounted(disk, BLOCKS);
     let mut state = read(&mut volume);
     let mut under_way = state;
     first.set(volume.device);
@@ -133,18 +129,18 @@ fn check(disk: &mut Disk, commits: &[Vec<Change>], first: Cut, second: Cut) {
     drop(volume);
     power_back(disk);
 
-    let found = read(&mut mounted(&mut disk.clone()));
+    let found = read(&mut mounted(&mut disk.clone(), BLOCKS));
     assert!(
         found == state || found == under_way,
         "{found:?} {state:?} {under_way:?}"
     );
-    let mut volume = mounted(disk);
+    let mut volume = mounted(disk, BLOCKS);
     assert_eq!(read(&mut volume), found);
     second.set(volume.device);
     let _refused = volume.commit();
     drop(volume);
     power_back(disk);
-    let mut volume = mounted(disk);
+    let mut volume = mounted(disk, BLOCKS);
     assert_eq!(read(&mut volume), found);
     volume.put(PLACES[0], &[9; BLOCK]).unwrap();
     volume.commit().unwrap();
@@ -176,7 +172,7 @@ proptest! {
         ),
     ) {
         let mut disk = new_disk();
-        let mut volume = mounted(&mut disk);
+        let mut volume = mounted(&mut disk, BLOCKS);
         let mut state = read(&mut volume);
         for (changes, left) in commits {
             volume.device.left = left;
@@ -191,8 +187,40 @@ proptest! {
         }
         drop(volume);
         disk.settle();
-        prop_assert_eq!(read(&mut mounted(&mut disk)), state);
+        prop_assert_eq!(read(&mut mounted(&mut disk, BLOCKS)), state);
     }
+}
+
+/// Every operation of making a volume on an empty disk.
+#[test]
+fn a_power_cut_while_making_a_volume_leaves_none_or_an_empty_one() {
+    let empty = read(&mut mounted(&mut new_disk(), BLOCKS));
+    let mut refused = false;
+    let mut made = false;
+    for left in 0..20 {
+        for lands in [0, u64::MAX, 0x5555_5555_5555_5555, 1, 2, 4, 8, !1, !2, !4] {
+            for torn in [0, 512, 4095] {
+                let mut disk = Disk::default();
+                Cut { left, lands, torn }.set(&mut disk);
+                let _cut = Volume::create(&mut disk, keys(), identity(BLOCKS), &NEW).is_ok();
+                power_back(&mut disk);
+                match Volume::mount(&mut disk, keys(), identity(BLOCKS)) {
+                    Ok(mut volume) => {
+                        assert_eq!(read(&mut volume), empty);
+                        let inodes = volume.space.journal().blocks().end;
+                        assert_eq!(content(&mut volume, inodes), Ok(*new_inodes(NEW.created)));
+                        made = true;
+                    }
+                    Err(error) => {
+                        assert_eq!(error, CORRUPT);
+                        refused = true;
+                    }
+                }
+                assert_eq!(read(&mut create(&mut disk, BLOCKS)), empty);
+            }
+        }
+    }
+    assert!(refused && made);
 }
 
 /// Every operation of one commit, with the writes since the last flush landing

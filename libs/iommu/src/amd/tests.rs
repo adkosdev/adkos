@@ -9,6 +9,8 @@ use super::*;
 
 mod limits;
 
+/// Bits 11:9 of a page entry, 0 for a page.
+const NEXT_LEVEL: u64 = 7 << 9;
 const VALID: u64 = 1;
 const TRANSLATED: u64 = 1 << 1;
 const READ_WRITE: u64 = 3 << 61;
@@ -32,6 +34,7 @@ struct Fake {
     commands: Vec<u64>,
     head: u64,
     freed: usize,
+    flushed: Vec<u64>,
     stuck: bool,
     /// Status bits of the rings the unit never lets go of.
     busy: u64,
@@ -56,6 +59,7 @@ impl Fake {
             commands: Vec::new(),
             head: 0,
             freed: 0,
+            flushed: Vec::new(),
             stuck: false,
             busy: 0,
             blocked_interrupts: false,
@@ -106,6 +110,11 @@ impl Fake {
                 return None;
             }
             frame = entry & ADDRESS;
+            if level > 0 && entry & NEXT_LEVEL == 0 {
+                let inside = ADDRESS & !(u64::MAX << shift);
+                assert_eq!((level, frame & inside), (1, 0));
+                return Some(frame | address & inside);
+            }
         }
         Some(frame)
     }
@@ -185,6 +194,7 @@ impl Hardware for Fake {
     }
 
     fn flush(&mut self, frame: u64) {
+        self.flushed.push(frame);
         let table = self.registers.get(&DEVICE_TABLE).copied().unwrap_or(0) & ADDRESS;
         self.blocked_interrupts |=
             frame == table && self.table(frame)[device::INTERRUPTS] == INTERRUPTS_CHECKED;
@@ -203,6 +213,117 @@ fn device_word(fake: &mut Fake, iommu: &AmdIommu, source: u16, word: usize) -> u
         .saturating_add(u64::from(source).saturating_mul(32));
     let index = ((address & 0xfff) / 8) as usize;
     fake.table(address & !0xfff)[index.saturating_add(word)]
+}
+
+#[test]
+fn each_table_written_is_flushed_once_even_when_a_mapping_stops_midway() {
+    const AT: u64 = 0x40_0000;
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let around = [0x5000, 0x6000, 0x7000, 0x8000];
+    iommu
+        .map_frames(&mut fake, 0x0018, AT - 2 * PAGE, &around)
+        .unwrap();
+    fake.flushed.clear();
+    iommu
+        .map_frames(&mut fake, 0x0018, AT - 2 * PAGE, &around)
+        .unwrap();
+    let [first, second, ring] = fake.flushed[..] else {
+        panic!("{:x?}", fake.flushed);
+    };
+    assert_ne!(first, second);
+    assert_eq!(ring, fake.registers[&COMMAND_BUFFER] & ADDRESS);
+
+    let large: Vec<u64> = (0x60_0000..).step_by(0x1000).take(512).collect();
+    iommu.map_frames(&mut fake, 0x0018, 2 * AT, &large).unwrap();
+    iommu
+        .map_frames(&mut fake, 0x0018, 2 * AT - PAGE, &[0x5000])
+        .unwrap();
+    fake.flushed.clear();
+    fake.commands.clear();
+    let stopped = iommu.map_frames(&mut fake, 0x0018, 2 * AT - PAGE, &[0x7000, 0x8000]);
+    assert_eq!(stopped, Err(Error::Unsupported));
+    assert_eq!((fake.flushed.len(), fake.commands.len()), (2, 2));
+    assert_eq!(fake.flushed[1], ring);
+
+    fake.flushed.clear();
+    iommu
+        .map_frames(&mut fake, 0x0018, 4 * AT, &[0x5000])
+        .unwrap();
+    assert_eq!(fake.flushed.len(), 3);
+
+    fake.stuck = true;
+    let untold = iommu.map_frames(&mut fake, 0x0018, 4 * AT, &[0x7000]);
+    assert_eq!(untold, Err(Error::Timeout));
+}
+
+#[test]
+fn a_whole_large_page_takes_one_entry() {
+    const AT: u64 = 0x4000_0000;
+    const FROM: u64 = 0x60_0000;
+    let row = |first: u64| -> Vec<u64> { (first..).step_by(0x1000).take(512).collect() };
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let tables = fake.tables.len();
+    iommu.map_frames(&mut fake, 0x0018, AT, &row(FROM)).unwrap();
+    assert_eq!(fake.tables.len(), tables + 2);
+    for offset in [0, PAGE, 511 * PAGE] {
+        assert_eq!(fake.translate(0x0018, AT + offset), Some(FROM + offset));
+    }
+    for beside in [AT - PAGE, AT + 512 * PAGE] {
+        assert_eq!(fake.translate(0x0018, beside), None);
+    }
+    let inside = iommu.map_frames(&mut fake, 0x0018, AT + PAGE, &[0x5000]);
+    assert_eq!(inside, Err(Error::Unsupported));
+
+    let small = AT + 512 * PAGE;
+    iommu
+        .map_frames(&mut fake, 0x0018, small, &[0x5000])
+        .unwrap();
+    assert_eq!(fake.translate(0x0018, small), Some(0x5000));
+    let over = iommu.map_frames(&mut fake, 0x0018, small, &row(FROM));
+    assert_eq!(over, Err(Error::Unsupported));
+
+    let freed = fake.freed;
+    iommu.clear(&mut fake, 0x0018).unwrap();
+    assert_eq!(fake.freed, freed + 4);
+    assert_eq!(fake.translate(0x0018, AT), None);
+}
+
+#[test]
+fn scattered_frames_are_mapped_in_a_row_with_one_invalidation() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    fake.commands.clear();
+    let frames = [0x9000, 0x5000, 0x7000];
+    iommu
+        .map_frames(&mut fake, 0x0018, 0x10_0000, &frames)
+        .unwrap();
+    assert_eq!(fake.commands, [3, 1]);
+    for (at, frame) in (0x10_0000..).step_by(0x1000).zip(frames) {
+        assert_eq!(fake.translate(0x0018, at), Some(frame));
+    }
+    assert_eq!(fake.translate(0x0018, 0x10_3000), None);
+    for wrong in [[0x5000, 0x5001], [0x5000, crate::PHYSICAL_END]] {
+        let refused = iommu.map_frames(&mut fake, 0x0018, 0x20_0000, &wrong);
+        assert_eq!(refused, Err(Error::Unsupported));
+        assert_eq!(fake.translate(0x0018, 0x20_0000), None);
+    }
+    let end = LIMIT;
+    for wrong in [0x2_0800, end - 0x1000, u64::MAX - 0xfff] {
+        let refused = iommu.map_frames(&mut fake, 0x0018, wrong, &[0x5000, 0x6000]);
+        assert_eq!(refused, Err(Error::Unsupported), "{wrong:#x}");
+    }
+    iommu
+        .map_frames(&mut fake, 0x0018, end - 0x2000, &[0x5000, 0x6000])
+        .unwrap();
+    assert_eq!(fake.translate(0x0018, end - 0x1000), Some(0x6000));
 }
 
 #[test]
@@ -609,6 +730,7 @@ fn only_whole_frames_a_page_entry_can_name_are_mapped() {
         (0x5000, 0x9200, 1),
         (0x5100, 0x9000, 1),
         (0x5000, (1 << 52) - 0x1000, 2),
+        (0, 0, 1 << 52),
     ] {
         assert_eq!(
             iommu.map(&mut fake, 0x0018, address, physical, pages),

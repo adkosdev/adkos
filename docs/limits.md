@@ -61,11 +61,14 @@ counts in [Known debt](debt.md#known-debt).
 | The share of its launcher's pages left, and of the free memory, that a program launched without a quota gets: one in this many | `kernel/src/process.rs::LAUNCH_SHARE` | `kernel/src/process/tests/launch_limits.rs::a_launcher_in_a_loop_takes_no_more_than_its_share`, `kernel/src/process/tests/launch_limits.rs::a_launch_without_a_quota_leaves_a_small_launcher_most_of_its_pages`, `kernel/src/process/tests/launch_limits.rs::quotas_one_over_ten_times_over_or_of_u64_max_are_refused`, `kernel/src/process/tests/launch_limits.rs::children_relaunched_ten_times_the_program_quota_leave_the_launcher_whole`, `kernel/src/process/tests/launch_limits.rs::extreme_a_million_launches_take_no_more_than_the_share`, `kernel/src/process/tests/launch_limits.rs::extreme_a_million_children_relaunched_leave_the_launcher_whole` |
 | Handles one process holds, whatever its quota | `kernel/src/process/handles.rs::MAX_HANDLES` | `kernel/src/process/handles.rs::a_quota_past_max_handles_gives_max_handles` |
 | Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | Not tested yet |
-| Bytes of `Launch` options a caller passes, its size word included | `libs/abi/src/lib.rs::MAX_LAUNCH` | `libs/abi/src/tests.rs::launch_option_sizes_past_the_limit_or_not_whole_words_are_refused`, `kernel/src/process/tests.rs::launch_options_carry_their_size_and_zero_anything_newer` |
+| Bytes of options a caller passes by pointer (`Launch`, `DmaOptions`), their size word included | `libs/abi/src/lib.rs::MAX_OPTIONS` | `libs/abi/src/tests.rs::launch_option_sizes_past_the_limit_or_not_whole_words_are_refused`, `kernel/src/process/tests.rs::launch_options_carry_their_size_and_zero_anything_newer` |
 | Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
 | Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | `kernel/src/process/tests/quotas.rs::shared_memory_over_the_largest_is_refused_whatever_the_free_memory` |
 | Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | `kernel/src/process/tests/quotas.rs::ten_times_the_mappings_leave_the_limit_and_one_unmapped_makes_room`, `kernel/src/process/tests/quotas.rs::extreme_a_million_mappings_never_pass_the_limit` |
 | Pages of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA_PAGES` | `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused` |
+| Bytes of one DMA buffer asked with `DmaOptions` | `libs/abi/src/lib.rs::MAX_DMA` | `libs/abi/src/tests.rs::dma_options_round_trip_and_take_only_the_sizes_there_are`, `kernel/src/process/tests/quotas.rs::dma_options_refused_charge_nothing` |
+| Bytes of one large DMA buffer asked with `DmaOptions`, the one size past that | `libs/abi/src/lib.rs::LARGE_DMA` | `libs/abi/src/tests.rs::dma_options_round_trip_and_take_only_the_sizes_there_are`, `kernel/src/process/tests/quotas.rs::dma_options_refused_charge_nothing` |
+| Pages of one large DMA buffer, the one size past that | `libs/abi/src/lib.rs::LARGE_DMA_PAGES` | `kernel/src/process/tests/quotas.rs::dma_buffers_over_the_largest_are_refused` |
 | Bytes of a program image a launch accepts | `libs/abi/src/lib.rs::MAX_IMAGE` | `kernel/src/process/tests/launch_limits.rs::a_signed_image_of_max_image_bytes_launches`, `kernel/src/process/tests/launch_limits.rs::a_signed_image_one_byte_over_max_image_is_refused_unread`, `kernel/src/process/tests/launch_limits.rs::images_ten_times_max_image_and_of_u64_max_bytes_are_refused_unread` |
 | Bytes of a signed program: the image and its signature | `kernel/src/process/launch.rs::MAX_SIGNED_IMAGE` | `kernel/src/process/tests/launch_limits.rs::a_signed_image_of_max_image_bytes_launches`, `kernel/src/process/tests/launch_limits.rs::signed_images_past_max_signed_image_are_refused_unread`, `kernel/src/process/tests/launch_limits.rs::images_ten_times_max_image_and_of_u64_max_bytes_are_refused_unread` |
 | Program headers of one ELF image | `libs/elf/src/lib.rs::MAX_PROGRAM_HEADERS` | Not tested yet |
@@ -133,21 +136,17 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Bytes of a file name | `libs/fs/src/lib.rs::MAX_NAME` | `libs/fs/src/limits.rs::names_stop_cleanly_at_max_name` |
-| Blocks of a volume | `libs/fs/src/lib.rs::MAX_BLOCKS` | `libs/fs/src/limits.rs::a_volume_past_max_blocks_is_refused_before_anything_is_written`, `libs/fs/src/limits.rs::a_superblock_claiming_max_blocks_or_more_mounts_only_with_its_bounds` |
-| Bytes of a file | `libs/fs/src/lib.rs::MAX_FILE` | `libs/fs/src/limits.rs::files_stop_cleanly_at_max_file` |
-| Blocks in one journal transaction | `libs/fs/src/lib.rs::MAX_TRANSACTION` | `libs/fs/src/limits.rs::a_write_of_ten_transactions_is_split_and_survives_a_remount`, `libs/fs/src/limits.rs::a_journal_descriptor_past_max_transaction_is_never_replayed` |
-| Blocks of the journal | `libs/fs/src/lib.rs::MAX_JOURNAL` | `libs/fs/src/limits.rs::the_journal_never_passes_max_journal` |
-| Blocks of a format 7 volume | `libs/fs/src/v7/groups.rs::MAX_BLOCKS` | `libs/fs/src/v7/groups/tests.rs::extreme_a_volume_past_max_blocks_is_cut_to_it` |
-| Levels of a format 7 tag tree | `libs/fs/src/v7/groups.rs::MAX_LEVELS` | `libs/fs/src/v7/groups/tests.rs::extreme_a_tree_never_passes_max_levels` |
-| Blocks of a format 7 journal | `libs/fs/src/v7/groups.rs::MAX_JOURNAL` | `libs/fs/src/v7/groups/tests.rs::extreme_a_journal_past_its_limits_is_no_journal` |
-| Slots of a format 7 journal | `libs/fs/src/v7/groups.rs::MAX_SLOTS` | `libs/fs/src/v7/groups/tests.rs::extreme_a_journal_past_its_limits_is_no_journal` |
-| Bytes of a format 7 file | `libs/fs/src/v7.rs::MAX_FILE` | `libs/fs/src/v7/inode/tests.rs::extreme_a_size_past_max_file_is_refused` |
-| Blocks of a format 7 file | `libs/fs/src/v7/inode.rs::MAX_FILE_BLOCKS` | `libs/fs/src/v7/inode/tests.rs::extreme_an_extent_ends_at_max_file_blocks` |
-| Bytes of the target of a format 7 guest link | `libs/fs/src/v7/inode.rs::MAX_GUEST_LINK` | `libs/fs/src/v7/inode/tests.rs::extreme_a_link_past_max_guest_link_is_refused` |
-| Bytes of a format 7 file's guest attributes | `libs/fs/src/v7/inode.rs::MAX_GUEST_ATTRIBUTES` | `libs/fs/src/v7/inode/tests.rs::extreme_guest_attributes_past_their_limit_are_refused` |
-| Levels of a format 7 extent tree | `libs/fs/src/v7/extents.rs::MAX_LEVEL` | `libs/fs/src/v7/extents/tests.rs::extreme_a_block_past_max_level_or_its_room_is_refused` |
-| Bytes of a format 7 file name | `libs/fs/src/v7/directory.rs::MAX_NAME` | `libs/fs/src/v7/directory/tests.rs::extreme_a_name_past_max_name_is_refused` |
+| Blocks of a volume | `libs/fs/src/v7/groups.rs::MAX_BLOCKS` | `libs/fs/src/v7/groups/tests.rs::extreme_a_volume_past_max_blocks_is_cut_to_it` |
+| Levels of a volume's tag tree | `libs/fs/src/v7/groups.rs::MAX_LEVELS` | `libs/fs/src/v7/groups/tests.rs::extreme_a_tree_never_passes_max_levels` |
+| Blocks of a volume's journal | `libs/fs/src/v7/groups.rs::MAX_JOURNAL` | `libs/fs/src/v7/groups/tests.rs::extreme_a_journal_past_its_limits_is_no_journal` |
+| Slots of a volume's journal | `libs/fs/src/v7/groups.rs::MAX_SLOTS` | `libs/fs/src/v7/groups/tests.rs::extreme_a_journal_past_its_limits_is_no_journal` |
+| Bytes of a file | `libs/fs/src/v7.rs::MAX_FILE` | `libs/fs/src/v7/inode/tests.rs::extreme_a_size_past_max_file_is_refused` |
+| Inodes that the log of a volume names | `libs/fs/src/v7/log.rs::MAX_INODES` | `libs/fs/src/v7/log/tests.rs::extreme_a_number_from_max_inodes_on_is_refused` |
+| Blocks of a file | `libs/fs/src/v7/inode.rs::MAX_FILE_BLOCKS` | `libs/fs/src/v7/inode/tests.rs::extreme_an_extent_ends_at_max_file_blocks` |
+| Bytes of the target of a guest link | `libs/fs/src/v7/inode.rs::MAX_GUEST_LINK` | `libs/fs/src/v7/inode/tests.rs::extreme_a_link_past_max_guest_link_is_refused` |
+| Bytes of a file's guest attributes | `libs/fs/src/v7/inode.rs::MAX_GUEST_ATTRIBUTES` | `libs/fs/src/v7/inode/tests.rs::extreme_guest_attributes_past_their_limit_are_refused` |
+| Levels of a file's extent tree | `libs/fs/src/v7/extents.rs::MAX_LEVEL` | `libs/fs/src/v7/extents/tests.rs::extreme_a_block_past_max_level_or_its_room_is_refused` |
+| Bytes of a file name | `libs/fs/src/v7/directory.rs::MAX_NAME` | `libs/fs/src/v7/directory/tests.rs::extreme_a_name_past_max_name_is_refused` |
 | Bytes one block call moves | `libs/serve/src/block.rs::MAX_BYTES` | `libs/serve/tests/limits.rs::a_block_call_moves_up_to_max_bytes_and_refuses_more` |
 | Disks the files service opens | `user/src/bin/files.rs::MAX_DISKS` | Not tested yet |
 | Disks the installer lists | `user/src/bin/install.rs::MAX_DISKS` | Not tested yet |

@@ -1,10 +1,9 @@
 # The file system of the final volume
 
 Part of [the final volume](../volume.md), whose rules for integers, reserved
-bytes and keys hold here too. What `adkfs` format 7 keeps inside the volume.
-No volume uses it yet: the bytes of its structures and the block commits are
-built (`libs/fs/src/v7.rs`), the rest comes with the file system of item 8, and
-today's format is described in [boot](../boot/services.md#file-system).
+bytes and keys hold here too. What `adkfs` format 7 keeps inside the volume
+(`libs/fs/src/v7.rs`), which every new volume has;
+[boot](../boot/services.md#file-system) says how `files` uses it.
 
 ## Tags
 
@@ -94,7 +93,7 @@ Block 0, encrypted like any other:
   memory at each commit. Those are already on the disk; the reserved bytes are
   for what the TPM asks to be stored beside them. Until then, whoever cuts the
   end of the logical log or puts back a commit of the same boot goes
-  unnoticed, as with format 6.
+  unnoticed.
 
 ## Feature flags
 
@@ -163,7 +162,9 @@ Block 0, encrypted like any other:
 | 152 | 16 | nonce |
 | 168 | 32 | the file's own key, encrypted, or for a directory the key of its names |
 | 200 | 32 | tag of that wrapped key |
-| 232 | 24 | reserved |
+| 232 | 8 | inode number the extent tree was made for, 0 without a tree |
+| 240 | 8 | generation of that inode, 0 without a tree |
+| 248 | 8 | reserved |
 
 - **The file's key.** A file of a user has a random 32-byte key of its own,
   wrapped under the user's key for its class, as today inside the content
@@ -222,7 +223,7 @@ A block of the tree starts with 32 bytes:
 | 1 | 1 | reserved |
 | 2 | 2 | entries in use, at least 1 |
 | 4 | 4 | reserved |
-| 8 | 8 | inode number the tree belongs to, 0 for the inode file's |
+| 8 | 8 | inode number the tree was made for, 0 for the inode file's |
 | 16 | 8 | generation of that inode |
 | 24 | 8 | reserved |
 
@@ -235,6 +236,11 @@ A block of the tree starts with 32 bytes:
   next pair, so taking away the first extent of a block changes no block above
   it, and a block that hangs from the wrong place, or that belongs to another
   file, is refused.
+- The inode that has the tree says what number and generation its blocks name.
+  They are its own but after its content was replaced: the new content is made
+  under an inode without a name, and one block commit exchanges the size, the
+  extents, the tree and these two fields of both, whatever the size of the
+  trees. Each inode keeps its key.
 - A full block splits in two, and a block left empty is freed. The tree need
   not balance itself again when a file shrinks, and a tree whose extents would
   fit in the inode may stay a tree.
@@ -251,9 +257,10 @@ A block of the tree starts with 32 bytes:
   rule, so an earlier release never sees its volume as corrupt; a name
   outside it needs an `incompat` flag.
 - Spaces inside a name are allowed. When a name is created, the `files`
-  service also requires Unicode normalization form C and no space at the
-  start or end, so a name typed composed or decomposed is stored as the same
-  bytes; reading never checks this.
+  service also requires no space at the start or end and, once it is built
+  ([Known debt](../debt.md#known-debt)), Unicode normalization form C, so a
+  name typed composed or decomposed is stored as the same bytes; reading never
+  checks this.
 - Lookups compare bytes, and the directory hash is over the bytes. Finding a
   name whatever its case or form is left to the program that asks, such as a
   file picker.
@@ -274,7 +281,8 @@ The content of a directory is a set of 4096-byte nodes, at the logical blocks
 of its inode, that spread its names by hash. The hash is SipHash-2-4 of the
 stored bytes of the name under the superblock's key, and its bits are taken
 from the highest down. A new directory has no node; the first name
-makes node 0, where every search starts. Each node starts with 16 bytes:
+makes node 0, where every search starts. The size of a directory is that of its
+nodes, 4096 bytes each. Each node starts with 16 bytes:
 
 | Offset | Size | Field |
 | --- | --- | --- |
@@ -365,8 +373,7 @@ replaced when no block is free, so a full volume still counts wrong passwords.
 - When block 0 itself is not genuine, as after a write torn at a 512-byte
   sector, any journal that passes the other checks is replayed. That is why the
   journal's place is fixed and the descriptor alone says how many slots to
-  read. It adds nothing to what whoever can write the disk could do by hand, as
-  with format 6 ([boot](../boot/services.md#file-system)).
+  read. It adds nothing to what whoever can write the disk could do by hand.
 - A transaction counts the tree path of each block it changes and the
   superblock, which takes a slot too. At seven levels one metadata block costs
   at most eight, so the 128 slots are almost twice the room that eight such
@@ -382,6 +389,21 @@ replaced when no block is free, so a full volume still counts wrong passwords.
   in its place as an orphan. An inode leaves the list only by a block commit:
   until then no log entry frees it or raises its size, and none names an
   orphan.
+- **A damaged file**, whose extents or tree are refused, never keeps a volume
+  from being mounted; only an error of the disk does. Its inode leaves the
+  list, the blocks it has stay in use, and an orphan stays one, in no list. A
+  file that was cut cannot grow while it has written extents past its size,
+  until it is removed or its whole content is replaced. If the inode itself is
+  refused, or is a free one or a directory, the list ends there and that inode
+  is not changed. Removing a file whose inode is refused takes only its name
+  away: the inode and its blocks stay in use. A directory with a node that is
+  refused is not removed, since names it still has would go with it.
+- **Damage never keeps a new file from being made** while the rest has room. A
+  `next` that is no inode ends its list. When the head of the free list is
+  refused or is not free, the list is given up and a new one starts with a new
+  block of the inode file. A group whose bitmap is refused has no free blocks,
+  and neither has a leaf of tags that is refused. A block with a tag is in
+  use, also when its bitmap says that it is free.
 
 ### Logical commits
 
@@ -404,57 +426,100 @@ its own number, like any other.
 
 - The tag, taken before encryption, is BLAKE2b-256 under the log key over the
   tag of the block before it, or for sequence 0 the own tag of the superblock
-  in force, then this block with its tag as zeros. Block *n* of
-  the log holds sequence *n*, so no place of the log is written twice under
-  one generation. Starting from the superblock's tag, and not only its
-  generation, keeps out entries made on another superblock of the same
-  generation, which a disk that loses writes can leave behind.
+  in force, then this block with its tag as zeros. Block *n* of the log holds
+  sequence *n*, so no place of the log is written twice under one generation.
+  Starting from the superblock's tag, and not only its generation, keeps out
+  entries made on another superblock of the same generation, which a disk that
+  loses writes can leave behind.
 - **It must fit.** A logical commit is accepted only while everything the log
   then holds, with its tree paths and the superblock, fits in one block
   transaction, and the free blocks its replay needs exist. A block the replay
   will have to choose itself (a directory's leaf, the extent tree, the inode
   file growing) counts as if it fell in a group of its own, with its whole tree
   path, that group's bitmap and the bitmap's leaf, because another release may
-  choose differently. The count joins no extents and takes the most blocks that
-  a split may use. Otherwise, or when the log is full, a block commit comes
-  first. So the change from the log to the tree is always a single commit, and
-  a power loss in it leaves the log or its result, never part of it. A change
-  that does not fit in one log block is a block commit.
-- A mount takes the blocks from sequence 0 while each has the generation in
-  force, the next sequence and a right tag, and every data block it adds
-  matches its tag, also one that a later entry frees, since a freed block
-  keeps its content until the next block commit; the first that fails ends the
-  log. It then sets aside every block that those entries name, so nothing
-  the replay allocates, such as a directory's new leaf, takes one, applies the
-  entries in order and writes the result as one block commit, its first change,
-  before the volume serves anything.
-- Its data goes only to blocks that were free at the block commit in force,
-  and a block freed since then is not used again, nor discarded, before the
-  next one. Data and log block share one flush, since the tags tell whether
-  both landed. Space set aside is filled in place only by a block commit.
+  choose differently. A file emptied and filled again counts each of the trees
+  it had, and a replay gives up a tree only when its file has no extent left.
+  The count joins no extents and takes the most blocks that a split may use.
+  Otherwise, or when the log is full, a block commit comes first. So the change
+  from the log to the tree is always a single commit, and a power loss in it
+  leaves the log or its result, never part of it. A change that does not fit in
+  one log block is a block commit.
+- A mount reads the log after it chose the superblock in force, which may be
+  the one of a commit cut short that the journal holds. It takes the blocks
+  from sequence 0 while each has the generation in force, the next sequence
+  and a right tag; the first that has not ends the log. When a data block that
+  the last one adds does not match its tag, the power went before that commit
+  was safe, and it is left out; the blocks it names are set aside too, since
+  the same data written there again would make it count. In any other, each
+  safe before the next was written, such a block was damaged later: the commit
+  counts, and whoever reads the block is told. When the disk cannot read a
+  block of the log, or one of the data blocks of the last one, the mount
+  fails, as with the journal. It then sets aside every block that those
+  entries name or free, so nothing the replay allocates, such as a directory's
+  new leaf, takes one, and applies the entries in order in memory before the
+  volume serves anything. The first commit after any mount, also one that
+  found no log, and after any write of the log that failed, is a block commit,
+  which writes the result too: so carrying out the log needs no write to read
+  the files, and no place of the log is written again under its generation. A
+  flush comes before it, since a volume mounted again without a power loss may
+  have found data only in the cache of the disk. What a mount changes itself,
+  such as the epoch or the unfinished list, goes in that commit or after it.
+- **Damage** found while the log is carried out, in a file, a directory, an
+  inode or a bitmap that it needs, never keeps the volume from being mounted.
+  A logical commit is done as a whole or left out as a whole. One that meets
+  damage is left out, and so are the later ones that change the same files in
+  more than their names or give them a new name, since that name may be the
+  one of a whole file they would replace; the rest is done. So a rename left
+  out leaves the file under its old name, unless the directory that has it is
+  what is damaged. So is a commit left out that, without those before it,
+  lacks a free block or no longer fits in the block commit. A directory that
+  still has something in it is not removed, and once the move of a directory
+  to another was left out so are the later ones, since one could now go below
+  itself. A damaged file that is removed goes away all the same: its blocks
+  are freed when its extents can be read, and else stay in use. A change whose
+  tags or tree path are already damaged does not go in the log, since no block
+  commit could carry it out.
+- Before anything else, the replay takes the number of every inode that the
+  log makes out of the free list, or grows the inode file to have it, and
+  gives it the generation of its entry. So an inode that is not made after all
+  keeps that generation while free, and what had it open never reaches another
+  file. When a number cannot be taken, for damage or for lack of a free block,
+  the free list no longer starts at it, or the inode file grows no more until
+  the next mount.
+- The number of an inode freed since the block commit in force joins the free
+  list only in the next one, and is not used again before it. So all that the
+  log says of a number is of one file, a damaged file left out never touches
+  one made after it, and a log that makes a number twice is corrupt.
+- Its data goes only to blocks that were free at the block commit in force, and
+  a block freed since then is not used again, nor discarded, before the next
+  one. Data and log block share one flush, since the tags tell whether both
+  landed. Space set aside is filled in place only by a block commit.
 
 Each entry starts with its kind (`u8`), a reserved byte, the length of what
 follows (`u16`) and four reserved bytes:
 
 | Kind | Entry | What follows |
 | --- | --- | --- |
-| 1 | set an inode | number, generation, size, the three dates (`u64` each) |
+| 1 | set an inode | number, its generation, size (0 for a directory, whose names say it), the three dates (`u64` each) |
 | 2 | add an extent | inode number (`u64`), the extent, a tag for each physical block |
 | 3 | free a range | inode number, first logical block, blocks (`u64` each) |
-| 4 | make an inode | number (the head of the free list, or the first of a new block of the inode file), generation (one more than the free inode's, 1 for a number never used), created (`u64` each), kind (`u8`), 7 reserved bytes, then the 88 bytes of the inode from offset 144 to 231: class, wrap and key |
+| 4 | make an inode | number (the head of the free list, or the first of a new block of the inode file when the list is empty or its head is damaged), generation (one more than the free inode's, 1 for a number never used), created (`u64` each), kind (`u8`), 7 reserved bytes, then the 88 bytes of the inode from offset 144 to 231: class, wrap and key |
 | 5 | add a name | directory and inode number (`u64` each), the stored name |
 | 6 | remove a name | directory and inode number (`u64` each), the stored name |
-| 7 | free an inode | number, generation (`u64` each); its extents are freed by entries of kind 3 before it, and an inode that had guest attributes or an extent tree at the block commit in force is freed by a block commit instead |
+| 7 | free an inode | number, generation (`u64` each); its extents are freed by entries of kind 3 before it, the number joins the free list in the next block commit, and an inode that had guest attributes or an extent tree at the block commit in force is freed by a block commit instead |
 
 A rename is kinds 6 and 5 in one log block. So are the kinds 6, 3 and 7 that
 remove a file; when they do not fit there, a block commit makes it an orphan
 first. Setting an inode does not change
-its kind, flags or key, which only a block commit does; making one leaves its
-other fields, the reserved ones too, as zeros.
+its kind, flags, key or the file its tree was made for, which only a block
+commit does; making one leaves its other fields, the reserved ones too, as zeros.
 
-An unknown kind, or an entry that does not fit the volume, under a right tag
-means the volume is corrupt: a new kind comes under an `incompat` flag, set by
-a block commit before it is first used.
+An entry is exactly as long as its fields. An unknown kind, another length, or
+a number that nothing in the volume may have, under a right tag means the
+volume is corrupt and refuses the mount: a new kind, or more in an old one,
+comes under an `incompat` flag, set by a block commit before it is first used.
+An entry whose inode, generation or name is not as it says is left out like one
+that meets damage.
 
 ## Growing
 
@@ -472,11 +537,13 @@ as the bitmap of a group never used. A volume never shrinks.
 ## Freed blocks
 
 When a block is freed, its tag is set back to zeros in the same transaction.
-The blocks freed are then discarded (TRIM) in batches, never at each delete, so
-the disk can erase them: only after the block commit that frees them is
-finished, its descriptor cleared, and never one used again since.
-This shows which blocks are free, as on Android, iOS and APFS, and nothing of
-what they held.
+The blocks freed are then discarded (TRIM) in batches, never at each delete,
+so the disk can erase them: every free one of a group where some were freed
+since the mount, as its bitmap and its tag say, only after the block commit
+that frees them is finished, its descriptor cleared, and never one used again
+since. The blocks of a damaged leaf of tags are left out. What a mount finds
+free waits until something else is freed in its group. This shows which
+blocks are free, as on Android, iOS and APFS, and nothing of what they held.
 
 ## Compression
 
@@ -502,4 +569,6 @@ Until they are built, the snapshots of the
 The stored form of an encrypted name, with its largest length (a leaf has 4080
 bytes for its entries and must hold several), and how a file's
 content is encrypted under its key are written here by the change that builds
-them, before the first recorded volume. The volume is not frozen without them.
+them, before the first recorded volume. Content made to replace another one is
+encrypted under the key of the file that gets it, and bound to no inode that
+only held it before. The volume is not frozen without them.

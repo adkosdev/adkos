@@ -33,6 +33,7 @@ examine_globs = [
     "libs/elf/src/lib.rs",
     "libs/hid/src/xhci/capabilities.rs",
     "libs/initrd/src/lib.rs",
+    "libs/iommu/src/bus.rs",
     "libs/keys/src/lib.rs",
     "libs/keys/src/verdict.rs",
     "libs/net/src/dns.rs",
@@ -42,6 +43,7 @@ examine_globs = [
     "libs/secure-boot/src/*.rs",
     "libs/shell/src/steps.rs",
     "libs/shell/src/asked.rs",
+    "libs/tpm/src/revocation.rs",
     "libs/vault/src/*.rs",
     "libs/vault/src/account/manage.rs",
     "libs/vault/src/header/disk.rs",
@@ -131,6 +133,9 @@ exclude_re = [
     "^libs/hid/src/xhci\\.rs:\\d+:\\d+: replace \\| with \\^ in Place::below$",
     # hid: the high scratchpad bits sit above the low ones, never on them.
     "^libs/hid/src/xhci/capabilities\\.rs:\\d+:\\d+: replace \\| with \\^ in scratchpad_pages$",
+    # iommu: the flag of a large page lies below the address of its frame, which
+    # carries no other bit there.
+    "^libs/iommu/src/entry\\.rs:\\d+:26: replace \\| with \\^ in PageEntry::page$",
     # disk: the low and high bits of FLBAS's format index share no bit, so
     # joining them with | or ^ gives the same index.
     "^libs/disk/src/nvme\\.rs:\\d+:\\d+: replace \\| with \\^ in namespace_sectors$",
@@ -146,6 +151,8 @@ exclude_re = [
     "^libs/secure-boot/src/der\\.rs:\\d+:21: replace \\| with \\^ in length$",
     # secure-boot: a variable's ATTRIBUTES are single, distinct bits.
     "^libs/secure-boot/src/variable\\.rs:\\d+:(34|41|48): replace \\| with \\^$",
+    # tpm: the revocation index's ATTRIBUTES are single, distinct bits.
+    "^libs/tpm/src/revocation\\.rs:\\d+:(38|48|61): replace \\| with \\^$",
     # Wiping a key as it is freed: safe code cannot read the freed memory.
     "^libs/vault/src/keyring\\.rs:\\d+:9: replace <impl Drop for Held>::drop with \\(\\)$",
     # keys: the second comparison of a verdict repeats the first on purpose,

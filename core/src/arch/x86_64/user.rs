@@ -446,18 +446,33 @@ impl AddressSpace {
         address: u64,
         physical: u64,
         size: u64,
-        (owned, caching): (bool, Caching),
+        caching: Caching,
         allocate: impl FnMut() -> Option<u64>,
     ) -> bool {
         let pages = size.div_ceil(PAGE);
         let frames = (0..pages).map(|page| physical.saturating_add(page.saturating_mul(PAGE)));
         let access = WRITABLE
             | match caching {
-                Caching::WriteBack => 0,
                 Caching::WriteCombining => WRITE_COMBINING,
                 Caching::Uncached => UNCACHED,
             };
-        self.map_frames(address, (frames, pages), owned, access, allocate)
+        self.map_frames(address, (frames, pages), false, access, allocate)
+    }
+
+    pub(super) fn map_owned(
+        &mut self,
+        address: u64,
+        frames: &[u64],
+        allocate: impl FnMut() -> Option<u64>,
+    ) -> bool {
+        let count = frames.len() as u64;
+        if let Some(&first) = frames.first()
+            && adkos_iommu::fills_a_large_page(address, frames)
+        {
+            return self.map_large(address, first, allocate);
+        }
+        let frames = frames.iter().copied();
+        self.map_frames(address, (frames, count), true, WRITABLE, allocate)
     }
 
     pub(super) fn map_shared(

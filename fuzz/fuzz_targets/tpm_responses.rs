@@ -8,7 +8,7 @@
 
 use std::sync::LazyLock;
 
-use adkos_tpm::{Hash, Profile, Session};
+use adkos_tpm::{Hash, Profile, Session, revocation};
 use libfuzzer_sys::fuzz_target;
 
 const SESSIONS: u16 = 0x8002;
@@ -16,6 +16,11 @@ const UNSEAL: u32 = 0x15e;
 const ENCRYPT: u8 = 0x40;
 const SECRET: &[u8] = b"sealed machine secret";
 const NONCE: &[u8] = &[5; 32];
+const REVOCATION: revocation::Index<'_> = revocation::Index {
+    handle: revocation::HANDLES[0],
+    writer: &[0x77; 34],
+    reference: &[0x55; 32],
+};
 const PROFILES: [Profile; 2] = [
     Profile {
         hash: Hash::Sha256,
@@ -98,11 +103,14 @@ fn check_plain_answers(data: &[u8]) {
     let _ = adkos_tpm::done(data);
     let _ = adkos_tpm::handle(data);
     let _ = adkos_tpm::banks(data);
-    let _ = adkos_tpm::started(data);
+    for hash in [Hash::Sha256, Hash::Sha384] {
+        let _ = adkos_tpm::started(data, hash);
+    }
     let _ = adkos_tpm::lockout_owned(data);
     let _ = adkos_tpm::counter_is_genuine(data);
     let _ = adkos_tpm::counter_is_new(data);
     let _ = adkos_tpm::plain_release(data);
+    let _ = REVOCATION.is_held(data);
     let _ = adkos_tpm::unpin(data);
     let _ = adkos_tpm::load(0x8100_0001, data);
     let _ = adkos_tpm::recorded_manager(data);
@@ -130,8 +138,9 @@ fn check_forged_answers(data: &[u8]) {
     assert!(adkos_tpm::signature(data, session, NONCE).is_err());
     assert!(adkos_tpm::counter_value(data, session, NONCE).is_err());
     assert!(adkos_tpm::secret_proved(data, session, NONCE).is_err());
-    assert!(adkos_tpm::release_written(data, session, NONCE).is_err());
     assert!(adkos_tpm::release_values(data, session, NONCE).is_err());
+    assert!(revocation::bits(data, session, NONCE).is_err());
+    assert!(REVOCATION.begin().done(data, session, NONCE).is_err());
 }
 
 /// The real answer with the fuzzer's bytes XORed in from a chosen place and

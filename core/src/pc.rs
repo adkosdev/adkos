@@ -518,6 +518,7 @@ fn discover(
     };
     say!(machine, "{}", tpm::Line(&tpm));
     let (units, started) = arch::start_iommus(&firmware, rsdp, memory);
+    iommu::choose_addresses(memory);
     let remapped = started == units
         && arch::start_interrupt_remapping(
             topology.controllers.iter().flatten().map(|apic| apic.id),

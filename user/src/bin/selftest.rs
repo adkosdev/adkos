@@ -33,7 +33,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use adkos_crypto::{Secret, Xts};
-use adkos_fs::BLOCK;
+use adkos_gpt::BLOCK;
 use adkos_report::{CRASH_FOLLOWS, NOT_FORGED, NOT_SAVED, Section, Summary};
 
 use adkos_secure_boot::replay;
