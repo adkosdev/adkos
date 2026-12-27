@@ -22,7 +22,7 @@ use adkos_hid::{
     xhci::{
         CYCLE, FULL_SPEED, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted, TRB, TRBS, Trb,
         Wanted, capabilities,
-        identify::{Failed, RECOVERIES_MS, identify},
+        identify::{Attempt, Failed, identify},
         legacy_support, speed_id,
     },
 };
@@ -73,6 +73,9 @@ const PORT_POWERED: u32 = 1 << 9;
 const SETTLE_MS: u64 = 200;
 /// How long a device may take to answer at the address it was given (USB 2.0, 9.2.6.3).
 const ADDRESSED_MS: u64 = 2;
+/// How long after the ports have power a device that failed is still tried
+/// again, so that many silent ones do not hold up the driver's start.
+const RETRIES_MS: u64 = 10_000;
 const CHANGES: u32 = 0x7f << 17;
 const FIRMWARE_OWNED: u32 = 1 << 16;
 const SYSTEM_OWNED: u32 = 1 << 24;
@@ -213,6 +216,8 @@ struct Controller {
     devices: Vec<Device>,
     /// The cleared memory of a device given up, for the next one.
     spare: Option<Dma>,
+    /// The clock reading from which no device is tried again.
+    retries_end: u64,
     stashed: Vec<Trb>,
     tag: u32,
     /// The interface version, in binary-coded decimal (0x0110 for 1.10).
@@ -383,6 +388,7 @@ impl Controller {
             line: interrupts.then_some(INTERRUPT),
             devices: Vec::new(),
             spare: None,
+            retries_end: 0,
             stashed: Vec::new(),
             tag: 0,
             version,
@@ -612,6 +618,7 @@ impl Controller {
             }
         }
         sleep(SETTLE_MS);
+        self.retries_end = deadline(RETRIES_MS);
     }
 
     /// Sets `bits` in the port status and control register at `at`, keeping
@@ -623,21 +630,20 @@ impl Controller {
             .write(at, state & !(PORT_ENABLED | CHANGES) | bits);
     }
 
-    /// Resets root hub port `port`, from 1, gives its device `recovery`
-    /// milliseconds, and returns the speed, or `None` when nothing is
+    /// Resets root hub port `port`, from 1, gives its device the pause of
+    /// this `attempt`, and returns the speed, or `None` when nothing is
     /// connected. A USB 2 device is reset even on an enabled port, since it
     /// may still hold the address an earlier driver gave it.
-    fn reset(&mut self, port: u32, recovery: u64) -> Result<Option<u32>, Error> {
+    fn reset(&mut self, port: u32, attempt: Attempt) -> Result<Option<u32>, Error> {
         let at = self.port_at((port as usize).saturating_sub(1));
         let state = self.registers.read(at);
         if state & CONNECTED == 0 {
             return Ok(None);
         }
-        let retried = recovery > RECOVERIES_MS[0];
-        if state & PORT_ENABLED == 0 || speed_id(state) < SUPER_SPEED || retried {
+        if state & PORT_ENABLED == 0 || speed_id(state) < SUPER_SPEED || attempt.again {
             self.set_port(at, PORT_RESET | RESET_DONE);
             wait(None, LIMIT, || self.registers.read(at) & RESET_DONE != 0)?;
-            sleep(recovery);
+            sleep(attempt.recovery_ms);
         }
         let state = self.registers.read(at);
         self.set_port(at, RESET_DONE);
@@ -687,11 +693,14 @@ impl Controller {
         if self.devices.len() >= MAX_DEVICES as usize {
             return Err(Error::NoMemory);
         }
-        let slot = self.command(Trb::command(0, ENABLE_SLOT, 0))?;
-        if slot == 0 || slot > MAX_DEVICES {
-            return Err(Error::NoMemory);
-        }
         let mut memory = self.device_memory()?;
+        let slot = match self.command(Trb::command(0, ENABLE_SLOT, 0)) {
+            Ok(slot @ 1..=MAX_DEVICES) => slot,
+            other => {
+                self.spare = Some(memory);
+                return Err(other.err().unwrap_or(Error::NoMemory));
+            }
+        };
         for ring in [CONTROL_RING, FIRST_RING, SECOND_RING] {
             link(&mut memory, ring)?;
         }
@@ -892,7 +901,7 @@ impl Controller {
 
     /// Sets up the device in `socket`, if any, or logs why it was skipped.
     fn connect(&mut self, socket: Socket, found: &mut Found) {
-        let attached = match identify(|recovery| self.try_identify(socket, recovery)) {
+        let attached = match identify(|attempt| self.try_identify(socket, attempt)) {
             Ok(None) => return,
             Ok(Some(identified)) => {
                 self.set_up(&identified, found)
@@ -909,24 +918,26 @@ impl Controller {
         }
     }
 
-    /// Resets the port at `socket`, gives its device `recovery` milliseconds
-    /// and reads what it is. A device that fails is given up, so that it can
-    /// be tried again from the start.
+    /// Resets the port at `socket` and reads what its device is. A device
+    /// that fails is given up, so that it can be tried again from the start,
+    /// unless the controller still owes an answer to a command or
+    /// [`RETRIES_MS`] are over.
     fn try_identify(
         &mut self,
         socket: Socket,
-        recovery: u64,
+        attempt: Attempt,
     ) -> Result<Option<Identified>, Failed<Skipped>> {
         self.failed_code = 0;
         let index = self.devices.len();
-        self.identify_stages(socket, recovery)
+        self.identify_stages(socket, attempt)
             .map_err(|(stage, error)| {
                 let skipped = Skipped {
                     stage,
                     error,
                     code: self.failed_code,
                 };
-                if self.give_up(index).is_err() || error == Error::NoMemory {
+                let stuck = self.give_up(index).is_err() || self.late.is_some();
+                if stuck || error == Error::NoMemory || clock() >= self.retries_end {
                     return Failed::Final(skipped);
                 }
                 say_failed(socket, "attempt failed", &skipped);
@@ -937,19 +948,21 @@ impl Controller {
     fn identify_stages(
         &mut self,
         socket: Socket,
-        recovery: u64,
+        attempt: Attempt,
     ) -> Result<Option<Identified>, (&'static str, Error)> {
         let place = match socket {
             Socket::Root(port) => self
-                .reset(port, recovery)
+                .reset(port, attempt)
                 .at("reset")?
                 .map(|speed| Place::root(port, speed)),
             Socket::Hub { device, port, .. } => {
-                self.hub_port_place(device, port, recovery).at("hub port")?
+                self.hub_port_place(device, port, attempt).at("hub port")?
             }
         };
-        let Some(place) = place else {
-            return Ok(None);
+        let place = match place {
+            Some(place) => place,
+            None if attempt.again => return Err(("reset", Error::NotFound)),
+            None => return Ok(None),
         };
         let device = self.devices.len();
         self.address(place).at("address")?;
@@ -1083,14 +1096,14 @@ impl Controller {
         Ok(le::u16(status))
     }
 
-    /// Resets `port` of the hub `device`, gives its device `recovery`
-    /// milliseconds and returns where it is, or `None` when nothing is
+    /// Resets `port` of the hub `device`, gives its device the pause of this
+    /// `attempt` and returns where it is, or `None` when nothing is
     /// connected to it.
     fn hub_port_place(
         &mut self,
         device: usize,
         port: u8,
-        recovery: u64,
+        attempt: Attempt,
     ) -> Result<Option<Place>, Error> {
         let parent = self.device(device)?.place;
         if self.port_status(device, port)? & HUB_CONNECTED == 0 {
@@ -1100,7 +1113,7 @@ impl Controller {
             return Err(Error::NoMemory);
         }
         let status = self.reset_hub_port(device, port, parent.speed >= SUPER_SPEED)?;
-        sleep(recovery);
+        sleep(attempt.recovery_ms);
         let slot = self.device(device)?.slot;
         let place = parent.below(port, status, slot).ok_or(Error::NotFound)?;
         Ok(Some(place))

@@ -10,6 +10,14 @@
 /// for a device that needs more than the specification allows it.
 pub const RECOVERIES_MS: [u64; 3] = [10, 50, 200];
 
+/// One try at a device: the pause after its port's reset, and whether an
+/// earlier try failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attempt {
+    pub recovery_ms: u64,
+    pub again: bool,
+}
+
 /// Why an attempt failed, and whether the device can be tried again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failed<E> {
@@ -17,17 +25,23 @@ pub enum Failed<E> {
     Final(E),
 }
 
-/// Runs `attempt`, which resets the device's port and then waits the
-/// milliseconds it is given, until it succeeds, fails for good or has had
-/// every pause of [`RECOVERIES_MS`]. Gives the last attempt's error.
-pub fn identify<T, E>(mut attempt: impl FnMut(u64) -> Result<T, Failed<E>>) -> Result<T, E> {
+/// Runs `attempt`, which resets the device's port and then pauses, until it
+/// succeeds, fails for good or has had every pause of [`RECOVERIES_MS`].
+/// Gives the last attempt's error.
+pub fn identify<T, E>(mut attempt: impl FnMut(Attempt) -> Result<T, Failed<E>>) -> Result<T, E> {
     let [first, later @ ..] = RECOVERIES_MS;
-    let mut last = attempt(first);
-    for recovery in later {
+    let mut last = attempt(Attempt {
+        recovery_ms: first,
+        again: false,
+    });
+    for recovery_ms in later {
         if !matches!(last, Err(Failed::Again(_))) {
             break;
         }
-        last = attempt(recovery);
+        last = attempt(Attempt {
+            recovery_ms,
+            again: true,
+        });
     }
     last.map_err(|failed| match failed {
         Failed::Again(error) | Failed::Final(error) => error,
@@ -49,9 +63,10 @@ mod tests {
     }
 
     impl Device {
-        fn answer(&mut self, recovery: u64) -> Result<(), Failed<u32>> {
+        fn answer(&mut self, attempt: Attempt) -> Result<(), Failed<u32>> {
+            assert_eq!(attempt.again, self.resets > 0);
             self.resets = self.resets.saturating_add(1);
-            if recovery >= self.needs {
+            if attempt.recovery_ms >= self.needs {
                 Ok(())
             } else {
                 Err(Failed::Again(TRANSACTION_ERROR))
@@ -61,7 +76,7 @@ mod tests {
 
     fn identified(needs: u64) -> (Result<(), u32>, usize) {
         let mut device = Device { needs, resets: 0 };
-        let answer = identify(|recovery| device.answer(recovery));
+        let answer = identify(|attempt| device.answer(attempt));
         (answer, device.resets)
     }
 
