@@ -157,9 +157,15 @@ impl<D: Device> Files<D> {
     ///
     /// Those of [`Files::write`].
     pub fn replace(&mut self, owner: Owner, data: &[u8], now: u64) -> Result<(), Error> {
-        if data.is_empty() {
-            return self.resize(owner, 0, now);
+        match self.replace_whole(owner, data, now) {
+            Err(Error::Full) if data.is_empty() => self.resize(owner, 0, now),
+            Err(Error::Full) => self.operation(|files| files.replace_block(owner, data, now)),
+            replaced => replaced,
         }
+    }
+
+    /// Replaces the content of a file with new blocks.
+    fn replace_whole(&mut self, owner: Owner, data: &[u8], now: u64) -> Result<(), Error> {
         let small = self.operation(|files| {
             let mut inode = files.open_to_write(owner)?;
             if data.len() > PART {
@@ -171,9 +177,6 @@ impl<D: Device> Files<D> {
             (inode.content_changed, inode.inode_changed) = (now, now);
             files.store(owner.inode, &inode)
         });
-        if small == Err(Error::Full) {
-            return self.operation(|files| files.replace_block(owner, data, now));
-        }
         if !matches!(small, Err(Error::TooLarge | CORRUPT)) {
             return small;
         }
@@ -233,13 +236,17 @@ impl<D: Device> Files<D> {
         })
     }
 
-    /// Up to `most` names of a directory, after the `first` ones.
+    /// Up to `most` names of a directory, after the `first` ones. Adding or
+    /// removing a name between two calls moves the places of the others.
     ///
     /// # Errors
     ///
     /// [`Error::NotDirectory`], and those of [`Files::open`].
     pub fn list(&mut self, owner: Owner, first: usize, most: usize) -> Result<Vec<Listed>, Error> {
         let inode = self.open_directory(owner)?;
+        if most == 0 {
+            return Ok(Vec::new());
+        }
         let (mut before, mut entries) = (first, Vec::new());
         self.each_name(&inode, |entry| {
             if before > 0 {
@@ -251,8 +258,10 @@ impl<D: Device> Files<D> {
         })?;
         let listed = entries.into_iter().map(|entry| {
             let (kind, size) = match self.load(entry.inode) {
-                Ok(inode) => (Some(inode.kind), inode.size),
-                Err(Error::Refused(_)) => (None, 0),
+                Ok(inode) if !matches!(inode.kind, Kind::Free | Kind::Orphan) => {
+                    (Some(inode.kind), inode.size)
+                }
+                Ok(_) | Err(Error::Refused(_)) => (None, 0),
                 Err(error) => return Err(error),
             };
             Ok(Listed {

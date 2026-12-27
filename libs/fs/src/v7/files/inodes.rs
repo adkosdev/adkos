@@ -22,14 +22,18 @@ const INODE_FILE: Owner = Owner {
 };
 
 impl<D: Device> Files<D> {
-    /// The inode `number`.
+    /// The inode `number`. A `next` that is no inode ends the list there.
     pub(super) fn load(&mut self, number: u64) -> Result<Inode, Error> {
         let mut block = zeros();
         let at = self.inode_block(number)?;
         self.volume.read(at, &mut block)?;
         let superblock = self.volume.superblock()?;
-        let (space, flags) = (superblock.space, superblock.flags);
-        Ok(Inode::decode(slot(&mut block, number)?, space, flags)?)
+        let (space, flags, inodes) = (superblock.space, superblock.flags, superblock.inodes);
+        let mut inode = Inode::decode(slot(&mut block, number)?, space, flags)?;
+        if inode.next >= inodes {
+            inode.next = 0;
+        }
+        Ok(inode)
     }
 
     /// Writes the inode `number`, whose reserved bytes stay.
@@ -39,14 +43,12 @@ impl<D: Device> Files<D> {
 
     /// Takes a free number for `inode`, of a generation never used with it.
     pub(super) fn new_inode(&mut self, inode: Inode) -> Result<Owner, Error> {
-        if self.volume.superblock()?.first_free == 0 {
+        let mut first = self.first_free()?;
+        if first.is_none() {
             self.grow_inode_file()?;
+            first = self.first_free()?;
         }
-        let number = self.volume.superblock()?.first_free;
-        let free = self.load(number)?;
-        if free.kind != Kind::Free {
-            return Err(CORRUPT);
-        }
+        let (number, free) = first.ok_or(CORRUPT)?;
         let generation = free.generation.checked_add(1).ok_or(CORRUPT)?;
         self.volume.superblock_mut()?.first_free = free.next;
         let inode = Inode {
@@ -58,6 +60,20 @@ impl<D: Device> Files<D> {
             inode: number,
             generation,
         })
+    }
+
+    /// The first of the list of free inodes, which ends at one that is damaged
+    /// or in use.
+    fn first_free(&mut self) -> Result<Option<(u64, Inode)>, Error> {
+        let first = self.volume.superblock()?.first_free;
+        if first == 0 {
+            return Ok(None);
+        }
+        match self.load(first) {
+            Ok(free) if free.kind == Kind::Free => Ok(Some((first, free))),
+            Ok(_) | Err(Error::Refused(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Puts the number of `owner` first in the list of free ones.
@@ -109,7 +125,7 @@ impl<D: Device> Files<D> {
     }
 
     /// Adds a block of free inodes to the inode file, the lowest number first
-    /// in the list, which is empty.
+    /// in the list, in place of what the list had.
     fn grow_inode_file(&mut self) -> Result<(), Error> {
         let superblock = *self.volume.superblock()?;
         let (mut inode_file, first) = (superblock.inode_file, superblock.inodes);
@@ -129,7 +145,7 @@ impl<D: Device> Files<D> {
         };
         self.add_extent(INODE_FILE, &mut inode_file, new)?;
         inode_file.size = size;
-        self.volume.put(physical, &free_inodes(first, end))?;
+        self.volume.put_new(physical, &free_inodes(first, end))?;
         let superblock = self.volume.superblock_mut()?;
         superblock.inode_file = inode_file;
         superblock.inodes = end;

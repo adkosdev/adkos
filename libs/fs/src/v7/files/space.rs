@@ -20,7 +20,8 @@ pub(super) struct Run {
 impl<D: Device> Files<D> {
     /// Takes the first `wanted` free blocks that follow each other at or after
     /// `near`, in its group or in the first one after it with a free block. It
-    /// gives fewer when no place of that group has so many.
+    /// gives fewer when no place of that group has so many. A group whose bitmap
+    /// is damaged gives none.
     ///
     /// # Errors
     ///
@@ -49,7 +50,13 @@ impl<D: Device> Files<D> {
             return Ok(None);
         }
         let mut used = zeros();
-        self.volume.read(number, &mut used)?;
+        match self.volume.read(number, &mut used) {
+            Err(Error::Refused(_)) => {
+                self.full.insert(number);
+                return Ok(None);
+            }
+            read => read?,
+        }
         let mut taken = copy(&used);
         if let Some(freed) = self.freed.get(&number) {
             for (byte, freed) in taken.iter_mut().zip(freed.iter()) {

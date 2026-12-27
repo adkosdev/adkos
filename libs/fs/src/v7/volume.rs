@@ -261,6 +261,17 @@ impl<D: Device> Volume<D> {
         Ok(())
     }
 
+    /// Like [`Volume::put`], for a block that was free.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Volume::put`], and [`Error::Refused`] when the block is in use
+    /// in the volume in force.
+    pub fn put_new(&mut self, block: u64, content: &Block) -> Result<(), Error> {
+        self.check_free(block)?;
+        self.put(block, content)
+    }
+
     /// Writes `contents` from block `first` on, which become part of the volume
     /// with the next commit. The blocks must be free in the volume in force:
     /// a power loss before the commit may leave anything in them.
@@ -275,10 +286,7 @@ impl<D: Device> Volume<D> {
         let numbers = first..end.ok_or(CORRUPT)?;
         self.recover()?;
         for block in numbers.clone() {
-            self.check_place(block)?;
-            if self.tag_in_force(block)? != NO_TAG || block == bitmap(block) {
-                return Err(CORRUPT);
-            }
+            self.check_free(block)?;
         }
         self.reserve(numbers.clone(), 0)?;
         let mut stored = contents.to_vec();
@@ -341,6 +349,15 @@ impl<D: Device> Volume<D> {
         self.path.clear();
         self.half_written = false;
         self.next = self.current;
+    }
+
+    /// Refuses a block of the volume that is in use.
+    fn check_free(&mut self, block: u64) -> Result<(), Error> {
+        self.check_place(block)?;
+        if self.tag_in_force(block)? != NO_TAG || block == bitmap(block) {
+            return Err(CORRUPT);
+        }
+        Ok(())
     }
 
     /// Whether the volume can take changes now.

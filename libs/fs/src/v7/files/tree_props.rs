@@ -821,6 +821,11 @@ fn a_damaged_file_takes_new_content_of_any_size() {
         let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
         files.replace(a, &vec![7; len], 2).unwrap();
         assert_eq!((files.lost(), files.open(a).unwrap().size), (1, len as u64));
+        let end = 400 * BLOCK as u64;
+        files.write(a, end, &[6], 2).unwrap();
+        let mut last = [0; 2];
+        assert_eq!(files.read(a, end, &mut last), Ok(1));
+        assert_eq!(last, [6, 0]);
         files.replace(a, &[8; 9], 3).unwrap();
         let mut content = [0; 10];
         assert_eq!(files.read(a, 0, &mut content), Ok(9));
@@ -1127,4 +1132,173 @@ fn the_first_of_the_longest_places_is_taken() {
     files.volume.put(bitmap(GROUP), &used).unwrap();
     let run = files.allocate(GROUP, 9).unwrap();
     assert_eq!((run.first, run.len), (GROUP + 500, 3));
+}
+
+const FAR: u64 = u64::MAX >> 1;
+
+/// Damages the `block` of a volume that is not mounted.
+fn flip(disk: &mut Disk, block: u64) {
+    disk.settle();
+    disk.blocks.get_mut(&block).unwrap()[9] ^= 1;
+}
+
+#[test]
+fn an_unfinished_file_with_a_wild_next_leaves_the_volume_usable() {
+    for is_damaged in [false, true] {
+        let mut disk = Disk::default();
+        let mut files = fresh(&mut disk, MIN_BLOCKS);
+        let a = files.create_with("a", &[1; 9], 1).unwrap();
+        let mut inode = files.load(a.inode).unwrap();
+        (inode.kind, inode.next) = (Kind::Orphan, FAR);
+        if is_damaged {
+            inode.extent_tree = inode.extents[0].take().unwrap().physical;
+        }
+        files.store(a.inode, &inode).unwrap();
+        files.volume.superblock_mut().unwrap().first_unfinished = a.inode;
+        files.commit().unwrap();
+        drop(files);
+        disk.settle();
+        let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
+        assert_eq!(files.lost(), usize::from(is_damaged));
+        files.create("b", Kind::File, 2).unwrap();
+    }
+}
+
+#[test]
+fn a_damaged_free_inode_does_not_stop_new_files() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    for at in 0..40 {
+        files.create(&format!("{at}"), Kind::File, 1).unwrap();
+    }
+    let superblock = *files.volume.superblock().unwrap();
+    let (head, inodes) = (superblock.first_free, superblock.inodes);
+    let logical = head * INODE as u64 / BLOCK as u64;
+    let of_inodes = extents(&mut files, &superblock.inode_file, &mut Vec::new());
+    let holder = of_inodes
+        .iter()
+        .rfind(|one| one.logical <= logical)
+        .unwrap();
+    let block = holder.physical + logical - holder.logical;
+    drop(files);
+    flip(&mut disk, block);
+    let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
+    assert_eq!(files.create("new", Kind::File, 2).unwrap().inode, inodes);
+    let large = vec![3; 300 * BLOCK];
+    files.create_with("large", &large, 2).unwrap();
+}
+
+#[test]
+fn the_free_list_ends_at_an_inode_in_use_or_a_wild_next() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let a = files.create("a", Kind::File, 1).unwrap();
+    let inodes = files.volume.superblock().unwrap().inodes;
+    files.volume.superblock_mut().unwrap().first_free = a.inode;
+    let b = files.create("b", Kind::File, 1).unwrap();
+    assert_eq!((b.inode, b.generation), (inodes, 1));
+    let head = files.volume.superblock().unwrap().first_free;
+    let mut free = files.load(head).unwrap();
+    free.next = FAR;
+    files.store(head, &free).unwrap();
+    files.commit().unwrap();
+    for name in ["c", "d"] {
+        files.create(name, Kind::File, 1).unwrap();
+    }
+}
+
+#[test]
+fn a_disk_that_fails_does_not_end_the_free_list() {
+    let mut disk = Disk::default();
+    drop(fresh(&mut disk, MIN_BLOCKS));
+    disk.settle();
+    let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
+    files.volume.device().refuses_reads = true;
+    assert_eq!(files.new_inode(Inode::default()), Err(Error::Device));
+}
+
+#[test]
+fn a_group_with_a_damaged_bitmap_leaves_the_others_in_use() {
+    let mut disk = Disk::default();
+    drop(fresh(&mut disk, 2 * GROUP));
+    flip(&mut disk, bitmap(0));
+    let mut files = Files::mount(mounted(&mut disk, 2 * GROUP)).unwrap();
+    let b = files.create_with("b", &[4; 9000], 1).unwrap();
+    let place = files.open(b).unwrap().extents[0].unwrap().physical;
+    assert!(place >= GROUP, "{place}");
+    files.volume.device().refuses_reads = true;
+    files.abort();
+    assert_eq!(files.allocate(GROUP, 1), Err(Error::Device));
+}
+
+#[test]
+fn a_block_in_use_that_a_bitmap_gives_as_free_is_never_written() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let a = files.create_with("a", &[9; BLOCK], 1).unwrap();
+    files.create("dir", Kind::Directory, 1).unwrap();
+    let block = files.open(a).unwrap().extents[0].unwrap().physical;
+    let mut used = [0; BLOCK];
+    files.volume.read(bitmap(block), &mut used).unwrap();
+    let (byte, bit) = bitmap_place(block % GROUP);
+    used[byte] ^= bit;
+    files.volume.put(bitmap(block), &used).unwrap();
+    files.commit().unwrap();
+    let refused = Err(Error::Refused(Refused::Corrupt));
+    assert_eq!(files.volume.put_new(block, &used), refused);
+    assert_eq!(
+        files.create("dir/b", Kind::File, 1),
+        Err(Error::Refused(Refused::Corrupt))
+    );
+    let mut content = [0; BLOCK];
+    assert_eq!(files.read(a, 0, &mut content), Ok(BLOCK));
+    assert_eq!(content, [9; BLOCK]);
+}
+
+#[test]
+fn a_file_is_emptied_in_a_full_volume() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let (a, _) = full_with_a_lone_extent(&mut files);
+    files.replace(a, &[], 2).unwrap();
+    assert_eq!(files.open(a).unwrap().size, 0);
+    files.create_with("b", &[1; 9000], 2).unwrap();
+}
+
+#[test]
+fn a_damaged_file_is_emptied_in_a_volume_without_room_for_another() {
+    let mut disk = Disk::default();
+    let a = damaged(&mut disk);
+    let mut files = Files::mount(mounted(&mut disk, MIN_BLOCKS)).unwrap();
+    for group in 0..MIN_BLOCKS.div_ceil(GROUP) {
+        files
+            .volume
+            .put(bitmap(group * GROUP), &[0xff; BLOCK])
+            .unwrap();
+    }
+    files.volume.superblock_mut().unwrap().first_free = 0;
+    files.commit().unwrap();
+    assert_eq!(
+        files.replace(a, &[1; 9000], 2),
+        Err(Error::Refused(Refused::Corrupt))
+    );
+    files.replace(a, &[], 2).unwrap();
+    assert_eq!(files.open(a).unwrap().size, 0);
+}
+
+#[test]
+fn listing_none_gives_none_and_a_name_for_no_file_has_no_kind() {
+    let mut disk = Disk::default();
+    let mut files = fresh(&mut disk, MIN_BLOCKS);
+    let a = files.create_with("a", &[1; 9], 1).unwrap();
+    assert_eq!(files.list(ROOT, 0, 0), Ok(Vec::new()));
+    for kind in [Kind::Free, Kind::Orphan] {
+        let inode = Inode {
+            kind,
+            ..Inode::default()
+        };
+        files.store(a.inode, &inode).unwrap();
+        let listed = files.list(ROOT, 0, 9).unwrap();
+        assert_eq!((listed[0].kind, listed[0].size), (None, 0));
+    }
 }

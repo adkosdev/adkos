@@ -88,8 +88,8 @@ impl<D: Device> Files<D> {
         self.write_name_node(inode, &leaf)
     }
 
-    /// Visits every entry of the directory, by the order of the hash, until
-    /// `visit` returns false.
+    /// Visits every entry of the directory until `visit` returns false: leaf by
+    /// leaf in the order of the hash, and in a leaf as they were added.
     pub(super) fn each_name(
         &mut self,
         inode: &Inode,
@@ -238,7 +238,7 @@ impl<D: Device> Files<D> {
         self.add_extent(owner, inode, extent)?;
         inode.size = size;
         let raw = node.encode().ok_or(CORRUPT)?;
-        self.volume.put(physical, &raw)?;
+        self.volume.put_new(physical, &raw)?;
         Ok(logical)
     }
 }

@@ -266,7 +266,8 @@ impl<D: Device> Files<D> {
     /// Writes `node` in a free block, near the block `near`.
     fn new_node(&mut self, owner: Owner, near: u64, node: &Node) -> Result<u64, Error> {
         let block = self.allocate(near, 1)?.first;
-        self.write_node(owner, block, node)?;
+        let raw = node.encode(owner).ok_or(CORRUPT)?;
+        self.volume.put_new(block, &raw)?;
         Ok(block)
     }
 }

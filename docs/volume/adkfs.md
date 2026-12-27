@@ -396,7 +396,12 @@ replaced when no block is free, so a full volume still counts wrong passwords.
   until it is removed or its whole content is replaced. If the inode itself is
   refused, or is a free one or a directory, the list ends there and that inode
   is not changed. Removing a file whose inode is refused takes only its name
-  away: the inode and its blocks stay in use.
+  away: the inode and its blocks stay in use. A directory with a node that is
+  refused is not removed, since names it still has would go with it.
+- **Damage never keeps a new file from being made** while the rest has room. A
+  `next` that is no inode ends its list. When the head of the free list is
+  refused or is not free, the list is given up and a new one starts with a new
+  block of the inode file. A group whose bitmap is refused has no free blocks.
 
 ### Logical commits
 
@@ -456,7 +461,7 @@ follows (`u16`) and four reserved bytes:
 | 1 | set an inode | number, generation, size, the three dates (`u64` each) |
 | 2 | add an extent | inode number (`u64`), the extent, a tag for each physical block |
 | 3 | free a range | inode number, first logical block, blocks (`u64` each) |
-| 4 | make an inode | number (the head of the free list, or the first of a new block of the inode file), generation (one more than the free inode's, 1 for a number never used), created (`u64` each), kind (`u8`), 7 reserved bytes, then the 88 bytes of the inode from offset 144 to 231: class, wrap and key |
+| 4 | make an inode | number (the head of the free list, or the first of a new block of the inode file when the list is empty or its head is damaged), generation (one more than the free inode's, 1 for a number never used), created (`u64` each), kind (`u8`), 7 reserved bytes, then the 88 bytes of the inode from offset 144 to 231: class, wrap and key |
 | 5 | add a name | directory and inode number (`u64` each), the stored name |
 | 6 | remove a name | directory and inode number (`u64` each), the stored name |
 | 7 | free an inode | number, generation (`u64` each); its extents are freed by entries of kind 3 before it, and an inode that had guest attributes or an extent tree at the block commit in force is freed by a block commit instead |
