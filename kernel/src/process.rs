@@ -233,6 +233,7 @@ impl Rights {
     pub const TRANSFER: Self = Self(adkos_abi::rights::TRANSFER);
     pub const MAP: Self = Self(adkos_abi::rights::MAP);
     pub const ALL: Self = Self(adkos_abi::rights::ALL);
+    pub const PROTOCOL: Self = Self(adkos_abi::rights::PROTOCOL);
 
     #[must_use]
     pub const fn with(self, other: Self) -> Self {
@@ -242,6 +243,11 @@ impl Rights {
     #[must_use]
     pub const fn without(self, other: Self) -> Self {
         Self(self.0 & !other.0)
+    }
+
+    /// The protocol's half alone, the kernel's half zero.
+    const fn protocol(self) -> u64 {
+        self.0 & Self::PROTOCOL.0
     }
 
     const fn contains(self, other: Self) -> bool {
@@ -334,6 +340,8 @@ struct Message {
     bytes: Vec<u8>,
     handle: Option<Handle>,
     sender: Option<Owner>,
+    /// The rights of the handle it was sent through.
+    rights: Rights,
 }
 
 impl Message {
@@ -343,6 +351,7 @@ impl Message {
             bytes: Vec::with_capacity(MAX_MESSAGE),
             handle: None,
             sender: None,
+            rights: Rights::NONE,
         }
     }
 
@@ -352,6 +361,7 @@ impl Message {
         self.bytes.clear();
         self.handle = None;
         self.sender = None;
+        self.rights = Rights::NONE;
     }
 }
 
@@ -684,7 +694,13 @@ impl<L: Locks> System<L> {
         }
     }
 
+    /// Gives process `id` the first handle to `object`, with `rights` and, to
+    /// a channel, every right of the protocol spoken there.
     pub fn grant(&mut self, id: u32, object: Object, rights: Rights) -> Option<u64> {
+        let rights = match object {
+            Object::Channel { .. } => rights.with(Rights::PROTOCOL),
+            _ => rights,
+        };
         let slot = self
             .processes
             .get_mut(id)?

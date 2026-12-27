@@ -9,6 +9,7 @@ use adkos_bytes::le;
 
 use super::*;
 use adkos_abi::process::{Launch, MAX_LAUNCH, Start};
+use adkos_abi::rights;
 use handles::Table;
 mod launch_limits;
 
@@ -347,8 +348,12 @@ fn submit(
     }
 }
 
+/// Submits a call that returns; of what `RECEIVE` returns, only the length.
 fn call(system: &mut System, user: &mut User, id: u32, number: u64, arguments: [u64; 4]) -> u64 {
     match submit(system, user, id, number, arguments) {
+        Outcome::Return(value) if number == call::RECEIVE && Error::decode(value).is_ok() => {
+            value & !rights::PROTOCOL
+        }
         Outcome::Return(value) => value,
         outcome => panic!("unexpected {outcome:?}"),
     }
@@ -809,6 +814,49 @@ fn connected() -> (System, User) {
     assert_eq!(system.grant(A, a, both), Some(1));
     assert_eq!(system.grant(B, b, both), Some(0));
     (system, user)
+}
+
+#[test]
+fn each_message_brings_the_protocol_rights_of_the_handle_it_was_sent_through() {
+    const APPEND: u64 = 1 << 32;
+    const RENAME: u64 = 1 << 63;
+    let (mut system, mut user) = connected();
+    let pair = call(&mut system, &mut user, A, call::CHANNEL, [0; 4]);
+    let (near, far) = (pair & 0xffff_ffff, pair >> 32);
+    user.memory.insert(0x2000, b"note".to_vec());
+    let copy = |system: &mut System, user: &mut User, handle, rights| {
+        call(
+            system,
+            user,
+            A,
+            call::DUPLICATE,
+            [handle, rights, FOREVER, 0],
+        )
+    };
+    let writer = rights::WRITE | rights::DUPLICATE;
+    let narrow = copy(&mut system, &mut user, near, writer | APPEND);
+    let bare = copy(&mut system, &mut user, narrow, writer);
+    for wider in [APPEND | RENAME, rights::PROTOCOL] {
+        assert_eq!(
+            copy(&mut system, &mut user, narrow, writer | wider),
+            Error::AccessDenied.code()
+        );
+    }
+    let cases = [
+        (near, rights::PROTOCOL),
+        (narrow, APPEND),
+        (bare, 0),
+        (narrow, APPEND),
+    ];
+    for (handle, _) in cases {
+        let sent = [handle, 0x2000, 4, NO_HANDLE];
+        assert_eq!(call(&mut system, &mut user, A, call::SEND, sent), 4);
+    }
+    let received = [far, 0x5000, 64, 0x6000];
+    for (_, rights) in cases {
+        let result = submit(&mut system, &mut user, A, call::RECEIVE, received);
+        assert_eq!(result, Outcome::Return(rights | 4));
+    }
 }
 
 #[test]
@@ -2320,7 +2368,10 @@ fn a_parent_kills_its_child_through_the_process_handle() {
 fn launched_programs_receive_the_handles_they_are_given() {
     let (mut system, mut user, launcher) = launcher();
     let [end, other] = system.channel();
-    let movable = Rights::READ.with(Rights::WRITE).with(Rights::TRANSFER);
+    let movable = Rights::READ
+        .with(Rights::WRITE)
+        .with(Rights::TRANSFER)
+        .with(Rights::PROTOCOL);
     let given = system.grant(A, end, movable).unwrap();
     let fixed = system.grant(A, other, Rights::READ).unwrap();
     let send = |system: &mut System, user: &mut User, handles: &[u64]| {
@@ -3364,6 +3415,7 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
                     bytes: Vec::new(),
                     handle: Some((object(end), Rights::ALL, FOREVER)),
                     sender: Some((2, serial)),
+                    rights: Rights::NONE,
                 },
             );
             system.processes.get_mut(2).unwrap().messages -= 1;

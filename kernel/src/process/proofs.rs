@@ -5,7 +5,7 @@ use super::*;
 type System = super::System<crate::lock::host::Host>;
 
 fn any_rights() -> Rights {
-    Rights(kani::any::<u64>() & Rights::ALL.0)
+    Rights(kani::any::<u64>() & Rights::ALL.with(Rights::PROTOCOL).0)
 }
 
 #[kani::proof]

@@ -311,7 +311,7 @@ a code the program does not know reads as `Unknown`, never as a value.
   (up to 4 KiB into shared memory at an offset), `duplicate` (rights can only shrink,
   and an optional clock deadline revokes the copy and closes the memory
   mapped through it), `close`, `send`,
-  `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
+  `receive` (which also returns the protocol's half of the rights of the handle the message was sent through), `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
   bytes), `query`, `read` (up to 4 KiB of a boot record from an offset, on its
   handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` (only in test mode,
   for the test programs of the boot archive) and `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,

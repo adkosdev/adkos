@@ -5,7 +5,8 @@
 //! a handle on an object of another kind, more messages than one sender may
 //! queue in a channel and more handles than it may hold, each of which must
 //! fail with the error the interface gives for it. A copy asked to outlive
-//! its handle must end with it. It touches no handle it was started with.
+//! its handle must end with it, and a message must arrive with the protocol
+//! rights of the copy it was sent through. It touches no handle it was started with.
 //! Not covered: the size of the handle quota, only that there is one, and
 //! the message, memory and program quotas.
 //!
@@ -17,7 +18,7 @@ use alloc::vec::Vec;
 
 use adkos::{
     CHANNEL_DEPTH, Error, NO_HANDLE, Shared, channel, close, deadline, duplicate, duplicate_until,
-    fill, receive, release, rights, send, share, sleep,
+    fill, receive, receive_with_rights, release, rights, send, share, sleep,
 };
 
 /// More handles than any program may hold.
@@ -26,8 +27,7 @@ const MOST_TRIED: usize = 1 << 14;
 /// ones are for a machine too slow to copy it before a shorter one ends.
 const MOMENTS: [u64; 3] = [20, 200, 2000];
 
-/// What the abuses are tried on: the two ends of a channel, which cannot be
-/// copied, and a page of memory, whose handle has every right.
+/// What the abuses are tried on: the two ends of a channel and a page of memory, whose handle has every right.
 struct Own {
     left: u64,
     right: u64,
@@ -53,12 +53,13 @@ pub fn proof() -> String {
         right,
         memory,
     };
-    let checks: [(&str, Refused); 8] = [
+    let checks: [(&str, Refused); 9] = [
         ("a forged handle", forged_is_refused),
         ("a moved handle", moved_is_refused),
         ("a closed handle", closed_is_refused),
         ("an expired handle", expired_is_refused),
         ("wider rights", rights_never_widen),
+        ("wider protocol rights", protocol_rights_arrive_narrowed),
         ("another kind of object", kinds_never_mix),
         (
             "more messages than a sender may queue",
@@ -146,7 +147,19 @@ fn rights_never_widen(own: &Own) -> bool {
             && receive(handle, &mut [0; 8]) == Err(Error::AccessDenied)
             && Shared::map(handle).err() == Some(Error::AccessDenied)
     });
-    reader && writer && duplicate(own.left, rights::WRITE) == denied
+    reader && writer
+}
+
+/// A copy of a channel end with one protocol right cannot get another back,
+/// and what it sends arrives with that right alone.
+fn protocol_rights_arrive_narrowed(own: &Own) -> bool {
+    const ONE: u64 = 1 << 32;
+    let writer = rights::WRITE | rights::DUPLICATE;
+    with(own.left, writer | ONE, |narrow| {
+        duplicate(narrow, writer | rights::PROTOCOL) == Err(Error::AccessDenied)
+            && send(narrow, b"narrow", None) == Ok(6)
+            && receive_with_rights(own.right, &mut [0; 8]) == Ok((6, None, ONE))
+    })
 }
 
 /// A channel is no memory, and memory no channel.

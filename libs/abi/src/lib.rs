@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 29;
+pub const VERSION: u64 = 30;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
@@ -40,6 +40,10 @@ pub mod call {
     pub const CLOSE: u64 = 3;
     pub const VERSION: u64 = 4;
     pub const SEND: u64 = 5;
+    /// Takes the next message and returns its length in the low half of the
+    /// result. The high half has the protocol rights (`rights::PROTOCOL`) of
+    /// the handle it was sent through, so a server knows what each message may
+    /// ask for even when several handles reach the same end.
     pub const RECEIVE: u64 = 6;
     pub const YIELD: u64 = 7;
     /// Maps the object behind a handle; the fourth argument names the kind
@@ -140,13 +144,26 @@ pub mod queue {
     pub const WORDS: usize = 512;
 }
 
+/// What a handle lets its holder do. The low half are the kernel's rights,
+/// which mean the same on every object that has them; the high half belongs
+/// to the protocol spoken over a channel. The kernel keeps and narrows both
+/// alike, but never reads the high half: it only hands it to the receiver.
+/// No right over a process gives its memory or its threads.
 pub mod rights {
+    /// `RECEIVE` returns a length and these rights in one word, which must
+    /// not reach the error range.
+    const _: () = assert!(PROTOCOL + (super::MAX_MESSAGE as u64) < super::NO_HANDLE);
+
     pub const WRITE: u64 = 1;
     pub const READ: u64 = 2;
     pub const DUPLICATE: u64 = 4;
     pub const TRANSFER: u64 = 8;
     pub const MAP: u64 = 16;
+    /// Every right of the kernel's half.
     pub const ALL: u64 = 31;
+    /// The half each protocol gives its own meaning. A channel's first
+    /// handles have all of it.
+    pub const PROTOCOL: u64 = 0xffff_ffff << 32;
 }
 
 /// Why a call failed. A call returns the error as `-code`, a `u64` in the

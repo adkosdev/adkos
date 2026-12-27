@@ -22,7 +22,7 @@ const WAIT_CHUNK: usize = 32;
 impl<L: Locks> System<L> {
     pub(super) fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
         let [first, second] = self.channel();
-        let rights = Rights::READ.with(Rights::WRITE).with(Rights::TRANSFER);
+        let rights = Rights::ALL.without(Rights::MAP);
         let Some(one) = self.grant(call.id, first, rights) else {
             self.retain(first);
             self.release(first);
@@ -73,7 +73,8 @@ impl<L: Locks> System<L> {
         len: u64,
         transfer: u64,
     ) -> Result<u64, Error> {
-        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::WRITE, "send")?
+        let (Object::Channel { id, end }, rights) =
+            self.check(call, handle, Rights::WRITE, "send")?
         else {
             return Err(Error::WrongObject);
         };
@@ -124,6 +125,7 @@ impl<L: Locks> System<L> {
         if let Some(message) = slot.front_mut() {
             message.handle = handle;
             message.sender = Some(owner);
+            message.rights = rights;
         }
         self.with_channel(id, |channel| channel.inbox_mut(peer(end)).append(&mut slot));
         if let Some(sender) = self.processes.get_mut(call.id) {
@@ -320,12 +322,12 @@ impl<L: Locks> System<L> {
         let Some(message) = slot.front() else {
             return Err(Error::WouldBlock);
         };
-        let len = message.bytes.len() as u64;
+        let result = message.rights.protocol() | message.bytes.len() as u64;
         self.repay_message(message);
         if let Some(sender) = message.sender {
             self.keep(sender, slot);
         }
-        Ok(len)
+        Ok(result)
     }
 
     /// A slot for a message `id` sends, as a list of exactly one message: a
