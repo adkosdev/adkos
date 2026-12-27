@@ -12,8 +12,9 @@ use core::fmt;
 
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
-    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
-    MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
+    Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS,
+    MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure,
+    queue,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};

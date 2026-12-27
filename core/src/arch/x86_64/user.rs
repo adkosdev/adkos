@@ -466,6 +466,11 @@ impl AddressSpace {
         allocate: impl FnMut() -> Option<u64>,
     ) -> bool {
         let count = frames.len() as u64;
+        if let Some(&first) = frames.first()
+            && adkos_iommu::fills_a_large_page(address, frames)
+        {
+            return self.map_large(address, first, allocate);
+        }
         let frames = frames.iter().copied();
         self.map_frames(address, (frames, count), true, WRITABLE, allocate)
     }

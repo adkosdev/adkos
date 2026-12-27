@@ -151,6 +151,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "keeps_late_dma_out_of_new_memory_behind_an_amd_iommu",
+        keeps_late_dma_out_of_new_memory_behind_an_amd_iommu,
+    ),
+    (
         "keeps_late_dma_out_of_new_memory_behind_an_iommu",
         keeps_late_dma_out_of_new_memory_behind_an_iommu,
     ),
@@ -3989,16 +3993,56 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
 /// packet sent before the new driver resets the card lands in no memory given
 /// out since, and one sent after lands where the new driver asked.
 fn keeps_late_dma_out_of_new_memory_without_an_iommu(esp: &Path) -> Result {
-    keeps_late_dma_out_of_new_memory(boot_with_a_late_card(esp, None)?)
+    keeps_late_dma_out_of_new_memory(boot_with_a_late_card(esp, None)?, NEW_DMA_AT)
 }
 
 /// The same behind an IOMMU, which frees the dead driver's memory: the new
 /// driver gets none of its bus addresses, so the card reaches nothing.
 fn keeps_late_dma_out_of_new_memory_behind_an_iommu(esp: &Path) -> Result {
-    keeps_late_dma_out_of_new_memory(boot_with_a_late_card(esp, Some(qemu::INTEL_IOMMU))?)
+    keeps_late_dma_out_of_new_memory(
+        boot_with_a_late_card(esp, Some(qemu::INTEL_IOMMU))?,
+        NEW_DMA_AT,
+    )
 }
 
-fn keeps_late_dma_out_of_new_memory((mut session, network): (Session, TcpListener)) -> Result {
+/// The same with AMD's tables, whose large pages have a format of their own.
+/// QEMU from 10.2 until 11.1 takes one for its first 4 KiB, over and over, so
+/// the new packet lands there; no other tables would send it there.
+fn keeps_late_dma_out_of_new_memory_behind_an_amd_iommu(esp: &Path) -> Result {
+    keeps_late_dma_out_of_new_memory(
+        boot_with_a_late_card(esp, Some(amd_iommu()))?,
+        if repeats_large_amd_pages(&qemu_version()?) {
+            "0x0"
+        } else {
+            NEW_DMA_AT
+        },
+    )
+}
+
+/// Where in its large buffer `fault` asks the card for the new packet.
+const NEW_DMA_AT: &str = "0x123000";
+
+/// What `qemu-system-x86_64 --version` prints.
+fn qemu_version() -> Result<String> {
+    let output = std::process::Command::new("qemu-system-x86_64")
+        .arg("--version")
+        .output()?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Whether the QEMU that prints `version` gives each 4 KiB of a large page of
+/// an AMD IOMMU the first 4 KiB of its memory.
+fn repeats_large_amd_pages(version: &str) -> bool {
+    let number = version.split_whitespace().nth(3).unwrap_or_default();
+    let mut parts = number.split('.').map(|part| part.parse::<u32>().ok());
+    let release = (parts.next().flatten(), parts.next().flatten());
+    ((Some(10), Some(2))..(Some(11), Some(1))).contains(&release)
+}
+
+fn keeps_late_dma_out_of_new_memory(
+    (mut session, network): (Session, TcpListener),
+    new_at: &str,
+) -> Result {
     session.sees("adkos: process 6 restarted 1 of 3")?;
     let (mut card, _) = network.accept()?;
     for ready in ["an early packet", "a late packet", "a new packet"] {
@@ -4006,9 +4050,10 @@ fn keeps_late_dma_out_of_new_memory((mut session, network): (Session, TcpListene
         card.write_all(&broadcast())?;
     }
     let landed = session.sees("adkos: process 6 says late dma ")?;
-    if !landed.ends_with("late dma held back, new dma ok") {
+    if !landed.ends_with(&format!("late dma held back, new dma at {new_at}")) {
         return Err(landed.into());
     }
+    session.sees("adkos: process 6 large-pages=1")?;
     session.reject("panic")
 }
 
@@ -6146,6 +6191,21 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_qemu_from_10_2_until_11_1_repeats_large_amd_pages() {
+        for (number, repeats) in [
+            ("8.2.2", false),
+            ("10.1.5", false),
+            ("10.2.1", true),
+            ("11.0.0", true),
+            ("11.1.0", false),
+            ("", false),
+        ] {
+            let version = format!("QEMU emulator version {number} (Debian)");
+            assert_eq!(repeats_large_amd_pages(&version), repeats, "{number}");
+        }
+    }
 
     #[test]
     fn the_cpu_proof_must_count_ibpb_after_every_switch() {

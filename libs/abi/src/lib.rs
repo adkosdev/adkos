@@ -17,6 +17,9 @@ pub const CHANNEL_DEPTH: usize = 16;
 pub const SERVICE_MESSAGES: usize = 256;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
+/// The one size of DMA buffer past [`MAX_DMA_PAGES`]: 2 MiB, for a pool a
+/// driver keeps, which the kernel maps with one entry where it can.
+pub const LARGE_DMA_PAGES: u64 = 512;
 pub const MAX_ALLOCATION_PAGES: u64 = 1024;
 pub const MAX_MESSAGE: usize = 4096;
 /// Stands where a handle may be absent. It lies just below the error

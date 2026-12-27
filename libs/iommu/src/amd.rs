@@ -7,7 +7,10 @@ use registers::{
     ENTRY, RING_LENGTH, ring_length, ring_offset, table_pages, with_ring_length, with_table_pages,
 };
 
-use crate::{Error, Hardware, allocate_all, fits_frames, page_index, table_entry, table_pair};
+use crate::{
+    Error, Hardware, allocate_all, fills_a_large_page, fits_frames, level_shift, page_index,
+    table_entry, table_pair,
+};
 
 mod format;
 mod registers;
@@ -38,7 +41,6 @@ const COMMANDS_ON: u64 = 1 << 12;
 const INVALIDATIONS: usize = 128;
 const DEVICE_PAGES: u32 = 512;
 const PAGE: u64 = 4096;
-const PAGE_BYTES: usize = 4096;
 /// Device table entries are 32 bytes, so a page holds 128.
 const PAGE_DEVICES: u64 = 128;
 const LIMIT: u64 = 1 << 48;
@@ -382,11 +384,12 @@ impl AmdIommu {
             return Err(Error::Unsupported);
         }
         let frames = (0..pages).map(|page| physical.saturating_add(page.saturating_mul(PAGE)));
-        self.map_each(hardware, (source, address), (pages, frames))
+        self.map_each(hardware, (source, address), (pages, frames), 0)
     }
 
     /// Maps `frames`, wherever each lies, at the pages in a row from `address`, with one
-    /// invalidation for them all.
+    /// invalidation for them all. Where they fill a large page, they take one entry; no
+    /// other call may then map part of it.
     pub fn map_frames(
         &mut self,
         hardware: &mut impl Hardware,
@@ -397,42 +400,57 @@ impl AmdIommu {
         if !frames.iter().all(|&frame| fits_frames(frame, PAGE)) {
             return Err(Error::Unsupported);
         }
+        if fills_a_large_page(address, frames) {
+            let first = frames.iter().copied().take(1);
+            return self.map_each(hardware, (source, address), (1, first), 1);
+        }
         let pages = frames.len() as u64;
-        self.map_each(hardware, (source, address), (pages, frames.iter().copied()))
+        self.map_each(
+            hardware,
+            (source, address),
+            (pages, frames.iter().copied()),
+            0,
+        )
     }
 
+    /// Maps `count` pages, each one entry of the tables at `last`: 4 KiB at 0, 2 MiB at 1.
     fn map_each(
         &mut self,
         hardware: &mut impl Hardware,
         (source, address): (u16, u64),
-        (pages, frames): (u64, impl Iterator<Item = u64>),
+        (count, pages): (u64, impl Iterator<Item = u64>),
+        last: u32,
     ) -> Result<(), Error> {
         let domain = self.domain(source).ok_or(Error::Unsupported)?;
         let (table, id) = (domain.table, domain.id);
-        let bytes = pages.checked_mul(PAGE).ok_or(Error::Unsupported)?;
-        if address.checked_add(bytes).is_none_or(|end| end > LIMIT) || !address.is_multiple_of(PAGE)
+        let size = 1_u64 << level_shift(last);
+        let bytes = count.checked_mul(size).ok_or(Error::Unsupported)?;
+        if address.checked_add(bytes).is_none_or(|end| end > LIMIT) || !address.is_multiple_of(size)
         {
             return Err(Error::Unsupported);
         }
-        for (at, mapped) in (address..).step_by(PAGE_BYTES).zip(frames) {
-            let mut frame = table;
-            for level in (1..4).rev() {
-                let index = page_index(at, level);
-                let entry = PageEntry(*table_entry(hardware, frame, index));
-                frame = if entry.present() {
-                    entry.frame()
-                } else {
-                    let child = hardware.allocate().ok_or(Error::NoMemory)?;
-                    *table_entry(hardware, frame, index) =
-                        PageEntry::table(child, u64::from(level)).0;
-                    hardware.flush(frame);
-                    child
-                };
-            }
-            *table_entry(hardware, frame, page_index(at, 0)) = PageEntry::page(mapped).0;
+        let mut written = None;
+        let filled = (address..)
+            .step_by(size as usize)
+            .zip(pages)
+            .try_for_each(|(at, page)| {
+                let frame = table_for(hardware, table, at, last)?;
+                if let Some(full) = written.replace(frame).filter(|&full| full != frame) {
+                    hardware.flush(full);
+                }
+                let slot = table_entry(hardware, frame, page_index(at, last));
+                let old = PageEntry(*slot);
+                if old.present() && !old.is_page() {
+                    return Err(Error::Unsupported);
+                }
+                *slot = PageEntry::page(page).0;
+                Ok(())
+            });
+        if let Some(frame) = written {
             hardware.flush(frame);
         }
-        self.submit(hardware, &[command::invalidate_pages(id)])
+        let seen = self.submit(hardware, &[command::invalidate_pages(id)]);
+        filled.and(seen)
     }
 
     pub fn clear(&mut self, hardware: &mut impl Hardware, source: u16) -> Result<(), Error> {
@@ -519,10 +537,39 @@ fn set_every_device(hardware: &mut impl Hardware, devices: u64, word: usize, val
     }
 }
 
+/// The table at level `last` under `table` that holds the entry of `address`, with those above
+/// it made if missing. `Unsupported` where a large page covers `address`.
+fn table_for(
+    hardware: &mut impl Hardware,
+    table: u64,
+    address: u64,
+    last: u32,
+) -> Result<u64, Error> {
+    let mut frame = table;
+    for level in (last.saturating_add(1)..4).rev() {
+        let index = page_index(address, level);
+        let entry = PageEntry(*table_entry(hardware, frame, index));
+        frame = if entry.is_page() {
+            return Err(Error::Unsupported);
+        } else if entry.present() {
+            entry.frame()
+        } else {
+            let child = hardware.allocate().ok_or(Error::NoMemory)?;
+            *table_entry(hardware, frame, index) = PageEntry::table(child, u64::from(level)).0;
+            hardware.flush(frame);
+            child
+        };
+    }
+    Ok(frame)
+}
+
 fn release(hardware: &mut impl Hardware, frame: u64, level: u32) {
     if level > 0 {
         let children = hardware.table(frame).map(PageEntry);
-        for entry in children.iter().filter(|entry| entry.present()) {
+        for entry in children
+            .iter()
+            .filter(|entry| entry.present() && !entry.is_page())
+        {
             release(hardware, entry.frame(), level.saturating_sub(1));
         }
     }

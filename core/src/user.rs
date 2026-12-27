@@ -125,8 +125,10 @@ impl UserAccess for Access<'_> {
     fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool> {
         let confined = device.is_some_and(|pci| !crate::iommu::unconfined(&pci));
         let frames = dma_frames(pages, confined).ok_or(false)?;
+        let align = if pages == LARGE / PAGE { LARGE } else { PAGE };
         let mapped = (0..8)
             .filter_map(|_| random_page(CODE_START))
+            .map(|start| start.next_multiple_of(align))
             .find(|&address| {
                 self.space
                     .map_owned(address, &frames, crate::allocate_table)
@@ -339,7 +341,13 @@ fn scattered(pages: u64) -> Option<Vec<u64>> {
 /// addresses its domain translates, which put them in a row, they lie
 /// anywhere, and a debug build turns them around, so that no driver works
 /// only because they lay in a row in memory. Any other device needs them so.
+/// Those of a large page are one, if one is free.
 fn dma_frames(pages: u64, confined: bool) -> Option<Vec<u64>> {
+    if pages == LARGE / PAGE
+        && let Some(first) = crate::allocate_large()
+    {
+        return Some(in_a_row(first, pages));
+    }
     if confined {
         let mut frames = scattered(pages)?;
         if cfg!(debug_assertions) {
@@ -348,8 +356,12 @@ fn dma_frames(pages: u64, confined: bool) -> Option<Vec<u64>> {
         return Some(frames);
     }
     let first = crate::allocate_contiguous(u32::try_from(pages).ok()?, Use::Program)?;
+    Some(in_a_row(first, pages))
+}
+
+fn in_a_row(first: u64, pages: u64) -> Vec<u64> {
     let frame = |page: u64| first.saturating_add(page.saturating_mul(PAGE));
-    Some((0..pages).map(frame).collect())
+    (0..pages).map(frame).collect()
 }
 
 /// A random page of the region from `start`, or `None` without randomness.
