@@ -702,6 +702,13 @@ mod tests {
     }
 
     #[test]
+    fn only_the_calls_listed_travel_on_the_lane() {
+        for method in (0..=0xff).chain([wire::CONTROL]) {
+            assert_eq!(on_lane(method), LANE.contains(&method));
+        }
+    }
+
+    #[test]
     fn setters_build_values_0() {
         assert_eq!(
             Settings::default()

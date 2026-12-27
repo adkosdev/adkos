@@ -380,15 +380,7 @@ pub const PINS: u32 = 1;
 #[non_exhaustive]
 pub struct PinsRequest;
 
-impl wire::Wire<'_> for PinsRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(PinsRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for PinsRequest {
@@ -517,15 +509,7 @@ impl wire::arbitrary::Arbitrary<'_> for ConfigureRequest {
 #[non_exhaustive]
 pub struct ConfigureResponse;
 
-impl wire::Wire<'_> for ConfigureResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(ConfigureResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for ConfigureResponse {
@@ -545,15 +529,7 @@ pub const READ: u32 = 3;
 #[non_exhaustive]
 pub struct ReadRequest;
 
-impl wire::Wire<'_> for ReadRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(ReadRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
@@ -660,15 +636,7 @@ impl wire::arbitrary::Arbitrary<'_> for WriteRequest {
 #[non_exhaustive]
 pub struct WriteResponse;
 
-impl wire::Wire<'_> for WriteResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(WriteResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
@@ -738,15 +706,7 @@ impl wire::arbitrary::Arbitrary<'_> for WatchRequest {
 #[non_exhaustive]
 pub struct WatchResponse;
 
-impl wire::Wire<'_> for WatchResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(WatchResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for WatchResponse {
@@ -858,15 +818,7 @@ impl wire::arbitrary::Arbitrary<'_> for RearmRequest {
 #[non_exhaustive]
 pub struct RearmResponse;
 
-impl wire::Wire<'_> for RearmResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(RearmResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for RearmResponse {
@@ -1113,7 +1065,10 @@ mod tests {
 
     #[test]
     fn what_a_level_lacks_is_refused_there() {
-        assert!(Uses::ALL.contains(Uses::default().union(Uses::ALL)));
+        assert_eq!(Uses::default().union(Uses::ALL), Uses::ALL);
+        assert_eq!(Uses::ALL.union(Uses::ALL), Uses::ALL);
+        assert!(Uses::ALL.contains(Uses::default()));
+        assert!(!Uses::default().contains(Uses::ALL));
         assert_eq!(
             wire::encode(&Uses(8), LATEST, &mut [0; 8], &mut []),
             Err(wire::Error::Enum)

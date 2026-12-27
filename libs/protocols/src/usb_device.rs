@@ -385,15 +385,7 @@ pub const DESCRIBE: u32 = 1;
 #[non_exhaustive]
 pub struct DescribeRequest;
 
-impl wire::Wire<'_> for DescribeRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(DescribeRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for DescribeRequest {
@@ -637,15 +629,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ControlOutRequest<'a> {
 #[non_exhaustive]
 pub struct ControlOutResponse;
 
-impl wire::Wire<'_> for ControlOutResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(ControlOutResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for ControlOutResponse {
@@ -798,15 +782,7 @@ impl wire::arbitrary::Arbitrary<'_> for ConfigureRequest {
 #[non_exhaustive]
 pub struct ConfigureResponse;
 
-impl wire::Wire<'_> for ConfigureResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(ConfigureResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for ConfigureResponse {
@@ -875,15 +851,7 @@ impl wire::arbitrary::Arbitrary<'_> for SetInterfaceRequest {
 #[non_exhaustive]
 pub struct SetInterfaceResponse;
 
-impl wire::Wire<'_> for SetInterfaceResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(SetInterfaceResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for SetInterfaceResponse {

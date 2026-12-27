@@ -671,15 +671,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for PasswordRequest<'a> {
 #[non_exhaustive]
 pub struct PasswordResponse;
 
-impl wire::Wire<'_> for PasswordResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(PasswordResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for PasswordResponse {
@@ -748,15 +740,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for RemoveRequest<'a> {
 #[non_exhaustive]
 pub struct RemoveResponse;
 
-impl wire::Wire<'_> for RemoveResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(RemoveResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for RemoveResponse {
@@ -812,15 +796,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for EraseRequest<'a> {
 #[non_exhaustive]
 pub struct EraseResponse;
 
-impl wire::Wire<'_> for EraseResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(EraseResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for EraseResponse {
@@ -1137,15 +1113,7 @@ pub const DISK: u32 = 13;
 #[non_exhaustive]
 pub struct DiskRequest;
 
-impl wire::Wire<'_> for DiskRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(DiskRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for DiskRequest {
@@ -1359,15 +1327,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for StartRequest<'a> {
 #[non_exhaustive]
 pub struct StartResponse;
 
-impl wire::Wire<'_> for StartResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(StartResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for StartResponse {
