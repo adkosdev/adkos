@@ -26,7 +26,9 @@ mod tests;
 use alloc::vec::Vec;
 
 use adkos_bytes::Fields;
-use adkos_crypto::{Secret, derive, hmac, same_bytes, sha384};
+use adkos_crypto::{Secret, Xts, derive, hmac, same_bytes, sha384};
+use adkos_fs::v7::crypt::Keys;
+use adkos_fs::v7::volume::Identity;
 
 use crate::Key;
 pub use records::{Kind, MAX_TPM_SLOTS, Record, ReleaseSeen, TpmProfile};
@@ -46,6 +48,8 @@ const COPY_RESERVED: usize = BLOCK as usize;
 /// The most bytes a header takes, its checksum included.
 pub const MAX_HEADER: usize = COPY - COPY_RESERVED;
 const BLOCK: u16 = 4096;
+/// The bytes of a block of the file system.
+const FILE_SYSTEM_BLOCK: u64 = adkos_fs::v7::BLOCK as u64;
 const MAC: usize = 64;
 const CHECKSUM: usize = 48;
 /// The bytes before the slots and records.
@@ -54,10 +58,12 @@ const FIXED: usize = 128;
 const RESERVED: [(usize, usize); 2] = [(31, 1), (104, 24)];
 const MAC_LABEL: &[u8] = b"adkos-crypt5 header\0";
 const SECURE_BOOT_LABEL: &[u8] = b"adkos-crypt5 secure boot\0";
-/// The length of [`block_seal_key`].
-pub const BLOCK_SEAL_KEY: usize = 32;
-const BLOCK_SEAL_LABEL: &[u8] = b"adkos volume seal";
 const STAGING_LABEL: &[u8] = b"adkos-crypt5 staging\0";
+const DATA_LABEL: &[u8] = b"adkos-crypt5 data\0";
+const TAG_LABEL: &[u8] = b"adkos-crypt5 tag\0";
+const SUPERBLOCK_LABEL: &[u8] = b"adkos-crypt5 super\0";
+const DIGEST_LABEL: &[u8] = b"adkos-crypt5 digest\0";
+const LOG_LABEL: &[u8] = b"adkos-crypt5 log\0";
 
 /// The data cipher and tag MAC of a volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,14 +216,6 @@ impl<'a> Proved<'a> {
 pub struct Copies<'a> {
     newest: Unproven<'a>,
     other: Option<Unproven<'a>>,
-}
-
-/// The key that authenticates the blocks of a volume opened with `key`,
-/// kept apart from the key that encrypts them, until `adkfs` 7 takes keys of
-/// its own ([the cipher suite](../../../docs/volume.md#the-cipher-suite)).
-#[must_use]
-pub fn block_seal_key(key: &Key) -> Secret<[u8; BLOCK_SEAL_KEY]> {
-    slots::first_half(&Secret::new(derive(key, BLOCK_SEAL_LABEL, b"")))
 }
 
 /// The bytes to read of a copy that begins with `start`, at least its first
@@ -531,6 +529,27 @@ impl Header {
     #[must_use]
     pub fn staging_key(&self, key: &Key) -> Secret<Key> {
         self.subkey(key, STAGING_LABEL)
+    }
+
+    /// The keys of the file system, from the volume `key`, and what its
+    /// superblock must say
+    /// ([the cipher suite](../../../docs/volume.md#the-cipher-suite)).
+    #[must_use]
+    pub fn file_system(&self, key: &Key) -> (Keys, Identity) {
+        let short = |label| slots::first_half(&self.subkey(key, label));
+        let keys = Keys {
+            data: Xts::new(self.subkey(key, DATA_LABEL).expose()),
+            tag: short(TAG_LABEL),
+            superblock: short(SUPERBLOCK_LABEL),
+            digest: short(DIGEST_LABEL),
+            log: short(LOG_LABEL),
+        };
+        let identity = Identity {
+            suite: self.suite as u16,
+            volume: self.volume,
+            available: self.file_system_len / FILE_SYSTEM_BLOCK,
+        };
+        (keys, identity)
     }
 
     /// The key of the volume for one use: `label` ends in a NUL. The suite

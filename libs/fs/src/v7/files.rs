@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use record::Record;
 
 use super::Block;
+use super::superblock::Superblock;
 use super::volume::{Device, Error, Volume};
 
 mod content;
@@ -80,6 +81,41 @@ impl<D: Device> Files<D> {
     #[must_use]
     pub fn lost(&self) -> usize {
         self.lost.len()
+    }
+
+    /// The disk of the volume, for what lies outside it.
+    pub const fn device(&mut self) -> &mut D {
+        self.volume.device()
+    }
+
+    /// The superblock: the size of the volume and what it recorded last.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Volume::superblock`].
+    pub fn superblock(&mut self) -> Result<&Superblock, Error> {
+        self.volume.superblock()
+    }
+
+    /// Records the `epoch` of the boot counter and the lowest generation of the
+    /// header that is taken, in one commit, unless the volume has both.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Volume::commit`], with nothing recorded.
+    pub fn record_boot(&mut self, epoch: u64, header_generation: u64) -> Result<(), Error> {
+        let recorded = self.volume.superblock()?;
+        if (recorded.epoch, recorded.header_generation) == (epoch, header_generation) {
+            return Ok(());
+        }
+        self.finish()?;
+        let superblock = self.volume.superblock_mut()?;
+        (superblock.epoch, superblock.header_generation) = (epoch, header_generation);
+        let recorded = self.commit_blocks();
+        if recorded.is_err() {
+            self.abort();
+        }
+        recorded
     }
 
     /// Puts every change since the last commit on the disk, all or none: in the

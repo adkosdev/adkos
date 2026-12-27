@@ -223,6 +223,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-abi",
  "adkos-bytes",
+ "adkos-crypto",
  "adkos-fs",
  "adkos-net",
  "adkos-protocols",
@@ -290,6 +291,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-bytes",
  "adkos-crypto",
+ "adkos-fs",
  "proptest",
 ]
 

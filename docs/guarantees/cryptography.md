@@ -44,8 +44,8 @@ Part of the [guarantees](../guarantees.md).
   `libs/crypto/src/tests.rs::aes_256_matches_openssl_and_decrypts`,
   `libs/crypto/src/tests.rs::xts_matches_openssl_and_round_trips`,
   `libs/crypto/src/tests.rs::sealed_data_opens_only_unchanged_with_the_same_key`.
-- Planned: 256-bit tags for sealed `adkfs` volumes, and AES-256 and SHA-384
-  on every TPM, the post-quantum row of [Known debt](../debt.md#known-debt).
+- Planned: AES-256 and SHA-384 on every TPM, the post-quantum row of [Known
+  debt](../debt.md#known-debt).
 - The TPM is never the only guard of a key, and its seal records the bank
   and cipher it used:
   `libs/vault/src/header/slots/tests.rs::a_tpm_slot_needs_its_factor_and_the_machine_secret`,

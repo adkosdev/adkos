@@ -307,14 +307,14 @@ write it over.
   loss before the end leaves the scratch mark or a header being made, which
   holds no data yet: the next boot says `files found an unfinished setup,
   starting it again` and asks for a new setup. The file system lives from
-  2 MiB on, every block encrypted with AES-256-XTS under the volume key, with
-  the block number as the tweak, and the volume is sealed (format 6) under a
-  second key derived from that one;
+  2 MiB on, in [`adkfs` 7](../volume/adkfs.md): every block encrypted with
+  AES-256-XTS, with its number as the tweak, and checked by a tree of keyed
+  tags, each under its own key derived from the volume key;
 - an encrypted disk is opened by sending both copies of the header
   to `users`, which reads the newest whole one, which answers the key once a secret typed at the
-  shell opens one of its slots, and mounts only if it is sealed, so an
-  encrypted volume of format 5 or older is refused rather than read
-  unauthenticated;
+  shell opens one of its slots, and mounts only a volume whose superblock is
+  genuine: one that holds an older `adkfs` is refused as damaged, and never
+  read unauthenticated;
 - a disk in an older format is refused (`files refused an encrypted volume
   of an older format`) and left as it is, to be installed again:
   `adkos-crypt4`, whose header took eight sectors, `adkos-crypt3`, whose
