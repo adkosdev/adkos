@@ -459,8 +459,9 @@ fn top_level_lines(source: &str) -> Vec<&str> {
 
 /// `name` in `mod name;` or `mod name {`, public or not.
 fn declared_module(line: &str) -> Option<&str> {
-    let line = line.strip_prefix("pub ").unwrap_or(line);
-    let rest = line.strip_prefix("mod ")?;
+    let (visibility, rest) = line.split_once("mod ")?;
+    let is_visibility = matches!(visibility, "" | "pub " | "pub(crate) " | "pub(super) ");
+    let rest = is_visibility.then_some(rest)?;
     let name = rest.trim_end_matches([';', '{']).trim();
     (rest.ends_with(';') || rest.ends_with('{')).then_some(name)
 }
@@ -830,7 +831,7 @@ mod tests {
         let sources = [
             source(
                 "libs/a/src/lib.rs",
-                "mod proofs;\n#[cfg(test)]\nmod props;\n#[cfg(test)]\n#[allow(x)]\nmod tests {\n}\n",
+                "mod proofs;\n#[cfg(test)]\npub(super) mod props;\n#[cfg(test)]\n#[allow(x)]\nmod tests {\n}\n",
             ),
             source(
                 "libs/a/src/area.rs",

@@ -103,6 +103,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fs_v7_files"
+path = "fuzz_targets/fs_v7_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "fs_v7_structures"
 path = "fuzz_targets/fs_v7_structures.rs"
 test = false

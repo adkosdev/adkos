@@ -2,8 +2,8 @@
 
 Part of [the final volume](../volume.md), whose rules for integers, reserved
 bytes and keys hold here too. What `adkfs` format 7 keeps inside the volume.
-No volume uses it yet: the bytes of its structures and the block commits are
-built (`libs/fs/src/v7.rs`), the rest comes with the file system of item 8, and
+No volume uses it yet: the bytes of its structures, the block commits and the
+files and directories are built (`libs/fs/src/v7.rs`), the rest comes with the file system of item 8, and
 today's format is described in [boot](../boot/services.md#file-system).
 
 ## Tags
@@ -163,7 +163,9 @@ Block 0, encrypted like any other:
 | 152 | 16 | nonce |
 | 168 | 32 | the file's own key, encrypted, or for a directory the key of its names |
 | 200 | 32 | tag of that wrapped key |
-| 232 | 24 | reserved |
+| 232 | 8 | inode number the extent tree was made for, 0 without a tree |
+| 240 | 8 | generation of that inode, 0 without a tree |
+| 248 | 8 | reserved |
 
 - **The file's key.** A file of a user has a random 32-byte key of its own,
   wrapped under the user's key for its class, as today inside the content
@@ -222,7 +224,7 @@ A block of the tree starts with 32 bytes:
 | 1 | 1 | reserved |
 | 2 | 2 | entries in use, at least 1 |
 | 4 | 4 | reserved |
-| 8 | 8 | inode number the tree belongs to, 0 for the inode file's |
+| 8 | 8 | inode number the tree was made for, 0 for the inode file's |
 | 16 | 8 | generation of that inode |
 | 24 | 8 | reserved |
 
@@ -235,6 +237,11 @@ A block of the tree starts with 32 bytes:
   next pair, so taking away the first extent of a block changes no block above
   it, and a block that hangs from the wrong place, or that belongs to another
   file, is refused.
+- The inode that has the tree says what number and generation its blocks name.
+  They are its own but after its content was replaced: the new content is made
+  under an inode without a name, and one block commit exchanges the size, the
+  extents, the tree and these two fields of both, whatever the size of the
+  trees. Each inode keeps its key.
 - A full block splits in two, and a block left empty is freed. The tree need
   not balance itself again when a file shrinks, and a tree whose extents would
   fit in the inode may stay a tree.
@@ -382,6 +389,21 @@ replaced when no block is free, so a full volume still counts wrong passwords.
   in its place as an orphan. An inode leaves the list only by a block commit:
   until then no log entry frees it or raises its size, and none names an
   orphan.
+- **A damaged file**, whose extents or tree are refused, never keeps a volume
+  from being mounted; only an error of the disk does. Its inode leaves the
+  list, the blocks it has stay in use, and an orphan stays one, in no list. A
+  file that was cut cannot grow while it has written extents past its size,
+  until it is removed or its whole content is replaced. If the inode itself is
+  refused, or is a free one or a directory, the list ends there and that inode
+  is not changed. Removing a file whose inode is refused takes only its name
+  away: the inode and its blocks stay in use. A directory with a node that is
+  refused is not removed, since names it still has would go with it.
+- **Damage never keeps a new file from being made** while the rest has room. A
+  `next` that is no inode ends its list. When the head of the free list is
+  refused or is not free, the list is given up and a new one starts with a new
+  block of the inode file. A group whose bitmap is refused has no free blocks,
+  and neither has a leaf of tags that is refused. A block with a tag is in
+  use, also when its bitmap says that it is free.
 
 ### Logical commits
 
@@ -441,7 +463,7 @@ follows (`u16`) and four reserved bytes:
 | 1 | set an inode | number, generation, size, the three dates (`u64` each) |
 | 2 | add an extent | inode number (`u64`), the extent, a tag for each physical block |
 | 3 | free a range | inode number, first logical block, blocks (`u64` each) |
-| 4 | make an inode | number (the head of the free list, or the first of a new block of the inode file), generation (one more than the free inode's, 1 for a number never used), created (`u64` each), kind (`u8`), 7 reserved bytes, then the 88 bytes of the inode from offset 144 to 231: class, wrap and key |
+| 4 | make an inode | number (the head of the free list, or the first of a new block of the inode file when the list is empty or its head is damaged), generation (one more than the free inode's, 1 for a number never used), created (`u64` each), kind (`u8`), 7 reserved bytes, then the 88 bytes of the inode from offset 144 to 231: class, wrap and key |
 | 5 | add a name | directory and inode number (`u64` each), the stored name |
 | 6 | remove a name | directory and inode number (`u64` each), the stored name |
 | 7 | free an inode | number, generation (`u64` each); its extents are freed by entries of kind 3 before it, and an inode that had guest attributes or an extent tree at the block commit in force is freed by a block commit instead |
@@ -449,7 +471,7 @@ follows (`u16`) and four reserved bytes:
 A rename is kinds 6 and 5 in one log block. So are the kinds 6, 3 and 7 that
 remove a file; when they do not fit there, a block commit makes it an orphan
 first. Setting an inode does not change
-its kind, flags or key, which only a block commit does; making one leaves its
+its kind, flags, key or the file its tree was made for, which only a block commit does; making one leaves its
 other fields, the reserved ones too, as zeros.
 
 An unknown kind, or an entry that does not fit the volume, under a right tag
@@ -502,4 +524,6 @@ Until they are built, the snapshots of the
 The stored form of an encrypted name, with its largest length (a leaf has 4080
 bytes for its entries and must hold several), and how a file's
 content is encrypted under its key are written here by the change that builds
-them, before the first recorded volume. The volume is not frozen without them.
+them, before the first recorded volume. Content made to replace another one is
+encrypted under the key of the file that gets it, and bound to no inode that
+only held it before. The volume is not frozen without them.

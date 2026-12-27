@@ -19,6 +19,7 @@ use super::field;
 pub mod crypt;
 pub mod directory;
 pub mod extents;
+pub mod files;
 pub mod groups;
 pub mod inode;
 pub mod journal;
