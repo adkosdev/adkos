@@ -119,6 +119,7 @@ fn look_at(
 
 /// Answers the shell until its channel closes.
 fn serve(attached: &Attached) -> u64 {
+    protocol::limit(SHELL, install::MESSAGE_HANDLES);
     let mut buffer = [0; MAX_MESSAGE];
     let mut session = protocol::Session::default();
     let levels = protocol::Speaks::levels(install::SINCE, install::SINCE);

@@ -169,6 +169,23 @@ fn the_checker_refuses_more_handles_than_a_message_carries() {
     assert!(compile(&fits, "t.adl", false, KNOWN).is_ok());
 }
 
+/// The constant a server gives `call::LIMIT` counts replies, events, nested
+/// types and the memory that opens a lane.
+#[test]
+fn a_module_says_the_most_handles_a_message_brings() {
+    for (body, most) in [
+        ("@1 m(a: u32);", 0),
+        ("@1 m(a: handle, b: handle?) -> (c: handle);", 2),
+        ("@1 m() -> (c: vec<handle, 5>);", 5),
+        ("struct H { a: handle; } @1 event e(a: vec<H, 3>);", 3),
+        ("@1 go(x: u8) -> (); lane { go, }", 1),
+    ] {
+        let (_, code, _) = compile(&wrap(body), "t.adl", false, KNOWN).unwrap();
+        let line = format!("pub const MESSAGE_HANDLES: usize = {most};");
+        assert!(code.contains(&line), "{body}");
+    }
+}
+
 #[test]
 fn identifiers_are_split_between_the_system_and_tests() {
     assert!(

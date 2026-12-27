@@ -294,6 +294,9 @@ impl Beside for StagingClient {
 /// to `users` while that channel lasts. A message that cannot be read, or an
 /// answer its client has no room for, is dropped.
 fn serve(mut fs: Fs<Volume<Disk>>, clients: [u64; 2], mut staging: Option<StagingClient>) -> u64 {
+    for client in clients {
+        protocol::limit(client, file::MESSAGE_HANDLES);
+    }
     let mut request = [0; MAX_MESSAGE];
     let mut data = [0; file::MAX_DATA];
     let mut listed = Vec::new();

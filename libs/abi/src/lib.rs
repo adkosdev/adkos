@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 31;
+pub const VERSION: u64 = 32;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
@@ -115,6 +115,12 @@ pub mod call {
     /// Drops the next message of a channel unread and closes its handles, so
     /// one the receiver has no room for never holds back those behind it.
     pub const DISCARD: u64 = 32;
+    /// Sets the most handles a message to this end of a channel may bring,
+    /// up to `MAX_MESSAGE_HANDLES`, which is what a new channel takes: a
+    /// `SEND` with more fails with `AccessDenied` and keeps them all. It needs
+    /// the read right, so only who receives decides, stays when the end
+    /// changes hands, and leaves what was sent before as it was.
+    pub const LIMIT: u64 = 33;
 
     /// How many of the four argument words call `number` reads. The rest are
     /// reserved and must be zero, or the call fails with `BadCall`, so a
@@ -125,7 +131,7 @@ pub mod call {
         match number {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT => 0,
             EXIT | CLOSE | DISCARD | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
-            DESCRIBE | ENTROPY | ALLOCATE | FREE => 2,
+            DESCRIBE | LIMIT | ENTROPY | ALLOCATE | FREE => 2,
             WRITE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
             _ => 4,
         }
@@ -252,8 +258,9 @@ pub enum Error {
     /// The handle is not one the caller holds.
     BadHandle = 2,
     /// The handle lacks a right the call needs, or the call is not allowed
-    /// on it, such as sending a channel through itself or launching an
-    /// image whose signature does not verify.
+    /// on it, such as sending a channel through itself, sending more handles
+    /// than the other end takes or launching an image whose signature does
+    /// not verify.
     AccessDenied = 3,
     /// An address, length or width lies outside what the call accepts.
     BadAddress = 4,

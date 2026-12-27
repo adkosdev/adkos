@@ -18,6 +18,8 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 2;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The most handles a message of this protocol brings, for `call::LIMIT`.
+pub const MESSAGE_HANDLES: usize = 0;
 
 /// One byte of what is typed, as a serial terminal sends it: printable
 /// ASCII, a newline for enter, 8 for backspace, 3 for Ctrl+C, and the VT

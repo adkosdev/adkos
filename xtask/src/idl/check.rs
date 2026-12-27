@@ -390,7 +390,7 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
 const KINDS: &[&str] = &["memory", "channel"];
 
 /// Names every generated module already declares.
-const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "Endpoint"];
+const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "MESSAGE_HANDLES", "Endpoint"];
 
 /// The names the generated code takes for itself, which no item may reuse.
 fn generated_names() -> BTreeSet<String> {

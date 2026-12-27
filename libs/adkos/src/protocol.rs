@@ -190,6 +190,19 @@ impl Line for Channel {
     }
 }
 
+/// Has the kernel refuse, when it is sent, a message to this end of `channel`
+/// with more than `most` handles: the `MESSAGE_HANDLES` of the protocol a
+/// server answers on it. A server calls it before the first message, so no
+/// client can fill the handles it needs for the others. It fails only for an
+/// end this program does not hold or may not read, which serves nothing.
+pub fn limit(channel: u64, most: usize) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "it fails only for an end that cannot be served, whose first message says so"
+    )]
+    let _ = super::limit_handles(channel, most);
+}
+
 /// Waits for the next message, skipping the arguments a parent sends,
 /// and returns its header, its body and the handle it carried. It is how a
 /// service with one client waits for it, for as long as it takes; one with

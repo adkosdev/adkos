@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+use adkos_protocols::account;
 use adkos_user::protocol::{self, patience};
 use adkos_user::storage::Storage;
 use adkos_user::then_wiped;
@@ -43,6 +44,7 @@ fn main(argument: u64) -> u64 {
     };
     let mut service = VolumeDesk::new(Storage(Files(FILES)), Kernel);
     then_wiped(|| protocol::within(patience::VOLUME, || service.begin(tpm)));
+    protocol::limit(SHELL, account::MESSAGE_HANDLES);
     service.serve(&Kernel, SHELL);
     0
 }

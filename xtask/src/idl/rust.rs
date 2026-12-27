@@ -135,6 +135,18 @@ impl Writer<'_> {
         since.filter(|since| *since > self.protocol.since)
     }
 
+    /// The most handles any message of the protocol brings, among them the
+    /// memory that opens its lane.
+    fn message_handles(&self) -> u64 {
+        let lane = |decl: &Decl| matches!(decl, Decl::Lane { .. });
+        let opening = u64::from(self.protocol.decls.iter().any(lane));
+        methods(self.protocol)
+            .flat_map(|method| [Some(&method.params), method.reply.as_ref()])
+            .flatten()
+            .map(|fields| self.context.fields(fields).handles)
+            .fold(opening, u64::max)
+    }
+
     fn module(&mut self, source: &str) {
         let protocol = self.protocol;
         let _ = writeln!(
@@ -147,9 +159,10 @@ impl Writer<'_> {
         );
         let _ = writeln!(
             self.out,
-            "\nuse adkos_wire as wire;\n\n/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.\n#[derive(Debug)]\npub enum Endpoint {{}}\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};\n/// The first API level with this protocol.\npub const SINCE: u32 = {};\n",
+            "\nuse adkos_wire as wire;\n\n/// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.\n#[derive(Debug)]\npub enum Endpoint {{}}\n\n/// The identifier in every header of this protocol.\npub const PROTOCOL: u32 = {};\n/// The first API level with this protocol.\npub const SINCE: u32 = {};\n/// The most handles a message of this protocol brings, for `call::LIMIT`.\npub const MESSAGE_HANDLES: usize = {};\n",
             literal(protocol.id),
-            protocol.since
+            protocol.since,
+            self.message_handles()
         );
         if let Some(named) = &protocol.named {
             let _ = writeln!(

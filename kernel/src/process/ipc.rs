@@ -68,15 +68,23 @@ impl<L: Locks> System<L> {
         };
         let sender = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let owner = (call.id, sender.serial);
-        let (closed, queued) = self
+        let (closed, queued, most) = self
             .with_channel(id, |channel| {
                 let inbox = channel.inbox(peer(end)).iter();
                 let queued = inbox.filter(|queued| queued.sender == Some(owner));
-                (channel.peer_closed(end), queued.count())
+                let queued = queued.count();
+                (
+                    channel.peer_closed(end),
+                    queued,
+                    *channel.most_handles(peer(end)),
+                )
             })
             .ok_or(Error::BadHandle)?;
         if closed {
             return Err(Error::PeerClosed);
+        }
+        if count > most {
+            return Err(Error::AccessDenied);
         }
         let (listed, read) = match count {
             0 => ([0; WAIT_CHUNK], 0),
@@ -338,6 +346,25 @@ impl<L: Locks> System<L> {
     }
 
     /// Drops the message `receive` would take next, and closes its handles.
+    pub(super) fn limit_handles(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        most: u64,
+    ) -> Result<u64, Error> {
+        let most = usize::try_from(most)
+            .ok()
+            .filter(|&most| most <= MAX_MESSAGE_HANDLES)
+            .ok_or(Error::BadCall)?;
+        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::READ, "limit")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        self.with_channel(id, |channel| *channel.most_handles(end) = most)
+            .ok_or(Error::BadHandle)?;
+        Ok(0)
+    }
+
     pub(super) fn discard_next(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,

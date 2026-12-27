@@ -39,7 +39,9 @@ impl System for Kernel {
     }
 
     fn channel(&self) -> Option<(u64, u64)> {
-        channel().ok()
+        let (session, client) = channel().ok()?;
+        protocol::limit(session, account::MESSAGE_HANDLES);
+        Some((session, client))
     }
 
     fn release(&self, handle: u64) {

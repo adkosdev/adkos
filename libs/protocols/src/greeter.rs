@@ -14,6 +14,8 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 0xe000_0000;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 1;
+/// The most handles a message of this protocol brings, for `call::LIMIT`.
+pub const MESSAGE_HANDLES: usize = 0;
 
 /// The name a `hello` on this protocol carries, which servers check
 /// before they serve anything.

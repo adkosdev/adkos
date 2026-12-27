@@ -69,7 +69,9 @@ same bytes, which the fuzzer checks.
 
 Every container has a maximum, and the generator refuses a message whose
 largest value would not fit in 4080 bytes or could hold more than 16 handles, so a decoder never allocates on the
-peer's word. Larger data moves through lanes or shared memory.
+peer's word. Each generated module says the most handles its messages bring
+(`MESSAGE_HANDLES`); a server gives it to the kernel (`adkos::protocol::limit`),
+which refuses a message with more when it is sent. Larger data moves through lanes or shared memory.
 
 ## Levels
 

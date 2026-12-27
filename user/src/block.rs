@@ -465,6 +465,7 @@ pub struct Server {
 impl Server {
     #[must_use]
     pub fn new(client: u64) -> Self {
+        protocol::limit(client, MESSAGE_HANDLES);
         Self {
             peer: Peer {
                 channel: client,

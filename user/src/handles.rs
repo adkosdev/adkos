@@ -18,8 +18,8 @@ use alloc::vec::Vec;
 
 use adkos::{
     Arrived, CHANNEL_DEPTH, Error, MAX_MESSAGE_HANDLES, NO_HANDLE, Shared, channel, close,
-    deadline, discard, duplicate, duplicate_until, fill, narrow, receive, receive_handles, release,
-    rights, send, send_handles, share, sleep,
+    deadline, discard, duplicate, duplicate_until, fill, limit_handles, narrow, receive,
+    receive_handles, release, rights, send, send_handles, share, sleep,
 };
 
 /// More handles than any program may hold.
@@ -55,7 +55,7 @@ pub fn proof() -> String {
         right,
         memory,
     };
-    let checks: [(&str, Refused); 10] = [
+    let checks: [(&str, Refused); 11] = [
         ("a forged handle", forged_is_refused),
         ("a moved handle", moved_is_refused),
         ("a message sent in part", messages_go_whole),
@@ -69,6 +69,7 @@ pub fn proof() -> String {
             messages_stay_within_depth,
         ),
         ("more handles than a limit", handles_stay_within_a_limit),
+        ("more handles than a receiver takes", receivers_set_a_limit),
     ];
     let failed = checks.into_iter().find(|(_, refused)| !refused(&own));
     [left, right, memory].into_iter().for_each(release);
@@ -210,6 +211,21 @@ fn messages_stay_within_depth(own: &Own) -> bool {
     let room = receive(own.right, &mut [0; 8]) == Ok((4, None)) && take_all() == 1;
     while discard(own.right).is_ok() {}
     filled && room
+}
+
+/// A message with more handles than its receiver takes leaves them with the
+/// sender, and one within the limit still arrives.
+fn receivers_set_a_limit(own: &Own) -> bool {
+    let Ok(sent) = duplicate(own.memory, rights::WRITE | rights::TRANSFER) else {
+        return false;
+    };
+    let limit = |most| limit_handles(own.right, most);
+    let refused = limit(0) == Ok(0)
+        && send(own.left, b"over", Some(sent)) == Err(Error::AccessDenied)
+        && send(own.left, b"plain", None) == Ok(5)
+        && receive(own.right, &mut [0; 8]) == Ok((5, None))
+        && close(sent) == Ok(0);
+    refused && limit(MAX_MESSAGE_HANDLES) == Ok(0)
 }
 
 /// Copies of a handle end in [`Error::NoMemory`], and closing one makes room

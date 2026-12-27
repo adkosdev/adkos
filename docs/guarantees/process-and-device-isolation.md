@@ -36,6 +36,11 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/process/tests/many_handles.rs::handles_on_their_way_count_in_the_senders_quota_until_received_or_discarded`,
   `kernel/src/process/tests/many_handles.rs::handles_an_ended_child_left_on_their_way_stay_charged_to_its_parent`,
   `kernel/src/process/tests/many_handles.rs::a_receiver_without_room_loses_nothing_and_discards_to_go_on`.
+- Who receives on a channel sets the most handles a message to it may bring,
+  and one with more is refused when it is sent, so no client fills a server's
+  handles:
+  `kernel/src/process/tests/many_handles.rs::a_receiver_that_takes_fewer_handles_never_sees_more`,
+  `kernel/src/process/tests/many_handles.rs::only_who_receives_sets_a_limit_and_for_its_own_end_alone`.
 - A peer that reads slowly holds at most 16 of a sender's messages, so
   the sender's other channels and the quota it lends its programs keep
   working, and a sender that floods an end shared with others leaves them

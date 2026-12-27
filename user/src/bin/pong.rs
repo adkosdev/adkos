@@ -94,6 +94,7 @@ fn next<'a>(
 }
 
 fn main(timed: u64) -> u64 {
+    protocol::limit(CHANNEL, echo::MESSAGE_HANDLES);
     let mut buffer = [0; MAX_MESSAGE];
     let Some(level) = hello(&mut buffer) else {
         return 9;

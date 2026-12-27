@@ -137,6 +137,7 @@ fn main(argument: u64) -> u64 {
     if write(CONSOLE, line.as_bytes()).is_err() {
         return 3;
     }
+    protocol::limit(TEXT, screen::MESSAGE_HANDLES);
     let mut buffer = [0; MAX_MESSAGE];
     loop {
         let Ok((header, body, handle)) = protocol::wait_message(TEXT, &mut buffer) else {
