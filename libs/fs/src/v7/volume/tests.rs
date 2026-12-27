@@ -319,7 +319,13 @@ fn changes_are_kept_only_once_committed() {
     volume.superblock_mut().unwrap().epoch = 50;
     let read =
         |volume: &mut Volume<&mut Disk>| [0, 1, 2].map(|at| filled(volume, FREE + at).unwrap());
+    let read_at_once = |volume: &mut Volume<&mut Disk>| {
+        let mut contents = [[0xee; BLOCK]; 3];
+        volume.read_run(FREE, &mut contents).unwrap();
+        contents.map(|content| content[BLOCK - 1])
+    };
     assert_eq!(read(&mut volume), [1, 2, 3]);
+    assert_eq!(read_at_once(&mut volume), [1, 2, 3]);
     volume.abort();
     assert_eq!(
         (read(&mut volume), volume.superblock().unwrap().epoch),
@@ -333,6 +339,7 @@ fn changes_are_kept_only_once_committed() {
     assert_eq!(volume.superblock().unwrap().generation, 2);
     volume.free(FREE + 1).unwrap();
     assert_eq!(read(&mut volume), [1, 0, 3]);
+    assert_eq!(read_at_once(&mut volume), [1, 0, 3]);
     drop(volume);
     let mut volume = mount(&mut disk).ok().unwrap();
     assert_eq!(

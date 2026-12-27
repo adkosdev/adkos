@@ -257,3 +257,46 @@ fn a_change_that_the_disk_refuses_is_not_tried_again() {
     assert_eq!(files.create("b", Kind::File, 1), Err(Error::Device));
     assert_eq!(files.volume.device().operations, before + 1);
 }
+
+/// Every way in which a write may begin and end inside blocks that have data.
+#[test]
+fn a_write_changes_only_its_own_bytes() {
+    let mut disk = Disk::default();
+    let mut files = Files::mount(create(&mut disk, MIN_BLOCKS)).unwrap();
+    let edges = [0, 1, BLOCK - 1, BLOCK, BLOCK + 1, 2 * BLOCK, 3 * BLOCK - 1];
+    for start in edges {
+        for end in edges.into_iter().filter(|end| *end > start) {
+            let mut whole = vec![7; 3 * BLOCK - 1];
+            let a = files.create_with("a", &whole, 1).unwrap();
+            files
+                .write(a, start as u64, &vec![8; end - start], 1)
+                .unwrap();
+            whole[start..end].fill(8);
+            let mut found = vec![0; whole.len()];
+            assert_eq!(files.read(a, 0, &mut found), Ok(whole.len()));
+            assert!(found == whole, "{start} {end}");
+            files.remove("a", 1).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_extent_loses_its_end_or_its_start_without_being_split() {
+    let mut disk = Disk::default();
+    let mut files = Files::mount(create(&mut disk, MIN_BLOCKS)).unwrap();
+    let whole = vec![7; 10 * BLOCK];
+    let a = files.create_with("a", &whole, 1).unwrap();
+    let mut inode = files.open(a).unwrap();
+    let extent = inode.extents[0].unwrap();
+    files.unmap(a, &mut inode, 6..10).unwrap();
+    let end_lost = Extent { len: 6, ..extent };
+    assert_eq!(inode.extents, [Some(end_lost), None]);
+    files.unmap(a, &mut inode, 0..2).unwrap();
+    let both_lost = Extent {
+        logical: 2,
+        physical: extent.physical + 2,
+        len: 4,
+        ..extent
+    };
+    assert_eq!(inode.extents, [Some(both_lost), None]);
+}
