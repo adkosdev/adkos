@@ -1164,9 +1164,10 @@ const READ_RELEASE: &str = concat!(
     "00100000"
 );
 const POLICY_SECRET_COMMAND: &str = concat!(
-    "80020000006d0000015181000001030000000000002d02000000000433333333000020cb214c",
-    "0344d46fbe7d55f9621d4dd20f1237ce9ccd6f83b13d52eb28bf2c35750000002053f67354e3",
-    "b85927db119a546a8873a0439fad2b1eff1b2c9307df18384f47c7000000000000"
+    "80020000008d0000015181000001030000000000002d0200000000043333333300002009a300",
+    "a3910da7a153f985bd2a134254a0bc5e1cd23d82e36ce5f0fdad497017002066666666666666",
+    "66666666666666666666666666666666666666666666666666002053f67354e3b85927db119a",
+    "546a8873a0439fad2b1eff1b2c9307df18384f47c700000000003c"
 );
 const POLICY_RELEASE: &str = concat!(
     "800200000039000001494000000101",
@@ -1219,9 +1220,13 @@ fn the_release_index_commands_match_the_specification_encoding() {
         key: adkos_crypto::Secret::new([&session.key.expose()[..], &auth[..32]].concat()),
         ..test_session(Hash::Sha256)
     };
-    let policy = (0x0300_0000, &[][..]);
+    let policy = Session {
+        handle: 0x0300_0000,
+        nonce: vec![0x66; 32],
+        ..test_session(Hash::Sha256)
+    };
     let key = (0x8100_0001, &WRITER[..]);
-    let secret = policy_secret(key, policy, &later, &keyed, &CALLER_NONCE);
+    let secret = policy_secret(key, (&policy, &[]), &later, &keyed, &CALLER_NONCE);
     assert_eq!(secret, hex(POLICY_SECRET_COMMAND));
     assert_eq!(policy_release(0x0300_0000, (3, 5)), hex(POLICY_RELEASE));
 }

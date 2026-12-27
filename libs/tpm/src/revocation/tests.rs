@@ -38,10 +38,11 @@ const CLEAR_LAST: &str = concat!(
     "00000b"
 );
 const PROVE_WRITER: &str = concat!(
-    "80020000008d0000015181000001030000000000002d02000000000433333333000020286400",
-    "b2b0216eeb7b34cba662cf5bd546a0c5f783a795347201fb53b89d93b000000020b559f5a2d5",
-    "b0d15bdba3c2c8e312e2e14b4e426dd33f882d8c8d9a5970f761850020555555555555555555",
-    "555555555555555555555555555555555555555555555500000000"
+    "8002000000ad0000015181000001030000000000002d020000000004333333330000206e3346",
+    "2af6dabcd87a070e20ce5d80e49a23528c6a478ca6191b98d42a9246e0002066666666666666",
+    "666666666666666666666666666666666666666666666666660020b559f5a2d5b0d15bdba3c2",
+    "c8e312e2e14b4e426dd33f882d8c8d9a5970f761850020555555555555555555555555555555",
+    "55555555555555555555555555555555550000003c"
 );
 
 #[test]
@@ -93,9 +94,13 @@ fn bits_are_set_and_read_under_the_index_name() {
     assert_eq!(begin.command(&session, &CALLER_NONCE), hex(BEGIN));
     assert_eq!(revoke.command(&session, &CALLER_NONCE), hex(REVOKE));
     assert_eq!(INDEX.read(&session, &CALLER_NONCE), hex(READ));
-    let policy = (0x0300_0000, &REFERENCE[..]);
+    let policy = Session {
+        handle: 0x0300_0000,
+        nonce: vec![0x66; 32],
+        ..test_session(Hash::Sha256)
+    };
     let key = (0x8100_0001, &WRITER[..]);
-    let proved = policy_secret(key, policy, &revoke, &session, &CALLER_NONCE);
+    let proved = policy_secret(key, (&policy, &REFERENCE), &revoke, &session, &CALLER_NONCE);
     assert_eq!(proved, hex(PROVE_WRITER));
 }
 

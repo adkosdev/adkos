@@ -1102,6 +1102,10 @@ pub fn signature(response: &[u8], session: &Session, nonce: &[u8]) -> Result<[u8
     signature.try_into().map_err(|_| MALFORMED)
 }
 
+/// How long a proof of [`policy_secret`] holds, in seconds from the start of
+/// its policy session: enough for the few commands up to its write.
+const PROOF_SECONDS: u32 = 60;
+
 /// A command that writes an NV index whose policy is `PolicySecret` of its
 /// writer key: [`policy_secret`] proves that key for this command alone, and
 /// [`Self::command`] then runs it.
@@ -1150,35 +1154,36 @@ impl IndexWrite {
 /// `policy`, with the `policyRef` `reference`, empty for the release index:
 /// the key's auth value is proved through `session`, a salted HMAC
 /// session on [`RELEASE_HASH`] keyed with the session key followed by that
-/// auth value. The proof holds only for `write`: a device on the TPM's bus
-/// that puts a session of its own at the handle `policy` can run no other
-/// command with it.
+/// auth value. The proof holds only for `write` and for a minute from
+/// the start of `policy`, and never past a power off of the TPM: a device on the TPM's
+/// bus that puts a session of its own in its place can run no other command
+/// with it, nor keep it for later.
 #[must_use]
 pub fn policy_secret(
     (key, name): (u32, &[u8]),
-    (policy, reference): (u32, &[u8]),
+    (policy, reference): (&Session, &[u8]),
     write: &IndexWrite,
     session: &Session,
     nonce: &[u8],
 ) -> Vec<u8> {
     let parameters = Command(Vec::new())
-        .u16(0)
+        .sized(&policy.nonce)
         .sized(&write.cp_hash())
         .sized(reference)
-        .u32(0)
+        .u32(PROOF_SECONDS)
         .0;
     let cp_hash = session.hash.digest(
         &[
             &POLICY_SECRET.to_be_bytes()[..],
             name,
-            &policy.to_be_bytes(),
+            &policy.handle.to_be_bytes(),
             &parameters,
         ]
         .concat(),
     );
     Command::new(true, POLICY_SECRET)
         .u32(key)
-        .u32(policy)
+        .u32(policy.handle)
         .session_auth(session, nonce, 0, &cp_hash)
         .bytes(&parameters)
         .finish()

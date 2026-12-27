@@ -25,8 +25,9 @@ the key list version, then the floor, each a big-endian `u64`.
   [Secure Boot](secure-boot.md) key, whose auth value is derived from the
   volume key and is proved through a salted HMAC session, so it never
   crosses the bus. The proof names the hash of the one write it is for
-  (`cpHashA`), so a device on the bus that takes it over with a session of its
-  own can write nothing else with it. The policy is part of the index's name, so an index
+  (`cpHashA`) and lapses a minute after its session began, or when the TPM is
+  powered off, so a device on the bus that takes it over with a session of its
+  own can write nothing else with it, nor keep it to undo a later raise. The policy is part of the index's name, so an index
   someone deletes and defines again in its place, with the same name, can
   only be written with that key; with any other policy its name changes and
   the seal's `PolicyNV` fails. `users` computes the key's name from the
