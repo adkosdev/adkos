@@ -141,11 +141,16 @@ impl<D: Device> Files<D> {
     /// at least and more while this commit has room.
     fn cut(&mut self, owner: Owner, inode: &mut Inode, kept: u64) -> Result<Freed, Error> {
         let mut is_cut = false;
+        let mut last_end = u64::MAX;
         while let Some(last) = self.last_extent(inode)? {
             let end = last.logical_end();
             if end <= kept {
                 break;
             }
+            if end >= last_end {
+                return Err(CORRUPT);
+            }
+            last_end = end;
             if is_cut && !(PART_SLOTS..).contains(&self.volume.room()?) {
                 return Ok(Freed::Part);
             }
