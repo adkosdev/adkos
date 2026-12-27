@@ -151,6 +151,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "keeps_late_dma_out_of_new_memory_behind_an_iommu",
+        keeps_late_dma_out_of_new_memory_behind_an_iommu,
+    ),
+    (
         "keeps_late_dma_out_of_new_memory_without_an_iommu",
         keeps_late_dma_out_of_new_memory_without_an_iommu,
     ),
@@ -3978,7 +3982,16 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
 /// packet sent before the new driver resets the card lands in no memory given
 /// out since, and one sent after lands where the new driver asked.
 fn keeps_late_dma_out_of_new_memory_without_an_iommu(esp: &Path) -> Result {
-    let (mut session, network) = boot_with_a_late_card(esp)?;
+    keeps_late_dma_out_of_new_memory(boot_with_a_late_card(esp, None)?)
+}
+
+/// The same behind an IOMMU, which frees the dead driver's memory: the new
+/// driver gets none of its bus addresses, so the card reaches nothing.
+fn keeps_late_dma_out_of_new_memory_behind_an_iommu(esp: &Path) -> Result {
+    keeps_late_dma_out_of_new_memory(boot_with_a_late_card(esp, Some(qemu::INTEL_IOMMU))?)
+}
+
+fn keeps_late_dma_out_of_new_memory((mut session, network): (Session, TcpListener)) -> Result {
     session.sees("adkos: process 6 restarted 1 of 3")?;
     let (mut card, _) = network.accept()?;
     for ready in ["an early packet", "a late packet", "a new packet"] {
@@ -3992,14 +4005,17 @@ fn keeps_late_dma_out_of_new_memory_without_an_iommu(esp: &Path) -> Result {
     session.reject("panic")
 }
 
-/// A machine without an IOMMU whose network card only gets the packets the
-/// scenario sends, once it accepts the card's connection.
-fn boot_with_a_late_card(esp: &Path) -> Result<(Session, TcpListener)> {
+/// A machine with `iommu`, if any, whose network card only gets the packets
+/// the scenario sends, once it accepts the card's connection.
+fn boot_with_a_late_card(
+    esp: &Path,
+    iommu: Option<&'static str>,
+) -> Result<(Session, TcpListener)> {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let network = TcpListener::bind("127.0.0.1:0")?;
     let connect = format!("socket,id=late,connect={}", network.local_addr()?).leak();
     let session = Machine::new(esp.to_path_buf())
-        .iommu(None)
+        .iommu(iommu)
         .option("-netdev", connect)
         .option("-device", "rtl8139,netdev=late,romfile=")
         .boot()?;
@@ -4021,7 +4037,7 @@ const FIRMWARE_BUFFER: u32 = 0x300_0000;
 /// A card the firmware left receiving, as after a network boot, on a machine
 /// without an IOMMU, writes nothing to memory before its driver takes any.
 fn stops_a_device_the_firmware_left_active(esp: &Path) -> Result {
-    let (mut session, network) = boot_with_a_late_card(esp)?;
+    let (mut session, network) = boot_with_a_late_card(esp, None)?;
     session.sees("adkos-boot: loading")?;
     let devices = session.monitor("info pci")?;
     let ports = devices

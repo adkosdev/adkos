@@ -62,11 +62,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "core/src/iommu.rs",
-        "let Some(Remapper { engine, unit, .. }) = owner(units, lost, source(pci))",
-        "only no-iommu or test mode give DMA to a device no unit serves, and then nothing is mapped",
-    ),
-    (
-        "core/src/iommu.rs",
         "iommu.clear(unit, source)).is_none_or",
         "a device no unit serves has no domain; its bus mastering is already off",
     ),

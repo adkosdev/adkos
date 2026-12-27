@@ -298,8 +298,8 @@ claim it as a BAR.
   takes DMA memory, which every driver does only after it has reset or
   stopped its device. If one did not, the device could still finish what the dead driver
   asked of it. Behind an IOMMU such a
-  late write can only reach memory the new instance has mapped for the device
-  itself. Where
+  late write reaches no memory, since the new instance gets none of the dead
+  one's bus addresses (`keeps_late_dma_out_of_new_memory_behind_an_iommu`). Where
   no IOMMU holds the device back (`no-iommu` or test mode) the kernel keeps
   every frame of a killed driver until reboot too, and says
   `keeps its frames`, so at most the memory of four instances of each driver
@@ -384,7 +384,14 @@ claim it as a BAR.
   driver then accepts, as QEMU does ([Known debt](../debt.md#known-debt)).
 - **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
   contiguous frames, clears them, maps them writable and never executable at
-  a random address, and returns their physical address too. They are freed
+  a random address, and returns the address the device uses for them too:
+  one of the device's own domain, below 4 GiB on a machine with 64 MiB of
+  memory in a row there, that says nothing of where the frames lie and is
+  given to no other buffer of that device until reboot. `map` fails with
+  `NoMemory` once a device has had as many addresses as the machine's longest
+  range of memory there holds,
+  which stops no other device. Only where no IOMMU holds the device
+  back (`no-iommu` or test mode) is it their physical address. They are freed
   with the process.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the

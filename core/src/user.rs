@@ -137,15 +137,14 @@ impl UserAccess for Access<'_> {
             }
             return Err(false);
         };
+        let mut bus = physical;
         if let Some(pci) = device {
-            if !crate::iommu::map(&pci, physical, pages) {
-                return Err(true);
-            }
+            bus = crate::iommu::map(&pci, physical, pages).ok_or(true)?;
             if crate::iommu::allows_dma(&pci) {
                 bus_master(&pci, true);
             }
         }
-        Ok((address, physical))
+        Ok((address, bus))
     }
 
     fn map_heap(&mut self, pages: u64, place: Option<u64>) -> Option<u64> {

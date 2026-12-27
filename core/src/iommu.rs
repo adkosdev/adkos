@@ -11,7 +11,8 @@ use core::ptr::with_exposed_provenance_mut;
 use alloc::vec::Vec;
 
 use adkos_acpi::registers::stands_apart;
-use adkos_bootinfo::{Buses, MemoryRegion};
+use adkos_bootinfo::{Buses, MemoryKind, MemoryRegion};
+use adkos_iommu::bus::BusAddresses;
 use adkos_iommu::faults::Faults;
 use adkos_iommu::{DmaRules, Hardware};
 use adkos_kernel::Use;
@@ -90,6 +91,7 @@ struct State {
     bypassing: Vec<u16>,
     /// Table frames each domain's DMA mappings have added, by source.
     tables: Vec<(u16, u64)>,
+    addresses: BusAddresses,
     /// Blocked DMA read from a fault log for one device, kept for another.
     faults: Faults,
 }
@@ -107,6 +109,7 @@ static IOMMU: SpinLock<State> = SpinLock::new(State {
     shared: Vec::new(),
     bypassing: Vec::new(),
     tables: Vec::new(),
+    addresses: BusAddresses::new(),
     faults: Faults::new(),
 });
 
@@ -511,24 +514,46 @@ pub fn blocked_dma(pci: &Pci) -> Result<Option<u64>, Error> {
     Ok(faults.take(source, || engine.fault(unit)))
 }
 
-pub fn map(pci: &Pci, physical: u64, pages: u64) -> bool {
+/// Chooses the bus addresses of every domain, among those of the free
+/// `memory`.
+pub fn choose_addresses(memory: &[MemoryRegion]) {
+    let free = memory
+        .iter()
+        .filter(|region| region.kind == MemoryKind::Usable)
+        .map(|region| region.start..region.end());
+    IOMMU.lock().addresses.choose(free);
+}
+
+/// Maps `pages` frames from `physical` for `pci` and returns the address the
+/// device uses for them: one of its domain, which says nothing of where they
+/// lie, or `physical` where no domain holds its DMA back ([`unconfined`]). A
+/// device that gets no DMA is given an address all the same. `None` if
+/// they could not all be mapped, when the device may still reach some.
+pub fn map(pci: &Pci, physical: u64, pages: u64) -> Option<u64> {
+    let direct = unconfined(pci);
     let State {
         units,
         lost,
         tables,
+        addresses,
         ..
     } = &mut *IOMMU.lock();
+    let address = if direct {
+        physical
+    } else {
+        addresses.take(source(pci), pages)?
+    };
     let Some(Remapper { engine, unit, .. }) = owner(units, lost, source(pci)) else {
-        return true;
+        return Some(address);
     };
     let before = unit.taken;
-    let mapped = engine.map(unit, source(pci), physical, physical, pages);
+    let mapped = engine.map(unit, source(pci), address, physical, pages);
     let added = unit.taken.saturating_sub(before);
     match tables.iter_mut().find(|(owner, _)| *owner == source(pci)) {
         Some((_, count)) => *count = count.saturating_add(added),
         None => tables.push((source(pci), added)),
     }
-    mapped.is_ok()
+    mapped.ok().map(|()| address)
 }
 
 /// Table frames the DMA mappings of `pci`'s domain have added since it was last cleared.
