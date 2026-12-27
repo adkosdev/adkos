@@ -322,7 +322,8 @@ impl<L: Locks> System<L> {
         let Some(message) = slot.front() else {
             return Err(Error::WouldBlock);
         };
-        let result = message.rights.protocol() | message.bytes.len() as u64;
+        let len = message.bytes.len() as u64;
+        let result = message.rights.protocol().saturating_add(len);
         self.repay_message(message);
         if let Some(sender) = message.sender {
             self.keep(sender, slot);

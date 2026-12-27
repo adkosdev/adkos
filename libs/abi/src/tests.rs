@@ -187,3 +187,10 @@ fn only_the_arguments_a_call_reads_may_be_nonzero() {
     assert!(!call::unused_are_zero(call::YIELD, &[1, 0, 0, 0]));
     assert!(call::unused_are_zero(call::SEND, &[u64::MAX; 4]));
 }
+
+#[test]
+fn the_protocol_has_the_high_half_of_the_rights_and_the_kernel_the_low_one() {
+    assert_eq!(rights::PROTOCOL.trailing_zeros(), 32);
+    assert_eq!(rights::PROTOCOL.leading_ones(), 32);
+    assert_eq!(rights::PROTOCOL & rights::ALL, 0);
+}
