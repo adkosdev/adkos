@@ -257,6 +257,7 @@
 100 adkos-vault header::disk::power_cuts::a_worn_block_never_costs_the_header_the_other_copy_holds
 36 adkos-vault header::disk::power_cuts::only_a_header_being_made_is_an_unfinished_setup
 32 adkos-vault header::tests::a_file_system_past_the_partition_is_refused
+75 adkos-vault header::tests::each_key_of_the_file_system_is_of_its_label_suite_and_volume
 41 adkos-vault items::tests::a_locked_account_opens_only_kept_items
 142 adkos-vault items::tests::a_stored_text_past_the_limit_is_too_large
 45 adkos-vault items::tests::a_text_past_the_limit_is_not_stored
