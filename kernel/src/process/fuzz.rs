@@ -202,6 +202,19 @@ fn mostly_spare_zero(random: &mut Random, number: u64, mut arguments: [u64; 4]) 
     arguments
 }
 
+/// `value`, or in every other round the handle now in the slot it numbers,
+/// if any: a slot used before gives handles that no fixed value names.
+fn perhaps_held(random: &mut Random, system: &System, caller: u32, value: u64) -> u64 {
+    if random.next().is_multiple_of(2) {
+        return value;
+    }
+    system
+        .processes
+        .get(caller)
+        .and_then(|process| process.handles.with(|handles| handles.in_slot(value)))
+        .unwrap_or(value)
+}
+
 const VALUES: [u64; 20] = [
     0,
     1,
@@ -373,7 +386,9 @@ fn random_system_calls_never_panic_or_leak() {
                     random.pick(&VALUES)
                 }
             };
-            let arguments = [(); 4].map(|()| argument());
+            let arguments = [(); 4]
+                .map(|()| argument())
+                .map(|value| perhaps_held(&mut random, &system, caller, value));
             match random.next() % 32 {
                 0 => {
                     let number = random.next() % CALLS;
@@ -395,7 +410,10 @@ fn random_system_calls_never_panic_or_leak() {
                         machine.store(entry, step);
                         let number = random.next() % CALLS;
                         machine.store(entry + 1, number);
-                        let arguments = [(); 4].map(|()| random.pick(&VALUES));
+                        let arguments = [(); 4].map(|()| {
+                            let value = random.pick(&VALUES);
+                            perhaps_held(&mut random, &system, caller, value)
+                        });
                         let arguments = mostly_spare_zero(&mut random, number, arguments);
                         for (offset, value) in (2..).zip(arguments) {
                             machine.store(entry + offset, value);

@@ -5,7 +5,7 @@ Part of the [guarantees](../guarantees.md).
 - The handle table, rings, the wire decoder and the `adkfs` journal are
   proved for bounded inputs:
   `kernel/src/process/proofs.rs::contains_is_the_subset_relation`,
-  `kernel/src/process/proofs.rs::close_frees_only_the_named_slot_and_it_is_reused`,
+  `kernel/src/process/proofs.rs::close_frees_only_the_named_slot_and_its_handle_stays_closed`,
   `kernel/src/process/proofs.rs::memory_is_freed_once_after_its_last_reference`,
   `libs/ring/src/proofs.rs::hostile_shared_words_never_break_the_ring`,
   `libs/wire/src/proofs.rs::hostile_handles_never_break_the_decoder`,
