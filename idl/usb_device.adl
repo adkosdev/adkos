@@ -1,8 +1,9 @@
 /// A USB device, served by the driver of its bus to the driver of its class
 /// or its maker. A channel speaks for the interfaces it was granted: all of a
 /// device, or one function of a device with several. The bus driver refuses
-/// what would reach past them, so two drivers of one device cannot disturb
-/// each other. It alone gives addresses and resets ports.
+/// what would reach past them, and grants nothing of a configuration in which
+/// two interfaces share a number or an endpoint address. It alone gives
+/// addresses and resets ports.
 ///
 /// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 /// protocol
@@ -25,7 +26,9 @@ protocol usb_device = 20 @since(0) {
     }
 
     enum Failure : u32 {
-        /// Something not granted, not there, or that has a method of its own.
+        /// Something not granted or not there, a control request that is not
+        /// among those `control_out` and `control_in` take, or a length over
+        /// `MAX_DATA`.
         refused = 1,
         /// The device answered with a stall: it does not take the request.
         stalled = 2,
@@ -66,16 +69,25 @@ protocol usb_device = 20 @since(0) {
 
     @1 describe() -> (description: Description) ! Failure;
     /// The bytes from `offset` on of a descriptor and its length in all, up
-    /// to 65535. `language` is 0 but for a string.
+    /// to 65535. `language` is 0 but for a string. Those of the device and of
+    /// its configurations are the copies the grant was decided on; any other
+    /// is asked of the device at each call, so two pieces may not match.
     @2 descriptor(kind: u8, index: u8, language: u16, offset: u16) -> (length: u16, data: bytes<MAX_DATA>) ! Failure;
     /// A control request that sends `data` to the device. Its setup must say
-    /// so, and a standard request is refused, but for `GET_STATUS` and
-    /// `GET_INTERFACE` with `control_in`; so is one to an interface or
-    /// endpoint not granted, and one to the device unless it was granted
-    /// whole.
+    /// so, and be one of these:
+    ///
+    /// - a class request to an interface granted, which is the low byte of
+    ///   `index` or, for a printer's `GET_DEVICE_ID`, the high one;
+    /// - a class request to an endpoint of an interface granted, whose
+    ///   address is the low byte of `index`;
+    /// - a class request to the device, or a vendor request to any of the
+    ///   three, only when the device was granted whole, as nothing says which
+    ///   function they reach.
     @3 control_out(setup: Setup, data: bytes<MAX_DATA>) -> () ! Failure;
-    /// A control request that asks the device for up to `length` bytes, with
-    /// the limits of `control_out`.
+    /// A control request that asks the device for up to `length` bytes: one
+    /// that `control_out` lists, or a standard `GET_STATUS` of the device or
+    /// of an interface or endpoint granted, or a `GET_INTERFACE` or
+    /// `GET_DESCRIPTOR` of an interface granted.
     @4 control_in(setup: Setup, length: u16) -> (data: bytes<MAX_DATA>) ! Failure;
     /// Puts the device in a configuration, which closes its endpoints.
     /// Refused unless it was granted whole.

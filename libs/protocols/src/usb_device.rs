@@ -2,8 +2,9 @@
 //! A USB device, served by the driver of its bus to the driver of its class
 //! or its maker. A channel speaks for the interfaces it was granted: all of a
 //! device, or one function of a device with several. The bus driver refuses
-//! what would reach past them, so two drivers of one device cannot disturb
-//! each other. It alone gives addresses and resets ports.
+//! what would reach past them, and grants nothing of a configuration in which
+//! two interfaces share a number or an endpoint address. It alone gives
+//! addresses and resets ports.
 //!
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
@@ -96,7 +97,9 @@ impl wire::arbitrary::Arbitrary<'_> for Speed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
-    /// Something not granted, not there, or that has a method of its own.
+    /// Something not granted or not there, a control request that is not
+    /// among those `control_out` and `control_in` take, or a length over
+    /// `MAX_DATA`.
     #[default]
     Refused,
     /// The device answered with a stall: it does not take the request.
@@ -438,7 +441,9 @@ impl wire::arbitrary::Arbitrary<'_> for DescribeResponse {
 }
 
 /// The bytes from `offset` on of a descriptor and its length in all, up
-/// to 65535. `language` is 0 but for a string.
+/// to 65535. `language` is 0 but for a string. Those of the device and of
+/// its configurations are the copies the grant was decided on; any other
+/// is asked of the device at each call, so two pieces may not match.
 ///
 /// Fails with [`Failure`].
 pub const DESCRIPTOR: u32 = 2;
@@ -564,10 +569,15 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for DescriptorResponse<'a> {
 }
 
 /// A control request that sends `data` to the device. Its setup must say
-/// so, and a standard request is refused, but for `GET_STATUS` and
-/// `GET_INTERFACE` with `control_in`; so is one to an interface or
-/// endpoint not granted, and one to the device unless it was granted
-/// whole.
+/// so, and be one of these:
+///
+/// - a class request to an interface granted, which is the low byte of
+///   `index` or, for a printer's `GET_DEVICE_ID`, the high one;
+/// - a class request to an endpoint of an interface granted, whose
+///   address is the low byte of `index`;
+/// - a class request to the device, or a vendor request to any of the
+///   three, only when the device was granted whole, as nothing says which
+///   function they reach.
 ///
 /// Fails with [`Failure`].
 pub const CONTROL_OUT: u32 = 3;
@@ -643,8 +653,10 @@ impl wire::arbitrary::Arbitrary<'_> for ControlOutResponse {
     }
 }
 
-/// A control request that asks the device for up to `length` bytes, with
-/// the limits of `control_out`.
+/// A control request that asks the device for up to `length` bytes: one
+/// that `control_out` lists, or a standard `GET_STATUS` of the device or
+/// of an interface or endpoint granted, or a `GET_INTERFACE` or
+/// `GET_DESCRIPTOR` of an interface granted.
 ///
 /// Fails with [`Failure`].
 pub const CONTROL_IN: u32 = 4;

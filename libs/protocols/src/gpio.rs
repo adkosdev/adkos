@@ -30,6 +30,7 @@ pub struct Uses(pub u8);
 
 impl Uses {
     pub const READ: Self = Self(1);
+    /// Drive it and set its pull, both of which change its level.
     pub const DRIVE: Self = Self(2);
     pub const WATCH: Self = Self(4);
     /// Every bit the protocol defines.
@@ -193,7 +194,7 @@ impl wire::arbitrary::Arbitrary<'_> for Drive {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Pull {
-    /// As the firmware left it.
+    /// As it was; at first, as the firmware describes it for the device.
     #[default]
     Unchanged,
     None,
@@ -319,7 +320,8 @@ impl wire::arbitrary::Arbitrary<'_> for Trigger {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
-    /// A pin that is not there, or a use its grant does not have.
+    /// A pin that is not there, a use its grant does not have, or a
+    /// `write` to a pin that is not driven.
     #[default]
     Refused,
     /// The controller has no such drive, pull or trigger for the pin.
@@ -434,7 +436,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for PinsResponse<'a> {
 }
 
 /// Sets how a pin is driven and pulled. A driven one takes the level
-/// `high` from the start, without a pulse of the other.
+/// `high` from the start, without a pulse of the other. Needs `drive`.
 ///
 /// Fails with [`Failure`].
 pub const CONFIGURE: u32 = 2;
@@ -675,8 +677,8 @@ impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
     }
 }
 
-/// Reports `trigger` on a pin from now on. An edge that comes before the
-/// client took the report of the last is not reported again.
+/// Reports `trigger` on a pin from now on, until it is watched for
+/// `none`.
 ///
 /// Fails with [`Failure`].
 pub const WATCH: u32 = 5;
@@ -753,8 +755,8 @@ impl wire::arbitrary::Arbitrary<'_> for WatchResponse {
 }
 
 /// Pins that triggered, and when the last did, in nanoseconds of the
-/// monotonic clock. A pin watched for a level is not reported again until
-/// `rearm`.
+/// monotonic clock. A pin reported is not reported again until `rearm`,
+/// so a noisy one cannot fill the channel.
 pub const TRIGGERED: u32 = 6;
 
 /// The event of [`TRIGGERED`].
@@ -806,8 +808,8 @@ impl wire::arbitrary::Arbitrary<'_> for TriggeredEvent {
     }
 }
 
-/// Reports the pins set in `pins` again, once the client has dealt with
-/// what held their level.
+/// Reports the pins set in `pins` again: at once one that holds the level
+/// it is watched for, or that had an edge since it was reported.
 ///
 /// Fails with [`Failure`].
 pub const REARM: u32 = 7;

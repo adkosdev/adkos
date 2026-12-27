@@ -10,7 +10,12 @@ protocol gpio = 23 @since(0) {
     const MAX_NAME = 32;
 
     /// What the grant lets the client do with a pin.
-    bits Uses : u8 { read = 0x1, drive = 0x2, watch = 0x4 }
+    bits Uses : u8 {
+        read = 0x1,
+        /// Drive it and set its pull, both of which change its level.
+        drive = 0x2,
+        watch = 0x4,
+    }
 
     struct Pin {
         name: string<MAX_NAME>;
@@ -29,7 +34,7 @@ protocol gpio = 23 @since(0) {
     }
 
     enum Pull : u8 {
-        /// As the firmware left it.
+        /// As it was; at first, as the firmware describes it for the device.
         unchanged = 0,
         none = 1,
         up = 2,
@@ -47,7 +52,8 @@ protocol gpio = 23 @since(0) {
     }
 
     enum Failure : u32 {
-        /// A pin that is not there, or a use its grant does not have.
+        /// A pin that is not there, a use its grant does not have, or a
+        /// `write` to a pin that is not driven.
         refused = 1,
         /// The controller has no such drive, pull or trigger for the pin.
         unsupported = 2,
@@ -56,7 +62,7 @@ protocol gpio = 23 @since(0) {
     /// The pins, in order: the first is pin 0.
     @1 pins() -> (pins: vec<Pin, MAX_PINS>) ! Failure;
     /// Sets how a pin is driven and pulled. A driven one takes the level
-    /// `high` from the start, without a pulse of the other.
+    /// `high` from the start, without a pulse of the other. Needs `drive`.
     @2 configure(pin: u8, drive: Drive, pull: Pull, high: bool) -> () ! Failure;
     /// The level on each pin the client may read, a bit for each, set for
     /// high; 0 for the others.
@@ -64,14 +70,14 @@ protocol gpio = 23 @since(0) {
     /// Drives the pins set in `pins` to their level in `high`, all or, when
     /// one is refused, none; at once where the controller can.
     @4 write(pins: u32, high: u32) -> () ! Failure;
-    /// Reports `trigger` on a pin from now on. An edge that comes before the
-    /// client took the report of the last is not reported again.
+    /// Reports `trigger` on a pin from now on, until it is watched for
+    /// `none`.
     @5 watch(pin: u8, trigger: Trigger) -> () ! Failure;
     /// Pins that triggered, and when the last did, in nanoseconds of the
-    /// monotonic clock. A pin watched for a level is not reported again until
-    /// `rearm`.
+    /// monotonic clock. A pin reported is not reported again until `rearm`,
+    /// so a noisy one cannot fill the channel.
     @6 event triggered(pins: u32, time: u64);
-    /// Reports the pins set in `pins` again, once the client has dealt with
-    /// what held their level.
+    /// Reports the pins set in `pins` again: at once one that holds the level
+    /// it is watched for, or that had an edge since it was reported.
     @7 rearm(pins: u32) -> () ! Failure;
 }

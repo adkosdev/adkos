@@ -1,6 +1,6 @@
 /// One device on an I2C bus, served by the driver of the bus. The address is
 /// part of the grant: no message carries one, so a client reaches no other
-/// device.
+/// device. A client has one call in flight.
 ///
 /// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 /// protocol
@@ -18,8 +18,9 @@ protocol i2c = 21 @since(0) {
     }
 
     enum Failure : u32 {
-        /// No operations, an empty one, more than `describe` allows, or
-        /// `data` that is not what the writes add up to.
+        /// No operations, an empty one, more than `describe` allows,
+        /// reads that add up to more than `MAX_DATA`, or `data` that is not
+        /// what the writes add up to.
         refused = 1,
         /// No device answered at the address.
         absent = 2,

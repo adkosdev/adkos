@@ -245,7 +245,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of USB control data or of a descriptor in one message | `libs/protocols/src/usb_device.rs::MAX_DATA` | `libs/protocols/src/tests/buses.rs::the_data_of_a_usb_control_request_is_bounded` |
 | Interfaces of a USB device granted to one client | `libs/protocols/src/usb_device.rs::MAX_INTERFACES` | `libs/protocols/src/tests/buses.rs::the_interfaces_granted_of_a_usb_device_are_bounded` |
 | Bytes of a USB transfer in a message | `libs/protocols/src/usb_endpoint.rs::MAX_DATA` | `libs/protocols/src/tests/buses.rs::the_data_of_a_usb_transfer_in_a_message_is_bounded` |
-| Isochronous USB packets in one call | `libs/protocols/src/usb_endpoint.rs::MAX_PACKETS` | `libs/protocols/src/tests/buses.rs::the_isochronous_packets_of_a_call_are_bounded` |
+| Service intervals in one isochronous USB transfer | `libs/protocols/src/usb_endpoint.rs::MAX_INTERVALS` | `libs/protocols/src/tests/buses.rs::the_intervals_of_an_isochronous_transfer_are_bounded` |
 
 ## Not limits
 

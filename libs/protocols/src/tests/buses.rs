@@ -234,24 +234,24 @@ fn the_data_of_a_usb_transfer_in_a_message_is_bounded() {
 }
 
 #[test]
-fn the_isochronous_packets_of_a_call_are_bounded() {
+fn the_intervals_of_an_isochronous_transfer_are_bounded() {
     check(
-        |body| decode_as::<usb_endpoint::StreamRequest>(body),
-        usb_endpoint::MAX_PACKETS,
-        64,
+        |body| decode_as::<usb_endpoint::IsochronousRequest>(body),
+        usb_endpoint::MAX_INTERVALS,
+        32,
         Field {
             before: 20,
-            item: 2,
+            item: 4,
             after: 0,
         },
     );
     check(
-        |body| decode_as::<usb_endpoint::StreamResponse>(body),
-        usb_endpoint::MAX_PACKETS,
-        64,
+        |body| decode_as::<usb_endpoint::IsochronousResponse>(body),
+        usb_endpoint::MAX_INTERVALS,
+        32,
         Field {
             before: 8,
-            item: 3,
+            item: 5,
             after: 0,
         },
     );
