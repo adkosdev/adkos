@@ -443,14 +443,11 @@ fn prove_blocked_dma() -> u64 {
     0
 }
 
-/// `pages` of DMA memory the controller can reach: refused above 4 GiB when
-/// it only takes 32-bit addresses, whose upper halves it would drop.
+/// `pages` of DMA memory the controller can reach: below 4 GiB when it only
+/// takes 32-bit addresses, whose upper halves it would drop.
 fn allocate(registers: &Registers, pages: u64) -> Result<Dma, Error> {
-    let memory = Dma::allocate(MEMORY, pages)?;
-    if memory.address() >> 32 != 0 && registers.read(CAPABILITIES) & WIDE_ADDRESSES == 0 {
-        return Err(Error::NoMemory);
-    }
-    Ok(memory)
+    let wide = registers.read(CAPABILITIES) & WIDE_ADDRESSES != 0;
+    Dma::allocate_within(MEMORY, pages, if wide { 64 } else { 32 })
 }
 
 /// Points port `index`'s command list and received FIS area at `list` and

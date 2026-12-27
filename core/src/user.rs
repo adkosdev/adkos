@@ -9,6 +9,7 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
+use adkos_iommu::bus::reaches;
 use adkos_kernel::process::{
     CONFIG_BYTES, CallQueue, Error, GrantedPort, Image, Outcome, Pci, Stats, UserAccess,
     answer_alone,
@@ -122,9 +123,23 @@ impl UserAccess for Access<'_> {
         self.map_physical(physical, size, Caching::Uncached)
     }
 
-    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool> {
+    fn map_memory(
+        &mut self,
+        pages: u64,
+        last: u64,
+        device: Option<Pci>,
+    ) -> Result<(u64, u64), bool> {
         let confined = device.is_some_and(|pci| !crate::iommu::unconfined(&pci));
+        let reached = |first: Option<u64>| first.is_some_and(|first| reaches(first, pages, last));
+        let next = device.and_then(|pci| crate::iommu::next_address(&pci, pages));
+        if confined && !reached(next) {
+            return Err(false);
+        }
         let frames = dma_frames(pages, confined).ok_or(false)?;
+        if !confined && !reached(frames.first().copied()) {
+            frames.into_iter().for_each(crate::free_frame);
+            return Err(false);
+        }
         let align = if pages == LARGE / PAGE { LARGE } else { PAGE };
         let mapped = (0..8)
             .filter_map(|_| random_page(CODE_START))

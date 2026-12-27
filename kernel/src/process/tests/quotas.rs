@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::process::launch::MOST_SMALL_TABLES;
+use adkos_abi::{LARGE_DMA, MAX_DMA, map};
 
 #[test]
 fn allocations_over_the_largest_are_refused_whatever_the_free_memory() {
@@ -113,6 +114,88 @@ fn dma_buffers_over_the_largest_are_refused() {
         0x7000_0000
     );
     assert_eq!(system.processes[A].used, before + LARGE_DMA_PAGES);
+}
+
+/// Maps DMA memory for the driver `A` as `words` ask, and returns the answer.
+fn map_within(system: &mut System, user: &mut User, dma: u64, words: &[u64]) -> u64 {
+    user.memory.insert(
+        0x5000,
+        words.iter().flat_map(|word| word.to_le_bytes()).collect(),
+    );
+    let arguments = [dma, 0x5000, 0x2000, map::DMA_WITHIN];
+    call(system, user, A, call::MAP, arguments)
+}
+
+#[test]
+fn dma_options_size_a_buffer_in_bytes_and_charge_whole_pages() {
+    let (mut system, mut user) = system();
+    let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    for (bytes, pages) in [
+        (1, 1),
+        (PAGE_BYTES + 1, 2),
+        (MAX_DMA, MAX_DMA_PAGES),
+        (LARGE_DMA, LARGE_DMA_PAGES),
+    ] {
+        let before = system.processes[A].used;
+        let answer = map_within(&mut system, &mut user, dma, &[32, bytes, 0, 0]);
+        assert_eq!(answer, 0x7000_0000, "{bytes}");
+        assert_eq!(system.processes[A].used, before + pages, "{bytes}");
+        assert_eq!(words::<1>(&user, 0x2000), [pages * PAGE_BYTES]);
+    }
+}
+
+#[test]
+fn dma_options_refused_charge_nothing() {
+    let (mut system, mut user) = system();
+    let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    for words in [
+        [0, 1, 0, 0],
+        [40, 1, 0, 0],
+        [32, 0, 0, 0],
+        [32, MAX_DMA * 10, 0, 0],
+        [32, LARGE_DMA * 10, 0, 0],
+        [32, u64::MAX, 0, 0],
+        [32, 1, 65, 0],
+        [32, 1, u64::MAX, 0],
+        [32, 1, 0, 1],
+    ] {
+        let answer = map_within(&mut system, &mut user, dma, &words);
+        assert_eq!(answer, Error::BadCall.code(), "{words:?}");
+    }
+    let unread = [dma, 0, 0x2000, map::DMA_WITHIN];
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, unread),
+        Error::BadAddress.code()
+    );
+    user.memory
+        .insert(0x5000, [32_u64, 1, 0, 0].map(u64::to_le_bytes).concat());
+    let unanswered = [dma, 0x5000, 0, map::DMA_WITHIN];
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, unanswered),
+        Error::BadAddress.code()
+    );
+    assert_eq!(system.processes[A].used, 0);
+    assert_eq!(user.held, 0);
+}
+
+#[test]
+fn a_dma_buffer_whose_last_byte_a_device_cannot_reach_is_refused_and_charges_nothing() {
+    let (mut system, mut user) = system();
+    let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    for bits in [1, 12] {
+        let answer = map_within(&mut system, &mut user, dma, &[32, 1, bits, 0]);
+        assert_eq!(answer, Error::NoMemory.code(), "{bits} bits");
+    }
+    assert_eq!((system.processes[A].used, user.held), (0, 0));
+    for kind in [map::ANY, map::DMA] {
+        let mapped = call(&mut system, &mut user, A, call::MAP, [dma, 1, 0x2000, kind]);
+        assert_eq!(mapped, 0x7000_0000, "kind {kind}");
+        assert_eq!(user.last, u64::MAX, "kind {kind}");
+    }
+    for bits in [13, 32, 63, 64] {
+        let answer = map_within(&mut system, &mut user, dma, &[32, 1, bits, 0]);
+        assert_eq!(answer, 0x7000_0000, "{bits} bits");
+    }
 }
 
 /// Maps `memory` `attempts` times and returns the addresses of the

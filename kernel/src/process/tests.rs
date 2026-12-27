@@ -8,7 +8,10 @@ use std::vec::Vec;
 use adkos_bytes::le;
 
 use super::*;
-use adkos_abi::process::{Launch, MAX_LAUNCH, Start};
+use adkos_abi::{
+    MAX_OPTIONS,
+    process::{Launch, Start},
+};
 use handles::Table;
 mod launch_limits;
 
@@ -37,6 +40,8 @@ struct User {
     released: Vec<(u64, u64)>,
     freed_heap: Vec<(u64, u64)>,
     held: u64,
+    /// The last address the device of the last DMA mapping reaches.
+    last: u64,
     frames: Vec<(u64, u64, Vec<u8>)>,
     stuck_clock: bool,
     /// Page tables that a mapping which fails partway leaves behind.
@@ -128,11 +133,14 @@ impl UserAccess for User {
         Some(place.unwrap_or(0x9000_0000))
     }
 
-    fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
+    fn map_memory(&mut self, pages: u64, last: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
+        self.last = last;
+        let bytes = pages << 12;
         let mapped = match pages {
+            _ if bytes.saturating_mul(2) > last.saturating_add(1) => Err(false),
             3 => Err(true),
             4 => Err(false),
-            _ => Ok((0x7000_0000, pages << 12)),
+            _ => Ok((0x7000_0000, bytes)),
         };
         if mapped == Err(false) {
             self.tables = self.tables.saturating_add(self.stray);
@@ -3017,11 +3025,11 @@ fn launch_options_carry_their_size_and_zero_anything_newer() {
         )
     };
     assert_eq!(spawn_sized(Launch::SIZE + 8, 1), Error::BadCall.code());
-    assert_eq!(spawn_sized(MAX_LAUNCH + 8, 0), Error::BadCall.code());
+    assert_eq!(spawn_sized(MAX_OPTIONS + 8, 0), Error::BadCall.code());
     assert_eq!(spawn_sized(0, 0), Error::BadCall.code());
     assert_ne!(Error::decode(spawn_sized(8, 0)), Err(Error::BadCall));
     assert_ne!(
-        Error::decode(spawn_sized(MAX_LAUNCH, 0)),
+        Error::decode(spawn_sized(MAX_OPTIONS, 0)),
         Err(Error::BadCall)
     );
     user.unreadable_from = Some(0x2400 + Launch::SIZE as u64);
@@ -4635,11 +4643,17 @@ fn a_map_that_names_a_kind_refuses_every_other_kind() {
         map::MEMORY,
         map::LENT,
         6,
+        map::DMA_WITHIN,
         u64::MAX,
     ];
     for (handle, own) in handles {
-        let lent = |kind| own == map::MEMORY && kind == map::LENT;
-        for kind in kinds.into_iter().filter(|&kind| kind != own && !lent(kind)) {
+        let also = |kind| {
+            matches!(
+                (own, kind),
+                (map::MEMORY, map::LENT) | (map::DMA, map::DMA_WITHIN)
+            )
+        };
+        for kind in kinds.into_iter().filter(|&kind| kind != own && !also(kind)) {
             assert_eq!(
                 call(
                     &mut system,

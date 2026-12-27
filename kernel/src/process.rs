@@ -13,8 +13,8 @@ use core::fmt;
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
     Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS,
-    MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure,
-    queue,
+    MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, options_size,
+    pressure, queue,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};
@@ -283,9 +283,15 @@ pub trait UserAccess {
     /// Maps `pages` new zeroed frames as one buffer for the caller and, if
     /// any, its `device`, and answers its address and the one the device
     /// uses, which is the physical one only where no IOMMU domain holds the
-    /// device's DMA back. Fails with whether the caller holds the frames all
-    /// the same.
-    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool>;
+    /// device's DMA back. The device reaches no address past `last`, so none
+    /// of the buffer may lie there. Fails with whether the caller holds the
+    /// frames all the same.
+    fn map_memory(
+        &mut self,
+        pages: u64,
+        last: u64,
+        device: Option<Pci>,
+    ) -> Result<(u64, u64), bool>;
     /// Maps `pages` zeroed pages at `place`, if it is free, or at a random
     /// place, and answers their address.
     fn map_heap(&mut self, pages: u64, place: Option<u64>) -> Option<u64>;
