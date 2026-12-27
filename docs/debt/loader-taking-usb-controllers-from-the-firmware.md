@@ -1,0 +1,7 @@
+# Loader taking USB controllers from the firmware
+
+Loader: when it takes USB controllers from the firmware, it checks a controller's registers against the firmware's memory map, the CPU's physical limit and the windows of the bridges above it. No window is checked where no PCI-to-PCI bridge on bus 0 leads to the controller (another root bus, a CardBus bridge, a root port whose function 0 is hidden); a controller on bus 0 is trusted as part of the chipset; devices that share a conventional PCI bus are not told apart; and a controller behind a bridge that forwards addresses outside its windows (subtractive decoding) is left to the firmware.
+
+- Class: Minor
+- Why: A hostile device in one of those places with a USB controller's class that declares its registers on another device's can make the loader write two consecutive registers, the first only if its low byte reads `1`: it sets the ownership bit, then clears the bits of the second outside the SMI controls it keeps and sets three; it cannot reach memory, and the kernel sets up the IOMMU units and drives their devices afresh; whether such writes aimed at an IOMMU unit before the loader turns it on can weaken that unit's blocking is not tested. A controller left to a firmware that still drives a keyboard through it could stop the boot, as every one did before the loader took them
+- Stage: 4 (item 19), when the AML interpreter gives the root buses and their windows

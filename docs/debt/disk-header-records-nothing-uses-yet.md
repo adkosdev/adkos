@@ -1,0 +1,7 @@
+# Disk header records nothing uses yet
+
+The disk's header keeps records nothing uses yet: no revocation index is made (generation 0 in the TPM profile says so), so an older copy of the header still opens with a removed factor; the phrase's slot is not written; record 13 keeps the index's values and the failed raises, which nothing reads yet; and the superblock does not record the lowest header generation, whose data and tag keys are still those of format 6.
+
+- Class: Minor
+- Why: Each part gives what [the final volume](../volume.md) says only once it is built; until then the disk is as strong as with the format before, and nothing opens with fewer factors
+- Stage: 2 (item 8): each with the change that uses it

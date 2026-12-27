@@ -1,0 +1,7 @@
+# Manufacturers' CA store
+
+Manufacturers' CA store (`libs/tpm/manufacturers/`): it is checked against no real EK certificate yet; only the ECC P-256 EK's certificate is read, so a chip that holds only an RSA EK certificate is refused in `strict`; Intel's chain goes through CAs each processor holds, which the TPM must offer and `users` does not yet read, so `strict` refuses every Intel firmware TPM, of the 11th generation and later too, and Intel's root writes a `NULL` parameter after its ECDSA algorithm, which `rustls-webpki` may refuse if its CAs do the same.
+
+- Class: Minor
+- Why: A genuine chip whose chain the store or the check cannot follow, or that holds only an RSA EK certificate, is refused in `strict` and sealed with a warning in `no-iommu` and `unproven-tpm`; a false one is never taken in `strict`
+- Stage: 2 (item 10), with the test mode report of a TPM that holds an EK certificate, which says whether that certificate chains (`ek-chain`) and which CA issued one that does not (`ek-issuer`): any chain that fails becomes a test and, where a CA is missing, a file of the store; the reference machines cannot give one, as none of their TPMs holds an EK certificate (`ek-chain=no certificate`): two AMD firmware TPMs and an Intel one that `users` cannot tell from a chip, so `strict` refuses it (see the row on Intel firmware TPMs); the RSA EK certificate is read once a chip that holds only that one is reported
