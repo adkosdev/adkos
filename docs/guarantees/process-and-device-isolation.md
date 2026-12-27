@@ -134,8 +134,17 @@ Part of the [guarantees](../guarantees.md).
 - Where no IOMMU holds a device back, its killed driver keeps its frames until
   reboot, so what the device still writes reaches no memory given out since:
   `scenario keeps_late_dma_out_of_new_memory_without_an_iommu`. Behind an
-  IOMMU no frames are kept:
-  `scenario keeps_no_frames_of_a_driver_killed_behind_an_iommu`.
+  IOMMU no frames are kept, and the driver started again gets none of the
+  dead one's bus addresses, so the late write reaches no memory:
+  `scenario keeps_no_frames_of_a_driver_killed_behind_an_iommu`,
+  `scenario keeps_late_dma_out_of_new_memory_behind_an_iommu`,
+  `libs/iommu/src/bus.rs::a_device_never_gets_an_address_twice_and_devices_count_apart`.
+- A driver whose device an IOMMU holds back never learns the physical address
+  of its memory: it gets bus addresses of the device's own domain, which are
+  addresses of memory, so that no bridge takes them for another device's
+  registers:
+  `libs/iommu/src/bus.rs::addresses_come_from_the_longest_memory_below_4_gib`,
+  `libs/iommu/src/bus.rs::the_first_mib_is_never_given`.
 - A frame a program gives back, or leaves when it ends, is wiped before it is
   free, and again before another program gets it:
   `scenario wipes_the_memory_of_a_program_that_ended`.

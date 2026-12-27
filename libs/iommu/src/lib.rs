@@ -24,6 +24,7 @@ use alloc::vec::Vec;
 use entry::{ContextEntry, Destination, PageEntry, RemapEntry, RootEntry};
 
 pub mod amd;
+pub mod bus;
 mod entry;
 pub mod faults;
 mod registers;

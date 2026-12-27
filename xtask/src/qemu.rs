@@ -149,7 +149,7 @@ const VIRTIO_SCRATCH: &str = "virtio-blk-pci,drive=scratch,serial=adkos";
 
 /// The IOMMU every machine has unless a scenario picks another or none, since
 /// the kernel gives drivers DMA only behind one.
-const INTEL_IOMMU: &str = "intel-iommu,intremap=on";
+pub const INTEL_IOMMU: &str = "intel-iommu,intremap=on";
 
 /// The transport of a machine's virtio ESP, network card and other disk,
 /// and of a virtio scratch disk. The kernel drives only modern virtio
