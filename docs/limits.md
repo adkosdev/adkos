@@ -143,6 +143,7 @@ counts in [Known debt](debt.md#known-debt).
 | Blocks of a format 7 journal | `libs/fs/src/v7/groups.rs::MAX_JOURNAL` | `libs/fs/src/v7/groups/tests.rs::extreme_a_journal_past_its_limits_is_no_journal` |
 | Slots of a format 7 journal | `libs/fs/src/v7/groups.rs::MAX_SLOTS` | `libs/fs/src/v7/groups/tests.rs::extreme_a_journal_past_its_limits_is_no_journal` |
 | Bytes of a format 7 file | `libs/fs/src/v7.rs::MAX_FILE` | `libs/fs/src/v7/inode/tests.rs::extreme_a_size_past_max_file_is_refused` |
+| Inodes that the log of a format 7 volume names | `libs/fs/src/v7/log.rs::MAX_INODES` | `libs/fs/src/v7/log/tests.rs::extreme_a_number_from_max_inodes_on_is_refused` |
 | Blocks of a format 7 file | `libs/fs/src/v7/inode.rs::MAX_FILE_BLOCKS` | `libs/fs/src/v7/inode/tests.rs::extreme_an_extent_ends_at_max_file_blocks` |
 | Bytes of the target of a format 7 guest link | `libs/fs/src/v7/inode.rs::MAX_GUEST_LINK` | `libs/fs/src/v7/inode/tests.rs::extreme_a_link_past_max_guest_link_is_refused` |
 | Bytes of a format 7 file's guest attributes | `libs/fs/src/v7/inode.rs::MAX_GUEST_ATTRIBUTES` | `libs/fs/src/v7/inode/tests.rs::extreme_guest_attributes_past_their_limit_are_refused` |

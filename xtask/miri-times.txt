@@ -83,6 +83,8 @@
 92 adkos-fs v7::crypt::tests::a_block_opens_as_it_was
 102 adkos-fs v7::crypt::tests::a_tag_is_of_one_block_at_one_number
 75 adkos-fs v7::groups::tests::no_two_uses_share_a_block
+60 adkos-fs v7::log::tests::a_block_cut_or_with_anything_left_over_is_refused
+110 adkos-fs v7::log::tests::only_the_next_block_of_the_log_is_taken
 50 adkos-fs v7::superblock::tests::a_changed_byte_or_another_key_is_refused
 51 adkos-fs v7::superblock::tests::a_genuine_superblock_that_breaks_a_rule_is_refused
 65 adkos-fs v7::superblock::tests::a_re_encryption_under_way_is_refused

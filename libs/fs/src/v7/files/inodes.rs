@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use super::super::extents::Owner;
 use super::super::inode::{Extent, INODE, Inode, Kind, PER_BLOCK};
+use super::super::log::Entry;
 use super::super::volume::{Device, Error};
 use super::super::{BLOCK, Block, MAX_FILE, Refused, zeros};
 use super::Files;
@@ -38,7 +39,45 @@ impl<D: Device> Files<D> {
 
     /// Writes the inode `number`, whose reserved bytes stay.
     pub(super) fn store(&mut self, number: u64, inode: &Inode) -> Result<(), Error> {
+        let old = self.load(number)?;
+        self.record_set(number, &old, inode);
         self.change_inode(number, |raw| inode.encode(raw))
+    }
+
+    /// Records the size and the dates of `inode`; its extents have entries of
+    /// their own. An orphan has none: what is left of it goes in this commit, or
+    /// that is a block commit. No operation changes when a file was made.
+    fn record_set(&mut self, number: u64, old: &Inode, inode: &Inode) {
+        if inode.kind == Kind::Orphan {
+            return;
+        }
+        let entry = Entry::Set {
+            owner: Owner {
+                inode: number,
+                generation: inode.generation,
+            },
+            size: if inode.kind == Kind::Directory {
+                0
+            } else {
+                inode.size
+            },
+            created: inode.created,
+            content_changed: inode.content_changed,
+            inode_changed: inode.inode_changed,
+        };
+        self.record.add(&entry);
+        let recorded = Inode {
+            size: inode.size,
+            content_changed: inode.content_changed,
+            inode_changed: inode.inode_changed,
+            extents: inode.extents,
+            extent_tree: inode.extent_tree,
+            tree_owner: inode.tree_owner,
+            ..*old
+        };
+        if recorded != *inode {
+            self.record.refuse();
+        }
     }
 
     /// Takes a free number for `inode`, of a generation never used with it.
@@ -49,17 +88,77 @@ impl<D: Device> Files<D> {
             first = self.first_free()?;
         }
         let (number, free) = first.ok_or(CORRUPT)?;
-        let generation = free.generation.checked_add(1).ok_or(CORRUPT)?;
-        self.volume.superblock_mut()?.first_free = free.next;
+        let owner = Owner {
+            inode: number,
+            generation: free.generation.checked_add(1).ok_or(CORRUPT)?,
+        };
+        self.use_inode(owner, free.next, inode)?;
+        self.record.add(&Entry::Make {
+            owner,
+            created: inode.created,
+            kind: inode.kind,
+            key: inode.key,
+        });
+        let made = Inode {
+            kind: inode.kind,
+            generation: owner.generation,
+            created: inode.created,
+            key: inode.key,
+            ..Inode::default()
+        };
         let inode = Inode {
-            generation,
+            generation: owner.generation,
             ..inode
         };
-        self.replace_inode(number, &inode)?;
-        Ok(Owner {
-            inode: number,
-            generation,
-        })
+        self.record_set(number, &made, &inode);
+        Ok(owner)
+    }
+
+    /// Takes the number of an inode that the log makes out of the list of free
+    /// ones and gives it its generation, but leaves it free. It is the first of
+    /// the list, unless that ends at a damaged one before it.
+    pub(super) fn reserve_inode(&mut self, owner: Owner) -> Result<(), Error> {
+        if owner.inode == self.volume.superblock()?.inodes {
+            self.grow_inode_file()?;
+        }
+        let old = self.load(owner.inode)?;
+        let first = self.first_free()?.map_or(owner.inode, |(first, _)| first);
+        if first != owner.inode || old.kind != Kind::Free || old.generation >= owner.generation {
+            return Err(CORRUPT);
+        }
+        self.use_inode(owner, old.next, Inode::default())
+    }
+
+    /// Makes an inode that the log names, whose number was reserved.
+    pub(super) fn make_again(&mut self, owner: Owner, inode: Inode) -> Result<(), Error> {
+        let inode = Inode {
+            generation: owner.generation,
+            ..inode
+        };
+        self.replace_inode(owner.inode, &inode)
+    }
+
+    /// Keeps the number of `owner`, which could not be reserved, from going to
+    /// another file under the same generation: the list of free inodes no longer
+    /// starts at it, or the inode file, which lacks it, grows no more until the
+    /// next mount.
+    pub(super) fn never_give(&mut self, owner: Owner) -> Result<(), Error> {
+        let superblock = self.volume.superblock_mut()?;
+        if superblock.first_free == owner.inode {
+            superblock.first_free = 0;
+        }
+        self.is_inode_file_full |= owner.inode >= superblock.inodes;
+        Ok(())
+    }
+
+    /// Writes `inode` as `owner`, which was free; `next` is now the first free.
+    fn use_inode(&mut self, owner: Owner, next: u64, inode: Inode) -> Result<(), Error> {
+        self.volume.superblock_mut()?.first_free = next;
+        let inode = Inode {
+            generation: owner.generation,
+            ..inode
+        };
+        self.replace_inode(owner.inode, &inode)
     }
 
     /// The first of the list of free inodes, which ends at one that is damaged
@@ -76,16 +175,28 @@ impl<D: Device> Files<D> {
         }
     }
 
-    /// Puts the number of `owner` first in the list of free ones.
+    /// Makes `owner` a free inode, which the next block commit puts in the list.
     pub(super) fn free_inode(&mut self, owner: Owner) -> Result<(), Error> {
-        let superblock = self.volume.superblock_mut()?;
-        let next = core::mem::replace(&mut superblock.first_free, owner.inode);
         let free = Inode {
             generation: owner.generation,
-            next,
             ..Inode::default()
         };
-        self.replace_inode(owner.inode, &free)
+        self.record.add(&Entry::Free(owner));
+        self.replace_inode(owner.inode, &free)?;
+        self.freed_inodes.push(owner.inode);
+        Ok(())
+    }
+
+    /// Puts the inodes freed since the last block commit first in the list of
+    /// free ones.
+    pub(super) fn list_freed_inodes(&mut self) -> Result<(), Error> {
+        for number in self.freed_inodes.clone() {
+            let mut free = self.load(number)?;
+            free.next = self.volume.superblock()?.first_free;
+            self.replace_inode(number, &free)?;
+            self.volume.superblock_mut()?.first_free = number;
+        }
+        Ok(())
     }
 
     /// Writes the inode `number` over zeros.
@@ -131,12 +242,13 @@ impl<D: Device> Files<D> {
         let (mut inode_file, first) = (superblock.inode_file, superblock.inodes);
         let end = first.saturating_add(NUMBERS);
         let size = inode_file.size.saturating_add(BLOCK as u64);
-        if size > MAX_FILE {
+        if size > MAX_FILE || self.is_inode_file_full {
             return Err(Error::Full);
         }
         let logical = first / NUMBERS;
         let near = self.near(&inode_file, logical)?;
         let physical = self.allocate(near, 1)?.first;
+        self.record.choose(1);
         let new = Extent {
             logical,
             physical,

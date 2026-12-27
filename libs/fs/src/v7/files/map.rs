@@ -13,6 +13,7 @@ use super::super::inode::{Extent, INLINE, Inode, MAX_FILE_BLOCKS};
 use super::super::volume::{Device, Error};
 use super::super::{Refused, zeros};
 use super::Files;
+use super::record::Growth;
 use super::space::Run;
 
 const CORRUPT: Error = Error::Refused(Refused::Corrupt);
@@ -65,16 +66,36 @@ impl<D: Device> Files<D> {
         inode: &mut Inode,
         extent: Extent,
     ) -> Result<(), Error> {
+        self.watch(owner, inode)?;
         if inode.extent_tree == 0 {
+            self.record.grow(owner.inode);
             return self.add_inline(owner, inode, extent);
         }
         let mut at = extent.logical;
         while at != extent.logical_end() {
             let (place, _) = self.leaf_for(inode, at)?;
             let end = extent.logical_end().min(place.bounds.end);
+            self.record.grow(owner.inode);
             self.add_in_leaf(inode, part(extent, at..end))?;
             at = end;
         }
+        Ok(())
+    }
+
+    /// Remembers the extents that the file has before the first of them changes.
+    pub(super) fn watch(&mut self, owner: Owner, inode: &Inode) -> Result<(), Error> {
+        if self.record.growth(owner.inode).is_some() {
+            return Ok(());
+        }
+        let levels = if inode.extent_tree == 0 {
+            None
+        } else {
+            let top = self.read_node(inode.tree_owner, &Place::top(inode))?;
+            Some(top.level().saturating_add(1))
+        };
+        let inline = inode.extents.iter().flatten().count();
+        self.record
+            .start_growth(owner.inode, Growth::from(inline, levels));
         Ok(())
     }
 

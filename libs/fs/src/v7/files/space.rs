@@ -56,8 +56,10 @@ impl<D: Device> Files<D> {
             let len = self.count_free(found)?;
             if len != 0 {
                 let run = Run { first, len };
-                self.take(run)?;
-                return Ok(Some(run));
+                match self.take(run) {
+                    Err(Error::Refused(_)) => continue,
+                    taken => return taken.map(|()| Some(run)),
+                }
             }
             self.pass_over(first)?;
         }
@@ -109,6 +111,27 @@ impl<D: Device> Files<D> {
         Ok(Some(Run { first, len }))
     }
 
+    /// Whether `count` blocks are free besides those set aside.
+    pub(super) fn has_free(&mut self, count: usize) -> Result<bool, Error> {
+        let mut left = count as u64;
+        let blocks = self.volume.superblock()?.space.blocks();
+        for group in 0..blocks.div_ceil(GROUP) {
+            if left == 0 {
+                break;
+            }
+            let number = bitmap(group.saturating_mul(GROUP));
+            let Some(taken) = self.taken(number)? else {
+                continue;
+            };
+            let free = free_runs(&taken).into_iter().map(|(_, len)| len);
+            match free.sum() {
+                0 => drop(self.full.insert(number)),
+                free => left = left.saturating_sub(free),
+            }
+        }
+        Ok(left == 0)
+    }
+
     /// The bitmap `number` with the blocks set aside or unusable in use too, or
     /// `None` when its group is known to be full or it is damaged.
     fn taken(&mut self, number: u64) -> Result<Option<Box<Block>>, Error> {
@@ -133,7 +156,7 @@ impl<D: Device> Files<D> {
     }
 
     /// Takes the free blocks of `run`.
-    fn take(&mut self, run: Run) -> Result<(), Error> {
+    pub(super) fn take(&mut self, run: Run) -> Result<(), Error> {
         let number = bitmap(run.first);
         let mut used = zeros();
         self.volume.read(number, &mut used)?;
@@ -141,8 +164,8 @@ impl<D: Device> Files<D> {
         self.volume.put(number, &used)
     }
 
-    /// Keeps `run` from being chosen before the next commit.
-    fn set_aside(&mut self, run: Run) {
+    /// Keeps `run` from being chosen before the next block commit.
+    pub(super) fn set_aside(&mut self, run: Run) {
         let aside = self.freed.entry(bitmap(run.first));
         let aside = aside.or_insert_with(zeros);
         for block in run.first..run.first.saturating_add(run.len.into()) {
@@ -156,6 +179,8 @@ impl<D: Device> Files<D> {
     ///
     /// Those of [`Volume::grow`](super::super::volume::Volume::grow).
     pub fn grow(&mut self) -> Result<bool, Error> {
+        self.finish()?;
+        self.commit_blocks()?;
         self.full.clear();
         self.volume.grow()
     }
@@ -168,6 +193,8 @@ impl<D: Device> Files<D> {
     ///
     /// Those of [`Volume::discard`](super::super::volume::Volume::discard).
     pub fn discard_some(&mut self) -> Result<bool, Error> {
+        self.finish()?;
+        self.commit_blocks()?;
         if let Some(number) = self.to_discard.first().copied() {
             let done = self.discard_group(number);
             if done != Err(Error::Device) {

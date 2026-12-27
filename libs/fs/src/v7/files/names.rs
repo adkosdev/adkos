@@ -63,6 +63,7 @@ impl<D: Device> Files<D> {
         };
         let hash = self.hash(name)?;
         if inode.size == 0 {
+            self.record.choose(1);
             self.new_name_node(owner, inode, &leaf(Prefix::default()))?;
         }
         for _ in 0..=HASH_BITS {
@@ -167,6 +168,7 @@ impl<D: Device> Files<D> {
         let halves = leaf.node.split(|name| siphash(key, name));
         let [low, high] = halves.ok_or(Error::Full)?;
         let upper = high.prefix;
+        self.record.choose(2);
         let second = self.new_name_node(owner, inode, &high)?;
         let has_places = !prefix.len().is_multiple_of(8);
         let mut inner = if let (true, Some(above)) = (has_places, above) {

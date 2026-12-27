@@ -11,7 +11,8 @@ use super::groups::{JOURNAL, MAX_SLOTS};
 use super::{BLOCK, Block, Reserved, put, zeros};
 use crate::{long, word};
 
-const MAGIC: [u8; 8] = *b"adkjrnl\x03";
+/// What every block of the journal starts with.
+pub(super) const MAGIC: [u8; 8] = *b"adkjrnl\x03";
 const BLOCK_COMMIT: u8 = 1;
 /// Where the numbers of the blocks start.
 const NUMBERS: usize = 128;

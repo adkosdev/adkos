@@ -5,6 +5,9 @@
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec::Vec;
+
+use record::Record;
 
 use super::Block;
 use super::volume::{Device, Error, Volume};
@@ -14,6 +17,8 @@ mod inodes;
 mod map;
 mod names;
 mod operations;
+mod record;
+mod replay;
 mod space;
 mod unfinished;
 
@@ -26,25 +31,35 @@ pub use operations::{Listed, ROOT};
 )]
 pub struct Files<D> {
     volume: Volume<D>,
-    /// The blocks freed since the last commit, as bits of the bitmaps they are
-    /// in. A power loss may still bring back what they held, so nothing takes
-    /// them before.
+    /// The blocks freed since the last block commit, as bits of the bitmaps they
+    /// are in, and during a replay those the log names. A power loss may still
+    /// bring back what they held, so nothing takes them before.
     freed: BTreeMap<u64, Box<Block>>,
     /// The blocks that their bitmap gives as free and nothing may take, since they
     /// are in use or their tags are damaged, as bits of that bitmap.
     unusable: BTreeMap<u64, Box<Block>>,
     /// The bitmaps without a free block or damaged, so they are not searched again.
     full: BTreeSet<u64>,
-    /// The inodes that left the list of files to free with blocks they still
-    /// have.
+    /// The damaged inodes that left the list of files to free with blocks they
+    /// still have, or whose changes in the log were left out.
     lost: BTreeSet<u64>,
     /// The bitmaps of the groups where blocks were freed that the disk was not
     /// told of.
     to_discard: BTreeSet<u64>,
+    /// The inodes freed since the last block commit, which puts them in the list
+    /// of free ones. None is made again before: in a log whose commits may be left
+    /// out one by one, a number is always the same file.
+    freed_inodes: Vec<u64>,
+    /// How many of those the last commit had.
+    freed_before: usize,
+    /// Whether the inode file grows no more until the next mount.
+    is_inode_file_full: bool,
+    /// What was done since the last commit.
+    record: Record,
 }
 
 impl<D: Device> Files<D> {
-    const fn new(volume: Volume<D>) -> Self {
+    fn new(volume: Volume<D>) -> Self {
         Self {
             volume,
             freed: BTreeMap::new(),
@@ -52,36 +67,77 @@ impl<D: Device> Files<D> {
             full: BTreeSet::new(),
             lost: BTreeSet::new(),
             to_discard: BTreeSet::new(),
+            freed_inodes: Vec::new(),
+            freed_before: 0,
+            is_inode_file_full: false,
+            record: Record::new(),
         }
     }
 
-    /// How many files, removed or cut, could not be freed since the mount because
-    /// their structures are damaged. Their blocks stay in use.
+    /// How many files and directories are so damaged that, since the mount, what
+    /// was removed or cut of them could not be freed, or what the log says of
+    /// them could not be done. Their blocks stay in use.
     #[must_use]
     pub fn lost(&self) -> usize {
         self.lost.len()
     }
 
-    /// Puts every change since the last commit on the disk, all or none.
+    /// Puts every change since the last commit on the disk, all or none: in the
+    /// log when it can hold them, and otherwise in a block commit.
     fn commit(&mut self) -> Result<(), Error> {
+        if !self.volume.is_changed() || self.commit_to_log()? {
+            self.freed_before = self.freed_inodes.len();
+            self.record.keep();
+            return Ok(());
+        }
+        self.commit_blocks()
+    }
+
+    fn commit_to_log(&mut self) -> Result<bool, Error> {
+        let Some((entries, chosen)) = self.record.entries() else {
+            return Ok(false);
+        };
+        let entries = entries.to_vec();
+        let is_unfinished =
+            self.volume.committed().first_unfinished != 0 || self.is_unfinished()?;
+        if is_unfinished || !self.has_free(chosen)? {
+            return Ok(false);
+        }
+        self.volume.log(&entries, chosen)
+    }
+
+    /// Puts the changes since the last commit and those of the log in the volume
+    /// itself.
+    fn commit_blocks(&mut self) -> Result<(), Error> {
         self.to_discard.extend(self.freed.keys());
-        self.volume.commit()?;
+        let done = self.list_freed_inodes().and_then(|()| self.volume.commit());
+        if done.is_err() {
+            self.abort();
+            return done;
+        }
+        self.freed_inodes.clear();
+        self.freed_before = 0;
         for bitmap in core::mem::take(&mut self.freed).into_keys() {
             self.full.remove(&bitmap);
         }
+        self.record = Record::new();
         Ok(())
     }
 
-    /// Forgets every change since the last commit.
+    /// Forgets every change since the last commit. What they freed stays aside
+    /// until the next block commit, although it is in use again.
     fn abort(&mut self) {
         self.volume.abort();
         self.full.clear();
-        self.freed.clear();
+        self.freed_inodes.truncate(self.freed_before);
+        self.record.undo();
     }
 }
 
 #[cfg(test)]
 mod damage_props;
+#[cfg(test)]
+mod log_props;
 #[cfg(test)]
 mod props;
 #[cfg(test)]
