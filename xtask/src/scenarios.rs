@@ -3742,7 +3742,8 @@ fn repeats_the_checks_without_losing_memory_in_a_long_test(esp: &Path) -> Result
 /// log and shows each check the boot reports, the stress check among them,
 /// then a summary; the shell is ready only after the report is saved, on
 /// the stick of the second of two USB controllers, and its summary written to
-/// the console.
+/// the console. A keyboard on the controller whose driver was crashed then
+/// types into the shell.
 /// Without the `echo` option, nothing listens on port 7 although `net` runs.
 fn shows_every_check_in_selftest(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
@@ -3796,6 +3797,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.expect("adkos: process 19 says [totals]")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::END))?;
     session.expect("shell ready, type help")?;
+    session.press_keys("get sys mem free\n")?;
+    session.sees("adkos: process 26 says xhci first key")?;
+    session.sees("adkos: process 9 says > get sys mem free")?;
     session.reject("adkos: process 14 says files")?;
     session.reject("adkos: process 18 says users")?;
     session.sees("adkos: process 15 says net ok")?;

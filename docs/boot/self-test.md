@@ -387,7 +387,8 @@ back alone. It sends the `xhci` that serves the stick `crash`
 serves only in test mode, and the driver reads the kernel's memory, so the
 kernel kills it, clears its DMA and starts it again as after any crash (the
 [supervisor](drivers.md#drivers-in-user-space)). The new `xhci` resets the
-controller, finds the stick and serves the same channel. `selftest` reads the
+controller, finds the stick and serves the same channel, and its keyboard types
+again, which the `shows_every_check_in_selftest` scenario checks in the shell. `selftest` reads the
 log until the kernel says it restarted that process and the driver says
 whether it serves a zone, 60 seconds at most, then opens the zone anew and looks
 for the header of the first report where it was written, and adds a second
