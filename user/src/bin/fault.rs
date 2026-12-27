@@ -12,7 +12,7 @@
 
 extern crate alloc;
 
-use alloc::{vec, vec::Vec};
+use alloc::{format, vec, vec::Vec};
 
 use adkos_abi::LARGE_DMA_PAGES;
 use adkos_user::{Dma, Error, Fault, Registers, log, sleep};
@@ -83,8 +83,8 @@ fn main(start: u64) -> u64 {
 /// takes some, waits for a packet and says whether the dead program's page
 /// was given out again or the packet landed in any page; then it resets the
 /// card, as a driver does, and checks that the next packet lands where it
-/// asked, inside a large buffer. It says when it is ready for each packet,
-/// and returns `false`.
+/// asked, inside a large buffer: it says at the start of which page one did.
+/// It says when it is ready for each packet, and returns `false`.
 fn late_dma() -> Result<bool, Error> {
     let mut card = Registers::map(REGISTERS)?;
     let old = u64::from(card.read(BUFFER));
@@ -103,25 +103,25 @@ fn late_dma() -> Result<bool, Error> {
     }
     log(CONSOLE, b"ready for a late packet");
     wait_for_a_packet(&card, filled);
-    let landed =
-        |page: &mut Dma, at| page.take_back(0..page.len()).is_err() || page.word(at) != Some(0);
+    let landed = |page: &mut Dma| page.take_back(0..page.len()).is_err() || page.word(0) != Some(0);
     let late = pages
         .iter_mut()
         .chain([&mut own])
-        .any(|page| page.address() == old || landed(page, 0));
+        .any(|page| page.address() == old || landed(page));
     card.write_byte(COMMAND, RESET);
     let mut large = Dma::allocate(MEMORY, LARGE_DMA_PAGES)?;
     receive(&mut card, large.bus(NEW_AT)?)?;
     log(CONSOLE, b"ready for a new packet");
     wait_for_a_packet(&card, 0);
-    log(
-        CONSOLE,
-        match (late, landed(&mut large, NEW_AT)) {
-            (true, _) => b"late dma reached new memory",
-            (false, true) => b"late dma held back, new dma ok",
-            (false, false) => b"late dma held back, no new dma",
-        },
-    );
+    large.take_back(0..large.len())?;
+    let mut starts = (0..large.len()).step_by(4096);
+    let new = starts.find(|&at| large.word(at) != Some(0));
+    let said = match (late, new) {
+        (true, _) => "late dma reached new memory".into(),
+        (false, Some(at)) => format!("late dma held back, new dma at {at:#x}"),
+        (false, None) => "late dma held back, no new dma".into(),
+    };
+    log(CONSOLE, said.as_bytes());
     Ok(false)
 }
 
