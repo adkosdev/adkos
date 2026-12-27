@@ -310,8 +310,8 @@ a code the program does not know reads as `Unknown`, never as a value.
   handles that carry rights: `write` (up to 4 KiB, to the console), `fill`
   (up to 4 KiB into shared memory at an offset), `duplicate` (rights can only shrink,
   and an optional clock deadline revokes the copy and closes the memory
-  mapped through it), `narrow` (fewer rights or an earlier deadline for the handle itself, which needs no right and leaves what it mapped before as it was), `close`, `send`,
-  `receive` (which also returns the protocol's half of the rights of the handle the message was sent through), `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
+  mapped through it), `narrow` (fewer rights or an earlier deadline for the handle itself, which needs no right and leaves what it mapped before as it was), `close`, `send` (up to 4 KiB and 16 handles, all or nothing; until they arrive they count in the sender's quota),
+  `discard` (drops the next message and closes its handles), `receive` (which also returns the protocol's half of the rights of the handle the message was sent through), `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
   bytes), `query`, `read` (up to 4 KiB of a boot record from an offset, on its
   handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` (only in test mode,
   for the test programs of the boot archive) and `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,

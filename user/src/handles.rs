@@ -17,8 +17,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos::{
-    CHANNEL_DEPTH, Error, NO_HANDLE, Shared, channel, close, deadline, duplicate, duplicate_until,
-    fill, narrow, receive, receive_with_rights, release, rights, send, share, sleep,
+    Arrived, CHANNEL_DEPTH, Error, MAX_MESSAGE_HANDLES, NO_HANDLE, Shared, channel, close,
+    deadline, duplicate, duplicate_until, fill, narrow, receive, receive_handles, release, rights,
+    send, send_handles, share, sleep,
 };
 
 /// More handles than any program may hold.
@@ -54,9 +55,10 @@ pub fn proof() -> String {
         right,
         memory,
     };
-    let checks: [(&str, Refused); 9] = [
+    let checks: [(&str, Refused); 10] = [
         ("a forged handle", forged_is_refused),
         ("a moved handle", moved_is_refused),
+        ("a message sent in part", messages_go_whole),
         ("a closed handle", closed_is_refused),
         ("an expired handle", expired_is_refused),
         ("wider rights", rights_never_widen),
@@ -120,6 +122,24 @@ fn moved_is_refused(own: &Own) -> bool {
     stays && sent && gone && arrived
 }
 
+/// A message takes every handle it lists or, when one may not move, none.
+fn messages_go_whole(own: &Own) -> bool {
+    let copies = [(); MAX_MESSAGE_HANDLES]
+        .map(|()| duplicate(own.memory, rights::WRITE | rights::TRANSFER).unwrap_or(NO_HANDLE));
+    let Ok(kept) = duplicate(own.memory, rights::WRITE) else {
+        return false;
+    };
+    let mut list = [NO_HANDLE; MAX_MESSAGE_HANDLES];
+    let whole = send_handles(own.left, b"mixed", &[copies[0], kept]) == Err(Error::AccessDenied)
+        && close(kept) == Ok(0)
+        && send_handles(own.left, b"whole", &copies) == Ok(5)
+        && receive_handles(own.right, &mut [0; 8], &mut list)
+            .is_ok_and(|arrived| (arrived.len, arrived.handles) == (5, copies.len()));
+    list.into_iter()
+        .map(|handle| close(handle) == Ok(0))
+        .fold(whole, |all, closed| all && closed)
+}
+
 fn closed_is_refused(own: &Own) -> bool {
     duplicate(own.memory, rights::WRITE).is_ok_and(|handle| {
         close(handle) == Ok(0) && is_gone(handle) && close(handle) == Err(Error::BadHandle)
@@ -161,7 +181,12 @@ fn protocol_rights_arrive_narrowed(_: &Own) -> bool {
     let narrowed = narrow(near, rights::WRITE | ONE) == Ok(0)
         && narrow(near, rights::WRITE | rights::PROTOCOL) == Err(Error::AccessDenied)
         && send(near, b"narrow", None) == Ok(6)
-        && receive_with_rights(far, &mut [0; 8]) == Ok((6, None, ONE));
+        && receive_handles(far, &mut [0; 8], &mut [0; MAX_MESSAGE_HANDLES])
+            == Ok(Arrived {
+                len: 6,
+                handles: 0,
+                rights: ONE,
+            });
     [near, far].into_iter().for_each(release);
     narrowed
 }

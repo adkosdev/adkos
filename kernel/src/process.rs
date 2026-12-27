@@ -13,7 +13,8 @@ use core::fmt;
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
     Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
-    MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
+    MAX_MESSAGE_HANDLES, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call,
+    message, pressure, queue,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};
@@ -107,7 +108,7 @@ const LEAST_TABLES: u64 = start_tables(1) + tables_for(1);
 const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 /// One past the highest call number.
-const CALLS: u64 = call::NARROW + 1;
+const CALLS: u64 = call::DISCARD + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -338,7 +339,9 @@ type Inbox = LinkedList<Message>;
 #[derive(Debug)]
 struct Message {
     bytes: Vec<u8>,
-    handle: Option<Handle>,
+    /// The handles it carries, `None` for one that expired on its way. They
+    /// count in its sender's quota, which pays for this list.
+    handles: Vec<Option<Handle>>,
     sender: Option<Owner>,
     /// The rights of the handle it was sent through.
     rights: Rights,
@@ -349,17 +352,18 @@ impl Message {
     fn slot() -> Self {
         Self {
             bytes: Vec::with_capacity(MAX_MESSAGE),
-            handle: None,
+            handles: Vec::new(),
             sender: None,
             rights: Rights::NONE,
         }
     }
 
-    /// Wipes the body and forgets the handle and sender, keeping the room.
+    /// Wipes the body and forgets the handles and sender, keeping the room
+    /// for the body alone.
     fn wipe(&mut self) {
         self.bytes.as_mut_slice().zeroize();
         self.bytes.clear();
-        self.handle = None;
+        self.handles = Vec::new();
         self.sender = None;
         self.rights = Rights::NONE;
     }
@@ -416,7 +420,8 @@ impl Channel {
         self.inbox
             .iter()
             .flatten()
-            .filter_map(|message| message.handle.map(|(_, _, until)| until))
+            .flat_map(|message| message.handles.iter().flatten())
+            .map(|&(_, _, until)| until)
             .min()
     }
 
@@ -896,6 +901,7 @@ impl<L: Locks> System<L> {
             self.release(Object::Process { id: launched.exit });
             let kept = self.hand_over(id, launched.parent);
             let lent = Quota {
+                handles: launched.lent.handles.saturating_sub(kept.handles),
                 messages: launched.lent.messages.saturating_sub(kept.messages),
                 ..launched.lent
             };
@@ -1095,10 +1101,9 @@ impl<L: Locks> System<L> {
             .iter_mut()
             .flatten()
             .flat_map(|channel| &mut channel.get_mut().inbox);
-        for message in inboxes.flatten() {
-            if let Some((object, ..)) = message
-                .handle
-                .take_if(|&mut (_, _, until)| until <= now && until != FOREVER)
+        for handle in inboxes.flatten().flat_map(|message| &mut message.handles) {
+            if let Some((object, ..)) =
+                handle.take_if(|&mut (_, _, until)| until <= now && until != FOREVER)
             {
                 expired.push(object);
             }

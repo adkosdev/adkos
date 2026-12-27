@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 30;
+pub const VERSION: u64 = 31;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
@@ -19,7 +19,10 @@ pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
 pub const MAX_ALLOCATION_PAGES: u64 = 1024;
 pub const MAX_MESSAGE: usize = 4096;
-/// Stands where a handle may be absent. It lies just below the error
+/// The most handles one message carries.
+pub const MAX_MESSAGE_HANDLES: usize = 16;
+/// Stands where a handle may be absent, such as the place of one that expired
+/// on its way in a message. It lies just below the error
 /// range, so that it is never taken for an error, and no handle ever has
 /// this value.
 pub const NO_HANDLE: u64 = MAX_ERROR_CODE.wrapping_neg() - 1;
@@ -42,9 +45,23 @@ pub mod call {
     pub const DUPLICATE: u64 = 2;
     pub const CLOSE: u64 = 3;
     pub const VERSION: u64 = 4;
+    /// Sends a message through a channel: the bytes at the second argument
+    /// and the handles listed at the fourth, as many of each as the third
+    /// says ([`message::word`](super::message::word)). A message with no
+    /// handles has 0 for their list. All of it is sent or nothing is: on any
+    /// error the sender keeps every handle. Each needs the transfer right,
+    /// none is listed twice, and a channel never carries the handle it is
+    /// sent through. Until the message is received or discarded its handles
+    /// count in the sender's quota.
     pub const SEND: u64 = 5;
-    /// Takes the next message and returns its length in bits 0 to 12 of the
-    /// result. Bits 13 to 31 are reserved and zero, and the high half has the protocol rights (`rights::PROTOCOL`) of
+    /// Takes the next message, its bytes to the second argument and its new
+    /// handles to the list at the fourth; the third says the room for each
+    /// ([`message::word`](super::message::word)), and with none for handles
+    /// the list is 0. The low half of the result is the word of what came.
+    /// A message that does not fit, there or in the receiver's handle quota,
+    /// fails with `NoMemory` and stays first. [`NO_HANDLE`](super::NO_HANDLE)
+    /// takes the place of a handle that expired on its way, so the others
+    /// keep theirs. The high half has the protocol rights (`rights::PROTOCOL`) of
     /// the handle it was sent through, as they were then, so a server knows
     /// what each message may ask for; they are zero from a process or a
     /// pressure handle.
@@ -95,6 +112,9 @@ pub mod call {
     /// mapped or sent through the handle before stays as it was, and so do
     /// its copies: this revokes nothing.
     pub const NARROW: u64 = 31;
+    /// Drops the next message of a channel unread and closes its handles, so
+    /// one the receiver has no room for never holds back those behind it.
+    pub const DISCARD: u64 = 32;
 
     /// How many of the four argument words call `number` reads. The rest are
     /// reserved and must be zero, or the call fails with `BadCall`, so a
@@ -104,7 +124,7 @@ pub mod call {
     pub const fn arguments(number: u64) -> usize {
         match number {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT => 0,
-            EXIT | CLOSE | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
+            EXIT | CLOSE | DISCARD | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
             DESCRIBE | ENTROPY | ALLOCATE | FREE => 2,
             WRITE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
             _ => 4,
@@ -119,6 +139,47 @@ pub mod call {
             .unwrap_or_default()
             .iter()
             .all(|word| *word == 0)
+    }
+}
+
+/// The word that says how much a message holds, or how much there is room
+/// for: bytes in bits 0 to 12, handles in bits 14 to 18. The other bits are
+/// reserved and zero.
+pub mod message {
+    use super::MAX_MESSAGE_HANDLES;
+
+    const BYTES: u64 = 0x1fff;
+    const HANDLES: u64 = 0x1f;
+    const HANDLES_AT: u32 = 14;
+
+    /// The word for `bytes` bytes and `handles` handles. A count too large
+    /// for its bits becomes the largest they hold, which the kernel refuses
+    /// in a message.
+    #[must_use]
+    pub const fn word(bytes: usize, handles: usize) -> u64 {
+        let bytes = if bytes as u64 > BYTES {
+            BYTES
+        } else {
+            bytes as u64
+        };
+        let handles = if handles as u64 > HANDLES {
+            HANDLES
+        } else {
+            handles as u64
+        };
+        (handles << HANDLES_AT).saturating_add(bytes)
+    }
+
+    /// The bytes and handles `word` counts, or `None` if it has a reserved
+    /// bit or more handles than a message carries.
+    #[must_use]
+    pub fn counts(word: u64) -> Option<(usize, usize)> {
+        if word & !(BYTES | HANDLES << HANDLES_AT) != 0 {
+            return None;
+        }
+        let bytes = usize::try_from(word & BYTES).ok()?;
+        let handles = usize::try_from(word >> HANDLES_AT).ok()?;
+        (handles <= MAX_MESSAGE_HANDLES).then_some((bytes, handles))
     }
 }
 
@@ -162,9 +223,10 @@ pub mod queue {
 /// Who makes a channel has every protocol right on both ends, so those of a
 /// message mean something only to a receiver that made the channel itself.
 pub mod rights {
-    /// `RECEIVE` returns a length and these rights in one word, which must
-    /// not reach the error range.
-    const _: () = assert!(PROTOCOL + (super::MAX_MESSAGE as u64) < super::NO_HANDLE);
+    /// `RECEIVE` returns a message word and these rights in one word, which
+    /// must not reach the error range.
+    const _: () =
+        assert!(PROTOCOL + super::message::word(usize::MAX, usize::MAX) < super::NO_HANDLE);
 
     pub const WRITE: u64 = 1;
     pub const READ: u64 = 2;

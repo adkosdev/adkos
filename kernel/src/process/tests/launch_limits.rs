@@ -283,7 +283,7 @@ fn relaunch_in_a_loop(system: &mut System, user: &mut User, launcher: u64, round
         let child = system.launched.keys().copied().max().unwrap();
         let messages = system.processes[child].messages;
         assert_eq!(*lent.get_or_insert(messages), messages, "round {round}");
-        let sent = call(system, user, child, call::SEND, [0, 0x2000, 1, NO_HANDLE]);
+        let sent = call(system, user, child, call::SEND, [0, 0x2000, 1, 0]);
         assert_eq!(sent, 1, "round {round}");
         system.finish(child, crate::UserRun::default());
         call(system, user, A, call::CLOSE, [process, 0, 0, 0]);

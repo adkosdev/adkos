@@ -386,8 +386,9 @@ impl<L: Locks> System<L> {
         }
     }
 
-    /// Charges to `parent` what the ending process `id` still has out: messages not yet received and
-    /// shared memory not yet freed. Returns that amount, which stays out of the parent's budget.
+    /// Charges to `parent` what the ending process `id` still has out: messages
+    /// not yet received, the handles in them and shared memory not yet freed.
+    /// Returns that amount, which stays out of the parent's budget.
     pub(super) fn hand_over(&mut self, id: u32, parent: Owner) -> Quota {
         let mut kept = Quota::default();
         let Some(serial) = self.processes.get(id).map(|process| process.serial) else {
@@ -402,6 +403,7 @@ impl<L: Locks> System<L> {
         for message in messages.filter(|message| message.sender == child) {
             message.sender = Some(parent);
             kept.messages = kept.messages.saturating_add(1);
+            kept.handles = kept.handles.saturating_add(message.handles.len() as u64);
         }
         for memory in self.memories.iter_mut().flatten() {
             if Some(memory.owner) == child {
@@ -416,6 +418,7 @@ impl<L: Locks> System<L> {
         if let Some(sender) = message.sender {
             let lent = Quota {
                 messages: 1,
+                handles: message.handles.len() as u64,
                 ..Quota::default()
             };
             self.repay(sender, lent);

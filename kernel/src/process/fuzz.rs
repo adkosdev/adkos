@@ -176,17 +176,17 @@ impl UserAccess for Machine {
     }
 }
 
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
 
-    fn pick<T: Copy>(&mut self, values: &[T]) -> T {
+    pub(super) fn pick<T: Copy>(&mut self, values: &[T]) -> T {
         values[usize::try_from(self.next().checked_rem(values.len() as u64).unwrap()).unwrap()]
     }
 }
@@ -215,7 +215,7 @@ fn perhaps_held(random: &mut Random, system: &System, caller: u32, value: u64) -
         .unwrap_or(value)
 }
 
-const VALUES: [u64; 20] = [
+const VALUES: [u64; 22] = [
     0,
     1,
     2,
@@ -236,6 +236,8 @@ const VALUES: [u64; 20] = [
     1 << 40,
     0x9000_0000,
     Machine::USER_END,
+    message::word(8, 1),
+    message::word(64, MAX_MESSAGE_HANDLES),
 ];
 
 /// The rounds the fuzzer is timed over. A round is one random call and

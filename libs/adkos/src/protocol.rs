@@ -13,7 +13,7 @@ use zeroize::Zeroize;
 
 use super::lane::{self, Lane};
 use super::waiting::{self, Line};
-use super::{Error, FOREVER, Patience, is_arguments, release, send};
+use super::{Error, FOREVER, MAX_MESSAGE_HANDLES, Patience, is_arguments, release, send_handles};
 
 /// How long a caller waits for an answer, in milliseconds. Each limit is
 /// longer than what its service may itself wait for on hardware that works,
@@ -126,12 +126,13 @@ pub fn send_with(
     encode: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
 ) -> Result<u64, Error> {
     let mut bytes = [0; MAX_MESSAGE];
-    let mut handles = [0; 1];
+    let mut handles = [0; MAX_MESSAGE_HANDLES];
     let encoded = encode(&mut bytes, &mut handles).map_err(|_| Error::BadCall);
     let written = encoded.map_or(MAX_MESSAGE, |(len, _)| len.min(MAX_MESSAGE));
     let sent = encoded.and_then(|(len, count)| {
         let message = bytes.get(..len).ok_or(Error::BadCall)?;
-        send(channel, message, (count == 1).then_some(handles[0]))
+        let handles = handles.get(..count).ok_or(Error::BadCall)?;
+        send_handles(channel, message, handles)
     });
     if let Some(used) = bytes.get_mut(..written) {
         used.zeroize();

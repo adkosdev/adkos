@@ -6,7 +6,6 @@
 
 #![no_std]
 
-#[macro_use]
 extern crate alloc;
 
 pub mod app;
@@ -19,7 +18,6 @@ pub mod screen;
 pub mod socket;
 mod waiting;
 
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 #[cfg(target_os = "none")]
@@ -27,13 +25,18 @@ use adkos_abi::MAX_ALLOCATION_PAGES;
 use adkos_abi::map;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    CHANNEL_DEPTH, Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota,
-    SERVICE_MESSAGES, VERSION, call, display, pressure, process, queue, rights,
+    CHANNEL_DEPTH, Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_MESSAGE_HANDLES,
+    MAX_SHARED_PAGES, NO_HANDLE, Quota, SERVICE_MESSAGES, VERSION, call, display, message,
+    pressure, process, queue, rights,
 };
 use adkos_bytes::le;
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
+const _: () = assert!(
+    MAX_MESSAGE == adkos_wire::MAX_MESSAGE && MAX_MESSAGE_HANDLES == adkos_wire::MAX_HANDLES
+);
+
 pub use arch::{Fault, NAME as ARCH, barrier, cycles, fault};
 
 #[macro_export]
@@ -217,64 +220,74 @@ pub fn log(console: u64, line: &[u8]) {
 }
 
 pub fn send(handle: u64, bytes: &[u8], transfer: Option<u64>) -> Result<u64, Error> {
-    let transfer = transfer.unwrap_or(NO_HANDLE);
-    checked(
-        call::SEND,
-        [handle, address(bytes), bytes.len() as u64, transfer],
-    )
+    send_handles(handle, bytes, transfer.as_slice())
 }
 
-fn receive_raw(handle: u64, buffer: &mut [u8]) -> (Result<u64, Error>, u64) {
-    let mut received = NO_HANDLE;
+/// Sends `bytes` with the handles `listed`, up to `MAX_MESSAGE_HANDLES`: all
+/// of them, or none and an error; see `call::SEND`.
+pub fn send_handles(handle: u64, bytes: &[u8], listed: &[u64]) -> Result<u64, Error> {
+    let word = message::word(bytes.len(), listed.len());
+    let list = if listed.is_empty() {
+        0
+    } else {
+        address_of(listed)
+    };
+    checked(call::SEND, [handle, address(bytes), word, list])
+}
+
+/// What came in a message, besides its bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arrived {
+    pub len: usize,
+    /// How many handles came, first in the list.
+    pub handles: usize,
+    /// The protocol rights (`rights::PROTOCOL`) of the handle it was sent
+    /// through.
+    pub rights: u64,
+}
+
+/// Receives a message and its handles, which go first in `list`; one that
+/// expired on its way is `NO_HANDLE` there. A message `buffer`, `list` or the
+/// program's quota has no room for fails with [`Error::NoMemory`] and stays
+/// first, until there is room or [`discard`] drops it.
+pub fn receive_handles(
+    handle: u64,
+    buffer: &mut [u8],
+    list: &mut [u64; MAX_MESSAGE_HANDLES],
+) -> Result<Arrived, Error> {
     let result = checked(
         call::RECEIVE,
         [
             handle,
             buffer.as_mut_ptr().addr() as u64,
-            buffer.len() as u64,
-            (&raw mut received).addr() as u64,
+            message::word(buffer.len(), list.len()),
+            list.as_mut_ptr().addr() as u64,
         ],
-    );
-    (result, received)
+    )?;
+    let rights = result & rights::PROTOCOL;
+    let (len, handles) = message::counts(result ^ rights).ok_or(Error::BadAddress)?;
+    Ok(Arrived {
+        len,
+        handles,
+        rights,
+    })
 }
 
-/// The length in what `RECEIVE` returned.
-const fn length(result: u64) -> usize {
-    (result & !rights::PROTOCOL) as usize
+/// Drops the next message unread, with its handles; see `call::DISCARD`.
+pub fn discard(handle: u64) -> Result<u64, Error> {
+    checked(call::DISCARD, [handle, 0, 0, 0])
 }
 
+/// Receives a message that brings at most one handle: the rest of those in
+/// a message with more are closed.
 pub fn receive(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
-    receive_with_rights(handle, buffer).map(|(len, received, _)| (len, received))
-}
-
-/// Like [`receive`], with the protocol rights (`rights::PROTOCOL`) of the
-/// handle the message was sent through.
-pub fn receive_with_rights(
-    handle: u64,
-    buffer: &mut [u8],
-) -> Result<(usize, Option<u64>, u64), Error> {
-    let (result, received) = receive_raw(handle, buffer);
-    let result = result?;
-    let received = (received != NO_HANDLE).then_some(received);
-    Ok((length(result), received, result & rights::PROTOCOL))
-}
-
-pub fn receive_large(handle: u64) -> Result<(Vec<u8>, Option<u64>), Error> {
-    let mut buffer = vec![0; MAX_MESSAGE];
-    loop {
-        match receive_raw(handle, &mut buffer) {
-            (Err(Error::NoMemory), needed) => {
-                buffer.resize(usize::try_from(needed).map_err(|_| Error::BadAddress)?, 0);
-            }
-            (Err(Error::WouldBlock), _) => {
-                wait_any(&[handle], FOREVER)?;
-            }
-            (result, received) => {
-                buffer.truncate(length(result?));
-                return Ok((buffer, (received != NO_HANDLE).then_some(received)));
-            }
-        }
-    }
+    let mut list = [NO_HANDLE; MAX_MESSAGE_HANDLES];
+    let arrived = receive_handles(handle, buffer, &mut list)?;
+    let came = list.iter().take(arrived.handles);
+    let mut held = came.copied().filter(|&handle| handle != NO_HANDLE);
+    let first = held.next();
+    held.for_each(release);
+    Ok((arrived.len, first))
 }
 
 pub fn wait(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {

@@ -12,6 +12,7 @@ use adkos_abi::process::{Launch, MAX_LAUNCH, Start};
 use adkos_abi::rights;
 use handles::Table;
 mod launch_limits;
+mod many_handles;
 
 /// The system as host tests build it, on standard mutexes.
 type System = super::System<crate::lock::host::Host>;
@@ -348,7 +349,27 @@ fn submit(
     }
 }
 
-/// Submits a call that returns; of what `RECEIVE` returns, only the length.
+/// The room word of a receiver with `bytes` bytes and a list for one handle.
+fn one(bytes: usize) -> u64 {
+    message::word(bytes, 1)
+}
+
+/// `id` sends `bytes` bytes at 0x2000 on `channel` with the handles `listed`.
+fn send_listed(
+    system: &mut System,
+    user: &mut User,
+    id: u32,
+    (channel, bytes): (u64, usize),
+    listed: &[u64],
+) -> u64 {
+    store(user, 0x7000, listed);
+    let word = message::word(bytes, listed.len());
+    let list = if listed.is_empty() { 0 } else { 0x7000 };
+    call(system, user, id, call::SEND, [channel, 0x2000, word, list])
+}
+
+/// Submits a call that returns; of what `RECEIVE` returns, only the word of
+/// what came.
 fn call(system: &mut System, user: &mut User, id: u32, number: u64, arguments: [u64; 4]) -> u64 {
     match submit(system, user, id, number, arguments) {
         Outcome::Return(value) if number == call::RECEIVE && Error::decode(value).is_ok() => {
@@ -572,8 +593,12 @@ fn bad_handles_addresses_calls_and_objects_are_errors() {
             Error::BadAddress,
         ),
         (99, [0; 4], Error::BadCall),
-        (call::SEND, [0, 0x2000, 1, NO_HANDLE], Error::WrongObject),
-        (call::RECEIVE, [0, 0x2000, 1, 0x3000], Error::WrongObject),
+        (call::SEND, [0, 0x2000, 1, 0], Error::WrongObject),
+        (
+            call::RECEIVE,
+            [0, 0x2000, one(1), 0x3000],
+            Error::WrongObject,
+        ),
     ];
     for (number, arguments, error) in cases {
         assert_eq!(
@@ -828,7 +853,7 @@ fn each_message_brings_the_protocol_rights_its_handle_had() {
     for rights in steps {
         let narrow = [1, rights, FOREVER, 0];
         assert_eq!(call(&mut system, &mut user, A, call::NARROW, narrow), 0);
-        let sent = [1, 0x2000, 4, NO_HANDLE];
+        let sent = [1, 0x2000, 4, 0];
         assert_eq!(call(&mut system, &mut user, A, call::SEND, sent), 4);
         let wider = [1, rights | rights::TRANSFER | APPEND << 1, FOREVER, 0];
         assert_eq!(
@@ -842,7 +867,7 @@ fn each_message_brings_the_protocol_rights_its_handle_had() {
         Error::AccessDenied.code()
     );
     for rights in steps {
-        let received = [0, 0x5000, 64, 0x6000];
+        let received = [0, 0x5000, one(64), 0x6000];
         let result = submit(&mut system, &mut user, B, call::RECEIVE, received);
         assert_eq!(result, Outcome::Return(rights & rights::PROTOCOL | 4));
     }
@@ -867,14 +892,16 @@ fn a_narrowed_handle_keeps_its_rights_when_it_moves_and_never_outlives_its_end()
             Some((rights, until))
         );
     }
-    let sent = [1, 0x2000, 4, near];
-    assert_eq!(call(&mut system, &mut user, A, call::SEND, sent), 4);
-    let received = [0, 0x5000, 64, 0x6000];
-    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, received), 4);
+    assert_eq!(send_listed(&mut system, &mut user, A, (1, 4), &[near]), 4);
+    let received = [0, 0x5000, one(64), 0x6000];
+    assert_eq!(
+        call(&mut system, &mut user, B, call::RECEIVE, received),
+        one(4)
+    );
     let [moved] = words(&user, 0x6000);
-    let sent = [moved, 0x2000, 4, NO_HANDLE];
+    let sent = [moved, 0x2000, 4, 0];
     assert_eq!(call(&mut system, &mut user, B, call::SEND, sent), 4);
-    let received = [far, 0x5000, 64, 0x6000];
+    let received = [far, 0x5000, one(64), 0x6000];
     let result = submit(&mut system, &mut user, A, call::RECEIVE, received);
     assert_eq!(result, Outcome::Return(APPEND | 4));
     user.now = 100;
@@ -925,7 +952,7 @@ fn a_narrowed_handle_launches_with_its_rights_and_end_or_stays_with_its_owner() 
         };
         assert_eq!(entry(&system, owner, handle), narrowed);
     }
-    let received = [1, 0x5000, 4096, 0x6000];
+    let received = [1, 0x5000, one(4096), 0x6000];
     let arguments = submit(
         &mut system,
         &mut user,
@@ -961,7 +988,7 @@ fn any_handle_narrows_without_a_right_and_kernel_objects_bring_no_protocol_right
         .unwrap()
         .0;
     let handle = system.grant(A, object, wide).unwrap();
-    let received = [handle, 0x5000, 64, 0x6000];
+    let received = [handle, 0x5000, one(64), 0x6000];
     let result = submit(&mut system, &mut user, A, call::RECEIVE, received);
     assert_eq!(result, Outcome::Return(8));
     for _ in 0..2 {
@@ -980,7 +1007,7 @@ fn channels_carry_messages_and_move_handles() {
         &mut user,
         B,
         call::RECEIVE,
-        [0, 0x2000, 16, 0x3000],
+        [0, 0x2000, one(16), 0x3000],
     );
     assert_eq!(empty, Error::WouldBlock.code());
     let lent = call(
@@ -990,16 +1017,13 @@ fn channels_carry_messages_and_move_handles() {
         call::DUPLICATE,
         [0, 9, FOREVER, 0],
     );
+    assert_eq!(send_listed(&mut system, &mut user, A, (1, 4), &[lent]), 4);
     assert_eq!(
-        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 4, lent]),
-        4
-    );
-    assert_eq!(
-        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 4, lent]),
+        send_listed(&mut system, &mut user, A, (1, 4), &[lent]),
         Error::BadHandle.code()
     );
     assert_eq!(
-        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 4, 1]),
+        send_listed(&mut system, &mut user, A, (1, 4), &[1]),
         Error::AccessDenied.code()
     );
     let small = call(
@@ -1007,19 +1031,18 @@ fn channels_carry_messages_and_move_handles() {
         &mut user,
         B,
         call::RECEIVE,
-        [0, 0x2000, 3, 0x3000],
+        [0, 0x2000, one(3), 0x3000],
     );
     assert_eq!(small, Error::NoMemory.code());
-    assert_eq!(user.memory[&0x3000], 4_u64.to_le_bytes());
     assert_eq!(
         call(
             &mut system,
             &mut user,
             B,
             call::RECEIVE,
-            [0, 0x2000, 16, 0x3000]
+            [0, 0x2000, one(16), 0x3000]
         ),
-        4
+        one(4)
     );
     assert_eq!(user.memory[&0x2000], b"xxxx");
     assert_eq!(user.memory[&0x3000], 1_u64.to_le_bytes());
@@ -1062,14 +1085,14 @@ fn handles_given_in_used_slots_work_under_the_numbers_returned() {
     use_two_slots(&mut system, &mut user, B);
     let (near, far) = split(call(&mut system, &mut user, A, call::CHANNEL, [0; 4]));
     user.memory.insert(0x2000, b"ping".to_vec());
-    for (from, sent) in [(1, far), (near, NO_HANDLE)] {
-        let arguments = [from, 0x2000, 4, sent];
-        assert_eq!(call(&mut system, &mut user, A, call::SEND, arguments), 4);
+    for (from, sent) in [(1, &[far][..]), (near, &[])] {
+        assert_eq!(send_listed(&mut system, &mut user, A, (from, 4), sent), 4);
     }
-    let arguments = [0, 0x2000, 16, 0x3000];
-    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, arguments), 4);
+    let arguments = [0, 0x2000, one(16), 0x3000];
+    let received = call(&mut system, &mut user, B, call::RECEIVE, arguments);
+    assert_eq!(received, one(4));
     let moved = le::u64(user.memory[&0x3000][..8].try_into().unwrap());
-    let arguments = [moved, 0x2000, 16, 0x3000];
+    let arguments = [moved, 0x2000, one(16), 0x3000];
     assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, arguments), 4);
 }
 
@@ -1081,29 +1104,20 @@ fn a_process_creates_a_channel_and_hands_one_end_away() {
     assert_eq!((near, far), (2, 3));
     assert_eq!(system.live(), (2, 2));
     user.memory.insert(0x2000, b"ping".to_vec());
-    assert_eq!(
-        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 4, far]),
-        4
-    );
+    assert_eq!(send_listed(&mut system, &mut user, A, (1, 4), &[far]), 4);
     assert_eq!(
         call(
             &mut system,
             &mut user,
             B,
             call::RECEIVE,
-            [0, 0x2000, 16, 0x3000]
+            [0, 0x2000, one(16), 0x3000]
         ),
-        4
+        one(4)
     );
     let moved = le::u64(user.memory[&0x3000][..8].try_into().unwrap());
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            B,
-            call::SEND,
-            [moved, 0x2000, 4, NO_HANDLE]
-        ),
+        call(&mut system, &mut user, B, call::SEND, [moved, 0x2000, 4, 0]),
         4
     );
     assert_eq!(
@@ -1112,7 +1126,7 @@ fn a_process_creates_a_channel_and_hands_one_end_away() {
             &mut user,
             A,
             call::RECEIVE,
-            [near, 0x2000, 16, 0x3000]
+            [near, 0x2000, one(16), 0x3000]
         ),
         4
     );
@@ -1132,16 +1146,7 @@ fn a_channel_sent_into_itself_is_freed_once_unreachable() {
     let (mut system, mut user) = connected();
     let pair = call(&mut system, &mut user, A, call::CHANNEL, [0; 4]);
     let (near, far) = (pair & 0xffff_ffff, pair >> 32);
-    assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::SEND,
-            [near, 0x2000, 1, far]
-        ),
-        1
-    );
+    assert_eq!(send_listed(&mut system, &mut user, A, (near, 1), &[far]), 1);
     assert_eq!(system.live(), (2, 2));
     assert_eq!(
         call(&mut system, &mut user, A, call::CLOSE, [near, 0, 0, 0]),
@@ -1162,25 +1167,13 @@ fn closing_a_side_wakes_the_peer_and_frees_the_channel() {
     );
     let [c, _] = system.channel();
     let stray = system.grant(A, c, Rights::ALL).unwrap();
-    assert_eq!(
-        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, stray]),
-        1
-    );
-    assert_eq!(
-        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, lent]),
-        1
-    );
+    assert_eq!(send_listed(&mut system, &mut user, A, (1, 1), &[stray]), 1);
+    assert_eq!(send_listed(&mut system, &mut user, A, (1, 1), &[lent]), 1);
     assert_eq!(system.live(), (2, 2));
     system.remove(B);
     assert_eq!(system.live(), (1, 1));
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::SEND,
-            [1, 0x2000, 1, NO_HANDLE]
-        ),
+        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, 0]),
         Error::PeerClosed.code()
     );
     assert_eq!(
@@ -1189,7 +1182,7 @@ fn closing_a_side_wakes_the_peer_and_frees_the_channel() {
             &mut user,
             A,
             call::RECEIVE,
-            [1, 0x2000, 1, 0x3000]
+            [1, 0x2000, one(1), 0x3000]
         ),
         Error::PeerClosed.code()
     );
@@ -1204,13 +1197,7 @@ fn messages_over_one_page_are_refused() {
     user.memory
         .insert(0x2000, vec![7; usize::try_from(len).unwrap()]);
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::SEND,
-            [1, 0x2000, len, NO_HANDLE]
-        ),
+        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, len, 0]),
         Error::BadAddress.code()
     );
     assert_eq!(system.processes[A].messages, QUOTA.messages);
@@ -1225,7 +1212,7 @@ fn connect_again(system: &mut System) -> u64 {
 }
 
 fn send_byte(system: &mut System, user: &mut User, handle: u64) -> u64 {
-    call(system, user, A, call::SEND, [handle, 0x2000, 1, NO_HANDLE])
+    call(system, user, A, call::SEND, [handle, 0x2000, 1, 0])
 }
 
 #[test]
@@ -1249,7 +1236,7 @@ fn a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels
         &mut user,
         B,
         call::RECEIVE,
-        [0, 0x3000, 16, 0x4000],
+        [0, 0x3000, one(16), 0x4000],
     );
     assert_eq!(received, 1);
     assert_eq!(send_byte(&mut system, &mut user, 1), 1);
@@ -1271,7 +1258,7 @@ fn a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room() {
                 &mut user,
                 C,
                 call::SEND,
-                [flooder, 0x2000, 1, NO_HANDLE]
+                [flooder, 0x2000, 1, 0]
             ),
             1
         );
@@ -1282,7 +1269,7 @@ fn a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room() {
             &mut user,
             C,
             call::SEND,
-            [flooder, 0x2000, 1, NO_HANDLE]
+            [flooder, 0x2000, 1, 0]
         ),
         Error::WouldBlock.code()
     );
@@ -1899,21 +1886,9 @@ fn waits_block_until_a_message_arrives_or_the_deadline_passes() {
         Outcome::Block(FOREVER)
     );
     assert!(system.wakes().is_empty());
-    call(
-        &mut system,
-        &mut user,
-        B,
-        call::SEND,
-        [0, 0x2000, 1, NO_HANDLE],
-    );
+    call(&mut system, &mut user, B, call::SEND, [0, 0x2000, 1, 0]);
     assert_eq!(system.wakes(), [A]);
-    call(
-        &mut system,
-        &mut user,
-        B,
-        call::SEND,
-        [0, 0x2000, 1, NO_HANDLE],
-    );
+    call(&mut system, &mut user, B, call::SEND, [0, 0x2000, 1, 0]);
     assert!(system.wakes().is_empty());
     assert_eq!(
         wait(&mut system, &mut user, A, &[1], FOREVER),
@@ -1936,13 +1911,7 @@ fn waits_block_until_a_message_arrives_or_the_deadline_passes() {
         wait(&mut system, &mut user, B, &[], 200),
         Outcome::Block(200)
     );
-    call(
-        &mut system,
-        &mut user,
-        A,
-        call::SEND,
-        [1, 0x2000, 1, NO_HANDLE],
-    );
+    call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, 0]);
     assert!(system.wakes().is_empty());
 }
 
@@ -2039,13 +2008,13 @@ fn shared_memory_maps_with_its_rights_and_lives_until_its_last_reference() {
         call::DUPLICATE,
         [memory, reading, FOREVER, 0],
     );
-    call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, lent]);
+    send_listed(&mut system, &mut user, A, (1, 1), &[lent]);
     call(
         &mut system,
         &mut user,
         B,
         call::RECEIVE,
-        [0, 0x2000, 8, 0x3000],
+        [0, 0x2000, one(8), 0x3000],
     );
     let received = le::u64(user.memory[&0x3000][..8].try_into().unwrap());
     assert_eq!(
@@ -2266,7 +2235,7 @@ fn outcome(system: &mut System, user: &mut User, process: u64) -> Vec<u8> {
         user,
         A,
         call::RECEIVE,
-        [process, 0x3000, 64, 0x3100],
+        [process, 0x3000, one(64), 0x3100],
     );
     let bytes = user.memory[&0x3000].clone();
     assert_eq!(len, bytes.len() as u64);
@@ -2337,7 +2306,7 @@ fn allowed_programs_are_launched_and_their_end_is_reported() {
         &mut user,
         100,
         call::RECEIVE,
-        [0, 0x3000, 64, 0x3100],
+        [0, 0x3000, one(64), 0x3100],
     );
     let bytes = user.memory[&0x3000].clone();
     assert_eq!(len, bytes.len() as u64);
@@ -2345,20 +2314,14 @@ fn allowed_programs_are_launched_and_their_end_is_reported() {
         event(&bytes),
         Event::Arguments(ArgumentsEvent::default().with_text(adkos_wire::Text("3")))
     );
-    let sent = call(
-        &mut system,
-        &mut user,
-        100,
-        call::SEND,
-        [0, 0x2000, 5, NO_HANDLE],
-    );
+    let sent = call(&mut system, &mut user, 100, call::SEND, [0, 0x2000, 5, 0]);
     assert_eq!(sent, 5);
     let len = call(
         &mut system,
         &mut user,
         A,
         call::RECEIVE,
-        [parent, 0x3000, 64, 0x3100],
+        [parent, 0x3000, one(64), 0x3100],
     );
     assert_eq!((len, user.memory[&0x3000].as_slice()), (5, &b"hello"[..]));
     assert_eq!(
@@ -2367,7 +2330,7 @@ fn allowed_programs_are_launched_and_their_end_is_reported() {
             &mut user,
             A,
             call::RECEIVE,
-            [process, 0x3000, 64, 0x3100]
+            [process, 0x3000, one(64), 0x3100]
         ),
         Error::WouldBlock.code()
     );
@@ -2391,7 +2354,7 @@ fn allowed_programs_are_launched_and_their_end_is_reported() {
             &mut user,
             A,
             call::RECEIVE,
-            [parent, 0x3000, 64, 0x3100]
+            [parent, 0x3000, one(64), 0x3100]
         ),
         Error::PeerClosed.code()
     );
@@ -2610,7 +2573,7 @@ fn quotas_lent_to_children_return_when_they_end() {
                 &mut user,
                 FIRST_LAUNCHED,
                 call::SEND,
-                [0, 0x2000, 1, NO_HANDLE]
+                [0, 0x2000, 1, 0]
             ),
             1
         );
@@ -2621,7 +2584,7 @@ fn quotas_lent_to_children_return_when_they_end() {
             &mut user,
             FIRST_LAUNCHED,
             call::SEND,
-            [0, 0x2000, 1, NO_HANDLE]
+            [0, 0x2000, 1, 0]
         ),
         Error::WouldBlock.code()
     );
@@ -2630,7 +2593,7 @@ fn quotas_lent_to_children_return_when_they_end() {
         &mut user,
         A,
         call::RECEIVE,
-        [parent, 0x3000, 64, 0x3100],
+        [parent, 0x3000, one(64), 0x3100],
     );
     assert_eq!(
         call(
@@ -2638,7 +2601,7 @@ fn quotas_lent_to_children_return_when_they_end() {
             &mut user,
             FIRST_LAUNCHED,
             call::SEND,
-            [0, 0x2000, 1, NO_HANDLE]
+            [0, 0x2000, 1, 0]
         ),
         1
     );
@@ -2796,7 +2759,7 @@ fn explicit_quotas_and_bad_launch_options_are_checked() {
             &mut user,
             A,
             call::RECEIVE,
-            [process, 0x3000, 4, 0x3100]
+            [process, 0x3000, one(4), 0x3100]
         ),
         Error::BadAddress.code()
     );
@@ -2810,17 +2773,11 @@ fn explicit_quotas_and_bad_launch_options_are_checked() {
 fn messages_from_unreadable_memory_or_with_bad_handles_are_refused() {
     let (mut system, mut user) = connected();
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::SEND,
-            [1, 0x10, 8, NO_HANDLE]
-        ),
+        call(&mut system, &mut user, A, call::SEND, [1, 0x10, 8, 0]),
         Error::BadAddress.code()
     );
     assert_eq!(
-        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, 7]),
+        send_listed(&mut system, &mut user, A, (1, 1), &[7]),
         Error::BadHandle.code()
     );
     assert_eq!(system.processes[A].messages, QUOTA.messages);
@@ -2842,7 +2799,7 @@ fn handles_are_only_placed_in_empty_slots() {
     assert_eq!(table.duplicate(1, Rights::NONE, 9), Err(Error::BadHandle));
     assert_eq!(table.duplicate(0, Rights::NONE, FOREVER), Ok(1));
     assert_eq!(table.entry(1), Some((2, Rights::NONE, 50)));
-    assert_eq!(table.vacant(), None);
+    assert_eq!(table.vacancies().next(), None);
     assert_eq!(table.objects().collect::<Vec<_>>(), [2, 2]);
     assert_eq!(table.next_expiry(), 50);
     assert_eq!(table.expire(49), []);
@@ -2881,27 +2838,15 @@ fn expired_handles_are_revoked_and_release_their_objects() {
     let brief = [1, rights::WRITE, 100, 0];
     assert_eq!(call(&mut system, &mut user, A, call::NARROW, brief), 0);
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::SEND,
-            [1, 0x2000, 1, NO_HANDLE]
-        ),
+        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, 0]),
         1
     );
     user.now = 10;
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::SEND,
-            [1, 0x2000, 1, NO_HANDLE]
-        ),
+        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, 0]),
         Error::BadHandle.code()
     );
-    let receive = [0, 0x2000, 16, 0x3000];
+    let receive = [0, 0x2000, one(16), 0x3000];
     assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, receive), 1);
     assert_eq!(
         call(&mut system, &mut user, B, call::RECEIVE, receive),
@@ -2982,17 +2927,14 @@ fn handles_expire_while_queued_in_a_message() {
             call::DUPLICATE,
             [0, 9, expires, 0],
         );
-        assert_eq!(
-            call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 4, lent]),
-            4
-        );
+        assert_eq!(send_listed(&mut system, &mut user, A, (1, 4), &[lent]), 4);
     }
     user.now = 10;
-    let receive = [0, 0x2000, 16, 0x3000];
-    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, receive), 4);
-    assert_eq!(user.memory[&0x3000], NO_HANDLE.to_le_bytes());
-    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, receive), 4);
-    assert_eq!(user.memory[&0x3000], 1_u64.to_le_bytes());
+    let receive = [0, 0x2000, one(16), 0x3000];
+    for handle in [NO_HANDLE, 1] {
+        let received = call(&mut system, &mut user, B, call::RECEIVE, receive);
+        assert_eq!((received, words(&user, 0x3000)), (one(4), [handle]));
+    }
     assert_eq!(
         system.processes[B].handles.with(|handles| handles.held()),
         2
@@ -3063,13 +3005,7 @@ fn a_message_of_exactly_the_inline_size_is_not_charged() {
     user.memory.insert(0x2000, vec![7; MAX_MESSAGE]);
     let len = MAX_MESSAGE as u64;
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::SEND,
-            [1, 0x2000, len, NO_HANDLE]
-        ),
+        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, len, 0]),
         len
     );
     assert_eq!(system.processes[A].used, 0);
@@ -3290,7 +3226,13 @@ fn moved_handles_count_toward_the_child_and_its_table() {
 }
 
 fn level(system: &mut System, user: &mut User, id: u32, handle: u64) -> u64 {
-    match call(system, user, id, call::RECEIVE, [handle, 0x3000, 8, 0x3100]) {
+    match call(
+        system,
+        user,
+        id,
+        call::RECEIVE,
+        [handle, 0x3000, one(8), 0x3100],
+    ) {
         8 => words::<1>(user, 0x3000)[0],
         error => error,
     }
@@ -3449,18 +3391,12 @@ fn pressure_handles_need_a_process_handle_and_room_for_the_level() {
             &mut user,
             A,
             call::RECEIVE,
-            [own, 0x3000, 7, 0x3100]
+            [own, 0x3000, one(7), 0x3100]
         ),
         Error::BadAddress.code()
     );
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::SEND,
-            [own, 0x3000, 1, NO_HANDLE]
-        ),
+        call(&mut system, &mut user, A, call::SEND, [own, 0x3000, 1, 0]),
         Error::AccessDenied.code()
     );
     assert_eq!(
@@ -3469,7 +3405,7 @@ fn pressure_handles_need_a_process_handle_and_room_for_the_level() {
             &mut user,
             A,
             call::RECEIVE,
-            [own, 0x3000, 8, 0x10]
+            [own, 0x10, one(8), 0x3100]
         ),
         Error::BadAddress.code()
     );
@@ -3523,7 +3459,7 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
             system.channels[inbox / 2].as_mut().unwrap().get_mut().inbox[inbox % 2].push_back(
                 Message {
                     bytes: Vec::new(),
-                    handle: Some((object(end), Rights::ALL, FOREVER)),
+                    handles: vec![Some((object(end), Rights::ALL, FOREVER))],
                     sender: Some((2, serial)),
                     rights: Rights::NONE,
                 },
@@ -3575,13 +3511,13 @@ fn mappings_close_when_the_handle_they_came_from_expires() {
         call::DUPLICATE,
         [memory, all, 100, 0],
     );
-    call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, lent]);
+    send_listed(&mut system, &mut user, A, (1, 1), &[lent]);
     call(
         &mut system,
         &mut user,
         B,
         call::RECEIVE,
-        [0, 0x2000, 8, 0x3000],
+        [0, 0x2000, one(8), 0x3000],
     );
     let received = le::u64(user.memory[&0x3000][..8].try_into().unwrap());
     call(
@@ -3672,13 +3608,13 @@ fn a_restart_drops_revoked_mappings_not_yet_closed() {
         call::DUPLICATE,
         [memory, Rights::ALL.0, 100, 0],
     );
-    call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, lent]);
+    send_listed(&mut system, &mut user, A, (1, 1), &[lent]);
     call(
         &mut system,
         &mut user,
         B,
         call::RECEIVE,
-        [0, 0x2000, 8, 0x3000],
+        [0, 0x2000, one(8), 0x3000],
     );
     let received = le::u64(user.memory[&0x3000][..8].try_into().unwrap());
     call(
@@ -3920,13 +3856,7 @@ fn a_restart_keeps_charging_what_the_last_run_lent() {
     system.supervise(A, None, 1);
     let mut user = User::default();
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::SEND,
-            [0, 0x2000, 8, NO_HANDLE]
-        ),
+        call(&mut system, &mut user, A, call::SEND, [0, 0x2000, 8, 0]),
         8
     );
     let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
@@ -3941,7 +3871,7 @@ fn a_restart_keeps_charging_what_the_last_run_lent() {
         &mut user,
         B,
         call::RECEIVE,
-        [0, 0x3000, 8, 0x4000],
+        [0, 0x3000, one(8), 0x4000],
     );
     assert_eq!(system.processes[A].messages, QUOTA.messages);
     call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
@@ -3981,13 +3911,7 @@ fn a_message_left_by_an_ended_child_stays_counted_against_its_parent() {
     let messages = system.processes[A].messages;
     let (_, talk) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 60));
     let child = FIRST_LAUNCHED;
-    let sent = call(
-        &mut system,
-        &mut user,
-        child,
-        call::SEND,
-        [0, 0x5000, 8, NO_HANDLE],
-    );
+    let sent = call(&mut system, &mut user, child, call::SEND, [0, 0x5000, 8, 0]);
     assert_eq!(sent, 8);
     system.finish(child, crate::UserRun::default());
     assert_eq!(system.processes[A].messages, messages - 1);
@@ -3996,7 +3920,7 @@ fn a_message_left_by_an_ended_child_stays_counted_against_its_parent() {
         &mut user,
         A,
         call::RECEIVE,
-        [talk, 0x3000, 8, 0x4000],
+        [talk, 0x3000, one(8), 0x4000],
     );
     assert_eq!(system.processes[A].used, before);
     assert_eq!(system.processes[A].lent, 0);
@@ -4013,13 +3937,7 @@ fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
     let child = FIRST_LAUNCHED;
     let memory = call(&mut system, &mut user, child, call::SHARE, [3, 0, 0, 0]);
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            child,
-            call::SEND,
-            [0, 0x5000, 1, memory]
-        ),
+        send_listed(&mut system, &mut user, child, (0, 1), &[memory]),
         1
     );
     system.finish(child, crate::UserRun::default());
@@ -4030,9 +3948,9 @@ fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
         &mut user,
         A,
         call::RECEIVE,
-        [talk, 0x3000, 8, 0x4000],
+        [talk, 0x3000, one(8), 0x4000],
     );
-    assert_eq!(received, 1);
+    assert_eq!(received, one(1));
     let handle = le::u64(user.memory[&0x4000][..8].try_into().unwrap());
     call(&mut system, &mut user, A, call::CLOSE, [handle, 0, 0, 0]);
     assert_eq!(system.processes[A].used, 0);
@@ -4455,13 +4373,7 @@ fn a_driver_reads_only_its_own_devices_configuration_and_never_past_its_end() {
 fn moving_events_appends_them_and_leaves_none_behind() {
     let (mut system, mut user) = connected();
     let _ = wait(&mut system, &mut user, A, &[1], FOREVER);
-    call(
-        &mut system,
-        &mut user,
-        B,
-        call::SEND,
-        [0, 0x2000, 1, NO_HANDLE],
-    );
+    call(&mut system, &mut user, B, call::SEND, [0, 0x2000, 1, 0]);
     let mut wakes = std::vec![7];
     let mut freed = std::vec::Vec::new();
     system.move_events(&mut wakes, &mut freed);
@@ -4483,13 +4395,7 @@ fn connected_with_a_quiet_channel() -> (System, User) {
 #[test]
 fn a_wait_list_longer_than_a_read_finds_a_ready_handle_at_its_end() {
     let (mut system, mut user) = connected_with_a_quiet_channel();
-    call(
-        &mut system,
-        &mut user,
-        B,
-        call::SEND,
-        [0, 0x2000, 1, NO_HANDLE],
-    );
+    call(&mut system, &mut user, B, call::SEND, [0, 0x2000, 1, 0]);
     let mut handles = std::vec![2; 39];
     handles.push(1);
     assert_eq!(
@@ -4628,18 +4534,12 @@ fn a_message_wakes_the_waiters_of_its_end_and_takes_them_off_every_other() {
         &mut user,
         B,
         call::SEND,
-        [sender, 0x2000, 1, NO_HANDLE],
+        [sender, 0x2000, 1, 0],
     );
     assert_eq!(system.wakes(), [A]);
     assert!(waiters_match(&system));
     assert!(system.waiting.contains_key(&B));
-    call(
-        &mut system,
-        &mut user,
-        B,
-        call::SEND,
-        [0, 0x2000, 1, NO_HANDLE],
-    );
+    call(&mut system, &mut user, B, call::SEND, [0, 0x2000, 1, 0]);
     assert!(system.wakes().is_empty());
     assert!(waiters_match(&system));
 }
@@ -4653,13 +4553,7 @@ fn a_process_that_ends_while_waiting_is_listed_nowhere() {
     );
     system.finish(A, crate::UserRun::default());
     assert!(waiters_match(&system));
-    call(
-        &mut system,
-        &mut user,
-        B,
-        call::SEND,
-        [0, 0x2000, 1, NO_HANDLE],
-    );
+    call(&mut system, &mut user, B, call::SEND, [0, 0x2000, 1, 0]);
     assert!(system.wakes().is_empty());
 }
 
@@ -4696,13 +4590,7 @@ fn a_channel_end_keeps_no_room_for_waiters_that_left() {
             Outcome::Block(FOREVER)
         );
     }
-    call(
-        &mut system,
-        &mut user,
-        B,
-        call::SEND,
-        [0, 0x2000, 1, NO_HANDLE],
-    );
+    call(&mut system, &mut user, B, call::SEND, [0, 0x2000, 1, 0]);
     assert_eq!(system.wakes().len(), waiters.len());
     assert_eq!(room(&system), 0);
     assert!(waiters_match(&system));
