@@ -2126,7 +2126,7 @@ fn boots_from(
         "adkos: audit process 1 used bad handle 2 to write",
         "adkos: process 6 says pong got a console handle",
         "adkos: audit process 5 used bad handle 2 to transfer",
-        "adkos: audit process 5 denied transfer on handle 2",
+        "adkos: audit process 5 denied transfer on handle 32770",
         "adkos: process 5 says ping got 3 pongs",
         "adkos: process 6 says pong read 10 ring messages",
     ] {
@@ -2883,9 +2883,9 @@ const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
-/// (175, 137 and 179 MiB). `users` keeps up to three quarters of the memory
+/// (167, 137 and 179 MiB). `users` keeps up to three quarters of the memory
 /// the services share, and stretching a disk password takes 64 MiB of it.
-const LEAST_MEMORY_MIB: [u32; 3] = [176, 138, 180];
+const LEAST_MEMORY_MIB: [u32; 3] = [168, 138, 180];
 /// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
 const LEAST_MEMORY_HEADROOM_MIB: u32 = 1;
 /// Sizes around the one, about 98 MiB, where the shares of a KASAN build,
@@ -6128,7 +6128,7 @@ mod tests {
         }
         assert_eq!(below_the_least(Profile::Kasan), [178, 97, 100]);
         assert_eq!(below_the_least(Profile::Release), [136]);
-        assert_eq!(below_the_least(Profile::Debug), [174]);
+        assert_eq!(below_the_least(Profile::Debug), [166]);
     }
 
     #[test]

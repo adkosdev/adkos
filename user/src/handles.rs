@@ -90,10 +90,10 @@ fn with(handle: u64, rights: u64, refused: impl Fn(u64) -> bool) -> bool {
     })
 }
 
-/// Handles past any the program holds, and one of its own with a bit set
+/// Handles past any the program holds, and one of its own with a bit changed
 /// that a kernel which cut the number short would not see.
 fn forged_is_refused(own: &Own) -> bool {
-    let cut = [16, 31, 32, 63].map(|bit| own.memory | 1 << bit);
+    let cut = [16, 31, 32, 63].map(|bit| own.memory ^ 1 << bit);
     cut.into_iter()
         .chain([MOST_TRIED as u64, NO_HANDLE, u64::MAX])
         .all(is_gone)
@@ -171,15 +171,19 @@ fn messages_stay_within_depth(own: &Own) -> bool {
 }
 
 /// Copies of a handle end in [`Error::NoMemory`], and closing one makes room
-/// for one.
+/// for one, which gets another number.
 fn handles_stay_within_a_limit(own: &Own) -> bool {
     let copy = || duplicate(own.memory, rights::WRITE);
     let full = Err(Error::NoMemory);
-    let copies: Vec<u64> = (0..MOST_TRIED).map_while(|_| copy().ok()).collect();
+    let mut copies: Vec<u64> = (0..MOST_TRIED).map_while(|_| copy().ok()).collect();
     let held = copy() == full;
-    let room = copies
-        .last()
-        .is_some_and(|&last| close(last) == Ok(0) && copy() == Ok(last) && copy() == full);
+    let room = copies.pop().is_some_and(|last| {
+        close(last) == Ok(0)
+            && copy().is_ok_and(|next| {
+                copies.push(next);
+                next != last && copy() == full
+            })
+    });
     copies.into_iter().for_each(release);
     held && room
 }
