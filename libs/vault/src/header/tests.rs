@@ -606,10 +606,6 @@ fn a_revoked_bit_is_never_given_again() {
 
 #[test]
 fn each_volume_key_gives_its_own_keys_for_each_use() {
-    let seal = |byte| *block_seal_key(&[byte; crate::KEY]).expose();
-    assert_eq!(seal(1), seal(1));
-    assert_ne!(seal(1), seal(2));
-    assert_ne!(seal(1), [1; BLOCK_SEAL_KEY]);
     let header = |volume| Header::new(Suite::AesXts, [volume; 32], 4096);
     let auth = |volume| *header(volume).secure_boot_auth(&KEY).expose();
     let staging = |volume| *header(volume).staging_key(&KEY).expose();
@@ -620,6 +616,27 @@ fn each_volume_key_gives_its_own_keys_for_each_use() {
     assert_eq!(auth(1)[..], derive(&KEY, &[], &info)[..32]);
     let info = [&b"adkos-crypt5 staging\0\x01\0"[..], &[1; 32]].concat();
     assert_eq!(staging(1), derive(&KEY, &[], &info));
+}
+
+#[test]
+fn each_key_of_the_file_system_is_of_its_label_suite_and_volume() {
+    let header = Header::new(Suite::AesXts, [1; 32], 3 * 4096);
+    let (keys, identity) = header.file_system(&KEY);
+    let described = (identity.suite, identity.volume, identity.available);
+    assert_eq!(described, (1, [1; 32], 3));
+    let expected = |label: &[u8]| derive(&KEY, &[], &[label, &b"\0\x01\0"[..], &[1; 32]].concat());
+    let (mut block, mut same) = ([5; 4096], [5; 4096]);
+    keys.data.encrypt(9, &mut block);
+    Xts::new(&expected(b"adkos-crypt5 data")).encrypt(9, &mut same);
+    assert_eq!(block, same);
+    for (made, label) in [
+        (&keys.tag, &b"adkos-crypt5 tag"[..]),
+        (&keys.superblock, b"adkos-crypt5 super"),
+        (&keys.digest, b"adkos-crypt5 digest"),
+        (&keys.log, b"adkos-crypt5 log"),
+    ] {
+        assert_eq!(made.expose()[..], expected(label)[..32]);
+    }
 }
 
 #[test]
