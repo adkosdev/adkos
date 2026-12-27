@@ -889,6 +889,78 @@ fn a_narrowed_handle_keeps_its_rights_when_it_moves_and_never_outlives_its_end()
 }
 
 #[test]
+fn a_narrowed_handle_launches_with_its_rights_and_end_or_stays_with_its_owner() {
+    let (mut system, mut user, launcher) = launcher();
+    let [end, _] = system.channel();
+    let first = system.grant(A, end, Rights::ALL).unwrap();
+    call(&mut system, &mut user, A, call::CLOSE, [first, 0, 0, 0]);
+    let [end, _] = system.channel();
+    let given = system.grant(A, end, Rights::ALL).unwrap();
+    assert_ne!(given, first);
+    let narrow = [given, rights::TRANSFER | 1 << 40, 500, 0];
+    assert_eq!(call(&mut system, &mut user, A, call::NARROW, narrow), 0);
+    let entry = |system: &System, id, handle| {
+        let handles = &system.processes[id].handles;
+        handles.with(|handles| handles.entry(handle))
+    };
+    let narrowed = Some((end, Rights(narrow[1]), 500));
+    assert_eq!(entry(&system, A, given), narrowed);
+    let options = Launch {
+        handles: (0x2800, 1),
+        arguments: (0x2600, 1),
+        ..Launch::default()
+    };
+    user.memory.insert(0x2400, options.encode().to_vec());
+    user.memory.insert(0x2600, b"3".to_vec());
+    store(&mut user, 0x2800, &[given]);
+    for refuse in [true, false] {
+        user.refuse = refuse;
+        let spawn = [launcher, 0x2000, 5, 0x2400];
+        let started = call(&mut system, &mut user, A, call::SPAWN, spawn);
+        assert_eq!(Error::decode(started).is_err(), refuse);
+        let (owner, handle) = if refuse {
+            (A, given)
+        } else {
+            (FIRST_LAUNCHED, 0)
+        };
+        assert_eq!(entry(&system, owner, handle), narrowed);
+    }
+    let received = [1, 0x5000, 4096, 0x6000];
+    let arguments = submit(
+        &mut system,
+        &mut user,
+        FIRST_LAUNCHED,
+        call::RECEIVE,
+        received,
+    );
+    assert!(matches!(arguments, Outcome::Return(result)
+        if result & rights::PROTOCOL == rights::PROTOCOL && Error::decode(result).is_ok()));
+}
+
+#[test]
+fn any_handle_narrows_without_a_right_and_kernel_objects_bring_no_protocol_rights() {
+    let (mut system, mut user) = system();
+    let own = [NO_HANDLE, 0, 0, 0];
+    let level = call(&mut system, &mut user, A, call::PRESSURE, own);
+    let wide = Rights::ALL.with(Rights::PROTOCOL);
+    let object = system.processes[A]
+        .handles
+        .with(|handles| handles.get(level))
+        .unwrap()
+        .0;
+    let handle = system.grant(A, object, wide).unwrap();
+    let received = [handle, 0x5000, 64, 0x6000];
+    let result = submit(&mut system, &mut user, A, call::RECEIVE, received);
+    assert_eq!(result, Outcome::Return(8));
+    for _ in 0..2 {
+        let none = [handle, 0, FOREVER, 0];
+        assert_eq!(call(&mut system, &mut user, A, call::NARROW, none), 0);
+    }
+    let closed = call(&mut system, &mut user, A, call::CLOSE, [handle, 0, 0, 0]);
+    assert_eq!(closed, 0);
+}
+
+#[test]
 fn channels_carry_messages_and_move_handles() {
     let (mut system, mut user) = connected();
     let empty = call(
