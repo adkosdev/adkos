@@ -93,14 +93,16 @@ limit asks for twice the memory once the limit is doubled.
 cargo-nextest runs the tests of each mutant and stops at the first one that
 fails, so a mutant a quick test catches does not wait for the package's
 slowest test; it runs no doctests, so a mutant only a doctest catches counts
-as missed. The property tests draw the same cases in every run of the
+as missed. Cargo builds each mutant incrementally, which it otherwise leaves out where
+`CI` is set: a mutant changes one line, and most of its time goes into the
+build. The property tests draw the same cases in every run of the
 mutants, so on the same code the queue misses none that the pull request
 caught by chance; every other run, the nightly's long property tests among
 them, draws new ones.
 So a change whose tests miss a mutant, or let one hang, shows it on its own
 pull request, stops before it merges and not the night after, wherever its
-code lives. Four runners share the mutants, three minutes each for a
-usual change and most of their 45 for a new library, which has hundreds. Kani proofs and the
+code lives. Four runners share the mutants, since a new library has
+hundreds. Kani proofs and the
 code only fuzz targets build are left out, since no `cargo test` compiles
 them. A change that touches none of those lines has no mutants and passes at
 once; one that only deletes lines, weakens tests or edits
