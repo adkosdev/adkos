@@ -69,6 +69,7 @@ pub enum Fault {
     CodeWrite,
     DataExecute,
     StackOverflow,
+    NmiInEntry,
 }
 
 impl Fault {
@@ -77,6 +78,7 @@ impl Fault {
         ("code-write", Self::CodeWrite),
         ("data-execute", Self::DataExecute),
         ("stack-overflow", Self::StackOverflow),
+        ("nmi-in-entry", Self::NmiInEntry),
     ];
 
     fn parse(name: &str) -> Option<Self> {
