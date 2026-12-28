@@ -27,3 +27,5 @@
 24 device_power
 25 device_health
 26 device_firmware
+27 health
+28 firmware

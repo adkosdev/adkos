@@ -320,6 +320,10 @@ are fixed in part A, before any driver outside the project depends on them:
   states with dependencies, leases and wake sources. (started: defined in
   `idl/` at level 0, with the health and the firmware of a device, and served
   by nothing yet)
+- What a driver and the base say to each other to recover: `health`, the
+  heartbeat a program answers, and `firmware`, which lends a driver what it
+  loads after each reset. (started: defined in `idl/` at level 0, served by
+  nothing yet)
 - Buses as protocols: `usb_device`, `i2c`, `spi` and `gpio`, each limited to
   the devices granted, so class and vendor drivers run as processes apart from
   the bus driver, with no registers or DMA of their own: the bus driver maps

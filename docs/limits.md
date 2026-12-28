@@ -242,6 +242,8 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of the model or serial number in a device's health | `libs/protocols/src/device_health.rs::MAX_TEXT` | `libs/protocols/src/tests/devices.rs::the_names_a_device_gives_of_itself_are_bounded` |
 | Bytes of the name or version of a device's firmware | `libs/protocols/src/device_firmware.rs::MAX_TEXT` | `libs/protocols/src/tests/devices.rs::the_names_and_versions_of_firmware_are_bounded` |
 | Parts of a device's firmware | `libs/protocols/src/device_firmware.rs::MAX_PARTS` | `libs/protocols/src/tests/devices.rs::the_parts_of_a_devices_firmware_are_bounded` |
+| Bytes of the name of firmware a driver loads | `libs/protocols/src/firmware.rs::MAX_NAME` | `libs/protocols/src/tests/devices.rs::the_name_of_an_image_to_load_is_bounded` |
+| Bytes a program says of its health | `libs/protocols/src/health.rs::MAX_DETAIL` | `libs/protocols/src/tests/devices.rs::what_a_program_says_of_its_health_is_bounded` |
 | Parts of one I2C transfer | `libs/protocols/src/i2c.rs::MAX_OPERATIONS` | `libs/protocols/src/tests/buses.rs::the_operations_of_an_i2c_transfer_are_bounded` |
 | Bytes an I2C transfer writes, or reads | `libs/protocols/src/i2c.rs::MAX_DATA` | `libs/protocols/src/tests/buses.rs::the_data_of_an_i2c_transfer_is_bounded` |
 | Parts of one SPI transfer | `libs/protocols/src/spi.rs::MAX_OPERATIONS` | `libs/protocols/src/tests/buses.rs::the_operations_of_an_spi_transfer_are_bounded` |

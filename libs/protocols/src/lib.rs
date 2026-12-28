@@ -16,9 +16,11 @@ pub mod device_health;
 pub mod device_power;
 pub mod echo;
 pub mod file;
+pub mod firmware;
 pub mod gpio;
 #[cfg(test)]
 pub mod greeter;
+pub mod health;
 pub mod i2c;
 pub mod input;
 pub mod install;

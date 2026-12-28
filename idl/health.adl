@@ -1,0 +1,27 @@
+/// Whether a program can do its work, which it serves to the supervisor
+/// alone. The supervisor asks as often as the manifest says, and takes no
+/// answer in time for `failing`: that is the heartbeat. A program answers
+/// from the loop that does its work, so a stuck loop does not look well.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
+protocol health = 27 @since(0) {
+    const MAX_DETAIL = 120;
+
+    enum State : u8 {
+        /// Not ready yet: nobody is connected to it until it is.
+        starting = 0,
+        ready = 1,
+        /// It works, but worse or only in part.
+        degraded = 2,
+        /// It does not work. If this repeats, the supervisor starts it again.
+        failing = 3,
+    }
+
+    /// `detail` says why, for the log of the machine, which it never leaves.
+    /// It is the program's own word, and names no person and no file.
+    @1 check() -> (state: State, detail: string<MAX_DETAIL>);
+    /// The state changed. Only the last change is sent to a supervisor that
+    /// is behind.
+    @2 event changed(state: State, detail: string<MAX_DETAIL>);
+}
