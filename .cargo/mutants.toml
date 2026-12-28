@@ -174,6 +174,8 @@ exclude_re = [
     "(replace|in) (\\S+::)?proofs::",
     "<impl wire::arbitrary::Arbitrary",
     "(replace|in) reply_again( |$)",
+    # timeline: a value has no bit in common with the mark of a failure.
+    "^kernel/src/process/timeline\\.rs:\\d+:29: replace \\| with \\^ in System(<L>)?::timeline_state$",
     # wait_set: the signals are different bits.
     "^libs/abi/src/lib\\.rs:\\d+:28: replace \\| with \\^ in wait_set::Registration::decode$",
     # tcp: | and ^ agree on disjoint flag bits.

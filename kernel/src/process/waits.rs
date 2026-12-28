@@ -164,8 +164,7 @@ impl<L: Locks> System<L> {
     ) -> Result<Object, Error> {
         let needed = needed(asked.signals);
         match self.check(call, asked.handle, needed, "watch")?.0 {
-            timeline @ Object::Timeline { .. } if asked.signals == READABLE => Ok(timeline),
-            Object::Timeline { .. } => Err(Error::WrongObject),
+            timeline @ Object::Timeline { .. } => Ok(timeline),
             _ if asked.point != 0 => Err(Error::WrongObject),
             _ => self.waitable(call, asked.handle, needed),
         }
