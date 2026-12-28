@@ -1,6 +1,7 @@
 //! Items on a volume in memory, which takes many minutes under Miri.
 #![cfg(not(miri))]
 
+use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 
 use adkos_crypto::Xts;
@@ -11,7 +12,7 @@ use adkos_fs::v7::volume::{Device, Error, Identity, New, Volume};
 
 use super::*;
 use crate::KEY;
-use crate::keyring::LOCKED;
+use crate::keyring::{Keyring, LOCKED};
 
 const BLOCKS: u64 = 1024;
 const ID: Identity = Identity {
@@ -215,28 +216,31 @@ fn disk() -> Memory {
     memory
 }
 
-/// The keys of an account, of which `held` are open.
-fn account(byte: u8, held: &'static [Class]) -> impl Fn(Class) -> Result<ClassKey, Failure> {
-    move |class| {
-        let open = held.contains(&class);
-        open.then(|| ClassKey::new(&[byte; KEY], class))
-            .ok_or(LOCKED)
+/// The keys of `ana`, `bo` and a name out of place, all with an account key that is all `byte`, of
+/// which `held` are open.
+fn account(byte: u8, held: &[Class]) -> &'static Keyring {
+    let mut keys = Keyring::default();
+    for name in ["ana", "bo", "../ana"] {
+        keys.unlock(name, &Secret::new([byte; KEY])).unwrap();
+        if !held.contains(&Class::Unlocked) {
+            keys.lock(name);
+        }
+        if held.is_empty() {
+            keys.forget(name);
+        }
     }
+    Box::leak(Box::new(keys))
 }
 
 const OPEN: &[Class] = &[Class::Unlocked, Class::AfterFirstUnlock];
 
-fn home<'a, 'd, K: Fn(Class) -> Result<ClassKey, Failure>>(
-    store: &'a Served<'d>,
-    name: &'a str,
-    class_key: K,
-) -> Home<'a, Served<'d>, K> {
+const fn home<'a, S>(store: &'a S, name: &'a str, keys: &'a Keyring) -> Home<'a, S> {
     Home {
         store,
         suite: Suite::AesXts,
         volume: ID.volume,
         name,
-        class_key,
+        keys,
     }
 }
 
@@ -256,10 +260,7 @@ fn dry(_: &mut [u8]) -> Result<(), Failure> {
     Err("no random")
 }
 
-fn text<S: Store, K: Fn(Class) -> Result<ClassKey, Failure>>(
-    home: &Home<'_, S, K>,
-    item: &str,
-) -> Result<(Class, Vec<u8>), Failure> {
+fn text<S: Store>(home: &Home<'_, S>, item: &str) -> Result<(Class, Vec<u8>), Failure> {
     home.load(item)
         .map(|(class, text)| (class, text.expose().clone()))
 }
@@ -468,7 +469,7 @@ fn a_call_that_fails_keeps_the_old_item_and_shows_no_text() {
         let failed = store.calls.replace(usize::MAX) > calls;
         assert_eq!(store.names().len(), 1, "{calls}");
         if !failed {
-            assert_eq!(saved, Ok(()));
+            assert_eq!(saved, Ok((NONCE + TAG + b"new".len()) as u64));
             break;
         }
         if saved.is_err() {

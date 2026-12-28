@@ -1128,9 +1128,13 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
 
     /// Answers a request on the session of account `name`: only its items.
     pub fn handle_session(&mut self, name: &str, request: &Request<'_>) -> Result<Answer, Failure> {
+        let Disk::Open(header) = &self.disk else {
+            return Err(NO_STORAGE);
+        };
+        let volume = (header.suite, header.volume);
         let (tpm, system) = (&mut self.tpm, self.desk.system.clone());
-        self.desk
-            .handle_session(name, request, &mut |bytes| fill_random(&system, tpm, bytes))
+        let random = &mut |bytes: &mut [u8]| fill_random(&system, tpm, bytes);
+        self.desk.handle_session(name, request, volume, random)
     }
 
     /// Moves the boot counter on once `files` asks, and answers whether the

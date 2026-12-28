@@ -5,6 +5,7 @@ use core::cell::{Cell, RefCell};
 
 use adkos_vault::account::Store;
 use adkos_vault::attempts::delay;
+use adkos_vault::home::memory;
 use adkos_vault::keyring::MAX_UNLOCKED;
 use adkos_wire::Text;
 
@@ -21,6 +22,8 @@ const CHEAP: Cost = Cost {
     lanes: 1,
 };
 const MACHINE: [u8; 32] = [3; 32];
+const VOLUME: (Suite, [u8; 32]) = (Suite::AesXts, [5; 32]);
+const HOME: &str = "/users/ana/home";
 const ROOT_PASSWORD: &str = "the owner's";
 const BOOT: u64 = 1_000_000;
 
@@ -28,6 +31,7 @@ const BOOT: u64 = 1_000_000;
 #[derive(Default)]
 struct Shelf {
     entries: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
+    items: memory::Shelf,
 }
 
 impl Store for Shelf {
@@ -53,21 +57,21 @@ impl Homes for Shelf {
 
     fn remove(&self, path: &str) -> Result<(), Failure> {
         self.entries.borrow_mut().remove(path);
+        self.items.remove_directory(path);
         Ok(())
     }
 
     fn empty(&self, path: &str) -> Result<(), Failure> {
-        let inside = format!("{path}/");
-        let mut entries = self.entries.borrow_mut();
-        entries.retain(|name, _| !name.starts_with(&inside));
+        self.items.empty(path);
         Ok(())
     }
 }
 
 impl Files for Shelf {
-    fn erase(&self, path: &str) -> Result<(), Failure> {
-        let removed = self.entries.borrow_mut().remove(path);
-        removed.map(drop).ok_or("not found")
+    type Items = memory::Shelf;
+
+    fn items(&self) -> &memory::Shelf {
+        &self.items
     }
 }
 
@@ -149,7 +153,7 @@ impl<'s> Office<'s> {
     fn on_item(&mut self, name: &str, request: &Request<'_>) -> Result<Answer, Failure> {
         let drawn = &mut self.drawn;
         self.desk
-            .handle_session(name, request, &mut |bytes| draw(drawn, bytes))
+            .handle_session(name, request, VOLUME, &mut |bytes| draw(drawn, bytes))
     }
 
     /// Account `name` created and claimed with `password`; answers its
@@ -519,6 +523,7 @@ fn an_account_is_removed_by_itself_or_by_the_owner() {
         assert_eq!(refused(office.ask(&remove("ana", proof))), "not found");
         let entries = office.desk.files.entries.borrow();
         assert_eq!(entries.keys().collect::<Vec<_>>(), ["/users"]);
+        assert!(office.desk.files.items.directories().is_empty());
     }
     let said = system.said.borrow();
     assert!(said.contains(&"users remove ana refused reason=wrong password".to_string()));
@@ -532,11 +537,9 @@ fn removing_an_account_forgets_the_keys_it_kept() {
     let mut office = Office::open(&system);
     office.with("ana", "pw");
     office.on_item("ana", &keep("late", "x")).ok().unwrap();
-    let sealed = office.desk.files.read("/users/ana/files/late").unwrap();
+    let kept = office.desk.files.items.clone();
     office.ask(&remove("ana", "pw")).ok().unwrap();
-    office.desk.files.directory("/users/ana/files").unwrap();
-    let files = &office.desk.files;
-    files.write("/users/ana/files/late", &sealed).unwrap();
+    office.desk.files.items = kept;
     assert_eq!(office.get("ana", "late"), Err("locked"));
 }
 
@@ -578,8 +581,8 @@ fn a_session_reads_and_changes_its_items() {
     let Ok(Answer::Sealed(size)) = office.on_item("ana", &set("note", "words")) else {
         panic!("not stored");
     };
-    let stored = office.desk.files.read("/users/ana/files/note").unwrap();
-    assert_eq!(stored.len(), size);
+    assert_eq!(size, 53, "a nonce, a tag and the text");
+    assert_eq!(office.desk.files.items.directories(), [HOME]);
     let write = |offset| {
         Request::Write(
             WriteRequest::default()
@@ -629,7 +632,8 @@ fn an_item_is_erased_only_while_its_account_is_unlocked() {
     office.desk.end_session(10);
     let erase = Request::Erase(EraseRequest::default().with_item(Text("note")));
     assert_eq!(refused(office.on_item("ana", &erase)), "locked");
-    assert!(office.desk.files.read("/users/ana/files/note").is_ok());
+    office.unlock("ana", "pw").unwrap();
+    assert_eq!(office.get("ana", "note").as_deref(), Ok(&b"words"[..]));
 }
 
 #[test]

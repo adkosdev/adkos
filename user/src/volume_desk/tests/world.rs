@@ -13,6 +13,7 @@ use adkos_tpm::revocation::{Bit, HANDLES, Index};
 use adkos_tpm::{Format, Hash, MODULUS, Profile, Requirement};
 use adkos_vault::account::Store;
 use adkos_vault::account::manage::Homes;
+use adkos_vault::home::memory::Shelf;
 use adkos_wire::{Handle, Kind};
 
 use super::*;
@@ -66,6 +67,7 @@ pub(super) struct Disk {
     pub(super) refused: Cell<u32>,
     /// The lowest header generation its volume takes.
     pub(super) lowest: Cell<u64>,
+    items: Shelf,
     memories: RefCell<BTreeMap<u64, Vec<Vec<u8>>>>,
     handles: Cell<u64>,
 }
@@ -254,16 +256,16 @@ impl Homes for &Disk {
     }
 
     fn empty(&self, path: &str) -> Result<(), Failure> {
-        let inside = format!("{path}/");
-        let mut entries = self.entries.borrow_mut();
-        entries.retain(|name, _| !name.starts_with(&inside));
+        self.items.empty(path);
         Ok(())
     }
 }
 
 impl Files for &Disk {
-    fn erase(&self, path: &str) -> Result<(), Failure> {
-        Homes::remove(self, path)
+    type Items = Shelf;
+
+    fn items(&self) -> &Shelf {
+        &self.items
     }
 }
 

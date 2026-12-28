@@ -4971,7 +4971,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
 }
 
 /// Files of an account that do not fit on one page of `files`, which holds
-/// 12, so that removing the account takes several.
+/// 8, so that removing the account takes several.
 const MORE_THAN_A_PAGE: usize = 13;
 
 /// `set` on an item that exists and `rm` ask first: only `yes` replaces or

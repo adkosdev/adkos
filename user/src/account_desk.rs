@@ -10,12 +10,15 @@ use core::fmt;
 
 use adkos_crypto::{Cost, Secret};
 use adkos_protocols::account::Request;
+use adkos_vault::Key;
 use adkos_vault::account::manage::{Accounts, Homes, Owner, owner_may_remove};
 use adkos_vault::account::{self as records, Attempt, NO_MEMORY, Record, valid};
 use adkos_vault::attempts::Attempts;
-use adkos_vault::items;
+use adkos_vault::file_key::Class;
+use adkos_vault::header::Suite;
+pub use adkos_vault::home::Random;
+use adkos_vault::home::{self, Home};
 use adkos_vault::keyring::Keyring;
-use adkos_vault::{AFTER_FIRST_UNLOCK, FILE_RANDOM, Key, UNLOCKED};
 
 use crate::account;
 use crate::account_answers::Answer;
@@ -23,15 +26,13 @@ use crate::protocol::Session;
 
 type Failure = &'static str;
 
-/// Fresh random bytes, or why there are none.
-pub type Random<'r> = &'r mut dyn FnMut(&mut [u8]) -> Result<(), Failure>;
-
 const BAD_REQUEST: Failure = "bad request";
 
-/// The accounts' files.
+/// The accounts' files: their records, and their items.
 pub trait Files: Homes {
-    /// Removes the file at `path`, which must be there.
-    fn erase(&self, path: &str) -> Result<(), Failure>;
+    /// What keeps the items.
+    type Items: home::Store;
+    fn items(&self) -> &Self::Items;
 }
 
 /// The clock, the channels and the log of the service.
@@ -194,41 +195,43 @@ impl<F: Files, S: System> Desk<F, S> {
         }
     }
 
-    /// Answers a request on the session of account `name`: only its items.
+    /// Answers a request on the session of account `name`: only its items, on
+    /// the volume of that `suite` and id.
     pub fn handle_session(
         &self,
         name: &str,
         request: &Request<'_>,
+        (suite, volume): (Suite, [u8; 32]),
         random: Random<'_>,
     ) -> Result<Answer, Failure> {
-        let mut fresh = || {
-            let mut bytes: Secret<[u8; FILE_RANDOM]> = Secret::unfilled();
-            random(bytes.expose_mut()).map(|()| bytes)
+        let home = Home {
+            store: self.files.items(),
+            suite,
+            volume,
+            name,
+            keys: &self.keys,
         };
-        let (files, keys) = (&self.files, &self.keys);
         let sealed = match request {
             Request::Get(get) => {
-                let (_, text) = items::load(files, keys, (name, get.item.0))?;
+                let (_, text) = home.load(get.item.0)?;
                 return Ok(Answer::Data(text));
             }
             Request::Erase(erase) => {
-                let path = items::path(name, erase.item.0)?;
-                keys.key(name)?;
-                files.erase(&path)?;
+                home.erase(erase.item.0)?;
                 return Ok(Answer::Done);
             }
             Request::Set(set) => {
-                let text = (set.text.0.as_bytes(), UNLOCKED);
-                items::store(files, keys, (name, set.item.0), text, &mut fresh)
+                let text = (set.text.0.as_bytes(), Class::Unlocked);
+                home.save(set.item.0, text, random)
             }
             Request::Keep(keep) => {
-                let text = (keep.text.0.as_bytes(), AFTER_FIRST_UNLOCK);
-                items::store(files, keys, (name, keep.item.0), text, &mut fresh)
+                let text = (keep.text.0.as_bytes(), Class::AfterFirstUnlock);
+                home.save(keep.item.0, text, random)
             }
             Request::Write(write) => {
-                let offset = usize::try_from(write.offset).map_err(|_| items::PAST_THE_END)?;
+                let offset = usize::try_from(write.offset).map_err(|_| home::PAST_THE_END)?;
                 let text = (offset, write.text.0.as_bytes());
-                items::write_at(files, keys, (name, write.item.0), text, &mut fresh)
+                home.write_at(write.item.0, text, random)
             }
             _ => return Err(BAD_REQUEST),
         };

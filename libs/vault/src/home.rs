@@ -8,11 +8,10 @@
 //!
 //! An item is replaced whole: a new file, under a new key, is written beside it
 //! and then renamed over it. A cut leaves the old item or the new one, and at
-//! most a file under [`UNFINISHED`], which the next item stored removes.
+//! most an unfinished file, which the next item stored removes.
 //!
 //! Attack: `mutants libs/vault/src/*.rs`
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -21,16 +20,27 @@ use adkos_fs::v7::extents::Owner;
 use adkos_fs::v7::inode::{FILE_KEY, Kind};
 use adkos_fs::v7::{BLOCK, Block};
 
-use crate::account::{BAD_NAME, Failure, NOT_FOUND, ROOT, TAMPERED, valid};
+use crate::account::{BAD_NAME, Failure, NOT_FOUND, TAMPERED, path, valid};
 use crate::file_key::{Class, ClassKey, FileKey, OWN_KEY, Place, class_of};
 use crate::header::Suite;
-use crate::items::{MAX_ITEM, PAST_THE_END, TOO_LARGE};
+use crate::keyring::Keyring;
 use crate::{NONCE, Secret};
 
+pub mod memory;
+
+/// The longest text an item holds, small enough that one reply carries it.
+pub const MAX_ITEM: usize = 256;
+
+/// A text longer than [`MAX_ITEM`].
+pub const TOO_LARGE: Failure = "too large";
+/// A write that starts after the item's end.
+pub const PAST_THE_END: Failure = "past the end";
 /// What the store answers when the next file is no longer the one whose key
 /// was wrapped.
 pub const MOVED_ON: Failure = "moved on";
 
+/// Where an account keeps its items, in its own directory.
+pub const DIRECTORY: &str = "home";
 /// The name a file has until it is whole, which no item can have.
 const UNFINISHED: &str = ".unfinished";
 /// How many times a key is wrapped for the next file. Only another program
@@ -72,15 +82,15 @@ pub trait Store {
 /// Fills bytes with fresh random ones, or says why there are none.
 pub type Random<'r> = &'r mut dyn FnMut(&mut [u8]) -> Result<(), Failure>;
 
-/// The items of the account `name` on the volume `volume`. `class_key` answers
-/// the account's key for a class while it is open.
+/// The items of the account `name` on the volume `volume`, which open with what
+/// `keys` holds of the account.
 #[derive(Debug)]
-pub struct Home<'a, S, K> {
+pub struct Home<'a, S> {
     pub store: &'a S,
     pub suite: Suite,
     pub volume: [u8; 32],
     pub name: &'a str,
-    pub class_key: K,
+    pub keys: &'a Keyring,
 }
 
 /// A directory and its key.
@@ -95,7 +105,7 @@ impl Directory {
     }
 }
 
-impl<S: Store, K: Fn(Class) -> Result<ClassKey, Failure>> Home<'_, S, K> {
+impl<S: Store> Home<'_, S> {
     /// The class and the text of `item`.
     pub fn load(&self, item: &str) -> Result<(Class, Secret<Vec<u8>>), Failure> {
         let directory = self.open(item)?;
@@ -112,17 +122,18 @@ impl<S: Store, K: Fn(Class) -> Result<ClassKey, Failure>> Home<'_, S, K> {
     }
 
     /// Keeps `text` as `item`, in `class`, making the directory if it is the
-    /// first one. `random` is called only once every check passed.
+    /// first one, and answers the size of its file. `random` is called only once
+    /// every check passed.
     pub fn save(
         &self,
         item: &str,
         (text, class): (&[u8], Class),
         random: Random<'_>,
-    ) -> Result<(), Failure> {
+    ) -> Result<u64, Failure> {
         if text.len() > MAX_ITEM {
             return Err(TOO_LARGE);
         }
-        (self.class_key)(class)?;
+        self.class_key(class)?;
         let directory = match self.open(item) {
             Err(NOT_FOUND) => self.make(random)?,
             opened => opened?,
@@ -135,7 +146,10 @@ impl<S: Store, K: Fn(Class) -> Result<ClassKey, Failure>> Home<'_, S, K> {
         }
         let at = (directory.file, &unfinished[..]);
         self.write(at, (item, text, class), random)
-            .and_then(|()| self.store.rename(directory.file, &unfinished, &name))
+            .and_then(|size| {
+                self.store.rename(directory.file, &unfinished, &name)?;
+                Ok(size)
+            })
             .inspect_err(|_| {
                 self.store
                     .remove(directory.file, &unfinished)
@@ -148,19 +162,19 @@ impl<S: Store, K: Fn(Class) -> Result<ClassKey, Failure>> Home<'_, S, K> {
     fn may_replace(&self, directory: &Directory, name: &[u8]) -> Result<(), Failure> {
         match self.store.find(directory.file, name) {
             Ok(((_, key), _)) if class_of(&key) == Ok(Some(Class::Unlocked)) => {
-                (self.class_key)(Class::Unlocked).map(drop)
+                self.class_key(Class::Unlocked).map(drop)
             }
             _ => Ok(()),
         }
     }
 
-    /// Makes the file at `at` with `text` sealed as `item`.
+    /// Makes the file at `at` with `text` sealed as `item`, and answers its size.
     fn write(
         &self,
         at: (Owner, &[u8]),
         (item, text, class): (&str, &[u8], Class),
         random: Random<'_>,
-    ) -> Result<(), Failure> {
+    ) -> Result<u64, Failure> {
         let (file, key) = self.keyed(Kind::File, class, random, |file, key| {
             self.store.create(at, file, key)
         })?;
@@ -168,7 +182,8 @@ impl<S: Store, K: Fn(Class) -> Result<ClassKey, Failure>> Home<'_, S, K> {
         random(&mut nonce)?;
         let (mut block, size) = sealed(&key, item, (&nonce, text));
         key.content().encrypt(0, block.expose_mut());
-        self.store.write(file, block.expose(), size)
+        self.store.write(file, block.expose(), size)?;
+        Ok(size)
     }
 
     /// Writes `bytes` into `item` at `offset`, growing it up to [`MAX_ITEM`],
@@ -178,7 +193,7 @@ impl<S: Store, K: Fn(Class) -> Result<ClassKey, Failure>> Home<'_, S, K> {
         item: &str,
         (offset, bytes): (usize, &[u8]),
         random: Random<'_>,
-    ) -> Result<(), Failure> {
+    ) -> Result<u64, Failure> {
         let (class, old) = self.load(item)?;
         let old = old.expose();
         if offset > old.len() {
@@ -200,14 +215,18 @@ impl<S: Store, K: Fn(Class) -> Result<ClassKey, Failure>> Home<'_, S, K> {
 
     /// Removes `item`, only while the account is unlocked.
     pub fn erase(&self, item: &str) -> Result<(), Failure> {
-        (self.class_key)(Class::Unlocked)?;
+        self.class_key(Class::Unlocked)?;
         let directory = self.open(item)?;
         let name = directory.sealed(item)?;
         self.store.remove(directory.file, &name)
     }
 
+    fn class_key(&self, class: Class) -> Result<&ClassKey, Failure> {
+        self.keys.class_key(self.name, class)
+    }
+
     fn path(&self) -> String {
-        format!("{ROOT}/{}/home", self.name)
+        path(self.name, DIRECTORY)
     }
 
     /// The directory that `item` belongs in, once both names are [`valid`].
@@ -236,7 +255,7 @@ impl<S: Store, K: Fn(Class) -> Result<ClassKey, Failure>> Home<'_, S, K> {
         random: Random<'_>,
         put: impl Fn(Owner, &[u8; FILE_KEY]) -> Result<(), Failure>,
     ) -> Result<(Owner, FileKey), Failure> {
-        let class_key = (self.class_key)(class)?;
+        let class_key = self.class_key(class)?;
         for _ in 0..ATTEMPTS {
             let file = self.store.next()?;
             let mut own = Secret::<[u8; OWN_KEY]>::unfilled();
@@ -244,7 +263,7 @@ impl<S: Store, K: Fn(Class) -> Result<ClassKey, Failure>> Home<'_, S, K> {
             let mut nonce = [0; NONCE];
             random(&mut nonce)?;
             let key = FileKey::new(self.place(kind, file), own);
-            match put(file, &key.wrapped(&class_key, &nonce)) {
+            match put(file, &key.wrapped(class_key, &nonce)) {
                 Err(MOVED_ON) => {}
                 made => return made.map(|()| (file, key)),
             }
@@ -255,8 +274,8 @@ impl<S: Store, K: Fn(Class) -> Result<ClassKey, Failure>> Home<'_, S, K> {
     /// The class and the key of a `file`, which has to be of `kind`.
     fn unwrapped(&self, kind: Kind, (file, record): &Keyed) -> Result<(Class, FileKey), Failure> {
         let class = class_of(record).ok().flatten().ok_or(TAMPERED)?;
-        let class_key = (self.class_key)(class)?;
-        let key = FileKey::open(&class_key, self.place(kind, *file), record);
+        let class_key = self.class_key(class)?;
+        let key = FileKey::open(class_key, self.place(kind, *file), record);
         Ok((class, key.ok_or(TAMPERED)?))
     }
 

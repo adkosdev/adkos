@@ -88,6 +88,7 @@ examine_globs = [
     "user/src/run_steps.rs",
     "user/src/shell_loop.rs",
     "user/src/storage.rs",
+    "user/src/storage/sealed_files.rs",
     "user/src/terminal.rs",
     "user/src/transmit.rs",
     "kernel/src/process.rs",
@@ -155,8 +156,6 @@ exclude_re = [
     "^libs/secure-boot/src/variable\\.rs:\\d+:(34|41|48): replace \\| with \\^$",
     # tpm: the revocation index's ATTRIBUTES are single, distinct bits.
     "^libs/tpm/src/revocation\\.rs:\\d+:(38|48|61): replace \\| with \\^$",
-    # Wiping a key as it is freed: safe code cannot read the freed memory.
-    "^libs/vault/src/keyring\\.rs:\\d+:9: replace <impl Drop for Held>::drop with \\(\\)$",
     # keys: the second comparison of a verdict repeats the first on purpose,
     # against a glitch that skips one; only a fault can tell them apart.
     "^libs/keys/src/verdict\\.rs:\\d+:39: replace && with \\|\\| in Verdict::accepted$",

@@ -581,8 +581,9 @@ An inode whose class is not 0 has a key of its own (`libs/vault/src/file_key.rs`
 Its names or its content are encrypted under it by whoever holds the account's
 keys, and `files` stores the result as it stores any other bytes: the volume
 encrypts it again, so whoever has the volume key still reads none of it.
-`files` serves such files to `users` ([services](../boot/services.md)), which does
-not use them yet ([Known debt](../debt.md#known-debt)).
+`files` serves such files to `users` ([services](../boot/services.md)), which
+keeps an account's items so, in `/users/<name>/home`, a directory of class 2 made
+with the first one; larger files wait ([Known debt](../debt.md#known-debt)).
 
 - **Keys.** Each is 64 bytes, HKDF-SHA512 of the file's key, with no salt and as info
   `label ‖ suite (u16) ‖ volume id ‖ version (u8)`. The labels, each ended by a
@@ -637,5 +638,6 @@ not use them yet ([Known debt](../debt.md#known-debt)).
   reads nothing but can damage a block, give back an old one or one made of
   16-byte pieces of its versions, say that a block is not there, change a size or
   a date, or say that a name leads to another file of the same account or to
-  none. A `files` that gives two inodes one number can also exchange their keys,
+  none; and put a directory without a key in the place of `home`, which refuses to
+  remove the account until it goes. A `files` that gives two inodes one number can also exchange their keys,
   with their classes.

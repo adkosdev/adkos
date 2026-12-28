@@ -32,7 +32,7 @@ pub enum Answer {
     Claimed(Secret<String>, u64),
     Session(u64),
     Data(Secret<Vec<u8>>),
-    Sealed(usize),
+    Sealed(u64),
     Disk(account::Disk),
     Setup {
         recovery: Secret<String>,

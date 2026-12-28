@@ -3,7 +3,6 @@
 //!
 //! Attack: pending AUD-2, account logic moved to a library with host tests
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
 pub use adkos_protocols::account::*;
@@ -85,9 +84,9 @@ pub const MAX_PAGES: u32 = if cfg!(miri) { 1 << 8 } else { 1 << 16 };
 /// whether more follow, and `remove` removes one. It asks for [`MAX_PAGES`]
 /// pages at most, whatever the service that lists them answers: false says
 /// that a page without names promised more, or that more followed the last.
-pub fn remove_all<E>(
-    mut first: impl FnMut() -> Result<(Vec<String>, bool), E>,
-    mut remove: impl FnMut(&str) -> Result<(), E>,
+pub fn remove_all<N, E>(
+    mut first: impl FnMut() -> Result<(Vec<N>, bool), E>,
+    mut remove: impl FnMut(&N) -> Result<(), E>,
 ) -> Result<bool, E> {
     for _ in 0..MAX_PAGES {
         let (names, more) = first()?;

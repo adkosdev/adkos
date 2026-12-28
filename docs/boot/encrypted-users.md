@@ -466,8 +466,11 @@ are read and written, by item name and with no user name, so who asks is the
 handle, not text anyone can type. The shell keeps one session at a time:
 unlocking another user, `lock` or removing the user closes it, and `users`
 then wipes that user's "only while unlocked" key. A file of any other user
-answers `locked`, whatever its class. The keys held and the sealing of
-files live in `adkos_vault::keyring` and `adkos_vault::items`, apart from the
+answers `locked`, whatever its class. Each file has a key
+of its own and an encrypted name, in a directory that has one too ([what a
+file's key encrypts](../volume/adkfs.md#what-a-files-key-encrypts)), so the volume
+key alone opens neither the name nor the content. The keys held and the files live in
+`adkos_vault::keyring` and `adkos_vault::home`, apart from the
 service's system calls, so host tests check them. Setting up the disk leaves the first
 user locked. Secrets never go on the command line: after
 `unlock`, `password` or `recover` the shell asks for the password, the old

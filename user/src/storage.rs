@@ -3,15 +3,18 @@
 //!
 //! Attack: `mutants user/src/storage.rs`
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_fs::v7::Block;
+use adkos_protocols::sealed;
 use adkos_vault::account::Store;
 use adkos_vault::account::manage::Homes;
 
+use adkos_wire::Wire;
+
 use crate::client::{Client, Message};
 use crate::file::{Entry, Failure as Refusal, Fault};
-use crate::{Error, MAX_MESSAGE, account, account_desk, volume_desk};
+use crate::{Error, MAX_MESSAGE, account_desk, protocol, volume_desk};
 
 type Failure = &'static str;
 
@@ -21,6 +24,9 @@ const NOT_FOUND: Failure = "not found";
 const EXISTS: Failure = "exists";
 /// The files service is gone.
 const NO_STORAGE: Failure = "no storage";
+
+/// Why a call of the sealed protocol did not succeed.
+pub type SealedFault = protocol::Fault<sealed::Failure>;
 
 /// The files service: the calls to it, and the memory lent to it.
 pub trait Service: Client {
@@ -32,6 +38,20 @@ pub trait Service: Client {
     fn new_directory(&self, path: &str) -> Result<(), Fault>;
     /// Removes a file or an empty directory.
     fn remove(&self, path: &str) -> Result<(), Fault>;
+    /// Asks for `request` of the sealed protocol, and reads its answer from the
+    /// buffer.
+    fn ask<'b, T: Wire<'b>>(
+        &self,
+        request: &sealed::Request<'_>,
+        answer: (&'b mut [u8; MAX_MESSAGE], &'b mut u64),
+    ) -> Result<T, SealedFault>;
+    /// Runs `ask` with new memory that holds `block`, which it gives away, and
+    /// copies to `block` what the memory holds then.
+    fn lend_block<T>(
+        &self,
+        block: &mut Block,
+        ask: impl FnOnce(u64) -> Result<T, SealedFault>,
+    ) -> Result<T, SealedFault>;
     /// Calls `each` with the entries on the first page of the directory
     /// `path`, and says whether more follow.
     fn list(&self, path: &str, each: &mut dyn FnMut(&Entry<'_>)) -> Result<bool, Fault>;
@@ -104,27 +124,16 @@ impl<F: Service> Homes for Storage<F> {
         unless(NOT_FOUND, self.0.remove(path))
     }
 
-    /// Removes everything in the directory `path`, which holds only files and
-    /// may be gone already, after a removal cut short.
     fn empty(&self, path: &str) -> Result<(), Failure> {
-        let first = || {
-            let mut names = Vec::new();
-            let mut keep = |entry: &Entry<'_>| names.push(String::from(entry.name.0));
-            let more = self.0.list(path, &mut keep).map_err(reason)?;
-            Ok((names, more))
-        };
-        let remove = |name: &str| self.remove(&alloc::format!("{path}/{name}"));
-        match account::remove_all(first, remove) {
-            Ok(true) | Err(NOT_FOUND) => Ok(()),
-            Ok(false) => Err("storage"),
-            Err(failure) => Err(failure),
-        }
+        self.empty_sealed(path)
     }
 }
 
 impl<F: Service> account_desk::Files for Storage<F> {
-    fn erase(&self, path: &str) -> Result<(), Failure> {
-        self.0.remove(path).map_err(reason)
+    type Items = Self;
+
+    fn items(&self) -> &Self {
+        self
     }
 }
 
@@ -161,5 +170,6 @@ impl<F: Service> volume_desk::Storage for Storage<F> {
     }
 }
 
+mod sealed_files;
 #[cfg(test)]
 mod tests;

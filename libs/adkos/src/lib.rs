@@ -722,7 +722,8 @@ impl Drop for Shared {
 impl Shared {
     pub fn create(pages: u64) -> Result<(u64, Self), Error> {
         let handle = checked(call::SHARE, [pages, 0, 0, 0])?;
-        Ok((handle, Self::map(handle)?))
+        let shared = Self::map(handle).inspect_err(|_| release(handle))?;
+        Ok((handle, shared))
     }
 
     pub fn map(handle: u64) -> Result<Self, Error> {
