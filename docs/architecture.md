@@ -185,9 +185,13 @@ on the one below:
    - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
    - `ComputeDevice`: buffers, address spaces, command queues and timelines for GPUs and accelerators.
 
-Every driver also serves `Device` (`idl/device.adl`): what the device is, which
-protocols it speaks at which levels, and a channel to each. A class added
-later, such as `camera`, adds a protocol there without changing the others. Drivers serve a class protocol. File systems, the network stack, the window
+The base serves `Device` (`idl/device.adl`) for every device: what it is, which
+protocols its driver speaks at which levels, a channel to each, and a
+generation that every reset or restart raises. A class added
+later, such as `camera`, adds a protocol there without changing the others.
+To the base alone, a driver also serves the power states of its device
+(`device_power`) and the firmware it keeps (`device_firmware`), and to who may
+diagnose the machine its wear (`device_health`). Drivers serve a class protocol. File systems, the network stack, the window
 system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base before any driver
 serves it, so later drivers fit without redesign (roadmap item 6: `block`,

@@ -24,3 +24,6 @@
 21 i2c
 22 spi
 23 gpio
+24 device_power
+25 device_health
+26 device_firmware

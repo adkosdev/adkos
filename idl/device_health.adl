@@ -1,0 +1,46 @@
+/// How a device is wearing. It tells one machine from another, so it is
+/// served only to who holds the right to diagnose the machine, and `device`
+/// does not list it to others. It is what the device says of itself, which
+/// nothing vouches for.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
+protocol device_health = 25 @since(0) {
+    const MAX_TEXT = 64;
+
+    bits Warnings : u32 {
+        /// Few spare blocks are left.
+        spare = 0x1,
+        /// Too hot, or too cold.
+        temperature = 0x2,
+        /// Errors make it unreliable.
+        unreliable = 0x4,
+        /// It takes no more writes.
+        read_only = 0x8,
+        /// Its memory is no longer kept through a power cut.
+        backup = 0x10,
+    }
+
+    /// Absent is what the device does not tell.
+    struct Health {
+        warnings: Warnings;
+        model: string<MAX_TEXT>;
+        serial: string<MAX_TEXT>;
+        /// The part of its life used, in percent, which may go over 100.
+        used: u8?;
+        /// The spare blocks left, in percent.
+        spare: u8?;
+        hours: u64?;
+        /// Times it lost power without notice.
+        power_cuts: u64?;
+        /// Errors that lost data.
+        errors: u64?;
+        kelvin: u16?;
+    }
+
+    enum Failure : u32 { failed = 1, gone = 2 }
+
+    @1 read() -> (health: Health) ! Failure;
+    /// The warnings changed.
+    @2 event warned(warnings: Warnings);
+}

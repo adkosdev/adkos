@@ -317,7 +317,9 @@ are fixed in part A, before any driver outside the project depends on them:
 - `Device` with a generation that each restart raises, bus resets (function
   level, port or secondary bus) that only the base performs (a driver may reset
   its chip through its own registers, never at the bus), power
-  states with dependencies, leases and wake sources.
+  states with dependencies, leases and wake sources. (started: defined in
+  `idl/` at level 0, with the health and the firmware of a device, and served
+  by nothing yet)
 - Buses as protocols: `usb_device`, `i2c`, `spi` and `gpio`, each limited to
   the devices granted, so class and vendor drivers run as processes apart from
   the bus driver, with no registers or DMA of their own: the bus driver maps
