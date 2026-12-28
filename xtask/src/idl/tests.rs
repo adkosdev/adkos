@@ -280,12 +280,20 @@ fn third_party_protocols_go_by_a_reverse_domain_name() {
 }
 
 #[test]
-fn the_registry_only_grows() {
+fn the_registry_goes_by_name_and_gives_each_number_once() {
     assert_eq!(
-        registry("# comment\n1 echo\n\n2 input # trailing\n"),
-        Ok(vec![(1, "echo".to_owned()), (2, "input".to_owned())])
+        registry("# comment\n2 echo\n\n1 input # trailing\n"),
+        Ok(vec![(2, "echo".to_owned()), (1, "input".to_owned())])
     );
-    for bad in ["2 a\n1 b", "1 a\n2 a", "1", "x a", "1 a b", "3758096384 a"] {
+    for bad in [
+        "1 b\n2 a",
+        "1 a\n2 a",
+        "1 a\n1 b",
+        "1",
+        "x a",
+        "1 a b",
+        "3758096384 a",
+    ] {
         assert!(registry(bad).is_err(), "{bad}");
     }
 }

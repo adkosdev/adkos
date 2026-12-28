@@ -91,7 +91,8 @@ pub fn compile(
     })
 }
 
-/// `<id> <name>` per line; `#` starts a comment.
+/// `<id> <name>` per line; `#` starts a comment. They go by name, so that two
+/// changes that each add one rarely touch the same place.
 fn registry(text: &str) -> Result<Vec<(u64, String)>, String> {
     let mut entries: Vec<(u64, String)> = Vec::new();
     for (index, line) in text.lines().enumerate() {
@@ -113,12 +114,12 @@ fn registry(text: &str) -> Result<Vec<(u64, String)>, String> {
                 ));
             }
         };
-        if entries.last().is_some_and(|(last, _)| *last >= entry.0)
-            || entries.iter().any(|(_, name)| *name == entry.1)
+        if entries.last().is_some_and(|(_, last)| *last >= entry.1)
+            || entries.iter().any(|(id, _)| *id == entry.0)
             || entry.0 >= u64::from(NAMED)
         {
             return Err(format!(
-                "idl/registry:{}: identifiers go up, below {NAMED:#x}, and names are unique",
+                "idl/registry:{}: names go in order and once, and identifiers once, below {NAMED:#x}",
                 index + 1
             ));
         }
@@ -155,12 +156,47 @@ fn sources(dir: &Path) -> crate::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// The modules with each kind of message, for the fuzzers.
+#[derive(Default)]
+struct Lists {
+    requests: String,
+    events: String,
+    replies: String,
+}
+
+impl Lists {
+    fn add(&mut self, name: &str, code: &str) {
+        for (list, defined) in [
+            (&mut self.requests, "pub enum Request"),
+            (&mut self.events, "pub enum Event"),
+            (&mut self.replies, "pub fn reply_again("),
+        ] {
+            if code.contains(defined) {
+                let _ = writeln!(list, "                {name},");
+            }
+        }
+    }
+
+    /// A macro that gives another the lists, after what it is given itself.
+    fn code(&self) -> String {
+        let Self {
+            requests,
+            events,
+            replies,
+        } = self;
+        format!(
+            "/// Calls the macro `$run` with `$given` and three lists: the modules with\n/// requests, with events and with replies.\n#[cfg(feature = \"arbitrary\")]\n#[macro_export]\nmacro_rules! every_protocol {{\n    ($run:ident, $($given:expr),*) => {{\n        $run!(\n            $($given,)*\n            [\n{requests}            ],\n            [\n{events}            ],\n            [\n{replies}            ]\n        )\n    }};\n}}\n"
+        )
+    }
+}
+
 /// Every file `libs/protocols/src` should have, with its contents.
 fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
     let registered = registry(&fs::read_to_string(root.join("idl/registry"))?)?;
     let out = root.join("libs/protocols/src");
     let mut files = Vec::new();
     let mut modules = String::new();
+    let mut lists = Lists::default();
     let inputs = [
         (root.join("idl"), false),
         (root.join("libs/protocols"), true),
@@ -202,6 +238,9 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
             }
             let cfg = if testing { "#[cfg(test)]\n" } else { "" };
             let _ = writeln!(modules, "{cfg}pub mod {name};");
+            if !testing {
+                lists.add(&name, &code);
+            }
             files.push((out.join(format!("{name}.rs")), code));
             if let Some(types) = types {
                 files.push((out.join(&name).join("types.rs"), rustfmt(root, &types)?));
@@ -213,7 +252,8 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
         }
     }
     let lib = format!(
-        "{MARK} from `idl/`. Do not edit.\n//! The system protocols, generated from their IDL. See `docs/wire.md`.\n//!\n//! Attack: none, declares modules and re-exports, with no logic\n#![no_std]\n#![forbid(unsafe_code)]\n#![allow(clippy::large_enum_variant, reason = \"messages are kept inline, so nothing allocates\")]\n\n{modules}\n#[cfg(test)]\nmod tests;\n"
+        "{MARK} from `idl/`. Do not edit.\n//! The system protocols, generated from their IDL. See `docs/wire.md`.\n//!\n//! Attack: none, declares modules and re-exports, with no logic\n#![no_std]\n#![forbid(unsafe_code)]\n#![allow(clippy::large_enum_variant, reason = \"messages are kept inline, so nothing allocates\")]\n\n{modules}\n{}\n#[cfg(test)]\nmod tests;\n",
+        lists.code()
     );
     files.push((out.join("lib.rs"), rustfmt(root, &lib)?));
     Ok(files)

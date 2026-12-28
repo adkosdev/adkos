@@ -114,7 +114,7 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   release no level is frozen, so a level-0 method or value used only inside
   the base is removed in place, and its ordinal or value is never given
   again.
-- **Identifiers.** `idl/registry` lists every protocol identifier ever given,
+- **Identifiers.** `idl/registry` lists, by name, every protocol identifier ever given,
   and an identifier is never reused. The base's own protocols take an
   identifier below `0xE000_0000`. A third-party protocol needs no number
   from the project: it is named by a reverse domain its author controls
