@@ -29,7 +29,7 @@ use adkos_hid::{
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
 use adkos_user::{
-    Dma, Error, FOREVER, Line, MAX_MESSAGE, Patience, Registers, Text, blocked_dma, clock,
+    Dma, Error, FOREVER, Interrupts, MAX_MESSAGE, Patience, Registers, Text, blocked_dma, clock,
     driver::{self, Failure, Step},
     input, log, receive, release, sleep, wait_any,
 };
@@ -214,7 +214,7 @@ struct Controller {
     /// The command that ran out of time, until its completion comes.
     late: Option<Wanted>,
     events: Ring,
-    line: Option<Line>,
+    interrupts: Option<Interrupts>,
     devices: Vec<Device>,
     /// The cleared memory of a device given up, for the next one.
     spare: Option<Dma>,
@@ -419,7 +419,7 @@ impl Controller {
             commands: Ring::new(COMMANDS_AT),
             late: None,
             events: Ring::new(EVENTS_AT),
-            line: interrupts.then(|| Line::new(INTERRUPT)),
+            interrupts: interrupts.then(|| Interrupts::new(&[INTERRUPT])),
             devices: Vec::new(),
             spare: None,
             retries_end: 0,
@@ -575,9 +575,9 @@ impl Controller {
             clippy::let_underscore_must_use,
             reason = "a wait that ends early or fails only makes the loop look again sooner"
         )]
-        let _ = match &self.line {
-            Some(line) => line.wait(others, until),
-            None => wait_any(others, until).map(drop),
+        let _ = match &self.interrupts {
+            Some(interrupts) => interrupts.wait(others, until),
+            None => wait_any(others, until),
         };
     }
 
@@ -1420,7 +1420,7 @@ impl Controller {
             }
             self.acknowledge();
             let client = zone.as_ref().map(|served| served.client);
-            let until = if self.line.is_some() {
+            let until = if self.interrupts.is_some() {
                 FOREVER
             } else {
                 deadline(PAUSE)
@@ -1731,7 +1731,7 @@ fn main(argument: u64) -> u64 {
         controller.version >> 8,
         controller.version & 0xff,
         controller.scratchpads,
-        if controller.line.is_some() {
+        if controller.interrupts.is_some() {
             "yes"
         } else {
             "no"

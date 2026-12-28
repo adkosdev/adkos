@@ -230,15 +230,9 @@ impl<L: Locks> System<L> {
     }
 
     /// Whether interrupt `number` arrived and its driver is not serving it
-    /// already, which it is from now on.
-    pub(super) fn interrupted(
-        &mut self,
-        call: &mut Call<'_, impl UserAccess>,
-        number: u32,
-    ) -> bool {
-        !self.serving.contains(&number)
-            && call.user.interrupted(number)
-            && self.serving.insert(number)
+    /// already.
+    pub(super) fn interrupted(&self, call: &mut Call<'_, impl UserAccess>, number: u32) -> bool {
+        !self.serving.contains(&number) && call.user.interrupted(number)
     }
 
     /// Ends the service of an interrupt, so that it can be given again.
@@ -266,7 +260,9 @@ impl<L: Locks> System<L> {
                     !channel.inbox(end).is_empty() || channel.peer_closed(end)
                 })
                 .unwrap_or(true),
-            Object::Interrupt { number } => self.interrupted(call, number),
+            Object::Interrupt { number } => {
+                self.interrupted(call, number) && self.serving.insert(number)
+            }
             Object::Process { id } => self.exit(id).is_none_or(|exit| exit.report.is_some()),
             Object::Pressure { id, serial } => self.raised(call.id, (id, serial)),
             _ => false,

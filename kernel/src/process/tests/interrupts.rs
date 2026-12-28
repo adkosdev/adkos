@@ -1,4 +1,4 @@
-use super::waits::Waiting;
+use super::waits::{Waiting, event_address};
 use super::*;
 use adkos_abi::wait_set::{EDGE, READABLE};
 
@@ -140,17 +140,69 @@ fn a_wait_set_gives_the_next_interrupt_after_the_confirmation() {
     assert_eq!(waiting.events(4), [(7, READABLE, 0)]);
 }
 
-/// A device that never stops costs its driver what it asks for and leaves
-/// nothing behind.
+/// `B` watches [`LINE`] and another, and both arrived while it had room to
+/// hear of one.
+fn one_of_two() -> (Waiting, [u64; 2], [u64; 2]) {
+    let mut waiting = Waiting::new();
+    let lines = [LINE, 51].map(|number| {
+        let object = Object::Interrupt { number };
+        waiting.system.grant(B, object, Rights::READ).unwrap()
+    });
+    let numbers = lines.map(|line| waiting.register(line, line, READABLE, EDGE));
+    waiting.user.interrupts = vec![LINE, 51];
+    assert_eq!(waiting.events(1), [(lines[0], READABLE, 0)]);
+    (waiting, lines, numbers)
+}
+
 #[test]
-fn many_interrupts_that_nobody_confirms_are_one() {
-    const ARRIVE: usize = if cfg!(miri) { 100 } else { 100_000 };
-    let mut driver = Driver::new();
-    driver.arrives();
-    assert!(driver.given());
-    for _ in 0..ARRIVE {
-        driver.user.interrupts = vec![LINE];
-        assert!(!driver.given());
+fn an_interrupt_nobody_heard_of_is_not_being_served() {
+    let (mut waiting, [_, line], _) = one_of_two();
+    let early = waiting.b(call::CONFIRM, [line, 0, 0, 0]);
+    assert_eq!(early, Error::NotFound.code());
+    assert_eq!(waiting.events(1), [(line, READABLE, 0)]);
+    assert_eq!(waiting.b(call::CONFIRM, [line, 0, 0, 0]), 0);
+}
+
+#[test]
+fn a_line_works_on_after_a_registration_that_told_nothing_ends() {
+    let (mut waiting, [_, line], [_, number]) = one_of_two();
+    assert_eq!(waiting.unregister(number), 0);
+    waiting.register(line, 9, READABLE, EDGE);
+    assert_eq!(waiting.events(4), []);
+    waiting.user.interrupts = vec![51];
+    assert_eq!(waiting.events(4), [(9, READABLE, 0)]);
+}
+
+#[test]
+fn an_event_that_could_not_be_written_leaves_its_line_unserved() {
+    let mut waiting = Waiting::new();
+    let object = Object::Interrupt { number: LINE };
+    let line = waiting.system.grant(B, object, Rights::READ).unwrap();
+    waiting.register(line, 7, READABLE, EDGE);
+    waiting.user.interrupts = vec![LINE];
+    waiting.user.unwritable_from = Some(event_address(0));
+    let refused = Outcome::Return(Error::BadAddress.code());
+    assert_eq!(waiting.enter(4, 0), refused);
+    assert!(waiting.system.serving.is_empty());
+    waiting.user.unwritable_from = None;
+    assert_eq!(waiting.events(4), [(7, READABLE, 0)]);
+}
+
+#[test]
+fn two_registrations_told_apart_are_confirmed_each() {
+    let mut waiting = Waiting::new();
+    let object = Object::Interrupt { number: LINE };
+    let line = waiting.system.grant(B, object, Rights::READ).unwrap();
+    waiting.register(line, 7, READABLE, EDGE);
+    waiting.register(line, 8, READABLE, EDGE);
+    waiting.user.interrupts = vec![LINE];
+    for key in [7, 8] {
+        assert_eq!(waiting.events(1), [(key, READABLE, 0)]);
+        assert_eq!(waiting.b(call::CONFIRM, [line, 0, 0, 0]), 0);
     }
-    assert_eq!(driver.system.serving.len(), 1);
+    waiting.user.interrupts = vec![LINE];
+    assert_eq!(waiting.events(4).len(), 2);
+    assert_eq!(waiting.b(call::CONFIRM, [line, 0, 0, 0]), 0);
+    let twice = waiting.b(call::CONFIRM, [line, 0, 0, 0]);
+    assert_eq!(twice, Error::NotFound.code());
 }

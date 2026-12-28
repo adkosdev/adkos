@@ -116,7 +116,8 @@ pub mod call {
     /// The value a timeline reached, with [`super::timeline::FAILED`] added
     /// if it failed.
     pub const REACHED: u64 = 37;
-    /// Says that the interrupt of the handle, which a wait gave, was served.
+    /// Says that the interrupt of the handle, which a wait gave, was served:
+    /// once, also when several registrations told of it in one `COLLECT`.
     /// Until then it is not given again; one that arrived meanwhile is given
     /// by the next wait, and several as one. `NotFound` if none is being
     /// served.

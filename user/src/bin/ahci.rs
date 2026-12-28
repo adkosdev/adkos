@@ -8,7 +8,7 @@
 use adkos_disk::ahci::{self, ata_string};
 use adkos_user::protocol::patience;
 use adkos_user::{
-    Dma, Error, Line, Patience, Registers,
+    Dma, Error, Interrupts, Patience, Registers,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
     blocked_dma,
     driver::{self, Failure, Step},
@@ -105,7 +105,7 @@ struct Port {
     index: u32,
     sectors: u64,
     identity: Identity,
-    line: Option<Line>,
+    interrupts: Option<Interrupts>,
     /// A request timed out and the device may still own its buffers, so no
     /// other request is sent.
     stuck: bool,
@@ -125,7 +125,7 @@ impl Port {
             index: 0,
             sectors: 0,
             identity: Identity::new(Bus::Sata, &[], &[]),
-            line: None,
+            interrupts: None,
             stuck: false,
         };
         let mut started = Err(Error::NotFound);
@@ -144,7 +144,7 @@ impl Port {
         if interrupts {
             port.write(PORT_ENABLE, COMPLETIONS);
             port.registers.write(CONTROL, control | INTERRUPTS_ON);
-            port.line = Some(Line::new(INTERRUPT));
+            port.interrupts = Some(Interrupts::new(&[INTERRUPT]));
         }
         Ok(Some(port))
     }
@@ -222,7 +222,7 @@ impl Port {
         } else {
             LIMIT
         };
-        wait(self.line.as_ref(), limit, || {
+        wait(self.interrupts.as_ref(), limit, || {
             failed = self.read(PORT_INTERRUPTS) & TASK_FILE_ERROR != 0
                 || self.read(TASK_FILE) & FAILED != 0;
             failed || self.read(ISSUED) & 1 == 0
@@ -502,7 +502,7 @@ const fn port_register(index: u32, offset: usize) -> usize {
 }
 
 fn wait(
-    line: Option<&Line>,
+    interrupts: Option<&Interrupts>,
     milliseconds: u64,
     mut done: impl FnMut() -> bool,
 ) -> Result<(), Error> {
@@ -511,7 +511,7 @@ fn wait(
         if patience.ran_out() {
             return Err(Error::WouldBlock);
         }
-        pause(line, PAUSE);
+        pause(interrupts, PAUSE);
     }
     Ok(())
 }

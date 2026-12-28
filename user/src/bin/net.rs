@@ -18,8 +18,8 @@ use adkos_net::{
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    CHANNEL_DEPTH, Dma, Error, Line, MAX_MAPPINGS, MAX_MESSAGE, Patience, SERVICE_MESSAGES, Text,
-    clock, deadline,
+    CHANNEL_DEPTH, Dma, Error, Interrupts, MAX_MAPPINGS, MAX_MESSAGE, Patience, SERVICE_MESSAGES,
+    Text, clock, deadline,
     driver::{self, Step},
     entropy,
     lane::{self, Bell, Lane},
@@ -98,7 +98,7 @@ struct Card {
     slots: Dma,
     outgoing: Dma,
     transmitter: Transmitter,
-    line: Option<Line>,
+    interrupts: Option<Interrupts>,
 }
 
 impl Card {
@@ -114,7 +114,7 @@ impl Card {
                 slots,
                 outgoing,
                 transmitter: Transmitter::default(),
-                line: interrupts.then(|| Line::new(INTERRUPT)),
+                interrupts: interrupts.then(|| Interrupts::new(&[INTERRUPT])),
             },
             mac,
         ))
@@ -161,7 +161,7 @@ impl Card {
             device: &mut self.device,
             queue: &mut self.transmit,
             memory: &mut self.outgoing,
-            line: self.line.as_ref(),
+            interrupts: self.interrupts.as_ref(),
             patience: Patience::new(LIMIT),
         };
         self.transmitter.send(&mut outgoing, frame)
@@ -198,7 +198,7 @@ struct Sending<'c> {
     device: &'c mut Device,
     queue: &'c mut Queue,
     memory: &'c mut Dma,
-    line: Option<&'c Line>,
+    interrupts: Option<&'c Interrupts>,
     patience: Patience,
 }
 
@@ -224,7 +224,7 @@ impl Outgoing for Sending<'_> {
             if self.patience.ran_out() {
                 return false;
             }
-            pause(self.line, PAUSE);
+            pause(self.interrupts, PAUSE);
         }
         self.memory.take_back(0..self.memory.len()).is_ok()
     }
@@ -357,7 +357,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
         settle(&mut clients, &mut net);
         let Some(len) = card.receive(&mut incoming)? else {
             if !served {
-                idle(card.line.as_ref(), now, &clients);
+                idle(card.interrupts.as_ref(), now, &clients);
             }
             continue;
         };
@@ -895,15 +895,15 @@ impl Resolver {
     }
 }
 
-fn idle(line: Option<&Line>, now: u64, clients: &[Client]) {
-    match line {
-        Some(line) => {
+fn idle(interrupts: Option<&Interrupts>, now: u64, clients: &[Client]) {
+    match interrupts {
+        Some(interrupts) => {
             let channels: Vec<u64> = clients.iter().map(|client| client.channel).collect();
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "a wait that ends early or fails only makes the loop look again sooner"
             )]
-            let _ = line.wait(&channels, now.saturating_add(PAUSE));
+            let _ = interrupts.wait(&channels, now.saturating_add(PAUSE));
         }
         None => yield_now(),
     }

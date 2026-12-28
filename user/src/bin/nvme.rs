@@ -11,7 +11,7 @@ use adkos_disk::nvme::{
 };
 use adkos_user::protocol::patience;
 use adkos_user::{
-    Dma, Error, Line, Patience, Registers,
+    Dma, Error, Interrupts, Patience, Registers,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
     blocked_dma,
     driver::{self, Failure, Step},
@@ -101,7 +101,7 @@ struct Controller {
     depth: u16,
     admin: Queue,
     io: Queue,
-    line: Option<Line>,
+    interrupts: Option<Interrupts>,
     next: u16,
     sectors: u64,
     identity: Identity,
@@ -147,7 +147,7 @@ impl Controller {
             depth,
             admin: Queue::new(0, ADMIN_SUBMISSION_AT, ADMIN_COMPLETION_AT),
             io: Queue::new(1, SUBMISSION_AT, COMPLETION_AT),
-            line: interrupts.then(|| Line::new(INTERRUPT)),
+            interrupts: interrupts.then(|| Interrupts::new(&[INTERRUPT])),
             next: 0,
             sectors: 0,
             identity: Identity::new(Bus::Nvme, &[], &[]),
@@ -169,7 +169,7 @@ impl Controller {
             .ok_or(Error::BadAddress)?;
         self.sectors = namespace_sectors(&identify).ok_or(Error::WrongObject)?;
         let depths = u32::from(self.depth.saturating_sub(1)) << 16 | 1;
-        let interrupts = if self.line.is_some() {
+        let interrupts = if self.interrupts.is_some() {
             INTERRUPTS_ON
         } else {
             0
@@ -261,7 +261,7 @@ impl Controller {
                 if patience.ran_out() {
                     break;
                 }
-                pause(self.line.as_ref(), PAUSE);
+                pause(self.interrupts.as_ref(), PAUSE);
                 continue;
             }
             self.memory.take_back(DATA..DATA + PAGE)?;

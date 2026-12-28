@@ -260,7 +260,7 @@ impl<L: Locks> System<L> {
                 };
             }
             written = written.saturating_add(1);
-            self.repeat(id, event);
+            self.given(id, event);
         }
         if written > 0 {
             return Ok(Some(written));
@@ -297,20 +297,28 @@ impl<L: Locks> System<L> {
         })
     }
 
-    /// Lists the registration of `event` as ready again if it reports for as
-    /// long as a signal lasts. Ends the one that asked to hear once of a
-    /// point, which comes only once.
-    fn repeat(&mut self, id: usize, event: Event) {
+    /// What follows from `event` once its process has it. One that asked
+    /// to hear for as long as a signal lasts is ready again, one that asked
+    /// to hear once of a point ends, since a point comes only once, and an
+    /// interrupt is being served.
+    fn given(&mut self, id: usize, event: Event) {
         let watcher = (id, event.registration);
         let Some(watch) = self.registration(watcher) else {
             return;
         };
-        if watch.asked.mode == LEVEL {
-            if let Some(set) = self.set(id) {
-                set.note(event.registration, event.signals);
+        match (watch.object, watch.asked.mode) {
+            (Object::Interrupt { number }, _) => {
+                self.serving.insert(number);
             }
-        } else if matches!(watch.object, Object::Timeline { .. }) {
-            self.end_watch(watcher);
+            (_, LEVEL) => {
+                if let Some(set) = self.set(id) {
+                    set.note(event.registration, event.signals);
+                }
+            }
+            (Object::Timeline { .. }, _) => {
+                self.end_watch(watcher);
+            }
+            _ => {}
         }
     }
 

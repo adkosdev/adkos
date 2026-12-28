@@ -7,9 +7,7 @@
 
 use adkos_console::STOP;
 use adkos_user::keyboard_controller::{self, Controller, READY};
-use adkos_user::{
-    Error, FOREVER, confirm, deadline, input, port_in, port_out, release, sleep, wait_any,
-};
+use adkos_user::{Error, FOREVER, Interrupts, deadline, input, port_in, port_out, release, sleep};
 
 adkos_user::entry!(main);
 
@@ -168,7 +166,7 @@ fn main(argument: u64) -> u64 {
                 .filter(|&has| has)
                 .count();
     let mut state = Keyboard::default();
-    let mut served = None;
+    let interrupts = Interrupts::new(lines);
     loop {
         let typed = keyboard(&mut state).unwrap_or_default();
         let received = serial();
@@ -186,14 +184,11 @@ fn main(argument: u64) -> u64 {
             } else {
                 deadline(PAUSE)
             };
-            if let Some(line) = served.take()
-                && confirm(line).is_err()
-            {
-                return 2;
-            }
-            served = wait_any(lines, until)
-                .ok()
-                .and_then(|index| lines.get(index).copied());
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a wait that ends early or fails only makes the loop poll the lines again sooner"
+            )]
+            let _ = interrupts.wait(&[], until);
         }
     }
 }
