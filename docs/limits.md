@@ -258,6 +258,17 @@ counts in [Known debt](debt.md#known-debt).
 | Pieces of work asked at once | `libs/protocols/src/compute_context.rs::MAX_WORK` | `libs/protocols/src/tests/accelerators.rs::the_work_asked_at_once_is_bounded` |
 | Points of timelines waited for, or signaled, at once | `libs/protocols/src/compute_context.rs::MAX_POINTS` | `libs/protocols/src/tests/accelerators.rs::the_points_waited_for_at_once_are_bounded` |
 | Ranges of addresses changed at once | `libs/protocols/src/compute_context.rs::MAX_BINDINGS` | `libs/protocols/src/tests/accelerators.rs::the_bindings_changed_at_once_are_bounded` |
+| Abilities of a video device in one answer | `libs/protocols/src/video.rs::MAX_ABILITIES` | `libs/protocols/src/tests/videos.rs::the_abilities_told_at_once_are_bounded` |
+| Picture formats of a video device in one answer | `libs/protocols/src/video.rs::MAX_FORMATS` | `libs/protocols/src/tests/videos.rs::the_formats_told_at_once_are_bounded` |
+| Memory areas of one picture of a video | `libs/protocols/src/video_session.rs::MAX_LAYERS` | `libs/protocols/src/tests/videos.rs::the_layers_of_a_picture_are_bounded` |
+| Pieces of memory of one coded picture | `libs/protocols/src/video_session.rs::MAX_PIECES` | `libs/protocols/src/tests/videos.rs::the_pieces_of_a_coded_picture_are_bounded` |
+| Pictures that one is made from | `libs/protocols/src/video_session.rs::MAX_REFERENCES` | `libs/protocols/src/tests/videos.rs::the_references_of_a_picture_are_bounded` |
+| Points of timelines waited for, or signaled, by one picture | `libs/protocols/src/video_session.rs::MAX_POINTS` | `libs/protocols/src/tests/videos.rs::the_points_of_a_picture_are_bounded` |
+| Memory areas of one picture of a video stream | `libs/protocols/src/video_stream.rs::MAX_LAYERS` | `libs/protocols/src/tests/videos.rs::the_layers_of_a_picture_of_a_stream_are_bounded` |
+| Points of timelines waited for by what a video stream is given | `libs/protocols/src/video_stream.rs::MAX_POINTS` | `libs/protocols/src/tests/videos.rs::the_points_a_stream_waits_for_are_bounded` |
+| Picture formats a video decoder gives | `libs/protocols/src/video_stream.rs::MAX_FORMATS` | `libs/protocols/src/tests/videos.rs::the_formats_a_decoder_gives_are_bounded` |
+| Bytes on the light of a video | `libs/protocols/src/video_stream.rs::MAX_LIGHT` | `libs/protocols/src/tests/videos.rs::what_a_stream_says_of_the_light_is_bounded` |
+| Settings of a video encoder changed at once | `libs/protocols/src/video_stream.rs::MAX_SETTINGS` | `libs/protocols/src/tests/videos.rs::the_settings_changed_at_once_are_bounded` |
 | Bytes of serial data in one message | `libs/protocols/src/serial.rs::MAX_DATA` | `libs/protocols/src/tests/classes.rs::the_data_of_a_serial_message_is_bounded` |
 | Bytes of a sensor's name | `libs/protocols/src/sensor.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_a_sensor_is_bounded` |
 | Sensors in one answer | `libs/protocols/src/sensor.rs::MAX_SENSORS` | `libs/protocols/src/tests/classes.rs::the_sensors_of_a_device_are_bounded` |

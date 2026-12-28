@@ -202,6 +202,7 @@ on the one below:
    - `Display`: modes, planes, atomic commit and timelines; acceleration through `ComputeDevice`.
    - `InputDevice`: keys, pointers, touch, as normalized events.
    - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
+   - `VideoDevice`: pictures coded into video and back, with the stream read by the client where the device allows it.
    - `ComputeDevice`: buffers, address spaces, command queues and timelines for GPUs and accelerators.
 
 The base serves `Device` (`idl/device.adl`) for every device: what it is, which
@@ -215,7 +216,7 @@ system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base before any driver
 serves it, so later drivers fit without redesign (roadmap item 6: `block` with
 its `block_queue`, `input_device`, `audio` with its `audio_stream`, `serial`, `clock`,
-`power_source` and `sensor` are defined in `idl/`, `compute` with its `compute_context`, `network` with its `network_queue`, `wireless`, and `display` with its `display_frames`; `camera`, `video`, `usb_c`, `biometric` and `midi` only have
+`power_source` and `sensor` are defined in `idl/`, `compute` with its `compute_context`, `network` with its `network_queue`, `wireless`, `display` with its `display_frames`, and `video` with its `video_session` and `video_stream`; `camera`, `usb_c`, `biometric` and `midi` only have
 their number in `idl/device.adl`). So are the buses that a class driver
 reaches its device through: `usb_device` with its `usb_endpoint`, `i2c`, `spi`
 and `gpio`.
