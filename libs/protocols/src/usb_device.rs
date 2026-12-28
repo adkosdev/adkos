@@ -6,8 +6,7 @@
 //! two interfaces share a number or an endpoint address. It alone gives
 //! addresses and resets ports.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 

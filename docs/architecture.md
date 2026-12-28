@@ -47,9 +47,11 @@ Pieces that make this safe and fast:
 - **Supervisor**: a user-space service starts every driver and service, watches
   them (crash, timeout, watchdog heartbeat, memory limit) and restarts them with
   backoff and fresh handles. The heartbeat is a question of `health`
-  (`idl/health.adl`): the manifest says how often it is asked, how long the
-  answer may take and how many failures end the program. A component that
-  keeps failing is disabled and reported instead of looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
+  (`idl/health.adl`), which every driver and service offers. The manifest says
+  how often it is asked, how long an answer and the start may take and how
+  many failures in a row end the program, within limits the base sets and the
+  profile may narrow. A component that keeps failing is disabled and reported
+  instead of looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
   service is killed, it turns off its device's bus mastering, drops its DMA
   mappings and restarts it up to three times with the same handles, with no
   timeout, heartbeat or backoff ([boot](boot/drivers.md#pci-and-disks)); `users` is
@@ -63,13 +65,18 @@ Pieces that make this safe and fast:
   client or the class layer, not in the driver, so a new driver instance can
   rebuild it.
 - **Generations** (planned: roadmap item 15): whatever can be reset by itself
-  has a generation, a number that each reset raises: a device, a part of it
-  given out as a device of its own, or one client's context on a GPU. All of
-  them fail in the same way. When the number goes up, whoever waits for
-  something of the old generation wakes with an error, and its channels,
-  queues, timelines and memory of the device are revoked, those lent to others
-  too. A client then opens them again. Resetting one context leaves the
-  others, and the device's own generation, as they were.
+  has a generation, a number that only goes up: a device, a part of it given
+  out as a device of its own, and one client's context on a GPU. The base
+  counts those of devices (`idl/device.adl`), and a driver those of the
+  contexts it gives out, which it tells their clients. All of them fail in the
+  same way. When the number goes up, whoever waits for something of the old
+  generation wakes with an error, and its channels, queues, timelines and
+  device memory are revoked, those lent to others too; only a lease on the
+  device lasts. A client then opens them again. Resetting one context leaves
+  the others, and the device's own generation, as they were. Still open, and
+  to be settled before `compute` and the display class are frozen: a program
+  that touches a mapping after it was revoked ends today, and one reset of a
+  GPU must not end every program that draws.
 
 What still cannot be survived: a bug in the kernel itself, which is why it stays
 small, in Rust and verified where possible; faults in the CPU, RAM or interrupt

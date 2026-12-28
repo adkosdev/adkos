@@ -2,8 +2,7 @@
 /// part of the grant: no message carries one, so a client reaches no other
 /// device. A client has one call in flight.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol i2c = 21 @since(0) {
     /// The most bytes a transfer writes, and the most it reads.
     const MAX_DATA = 3584;

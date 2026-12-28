@@ -1,27 +1,37 @@
 /// Whether a program can do its work, which it serves to the supervisor
-/// alone. The supervisor asks as often as the manifest says, and takes no
-/// answer in time for `failing`: that is the heartbeat. A program answers
-/// from the loop that does its work, so a stuck loop does not look well.
+/// alone. The supervisor asks as often as the manifest says, and an answer
+/// that comes too late counts as `failing`: that is the heartbeat. Time in
+/// which the machine sleeps or the program is frozen does not count, and a
+/// frozen program is not asked.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// A program answers from the loop that does its work, so that a stuck loop
+/// shows. It answers also while it waits for another program or for its
+/// device: to wait is not to be stuck.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol health = 27 @since(0) {
     const MAX_DETAIL = 120;
 
     enum State : u8 {
-        /// Not ready yet: nobody is connected to it until it is.
+        /// Not ready for the first time yet: nobody is connected to it until
+        /// it is. Said later, or for longer than the manifest allows, it
+        /// counts as `failing`.
         starting = 0,
         ready = 1,
         /// It works, but worse or only in part.
         degraded = 2,
-        /// It does not work. If this repeats, the supervisor starts it again.
+        /// It does not work. The supervisor starts it again after as many
+        /// answers of this in a row as the manifest says, but a driver not
+        /// while `device_firmware` holds back the reset of its device.
         failing = 3,
     }
 
-    /// `detail` says why, for the log of the machine, which it never leaves.
-    /// It is the program's own word, and names no person and no file.
+    /// `detail` says why, naming no person and no file. It is the program's
+    /// own word: the supervisor writes it to the log of the machine escaped,
+    /// under the name of the program and only so often, and sends it nowhere.
     @1 check() -> (state: State, detail: string<MAX_DETAIL>);
-    /// The state changed. Only the last change is sent to a supervisor that
-    /// is behind.
+    /// The state changed, and the supervisor may ask at once: only answers to
+    /// `check` count. Only the last change is sent to a supervisor that is
+    /// behind.
     @2 event changed(state: State, detail: string<MAX_DETAIL>);
 }

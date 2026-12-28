@@ -5,8 +5,7 @@
 /// two interfaces share a number or an endpoint address. It alone gives
 /// addresses and resets ports.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol usb_device = 20 @since(0) {
     /// The most bytes of a descriptor or of control data in one message.
     const MAX_DATA = 3584;

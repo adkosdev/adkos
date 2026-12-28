@@ -4,8 +4,7 @@
 //! depends on what: a device sleeps after those that hang from it and wakes
 //! before them. The driver only enters it.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 

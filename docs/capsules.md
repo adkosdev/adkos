@@ -36,8 +36,10 @@ capsule manifest:
 - **Lifecycle**: on demand (started at the first connection to what it offers
   and stopped when idle), persistent, or a task the system schedules; how often
   to restart it and what to do when it keeps failing. A capsule may offer
-  `health`, a protocol through which the supervisor asks whether it is ready,
-  degraded or failing: connections to it wait until it is ready, and repeated
+  `health` (`idl/health.adl`), and a driver or service must: a protocol
+  through which the supervisor asks whether it is ready, degraded or failing,
+  as often and with as much time to start and to answer as the manifest says,
+  within limits the base sets: connections to it wait until it is ready, and repeated
   failures restart it under the same policy. Native, WebAssembly and `vm`
   capsules answer it alike; a guest answers through its agent.
 - **Runtime**: `native` (the program image), `wasm` (a component built for

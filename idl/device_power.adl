@@ -3,8 +3,7 @@
 /// depends on what: a device sleeps after those that hang from it and wakes
 /// before them. The driver only enters it.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol device_power = 24 @since(0) {
     const MAX_STATES = 8;
 

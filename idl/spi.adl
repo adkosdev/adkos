@@ -2,8 +2,7 @@
 /// is part of the grant, so a client reaches no other device. A client has
 /// one call in flight.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol spi = 22 @since(0) {
     /// The most bytes a transfer sends, and the most it receives.
     const MAX_DATA = 3584;

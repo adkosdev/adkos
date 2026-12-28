@@ -3,8 +3,7 @@
 //! driver of their controller. They are numbered from 0 for the client, in
 //! the order of the grant, so it can name no other pin.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 

@@ -6,8 +6,7 @@
 //! unchanging, so the driver checks neither. Firmware that a driver loads at
 //! each start is not this.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 

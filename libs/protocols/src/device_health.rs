@@ -4,8 +4,7 @@
 //! does not list it to others. It is what the device says of itself, which
 //! nothing vouches for.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
