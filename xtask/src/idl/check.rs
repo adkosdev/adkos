@@ -16,7 +16,7 @@ const MAX_FLAGS: usize = 32;
 pub const PROOF_LIST: u64 = 4;
 
 /// What a declared type is, as the generator needs to know.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
     /// Holds text or bytes borrowed from the message, so it takes `'a`.
     pub borrows: bool,
@@ -24,9 +24,22 @@ pub struct Shape {
     pub max: u64,
     /// The most handles it holds.
     pub handles: u64,
-    /// Too large for a Kani proof: holds text, whose UTF-8 check alone
-    /// exhausts CBMC, or a list of more than [`PROOF_LIST`] items.
-    pub heavy: bool,
+    /// Holds text, whose UTF-8 check alone exhausts CBMC, or a list of more
+    /// than [`PROOF_LIST`] items.
+    large: bool,
+    /// Holds a list.
+    list: bool,
+    /// Holds an optional value that is not a list.
+    optional: bool,
+}
+
+impl Shape {
+    /// Too large for a Kani proof. A list beside an optional value is: the
+    /// items of one or what follows them can start in many places, which
+    /// takes CBMC more memory than a runner has.
+    pub const fn heavy(&self) -> bool {
+        self.large || self.list && self.optional
+    }
 }
 
 /// Constants and declared types of one protocol, in declaration order.
@@ -50,22 +63,19 @@ impl Context {
     pub fn shape(&self, ty: &Type) -> Shape {
         match ty {
             Type::Scalar(scalar) => Shape {
-                borrows: false,
                 max: scalar.size(),
-                handles: 0,
-                heavy: false,
+                ..Shape::default()
             },
             Type::Handle(_) => Shape {
-                borrows: false,
                 max: 4,
                 handles: 1,
-                heavy: false,
+                ..Shape::default()
             },
             Type::Text(size) | Type::Bytes(size) => Shape {
                 borrows: true,
                 max: self.size(size).saturating_add(4),
-                handles: 0,
-                heavy: matches!(ty, Type::Text(_)),
+                large: matches!(ty, Type::Text(_)),
+                ..Shape::default()
             },
             Type::List(item, size) => {
                 let item = self.shape(item);
@@ -73,43 +83,35 @@ impl Context {
                     borrows: item.borrows,
                     max: item.max.saturating_mul(self.size(size)).saturating_add(4),
                     handles: item.handles.saturating_mul(self.size(size)),
-                    heavy: item.heavy || self.size(size) > PROOF_LIST,
+                    large: item.large || self.size(size) > PROOF_LIST,
+                    list: true,
+                    optional: item.optional,
                 }
             }
             Type::Optional(inner) => {
                 let inner = self.shape(inner);
                 Shape {
                     max: inner.max.saturating_add(1),
+                    optional: !inner.list,
                     ..inner
                 }
             }
-            Type::Named(name) => self.types.get(name).copied().unwrap_or(Shape {
-                borrows: false,
-                max: 0,
-                handles: 0,
-                heavy: false,
-            }),
+            Type::Named(name) => self.types.get(name).copied().unwrap_or_default(),
         }
     }
 
     pub fn fields(&self, fields: &[Field]) -> Shape {
-        fields.iter().fold(
+        fields.iter().fold(Shape::default(), |shape, field| {
+            let field = self.shape(&field.ty);
             Shape {
-                borrows: false,
-                max: 0,
-                handles: 0,
-                heavy: false,
-            },
-            |shape, field| {
-                let field = self.shape(&field.ty);
-                Shape {
-                    borrows: shape.borrows || field.borrows,
-                    max: shape.max.saturating_add(field.max),
-                    handles: shape.handles.saturating_add(field.handles),
-                    heavy: shape.heavy || field.heavy,
-                }
-            },
-        )
+                borrows: shape.borrows || field.borrows,
+                max: shape.max.saturating_add(field.max),
+                handles: shape.handles.saturating_add(field.handles),
+                large: shape.large || field.large,
+                list: shape.list || field.list,
+                optional: shape.optional || field.optional,
+            }
+        })
     }
 }
 
@@ -268,10 +270,8 @@ pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<C
                 context.types.insert(
                     n.clone(),
                     Shape {
-                        borrows: false,
                         max: base.size(),
-                        handles: 0,
-                        heavy: false,
+                        ..Shape::default()
                     },
                 );
             }
@@ -714,12 +714,7 @@ fn union(
     undeprecated_default(n, variants[0].deprecated.as_ref())?;
     let mut seen = BTreeSet::new();
     let mut tags = BTreeSet::new();
-    let mut shape = Shape {
-        borrows: false,
-        max: 0,
-        handles: 0,
-        heavy: false,
-    };
+    let mut shape = Shape::default();
     for variant in variants {
         name(
             variant.at,
@@ -748,7 +743,9 @@ fn union(
         }
         let inner = context.shape(&variant.ty);
         shape.borrows |= inner.borrows;
-        shape.heavy |= inner.heavy;
+        shape.large |= inner.large;
+        shape.list |= inner.list;
+        shape.optional |= inner.optional;
         shape.max = shape.max.max(inner.max);
         shape.handles = shape.handles.max(inner.handles);
     }

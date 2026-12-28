@@ -245,7 +245,7 @@ impl Writer<'_> {
             let mut messages = vec![(suffix, &method.params)];
             messages.extend(method.reply.as_ref().map(|reply| ("Response", reply)));
             for (suffix, fields) in messages {
-                if self.context.fields(fields).heavy {
+                if self.context.fields(fields).heavy() {
                     continue;
                 }
                 let _ = writeln!(
