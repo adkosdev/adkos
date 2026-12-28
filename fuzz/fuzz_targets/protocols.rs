@@ -6,7 +6,8 @@
 use adkos_protocols::{
     account, audio, audio_stream, block, clock, compute, device, device_firmware, device_health,
     device_power, echo, file, firmware, gpio, health, i2c, input, input_device, install, lane,
-    power_source, screen, sensor, serial, socket, spi, usb_device, usb_endpoint, volume,
+    network, network_queue, power_source, screen, sensor, serial, socket, spi, usb_device,
+    usb_endpoint, volume, wireless,
 };
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE};
@@ -93,6 +94,8 @@ fuzz_target!(|data: &[u8]| {
         input_device,
         install,
         lane,
+        network,
+        network_queue,
         power_source,
         screen,
         sensor,
@@ -101,7 +104,8 @@ fuzz_target!(|data: &[u8]| {
         spi,
         usb_device,
         usb_endpoint,
-        volume
+        volume,
+        wireless
     );
     if let Some(chosen) = chosen.checked_sub(requests) {
         events!(
@@ -120,9 +124,11 @@ fuzz_target!(|data: &[u8]| {
             health,
             input,
             input_device,
+            network,
             power_source,
             sensor,
-            serial
+            serial,
+            wireless
         );
     }
 });

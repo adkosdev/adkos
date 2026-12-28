@@ -8,6 +8,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -92,21 +95,6 @@ impl wire::Wire<'_> for Cause {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Cause {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true]) {
-            1 => Self::NotStarted,
-            2 => Self::Stopped,
-            3 => Self::Memory,
-            4 => Self::Instruction,
-            5 => Self::Arithmetic,
-            6 => Self::ControlFlow,
-            _ => Self::Other,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Fault<'a> {
@@ -182,19 +170,6 @@ impl<'a> wire::Wire<'a> for Fault<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Fault<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            cause: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            at: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The child called `exit` with `code`.
 pub const EXITED: u32 = 0;
 
@@ -224,15 +199,6 @@ impl wire::Wire<'_> for ExitedEvent {
         Ok(Self {
             code: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ExitedEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -268,15 +234,6 @@ impl<'a> wire::Wire<'a> for ArgumentsEvent<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ArgumentsEvent<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            text: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The kernel ended the child.
 pub const KILLED: u32 = 3;
 
@@ -306,15 +263,6 @@ impl<'a> wire::Wire<'a> for KilledEvent<'a> {
         Ok(Self {
             fault: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for KilledEvent<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            fault: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -373,17 +321,6 @@ impl<'a> Event<'a> {
             Self::Exited(body) => wire::message(header, body, level, bytes, handles),
             Self::Arguments(body) => wire::message(header, body, level, bytes, handles),
             Self::Killed(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Event<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Arguments(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Killed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Exited(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

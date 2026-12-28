@@ -27,6 +27,8 @@ pub mod input;
 pub mod input_device;
 pub mod install;
 pub mod lane;
+pub mod network;
+pub mod network_queue;
 pub mod power_source;
 pub mod process;
 #[cfg(test)]
@@ -39,6 +41,7 @@ pub mod spi;
 pub mod usb_device;
 pub mod usb_endpoint;
 pub mod volume;
+pub mod wireless;
 
 #[cfg(test)]
 mod tests;

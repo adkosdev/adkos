@@ -7,6 +7,7 @@ mod buses;
 mod classes;
 mod devices;
 mod limits;
+mod networks;
 
 extern crate std;
 

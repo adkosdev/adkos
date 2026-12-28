@@ -51,21 +51,33 @@ impl fmt::Display for Error {
     }
 }
 
-/// A protocol checked and turned into an unformatted Rust module;
-/// `protocols` are the other protocols its handles may name.
+/// A protocol as unformatted Rust.
+pub struct Compiled {
+    pub name: String,
+    pub id: u64,
+    /// The module of the protocol.
+    pub code: String,
+    /// Its `arbitrary` module, which only fuzzers build.
+    pub arbitrary: String,
+}
+
+/// A protocol checked and turned into Rust; `protocols` are the other
+/// protocols its handles may name.
 pub fn compile(
     source: &str,
     file: &str,
     testing: bool,
     protocols: &[&str],
-) -> Result<(String, String, u64), Error> {
+) -> Result<Compiled, Error> {
     let protocol = parse::parse(source)?;
     let context = check::check(&protocol, testing, protocols)?;
-    Ok((
-        protocol.name.clone(),
-        rust::generate(&protocol, &context, file),
-        protocol.id,
-    ))
+    let (code, arbitrary) = rust::generate(&protocol, &context, file);
+    Ok(Compiled {
+        name: protocol.name,
+        id: protocol.id,
+        code,
+        arbitrary,
+    })
 }
 
 /// `<id> <name>` per line; `#` starts a comment.
@@ -153,7 +165,12 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
         let named: Vec<&str> = protocols.iter().map(String::as_str).collect();
         for path in paths {
             let file = path.strip_prefix(root)?.display().to_string();
-            let (name, code, id) = compile(
+            let Compiled {
+                name,
+                id,
+                code,
+                arbitrary,
+            } = compile(
                 &fs::read_to_string(&path)?,
                 &format!("`{file}`"),
                 testing,
@@ -169,6 +186,10 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
             let cfg = if testing { "#[cfg(test)]\n" } else { "" };
             let _ = writeln!(modules, "{cfg}pub mod {name};");
             files.push((out.join(format!("{name}.rs")), rustfmt(root, &code)?));
+            files.push((
+                out.join(&name).join("arbitrary.rs"),
+                rustfmt(root, &arbitrary)?,
+            ));
         }
     }
     let lib = format!(
@@ -176,6 +197,17 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
     );
     files.push((out.join("lib.rs"), rustfmt(root, &lib)?));
     Ok(files)
+}
+
+/// The generated files under `folder` that are not in `files`, such as those
+/// of a protocol that is gone. A file written by hand is never one.
+fn leftovers(folder: &Path, files: &[(PathBuf, String)]) -> crate::Result<Vec<PathBuf>> {
+    let mut found = crate::size::rust_files(folder)?;
+    found.retain(|path| {
+        fs::read_to_string(path).is_ok_and(|text| text.starts_with(MARK))
+            && !files.iter().any(|(file, _)| file == path)
+    });
+    Ok(found)
 }
 
 /// Writes `libs/protocols/src`, or with `check` only compares it.
@@ -186,19 +218,18 @@ pub fn run(root: &Path, check: bool) -> crate::Result {
         if fs::read_to_string(path).ok().as_deref() != Some(code.as_str()) {
             stale.push(path.clone());
             if !check {
+                if let Some(folder) = path.parent() {
+                    fs::create_dir_all(folder)?;
+                }
                 fs::write(path, code)?;
             }
         }
     }
-    for entry in fs::read_dir(root.join("libs/protocols/src"))? {
-        let path = entry?.path();
-        let generated = fs::read_to_string(&path).is_ok_and(|text| text.starts_with(MARK));
-        if generated && !files.iter().any(|(file, _)| *file == path) {
-            stale.push(path.clone());
-            if !check {
-                fs::remove_file(&path)?;
-            }
+    for path in leftovers(&root.join("libs/protocols/src"), &files)? {
+        if !check {
+            fs::remove_file(&path)?;
         }
+        stale.push(path);
     }
     if check && !stale.is_empty() {
         let list: Vec<String> = stale

@@ -214,8 +214,8 @@ system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base before any driver
 serves it, so later drivers fit without redesign (roadmap item 6: `block`,
 `input_device`, `audio` with its `audio_stream`, `serial`, `clock`,
-`power_source`, `sensor` and `compute` are defined in `idl/`; `network`, `wireless` and the display class are still
-to come, and `camera`, `video`, `usb_c`, `biometric` and `midi` only have
+`power_source`, `sensor` and `compute` are defined in `idl/`, `network` with its `network_queue`, and `wireless`; the
+display class is still to come, and `camera`, `video`, `usb_c`, `biometric` and `midi` only have
 their number in `idl/device.adl`). So are the buses that a class driver
 reaches its device through: `usb_device` with its `usb_endpoint`, `i2c`, `spi`
 and `gpio`.

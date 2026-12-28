@@ -10,6 +10,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -80,19 +83,6 @@ impl wire::Wire<'_> for Speed {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Speed {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Full,
-            2 => Self::High,
-            3 => Self::SuperSpeed,
-            4 => Self::SuperSpeedPlus,
-            _ => Self::Low,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -146,19 +136,6 @@ impl wire::Wire<'_> for Failure {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Stalled,
-            2 => Self::Failed,
-            3 => Self::Busy,
-            4 => Self::Gone,
-            _ => Self::Refused,
-        }
     }
 }
 
@@ -285,24 +262,6 @@ impl wire::Wire<'_> for Description {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Description {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            vendor: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            product: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            release: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            class: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            subclass: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            protocol: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            speed: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            configuration: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            whole: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            interfaces: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The setup packet of a control request, as the USB specification lays
 /// it out, without the length, which the call gives.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -363,18 +322,6 @@ impl wire::Wire<'_> for Setup {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Setup {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            request_type: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            request: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            value: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            index: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 ///
 /// Fails with [`Failure`].
 pub const DESCRIBE: u32 = 1;
@@ -385,13 +332,6 @@ pub const DESCRIBE: u32 = 1;
 pub struct DescribeRequest;
 
 wire::empty!(DescribeRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DescribeRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`DESCRIBE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -419,15 +359,6 @@ impl wire::Wire<'_> for DescribeResponse {
         Ok(Self {
             description: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DescribeResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            description: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -498,18 +429,6 @@ impl wire::Wire<'_> for DescriptorRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DescriptorRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            index: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            language: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`DESCRIPTOR`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -546,16 +465,6 @@ impl<'a> wire::Wire<'a> for DescriptorResponse<'a> {
             length: wire::Wire::decode(decoder)?,
             data: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for DescriptorResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            length: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -613,29 +522,12 @@ impl<'a> wire::Wire<'a> for ControlOutRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ControlOutRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            setup: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`CONTROL_OUT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ControlOutResponse;
 
 wire::empty!(ControlOutResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ControlOutResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// A control request that asks the device for up to `length` bytes: one
 /// that `control_out` lists, or a standard `GET_STATUS` of the device or
@@ -684,16 +576,6 @@ impl wire::Wire<'_> for ControlInRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ControlInRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            setup: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            length: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`CONTROL_IN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -720,15 +602,6 @@ impl<'a> wire::Wire<'a> for ControlInResponse<'a> {
         Ok(Self {
             data: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ControlInResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -767,28 +640,12 @@ impl wire::Wire<'_> for ConfigureRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ConfigureRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            configuration: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`CONFIGURE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ConfigureResponse;
 
 wire::empty!(ConfigureResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ConfigureResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Gives an interface another of its settings, which closes its
 /// endpoints.
@@ -835,29 +692,12 @@ impl wire::Wire<'_> for SetInterfaceRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SetInterfaceRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            interface: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            setting: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`SET_INTERFACE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct SetInterfaceResponse;
 
 wire::empty!(SetInterfaceResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SetInterfaceResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// A channel to an endpoint of the interfaces granted, by its address,
 /// whose highest bit says that the device sends. Never the control one.
@@ -894,15 +734,6 @@ impl wire::Wire<'_> for OpenRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            endpoint: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -932,15 +763,6 @@ impl wire::Wire<'_> for OpenResponse {
         Ok(Self {
             channel: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for OpenResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            channel: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1016,21 +838,6 @@ impl<'a> Request<'a> {
             Self::Configure(body) => wire::message(header, body, level, bytes, handles),
             Self::SetInterface(body) => wire::message(header, body, level, bytes, handles),
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true]) {
-            1 => Self::Descriptor(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::ControlOut(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::ControlIn(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Configure(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::SetInterface(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            6 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Describe(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

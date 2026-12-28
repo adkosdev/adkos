@@ -1,4 +1,4 @@
-//! The limits of what the device classes send.
+//! The limits of what sensors, serial ports, input devices and sound send.
 
 use super::limits::{Field, check, decode_as};
 use crate::{audio, input_device, sensor, serial};

@@ -12,6 +12,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -82,18 +85,6 @@ impl wire::Wire<'_> for Disk {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Disk {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::New,
-            2 => Self::Locked,
-            3 => Self::Failed,
-            _ => Self::Open,
-        }
     }
 }
 
@@ -208,39 +199,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true,
-        ]) {
-            1 => Self::BadName,
-            2 => Self::Exists,
-            3 => Self::NotFound,
-            4 => Self::Locked,
-            5 => Self::WrongPassword,
-            6 => Self::TooManyAttempts,
-            7 => Self::TooManyUnlocked,
-            8 => Self::TooLarge,
-            9 => Self::PastTheEnd,
-            10 => Self::Tampered,
-            11 => Self::Storage,
-            12 => Self::StorageFull,
-            13 => Self::StorageDevice,
-            14 => Self::StorageCorrupt,
-            15 => Self::NoStorage,
-            16 => Self::Unavailable,
-            17 => Self::WeakPassword,
-            18 => Self::TpmChanged,
-            19 => Self::Reseal,
-            20 => Self::BootOptions,
-            21 => Self::FirstUnlock,
-            _ => Self::BadRequest,
-        }
-    }
-}
-
 /// Creates an account that waits for its first unlock, with no password
 /// or key yet; answers the one-use code its user types at that unlock,
 /// shown once. `proof` is the disk password or the disk recovery code:
@@ -289,16 +247,6 @@ impl<'a> wire::Wire<'a> for CreateRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for CreateRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            proof: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`CREATE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -325,15 +273,6 @@ impl<'a> wire::Wire<'a> for CreateResponse<'a> {
         Ok(Self {
             code: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for CreateResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -380,16 +319,6 @@ impl<'a> wire::Wire<'a> for UnlockRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for UnlockRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            password: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`UNLOCK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -416,15 +345,6 @@ impl wire::Wire<'_> for UnlockResponse {
         Ok(Self {
             session: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for UnlockResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            session: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -462,15 +382,6 @@ impl<'a> wire::Wire<'a> for GetRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for GetRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            item: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`GET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -497,15 +408,6 @@ impl<'a> wire::Wire<'a> for GetResponse<'a> {
         Ok(Self {
             data: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for GetResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -554,16 +456,6 @@ impl<'a> wire::Wire<'a> for SetRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for SetRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            item: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            text: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -590,15 +482,6 @@ impl wire::Wire<'_> for SetResponse {
         Ok(Self {
             sealed: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SetResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sealed: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -655,30 +538,12 @@ impl<'a> wire::Wire<'a> for PasswordRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for PasswordRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            old: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            new: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`PASSWORD`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct PasswordResponse;
 
 wire::empty!(PasswordResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for PasswordResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Removes an account and everything it holds. `proof` is the account's
 /// own password, or the disk password or the disk recovery code.
@@ -725,29 +590,12 @@ impl<'a> wire::Wire<'a> for RemoveRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for RemoveRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            proof: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`REMOVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RemoveResponse;
 
 wire::empty!(RemoveResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RemoveResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 ///
 /// Fails with [`Failure`].
@@ -782,28 +630,12 @@ impl<'a> wire::Wire<'a> for EraseRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for EraseRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            item: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`ERASE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct EraseResponse;
 
 wire::empty!(EraseResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for EraseResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Like `set`, but readable after the first unlock since boot.
 ///
@@ -849,16 +681,6 @@ impl<'a> wire::Wire<'a> for KeepRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for KeepRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            item: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            text: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`KEEP`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -885,15 +707,6 @@ impl wire::Wire<'_> for KeepResponse {
         Ok(Self {
             sealed: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for KeepResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sealed: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -951,17 +764,6 @@ impl<'a> wire::Wire<'a> for RecoverRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for RecoverRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            new: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`RECOVER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -988,15 +790,6 @@ impl wire::Wire<'_> for RecoverResponse {
         Ok(Self {
             session: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RecoverResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            session: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1054,17 +847,6 @@ impl<'a> wire::Wire<'a> for WriteRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            item: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            text: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -1094,15 +876,6 @@ impl wire::Wire<'_> for WriteResponse {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sealed: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The state of the encrypted disk.
 ///
 /// Fails with [`Failure`].
@@ -1114,13 +887,6 @@ pub const DISK: u32 = 13;
 pub struct DiskRequest;
 
 wire::empty!(DiskRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DiskRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`DISK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -1148,15 +914,6 @@ impl wire::Wire<'_> for DiskResponse {
         Ok(Self {
             state: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DiskResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            state: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1205,16 +962,6 @@ impl<'a> wire::Wire<'a> for SetupRequest<'a> {
             name: wire::Wire::decode(decoder)?,
             password: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for SetupRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            password: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1267,17 +1014,6 @@ impl<'a> wire::Wire<'a> for SetupResponse<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for SetupResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            recovery: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            secret: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            account: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Opens a locked disk with its password, a server's secret or the
 /// recovery code.
 ///
@@ -1313,28 +1049,12 @@ impl<'a> wire::Wire<'a> for StartRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for StartRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            secret: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`START`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct StartResponse;
 
 wire::empty!(StartResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StartResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Opens a locked disk that `start` answered `reseal`, after a new
 /// loader, firmware or TPM, or a boot counter the TPM lost, with its
@@ -1385,16 +1105,6 @@ impl<'a> wire::Wire<'a> for ResealRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ResealRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            password: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`RESEAL`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -1421,15 +1131,6 @@ impl<'a> wire::Wire<'a> for ResealResponse<'a> {
         Ok(Self {
             secret: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ResealResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            secret: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1490,17 +1191,6 @@ impl<'a> wire::Wire<'a> for ClaimRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ClaimRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            password: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`CLAIM`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -1537,16 +1227,6 @@ impl<'a> wire::Wire<'a> for ClaimResponse<'a> {
             recovery: wire::Wire::decode(decoder)?,
             session: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ClaimResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            recovery: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            session: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1597,16 +1277,6 @@ impl<'a> wire::Wire<'a> for RenewRecoveryRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for RenewRecoveryRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            password: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`RENEW_RECOVERY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -1633,15 +1303,6 @@ impl<'a> wire::Wire<'a> for RenewRecoveryResponse<'a> {
         Ok(Self {
             recovery: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for RenewRecoveryResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            recovery: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1753,33 +1414,6 @@ impl<'a> Request<'a> {
             Self::Reseal(body) => wire::message(header, body, level, bytes, handles),
             Self::Claim(body) => wire::message(header, body, level, bytes, handles),
             Self::RenewRecovery(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true,
-        ]) {
-            1 => Self::Unlock(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Get(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Set(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Password(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Remove(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            6 => Self::Erase(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            7 => Self::Keep(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            8 => Self::Recover(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            9 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            10 => Self::Disk(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            11 => Self::Setup(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            12 => Self::Start(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            13 => Self::Reseal(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            14 => Self::Claim(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            15 => Self::RenewRecovery(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Create(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
