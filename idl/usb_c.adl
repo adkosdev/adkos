@@ -1,0 +1,113 @@
+/// The USB-C ports that one chip looks after, which its driver serves to the
+/// base alone: what is plugged in, which way, who powers whom, and what the
+/// lanes carry. The chip follows USB Power Delivery by itself, and the power a
+/// port gives or takes is also told as a `power_source`.
+///
+/// What a partner or a cable says of itself comes from outside, and nothing
+/// vouches for it.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol usb_c = 41 @since(0) {
+    const MAX_MODES = 16;
+
+    bits Roles : u8 {
+        /// It can be the side that drives USB.
+        host = 0x1,
+        /// It can be a device of another machine.
+        device = 0x2,
+        gives_power = 0x4,
+        takes_power = 0x8,
+    }
+
+    enum Partner : u8 {
+        none = 0,
+        /// Another port, of a device, a machine or a charger.
+        port = 1,
+        /// A cable with nothing at its other end.
+        cable = 2,
+        /// Headphones that need the port as an analog plug.
+        audio = 3,
+        /// Something that asks for the debug pins, which stay off.
+        debug = 4,
+        /// The port cut it off, for heat, a short circuit or liquid.
+        faulty = 5,
+    }
+
+    enum Data : u8 { none = 0, host = 1, device = 2 }
+
+    enum Power : u8 { none = 0, gives = 1, takes = 2 }
+
+    /// What the fast lanes carry. The numbers not here yet are for ways to come.
+    enum Carries : u8 {
+        nothing = 0,
+        usb = 1,
+        displayport = 2,
+        /// `DisplayPort` on two lanes and USB on the other two.
+        displayport_usb = 3,
+        usb4 = 4,
+        thunderbolt = 5,
+        /// A mode of the maker of the partner.
+        other = 6,
+    }
+
+    struct Status {
+        partner: Partner;
+        /// The plug is in upside down, so that lanes 1 and 2 change places.
+        flipped: bool;
+        data: Data;
+        power: Power;
+        /// The most the two agreed on, in millivolts and milliamperes, or 0.
+        volts: u32;
+        amperes: u32;
+        carries: Carries;
+        /// Which pins the mode in use takes, as its specification numbers them:
+        /// for `DisplayPort`, 1 for A to 6 for F. 0 if there is only one way.
+        pins: u8;
+        /// How many fast lanes each way that mode has.
+        lanes: u8;
+        /// Megabits each second the cable carries on one lane, or 0 if unknown.
+        speed: u32;
+    }
+
+    /// Something else the partner can do with the lanes.
+    struct Mode {
+        /// The number of who defines it, given by the USB Implementers Forum.
+        standard: u16;
+        /// What the partner says of the mode, as that standard lays it out.
+        value: u32;
+        /// What `Status.carries` would tell.
+        carries: Carries;
+        /// Whether the port can do it.
+        possible: bool;
+    }
+
+    enum Failure : u32 {
+        /// A port or mode that is not there, or a role that `ports` does not
+        /// tell.
+        refused = 1,
+        /// The partner did not agree, or the port does not have what it takes.
+        unsupported = 2,
+        failed = 3,
+    }
+
+    /// How many ports there are, numbered from 0, which does not change.
+    @1 ports() -> (count: u8);
+    @2 roles(port: u8) -> (roles: Roles) ! Failure;
+    @3 status(port: u8) -> (status: Status) ! Failure;
+    /// Something of the status or the modes changed. It is sent once until the
+    /// next `status` for the port.
+    @4 event changed(port: u8);
+    @5 modes(port: u8) -> (modes: vec<Mode, MAX_MODES>) ! Failure;
+    /// Changes what the lanes carry to a mode, by its place in `modes`, with
+    /// these `pins`, or 0 for the driver to choose; or back to USB if absent.
+    /// Refused if `modes` changed since the client last asked. The driver has
+    /// the chip enter no mode by itself, where it can be told so, as one like
+    /// Thunderbolt gives the partner a way to the memory of the machine, which
+    /// the base decides on. The IOMMU guards that way whatever the port does.
+    @6 enter(port: u8, mode: u8?, pins: u8) -> () ! Failure;
+    /// Asks the partner to change who drives USB, or who gives power, or both
+    /// if neither is `none`. `none` leaves it as it is.
+    @7 swap(port: u8, data: Data, power: Power) -> () ! Failure;
+    /// Cuts the partner off, as if it were unplugged, or lets it back.
+    @8 cut(port: u8, off: bool) -> () ! Failure;
+}

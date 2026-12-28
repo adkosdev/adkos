@@ -33,6 +33,9 @@ protocol device = 11 @since(0) {
         /// Compares a finger or a face inside the sensor.
         biometric = 15,
         midi = 16,
+        /// The machine as a USB device of another.
+        usb_function = 17,
+        bluetooth = 18,
     }
 
     /// The bus the device was found on.

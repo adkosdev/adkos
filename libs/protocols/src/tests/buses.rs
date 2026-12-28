@@ -1,7 +1,7 @@
 //! The limits of the bus protocols.
 
 use super::limits::{Field, check, decode_as};
-use crate::{gpio, i2c, spi, usb_device, usb_endpoint};
+use crate::{gpio, i2c, spi, usb_c, usb_device, usb_endpoint};
 
 #[test]
 fn the_operations_of_an_i2c_transfer_are_bounded() {
@@ -198,6 +198,20 @@ fn the_intervals_of_an_isochronous_transfer_are_bounded() {
         Field {
             before: 8,
             item: 5,
+            after: 0,
+        },
+    );
+}
+
+#[test]
+fn the_modes_of_a_usb_c_partner_are_bounded() {
+    check(
+        |body| decode_as::<usb_c::ModesResponse>(body),
+        usb_c::MAX_MODES,
+        16,
+        Field {
+            before: 0,
+            item: 8,
             after: 0,
         },
     );

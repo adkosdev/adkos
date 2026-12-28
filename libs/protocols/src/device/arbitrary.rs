@@ -14,7 +14,7 @@ impl wire::arbitrary::Arbitrary<'_> for Class {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true,
+            true, true, true, true, true,
         ]) {
             1 => Self::Block,
             2 => Self::Network,
@@ -32,6 +32,8 @@ impl wire::arbitrary::Arbitrary<'_> for Class {
             14 => Self::UsbC,
             15 => Self::Biometric,
             16 => Self::Midi,
+            17 => Self::UsbFunction,
+            18 => Self::Bluetooth,
             _ => Self::Other,
         }
     }

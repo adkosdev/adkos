@@ -269,6 +269,7 @@ counts in [Known debt](debt.md#known-debt).
 | Picture formats a video decoder gives | `libs/protocols/src/video_stream.rs::MAX_FORMATS` | `libs/protocols/src/tests/videos.rs::the_formats_a_decoder_gives_are_bounded` |
 | Bytes on the light of a video | `libs/protocols/src/video_stream.rs::MAX_LIGHT` | `libs/protocols/src/tests/videos.rs::what_a_stream_says_of_the_light_is_bounded` |
 | Settings of a video encoder changed at once | `libs/protocols/src/video_stream.rs::MAX_SETTINGS` | `libs/protocols/src/tests/videos.rs::the_settings_changed_at_once_are_bounded` |
+| Modes a partner offers on a USB-C port | `libs/protocols/src/usb_c.rs::MAX_MODES` | `libs/protocols/src/tests/buses.rs::the_modes_of_a_usb_c_partner_are_bounded` |
 | Bytes of serial data in one message | `libs/protocols/src/serial.rs::MAX_DATA` | `libs/protocols/src/tests/classes.rs::the_data_of_a_serial_message_is_bounded` |
 | Bytes of a sensor's name | `libs/protocols/src/sensor.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_a_sensor_is_bounded` |
 | Sensors in one answer | `libs/protocols/src/sensor.rs::MAX_SENSORS` | `libs/protocols/src/tests/classes.rs::the_sensors_of_a_device_are_bounded` |

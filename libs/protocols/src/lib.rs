@@ -37,6 +37,7 @@ pub mod install;
 pub mod lane;
 pub mod network;
 pub mod network_queue;
+pub mod output_aid;
 pub mod power_source;
 pub mod process;
 #[cfg(test)]
@@ -46,6 +47,7 @@ pub mod sensor;
 pub mod serial;
 pub mod socket;
 pub mod spi;
+pub mod usb_c;
 pub mod usb_device;
 pub mod usb_endpoint;
 pub mod video;
