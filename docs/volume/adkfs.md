@@ -581,7 +581,8 @@ An inode whose class is not 0 has a key of its own (`libs/vault/src/file_key.rs`
 Its names or its content are encrypted under it by whoever holds the account's
 keys, and `files` stores the result as it stores any other bytes: the volume
 encrypts it again, so whoever has the volume key still reads none of it.
-Nothing uses this yet ([Known debt](../debt.md#known-debt)).
+`files` serves such files to `users` ([services](../boot/services.md)), which does
+not use them yet ([Known debt](../debt.md#known-debt)).
 
 - **Keys.** Each is 64 bytes, HKDF-SHA512 of the file's key, with no salt and as info
   `label ‖ suite (u16) ‖ volume id ‖ version (u8)`. The labels, each ended by a

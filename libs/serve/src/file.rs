@@ -21,7 +21,7 @@ use unicode_normalization::is_nfc;
 pub const PRIVATE: &str = "users";
 
 /// The date of every change: none, until a clock is served.
-const NO_DATE: u64 = 0;
+pub(crate) const NO_DATE: u64 = 0;
 
 /// How many blocks `map` reads at once, since each read looks the file up again.
 const COPY_BLOCKS: usize = 16;
@@ -121,13 +121,13 @@ pub(crate) const fn failure(error: Error) -> Failure {
 }
 
 /// Whether `path` is inside the users service's private tree.
-fn private(path: &str) -> bool {
+pub(crate) fn private(path: &str) -> bool {
     path.split('/').find(|part| !part.is_empty()) == Some(PRIVATE)
 }
 
 /// Refuses a new name that is easy to mistake for another: one that starts or
 /// ends with white space, or is not in Unicode normalization form C.
-fn check_new(path: &str) -> Result<(), Error> {
+pub(crate) fn check_new(path: &str) -> Result<(), Error> {
     let name = last_name(path);
     if name.trim() == name && is_nfc(name) {
         Ok(())
@@ -136,7 +136,7 @@ fn check_new(path: &str) -> Result<(), Error> {
     }
 }
 
-fn last_name(path: &str) -> &str {
+pub(crate) fn last_name(path: &str) -> &str {
     let path = path.trim_end_matches('/');
     path.rsplit('/').next().unwrap_or(path)
 }

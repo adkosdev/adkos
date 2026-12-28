@@ -10,8 +10,8 @@ use adkos_protocols::{
     account, audio, audio_stream, block, block_queue, clock, compute, compute_context, device,
     device_firmware, device_health, device_power, display, display_frames, echo, file, firmware,
     gpio, health, i2c, input, input_device, install, lane, network, network_queue, power_source,
-    process, screen, sensor, serial, socket, spi, usb_device, usb_endpoint, video, video_session,
-    video_stream, volume, wireless,
+    process, screen, sealed, sensor, serial, socket, spi, usb_device, usb_endpoint, video,
+    video_session, video_stream, volume, wireless,
 };
 use adkos_wire::{Header, Kind, MAX_BODY, MAX_HANDLES, MAX_MESSAGE};
 use libfuzzer_sys::fuzz_target;
@@ -20,8 +20,6 @@ const HANDLES: [u64; MAX_HANDLES] = [
     11, 22, 33, 44, 55, 66, 77, 88, 99, 110, 121, 132, 143, 154, 165, 176,
 ];
 const TRANSACTION: u32 = 7;
-/// The requests, events and replies listed below.
-const MESSAGES: usize = 99;
 
 /// What the first four bytes of the input choose.
 struct Message<'a> {
@@ -37,7 +35,7 @@ impl<'a> Message<'a> {
     fn new(data: &'a [u8]) -> Option<Self> {
         let ([chosen, level, method, handles], body) = data.split_first_chunk::<4>()?;
         Some(Self {
-            chosen: usize::from(*chosen) % MESSAGES,
+            chosen: usize::from(*chosen),
             level: u32::from(level & 3),
             answer: if level & 4 == 0 {
                 Kind::Response
@@ -79,11 +77,13 @@ impl<'a> Message<'a> {
 macro_rules! every_message {
     ($message:expr, [$($request:ident),*], [$($event:ident),*], [$($reply:ident),*]) => {{
         let message = $message;
+        let messages = [$(stringify!($request),)* $(stringify!($event),)* $(stringify!($reply),)*].len();
+        let chosen = message.chosen % messages;
         let mut index = 0;
         let mut bytes = [0; MAX_MESSAGE];
         let mut sent = [0; MAX_HANDLES];
         $(
-            if index == message.chosen {
+            if index == chosen {
                 let header = message.header(Kind::Request, $request::PROTOCOL);
                 if let Ok(request) = $request::Request::decode(&header, message.body, message.handles, message.level) {
                     let written = request.encode(TRANSACTION, message.level, &mut bytes, &mut sent);
@@ -93,7 +93,7 @@ macro_rules! every_message {
             index += 1;
         )*
         $(
-            if index == message.chosen {
+            if index == chosen {
                 let header = message.header(Kind::Event, $event::PROTOCOL);
                 if let Ok(event) = $event::Event::decode(&header, message.body, message.handles, message.level) {
                     let written = event.encode(message.level, &mut bytes, &mut sent);
@@ -103,7 +103,7 @@ macro_rules! every_message {
             index += 1;
         )*
         $(
-            if index == message.chosen {
+            if index == chosen {
                 let header = message.header(message.answer, $reply::PROTOCOL);
                 if let Some(written) = $reply::reply_again(&header, message.body, message.handles, message.level, &mut bytes, &mut sent) {
                     message.assert_written_back(header, written, &bytes, &sent);
@@ -111,7 +111,7 @@ macro_rules! every_message {
             }
             index += 1;
         )*
-        assert_eq!(index, MESSAGES, "MESSAGES counts every request, event and reply");
+        assert_eq!(index, messages, "every message has its turn");
     }};
 }
 
@@ -152,6 +152,7 @@ fuzz_target!(|data: &[u8]| {
             network_queue,
             power_source,
             screen,
+            sealed,
             sensor,
             serial,
             socket,
@@ -217,6 +218,7 @@ fuzz_target!(|data: &[u8]| {
             network,
             network_queue,
             power_source,
+            sealed,
             sensor,
             serial,
             socket,

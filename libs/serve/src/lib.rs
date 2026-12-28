@@ -16,7 +16,10 @@ extern crate alloc;
 
 pub mod block;
 pub mod file;
+pub mod sealed;
 pub mod socket;
 
+#[cfg(test)]
+mod sealed_tests;
 #[cfg(test)]
 mod tests;
