@@ -581,8 +581,9 @@ An inode whose class is not 0 has a key of its own (`libs/vault/src/file_key.rs`
 Its names or its content are encrypted under it by whoever holds the account's
 keys, and `files` stores the result as it stores any other bytes: the volume
 encrypts it again, so whoever has the volume key still reads none of it.
-`files` serves such files to `users` ([services](../boot/services.md)), which does
-not use them yet ([Known debt](../debt.md#known-debt)).
+`files` serves such files to `users` ([services](../boot/services.md)), which
+keeps an account's items so, in `/users/<name>/home`, a directory of class 2 made
+with the first one; larger files wait ([Known debt](../debt.md#known-debt)).
 
 - **Keys.** Each is 64 bytes, HKDF-SHA512 of the file's key, with no salt and as info
   `label ‖ suite (u16) ‖ volume id ‖ version (u8)`. The labels, each ended by a
@@ -608,6 +609,12 @@ not use them yet ([Known debt](../debt.md#known-debt)).
   key id 0; another key id will say what its tweak counts from. A guest link's
   target is content. Guest attributes are encrypted the same way under their own
   key, their first block being 0 and the bytes past their length zeros in clear.
+- **Items.** The content of an account's item (`libs/vault/src/home.rs`) is a
+  nonce of 16 bytes, a tag of 32 and up to 256 bytes of text, in one block. The
+  text is encrypted and sealed as the wrap of a key is, under the file's key
+  with the label `adkos-crypt5 item`, a NUL, the item's name and a NUL. So
+  another file in its place, or a changed one, opens nothing, though content
+  alone has no seal.
 - **A block that is not there**, in a hole or in a reserved extent, reads as
   zeros and is not decrypted. `files` says which ones are not there; bytes that
   are all zeros do not mean it.
@@ -631,5 +638,6 @@ not use them yet ([Known debt](../debt.md#known-debt)).
   reads nothing but can damage a block, give back an old one or one made of
   16-byte pieces of its versions, say that a block is not there, change a size or
   a date, or say that a name leads to another file of the same account or to
-  none. A `files` that gives two inodes one number can also exchange their keys,
+  none; and put a directory without a key in the place of `home`, which refuses to
+  remove the account until it goes. A `files` that gives two inodes one number can also exchange their keys,
   with their classes.

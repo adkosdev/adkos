@@ -97,8 +97,10 @@ each key as `users` wrapped it. A key is wrapped for its file's number and
 generation, so `next` tells what the next file made will be, and `create` and
 `make` refuse with `moved_on` when that is no longer so. `read` and `write` move
 up to 64 whole blocks through shared memory that `users` lends, with the write
-right and no time limit; `files` copies them out before it uses them. Nothing
-calls it yet ([Known debt](../debt.md#known-debt)).
+right and no time limit; `files` copies them out before it uses them. `users`
+keeps the items of the accounts so. When an account goes it removes them without
+its keys, one name after another as `list` gives them, and only then the account's
+records.
 
 ## Network
 

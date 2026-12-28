@@ -130,7 +130,7 @@ counts in [Known debt](debt.md#known-debt).
 | Longest wait after wrong passwords, in milliseconds | `libs/vault/src/attempts.rs::MAX_DELAY` | `libs/vault/src/attempts/limits.rs::the_wait_stops_at_max_delay_whatever_the_count`, `libs/vault/src/attempts/limits.rs::a_clock_near_its_end_waits_without_overflowing`, `libs/vault/src/attempts/limits.rs::a_million_failures_keep_only_kept_names_and_no_wait_ends_early` |
 | Users unlocked at once | `libs/vault/src/keyring.rs::MAX_UNLOCKED` | Not tested yet |
 | Bytes of a user name | `libs/vault/src/account.rs::MAX_NAME` | Not tested yet |
-| Bytes of text one sealed item holds | `libs/vault/src/items.rs::MAX_ITEM` | Not tested yet |
+| Bytes of text one sealed item holds | `libs/vault/src/home.rs::MAX_ITEM` | `libs/vault/src/home/tests.rs::a_write_grows_the_item_up_to_the_limit_and_keeps_its_class` |
 
 ## Storage
 

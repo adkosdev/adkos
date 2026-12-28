@@ -1,13 +1,11 @@
 use alloc::collections::BTreeMap;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 use alloc::vec;
 use core::cell::{Cell, RefCell};
 
-use adkos_wire::{Header, Kind, Text};
+use adkos_wire::{Header, Kind};
 
 use super::*;
-use crate::account::MAX_PAGES;
-use crate::account_desk::Files as _;
 use crate::volume_desk::Storage as _;
 
 /// How much of a file an answer of [`Service`] takes.
@@ -19,8 +17,6 @@ const HEADER: Header = Header {
     method: 2,
     transaction: 3,
 };
-/// The names on a page of a directory.
-const PAGE: usize = 2;
 
 /// A files service in memory, where a directory is a name with no data.
 #[derive(Default)]
@@ -28,14 +24,11 @@ struct Service {
     kept: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
     /// Why it refuses every call.
     fault: Cell<Option<Fault>>,
-    /// The directory it listed last, and how many pages in all.
+    /// The directory it listed last.
     listed: RefCell<String>,
-    pages: Cell<u32>,
     /// What it was last given: a message or both headers.
     given: RefCell<Vec<u8>>,
     released: Cell<u64>,
-    /// It lists pages for ever, with a name on each or none.
-    endless: Option<bool>,
 }
 
 impl Service {
@@ -81,27 +74,26 @@ impl super::Service for Service {
         removed.map(drop).ok_or(Fault::Failed(Refusal::NotFound))
     }
 
-    fn list(&self, path: &str, each: &mut dyn FnMut(&Entry<'_>)) -> Result<bool, Fault> {
+    fn ask<'b, T: Wire<'b>>(
+        &self,
+        _: &sealed::Request<'_>,
+        _: (&'b mut [u8; MAX_MESSAGE], &'b mut u64),
+    ) -> Result<T, SealedFault> {
+        unreachable!()
+    }
+
+    fn lend_block<T>(
+        &self,
+        _: &mut Block,
+        _: impl FnOnce(u64) -> Result<T, SealedFault>,
+    ) -> Result<T, SealedFault> {
+        unreachable!()
+    }
+
+    fn list(&self, path: &str, _: &mut dyn FnMut(&Entry<'_>)) -> Result<bool, Fault> {
         self.works()?;
         self.listed.replace(path.to_string());
-        self.pages.set(self.pages.get().checked_add(1).unwrap());
-        if let Some(named) = self.endless {
-            if named {
-                each(&Entry::default().with_name(Text("again")));
-            }
-            return Ok(true);
-        }
-        if !self.holds(path) {
-            return Err(Fault::Failed(Refusal::NotFound));
-        }
-        let kept = self.kept.borrow();
-        let inside =
-            |name: &'_ String| name.strip_prefix(path)?.strip_prefix('/').map(String::from);
-        let names: Vec<_> = kept.keys().filter_map(inside).collect();
-        for name in names.iter().take(PAGE) {
-            each(&Entry::default().with_name(Text(name)));
-        }
-        Ok(names.len() > PAGE)
+        Ok(false)
     }
 
     fn wait<'b>(&self, buffer: &'b mut [u8; MAX_MESSAGE]) -> Result<Message<'b>, Error> {
@@ -175,34 +167,6 @@ fn a_directory_is_made_and_a_file_removed_once_or_twice() {
         assert_eq!(Homes::remove(&storage, "/file"), Ok(()));
         assert!(!storage.0.holds("/file"));
     }
-    storage.write("/file", b"data").unwrap();
-    assert_eq!(storage.erase("/file"), Ok(()));
-    assert_eq!(storage.erase("/file"), Err("not found"));
-}
-
-#[test]
-fn emptying_a_directory_removes_what_every_page_lists() {
-    let storage = storage();
-    assert_eq!(storage.empty("/ana"), Ok(()));
-    storage.directory("/ana").unwrap();
-    for name in ["/ana/1", "/ana/2", "/ana/3", "/ana/4", "/ana/5", "/anabel"] {
-        storage.write(name, b"data").unwrap();
-    }
-    assert_eq!(storage.empty("/ana"), Ok(()));
-    let kept = storage.0.kept.borrow();
-    assert!(kept.keys().eq(["/ana", "/anabel"]));
-}
-
-#[test]
-fn a_listing_that_never_ends_is_left() {
-    for (named, pages) in [(false, 1), (true, MAX_PAGES)] {
-        let storage = Storage(Service {
-            endless: Some(named),
-            ..Service::default()
-        });
-        assert_eq!(storage.empty("/ana"), Err("storage"));
-        assert_eq!(storage.0.pages.get(), pages);
-    }
 }
 
 #[test]
@@ -221,8 +185,6 @@ fn each_fault_has_its_reason_in_every_call() {
         assert_eq!(storage.write("/file", b"data"), Err(reason));
         assert_eq!(storage.directory("/ana"), Err(reason));
         assert_eq!(Homes::remove(&storage, "/file"), Err(reason));
-        assert_eq!(storage.erase("/file"), Err(reason));
-        assert_eq!(storage.empty("/ana"), Err(reason));
     }
 }
 

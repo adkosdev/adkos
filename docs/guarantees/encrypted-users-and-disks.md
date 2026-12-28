@@ -50,7 +50,7 @@ Part of the [guarantees](../guarantees.md).
   `user/src/volume_desk/tests.rs::a_reseal_revokes_every_older_copy_of_the_header`,
   `user/src/tpm_chip/tests.rs::every_story_ends_as_it_did_on_a_tpm`.
 - Each file has its own key, and a changed or moved file fails to open:
-  `libs/vault/src/tests.rs::files_have_their_own_key_and_detect_tampering_or_renaming`.
+  `libs/vault/src/home/tests.rs::a_changed_file_or_another_in_its_place_opens_nothing`.
 - A password can change, and the old one stops opening the account:
   `scenario keeps_users_encrypted_with_a_tpm`.
 - A server's generated secret opens its disk but does not prove the owner:

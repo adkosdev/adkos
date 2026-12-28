@@ -24,9 +24,10 @@ use std::path::Path;
 
 use adkos_bytes::le;
 use adkos_crypto::Secret;
+use adkos_fs::v7::extents::Owner as FileOwner;
 use adkos_fs::v7::files::{Files, ROOT};
 use adkos_fs::v7::groups::MIN_BLOCKS;
-use adkos_fs::v7::inode::Kind as FileKind;
+use adkos_fs::v7::inode::{FILE_KEY, Inode, Kind as FileKind};
 use adkos_fs::v7::volume::{Device, Error, New, Volume};
 use adkos_fs::v7::{BLOCK, Block};
 use adkos_vault::account::manage::{self, Accounts, Owner};
@@ -37,9 +38,9 @@ use adkos_vault::header::{
     COST_FLOOR, Factor, Header, Kind, NO_ACCOUNT, NewSlot, Password, ReleaseSeen, SLOT_RANDOM,
     Sealed, State, Suite, TpmProfile, hint, phrase_secret, read,
 };
-use adkos_vault::items::{load, store};
+use adkos_vault::home::{self, Home, Keyed};
 use adkos_vault::keyring::Keyring;
-use adkos_vault::{AFTER_FIRST_UNLOCK, COST, Key, UNLOCKED};
+use adkos_vault::{COST, Key};
 
 /// Bytes that are all different, from `first` on, so that none takes the place
 /// of another unnoticed.
@@ -84,9 +85,9 @@ const RECOVERY_CODE: &str = "4142-4344-4546-4748-494a-4b4c-4d4e-4f50-5152-5354";
 const ONE_USE_CODE: &str = "9596-9798-999a-9b9c-9d9e-9fa0-a1a2-a3a4-a5a6-a7a8";
 const ROOT_OF_ACCOUNTS: &str = "/users";
 /// What each class of items holds.
-const ITEMS: &[(&str, u8, &[u8])] = &[
-    ("locked", UNLOCKED, b"while she is in"),
-    ("kept", AFTER_FIRST_UNLOCK, b"until it is turned off"),
+const ITEMS: &[(&str, Class, &[u8])] = &[
+    ("locked", Class::Unlocked, b"while she is in"),
+    ("kept", Class::AfterFirstUnlock, b"until it is turned off"),
 ];
 
 #[derive(Default)]
@@ -220,6 +221,82 @@ impl manage::Homes for Homes<'_> {
     }
 }
 
+impl home::Store for Homes<'_> {
+    fn open(&self, path: &str) -> Result<Keyed, Failure> {
+        let found = self.0.borrow_mut().lookup(path);
+        let (file, inode) = found.map_err(|_| NOT_FOUND)?;
+        Ok((file, inode.key))
+    }
+
+    fn next(&self) -> Result<FileOwner, Failure> {
+        Ok(self.0.borrow_mut().next_owner().unwrap())
+    }
+
+    fn make(&self, path: &str, file: FileOwner, key: &[u8; FILE_KEY]) -> Result<(), Failure> {
+        let mut files = self.0.borrow_mut();
+        let (parent, name) = path.rsplit_once('/').unwrap();
+        let (parent, _) = files.lookup(parent).unwrap();
+        let place = (parent, name.as_bytes());
+        let made = files.create_with_key(place, FileKind::Directory, (file, *key), 5);
+        made.unwrap();
+        Ok(())
+    }
+
+    fn find(&self, directory: FileOwner, name: &[u8]) -> Result<(Keyed, u64), Failure> {
+        let found = self.0.borrow_mut().lookup_in(directory, name);
+        let (file, inode) = found.map_err(|_| NOT_FOUND)?;
+        Ok(((file, inode.key), inode.size))
+    }
+
+    fn create(
+        &self,
+        place: (FileOwner, &[u8]),
+        file: FileOwner,
+        key: &[u8; FILE_KEY],
+    ) -> Result<(), Failure> {
+        let mut files = self.0.borrow_mut();
+        let made = files.create_with_key(place, FileKind::File, (file, *key), 5);
+        made.unwrap();
+        Ok(())
+    }
+
+    fn read(&self, file: FileOwner, block: &mut Block) -> Result<bool, Failure> {
+        let read = self.0.borrow_mut().read_encrypted(file, 0, 1).unwrap();
+        let first = read.into_iter().next().flatten();
+        Ok(first.map(|first| *block = first).is_some())
+    }
+
+    fn write(&self, file: FileOwner, block: &Block, size: u64) -> Result<(), Failure> {
+        let mut files = self.0.borrow_mut();
+        files.write_encrypted(file, 0, &[*block], size, 5).unwrap();
+        Ok(())
+    }
+
+    fn remove(&self, directory: FileOwner, name: &[u8]) -> Result<(), Failure> {
+        let removed = self.0.borrow_mut().remove_in(directory, name, 5);
+        assert_eq!(removed, Err(Error::NotFound));
+        Err(NOT_FOUND)
+    }
+
+    fn rename(&self, directory: FileOwner, name: &[u8], new: &[u8]) -> Result<(), Failure> {
+        let mut files = self.0.borrow_mut();
+        let renamed = files.rename_in((directory, name), (directory, new), 5);
+        renamed.unwrap();
+        Ok(())
+    }
+}
+
+/// What `keys` open of the account `ana`.
+fn ana<'a, 'd>(store: &'a Homes<'d>, keys: &'a Keyring) -> Home<'a, Homes<'d>> {
+    Home {
+        store,
+        suite: Suite::AesXts,
+        volume: VOLUME,
+        name: "ana",
+        keys,
+    }
+}
+
 /// Makes the account `ana`, with an item of each class, and `eva`, who has not
 /// come yet; answers the recovery code and the one-use code.
 fn add_accounts(homes: &Homes<'_>) -> [String; 2] {
@@ -245,9 +322,18 @@ fn add_accounts(homes: &Homes<'_>) -> [String; 2] {
     let pending = accounts.create_pending("eva", &MACHINE).unwrap();
     let mut keys = Keyring::default();
     keys.unlock("ana", &key).unwrap();
+    let mut next = 0_u8;
+    let mut random = |bytes: &mut [u8]| {
+        for byte in bytes {
+            next = next.wrapping_add(3);
+            *byte = next;
+        }
+        Ok(())
+    };
     for (item, class, text) in ITEMS.iter().copied() {
-        let random = || Ok(Secret::new(counting(class + 30)));
-        store(homes, &keys, ("ana", item), (text, class), random).unwrap();
+        ana(homes, &keys)
+            .save(item, (text, class), &mut random)
+            .unwrap();
     }
     [recovery, pending].map(|code| code.expose().clone())
 }
@@ -274,7 +360,7 @@ fn check_accounts(homes: &Homes<'_>) {
     let mut keys = Keyring::default();
     keys.unlock("ana", &key).unwrap();
     for (item, class, text) in ITEMS.iter().copied() {
-        let (read_class, read) = load(homes, &keys, ("ana", item)).unwrap();
+        let (read_class, read) = ana(homes, &keys).load(item).unwrap();
         assert_eq!((read_class, &read.expose()[..]), (class, text));
     }
 }
@@ -398,7 +484,7 @@ fn a_recorded_disk_opens_down_to_the_file_of_an_account() {
     assert_eq!(files.read(clear, 0, &mut text), Ok(7));
     assert_eq!(&text, b"for all\0");
 
-    let open = |owner: adkos_fs::v7::extents::Owner, inode: adkos_fs::v7::inode::Inode, class| {
+    let open = |owner: FileOwner, inode: Inode, class| {
         assert_eq!(class_of(&inode.key), Ok(Some(class)));
         let place = Place {
             suite: header.suite,
