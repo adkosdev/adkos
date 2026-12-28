@@ -1,5 +1,5 @@
 use adkos_abi::wait_set::{
-    CLOSED, EDGE, Event, LEVEL, MAX_EVENTS, READABLE, Registration, WRITABLE,
+    CLOSED, EDGE, Event, LEVEL, MAX_EVENTS, MAX_WATCHES, READABLE, Registration, WRITABLE,
 };
 
 use super::*;
@@ -8,16 +8,16 @@ const EVENTS_AT: u64 = 0x8000;
 const NEXT_EVENT: u64 = Event::WORDS as u64 * 8;
 
 /// Where event `index` of a call is written.
-const fn event_address(index: u64) -> u64 {
+pub(super) const fn event_address(index: u64) -> u64 {
     index.saturating_mul(NEXT_EVENT).saturating_add(EVENTS_AT)
 }
 
 const BOTH: u64 = READABLE | WRITABLE;
 
 /// Process `B`'s wait set beside the rest of the system.
-struct Waiting {
-    system: System,
-    user: User,
+pub(super) struct Waiting {
+    pub(super) system: System,
+    pub(super) user: User,
     set: u64,
     /// The handle of the program [`child`] started.
     child: u64,
@@ -25,7 +25,7 @@ struct Waiting {
 
 impl Waiting {
     /// `A` holds one end of a channel as handle 1 and `B` the other as 0.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (system, user) = connected();
         let mut new = Self {
             system,
@@ -37,17 +37,17 @@ impl Waiting {
         new
     }
 
-    fn call(&mut self, id: u32, number: u64, arguments: [u64; 4]) -> u64 {
+    pub(super) fn call(&mut self, id: u32, number: u64, arguments: [u64; 4]) -> u64 {
         let result = call(&mut self.system, &mut self.user, id, number, arguments);
         assert!(self.system.wait_sets_agree(), "after call {number}");
         result
     }
 
-    fn b(&mut self, number: u64, arguments: [u64; 4]) -> u64 {
+    pub(super) fn b(&mut self, number: u64, arguments: [u64; 4]) -> u64 {
         self.call(B, number, arguments)
     }
 
-    fn register(&mut self, handle: u64, key: u64, signals: u64, mode: u64) -> u64 {
+    pub(super) fn register(&mut self, handle: u64, key: u64, signals: u64, mode: u64) -> u64 {
         let asked = Registration {
             handle,
             key,
@@ -58,11 +58,11 @@ impl Waiting {
         self.b(call::REGISTER, [self.set, 0x7000, 0, 0])
     }
 
-    fn unregister(&mut self, number: u64) -> u64 {
+    pub(super) fn unregister(&mut self, number: u64) -> u64 {
         self.b(call::UNREGISTER, [self.set, number, 0, 0])
     }
 
-    fn enter(&mut self, room: u64, deadline: u64) -> Outcome {
+    pub(super) fn enter(&mut self, room: u64, deadline: u64) -> Outcome {
         let arguments = [self.set, EVENTS_AT, room, deadline];
         let outcome = self.system.run(B, &mut self.user, call::COLLECT, arguments);
         assert!(self.system.wait_sets_agree());
@@ -104,7 +104,7 @@ impl Waiting {
     }
 
     /// Another channel, whose ends `A` and `B` hold.
-    fn channel(&mut self) -> (u64, u64) {
+    pub(super) fn channel(&mut self) -> (u64, u64) {
         let [a, b] = self.system.channel();
         let rights = Rights::READ.with(Rights::WRITE).with(Rights::TRANSFER);
         let ends = (
@@ -469,9 +469,12 @@ fn collecting_needs_room_and_no_unknown_option() {
 #[test]
 fn a_registration_takes_a_handle_of_the_quota_and_a_set_gives_all_back() {
     let mut waiting = Waiting::new();
+    let ends: Vec<u64> = (0..8).map(|_| waiting.channel().1).collect();
+    let quota = &waiting.system.processes[B].handles;
+    quota.with(|handles| assert!(handles.lend(handles.spare() - 8)));
     let before = waiting.spare();
-    for _ in 0..before {
-        assert!(Error::decode(waiting.register(0, 1, READABLE, EDGE)).is_ok());
+    for &end in &ends {
+        assert!(Error::decode(waiting.register(end, 1, READABLE, EDGE)).is_ok());
     }
     assert_eq!(
         waiting.register(0, 1, READABLE, EDGE),
@@ -726,14 +729,36 @@ fn room_for_a_former_holder_is_no_signal_for_the_next() {
 }
 
 #[test]
+fn a_source_is_watched_by_few_registrations_of_each_process() {
+    let mut waiting = Waiting::new();
+    let first = waiting.set;
+    let watched: Vec<u64> = (0..MAX_WATCHES)
+        .map(|_| {
+            waiting.set = waiting.b(call::WAIT_SET, [0; 4]);
+            waiting.register(0, 1, READABLE, EDGE)
+        })
+        .collect();
+    assert_eq!(watched, [1; MAX_WATCHES]);
+    let spare = waiting.spare();
+    let last = core::mem::replace(&mut waiting.set, first);
+    assert_eq!(
+        waiting.register(0, 1, READABLE, EDGE),
+        Error::NoMemory.code()
+    );
+    assert_eq!(waiting.spare(), spare);
+    waiting.b(call::CLOSE, [last, 0, 0, 0]);
+    assert_eq!(waiting.register(0, 1, READABLE, EDGE), 1);
+}
+
+#[test]
 fn ended_registrations_leave_nothing_behind() {
     let mut waiting = Waiting::new();
-    let numbers: Vec<u64> = (0..200)
+    let numbers: Vec<u64> = (0..MAX_WATCHES)
         .map(|_| waiting.register(0, 1, BOTH, LEVEL))
         .collect();
     waiting.system.processes.get_mut(B).unwrap().messages = 0;
     assert_eq!(waiting.collect(64), []);
-    assert_eq!(waiting.system.processes[B].starved.len(), 200);
+    assert_eq!(waiting.system.processes[B].starved.len(), MAX_WATCHES);
     for number in numbers {
         assert_eq!(waiting.unregister(number), 0);
     }
@@ -816,4 +841,81 @@ fn a_process_that_collects_is_awake_when_its_mapping_expires() {
     waiting.b(call::MAP, [brief, 0, 0x6000, 0]);
     assert_eq!(waiting.enter(4, FOREVER), Outcome::Block(500));
     assert_eq!(waiting.enter(4, 400), Outcome::Block(400));
+}
+
+#[test]
+fn a_pressure_that_comes_back_after_a_restart_is_reported() {
+    for (mode, looks) in [(LEVEL, true), (EDGE, false)] {
+        let mut waiting = Waiting::new();
+        let process = waiting.system.processes.get_mut(A).unwrap();
+        (process.budget, process.table_budget) = (100, 100);
+        let serial = process.serial;
+        let pressure = Object::Pressure { id: A, serial };
+        let handle = waiting.system.grant(B, pressure, Rights::READ).unwrap();
+        waiting.register(handle, 1, READABLE, mode);
+        waiting.system.supervise(A, None, 1);
+        waiting.system.admit(A, 80, 0);
+        assert_eq!(waiting.collect(4), [(1, READABLE)]);
+        assert!(waiting.system.restart(A, true).is_some());
+        if looks {
+            assert_eq!(waiting.collect(4), []);
+        }
+        blocks(&mut waiting);
+        waiting.system.admit(A, 80, 0);
+        assert_eq!(waiting.system.wakes(), [B], "mode {mode}");
+    }
+}
+
+#[test]
+fn a_childs_end_that_leaves_the_pressure_as_it_was_reports_nothing() {
+    let mut waiting = Waiting::new();
+    let process = waiting.system.processes.get_mut(B).unwrap();
+    (process.budget, process.table_budget) = (110, 1 << 20);
+    let (child, _) = child(&mut waiting);
+    let memory = waiting.call(child, call::SHARE, [90, 0, 0, 0]);
+    let sent = waiting.call(child, call::SEND, [0, 0x2000, 1, memory]);
+    assert_eq!(sent, 1);
+    let own = waiting.b(call::PRESSURE, [NO_HANDLE, 0, 0, 0]);
+    waiting.register(own, 1, READABLE, EDGE);
+    assert_eq!(waiting.collect(4), [(1, READABLE)]);
+    waiting.system.finish(child, crate::UserRun::default());
+    assert_eq!(waiting.system.processes[B].used, 90);
+    assert_eq!(waiting.collect(4), []);
+}
+
+#[test]
+fn a_pressure_that_stays_at_its_level_is_not_reported_again() {
+    let mut waiting = Waiting::new();
+    let (child, level) = child(&mut waiting);
+    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    waiting.register(level, 2, READABLE, EDGE);
+    assert_eq!(waiting.collect(4), [(2, READABLE)]);
+    waiting.call(child, call::ALLOCATE, [1, 0, 0, 0]);
+    assert_eq!(waiting.collect(4), []);
+}
+
+#[test]
+fn an_interrupt_is_told_to_those_that_watch_its_line() {
+    let mut waiting = Waiting::new();
+    for number in [5, 6] {
+        let line = Object::Interrupt { number };
+        let handle = waiting.system.grant(B, line, Rights::READ).unwrap();
+        waiting.register(handle, number.into(), READABLE, EDGE);
+    }
+    waiting.user.interrupts = vec![5];
+    assert_eq!(waiting.collect(4), [(5, READABLE)]);
+}
+
+#[test]
+fn a_pressure_there_before_the_first_look_is_reported_once() {
+    let mut waiting = Waiting::new();
+    let process = waiting.system.processes.get_mut(A).unwrap();
+    (process.budget, process.table_budget) = (0, 100);
+    let serial = process.serial;
+    let pressure = Object::Pressure { id: A, serial };
+    let handle = waiting.system.grant(B, pressure, Rights::READ).unwrap();
+    waiting.register(handle, 1, READABLE, EDGE);
+    assert_eq!(waiting.collect(4), [(1, READABLE)]);
+    waiting.system.admit(A, 0, 0);
+    assert_eq!(waiting.collect(4), []);
 }

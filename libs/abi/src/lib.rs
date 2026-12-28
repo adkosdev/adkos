@@ -113,7 +113,8 @@ pub mod call {
     /// [`super::wait_set::Registration`] at the second asks for, and returns
     /// a number that names it, never zero and never given again by that set.
     /// A source that is ready already is reported at once. Each registration
-    /// takes one handle of the caller's quota, and ends, without an event,
+    /// takes one handle of the caller's quota, of which at most
+    /// [`super::wait_set::MAX_WATCHES`] watch one source, and ends, without an event,
     /// with its handle or when `NARROW` takes away a right it needs.
     pub const REGISTER: u64 = 40;
     /// Ends the registration of the second argument, and drops what it had
@@ -521,13 +522,20 @@ pub mod wait_set {
     /// The most events one call writes; more stay for the next.
     pub const MAX_EVENTS: usize = 64;
 
+    /// The most registrations of one process that watch one source, in all
+    /// its sets: whoever signals the source pays for each. An interrupt,
+    /// which each set looks at itself, has no such limit.
+    pub const MAX_WATCHES: usize = 8;
+
     /// Reports a signal once each time it comes, until it comes again: at
-    /// each message, each time room comes back after a `SEND` was refused,
-    /// each time a pressure level is reached. Several that come before a
-    /// `COLLECT` are one event, and one that no longer holds then is none.
+    /// each message, each time a full channel has room again, whether or not
+    /// a `SEND` was refused, and each time the pressure rises above the
+    /// level its process last read. Several that come before a `COLLECT` are
+    /// one event, and one that no longer holds then is none.
     pub const EDGE: u64 = 0;
     /// Reports a signal at every call for as long as it lasts. An interrupt
-    /// is over once it is reported.
+    /// is over once it is reported, and is taken by the first set of a
+    /// process that collects it.
     pub const LEVEL: u64 = 1;
 
     /// What to watch, passed by pointer as [`super::MAX_OPTIONS`] says, with

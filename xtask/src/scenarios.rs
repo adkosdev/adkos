@@ -2886,9 +2886,9 @@ const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
-/// (167, 137 and 179 MiB). `users` keeps up to three quarters of the memory
+/// (170, 137 and 179 MiB). `users` keeps up to three quarters of the memory
 /// the services share, and stretching a disk password takes 64 MiB of it.
-const LEAST_MEMORY_MIB: [u32; 3] = [168, 138, 180];
+const LEAST_MEMORY_MIB: [u32; 3] = [171, 138, 180];
 /// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
 const LEAST_MEMORY_HEADROOM_MIB: u32 = 1;
 /// Sizes around the one, about 98 MiB, where the shares of a KASAN build,

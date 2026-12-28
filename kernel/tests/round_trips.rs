@@ -2,8 +2,9 @@
 //! sender holds slots for the messages it has in flight: a message travels
 //! in a slot of its sender's, which goes back to the sender when it is
 //! received. A program's launch arguments may hold a secret, so no block
-//! the kernel frees may still hold them. These tests watch the heap during
-//! whole system calls.
+//! the kernel frees may still hold them. Wait sets take no more of the heap
+//! than the quota that holds them sets aside. These tests watch the heap
+//! during whole system calls.
 
 use std::alloc::{GlobalAlloc, Layout, System as Heap};
 use std::cell::Cell;
@@ -13,10 +14,11 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use adkos_abi::process::Launch;
 use adkos_abi::rights;
+use adkos_abi::wait_set::Registration;
 use adkos_kernel::lock::{Lock, Locks};
 use adkos_kernel::process::{
     CONFIG_BYTES, CallQueue, Error, GrantedPort, Image, NO_HANDLE, Object, Outcome, Pci, Quota,
-    Rights, Stats, System, UserAccess, call, queue,
+    Rights, Stats, System, UserAccess, call, kernel_pages, queue,
 };
 
 std::thread_local! {
@@ -25,7 +27,16 @@ std::thread_local! {
     /// Byte buffers this thread freed with [`SECRET`] in them while looking,
     /// or `None`.
     static LEAKS: Cell<Option<u64>> = const { Cell::new(None) };
+    /// The blocks of each size of the kernel heap this thread holds and the
+    /// most it held at once while measuring, or `None`.
+    static BLOCKS: Cell<Option<[Blocks; 32]>> = const { Cell::new(None) };
     static HELD: Cell<u8> = const { Cell::new(0) };
+}
+
+#[derive(Clone, Copy, Default)]
+struct Blocks {
+    held: u64,
+    most: u64,
 }
 
 const SECRET: &[u8] = b"CANARY-7f3a1c";
@@ -39,6 +50,28 @@ fn count() {
     let next = |count: Option<u64>| count.map(|count| count.wrapping_add(1));
     ALLOCATIONS
         .try_with(|count| count.set(next(count.get())))
+        .unwrap_or_default();
+}
+
+/// Notes that a block of `layout` was taken, or given back. The kernel heap
+/// rounds blocks up to a power of two, and a page split for one size stays
+/// with it.
+fn hold(layout: Layout, taken: bool) {
+    let size = layout.size().max(layout.align()).max(16);
+    BLOCKS
+        .try_with(|blocks| {
+            let Some(mut sizes) = blocks.get() else {
+                return;
+            };
+            let of = &mut sizes[size.next_power_of_two().trailing_zeros() as usize];
+            of.held = if taken {
+                of.held.saturating_add(1)
+            } else {
+                of.held.saturating_sub(1)
+            };
+            of.most = of.most.max(of.held);
+            blocks.set(Some(sizes));
+        })
         .unwrap_or_default();
 }
 
@@ -60,11 +93,13 @@ fn look(buffer: &[u8]) {
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count();
+        hold(layout, true);
         // SAFETY: the caller's layout goes on to the host heap as it came.
         unsafe { Heap.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        hold(layout, false);
         if layout.align() == 1 {
             // SAFETY: `block` has `layout`'s size, was zeroed when allocated and, with an alignment of 1, has held only bytes.
             look(unsafe { std::slice::from_raw_parts(block, layout.size()) });
@@ -141,6 +176,15 @@ const BODY: u64 = MEMORY_AT + PAGE as u64;
 const RECEIVED: u64 = MEMORY_AT + 2 * PAGE as u64;
 const SIZE: usize = 3 * PAGE;
 const LEN: u64 = 64;
+
+/// The bytes of the kernel heap that `work` makes it keep.
+fn heap_bytes(work: impl FnOnce()) -> u64 {
+    BLOCKS.with(|blocks| blocks.set(Some([Blocks::default(); 32])));
+    work();
+    let sizes = BLOCKS.with(|blocks| blocks.replace(None));
+    let bytes = |(size, blocks): (u32, Blocks)| blocks.most << size;
+    (0..).zip(sizes.unwrap_or_default()).map(bytes).sum()
+}
 
 /// User memory of three pages, read and written in place so that it
 /// allocates nothing itself. Both processes share it; each submits its
@@ -403,4 +447,67 @@ fn launch_arguments_leave_no_copy_in_freed_memory() {
         drop(system);
     });
     assert_eq!(left, 0);
+}
+
+#[test]
+fn wait_sets_take_no_more_of_the_heap_than_their_handles_set_aside() {
+    let handles = if cfg!(miri) { 128 } else { 1024 };
+    let quota = Quota {
+        pages: 0,
+        handles,
+        messages: 0,
+        programs: 0,
+    };
+    let aside = kernel_pages(quota) * PAGE as u64;
+    for (sources, sets) in [
+        (0, 1),
+        (1, 1),
+        (1, 2),
+        (1, 8),
+        (2, 1),
+        (6, 1),
+        (40, 1),
+        (3, 8),
+    ] {
+        let taken = heap_bytes(|| {
+            let mut system = System::<Host>::new();
+            let mut memory = Memory(vec![0; SIZE], CallQueue::default());
+            assert!(system.create(SERVER, quota));
+            let placed = memory.enter(&mut system, SERVER, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+            assert_eq!(placed, Outcome::Return(0));
+            for _ in 0..handles / (sources + sets + sources * sets) {
+                watch(&mut system, &mut memory, (sources, sets));
+            }
+        });
+        assert!(
+            taken <= aside,
+            "{sets} sets of {sources} took {taken} bytes, {aside} are set aside"
+        );
+    }
+}
+
+/// `SERVER` watches the ends of `sources` new channels in each of `sets` new
+/// sets.
+fn watch(system: &mut System<Host>, memory: &mut Memory, (sources, sets): (u64, u64)) {
+    let ends: Vec<u64> = (0..sources)
+        .map(|_| {
+            let [end, _] = system.channel();
+            system.grant(SERVER, end, Rights::ALL).unwrap()
+        })
+        .collect();
+    for _ in 0..sets {
+        let set = memory.call(system, SERVER, call::WAIT_SET, [0; 4]);
+        for &handle in &ends {
+            let asked = Registration {
+                handle,
+                key: 0,
+                signals: 3,
+                mode: 0,
+            };
+            let words = asked.words().map(u64::to_le_bytes);
+            assert!(memory.write(BODY, words.as_flattened()));
+            let number = memory.call(system, SERVER, call::REGISTER, [set, BODY, 0, 0]);
+            assert!(Error::decode(number).is_ok());
+        }
+    }
 }

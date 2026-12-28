@@ -525,6 +525,9 @@ struct Process<L: Locks> {
     starved: BTreeSet<Watcher>,
     /// The registrations in wait sets that watch its memory pressure.
     watchers: BTreeSet<Watcher>,
+    /// Its memory pressure when last looked at, so that those hear of a
+    /// level once each time it is reached.
+    level: u64,
     quiet: Quiet,
 }
 
@@ -717,6 +720,7 @@ impl<L: Locks> System<L> {
                 registered: BTreeSet::new(),
                 starved: BTreeSet::new(),
                 watchers: BTreeSet::new(),
+                level: pressure::NONE,
                 quiet: Quiet::new(),
             },
         );
@@ -838,6 +842,7 @@ impl<L: Locks> System<L> {
         for set in sets {
             self.release(set);
         }
+        self.pressure_changed(id);
         Some((attempt, attempts))
     }
 
@@ -939,20 +944,12 @@ impl<L: Locks> System<L> {
             self.release(Object::Process { id: launched.exit });
             let kept = self.hand_over(id, launched.parent);
             let lent = Quota {
+                pages: launched.lent.pages.saturating_sub(kept.pages),
                 messages: launched.lent.messages.saturating_sub(kept.messages),
                 ..launched.lent
             };
-            self.repay(launched.parent, lent);
             self.repay_tables(launched.parent, launched.tables);
-            if let Some(parent) = self
-                .processes
-                .get_mut(launched.parent.0)
-                .filter(|parent| parent.serial == launched.parent.1)
-            {
-                parent.used = parent.used.saturating_add(kept.pages);
-                parent.lent = parent.lent.saturating_add(kept.pages);
-            }
-            self.pressure_changed(launched.parent.0);
+            self.repay(launched.parent, lent);
         }
         self.doomed.remove(&id);
         let serial = self.processes.get(id).map(|process| process.serial);

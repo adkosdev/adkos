@@ -10,6 +10,7 @@
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -17,32 +18,29 @@ use crate::lock::Locks;
 
 use super::launch::read_options;
 use super::{
-    CHANNEL_DEPTH, Call, Error, Object, Owner, Rights, System, UserAccess, peer, pressure, store,
-    wait_set,
+    CHANNEL_DEPTH, Call, Error, Object, Owner, Rights, System, UserAccess, peer, store, wait_set,
 };
-use wait_set::{CLOSED, Event, LEVEL, MAX_EVENTS, READABLE, Registration, WRITABLE};
+use wait_set::{CLOSED, Event, LEVEL, MAX_EVENTS, MAX_WATCHES, READABLE, Registration, WRITABLE};
 
 /// A registration as its source and its process list it: the wait set and
 /// its number there.
 pub(super) type Watcher = (usize, u64);
 
 #[derive(Debug)]
-pub(super) struct Watch {
+struct Watch {
     object: Object,
     asked: Registration,
     /// The signals to report that came since the last report.
     pending: u64,
     /// Its turn among those of its set with something to report.
     turn: Option<u64>,
-    /// The memory pressure as last seen here, so that a level is signalled
-    /// once each time it is reached.
-    told: u64,
 }
 
 #[derive(Debug)]
 pub(super) struct WaitSet {
     owner: Owner,
-    watches: BTreeMap<u64, Watch>,
+    /// Boxed, because a tree takes room for eleven even to hold one.
+    watches: BTreeMap<u64, Box<Watch>>,
     /// The registrations with something to report, by turn.
     ready: BTreeMap<u64, u64>,
     /// The interrupts watched and by whom, which the kernel looks at when
@@ -71,7 +69,7 @@ impl WaitSet {
         if let Object::Interrupt { number: line } = watch.object {
             self.interrupts.insert((line, number));
         }
-        self.watches.insert(number, watch);
+        self.watches.insert(number, Box::new(watch));
         number
     }
 
@@ -84,7 +82,7 @@ impl WaitSet {
         if let Some(turn) = watch.turn {
             self.ready.remove(&turn);
         }
-        Some(watch)
+        Some(*watch)
     }
 
     /// Notes `signals` for registration `number`, and tells whether it has
@@ -130,20 +128,21 @@ impl<L: Locks> System<L> {
         if asked.signals & WRITABLE != 0 && !matches!(object, Object::Channel { .. }) {
             return Err(Error::WrongObject);
         }
+        if self.watches_of(call.id, object) >= MAX_WATCHES {
+            return Err(Error::NoMemory);
+        }
         let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         if !process.handles.with(|handles| handles.lend(1)) {
             return Err(Error::NoMemory);
         }
-        let told = match object {
-            Object::Pressure { id, serial } => self.level((id, serial)),
-            _ => None,
-        };
+        if let Object::Pressure { id, .. } = object {
+            self.pressure_changed(id);
+        }
         let watch = Watch {
             object,
             asked,
             pending: 0,
             turn: None,
-            told: told.unwrap_or(pressure::NONE),
         };
         let number = self.set(id).ok_or(Error::BadHandle)?.add(watch);
         self.with_watchers(object, |watchers| watchers.insert((id, number)));
@@ -154,6 +153,16 @@ impl<L: Locks> System<L> {
         self.mark((id, number), now);
         self.starve(call.id, (id, number), asked.signals);
         Ok(number)
+    }
+
+    /// How many registrations of process `owner` watch `object`. An
+    /// interrupt has no list of them, since nobody else pays for them.
+    fn watches_of(&mut self, owner: u32, object: Object) -> usize {
+        let listed = self.with_watchers(object, |watchers| watchers.clone());
+        listed.map_or(0, |watchers| {
+            let owned = |&(id, _): &Watcher| self.set(id).is_some_and(|set| set.owner.0 == owner);
+            watchers.iter().map(owned).filter(|&owned| owned).count()
+        })
     }
 
     pub(super) fn unregister_source(
@@ -274,7 +283,7 @@ impl<L: Locks> System<L> {
 
     /// The signals that hold for `object` now, as process `owner` sees it.
     /// An interrupt has none: looking at one takes it.
-    fn signals(&self, owner: u32, object: Object) -> u64 {
+    pub(super) fn signals(&self, owner: u32, object: Object) -> u64 {
         let when = |holds, signal| if holds { signal } else { 0 };
         match object {
             Object::Channel { id, end } => {
@@ -394,29 +403,24 @@ impl<L: Locks> System<L> {
         }
     }
 
-    /// Signals the registrations that watch the memory pressure of process
-    /// `id`, whose use or budget changed, if it reached a level higher than
-    /// the last one seen here and the one their process last read.
+    /// Notes the memory pressure of process `id`, whose use or budget may
+    /// have changed, and if it is higher than before signals it to those
+    /// that watch it and last read a lower one.
     pub(super) fn pressure_changed(&mut self, id: u32) {
-        let Some(process) = self
-            .processes
-            .get_mut(id)
-            .filter(|process| !process.watchers.is_empty())
-        else {
+        let Some(serial) = self.processes.get(id).map(|process| process.serial) else {
             return;
         };
-        let target = (id, process.serial);
-        let watchers = process.watchers.clone();
-        let Some(level) = self.level(target) else {
+        let target = (id, serial);
+        let level = self.level(target).unwrap_or_default();
+        let Some(process) = self.processes.get_mut(id) else {
             return;
         };
-        for watcher in watchers {
+        if level <= core::mem::replace(&mut process.level, level) {
+            return;
+        }
+        for watcher in process.watchers.clone() {
             let owner = self.set(watcher.0).map(|set| set.owner.0);
-            let Some(watch) = self.registration(watcher) else {
-                continue;
-            };
-            let rose = level > core::mem::replace(&mut watch.told, level);
-            if rose && owner.is_some_and(|owner| self.raised(owner, target)) {
+            if owner.is_some_and(|owner| self.raised(owner, target)) {
                 self.mark(watcher, READABLE);
             }
         }
@@ -512,7 +516,7 @@ impl<L: Locks> System<L> {
     }
 
     fn registration(&mut self, (id, number): Watcher) -> Option<&mut Watch> {
-        self.set(id)?.watches.get_mut(&number)
+        self.set(id)?.watches.get_mut(&number).map(Box::as_mut)
     }
 
     fn check_set(
