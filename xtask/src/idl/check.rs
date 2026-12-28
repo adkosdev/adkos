@@ -409,7 +409,7 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
 }
 
 /// The kinds of handle that are not a protocol.
-const KINDS: &[&str] = &["memory", "channel"];
+const KINDS: &[&str] = &["memory", "channel", "timeline"];
 
 /// Names every generated module already declares.
 const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "Endpoint"];

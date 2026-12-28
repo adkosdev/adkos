@@ -133,6 +133,7 @@ impl Writer<'_> {
             Type::Handle(Some(target)) => match target.as_str() {
                 "memory" => "wire::Handle<wire::kind::Memory>".to_owned(),
                 "channel" => "wire::Handle<wire::kind::Channel>".to_owned(),
+                "timeline" => "wire::Handle<wire::kind::Timeline>".to_owned(),
                 own if *own == self.protocol.name => "wire::Handle<Endpoint>".to_owned(),
                 other => format!("wire::Handle<crate::{other}::Endpoint>"),
             },

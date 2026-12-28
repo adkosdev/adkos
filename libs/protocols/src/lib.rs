@@ -16,6 +16,8 @@ pub mod device;
 pub mod device_firmware;
 pub mod device_health;
 pub mod device_power;
+pub mod display;
+pub mod display_frames;
 pub mod echo;
 pub mod file;
 pub mod firmware;

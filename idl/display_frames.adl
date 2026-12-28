@@ -1,0 +1,350 @@
+/// What some outputs of `display` show. The client places pictures on planes,
+/// which the device puts one over another on an output, so what fits on them
+/// is shown without drawing it again.
+///
+/// Everything shown changes by a commit: `set` adds changes to a list, and
+/// `commit` does all of them at once or none. A client learns what the device
+/// can do together by committing it as a test.
+///
+/// Nothing the client has not shown is ever on an output: it is black before
+/// the first commit, and again once the channel closes. A client does not
+/// trust the driver: it checks every answer.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol display_frames = 36 @since(0) {
+    const MAX_OUTPUTS = 64;
+    const MAX_MODES = 32;
+    const MAX_FORMATS = 128;
+    const MAX_STEPS = 16;
+    const MAX_LAYERS = 4;
+    const MAX_DAMAGE = 8;
+    const MATRIX = 12;
+    const MAX_LIGHT = 32;
+    const MAX_CHANGES = 16;
+
+    bits Signs : u16 {
+        /// The sync pulses go up instead of down.
+        horizontal = 0x1,
+        vertical = 0x2,
+        /// Odd and even lines by turns.
+        interlaced = 0x4,
+    }
+
+    /// A timing as in CTA-861 and VESA: each line has its pixels, a gap, the
+    /// sync pulse and another gap, and so does each picture in lines.
+    struct Mode {
+        /// Thousands of pixels each second, with the gaps.
+        kilohertz: u32;
+        width: u16;
+        sync_start: u16;
+        sync_end: u16;
+        across: u16;
+        height: u16;
+        pulse_start: u16;
+        pulse_end: u16;
+        down: u16;
+        signs: Signs;
+    }
+
+    bits Uses : u16 {
+        /// Can cover the whole output.
+        whole = 0x1,
+        /// Meant for the pointer: `shift` moves it without a commit.
+        pointer = 0x2,
+        /// Takes `tear`.
+        tears = 0x4,
+    }
+
+    struct Plane {
+        uses: Uses;
+        formats: u16;
+        pipelines: u8;
+        /// The device changes its colors in some way that nothing here turns
+        /// off.
+        alters: bool;
+    }
+
+    /// How a picture is laid out, with the numbers of `drm_fourcc.h`. The
+    /// modifier is opaque, and the bit for big-endian formats is refused.
+    struct Format {
+        fourcc: u32;
+        modifier: u64;
+    }
+
+    /// One of the memory areas that make a picture.
+    struct Layer {
+        region: u32;
+        /// Bytes between the starts of two rows.
+        stride: u32;
+        offset: u64;
+    }
+
+    struct Picture {
+        width: u32;
+        height: u32;
+        format: Format;
+        layers: vec<Layer, MAX_LAYERS>;
+    }
+
+    /// The colors of a picture or of a signal, with the numbers of ITU-T
+    /// H.273. 2 is unknown.
+    struct Color {
+        primaries: u8;
+        transfer: u8;
+        matrix: u8;
+        /// Whether values use the whole range.
+        full: bool;
+        /// Where the colors of a picture with fewer of them lie, or 0.
+        siting: u8;
+    }
+
+    struct Rectangle {
+        x: i32;
+        y: i32;
+        width: u32;
+        height: u32;
+    }
+
+    /// A curve by its name, from the value in the picture to light, or back.
+    enum Curve : u8 {
+        srgb = 0,
+        srgb_back = 1,
+        pq = 2,
+        pq_back = 3,
+        hlg = 4,
+        hlg_back = 5,
+        bt1886 = 6,
+        bt1886_back = 7,
+        gamma22 = 8,
+        gamma22_back = 9,
+    }
+
+    bits Curves : u32 {
+        srgb = 0x1,
+        srgb_back = 0x2,
+        pq = 0x4,
+        pq_back = 0x8,
+        hlg = 0x10,
+        hlg_back = 0x20,
+        bt1886 = 0x40,
+        bt1886_back = 0x80,
+        gamma22 = 0x100,
+        gamma22_back = 0x200,
+    }
+
+    enum Work : u8 {
+        /// One of `curves`.
+        curve = 0,
+        /// A curve given as `size` points, alike for each color or not.
+        points = 1,
+        /// Three rows of four: each color out is what a row times red, green,
+        /// blue and 1 adds up to.
+        matrix = 2,
+        /// A cube of `size` points on each side.
+        cube = 3,
+        scale = 4,
+    }
+
+    /// One step of a pipeline.
+    struct Step {
+        work: Work;
+        /// Whether `off` is allowed.
+        skips: bool;
+        size: u32;
+        curves: Curves;
+    }
+
+    /// `count` points in a row from `offset` of a region. Each is four `u32`,
+    /// red, green, blue and 0, where the highest value is 1. In a cube the
+    /// blue changes first and the red last. The memory is read before `set` is
+    /// answered.
+    struct Points {
+        region: u32;
+        offset: u64;
+        count: u32;
+    }
+
+    union Setting {
+        @1 off: bool;
+        @2 curve: Curve;
+        @3 points: Points;
+        /// With 32 bits after the point.
+        @4 matrix: vec<i64, MATRIX>;
+        @5 cube: Points;
+        /// With 32 bits after the point.
+        @6 scale: u64;
+    }
+
+    struct Adjustment {
+        step: u8;
+        setting: Setting;
+    }
+
+    /// A value of a timeline that `follow` named.
+    struct Point {
+        timeline: u32;
+        value: u64;
+    }
+
+    enum Filter : u8 {
+        /// Whichever the device prefers.
+        any = 0,
+        linear = 1,
+        nearest = 2,
+    }
+
+    enum Blend : u8 {
+        /// The colors are already multiplied by the alpha.
+        premultiplied = 0,
+        straight = 1,
+        /// The alpha of the picture is ignored.
+        opaque = 2,
+    }
+
+    enum Turn : u8 { none = 0, quarter = 1, half = 2, three_quarters = 3 }
+
+    enum Content : u8 { none = 0, graphics = 1, photo = 2, cinema = 3, game = 4 }
+
+    enum Encoding : u8 { rgb = 0, ycc444 = 1, ycc422 = 2, ycc420 = 3 }
+
+    /// The signal to a screen.
+    struct Signal {
+        encoding: Encoding;
+        depth: u8;
+        color: Color;
+        dither: bool;
+        content: Content;
+        /// What the screen is told of the light in the picture: the data of
+        /// an HDR metadata frame of CTA-861, or empty.
+        light: bytes<MAX_LIGHT>;
+    }
+
+    /// What a commit changes in one output or plane. More will be added, and
+    /// one that the device does not know is `unsupported`.
+    union Property {
+        /// For an output: its timing.
+        @1 mode: Mode;
+        /// For an output: whether it shows anything. Off, it keeps the rest.
+        @2 on: bool;
+        @3 signal: Signal;
+        /// For an output: whether the screen waits for the next picture, within
+        /// the rates that `display` tells.
+        @4 vary: bool;
+        /// For an output: a step of light, from 1 to the most `display` tells.
+        @5 brightness: u16;
+        /// For an output: raised once the commit is shown, when the device no
+        /// longer reads any picture that the commit took away.
+        @6 done: Point;
+
+        /// For a plane: the output it is on. A plane with no output, as at
+        /// first, shows nothing and reads nothing.
+        @7 output: u32;
+        /// For a plane: takes it off its output.
+        @8 away: bool;
+        @9 picture: u32;
+        /// For a plane: the commit waits for it, so that the picture is
+        /// finished. If the timeline fails, what was shown before stays.
+        @10 ready: Point;
+        /// For a plane: the part of the picture, with 16 bits after the point.
+        @11 source: Rectangle;
+        /// For a plane: where that part goes on the output, scaled to fit.
+        @12 place: Rectangle;
+        @13 filter: Filter;
+        /// For a plane: which is over which, from 0 up.
+        @14 height: u8;
+        @15 alpha: u16;
+        @16 blend: Blend;
+        /// For a plane: clockwise, after `mirror`, which swaps left and right.
+        @17 turn: Turn;
+        @18 mirror: bool;
+        @19 color: Color;
+        /// For a plane: the only parts of the picture that changed since the
+        /// last. It counts for this commit alone.
+        @20 damage: vec<Rectangle, MAX_DAMAGE>;
+
+        /// Which pipeline of the output or plane is used, with every step off
+        /// that can be. Absent before, colors go through untouched.
+        @21 pipeline: u8;
+        @22 step: Adjustment;
+    }
+
+    struct Change {
+        object: u32;
+        property: Property;
+    }
+
+    struct Shown {
+        commit: u64;
+        output: u32;
+        /// When its first line left, in nanoseconds of the monotonic clock,
+        /// and whether the device told it or the driver reckons.
+        at: u64;
+        exact: bool;
+        /// How many times the output was refreshed, which only grows.
+        count: u64;
+        /// Nanoseconds until the next at the soonest.
+        refresh: u32;
+    }
+
+    enum Failure : u32 {
+        /// A number that names nothing or is of another channel, a property of
+        /// the other kind, or a value out of range.
+        refused = 1,
+        /// The device can never do it.
+        unsupported = 2,
+        /// It cannot do all of it at once: fewer planes, a smaller mode or
+        /// less scaling may work.
+        too_much = 3,
+        /// The commit before is not shown yet on some output, or the number of
+        /// things lent is at its most.
+        busy = 4,
+        /// It needs `modeset`.
+        modeset = 5,
+        /// The device did not do it.
+        failed = 6,
+    }
+
+    /// The timings the driver knows by itself, best first, from the `from`th on
+    /// and how many there are: those of a panel, for example. The rest is in
+    /// `edid`, and `mode` takes any other.
+    @1 modes(output: u32, from: u16) -> (modes: vec<Mode, MAX_MODES>, total: u16) ! Failure;
+    @2 plane(plane: u32) -> (description: Plane, outputs: vec<u32, MAX_OUTPUTS>) ! Failure;
+    @3 formats(plane: u32, from: u16) -> (formats: vec<Format, MAX_FORMATS>) ! Failure;
+    /// How many pipelines for color an output has, after the planes are mixed,
+    /// and whether it changes colors as in `Plane.alters`.
+    @4 mixed(output: u32) -> (pipelines: u8, alters: bool) ! Failure;
+    /// The steps of a pipeline, in the order the device does them.
+    @5 steps(object: u32, pipeline: u8) -> (steps: vec<Step, MAX_STEPS>) ! Failure;
+    /// Lends memory, of this device or another, which is named by the number
+    /// returned. The device only reads it. Refused for memory the client holds
+    /// for a limited time.
+    @6 lend(memory: handle<memory>) -> (region: u32) ! Failure;
+    /// Refused while a picture is in it.
+    @7 take_back(region: u32) -> () ! Failure;
+    /// Names a timeline: to signal it in `done`, or else to wait for it in
+    /// `ready`.
+    @8 follow(timeline: handle<timeline>, signals: bool) -> (timeline: u32) ! Failure;
+    @9 forget(timeline: u32) -> () ! Failure;
+    @10 picture(picture: Picture) -> (picture: u32) ! Failure;
+    /// Refused while it is shown or in a commit.
+    @11 drop(picture: u32) -> () ! Failure;
+    /// Adds to the changes of the next commit. A later change of the same
+    /// property wins. If it fails, none of these is added.
+    @12 set(changes: vec<Change, MAX_CHANGES>) -> () ! Failure;
+    /// Does the changes at the next refresh, or the first one not before `at`,
+    /// and forgets the list, also when it fails. It is answered once it is sure
+    /// that the device can do it, and `shown` comes for each output in it.
+    /// `number` is the client's own. With `test` nothing is done. With `tear`
+    /// it does not wait for a refresh, and only `picture`, `ready`, `damage`
+    /// and `done` may change. Without `modeset`, one that would leave an output
+    /// black for a moment fails.
+    @13 commit(number: u64, test: bool, tear: bool, modeset: bool, at: u64?) -> () ! Failure;
+    @14 event shown(shown: Shown);
+    /// A commit that was answered could not be shown after all: `ready` failed,
+    /// or the screen is gone. What was there before stays.
+    @15 event lost(number: u64, output: u32);
+    /// Moves a plane meant for the pointer, at once and without a commit.
+    @16 shift(plane: u32, x: i32, y: i32) -> () ! Failure;
+
+    lane { set, commit, shift }
+}

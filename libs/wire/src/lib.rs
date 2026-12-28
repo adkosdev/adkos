@@ -701,6 +701,9 @@ pub mod kind {
     /// A channel, whatever protocol it speaks.
     #[derive(Debug)]
     pub enum Channel {}
+    /// A timeline: a counter that tells how far some work got.
+    #[derive(Debug)]
+    pub enum Timeline {}
 }
 
 /// A handle carried by a message, as the number it has in the process that
