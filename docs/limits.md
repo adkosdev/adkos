@@ -224,7 +224,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of screen text in one message | `libs/protocols/src/screen.rs::MAX_TEXT` | Not tested yet |
 | Bytes of an echo label | `libs/protocols/src/echo.rs::MAX_LABEL` | Not tested yet |
 | Bytes of a program's arguments | `libs/protocols/src/process.rs::MAX_ARGUMENTS` | Not tested yet |
-| Bytes of a fault description | `libs/protocols/src/process.rs::MAX_FAULT` | Not tested yet |
+| Bytes of the name of a fault | `libs/protocols/src/process.rs::MAX_FAULT` | `libs/protocols/src/tests/devices.rs::the_name_of_a_fault_is_bounded` |
 | Bytes of an account name | `libs/protocols/src/account.rs::MAX_NAME` | Not tested yet |
 | Bytes of a secret | `libs/protocols/src/account.rs::MAX_SECRET` | Not tested yet |
 | Bytes of a recovery code | `libs/protocols/src/account.rs::MAX_CODE` | Not tested yet |

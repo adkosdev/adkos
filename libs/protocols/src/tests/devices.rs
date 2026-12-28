@@ -1,8 +1,8 @@
-//! The limits of what a driver serves about its device and itself, and of
-//! what it asks the base for.
+//! The limits of what a driver serves about its device and itself, of what it
+//! asks the base for and of how the kernel says that it failed.
 
 use super::limits::{Decode, Field, check, decode_as};
-use crate::{device_firmware, device_health, device_power, firmware, health};
+use crate::{device_firmware, device_health, device_power, firmware, health, process};
 
 #[test]
 fn the_states_of_a_device_are_bounded() {
@@ -111,4 +111,18 @@ fn what_a_program_says_of_its_health_is_bounded() {
             },
         );
     }
+}
+
+#[test]
+fn the_name_of_a_fault_is_bounded() {
+    check(
+        |body| decode_as::<process::Fault<'_>>(body),
+        process::MAX_FAULT,
+        32,
+        Field {
+            before: 4,
+            item: 1,
+            after: 10,
+        },
+    );
 }
