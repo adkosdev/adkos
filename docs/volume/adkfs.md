@@ -401,7 +401,8 @@ replaced when no block is free, so a full volume still counts wrong passwords.
   from being mounted; only an error of the disk does. Its inode leaves the
   list, the blocks it has stay in use, and an orphan stays one, in no list. A
   file that was cut cannot grow while it has written extents past its size,
-  until it is removed or its whole content is replaced. If the inode itself is
+  until it is removed or its whole content is replaced, which for a file with a
+  key takes a new file that is given its name. If the inode itself is
   refused, or is a free one or a directory, the list ends there and that inode
   is not changed. Removing a file whose inode is refused takes only its name
   away: the inode and its blocks stay in use. A directory with a node that is

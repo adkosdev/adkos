@@ -14,6 +14,7 @@ use super::superblock::Superblock;
 use super::volume::{Device, Error, Volume};
 
 mod content;
+mod encrypted;
 mod inodes;
 mod map;
 mod names;
@@ -23,6 +24,7 @@ mod replay;
 mod space;
 mod unfinished;
 
+pub use encrypted::{MAX_READ, MAX_WRITTEN};
 pub use operations::{Listed, ROOT};
 
 /// The files of a volume.
@@ -172,6 +174,8 @@ impl<D: Device> Files<D> {
 
 #[cfg(test)]
 mod damage_props;
+#[cfg(test)]
+mod encrypted_props;
 #[cfg(test)]
 mod keyed_props;
 #[cfg(test)]

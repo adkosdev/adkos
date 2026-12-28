@@ -117,7 +117,7 @@ pub(crate) const fn failure(error: Error) -> Failure {
         Error::NotDirectory => Failure::NotDirectory,
         Error::IsDirectory => Failure::IsDirectory,
         Error::TooLarge => Failure::TooLarge,
-        Error::ReadOnly => Failure::Denied,
+        Error::ReadOnly | Error::WrongContent => Failure::Denied,
     }
 }
 
