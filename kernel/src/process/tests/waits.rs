@@ -428,6 +428,10 @@ fn only_what_can_be_waited_for_is_registered() {
     let [end, _] = waiting.system.channel();
     let reader = waiting.system.grant(B, end, Rights::READ).unwrap();
     let writer = waiting.system.grant(B, end, Rights::WRITE).unwrap();
+    assert_eq!(waiting.register(reader, 1, READABLE, EDGE), 1);
+    assert_eq!(waiting.register(writer, 1, WRITABLE, EDGE), 2);
+    assert_eq!(waiting.unregister(1), 0);
+    assert_eq!(waiting.unregister(2), 0);
     for (handle, signals) in [(reader, WRITABLE), (writer, READABLE), (reader, BOTH)] {
         let refused = waiting.register(handle, 1, signals, EDGE);
         assert_eq!(refused, Error::AccessDenied.code());
@@ -781,6 +785,8 @@ fn a_full_channel_waits_for_room_and_not_for_messages() {
     while waiting.b(call::SEND, SEND) == 1 {}
     assert!(waiting.system.processes[B].starved.is_empty());
     waiting.receive(A, theirs);
+    assert_eq!(waiting.collect(4), []);
+    waiting.register(0, 8, WRITABLE, LEVEL);
     assert_eq!(waiting.collect(4), []);
 }
 

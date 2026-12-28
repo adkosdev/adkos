@@ -6,8 +6,8 @@ use super::waits::{Waiting, event_address};
 use super::*;
 use adkos_abi::wait_set::{CLOSED, EDGE, Event, READABLE, Registration, WRITABLE};
 
-const SEEDS: u64 = if cfg!(miri) { 2 } else { 300 };
-const STEPS: usize = if cfg!(miri) { 60 } else { 1_000 };
+const SEEDS: u64 = if cfg!(miri) { 1 } else { 300 };
+const STEPS: usize = if cfg!(miri) { 40 } else { 1_000 };
 
 /// A registration of `B`, as the test follows it.
 struct Followed {

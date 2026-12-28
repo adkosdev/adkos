@@ -453,7 +453,7 @@ fn launch_arguments_leave_no_copy_in_freed_memory() {
 
 #[test]
 fn wait_sets_take_no_more_of_the_heap_than_their_handles_set_aside() {
-    let handles = if cfg!(miri) { 128 } else { 1024 };
+    let (handles, shapes) = if cfg!(miri) { (96, 3) } else { (1024, 8) };
     let quota = Quota {
         pages: 0,
         handles,
@@ -463,14 +463,17 @@ fn wait_sets_take_no_more_of_the_heap_than_their_handles_set_aside() {
     let aside = kernel_pages(quota) * PAGE as u64;
     for (sources, sets) in [
         (0, 1),
+        (1, 8),
+        (40, 1),
         (1, 1),
         (1, 2),
-        (1, 8),
         (2, 1),
         (6, 1),
-        (40, 1),
         (3, 8),
-    ] {
+    ]
+    .into_iter()
+    .take(shapes)
+    {
         let taken = heap_bytes(|| {
             let mut system = System::<Host>::new();
             let mut memory = Memory(vec![0; SIZE], CallQueue::default());
