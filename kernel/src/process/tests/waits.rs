@@ -19,6 +19,8 @@ struct Waiting {
     system: System,
     user: User,
     set: u64,
+    /// The handle of the program [`child`] started.
+    child: u64,
 }
 
 impl Waiting {
@@ -29,6 +31,7 @@ impl Waiting {
             system,
             user,
             set: 0,
+            child: 0,
         };
         new.set = new.b(call::WAIT_SET, [0; 4]);
         new
@@ -72,8 +75,9 @@ impl Waiting {
             Outcome::Return(count) if Error::decode(count).is_ok() => (0..count)
                 .map(|index| {
                     let words = words(&self.user, event_address(index));
-                    assert_eq!(words[2..], [0, 0]);
                     let event = Event::decode(words);
+                    assert_eq!(event.value, 0);
+                    assert!(event.registration > 0);
                     (event.key, event.signals)
                 })
                 .collect(),
@@ -193,35 +197,12 @@ fn a_registration_that_ended_reports_nothing_and_its_number_names_nothing() {
     assert_eq!(waiting.collect(4), []);
     let second = waiting.register(0, 7, READABLE, EDGE);
     assert_ne!(first, second);
-    for gone in [first, second + 1, second + (1 << 32), u64::MAX, 1 << 63] {
+    for gone in [0, first, second + 1, second + (1 << 32), u64::MAX] {
         assert_eq!(waiting.unregister(gone), Error::NotFound.code());
     }
     assert_eq!(waiting.collect(4), [(7, READABLE)]);
     assert_eq!(waiting.unregister(second), 0);
     assert_eq!(waiting.unregister(second), Error::NotFound.code());
-}
-
-#[test]
-fn a_number_never_reaches_the_errors() {
-    let mut waiting = Waiting::new();
-    let Object::WaitSet { id } = waiting.system.processes[B]
-        .handles
-        .with(|handles| handles.get(waiting.set))
-        .unwrap()
-        .0
-    else {
-        panic!("a wait set");
-    };
-    let first = waiting.register(0, 7, READABLE, EDGE);
-    assert_eq!(waiting.unregister(first), 0);
-    waiting.system.wait_sets[id]
-        .as_mut()
-        .unwrap()
-        .set_generation(0, (1 << 31) - 1);
-    let last = waiting.register(0, 7, READABLE, EDGE);
-    assert_eq!(last, ((1 << 31) - 1) << 32);
-    assert_eq!(waiting.unregister(last), 0);
-    assert_eq!(waiting.register(0, 7, READABLE, EDGE), 0);
 }
 
 /// Every way a handle ends or loses a right its registration needs.
@@ -406,27 +387,8 @@ fn an_interrupt_is_reported_once_in_either_mode() {
 #[test]
 fn a_childs_end_and_its_memory_pressure_are_reported() {
     let mut waiting = Waiting::new();
-    let archive = adkos_initrd::archive(&[("hello", b"xyz")]).unwrap();
-    waiting.system.programs(crate::tests::keep(archive), None);
-    let launcher = waiting
-        .system
-        .grant(B, Object::Launcher, Rights::ALL)
-        .unwrap();
-    waiting.user.memory.insert(0x2000, b"hello".to_vec());
-    let options = Launch {
-        quota: Quota {
-            pages: 101,
-            ..Quota::default()
-        },
-        ..Launch::default()
-    };
-    waiting
-        .user
-        .memory
-        .insert(0x2400, options.encode().to_vec());
-    let (process, _) = split(waiting.b(call::SPAWN, [launcher, 0x2000, 5, 0x2400]));
-    let child = waiting.user.started[0].0;
-    let level = waiting.b(call::PRESSURE, [process, 0, 0, 0]);
+    let (child, level) = child(&mut waiting);
+    let process = waiting.child;
     waiting.register(process, 1, READABLE, EDGE);
     waiting.register(level, 2, READABLE, EDGE);
     assert_eq!(waiting.enter(4, FOREVER), Outcome::Block(FOREVER));
@@ -541,4 +503,317 @@ fn a_set_ends_with_its_run() {
         waiting.send();
         assert_eq!(waiting.system.wakes(), []);
     }
+}
+
+fn hold_messages(waiting: &mut Waiting, count: u64) {
+    waiting.system.processes.get_mut(B).unwrap().messages = count;
+}
+
+fn blocks(waiting: &mut Waiting) {
+    assert_eq!(waiting.enter(4, FOREVER), Outcome::Block(FOREVER));
+}
+
+const SEND: [u64; 4] = [0, 0x2000, 1, NO_HANDLE];
+
+#[test]
+fn a_registration_after_the_refused_send_hears_of_new_messages() {
+    let mut waiting = Waiting::new();
+    let (_, other) = waiting.channel();
+    hold_messages(&mut waiting, 1);
+    assert_eq!(waiting.b(call::SEND, SEND), 1);
+    let send = [other, 0x2000, 1, NO_HANDLE];
+    assert_eq!(waiting.b(call::SEND, send), Error::WouldBlock.code());
+    waiting.register(other, 7, WRITABLE, LEVEL);
+    blocks(&mut waiting);
+    assert_eq!(waiting.receive(A, 1), 1);
+    assert_eq!(waiting.system.wakes(), [B], "B may send at 7 and is asleep");
+}
+
+#[test]
+fn a_level_dropped_for_want_of_messages_comes_back_with_them() {
+    let mut waiting = Waiting::new();
+    let (_, other) = waiting.channel();
+    waiting.register(other, 7, WRITABLE, LEVEL);
+    hold_messages(&mut waiting, 1);
+    assert_eq!(waiting.b(call::SEND, SEND), 1);
+    blocks(&mut waiting);
+    assert_eq!(waiting.receive(A, 1), 1);
+    assert_eq!(waiting.system.wakes(), [B], "B may send at 7 and is asleep");
+}
+
+#[test]
+fn every_starved_channel_hears_though_one_message_comes_at_a_time() {
+    for mode in [EDGE, LEVEL] {
+        let mut waiting = Waiting::new();
+        let (_, x) = waiting.channel();
+        let (theirs, y) = waiting.channel();
+        waiting.register(x, 1, WRITABLE, mode);
+        waiting.register(y, 2, WRITABLE, mode);
+        assert_eq!(waiting.collect(4).len(), 2);
+        hold_messages(&mut waiting, 1);
+        assert_eq!(waiting.b(call::SEND, SEND), 1);
+        for handle in [x, y] {
+            let send = [handle, 0x2000, 1, NO_HANDLE];
+            assert_eq!(waiting.b(call::SEND, send), Error::WouldBlock.code());
+        }
+        blocks(&mut waiting);
+        assert_eq!(waiting.receive(A, 1), 1);
+        assert_eq!(waiting.system.wakes(), [B]);
+        let first = waiting.collect(1)[0].0;
+        let sent = if first == 1 { x } else { y };
+        assert_eq!(waiting.b(call::SEND, [sent, 0x2000, 1, NO_HANDLE]), 1);
+        blocks(&mut waiting);
+        let at = if sent == y { theirs } else { theirs - 1 };
+        assert_eq!(waiting.receive(A, at), 1);
+        assert_eq!(waiting.system.processes[B].messages, 1);
+        assert_eq!(waiting.system.wakes(), [B], "mode {mode}");
+    }
+}
+
+fn child(waiting: &mut Waiting) -> (u32, u64) {
+    let archive = adkos_initrd::archive(&[("hello", b"xyz")]).unwrap();
+    waiting.system.programs(crate::tests::keep(archive), None);
+    let launcher = waiting
+        .system
+        .grant(B, Object::Launcher, Rights::ALL)
+        .unwrap();
+    waiting.user.memory.insert(0x2000, b"hello".to_vec());
+    let options = Launch {
+        quota: Quota {
+            pages: 101,
+            ..Quota::default()
+        },
+        ..Launch::default()
+    };
+    waiting
+        .user
+        .memory
+        .insert(0x2400, options.encode().to_vec());
+    let (process, _) = split(waiting.b(call::SPAWN, [launcher, 0x2000, 5, 0x2400]));
+    waiting.child = process;
+    let child = waiting.user.started[0].0;
+    (child, waiting.b(call::PRESSURE, [process, 0, 0, 0]))
+}
+
+#[test]
+fn a_pressure_that_falls_and_rises_again_is_reported_again() {
+    for (mode, read) in [(LEVEL, false), (EDGE, false), (EDGE, true)] {
+        let mut waiting = Waiting::new();
+        let (child, level) = child(&mut waiting);
+        waiting.register(level, 2, READABLE, mode);
+        let take = |waiting: &mut Waiting| {
+            assert_eq!(
+                waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]),
+                0x9000_0000
+            );
+        };
+        take(&mut waiting);
+        assert_eq!(waiting.collect(4), [(2, READABLE)]);
+        if read {
+            assert_eq!(waiting.receive(B, level), 8);
+        }
+        assert_eq!(waiting.call(child, call::FREE, [0x9000_0000, 80, 0, 0]), 0);
+        if read {
+            assert_eq!(waiting.receive(B, level), 8);
+        }
+        blocks(&mut waiting);
+        take(&mut waiting);
+        assert_eq!(waiting.system.wakes(), [B], "mode {mode} read {read}");
+    }
+}
+
+#[test]
+fn a_blocked_wait_hears_the_pressure_that_rose_again() {
+    let mut waiting = Waiting::new();
+    let (child, level) = child(&mut waiting);
+    store(&mut waiting.user, 0x7000, &[level]);
+    let wait = |waiting: &mut Waiting| {
+        waiting
+            .system
+            .run(B, &mut waiting.user, call::WAIT, [0x7000, 1, FOREVER, 0])
+    };
+    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    assert_eq!(wait(&mut waiting), Outcome::Return(0));
+    waiting.call(child, call::FREE, [0x9000_0000, 80, 0, 0]);
+    assert_eq!(wait(&mut waiting), Outcome::Block(FOREVER));
+    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    assert_eq!(waiting.system.wakes(), [B]);
+}
+
+#[test]
+fn a_pressure_reported_when_registered_is_not_reported_again() {
+    let mut waiting = Waiting::new();
+    let (child, level) = child(&mut waiting);
+    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    waiting.register(level, 2, READABLE, EDGE);
+    assert_eq!(waiting.collect(4), [(2, READABLE)]);
+    waiting.b(call::ALLOCATE, [1, 0, 0, 0]);
+    assert_eq!(waiting.collect(4), [], "the level did not change");
+}
+
+#[test]
+fn an_interrupt_watched_twice_tells_both() {
+    let mut waiting = Waiting::new();
+    let line = Object::Interrupt { number: 5 };
+    let handle = waiting.system.grant(B, line, Rights::READ).unwrap();
+    waiting.register(handle, 1, READABLE, EDGE);
+    waiting.register(handle, 2, READABLE, EDGE);
+    waiting.user.interrupts = vec![5];
+    assert_eq!(waiting.collect(4), [(1, READABLE), (2, READABLE)]);
+}
+
+#[test]
+fn new_messages_of_one_process_reach_no_channel_of_another() {
+    let mut waiting = Waiting::new();
+    let (first, second) = split(waiting.call(A, call::CHANNEL, [0; 4]));
+    let set = waiting.call(A, call::WAIT_SET, [0; 4]);
+    let asked = Registration {
+        handle: first,
+        key: 1,
+        signals: WRITABLE,
+        mode: EDGE,
+    };
+    store(&mut waiting.user, 0x7000, &asked.words());
+    assert_eq!(waiting.call(A, call::REGISTER, [set, 0x7000, 0, 0]), 1);
+    waiting.system.processes.get_mut(A).unwrap().messages = 1;
+    assert_eq!(waiting.send(), 1);
+    let refused = waiting.call(A, call::SEND, [first, 0x2000, 1, NO_HANDLE]);
+    assert_eq!(refused, Error::WouldBlock.code());
+    for handle in [first, second] {
+        assert_eq!(waiting.call(A, call::CLOSE, [handle, 0, 0, 0]), 0);
+    }
+    let (near, _) = split(waiting.b(call::CHANNEL, [0; 4]));
+    waiting.register(near, 9, WRITABLE, EDGE);
+    assert_eq!(waiting.collect(4), [(9, WRITABLE)]);
+    assert_eq!(waiting.collect(4), []);
+    assert_eq!(waiting.receive(B, 0), 1);
+    assert_eq!(
+        waiting.collect(4),
+        [],
+        "B's own channel, which A never held"
+    );
+}
+
+#[test]
+fn room_for_a_former_holder_is_no_signal_for_the_next() {
+    let mut waiting = Waiting::new();
+    let (first, second) = split(waiting.b(call::CHANNEL, [0; 4]));
+    for _ in 0..CHANNEL_DEPTH {
+        assert_eq!(waiting.b(call::SEND, [first, 0x2000, 1, NO_HANDLE]), 1);
+    }
+    waiting.system.processes.get_mut(B).unwrap().messages = 5;
+    assert_eq!(waiting.b(call::SEND, [0, 0x2000, 1, first]), 1);
+    waiting.receive(A, 1);
+    let [moved] = words(&waiting.user, 0x3100);
+    let set = waiting.call(A, call::WAIT_SET, [0; 4]);
+    let asked = Registration {
+        handle: moved,
+        key: 1,
+        signals: WRITABLE,
+        mode: EDGE,
+    };
+    store(&mut waiting.user, 0x7000, &asked.words());
+    waiting.call(A, call::REGISTER, [set, 0x7000, 0, 0]);
+    let collect = |waiting: &mut Waiting| waiting.call(A, call::COLLECT, [set, EVENTS_AT, 4, 0]);
+    assert_eq!(collect(&mut waiting), 1);
+    assert_eq!(collect(&mut waiting), Error::TimedOut.code());
+    assert_eq!(waiting.receive(B, second), 1);
+    assert_eq!(
+        collect(&mut waiting),
+        Error::TimedOut.code(),
+        "A never lacked room"
+    );
+}
+
+#[test]
+fn ended_registrations_leave_nothing_behind() {
+    let mut waiting = Waiting::new();
+    let numbers: Vec<u64> = (0..200)
+        .map(|_| waiting.register(0, 1, BOTH, LEVEL))
+        .collect();
+    waiting.system.processes.get_mut(B).unwrap().messages = 0;
+    assert_eq!(waiting.collect(64), []);
+    assert_eq!(waiting.system.processes[B].starved.len(), 200);
+    for number in numbers {
+        assert_eq!(waiting.unregister(number), 0);
+    }
+    assert!(waiting.system.processes[B].starved.is_empty());
+    let end = waiting.system.held(B)[0];
+    assert_eq!(waiting.system.with_watchers(end, |all| all.len()), Some(0));
+}
+
+#[test]
+fn a_full_channel_waits_for_room_and_not_for_messages() {
+    let mut waiting = Waiting::new();
+    let (theirs, other) = waiting.channel();
+    waiting.register(0, 7, WRITABLE, EDGE);
+    waiting.collect(4);
+    assert_eq!(waiting.b(call::SEND, [other, 0x2000, 1, NO_HANDLE]), 1);
+    while waiting.b(call::SEND, SEND) == 1 {}
+    assert!(waiting.system.processes[B].starved.is_empty());
+    waiting.receive(A, theirs);
+    assert_eq!(waiting.collect(4), []);
+}
+
+#[test]
+fn quota_without_messages_keeps_the_starved_waiting() {
+    let mut waiting = Waiting::new();
+    hold_messages(&mut waiting, 0);
+    waiting.register(0, 7, WRITABLE, EDGE);
+    let owner = (B, waiting.system.processes[B].serial);
+    let pages = Quota {
+        pages: 1,
+        ..Quota::default()
+    };
+    waiting.system.repay(owner, pages);
+    assert_eq!(waiting.system.processes[B].starved.len(), 1);
+    let messages = Quota {
+        messages: 1,
+        ..Quota::default()
+    };
+    waiting.system.repay(owner, messages);
+    assert_eq!(waiting.collect(4), [(7, WRITABLE)]);
+}
+
+#[test]
+fn a_pressure_no_higher_than_the_one_read_is_not_reported() {
+    let mut waiting = Waiting::new();
+    let (child, level) = child(&mut waiting);
+    waiting.register(level, 2, READABLE, EDGE);
+    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    assert_eq!(waiting.receive(B, level), 8);
+    assert_eq!(waiting.collect(4), []);
+    waiting.call(child, call::FREE, [0x9000_0000, 80, 0, 0]);
+    blocks(&mut waiting);
+    waiting.call(child, call::ALLOCATE, [80, 0, 0, 0]);
+    assert_eq!(waiting.system.wakes(), []);
+}
+
+#[test]
+fn the_pressure_of_an_ended_child_is_not_that_of_the_next_with_its_number() {
+    let mut waiting = Waiting::new();
+    let (first, old) = child(&mut waiting);
+    let watched = waiting.register(old, 1, READABLE, EDGE);
+    waiting.system.finish(first, crate::UserRun::default());
+    assert_eq!(waiting.collect(4), [(1, CLOSED)]);
+    waiting.user.started.clear();
+    waiting.user.held = 0;
+    let (second, new) = child(&mut waiting);
+    assert_eq!(first, second);
+    waiting.register(new, 2, READABLE, EDGE);
+    waiting.call(second, call::ALLOCATE, [80, 0, 0, 0]);
+    assert_eq!(waiting.collect(4), [(2, READABLE)]);
+    assert_eq!(waiting.unregister(watched), 0);
+    waiting.call(second, call::ALLOCATE, [16, 0, 0, 0]);
+    assert_eq!(waiting.collect(4), [(2, READABLE)]);
+}
+
+#[test]
+fn a_process_that_collects_is_awake_when_its_mapping_expires() {
+    let mut waiting = Waiting::new();
+    let memory = waiting.b(call::SHARE, [1, 0, 0, 0]);
+    let brief = waiting.b(call::DUPLICATE, [memory, rights::ALL, 500, 0]);
+    waiting.b(call::MAP, [brief, 0, 0x6000, 0]);
+    assert_eq!(waiting.enter(4, FOREVER), Outcome::Block(500));
+    assert_eq!(waiting.enter(4, 400), Outcome::Block(400));
 }

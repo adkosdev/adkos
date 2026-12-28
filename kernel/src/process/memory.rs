@@ -400,7 +400,6 @@ impl<L: Locks> System<L> {
             self.stop_waiting(id);
             self.wakes.push(id);
         }
-        self.signal_pressure();
     }
 
     /// Counts `pages` charged to a process as frames of its address space.
@@ -427,8 +426,10 @@ impl<L: Locks> System<L> {
         process.overhead = overhead;
         process.tables = tables;
         process.check_charges();
-        process.used <= process.budget
-            && tables.saturating_add(process.lent_tables) <= process.table_budget
+        let held = process.used <= process.budget
+            && tables.saturating_add(process.lent_tables) <= process.table_budget;
+        self.pressure_changed(id);
+        held
     }
 
     fn refund(&mut self, id: u32, pages: u64) {

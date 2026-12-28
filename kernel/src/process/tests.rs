@@ -4159,6 +4159,13 @@ fn what_is_set_aside_for_quotas_covers_the_kernel_records() {
     let waiting = size_of::<Object>() + size_of::<u32>();
     let shares = size_of::<Option<Channel>>() + size_of::<Option<Exit>>();
     assert!((4 * (slot + waiting) + shares) as u64 <= HANDLE_BYTES);
+    let listed = size_of::<super::waits::Watcher>();
+    let registration = size_of::<(u64, super::waits::Watch)>()
+        + size_of::<(u64, u64)>()
+        + size_of::<(u64, usize, u64)>()
+        + listed;
+    let lone_node = 11 * listed + 32;
+    assert!((3 * registration + lone_node) as u64 <= HANDLE_BYTES);
     let node = size_of::<Message>() + 2 * size_of::<usize>();
     assert!((MAX_MESSAGE + 2 * node) as u64 <= MESSAGE_BYTES);
     assert!(

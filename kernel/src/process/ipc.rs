@@ -96,7 +96,7 @@ impl<L: Locks> System<L> {
             self.check(call, transfer, Rights::TRANSFER, "transfer")?;
         }
         if sender.messages == 0 || queued >= CHANNEL_DEPTH {
-            self.starve(call.id, (id, end));
+            self.starve_handle(call.id, handle);
             return Err(Error::WouldBlock);
         }
         let size = usize::try_from(len)

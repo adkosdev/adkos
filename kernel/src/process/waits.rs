@@ -3,16 +3,17 @@
 //!
 //! A source lists the registrations that watch it, and a set lists its
 //! registrations with something to report. Each is in that list once however
-//! often its source signals, so a flood of signals takes no memory.
+//! often its source signals, so a flood of signals takes no memory. Every
+//! list is a tree that gives its room back, so ending a registration costs
+//! little and leaves nothing behind.
 //!
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::lock::Locks;
-use crate::speculation::index_within;
 
 use super::launch::read_options;
 use super::{
@@ -22,113 +23,84 @@ use super::{
 use wait_set::{CLOSED, Event, LEVEL, MAX_EVENTS, READABLE, Registration, WRITABLE};
 
 /// A registration as its source and its process list it: the wait set and
-/// the place in it.
-pub(super) type Watcher = (usize, usize);
-
-/// Generations stay below 31 bits, so a registration's number, with its
-/// generation in the high half, is never in the error range.
-const GENERATIONS: u32 = 1 << 31;
+/// its number there.
+pub(super) type Watcher = (usize, u64);
 
 #[derive(Debug)]
-struct Watch {
+pub(super) struct Watch {
     object: Object,
     asked: Registration,
     /// The signals to report that came since the last report.
     pending: u64,
-    /// Whether its set lists it as ready.
-    queued: bool,
-    /// The memory pressure last signalled, so that one level is one signal.
+    /// Its turn among those of its set with something to report.
+    turn: Option<u64>,
+    /// The memory pressure as last seen here, so that a level is signalled
+    /// once each time it is reached.
     told: u64,
-}
-
-#[derive(Debug, Default)]
-struct Place {
-    generation: u32,
-    watch: Option<Watch>,
 }
 
 #[derive(Debug)]
 pub(super) struct WaitSet {
-    owner: u32,
-    places: Vec<Place>,
-    vacant: Vec<usize>,
-    /// The places with something to report, each once, longest waiting first.
-    ready: VecDeque<usize>,
-    /// The places that watch an interrupt, which the kernel looks at when
+    owner: Owner,
+    watches: BTreeMap<u64, Watch>,
+    /// The registrations with something to report, by turn.
+    ready: BTreeMap<u64, u64>,
+    /// The interrupts watched and by whom, which the kernel looks at when
     /// the set is collected.
-    interrupts: Vec<usize>,
+    interrupts: BTreeSet<(u32, u64)>,
+    /// How many registrations it ever had, and how many turns it gave.
+    given: (u64, u64),
 }
 
 impl WaitSet {
-    const fn new(owner: u32) -> Self {
+    const fn new(owner: Owner) -> Self {
         Self {
             owner,
-            places: Vec::new(),
-            vacant: Vec::new(),
-            ready: VecDeque::new(),
-            interrupts: Vec::new(),
+            watches: BTreeMap::new(),
+            ready: BTreeMap::new(),
+            interrupts: BTreeSet::new(),
+            given: (0, 0),
         }
     }
 
-    fn watch(&mut self, place: usize) -> Option<&mut Watch> {
-        self.places.get_mut(place)?.watch.as_mut()
-    }
-
-    /// The place that registration `number` names, if it still stands.
-    fn find(&self, number: u64) -> Option<usize> {
-        let place = index_within(number & u64::from(u32::MAX), self.places.len())?;
-        self.places
-            .get(place)
-            .filter(|found| found.watch.is_some() && u64::from(found.generation) == number >> 32)
-            .map(|_| place)
-    }
-
-    /// Adds `watch` and returns its place and its number.
-    fn add(&mut self, watch: Watch) -> (usize, u64) {
-        let place = self.vacant.pop().unwrap_or_else(|| {
-            self.places.push(Place::default());
-            self.places.len().saturating_sub(1)
-        });
-        if matches!(watch.object, Object::Interrupt { .. }) {
-            self.interrupts.push(place);
+    /// Adds `watch` and returns its number, which is never used again and
+    /// never zero.
+    fn add(&mut self, watch: Watch) -> u64 {
+        self.given.0 = self.given.0.saturating_add(1);
+        let number = self.given.0;
+        if let Object::Interrupt { number: line } = watch.object {
+            self.interrupts.insert((line, number));
         }
-        let mut generation = 0;
-        if let Some(empty) = self.places.get_mut(place) {
-            empty.watch = Some(watch);
-            generation = empty.generation;
-        }
-        (place, u64::from(generation) << 32 | place as u64)
+        self.watches.insert(number, watch);
+        number
     }
 
-    /// Ends the registration at `place`, with what it had to report.
-    fn remove(&mut self, place: usize) -> Option<Watch> {
-        let found = self.places.get_mut(place)?;
-        let watch = found.watch.take()?;
-        found.generation = found.generation.wrapping_add(1) % GENERATIONS;
-        self.vacant.push(place);
-        self.interrupts.retain(|listed| *listed != place);
-        if watch.queued {
-            self.ready.retain(|listed| *listed != place);
+    /// Ends registration `number`, with what it had to report.
+    fn remove(&mut self, number: u64) -> Option<Watch> {
+        let watch = self.watches.remove(&number)?;
+        if let Object::Interrupt { number: line } = watch.object {
+            self.interrupts.remove(&(line, number));
+        }
+        if let Some(turn) = watch.turn {
+            self.ready.remove(&turn);
         }
         Some(watch)
     }
 
-    #[cfg(test)]
-    pub(super) fn set_generation(&mut self, place: usize, generation: u32) {
-        self.places[place].generation = generation;
-    }
-
-    /// Notes `signals` at `place`, and tells whether it has any to report.
-    fn mark(&mut self, place: usize, signals: u64) -> bool {
-        let Some(watch) = self.watch(place) else {
+    /// Notes `signals` for registration `number`, and tells whether it has
+    /// any to report.
+    fn note(&mut self, number: u64, signals: u64) -> bool {
+        let Some(watch) = self.watches.get_mut(&number) else {
             return false;
         };
         watch.pending |= signals & (watch.asked.signals | CLOSED);
         if watch.pending == 0 {
             return false;
         }
-        if !core::mem::replace(&mut watch.queued, true) {
-            self.ready.push_back(place);
+        if watch.turn.is_none() {
+            self.given.1 = self.given.1.saturating_add(1);
+            watch.turn = Some(self.given.1);
+            self.ready.insert(self.given.1, number);
         }
         true
     }
@@ -136,7 +108,8 @@ impl WaitSet {
 
 impl<L: Locks> System<L> {
     pub(super) fn wait_set(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
-        let id = store(&mut self.wait_sets, WaitSet::new(call.id));
+        let serial = self.processes.get(call.id).ok_or(Error::BadHandle)?.serial;
+        let id = store(&mut self.wait_sets, WaitSet::new((call.id, serial)));
         let rights = Rights::READ.with(Rights::WRITE);
         let granted = self.grant(call.id, Object::WaitSet { id }, rights);
         if granted.is_none() {
@@ -145,13 +118,13 @@ impl<L: Locks> System<L> {
         granted.ok_or(Error::NoMemory)
     }
 
-    pub(super) fn watch_source(
+    pub(super) fn register_source(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         options: u64,
     ) -> Result<u64, Error> {
-        let set = self.check_set(call, handle, Rights::WRITE, "register")?;
+        let id = self.check_set(call, handle, Rights::WRITE, "register")?;
         let asked = Registration::decode(&read_options(call, options)?)?;
         let object = self.waitable(call, asked.handle, needed(asked.signals))?;
         if asked.signals & WRITABLE != 0 && !matches!(object, Object::Channel { .. }) {
@@ -161,34 +134,40 @@ impl<L: Locks> System<L> {
         if !process.handles.with(|handles| handles.lend(1)) {
             return Err(Error::NoMemory);
         }
+        let told = match object {
+            Object::Pressure { id, serial } => self.level((id, serial)),
+            _ => None,
+        };
         let watch = Watch {
             object,
             asked,
             pending: 0,
-            queued: false,
-            told: pressure::NONE,
+            turn: None,
+            told: told.unwrap_or(pressure::NONE),
         };
-        let (place, number) = self.set(set).ok_or(Error::BadHandle)?.add(watch);
-        self.with_watchers(object, |watchers| watchers.push((set, place)));
+        let number = self.set(id).ok_or(Error::BadHandle)?.add(watch);
+        self.with_watchers(object, |watchers| watchers.insert((id, number)));
         if let Some(process) = self.processes.get_mut(call.id) {
-            let registered = process.registered.entry(asked.handle).or_default();
-            registered.push((set, place));
+            process.registered.insert((asked.handle, id, number));
         }
         let now = self.signals(call.id, object);
-        self.mark((set, place), now);
+        self.mark((id, number), now);
+        self.starve(call.id, (id, number), asked.signals);
         Ok(number)
     }
 
-    pub(super) fn unwatch_source(
+    pub(super) fn unregister_source(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         number: u64,
     ) -> Result<u64, Error> {
-        let set = self.check_set(call, handle, Rights::WRITE, "unregister")?;
-        let place = self.set(set).and_then(|found| found.find(number));
-        self.end_watch((set, place.ok_or(Error::NotFound)?));
-        Ok(0)
+        let id = self.check_set(call, handle, Rights::WRITE, "unregister")?;
+        if self.end_watch((id, number)) {
+            Ok(0)
+        } else {
+            Err(Error::NotFound)
+        }
     }
 
     /// Writes the events of a set at `address`, or makes the caller wait for
@@ -213,13 +192,13 @@ impl<L: Locks> System<L> {
             if written >= u64::from(room).min(MAX_EVENTS as u64) {
                 break;
             }
-            let Some((place, event)) = self.next_event(call.id, id) else {
+            let Some(event) = self.next_event(call.id, id) else {
                 continue;
             };
             let words = event.words().map(u64::to_le_bytes);
             let at = address.saturating_add(written.saturating_mul(size_of_val(&words) as u64));
             if !call.user.write(at, words.as_flattened()) {
-                self.mark((id, place), event.signals);
+                self.mark((id, event.registration), event.signals);
                 return if written == 0 {
                     Err(Error::BadAddress)
                 } else {
@@ -227,7 +206,7 @@ impl<L: Locks> System<L> {
                 };
             }
             written = written.saturating_add(1);
-            self.repeat(id, place, event.signals);
+            self.repeat(id, event);
         }
         if written > 0 {
             return Ok(Some(written));
@@ -236,56 +215,61 @@ impl<L: Locks> System<L> {
         Ok(None)
     }
 
-    /// Takes the first ready place off set `id`, with what it reports: the
-    /// signals noted that still hold. `None` when none does any more.
-    fn next_event(&mut self, owner: u32, id: usize) -> Option<(usize, Event)> {
+    /// Takes the first registration of set `id` that has something to
+    /// report, with those of its signals that still hold. `None` when none
+    /// does any more.
+    fn next_event(&mut self, owner: u32, id: usize) -> Option<Event> {
         let set = self.set(id)?;
-        let place = set.ready.pop_front()?;
-        let watch = set.watch(place)?;
-        watch.queued = false;
+        let (_, registration) = set.ready.pop_first()?;
+        let watch = set.watches.get_mut(&registration)?;
+        watch.turn = None;
         let pending = core::mem::take(&mut watch.pending);
-        let (object, key) = (watch.object, watch.asked.key);
+        let (object, asked) = (watch.object, watch.asked);
         let holds = match object {
             Object::Interrupt { .. } => READABLE,
             _ => self.signals(owner, object),
         };
+        self.starve(owner, (id, registration), asked.signals);
         let signals = pending & holds;
-        (signals != 0).then_some((
-            place,
-            Event {
-                key,
-                signals,
-                value: 0,
-            },
-        ))
+        (signals != 0).then_some(Event {
+            key: asked.key,
+            signals,
+            value: 0,
+            registration,
+        })
     }
 
-    /// Lists `place` as ready again if it reports for as long as a signal
-    /// lasts. An interrupt is over once it is reported.
-    fn repeat(&mut self, id: usize, place: usize, signals: u64) {
+    /// Lists the registration of `event` as ready again if it reports for as
+    /// long as a signal lasts. An interrupt is over once it is reported.
+    fn repeat(&mut self, id: usize, event: Event) {
         if let Some(set) = self.set(id)
-            && set.watch(place).is_some_and(|watch| {
+            && set.watches.get(&event.registration).is_some_and(|watch| {
                 watch.asked.mode == LEVEL && !matches!(watch.object, Object::Interrupt { .. })
             })
         {
-            set.mark(place, signals);
+            set.note(event.registration, event.signals);
         }
     }
 
+    /// Looks at each interrupt set `id` watches, once, and tells all that
+    /// watch it there.
     fn poll_interrupts(&mut self, call: &mut Call<'_, impl UserAccess>, id: usize) {
         let Some(set) = self.set(id) else {
             return;
         };
-        for index in 0..set.interrupts.len() {
-            let Some(&place) = set.interrupts.get(index) else {
-                continue;
+        let watched = core::mem::take(&mut set.interrupts);
+        let mut last = None;
+        for &(line, registration) in &watched {
+            let came = match last {
+                Some((looked, came)) if looked == line => came,
+                _ => call.user.interrupted(line),
             };
-            if let Some(Object::Interrupt { number }) = set.watch(place).map(|watch| watch.object)
-                && call.user.interrupted(number)
-            {
-                set.mark(place, READABLE);
+            last = Some((line, came));
+            if came {
+                set.note(registration, READABLE);
             }
         }
+        set.interrupts = watched;
     }
 
     /// The signals that hold for `object` now, as process `owner` sees it.
@@ -322,6 +306,12 @@ impl<L: Locks> System<L> {
 
     /// Tells every registration that watches `object` of `signals`.
     pub(super) fn signal(&mut self, object: Object, signals: u64) {
+        self.signal_to(object, signals, None);
+    }
+
+    /// Tells the registrations that watch `object` of `signals`, only those
+    /// of `owner` if one is given.
+    fn signal_to(&mut self, object: Object, signals: u64, owner: Option<Owner>) {
         let Some(watchers) = self
             .with_watchers(object, core::mem::take)
             .filter(|watchers| !watchers.is_empty())
@@ -329,19 +319,22 @@ impl<L: Locks> System<L> {
             return;
         };
         for &watcher in &watchers {
-            self.mark(watcher, signals);
+            let told = owner.is_none() || self.set(watcher.0).map(|set| set.owner) == owner;
+            if told {
+                self.mark(watcher, signals);
+            }
         }
         self.with_watchers(object, |listed| *listed = watchers);
     }
 
     /// Notes `signals` for a registration and wakes its process if that
     /// waits on the set.
-    fn mark(&mut self, (id, place): Watcher, signals: u64) {
+    fn mark(&mut self, (id, registration): Watcher, signals: u64) {
         let Some(set) = self.set(id) else {
             return;
         };
-        let owner = set.owner;
-        if set.mark(place, signals)
+        let (owner, _) = set.owner;
+        if set.note(registration, signals)
             && self
                 .waiting
                 .get(&owner)
@@ -360,46 +353,71 @@ impl<L: Locks> System<L> {
                 && channel.queued(end, sender).saturating_add(1) == CHANNEL_DEPTH
         });
         if room == Some(true) {
-            self.signal(Object::Channel { id, end }, WRITABLE);
+            self.signal_to(Object::Channel { id, end }, WRITABLE, Some(sender));
         }
     }
 
-    /// Remembers that process `id` could not send at `end`, if a wait set
-    /// watches it, to signal it when the process may send again.
-    pub(super) fn starve(&mut self, id: u32, (channel, end): (usize, usize)) {
-        let watched = self.with_channel(channel, |found| !found.watchers_mut(end).is_empty());
-        if watched == Some(true)
-            && let Some(process) = self.processes.get_mut(id)
+    /// Remembers that process `id` cannot send for want of messages and that
+    /// this registration of its own asks when it can.
+    fn starve(&mut self, id: u32, watcher: Watcher, asked: u64) {
+        if let Some(process) = self.processes.get_mut(id)
             && process.messages == 0
+            && asked & WRITABLE != 0
         {
-            process.starved.insert((channel, end));
+            process.starved.insert(watcher);
         }
     }
 
-    /// Signals each registration that watches a memory pressure higher than
-    /// both the one it was last told and the one its process last read.
-    pub(super) fn signal_pressure(&mut self) {
-        let watched = self
+    /// Remembers, as [`Self::starve`], for each registration of process `id`
+    /// through `handle`, where a send was just refused.
+    pub(super) fn starve_handle(&mut self, id: u32, handle: u64) {
+        for watcher in self.registered(id, handle) {
+            let asked = self
+                .registration(watcher)
+                .map_or(0, |watch| watch.asked.signals);
+            self.starve(id, watcher, asked);
+        }
+    }
+
+    /// Tells the registrations that waited for process `id` to have messages
+    /// to send that it has some.
+    pub(super) fn feed(&mut self, id: u32) {
+        let Some(process) = self
             .processes
-            .iter_mut()
-            .filter(|(_, process)| !process.watchers.is_empty())
-            .map(|(id, process)| ((id, process.serial), process.watchers.clone()))
-            .collect::<Vec<_>>();
-        for (target, watchers) in watched {
-            let Some(level) = self.level(target) else {
+            .get_mut(id)
+            .filter(|process| process.messages > 0)
+        else {
+            return;
+        };
+        for watcher in core::mem::take(&mut process.starved) {
+            self.mark(watcher, WRITABLE);
+        }
+    }
+
+    /// Signals the registrations that watch the memory pressure of process
+    /// `id`, whose use or budget changed, if it reached a level higher than
+    /// the last one seen here and the one their process last read.
+    pub(super) fn pressure_changed(&mut self, id: u32) {
+        let Some(process) = self
+            .processes
+            .get_mut(id)
+            .filter(|process| !process.watchers.is_empty())
+        else {
+            return;
+        };
+        let target = (id, process.serial);
+        let watchers = process.watchers.clone();
+        let Some(level) = self.level(target) else {
+            return;
+        };
+        for watcher in watchers {
+            let owner = self.set(watcher.0).map(|set| set.owner.0);
+            let Some(watch) = self.registration(watcher) else {
                 continue;
             };
-            for (id, place) in watchers {
-                let Some(set) = self.set(id) else {
-                    continue;
-                };
-                let owner = set.owner;
-                let told = set
-                    .watch(place)
-                    .map_or(level, |watch| core::mem::replace(&mut watch.told, level));
-                if level > told && self.raised(owner, target) {
-                    self.mark((id, place), READABLE);
-                }
+            let rose = level > core::mem::replace(&mut watch.told, level);
+            if rose && owner.is_some_and(|owner| self.raised(owner, target)) {
+                self.mark(watcher, READABLE);
             }
         }
     }
@@ -407,75 +425,94 @@ impl<L: Locks> System<L> {
     /// Ends the registrations through `handle` that its process may no
     /// longer make: the handle is gone or lost a right they need.
     pub(super) fn forget_lost(&mut self, id: u32, handle: u64) {
-        let Some(process) = self.processes.get(id) else {
+        let watchers = self.registered(id, handle);
+        if watchers.is_empty() {
             return;
-        };
-        let Some(watchers) = process.registered.get(&handle).cloned() else {
-            return;
-        };
-        let rights = process
-            .handles
-            .with(|handles| handles.get(handle))
+        }
+        let rights = self
+            .processes
+            .get(id)
+            .and_then(|process| process.handles.with(|handles| handles.get(handle)))
             .map(|(_, rights)| rights);
-        for (set, place) in watchers {
+        for watcher in watchers {
             let asked = self
-                .set(set)
-                .and_then(|found| found.watch(place))
+                .registration(watcher)
                 .map_or(0, |watch| watch.asked.signals);
             let kept = rights.is_some_and(|rights| rights.contains(needed(asked)));
             if !kept {
-                self.end_watch((set, place));
+                self.end_watch(watcher);
             }
         }
     }
 
     /// Ends the registrations of process `id` whose handles are gone.
     pub(super) fn forget_expired(&mut self, id: u32) {
-        let handles = self
-            .processes
-            .get(id)
-            .map(|process| process.registered.keys().copied().collect::<Vec<_>>());
+        let handles = self.processes.get(id).map(|process| {
+            let mut handles: Vec<u64> = process.registered.iter().map(|&(at, ..)| at).collect();
+            handles.dedup();
+            handles
+        });
         for handle in handles.unwrap_or_default() {
             self.forget_lost(id, handle);
         }
     }
 
+    /// The registrations of process `id` through `handle`.
+    fn registered(&self, id: u32, handle: u64) -> Vec<Watcher> {
+        self.processes.get(id).map_or_default(|process| {
+            process
+                .registered
+                .range((handle, 0, 0)..=(handle, usize::MAX, u64::MAX))
+                .map(|&(_, set, number)| (set, number))
+                .collect()
+        })
+    }
+
     /// Frees wait set `id` with every registration in it.
     pub(super) fn drop_set(&mut self, id: usize) {
-        let places = self.set(id).map_or(0, |set| set.places.len());
-        for place in 0..places {
-            self.end_watch((id, place));
+        while let Some(&number) = self
+            .set(id)
+            .and_then(|set| set.watches.first_key_value())
+            .map(|(number, _)| number)
+        {
+            self.end_watch((id, number));
         }
         if let Some(slot) = self.wait_sets.get_mut(id) {
             *slot = None;
         }
     }
 
-    /// Ends one registration: takes it off its set, its source and its
-    /// process, which gets its quota back.
-    fn end_watch(&mut self, watcher: Watcher) {
+    /// Ends one registration, if it stands: takes it off its set, its source
+    /// and its process, which gets its quota back.
+    fn end_watch(&mut self, watcher: Watcher) -> bool {
         let Some(set) = self.set(watcher.0) else {
-            return;
+            return false;
         };
-        let owner = set.owner;
+        let (owner, serial) = set.owner;
         let Some(watch) = set.remove(watcher.1) else {
-            return;
+            return false;
         };
-        self.with_watchers(watch.object, |listed| listed.retain(|at| *at != watcher));
-        let Some(process) = self.processes.get_mut(owner) else {
-            return;
-        };
-        process.handles.with(|handles| handles.repay(1));
-        if let Some(registered) = process.registered.get_mut(&watch.asked.handle) {
-            registered.retain(|at| *at != watcher);
-            if registered.is_empty() {
-                process.registered.remove(&watch.asked.handle);
-            }
+        self.with_watchers(watch.object, |listed| listed.remove(&watcher));
+        if let Some(process) = self
+            .processes
+            .get_mut(owner)
+            .filter(|process| process.serial == serial)
+        {
+            process.handles.with(|handles| handles.repay(1));
+            process.starved.remove(&watcher);
+            process
+                .registered
+                .remove(&(watch.asked.handle, watcher.0, watcher.1));
         }
+        true
     }
 
     fn set(&mut self, id: usize) -> Option<&mut WaitSet> {
         self.wait_sets.get_mut(id)?.as_mut()
+    }
+
+    fn registration(&mut self, (id, number): Watcher) -> Option<&mut Watch> {
+        self.set(id)?.watches.get_mut(&number)
     }
 
     fn check_set(
@@ -493,10 +530,10 @@ impl<L: Locks> System<L> {
 
     /// Runs `work` on the list of registrations that watch `object`, unless
     /// it is gone or is an interrupt, which a set polls.
-    fn with_watchers<R>(
+    pub(super) fn with_watchers<R>(
         &mut self,
         object: Object,
-        work: impl FnOnce(&mut Vec<Watcher>) -> R,
+        work: impl FnOnce(&mut BTreeSet<Watcher>) -> R,
     ) -> Option<R> {
         match object {
             Object::Channel { id, end } => {
@@ -515,53 +552,46 @@ impl<L: Locks> System<L> {
     }
 
     /// Whether the lists of registrations agree: each source and each
-    /// process lists exactly those that stand, and each set lists as ready,
-    /// once, exactly those marked so.
+    /// process lists exactly those that stand, each set lists as ready
+    /// exactly those marked so, and no process sleeps on a set with a
+    /// registration that holds and reports for as long as it does.
     #[cfg(test)]
     pub(super) fn wait_sets_agree(&mut self) -> bool {
-        let mut standing = 0_usize;
-        for id in 0..self.wait_sets.len() {
-            let places = self.set(id).map_or(0, |set| set.places.len());
-            let mut queued = 0;
-            for place in 0..places {
-                let Some(set) = self.set(id) else { continue };
-                let (owner, listed) = (set.owner, set.ready.iter().filter(|at| **at == place));
-                let listed = listed.count();
-                let Some(watch) = set.watch(place) else {
-                    if listed != 0 {
-                        return false;
-                    }
-                    continue;
-                };
-                let (object, handle) = (watch.object, watch.asked.handle);
-                if listed != usize::from(watch.queued) || watch.queued != (watch.pending != 0) {
+        let mut standing = Vec::new();
+        for (id, set) in self.wait_sets.iter().enumerate() {
+            for (&number, watch) in set.iter().flat_map(|set| &set.watches) {
+                let set = set.as_ref().unwrap();
+                let marked = watch.turn.map(|turn| set.ready.get(&turn));
+                if marked.is_some() != (watch.pending != 0) || marked == Some(None) {
                     return false;
                 }
-                standing = standing.saturating_add(1);
-                queued = usize::saturating_add(queued, listed);
-                let times =
-                    |list: &Vec<Watcher>| list.iter().filter(|at| **at == (id, place)).count();
-                let at_source = self.with_watchers(object, |list| times(list));
-                let at_process = self.processes.get(owner).and_then(|process| {
-                    let held = process.handles.with(|handles| handles.get(handle));
-                    (held?.0 == object).then(|| process.registered.get(&handle).map_or(0, times))
-                });
-                let polled = matches!(object, Object::Interrupt { .. });
-                if at_process != Some(1) || (at_source != Some(1) && !polled && at_source.is_some())
-                {
-                    return false;
-                }
+                standing.push((set.owner.0, watch.asked, watch.object, (id, number)));
             }
-            if self.set(id).is_some_and(|set| set.ready.len() != queued) {
+            let turns = set.iter().flat_map(|set| set.watches.values());
+            let marked = turns.filter(|watch| watch.turn.is_some()).count();
+            if set.as_ref().is_some_and(|set| set.ready.len() != marked) {
                 return false;
             }
         }
-        let registered = self
-            .processes
-            .values()
-            .flat_map(|process| process.registered.values().map(Vec::len))
-            .sum::<usize>();
-        registered == standing
+        for &(owner, asked, object, watcher) in &standing {
+            let listed = self.with_watchers(object, |watchers| watchers.contains(&watcher));
+            let held = self.processes.get(owner).and_then(|process| {
+                let named = (asked.handle, watcher.0, watcher.1);
+                let held = process.handles.with(|handles| handles.get(asked.handle));
+                (process.registered.contains(&named) && held?.0 == object).then_some(())
+            });
+            let asleep = self
+                .waiting
+                .get(&owner)
+                .is_some_and(|objects| objects.contains(&Object::WaitSet { id: watcher.0 }));
+            let holds = self.signals(owner, object) & (asked.signals | CLOSED) != 0;
+            if held.is_none() || listed == Some(false) || (asleep && holds && asked.mode == LEVEL) {
+                return false;
+            }
+        }
+        let registered = self.processes.values();
+        let registered: usize = registered.map(|process| process.registered.len()).sum();
+        registered == standing.len()
     }
 }
 

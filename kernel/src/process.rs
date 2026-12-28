@@ -47,7 +47,9 @@ pub(crate) const FIRST_LAUNCHED: u32 = 100;
 /// Kernel heap bytes that one handle of a quota can take at most: its slot,
 /// its place in a wait list and on the waited channel end's list of waiters,
 /// arrays that grow by doubling and leave their old blocks in the kernel
-/// heap, and its share of a channel or exit.
+/// heap, and its share of a channel or exit. A registration in a wait set
+/// takes a handle of the quota instead, and its places in the trees that
+/// list it take less.
 const HANDLE_BYTES: u64 = 768;
 /// Kernel heap bytes that one message slot takes: a body that always
 /// holds `MAX_MESSAGE` bytes, so every body reuses blocks of one size, and
@@ -403,7 +405,7 @@ struct Channel {
     /// them without looking at any other waiter.
     waiters: [Vec<u32>; 2],
     /// The registrations in wait sets that watch each end.
-    watchers: [Vec<Watcher>; 2],
+    watchers: [BTreeSet<Watcher>; 2],
 }
 
 /// Puts `value` in the first empty slot of `slots`, or in a new one, and
@@ -455,7 +457,7 @@ impl Channel {
         &mut self.waiters[end]
     }
 
-    fn watchers_mut(&mut self, end: usize) -> &mut Vec<Watcher> {
+    fn watchers_mut(&mut self, end: usize) -> &mut BTreeSet<Watcher> {
         &mut self.watchers[end]
     }
 
@@ -516,13 +518,13 @@ struct Process<L: Locks> {
     reserved: Vec<(u64, u64)>,
     heap: BTreeMap<u64, u64>,
     seen: BTreeMap<u64, u64>,
-    /// Its registrations in wait sets, by the handle they watch.
-    registered: BTreeMap<u64, Vec<Watcher>>,
-    /// The channel ends a send was refused on for want of `messages`, and
-    /// that a wait set watches.
-    starved: BTreeSet<(usize, usize)>,
+    /// Its registrations in wait sets: the handle each watches, the set and
+    /// the number there.
+    registered: BTreeSet<(u64, usize, u64)>,
+    /// Those that wait for it to have `messages` to send again.
+    starved: BTreeSet<Watcher>,
     /// The registrations in wait sets that watch its memory pressure.
-    watchers: Vec<Watcher>,
+    watchers: BTreeSet<Watcher>,
     quiet: Quiet,
 }
 
@@ -574,7 +576,7 @@ struct Exit {
     report: Option<Vec<u8>>,
     references: usize,
     /// The registrations in wait sets that watch it.
-    watchers: Vec<Watcher>,
+    watchers: BTreeSet<Watcher>,
 }
 
 #[derive(Debug, Default)]
@@ -712,9 +714,9 @@ impl<L: Locks> System<L> {
                 reserved: Vec::new(),
                 heap: BTreeMap::new(),
                 seen: BTreeMap::new(),
-                registered: BTreeMap::new(),
+                registered: BTreeSet::new(),
                 starved: BTreeSet::new(),
-                watchers: Vec::new(),
+                watchers: BTreeSet::new(),
                 quiet: Quiet::new(),
             },
         );
@@ -950,6 +952,7 @@ impl<L: Locks> System<L> {
                 parent.used = parent.used.saturating_add(kept.pages);
                 parent.lent = parent.lent.saturating_add(kept.pages);
             }
+            self.pressure_changed(launched.parent.0);
         }
         self.doomed.remove(&id);
         let serial = self.processes.get(id).map(|process| process.serial);

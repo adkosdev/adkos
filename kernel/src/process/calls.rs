@@ -218,8 +218,8 @@ impl<L: Locks> System<L> {
                 Err(error) => Err(error),
             },
             call::WAIT_SET => self.wait_set(&mut call),
-            call::REGISTER => self.watch_source(&mut call, first, second),
-            call::UNREGISTER => self.unwatch_source(&mut call, first, second),
+            call::REGISTER => self.register_source(&mut call, first, second),
+            call::UNREGISTER => self.unregister_source(&mut call, first, second),
             call::COLLECT => match self.collect_events(&mut call, first, (second, third), fourth) {
                 Ok(None) => return Outcome::Block(self.next_unmap(id).min(fourth)),
                 Ok(Some(count)) => Ok(count),

@@ -310,13 +310,14 @@ fn a_registration_reads_back_and_refuses_what_it_does_not_know() {
 }
 
 #[test]
-fn an_event_reads_back_and_leaves_its_last_word_zero() {
+fn an_event_reads_back() {
     use super::wait_set::Event;
     let event = Event {
         key: 1,
         signals: 2,
         value: 3,
+        registration: 4,
     };
-    assert_eq!(event.words(), [1, 2, 3, 0]);
+    assert_eq!(event.words(), [1, 2, 3, 4]);
     assert_eq!(Event::decode(event.words()), event);
 }

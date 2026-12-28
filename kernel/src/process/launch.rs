@@ -3,6 +3,7 @@
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
+use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -269,7 +270,7 @@ impl<L: Locks> System<L> {
             child: Some(id),
             report: None,
             references: 1,
-            watchers: Vec::new(),
+            watchers: BTreeSet::new(),
         };
         let exit = store(&mut self.exits, record);
         let process = Object::Process { id: exit };
@@ -385,11 +386,8 @@ impl<L: Locks> System<L> {
             .with(|handles| handles.repay(usize::try_from(lent.handles).unwrap_or(usize::MAX)));
         process.messages = process.messages.saturating_add(lent.messages);
         process.programs = process.programs.saturating_add(lent.programs);
-        if process.messages > 0 {
-            for (id, end) in core::mem::take(&mut process.starved) {
-                self.signal(Object::Channel { id, end }, wait_set::WRITABLE);
-            }
-        }
+        self.feed(id);
+        self.pressure_changed(id);
     }
 
     /// Gives `tables` page tables a program was lent back to its parent.
@@ -400,6 +398,7 @@ impl<L: Locks> System<L> {
             .filter(|process| process.serial == serial)
         {
             process.lent_tables = process.lent_tables.saturating_sub(tables);
+            self.pressure_changed(id);
         }
     }
 
