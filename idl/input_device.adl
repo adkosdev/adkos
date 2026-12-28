@@ -22,15 +22,25 @@ protocol input_device = 29 @since(0) {
         pad = 0x8,
         pen = 0x10,
         game = 0x20,
-        /// It types by itself what it reads: a bar code or a card.
-        reader = 0x40,
+    }
+
+    /// What touches or comes near a surface.
+    enum Tool : u8 {
+        /// Nothing: the axis is not of a surface.
+        none = 0,
+        finger = 1,
+        pen = 2,
+        /// The end of a pen that erases.
+        eraser = 3,
     }
 
     enum Axis : u16 {
-        /// Moves of a pointer, or places on a surface: to the right and down.
-        x = 0,
-        y = 1,
-        /// Wheels, in 120ths of a notch: away from the person, and right.
+        /// How far a pointer moved, to the right and down, without
+        /// acceleration.
+        move_x = 0,
+        move_y = 1,
+        /// How far a wheel turned, in 120ths of a notch: away from the
+        /// person, and to the right.
         wheel = 2,
         wheel_across = 3,
         /// The sticks of a game controller, right and down.
@@ -40,25 +50,28 @@ protocol input_device = 29 @since(0) {
         right_y = 7,
         left_trigger = 8,
         right_trigger = 9,
+        /// A place on a surface, to the right and down.
+        x = 10,
+        y = 11,
         /// How hard a finger or a pen presses.
-        pressure = 10,
+        pressure = 12,
         /// How far a pen is from the surface.
-        distance = 11,
+        distance = 13,
         /// Hundredths of a degree from upright, to the right and to the
         /// person, and around the pen's own length.
-        tilt_x = 12,
-        tilt_y = 13,
-        turn = 14,
+        tilt_x = 14,
+        tilt_y = 15,
+        turn = 16,
         /// The long and the short side of a contact, in the unit of `x`.
-        length = 15,
-        width = 16,
+        length = 17,
+        width = 18,
     }
 
     struct Range {
         axis: Axis;
-        /// Whether it tells how far it moved, without acceleration, and not a
-        /// place or a level.
-        relative: bool;
+        /// What it is the range of, for an axis of a surface: a pen may be
+        /// finer than a finger.
+        tool: Tool;
         minimum: i32;
         maximum: i32;
         /// Units in a metre, for places on a surface, or 0 if not known.
@@ -94,12 +107,18 @@ protocol input_device = 29 @since(0) {
     enum What : u8 {
         /// `code` is a usage of the HID tables, its page in the upper 16
         /// bits, for keys and buttons of any bus; `value` is 1 for down, 0
-        /// for up. A key held down is told once: the base repeats it.
+        /// for up. A key held down is told once: the base repeats it. A
+        /// button of a game controller is the one in that place on the most
+        /// common ones, numbered from 1 in the button page: down, right, left,
+        /// up, left and right shoulder, back, start, left and right stick,
+        /// home. Its cross is the four usages of a direction pad, as is a hat.
         key = 0,
         /// `code` is an `Axis`.
         axis = 1,
-        /// A finger or a pen touches, 1, comes near without touching, 2, or
-        /// is gone, 0. `code` is 0, or 1 for the end of a pen that erases.
+        /// `code` is a `Tool`, which touches, 1, comes near without touching,
+        /// 2, is gone, 0, or was no touch at all, 3, such as a palm: then what
+        /// it did is undone. One that comes tells all its axes before the next
+        /// `end`.
         contact = 2,
         /// What came since the last `end` happened together.
         end = 3,
@@ -121,15 +140,17 @@ protocol input_device = 29 @since(0) {
     @1 describe() -> (description: Description);
     /// Changes wait to be taken. It is sent once until the next `take`, so a
     /// mouse that reports thousands of times a second does not wake the base
-    /// as often.
+    /// as often, and again if that one left some.
     @2 event ready();
-    /// The oldest changes that wait, without waiting for more, and whether
+    /// The oldest changes that wait since the channel was opened, without waiting for more, and whether
     /// others do. With `lost`, some before these were dropped because nobody
-    /// took them, up to an `end`: `held` tells what is down.
+    /// took them, up to an `end`: the base forgets all contacts and asks
+    /// `held`.
     @3 take() -> (changes: vec<Change, MAX_CHANGES>, more: bool, lost: bool);
     /// The keys and buttons that are down after the last change taken, by
-    /// their `code`. The contacts are told by new changes, as if all had just
-    /// come. Asked after `lost`, or by a base that starts.
+    /// their `code`. The contacts, and the place of every stick and trigger,
+    /// are told by new changes, as if all had just come. Asked after `lost`,
+    /// or by a base that starts.
     @4 held() -> (codes: vec<u32, MAX_HELD>);
     /// Sets a light that the device has.
     @5 light(light: Light, value: u32) -> () ! Failure;

@@ -1,6 +1,11 @@
 /// The outputs and inputs of a sound device, which its driver serves to the
 /// sound service of the base, or to a program that was lent one of them for
-/// itself. Samples never travel here: `open` gives a stream (`audio_stream`).
+/// itself. A channel sees and drives only the ports it was granted: any other
+/// is `refused`. Samples never travel here: `open` gives a stream
+/// (`audio_stream`).
+///
+/// A stream goes on, silent, while its port is unplugged or switched off, and
+/// ends only when the port leaves the list.
 ///
 /// A driver never turns an output into an input by itself, as headphones can
 /// be made to listen, and what a switch on the machine turned off stays off
@@ -10,7 +15,7 @@
 protocol audio = 12 @since(0) {
     const MAX_NAME = 64;
     const MAX_PORTS = 32;
-    const MAX_FORMATS = 32;
+    const MAX_FORMATS = 256;
     const MAX_CHANNELS = 64;
 
     enum Direction : u8 { output = 0, input = 1 }
@@ -29,18 +34,25 @@ protocol audio = 12 @since(0) {
     }
 
     /// Interleaved, little-endian.
+    ///
+    /// The last ones are sound already encoded, for a device that decodes it,
+    /// in frames of IEC 61937: 16 bits a channel, which nobody mixes and whose
+    /// volume nobody changes.
     enum Sample : u8 {
         s16 = 0,
         /// Three bytes.
         s24 = 1,
-        /// The upper 24 bits of four bytes.
-        s24_in_32 = 2,
-        s32 = 3,
+        s32 = 2,
         /// From -1 to 1.
-        f32 = 4,
-        /// Frames of IEC 61937, which hold sound already encoded, for a
-        /// device that decodes it: nobody mixes them or changes their volume.
-        encoded = 5,
+        f32 = 3,
+        /// The upper 24 bits of four bytes.
+        s24_in_32 = 4,
+        ac3 = 5,
+        e_ac3 = 6,
+        dts = 7,
+        dts_hd = 8,
+        true_hd = 9,
+        aac = 10,
     }
 
     /// Where the sound of a channel comes from, around who listens.
@@ -70,6 +82,16 @@ protocol audio = 12 @since(0) {
         top_center = 21,
     }
 
+    /// The volume in the device, in hundredths of a decibel: 0 is the sound
+    /// as it comes, and lower is quieter.
+    struct Volume {
+        lowest: i32;
+        highest: i32;
+        step: u32;
+        /// Absent when silent. A driver that starts sets the lowest.
+        now: i32?;
+    }
+
     struct Port {
         /// Names it from here on, and is not given to another while the
         /// driver runs.
@@ -81,11 +103,14 @@ protocol audio = 12 @since(0) {
         plugged: bool?;
         /// Turned off by a switch on the machine.
         switched_off: bool;
-        /// Whether `volume` changes it in the device.
-        volume: bool;
+        /// Absent if the device cannot change it.
+        volume: Volume?;
         /// Ports with the same number follow the same clock, so they never
         /// drift apart. The number means nothing on another device.
         clock: u16;
+        /// Goes up when something else is plugged in, whose formats and places
+        /// may be others.
+        plugs: u32;
     }
 
     struct Format {
@@ -108,8 +133,8 @@ protocol audio = 12 @since(0) {
     }
 
     @6 ports() -> (ports: vec<Port, MAX_PORTS>);
-    /// The ports changed: one came or went, was plugged or switched off. It is
-    /// sent once until the next `ports`.
+    /// Something of the ports changed, also a volume that a person turned on
+    /// the device. It is sent once until the next `ports`.
     @7 event changed();
     @8 formats(port: u16) -> (formats: vec<Format, MAX_FORMATS>) ! Failure;
     /// The place of each channel of a format with so many.
@@ -117,8 +142,7 @@ protocol audio = 12 @since(0) {
     /// Opens a port for one stream, which speaks `audio_stream`, with room in
     /// its ring for at least `frames`. It ends when its channel closes.
     @10 open(port: u16, sample: Sample, rate: u32, channels: u8, frames: u32) -> (stream: handle<channel>) ! Failure;
-    /// The volume of a port in the device, in hundredths of a decibel: 0 is
-    /// the sound as it comes, and lower is quieter. The closest it has is
-    /// answered. Absent, it is silent.
+    /// Sets the volume of a port, to the closest it has, which is answered.
+    /// Absent, it is silent.
     @11 volume(port: u16, level: i32?) -> (level: i32?) ! Failure;
 }

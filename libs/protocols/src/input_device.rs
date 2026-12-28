@@ -43,10 +43,8 @@ impl Kinds {
     pub const PAD: Self = Self(8);
     pub const PEN: Self = Self(16);
     pub const GAME: Self = Self(32);
-    /// It types by itself what it reads: a bar code or a card.
-    pub const READER: Self = Self(64);
     /// Every bit the protocol defines.
-    pub const ALL: Self = Self(127);
+    pub const ALL: Self = Self(63);
 
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
@@ -93,14 +91,77 @@ impl wire::arbitrary::Arbitrary<'_> for Kinds {
     }
 }
 
+/// What touches or comes near a surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Tool {
+    /// Nothing: the axis is not of a surface.
+    #[default]
+    None,
+    Finger,
+    Pen,
+    /// The end of a pen that erases.
+    Eraser,
+}
+
+impl Tool {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Finger => 1,
+            Self::Pen => 2,
+            Self::Eraser => 3,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::None),
+            1 => Some(Self::Finger),
+            2 => Some(Self::Pen),
+            3 => Some(Self::Eraser),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for Tool {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Tool {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Finger,
+            2 => Self::Pen,
+            3 => Self::Eraser,
+            _ => Self::None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Axis {
-    /// Moves of a pointer, or places on a surface: to the right and down.
+    /// How far a pointer moved, to the right and down, without
+    /// acceleration.
     #[default]
-    X,
-    Y,
-    /// Wheels, in 120ths of a notch: away from the person, and right.
+    MoveX,
+    MoveY,
+    /// How far a wheel turned, in 120ths of a notch: away from the
+    /// person, and to the right.
     Wheel,
     WheelAcross,
     /// The sticks of a game controller, right and down.
@@ -110,6 +171,9 @@ pub enum Axis {
     RightY,
     LeftTrigger,
     RightTrigger,
+    /// A place on a surface, to the right and down.
+    X,
+    Y,
     /// How hard a finger or a pen presses.
     Pressure,
     /// How far a pen is from the surface.
@@ -129,8 +193,8 @@ impl Axis {
     #[must_use]
     pub const fn value(self) -> u16 {
         match self {
-            Self::X => 0,
-            Self::Y => 1,
+            Self::MoveX => 0,
+            Self::MoveY => 1,
             Self::Wheel => 2,
             Self::WheelAcross => 3,
             Self::LeftX => 4,
@@ -139,13 +203,15 @@ impl Axis {
             Self::RightY => 7,
             Self::LeftTrigger => 8,
             Self::RightTrigger => 9,
-            Self::Pressure => 10,
-            Self::Distance => 11,
-            Self::TiltX => 12,
-            Self::TiltY => 13,
-            Self::Turn => 14,
-            Self::Length => 15,
-            Self::Width => 16,
+            Self::X => 10,
+            Self::Y => 11,
+            Self::Pressure => 12,
+            Self::Distance => 13,
+            Self::TiltX => 14,
+            Self::TiltY => 15,
+            Self::Turn => 16,
+            Self::Length => 17,
+            Self::Width => 18,
         }
     }
 
@@ -153,8 +219,8 @@ impl Axis {
     #[must_use]
     pub const fn from_value(value: u16) -> Option<Self> {
         match value {
-            0 => Some(Self::X),
-            1 => Some(Self::Y),
+            0 => Some(Self::MoveX),
+            1 => Some(Self::MoveY),
             2 => Some(Self::Wheel),
             3 => Some(Self::WheelAcross),
             4 => Some(Self::LeftX),
@@ -163,13 +229,15 @@ impl Axis {
             7 => Some(Self::RightY),
             8 => Some(Self::LeftTrigger),
             9 => Some(Self::RightTrigger),
-            10 => Some(Self::Pressure),
-            11 => Some(Self::Distance),
-            12 => Some(Self::TiltX),
-            13 => Some(Self::TiltY),
-            14 => Some(Self::Turn),
-            15 => Some(Self::Length),
-            16 => Some(Self::Width),
+            10 => Some(Self::X),
+            11 => Some(Self::Y),
+            12 => Some(Self::Pressure),
+            13 => Some(Self::Distance),
+            14 => Some(Self::TiltX),
+            15 => Some(Self::TiltY),
+            16 => Some(Self::Turn),
+            17 => Some(Self::Length),
+            18 => Some(Self::Width),
             _ => None,
         }
     }
@@ -191,9 +259,9 @@ impl wire::arbitrary::Arbitrary<'_> for Axis {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true,
+            true, true, true, true, true,
         ]) {
-            1 => Self::Y,
+            1 => Self::MoveY,
             2 => Self::Wheel,
             3 => Self::WheelAcross,
             4 => Self::LeftX,
@@ -202,14 +270,16 @@ impl wire::arbitrary::Arbitrary<'_> for Axis {
             7 => Self::RightY,
             8 => Self::LeftTrigger,
             9 => Self::RightTrigger,
-            10 => Self::Pressure,
-            11 => Self::Distance,
-            12 => Self::TiltX,
-            13 => Self::TiltY,
-            14 => Self::Turn,
-            15 => Self::Length,
-            16 => Self::Width,
-            _ => Self::X,
+            10 => Self::X,
+            11 => Self::Y,
+            12 => Self::Pressure,
+            13 => Self::Distance,
+            14 => Self::TiltX,
+            15 => Self::TiltY,
+            16 => Self::Turn,
+            17 => Self::Length,
+            18 => Self::Width,
+            _ => Self::MoveX,
         }
     }
 }
@@ -218,9 +288,9 @@ impl wire::arbitrary::Arbitrary<'_> for Axis {
 #[non_exhaustive]
 pub struct Range {
     pub axis: Axis,
-    /// Whether it tells how far it moved, without acceleration, and not a
-    /// place or a level.
-    pub relative: bool,
+    /// What it is the range of, for an axis of a surface: a pen may be
+    /// finer than a finger.
+    pub tool: Tool,
     pub minimum: i32,
     pub maximum: i32,
     /// Units in a metre, for places on a surface, or 0 if not known.
@@ -235,10 +305,10 @@ impl Range {
         self
     }
 
-    /// Sets `relative`.
+    /// Sets `tool`.
     #[must_use]
-    pub const fn with_relative(mut self, relative: bool) -> Self {
-        self.relative = relative;
+    pub const fn with_tool(mut self, tool: Tool) -> Self {
+        self.tool = tool;
         self
     }
 
@@ -267,7 +337,7 @@ impl Range {
 impl wire::Wire<'_> for Range {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.axis, encoder)?;
-        wire::Wire::encode(&self.relative, encoder)?;
+        wire::Wire::encode(&self.tool, encoder)?;
         wire::Wire::encode(&self.minimum, encoder)?;
         wire::Wire::encode(&self.maximum, encoder)?;
         wire::Wire::encode(&self.metre, encoder)?;
@@ -277,7 +347,7 @@ impl wire::Wire<'_> for Range {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
             axis: wire::Wire::decode(decoder)?,
-            relative: wire::Wire::decode(decoder)?,
+            tool: wire::Wire::decode(decoder)?,
             minimum: wire::Wire::decode(decoder)?,
             maximum: wire::Wire::decode(decoder)?,
             metre: wire::Wire::decode(decoder)?,
@@ -290,7 +360,7 @@ impl wire::arbitrary::Arbitrary<'_> for Range {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             axis: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            relative: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            tool: wire::arbitrary::Arbitrary::arbitrary(source, level),
             minimum: wire::arbitrary::Arbitrary::arbitrary(source, level),
             maximum: wire::arbitrary::Arbitrary::arbitrary(source, level),
             metre: wire::arbitrary::Arbitrary::arbitrary(source, level),
@@ -472,13 +542,19 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Description<'a> {
 pub enum What {
     /// `code` is a usage of the HID tables, its page in the upper 16
     /// bits, for keys and buttons of any bus; `value` is 1 for down, 0
-    /// for up. A key held down is told once: the base repeats it.
+    /// for up. A key held down is told once: the base repeats it. A
+    /// button of a game controller is the one in that place on the most
+    /// common ones, numbered from 1 in the button page: down, right, left,
+    /// up, left and right shoulder, back, start, left and right stick,
+    /// home. Its cross is the four usages of a direction pad, as is a hat.
     #[default]
     Key,
     /// `code` is an `Axis`.
     Axis,
-    /// A finger or a pen touches, 1, comes near without touching, 2, or
-    /// is gone, 0. `code` is 0, or 1 for the end of a pen that erases.
+    /// `code` is a `Tool`, which touches, 1, comes near without touching,
+    /// 2, is gone, 0, or was no touch at all, 3, such as a palm: then what
+    /// it did is undone. One that comes tells all its axes before the next
+    /// `end`.
     Contact,
     /// What came since the last `end` happened together.
     End,
@@ -726,7 +802,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for DescribeResponse<'a> {
 
 /// Changes wait to be taken. It is sent once until the next `take`, so a
 /// mouse that reports thousands of times a second does not wake the base
-/// as often.
+/// as often, and again if that one left some.
 pub const READY: u32 = 2;
 
 /// The event of [`READY`].
@@ -743,9 +819,10 @@ impl wire::arbitrary::Arbitrary<'_> for ReadyEvent {
     }
 }
 
-/// The oldest changes that wait, without waiting for more, and whether
+/// The oldest changes that wait since the channel was opened, without waiting for more, and whether
 /// others do. With `lost`, some before these were dropped because nobody
-/// took them, up to an `end`: `held` tells what is down.
+/// took them, up to an `end`: the base forgets all contacts and asks
+/// `held`.
 pub const TAKE: u32 = 3;
 
 /// The request of [`TAKE`].
@@ -823,8 +900,9 @@ impl wire::arbitrary::Arbitrary<'_> for TakeResponse {
 }
 
 /// The keys and buttons that are down after the last change taken, by
-/// their `code`. The contacts are told by new changes, as if all had just
-/// come. Asked after `lost`, or by a base that starts.
+/// their `code`. The contacts, and the place of every stick and trigger,
+/// are told by new changes, as if all had just come. Asked after `lost`,
+/// or by a base that starts.
 pub const HELD: u32 = 4;
 
 /// The request of [`HELD`].
@@ -1223,8 +1301,12 @@ mod tests {
     fn every_value_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
             round_trip!(Kinds(Kinds::ALL.0 & !Kinds::later(level).0), level);
-            round_trip!(Axis::X, level);
-            round_trip!(Axis::Y, level);
+            round_trip!(Tool::None, level);
+            round_trip!(Tool::Finger, level);
+            round_trip!(Tool::Pen, level);
+            round_trip!(Tool::Eraser, level);
+            round_trip!(Axis::MoveX, level);
+            round_trip!(Axis::MoveY, level);
             round_trip!(Axis::Wheel, level);
             round_trip!(Axis::WheelAcross, level);
             round_trip!(Axis::LeftX, level);
@@ -1233,6 +1315,8 @@ mod tests {
             round_trip!(Axis::RightY, level);
             round_trip!(Axis::LeftTrigger, level);
             round_trip!(Axis::RightTrigger, level);
+            round_trip!(Axis::X, level);
+            round_trip!(Axis::Y, level);
             round_trip!(Axis::Pressure, level);
             round_trip!(Axis::Distance, level);
             round_trip!(Axis::TiltX, level);
@@ -1278,12 +1362,17 @@ mod tests {
         assert!(Kinds::ALL.contains(Kinds::default()));
         assert!(!Kinds::default().contains(Kinds::ALL));
         assert_eq!(
-            wire::encode(&Kinds(128), LATEST, &mut [0; 8], &mut []),
+            wire::encode(&Kinds(64), LATEST, &mut [0; 8], &mut []),
             Err(wire::Error::Enum)
         );
-        assert_eq!(Axis::from_value(17), None);
+        assert_eq!(Tool::from_value(4), None);
         assert_eq!(
-            wire::decode::<Axis>(&17_u16.to_le_bytes(), &[], LATEST),
+            wire::decode::<Tool>(&4_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        assert_eq!(Axis::from_value(19), None);
+        assert_eq!(
+            wire::decode::<Axis>(&19_u16.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
         assert_eq!(Light::from_value(7), None);
@@ -1373,7 +1462,7 @@ mod tests {
         assert_eq!(
             Range::default()
                 .with_axis(<Axis>::default())
-                .with_relative(<bool>::default())
+                .with_tool(<Tool>::default())
                 .with_minimum(<i32>::default())
                 .with_maximum(<i32>::default())
                 .with_metre(<u32>::default()),

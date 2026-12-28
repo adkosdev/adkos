@@ -74,9 +74,9 @@ Pieces that make this safe and fast:
   device memory are revoked, those lent to others too; only a lease on the
   device lasts. A client then opens them again. Resetting one context leaves
   the others, and the device's own generation, as they were. Still open, and
-  to be settled before `compute` and the display class are frozen: a program
-  that touches a mapping after it was revoked ends today, and one reset of a
-  GPU must not end every program that draws.
+  to be settled before `compute`, `audio_stream` and the display class are
+  frozen: a program that touches a mapping after it was revoked ends today, and
+  one reset of a GPU must not end every program that draws.
 
 What still cannot be survived: a bug in the kernel itself, which is why it stays
 small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
@@ -213,13 +213,12 @@ diagnose the machine its wear (`device_health`). Drivers serve a class protocol.
 system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base before any driver
 serves it, so later drivers fit without redesign (roadmap item 6: `block`,
-`input_device`, `audio` with its
-`audio_stream`, `serial`, `clock`, `power_source`, `sensor` and `compute`
-are defined in `idl/`; `network`, `wireless` and the display class are still
+`input_device`, `audio` with its `audio_stream`, `serial`, `clock`,
+`power_source`, `sensor` and `compute` are defined in `idl/`; `network`, `wireless` and the display class are still
 to come, and `camera`, `video`, `usb_c`, `biometric` and `midi` only have
 their number in `idl/device.adl`). So are the buses that a class driver
-reaches its device through:
-`usb_device` with its `usb_endpoint`, `i2c`, `spi` and `gpio`.
+reaches its device through: `usb_device` with its `usb_endpoint`, `i2c`, `spi`
+and `gpio`.
 
 Every driver is a user-space process in safe Rust with its own resource handles
 (its MMIO ranges, interrupts and DMA buffers only), guarded by the IOMMU, so a

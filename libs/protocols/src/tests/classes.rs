@@ -151,7 +151,7 @@ fn the_ports_of_a_sound_device_are_bounded() {
         32,
         Field {
             before: 0,
-            item: 13,
+            item: 17,
             after: 0,
         },
     );
@@ -166,7 +166,7 @@ fn the_name_of_a_sound_port_is_bounded() {
         Field {
             before: 4,
             item: 1,
-            after: 5,
+            after: 9,
         },
     );
 }
@@ -176,7 +176,7 @@ fn the_formats_of_a_sound_port_are_bounded() {
     check(
         |body| decode_as::<audio::FormatsResponse>(body),
         audio::MAX_FORMATS,
-        32,
+        256,
         Field {
             before: 0,
             item: 10,
