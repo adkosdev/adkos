@@ -189,8 +189,9 @@ over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
 `syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
 the same call entered by interrupt 0x80 (`old-syscall-ns`), which only a
-`selftest` boot takes, and a round trip with both programs calling that way
-(`old-ipc-rtt-ns`), to compare the two entries in one boot,
+`selftest` boot takes, and round trips with both programs calling that way
+(`old-ipc-rtt-ns`) in turns with others by `syscall` (`new-ipc-rtt-ns`), so
+that both entries meet the same CPUs,
 encrypting the eight 512-byte blocks of 4 KiB with AES-256-XTS, timed 1,000 times
 in the same form (`xts-4k-ns`),
 mapping a page of shared memory and unmapping it, timed 1,000 times in the

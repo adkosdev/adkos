@@ -19,9 +19,16 @@ use crate::{clock, cycles, yield_now};
 /// measured over.
 pub const CALIBRATION_MS: u64 = 100;
 
-/// The first round of the pings that `ping` and `pong` time while they call
-/// the kernel by interrupt.
-pub const BY_INTERRUPT: u64 = 1 << 32;
+/// The first of the rounds `ping` and `pong` take in turns, so that the CPUs
+/// they run on favour no entry: the even ones enter the kernel by `syscall`,
+/// the odd ones by interrupt.
+pub const IN_TURNS: u64 = 1 << 32;
+
+/// Whether `ping` and `pong` call by interrupt during `round`.
+#[must_use]
+pub const fn by_interrupt(round: u64) -> bool {
+    round > IN_TURNS && round % 2 == 1
+}
 
 /// How many cycles the CPU's counter counts a microsecond, measured over
 /// [`CALIBRATION_MS`] of the system clock from one of its ticks to another;
@@ -58,6 +65,21 @@ pub fn cycles_of(tries: usize, mut operation: impl FnMut()) -> Option<Spread> {
         samples.push(cycles()?.saturating_sub(start));
     }
     Spread::of(&mut samples)
+}
+
+/// As [`cycles_of`], for an `operation` that does one of two things in turns:
+/// the spread of each.
+pub fn cycles_in_turns(tries: usize, mut operation: impl FnMut()) -> Option<[Spread; 2]> {
+    let mut samples = [Vec::with_capacity(tries), Vec::with_capacity(tries)];
+    for _ in 0..tries {
+        for samples in &mut samples {
+            let start = cycles()?;
+            operation();
+            samples.push(cycles()?.saturating_sub(start));
+        }
+    }
+    let [first, second] = &mut samples;
+    Some([Spread::of(first)?, Spread::of(second)?])
 }
 
 /// `total` over `count`, with two decimals, as a report shows an average

@@ -153,10 +153,11 @@ fn is_answer(round: u64, transaction: u32, answer: Header, body: &[u8], level: u
 }
 
 /// Times `tries` more round trips, then [`BUSY_ROUND_TRIPS`] that poll for
-/// the answer, then `tries` with both programs calling by interrupt, and says
-/// their spreads in nanoseconds and how many times `ping` entered the kernel
-/// for each of the first ones, on average, as
-/// `ping rtt-ns=min:..,avg:..,p90:..,max:..,near:k/n,p99:..,slow:x.y% entries=x.yy busy-rtt-ns=... old-rtt-ns=...`;
+/// the answer, then `tries` with both programs calling by interrupt in turns
+/// with `tries` by `syscall`, and says their spreads in nanoseconds and how
+/// many times `ping` entered the kernel for each of the first ones, on
+/// average, as
+/// `ping rtt-ns=min:..,avg:..,p90:..,max:..,near:k/n,p99:..,slow:x.y% entries=x.yy busy-rtt-ns=... old-rtt-ns=... new-rtt-ns=...`;
 /// false if one failed.
 /// Without a cycle counter it says nothing.
 fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> bool {
@@ -177,23 +178,23 @@ fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> b
         answered &= busy_round_trip(round, level, buffer);
         round = round.saturating_add(1);
     });
-    round = measure::BY_INTERRUPT;
+    round = measure::IN_TURNS;
     answered &= round_trip(round, level, buffer);
-    call_by_interrupt(true);
-    let old = measure::cycles_of(tries_each, || {
+    let turns = measure::cycles_in_turns(tries_each, || {
         round = round.saturating_add(1);
+        call_by_interrupt(measure::by_interrupt(round));
         answered &= round_trip(round, level, buffer);
     });
-    call_by_interrupt(false);
-    let (Some(timed), Some(busy), Some(old), true) = (timed, busy, old, answered) else {
+    let (Some(timed), Some(busy), Some([old, new]), true) = (timed, busy, turns, answered) else {
         return false;
     };
     let line = format!(
-        "ping rtt-ns={} entries={} busy-rtt-ns={} old-rtt-ns={}",
+        "ping rtt-ns={} entries={} busy-rtt-ns={} old-rtt-ns={} new-rtt-ns={}",
         timed.nanoseconds(rate),
         measure::average(entries, tries),
         busy.nanoseconds(rate),
-        old.nanoseconds(rate)
+        old.nanoseconds(rate),
+        new.nanoseconds(rate)
     );
     write(CONSOLE, line.as_bytes()).is_ok()
 }

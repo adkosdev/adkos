@@ -41,6 +41,7 @@ pub const TIMING_KEYS: &[&str] = &[
     "syscall-ns",
     "old-syscall-ns",
     "old-ipc-rtt-ns",
+    "new-ipc-rtt-ns",
     "unlock-ns",
     "memory-map-ns",
     "dma-map-cycles",
@@ -164,6 +165,7 @@ pub fn round_trips(log: &str) -> Vec<(&'static str, String)> {
             &[
                 ("busy-rtt-ns=", "ipc-busy-rtt-ns"),
                 ("old-rtt-ns=", "old-ipc-rtt-ns"),
+                ("new-rtt-ns=", "new-ipc-rtt-ns"),
                 ("entries=", "ipc-ping-entries"),
             ],
         ));
