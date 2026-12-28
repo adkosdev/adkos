@@ -11,8 +11,8 @@ fn the_sensors_of_a_device_are_bounded() {
         32,
         Field {
             before: 0,
-            item: 25,
-            after: 0,
+            item: 26,
+            after: 1,
         },
     );
 }
@@ -24,7 +24,7 @@ fn the_name_of_a_sensor_is_bounded() {
         sensor::MAX_NAME,
         32,
         Field {
-            before: 1,
+            before: 2,
             item: 1,
             after: 20,
         },

@@ -16,7 +16,9 @@ protocol power_source = 15 @since(0) {
         fine = 0,
         /// Time to warn the person.
         low = 1,
-        /// It is about to end: the machine saves its state and turns off.
+        /// It is about to end. This is said of this source alone, and only
+        /// while it discharges: the base saves the state of the machine and
+        /// turns it off if no other source can carry it.
         critical = 2,
     }
 
@@ -51,12 +53,16 @@ protocol power_source = 15 @since(0) {
     }
 
     @3 status() -> (status: Status) ! Failure;
-    /// Something of the status changed that a person would notice: not each
-    /// change of `milliwatts` or `minutes`. Only the last change is sent to a
+    /// Something of the status changed other than `milliwatts` and
+    /// `minutes`, which alone are not told. Only the last change is sent to a
     /// client that is behind.
     @4 event changed(status: Status);
     /// Stops charging at `percent`, which makes a battery last longer, or at
     /// the closest the source can, which is answered. It stays so until it is
     /// set again, also when the machine is off if the source keeps it.
     @5 charge_to(percent: u8) -> (percent: u8) ! Failure;
+    /// Stops giving power in `after` seconds, for the base to call as it
+    /// turns the machine off. A UPS gives it again once its own source is
+    /// back, so that a machine that starts with its power does start.
+    @6 cut(after: u32) -> () ! Failure;
 }

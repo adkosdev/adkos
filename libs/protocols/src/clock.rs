@@ -19,16 +19,176 @@ pub const PROTOCOL: u32 = 14;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
 
+/// What the clock counts, as far as the driver knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Scale {
+    /// Nanoseconds since 1970-01-01 without leap seconds, as Unix time.
+    #[default]
+    Utc,
+    /// As `utc`, but with leap seconds counted.
+    Tai,
+    /// As `utc`, but maybe in local time: clocks that keep a date without
+    /// its zone.
+    Unzoned,
+    /// From a moment of its own.
+    Arbitrary,
+}
+
+impl Scale {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::Utc => 0,
+            Self::Tai => 1,
+            Self::Unzoned => 2,
+            Self::Arbitrary => 3,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Utc),
+            1 => Some(Self::Tai),
+            2 => Some(Self::Unzoned),
+            3 => Some(Self::Arbitrary),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for Scale {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Scale {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Tai,
+            2 => Self::Unzoned,
+            3 => Self::Arbitrary,
+            _ => Self::Utc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Abilities {
+    pub scale: Scale,
+    /// The step it counts in, in nanoseconds.
+    pub resolution: u64,
+    pub settable: bool,
+    /// The largest `rate` of `adjust`, or 0.
+    pub adjusts: u32,
+    /// Whether `wake` wakes a machine that sleeps, and turns on one that
+    /// is off.
+    pub wakes: bool,
+    pub turns_on: bool,
+}
+
+impl Abilities {
+    /// Sets `scale`.
+    #[must_use]
+    pub const fn with_scale(mut self, scale: Scale) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Sets `resolution`.
+    #[must_use]
+    pub const fn with_resolution(mut self, resolution: u64) -> Self {
+        self.resolution = resolution;
+        self
+    }
+
+    /// Sets `settable`.
+    #[must_use]
+    pub const fn with_settable(mut self, settable: bool) -> Self {
+        self.settable = settable;
+        self
+    }
+
+    /// Sets `adjusts`.
+    #[must_use]
+    pub const fn with_adjusts(mut self, adjusts: u32) -> Self {
+        self.adjusts = adjusts;
+        self
+    }
+
+    /// Sets `wakes`.
+    #[must_use]
+    pub const fn with_wakes(mut self, wakes: bool) -> Self {
+        self.wakes = wakes;
+        self
+    }
+
+    /// Sets `turns_on`.
+    #[must_use]
+    pub const fn with_turns_on(mut self, turns_on: bool) -> Self {
+        self.turns_on = turns_on;
+        self
+    }
+}
+
+impl wire::Wire<'_> for Abilities {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.scale, encoder)?;
+        wire::Wire::encode(&self.resolution, encoder)?;
+        wire::Wire::encode(&self.settable, encoder)?;
+        wire::Wire::encode(&self.adjusts, encoder)?;
+        wire::Wire::encode(&self.wakes, encoder)?;
+        wire::Wire::encode(&self.turns_on, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            scale: wire::Wire::decode(decoder)?,
+            resolution: wire::Wire::decode(decoder)?,
+            settable: wire::Wire::decode(decoder)?,
+            adjusts: wire::Wire::decode(decoder)?,
+            wakes: wire::Wire::decode(decoder)?,
+            turns_on: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Abilities {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            scale: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            resolution: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            settable: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            adjusts: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            wakes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            turns_on: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Reading {
-    /// Since 1970-01-01 UTC, without leap seconds, as Unix time.
+    /// In the scale of the clock.
     pub nanoseconds: u64,
-    /// When it was read, in nanoseconds since the machine started,
-    /// asleep or not: the middle of the time the reading took.
+    /// When it was read, in nanoseconds of the monotonic clock.
     pub at: u64,
-    /// How far off the pair may be because of that time. It says nothing
-    /// of whether the clock itself is right.
+    /// How far apart the two may be, for the time the reading took and
+    /// the resolution of the clock. A driver may wait for the next step
+    /// to make it smaller. Whether the clock is right, it does not say.
     pub within: u64,
 }
 
@@ -86,7 +246,6 @@ impl wire::arbitrary::Arbitrary<'_> for Reading {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
-    /// The clock cannot be set, adjusted or made to wake the machine.
     #[default]
     Unsupported,
     /// A client that only reads, or a value out of range.
@@ -144,9 +303,63 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     }
 }
 
+pub const ABILITIES: u32 = 4;
+
+/// The request of [`ABILITIES`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AbilitiesRequest;
+
+wire::empty!(AbilitiesRequest);
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for AbilitiesRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+/// The response to [`ABILITIES`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AbilitiesResponse {
+    pub abilities: Abilities,
+}
+
+impl AbilitiesResponse {
+    /// Sets `abilities`.
+    #[must_use]
+    pub const fn with_abilities(mut self, abilities: Abilities) -> Self {
+        self.abilities = abilities;
+        self
+    }
+}
+
+impl wire::Wire<'_> for AbilitiesResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.abilities, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            abilities: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for AbilitiesResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            abilities: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 ///
 /// Fails with [`Failure`].
-pub const READ: u32 = 4;
+pub const READ: u32 = 5;
 
 /// The request of [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -200,10 +413,11 @@ impl wire::arbitrary::Arbitrary<'_> for ReadResponse {
     }
 }
 
-/// Sets the clock to `nanoseconds` as of the moment `at`.
+/// Sets the clock to `nanoseconds` as of the moment `at`, no further off
+/// than its resolution.
 ///
 /// Fails with [`Failure`].
-pub const SET: u32 = 5;
+pub const SET: u32 = 6;
 
 /// The request of [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -272,19 +486,19 @@ impl wire::arbitrary::Arbitrary<'_> for SetResponse {
 /// 10^12, from its own rate and not from the last change.
 ///
 /// Fails with [`Failure`].
-pub const ADJUST: u32 = 6;
+pub const ADJUST: u32 = 7;
 
 /// The request of [`ADJUST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct AdjustRequest {
-    pub rate: i64,
+    pub rate: i32,
 }
 
 impl AdjustRequest {
     /// Sets `rate`.
     #[must_use]
-    pub const fn with_rate(mut self, rate: i64) -> Self {
+    pub const fn with_rate(mut self, rate: i32) -> Self {
         self.rate = rate;
         self
     }
@@ -326,8 +540,10 @@ impl wire::arbitrary::Arbitrary<'_> for AdjustResponse {
     }
 }
 
-/// The clock was set by another than this client.
-pub const CHANGED: u32 = 7;
+/// The clock jumped, other than by a `set` or an `adjust` of this client:
+/// another set it, or the machine was virtual and stood still. It is sent
+/// once until the next `read`.
+pub const CHANGED: u32 = 8;
 
 /// The event of [`CHANGED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -343,11 +559,12 @@ impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
     }
 }
 
-/// Wakes the machine, or turns it on if the clock can, at a time of its
-/// own; absent, no longer. There is one: this replaces it.
+/// Wakes the machine at a time of the clock, or turns it on; absent, no
+/// longer. The clock has one such time: this replaces it, and it stays
+/// when the client goes. A time already past rings at once.
 ///
 /// Fails with [`Failure`].
-pub const WAKE: u32 = 8;
+pub const WAKE: u32 = 9;
 
 /// The request of [`WAKE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -401,20 +618,45 @@ impl wire::arbitrary::Arbitrary<'_> for WakeResponse {
     }
 }
 
-/// The time of `wake` came.
-pub const RANG: u32 = 9;
+/// The time of `wake` came, which is told so that it is not taken for a
+/// later one. If nobody was there, it is told to the next client.
+pub const RANG: u32 = 10;
 
 /// The event of [`RANG`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct RangEvent;
+pub struct RangEvent {
+    pub nanoseconds: u64,
+}
 
-wire::empty!(RangEvent);
+impl RangEvent {
+    /// Sets `nanoseconds`.
+    #[must_use]
+    pub const fn with_nanoseconds(mut self, nanoseconds: u64) -> Self {
+        self.nanoseconds = nanoseconds;
+        self
+    }
+}
+
+impl wire::Wire<'_> for RangEvent {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.nanoseconds, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            nanoseconds: wire::Wire::decode(decoder)?,
+        })
+    }
+}
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for RangEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -422,6 +664,7 @@ impl wire::arbitrary::Arbitrary<'_> for RangEvent {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Request {
+    Abilities(AbilitiesRequest),
     Read(ReadRequest),
     Set(SetRequest),
     Adjust(AdjustRequest),
@@ -433,6 +676,7 @@ impl Request {
     #[must_use]
     pub const fn method(&self) -> u32 {
         match self {
+            Self::Abilities(_) => ABILITIES,
             Self::Read(_) => READ,
             Self::Set(_) => SET,
             Self::Adjust(_) => ADJUST,
@@ -451,6 +695,7 @@ impl Request {
             return Err(wire::Error::Header);
         }
         match header.method {
+            ABILITIES => wire::decode(body, handles, level).map(Self::Abilities),
             READ => wire::decode(body, handles, level).map(Self::Read),
             SET => wire::decode(body, handles, level).map(Self::Set),
             ADJUST => wire::decode(body, handles, level).map(Self::Adjust),
@@ -474,6 +719,7 @@ impl Request {
             transaction,
         };
         match self {
+            Self::Abilities(body) => wire::message(header, body, level, bytes, handles),
             Self::Read(body) => wire::message(header, body, level, bytes, handles),
             Self::Set(body) => wire::message(header, body, level, bytes, handles),
             Self::Adjust(body) => wire::message(header, body, level, bytes, handles),
@@ -485,11 +731,12 @@ impl Request {
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for Request {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Set(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Adjust(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Wake(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        match source.pick(&[true, true, true, true, true]) {
+            1 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Set(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::Adjust(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            4 => Self::Wake(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Abilities(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -508,6 +755,9 @@ pub fn reply_again(
     sent: &mut [u64],
 ) -> Option<Result<(usize, usize), wire::Error>> {
     match header.method {
+        ABILITIES => wire::arbitrary::reply_again::<AbilitiesResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         READ => {
             wire::arbitrary::reply_again::<ReadResponse>(header, body, handles, level, bytes, sent)
         }
@@ -611,11 +861,18 @@ mod tests {
     #[test]
     fn every_value_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
+            round_trip!(Scale::Utc, level);
+            round_trip!(Scale::Tai, level);
+            round_trip!(Scale::Unzoned, level);
+            round_trip!(Scale::Arbitrary, level);
+            round_trip!(Abilities::default(), level);
             round_trip!(Reading::default(), level);
             round_trip!(Failure::Unsupported, level);
             round_trip!(Failure::Refused, level);
             round_trip!(Failure::Failed, level);
             round_trip!(Failure::Unset, level);
+            round_trip!(AbilitiesRequest, level);
+            round_trip!(AbilitiesResponse::default(), level);
             round_trip!(ReadRequest, level);
             round_trip!(ReadResponse::default(), level);
             round_trip!(SetRequest::default(), level);
@@ -625,12 +882,17 @@ mod tests {
             round_trip!(ChangedEvent, level);
             round_trip!(WakeRequest::default(), level);
             round_trip!(WakeResponse, level);
-            round_trip!(RangEvent, level);
+            round_trip!(RangEvent::default(), level);
         }
     }
 
     #[test]
     fn what_a_level_lacks_is_refused_there() {
+        assert_eq!(Scale::from_value(4), None);
+        assert_eq!(
+            wire::decode::<Scale>(&4_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
         assert_eq!(Failure::from_value(0), None);
         assert_eq!(
             wire::decode::<Failure>(&0_u32.to_le_bytes(), &[], LATEST),
@@ -641,6 +903,7 @@ mod tests {
     #[test]
     fn every_request_decodes_by_its_ordinal() {
         let messages = [
+            Request::Abilities(AbilitiesRequest),
             Request::Read(ReadRequest),
             Request::Set(SetRequest::default()),
             Request::Adjust(AdjustRequest::default()),
@@ -674,7 +937,10 @@ mod tests {
     }
     #[test]
     fn every_event_decodes_by_its_ordinal() {
-        let messages = [Event::Changed(ChangedEvent), Event::Rang(RangEvent)];
+        let messages = [
+            Event::Changed(ChangedEvent),
+            Event::Rang(RangEvent::default()),
+        ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
             let mut handles = [0; wire::MAX_HANDLES];
@@ -705,11 +971,25 @@ mod tests {
     #[test]
     fn setters_build_values_0() {
         assert_eq!(
+            Abilities::default()
+                .with_scale(<Scale>::default())
+                .with_resolution(<u64>::default())
+                .with_settable(<bool>::default())
+                .with_adjusts(<u32>::default())
+                .with_wakes(<bool>::default())
+                .with_turns_on(<bool>::default()),
+            Abilities::default()
+        );
+        assert_eq!(
             Reading::default()
                 .with_nanoseconds(<u64>::default())
                 .with_at(<u64>::default())
                 .with_within(<u64>::default()),
             Reading::default()
+        );
+        assert_eq!(
+            AbilitiesResponse::default().with_abilities(<Abilities>::default()),
+            AbilitiesResponse::default()
         );
         assert_eq!(
             ReadResponse::default().with_reading(<Reading>::default()),
@@ -722,12 +1002,16 @@ mod tests {
             SetRequest::default()
         );
         assert_eq!(
-            AdjustRequest::default().with_rate(<i64>::default()),
+            AdjustRequest::default().with_rate(<i32>::default()),
             AdjustRequest::default()
         );
         assert_eq!(
             WakeRequest::default().with_nanoseconds(<Option<u64>>::default()),
             WakeRequest::default()
+        );
+        assert_eq!(
+            RangEvent::default().with_nanoseconds(<u64>::default()),
+            RangEvent::default()
         );
     }
 }
@@ -735,6 +1019,18 @@ mod tests {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn abilities_request() {
+        wire::decodes_back!(AbilitiesRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn abilities_response() {
+        wire::decodes_back!(AbilitiesResponse, 32);
+    }
 
     #[kani::proof]
     #[kani::unwind(34)]

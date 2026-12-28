@@ -1,5 +1,11 @@
 /// A serial port: UARTs, USB serial adapters and virtio consoles. One client
-/// has it at a time.
+/// has it at a time. When it opens the port, nothing is left of what came
+/// for another, and both lines that go out are low until `configure` or
+/// `lines`. When it closes it, what was not sent is dropped and they are low
+/// again.
+///
+/// `configure`, `drain` and `send_break` may wait long for the other side.
+/// The driver answers every other method meanwhile, and `discard` ends them.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol serial = 13 @since(0) {
@@ -45,26 +51,36 @@ protocol serial = 13 @since(0) {
         held_low = 0x8,
     }
 
-    enum Failure : u32 { unsupported = 1, gone = 2 }
+    enum Failure : u32 { unsupported = 1, gone = 2, discarded = 3 }
 
-    /// Takes effect once what was written before is sent.
+    /// Takes effect once what was written before is sent. With `lines`, the
+    /// driver raises RTS when it has room. A port without a wire, such as a
+    /// virtio console, takes any settings.
     @5 configure(settings: Settings) -> () ! Failure;
     /// Takes what fits, in order, and returns how many bytes that was. If not
     /// all, `writable` tells when to go on.
     @2 write(data: bytes<MAX_DATA>) -> (written: u32) ! Failure;
     @6 event writable();
-    /// Up to `max` bytes already received, possibly none.
+    /// Up to `max` bytes already received, possibly none. It ends early after
+    /// a byte with an error, at a break or where bytes were lost, so `errors`
+    /// is about the end of `data`.
     @7 read(max: u32) -> (data: bytes<MAX_DATA>, errors: Errors) ! Failure;
-    /// Data or a break arrived since the last read.
+    /// There is something to read. It is sent once until the next `read`, and
+    /// again if that one left something.
     @4 event readable();
     /// Answered once all that was written has left the port.
     @8 drain() -> () ! Failure;
-    /// Sets the lines that go out, of those that `flow` does not move, and
-    /// returns all of them as they are.
-    @9 lines(out: Lines) -> (lines: Lines) ! Failure;
-    /// A line that comes in changed.
-    @10 event changed(lines: Lines);
+    /// Sets the lines that go out, of those that `flow` does not move, or
+    /// leaves them if absent, and returns all of them as they are.
+    @9 lines(out: Lines?) -> (lines: Lines) ! Failure;
+    /// Lines that come in changed: how they are, and which ones changed since
+    /// this was last sent, maybe there and back. A client that is behind gets
+    /// one with all the changes.
+    @10 event changed(lines: Lines, which: Lines);
     /// Holds the line low for `milliseconds`, at most 1000, after what was
     /// written before.
     @11 send_break(milliseconds: u16) -> () ! Failure;
+    /// Drops what was written and not sent yet, and ends what waited for it,
+    /// with `discarded`.
+    @12 discard() -> () ! Failure;
 }

@@ -137,7 +137,9 @@ pub enum Level {
     Fine,
     /// Time to warn the person.
     Low,
-    /// It is about to end: the machine saves its state and turns off.
+    /// It is about to end. This is said of this source alone, and only
+    /// while it discharges: the base saves the state of the machine and
+    /// turns it off if no other source can carry it.
     Critical,
 }
 
@@ -463,8 +465,8 @@ impl wire::arbitrary::Arbitrary<'_> for StatusResponse {
     }
 }
 
-/// Something of the status changed that a person would notice: not each
-/// change of `milliwatts` or `minutes`. Only the last change is sent to a
+/// Something of the status changed other than `milliwatts` and
+/// `minutes`, which alone are not told. Only the last change is sent to a
 /// client that is behind.
 pub const CHANGED: u32 = 4;
 
@@ -589,12 +591,72 @@ impl wire::arbitrary::Arbitrary<'_> for ChargeToResponse {
     }
 }
 
+/// Stops giving power in `after` seconds, for the base to call as it
+/// turns the machine off. A UPS gives it again once its own source is
+/// back, so that a machine that starts with its power does start.
+///
+/// Fails with [`Failure`].
+pub const CUT: u32 = 6;
+
+/// The request of [`CUT`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct CutRequest {
+    pub after: u32,
+}
+
+impl CutRequest {
+    /// Sets `after`.
+    #[must_use]
+    pub const fn with_after(mut self, after: u32) -> Self {
+        self.after = after;
+        self
+    }
+}
+
+impl wire::Wire<'_> for CutRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.after, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            after: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for CutRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            after: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// The response to [`CUT`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct CutResponse;
+
+wire::empty!(CutResponse);
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for CutResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Request {
     Status(StatusRequest),
     ChargeTo(ChargeToRequest),
+    Cut(CutRequest),
 }
 
 impl Request {
@@ -604,6 +666,7 @@ impl Request {
         match self {
             Self::Status(_) => STATUS,
             Self::ChargeTo(_) => CHARGE_TO,
+            Self::Cut(_) => CUT,
         }
     }
 
@@ -620,6 +683,7 @@ impl Request {
         match header.method {
             STATUS => wire::decode(body, handles, level).map(Self::Status),
             CHARGE_TO => wire::decode(body, handles, level).map(Self::ChargeTo),
+            CUT => wire::decode(body, handles, level).map(Self::Cut),
             _ => Err(wire::Error::Method),
         }
     }
@@ -641,6 +705,7 @@ impl Request {
         match self {
             Self::Status(body) => wire::message(header, body, level, bytes, handles),
             Self::ChargeTo(body) => wire::message(header, body, level, bytes, handles),
+            Self::Cut(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -648,8 +713,9 @@ impl Request {
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for Request {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true]) {
+        match source.pick(&[true, true, true]) {
             1 => Self::ChargeTo(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Cut(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Status(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -675,6 +741,9 @@ pub fn reply_again(
         CHARGE_TO => wire::arbitrary::reply_again::<ChargeToResponse>(
             header, body, handles, level, bytes, sent,
         ),
+        CUT => {
+            wire::arbitrary::reply_again::<CutResponse>(header, body, handles, level, bytes, sent)
+        }
         _ => None,
     }
 }
@@ -778,6 +847,8 @@ mod tests {
             round_trip!(ChangedEvent::default(), level);
             round_trip!(ChargeToRequest::default(), level);
             round_trip!(ChargeToResponse::default(), level);
+            round_trip!(CutRequest::default(), level);
+            round_trip!(CutResponse, level);
         }
     }
 
@@ -810,6 +881,7 @@ mod tests {
         let messages = [
             Request::Status(StatusRequest),
             Request::ChargeTo(ChargeToRequest::default()),
+            Request::Cut(CutRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -901,6 +973,10 @@ mod tests {
             ChargeToResponse::default().with_percent(<u8>::default()),
             ChargeToResponse::default()
         );
+        assert_eq!(
+            CutRequest::default().with_after(<u32>::default()),
+            CutRequest::default()
+        );
     }
 }
 
@@ -936,5 +1012,17 @@ mod proofs {
     #[kani::unwind(34)]
     fn charge_to_response() {
         wire::decodes_back!(ChargeToResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn cut_request() {
+        wire::decodes_back!(CutRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn cut_response() {
+        wire::decodes_back!(CutResponse, 32);
     }
 }
