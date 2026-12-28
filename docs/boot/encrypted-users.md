@@ -61,8 +61,10 @@ storage primary as a keyed-hash object whose only authorization is a
 loader will measure the release index, PCR 13 at its reset value or, on a
 disk installed in another mode, `no-iommu` or `unproven-tpm`, as the
 loader leaves it with that mode's mark alone (computed, never read back; see
-[modes](../installer.md#modes)), and PCR 15 at its reset value, then `PolicyNV` on the release index and `PolicyAuthValue`. The firmware measures every UEFI application it
-starts into PCR 4 before running it, so the seal holds only for the loader
+[modes](../installer.md#modes)), and PCR 15 at its reset value, then
+`PolicyNV` on the release index and on the
+[revocation index](../volume.md#revoking-a-slot), and `PolicyAuthValue`. The
+firmware measures every UEFI application it starts into PCR 4 before running it, so the seal holds only for the loader
 that made it: any other system, booted from the ESP or a USB stick, has its
 own loader in PCR 4 before it can run a single instruction, and extending
 PCR 12 with the public root key no longer releases the secret. PCR 7 holds
@@ -278,9 +280,10 @@ the machine's speed yet ([Known debt](../debt.md#known-debt)). A reader
 refuses a cost below that floor or above its ceiling, and an HMAC-SHA512 under
 a key derived from the volume key covers the whole header: a changed, added or
 removed slot opens nothing. An older header of the same volume still
-verifies, and each TPM slot has a bit of its own that a later release sets to
-revoke it ([revoking a slot](../volume.md#revoking-a-slot)); until then only a
-new volume key revokes a factor from someone who kept a copy of that header.
+verifies, but its TPM slots open no more once the disk was sealed again, since
+they need the revocation index the TPM held before
+([revoking a slot](../volume.md#revoking-a-slot)). A slot that works without
+the TPM is revoked only by a new volume key.
 Slots of an unknown kind or version are skipped and kept, so a later kind,
 such as one for a post-quantum TPM, needs no new format.
 

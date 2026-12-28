@@ -65,7 +65,8 @@ the key list version, then the floor, each a big-endian `u64`.
   write the index. That seal opens under either the values the index holds
   or the new ones: its policy is `PolicyOR` over two branches, each the
   whole policy above (`PolicyPCR` with PCR 14 as the loader extends it from
-  those values, `PolicyNV` requiring exactly them, `PolicyAuthValue`), one
+  those values, `PolicyNV` requiring exactly them, `PolicyNV` on the slot's
+  [revocation bit](volume.md#revoking-a-slot), `PolicyAuthValue`), one
   with the held values and one with the new values. The blob records both
   branch digests (its format byte is 2). To release it, `users` reads the
   index, runs the branch of the values it holds and ends with `PolicyOR`

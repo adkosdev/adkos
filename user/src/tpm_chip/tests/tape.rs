@@ -218,7 +218,7 @@ fn closed(command: &[u8]) -> Option<u32> {
     }
     let area = match code(command) {
         0x149 => 26,
-        EVICT | 0x122 | 0x134 | 0x137 | 0x147 | 0x14e | 0x151 => 22,
+        EVICT | 0x122 | 0x134 | 0x135 | 0x137 | 0x147 | 0x14e | 0x151 => 22,
         _ => 18,
     };
     let session = &command[area..];

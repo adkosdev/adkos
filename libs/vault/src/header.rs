@@ -532,11 +532,11 @@ impl Header {
         self.subkey(key, STAGING_LABEL)
     }
 
-    /// What sets the TPM's revocation index of `generation` apart from those
-    /// of other volumes and generations. It is no secret.
+    /// What sets the TPM's revocation index of `number` apart from those of
+    /// other volumes and numbers. It is no secret.
     #[must_use]
-    pub fn revocation_reference(&self, generation: u32) -> [u8; 32] {
-        let info = [REVOCATION_LABEL, &generation.to_le_bytes()].concat();
+    pub fn revocation_reference(&self, number: u32) -> [u8; 32] {
+        let info = [REVOCATION_LABEL, &number.to_le_bytes()].concat();
         *slots::first_half(&Secret::new(derive(&self.volume, &[], &info))).expose()
     }
 
