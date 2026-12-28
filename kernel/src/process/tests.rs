@@ -2274,8 +2274,8 @@ fn allowed_programs_are_launched_and_their_end_is_reported() {
     );
 }
 
-/// The parent learns the place of a fault in the program from its start, and
-/// of one outside it only that it was elsewhere, so nothing of its layout.
+/// The place of a fault is counted from the start of the program, and one
+/// outside the program has none.
 #[test]
 fn a_fault_is_told_from_the_start_of_the_program() {
     for (at, from_start) in [

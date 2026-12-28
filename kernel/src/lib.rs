@@ -104,9 +104,9 @@ pub struct Killed {
     pub cause: Cause,
     pub fault: &'static str,
     pub code: u64,
-    /// The address of the instruction that failed.
+    /// The address of the instruction it was at.
     pub at: Option<u64>,
-    /// The address that instruction touched.
+    /// The address it touched.
     pub address: Option<u64>,
 }
 

@@ -128,18 +128,20 @@ fn killed_before_it_exits() -> bool {
 }
 
 /// Whoever started a program learns why it failed, and where in it: at the
-/// same place in two runs, though each lies somewhere else in memory.
+/// same place in two runs, and at another for another instruction.
 fn tells_how_a_program_failed() -> bool {
-    let reads_the_kernel = [(); 2].map(|()| {
-        failure("1").filter(|&(cause, at, address)| {
-            cause == Cause::Memory && at.is_some() && address.is_some_and(|it| it >= KERNEL_HALF)
-        })
-    });
-    let [first, second] = reads_the_kernel;
-    first.is_some()
-        && first == second
-        && failure("7").is_some_and(|(cause, at, address)| {
-            cause == Cause::Instruction && at.is_some() && address.is_none()
+    let [read, again] = [(); 2].map(|()| failure("1"));
+    let Some((Cause::Memory, Some(place), Some(KERNEL_HALF..))) = read else {
+        return false;
+    };
+    let others = [
+        ("2", Cause::Other),
+        ("7", Cause::Instruction),
+        ("8", Cause::Instruction),
+    ];
+    again == read
+        && others.iter().all(|&(argument, expected)| {
+            matches!(failure(argument), Some((cause, Some(at), None)) if cause == expected && at != place)
         })
 }
 

@@ -23,25 +23,30 @@ pub const MAX_ARGUMENTS: usize = 4076;
 
 pub const MAX_FAULT: usize = 32;
 
-/// Why the kernel ended a program, the same on every architecture and
-/// whether it is native, runs WebAssembly or runs a virtual machine.
+/// Why the kernel ended a program, in the same words on every
+/// architecture. A program that runs others inside it, as WebAssembly or as
+/// virtual machines, tells their faults itself. A cause added later is
+/// told as `other` to a program built before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Cause {
-    /// None of the others: `name` says what.
+    /// None of the others, or the CPU does not tell which, as with general
+    /// protection on `x86_64`: `name` says what.
     #[default]
     Other,
     /// It never ran.
     NotStarted,
-    /// Whoever held its process handle ended it.
+    /// It did nothing wrong: whoever held its process handle ended it, or
+    /// the kernel, to take back memory whose time was over.
     Stopped,
-    /// It touched memory it does not have, or not in that way.
+    /// It read, wrote or jumped to memory it does not have, or not for
+    /// that.
     Memory,
-    /// It ran an instruction it may not, or that does not exist.
+    /// It ran an instruction that it may not or that does not exist.
     Instruction,
     /// A division by zero, or a result that does not fit.
     Arithmetic,
-    /// A jump or a return went where it may not.
+    /// The CPU's protection of jumps and returns refused one.
     ControlFlow,
 }
 
@@ -110,10 +115,12 @@ pub struct Fault<'a> {
     pub name: wire::Text<'a, MAX_FAULT>,
     /// The error code of the architecture, or 0.
     pub code: u64,
-    /// The instruction that failed, in bytes from the start of the
-    /// program in memory. Absent outside the program.
+    /// Where the program was, in bytes from the start of its image in
+    /// memory: at the instruction that failed, if one did. Absent outside
+    /// the image.
     pub at: Option<u64>,
-    /// The address it touched, for a `memory` fault that has one.
+    /// The address it touched, for a `memory` fault that has one, as the
+    /// program saw it. The program may have chosen it.
     pub address: Option<u64>,
 }
 

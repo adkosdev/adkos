@@ -922,7 +922,7 @@ pub fn stop_if_killed() {
     }
 }
 
-/// Ends the program this thread runs, whose own instruction failed. The code
+/// Ends the program this thread runs, which raised an exception. The code
 /// of a page fault does not tell which addresses of the kernel are in use.
 pub fn kill(mut killed: Killed) {
     let kernel = killed.address.is_some_and(|address| address >= KERNEL_HALF);
