@@ -3054,7 +3054,8 @@ fn stays_closed(session: &mut Session, short_allowed: bool) -> Result {
 
 /// After `users` said it has no storage, which only a machine short of
 /// memory may: the disk's driver said it had no memory or `files` went past
-/// its share, the shell still starts, and nothing panics or faults.
+/// its share and gave no other reason, the shell still starts, and nothing
+/// panics or faults.
 fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     let cause = session
         .saw(DISK_DRIVER_OUT_OF_MEMORY)
@@ -3068,6 +3069,7 @@ fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     }
     session.sees(&format!("{SHELL_SAYS}shell ready"))?;
     session.settle()?;
+    session.reject("adkos: process 14 says files")?;
     no_panic_or_exception(session)
 }
 
