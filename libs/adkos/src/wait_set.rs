@@ -50,7 +50,8 @@ impl WaitSet {
     }
 
     /// Like [`Self::register`], but reports `key` at every collection for as
-    /// long as one of `signals` lasts.
+    /// long as one of `signals` lasts. An interrupt does not, so it is
+    /// refused.
     pub fn register_level(&self, handle: u64, key: u64, signals: u64) -> Result<u64, Error> {
         self.watch(Registration {
             handle,

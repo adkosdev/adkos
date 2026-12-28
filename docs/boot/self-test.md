@@ -192,10 +192,6 @@ encrypting the eight 512-byte blocks of 4 KiB with AES-256-XTS, timed 1,000 time
 in the same form (`xts-4k-ns`),
 mapping a page of shared memory and unmapping it, timed 1,000 times in the
 same form (`memory-map-ns`),
-hearing through a wait set of a message of one byte and receiving it
-(`message-event-ns`), and of a point of a timeline and registering the next
-(`timeline-event-ns`), each timed 1,000 times in the same form by a program
-that sends to itself, so neither counts a switch between programs,
 how long the USB driver crashed on purpose took to serve its stick again,
 once (`xhci-restart-ms`, left out when none came back),
 and the key unwrap of an account unlock, timed 10 times in the same form
@@ -203,6 +199,12 @@ and the key unwrap of an account unlock, timed 10 times in the same form
 then the unwrap, on a throwaway record `selftest` wraps itself, so no
 account is read; each try also takes and gives back Argon2id's memory, and
 the field is left out when that memory is not there.
+A message sent, waited for and received, timed 1,000 times in the same form,
+shows what a wait costs among one source and among 256: with every handle
+listed at each wait (`wait-1-ns`, `wait-256-ns`) and with a wait set that
+knows them (`collect-1-ns`, `collect-256-ns`). `timeline-event-ns` is the same for a
+timeline: raising it, hearing of the point through a wait set and registering
+the next.
 `dma-map-cycles` is what the first disk driver, in the order the kernel started
 them, whose stray DMA the IOMMU blocked measured before it ended, in cycles:
 taking ten pages its device may use, one at a time (`none` when no driver did);

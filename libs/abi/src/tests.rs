@@ -317,6 +317,12 @@ fn a_registration_reads_back_and_refuses_what_it_does_not_know() {
     ] {
         assert_eq!(decode(refused), Err(Error::BadCall), "{refused:?}");
     }
+    let old = decode(&[40, 5, 6, READABLE, LEVEL]).map(|asked| (asked.mode, asked.point));
+    assert_eq!(old, Ok((LEVEL, 0)), "from before there were points");
+    for size in 41..48 {
+        let part = [size, 5, 6, READABLE, LEVEL, 0];
+        assert_eq!(decode(&part), Err(Error::BadCall), "{size}");
+    }
 }
 
 #[test]
