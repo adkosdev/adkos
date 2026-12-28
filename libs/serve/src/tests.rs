@@ -162,7 +162,7 @@ fn blocks_move_inline_or_through_the_page_and_only_inside_the_disk() {
 }
 
 /// The files of a new volume in `memory`.
-fn new_files(memory: &mut RamDisk) -> Files<&mut RamDisk> {
+pub(crate) fn new_files(memory: &mut RamDisk) -> Files<&mut RamDisk> {
     let len = memory.len;
     files_on(memory, len)
 }

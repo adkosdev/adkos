@@ -214,9 +214,8 @@ To the base alone, a driver also serves the power states of its device
 diagnose the machine its wear (`device_health`). Drivers serve a class protocol. File systems, the network stack, the window
 system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base before any driver
-serves it, so later drivers fit without redesign (roadmap item 6: `block` with
-its `block_queue`, `input_device`, `audio` with its `audio_stream`, `serial`, `clock`,
-`power_source` and `sensor` are defined in `idl/`, `compute` with its `compute_context`, `network` with its `network_queue`, `wireless`, `display` with its `display_frames` and the `output_aid` that another driver gives it, `video` with its `video_session` and `video_stream`, and `usb_c`; `camera`, `biometric`, `midi`, `usb_function` and `bluetooth` only have
+serves it, so later drivers fit without redesign (roadmap item 6: they are
+defined in `idl/`, but for `camera`, `biometric`, `midi`, `usb_function` and `bluetooth`, which only have
 their number in `idl/device.adl`). So are the buses that a class driver
 reaches its device through: `usb_device` with its `usb_endpoint`, `i2c`, `spi`
 and `gpio`.

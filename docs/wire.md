@@ -6,8 +6,8 @@ Every system protocol is described once, in an `.adl` file under `idl/`, and
 language that reads and writes these bytes can talk to the system, without
 Rust and without a runtime of ours.
 
-`echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`,
-`block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
+`echo`, `file`, `sealed`, `account`, `volume`, `install`, `screen`, `input`,
+`socket`, `block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format, and every protocol served today runs on it. The
 others (`device`, the buses, the unserved device classes, `health` and `firmware`) are defined in the IDL and
 are served on it when their drivers come.
@@ -114,7 +114,7 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   release no level is frozen, so a level-0 method or value used only inside
   the base is removed in place, and its ordinal or value is never given
   again.
-- **Identifiers.** `idl/registry` lists every protocol identifier ever given,
+- **Identifiers.** `idl/registry` lists, by name, every protocol identifier ever given,
   and an identifier is never reused. The base's own protocols take an
   identifier below `0xE000_0000`. A third-party protocol needs no number
   from the project: it is named by a reverse domain its author controls

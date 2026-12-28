@@ -279,6 +279,10 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of a file name in a message | `libs/protocols/src/file.rs::MAX_NAME` | Not tested yet |
 | Bytes of file data in one message | `libs/protocols/src/file.rs::MAX_DATA` | Not tested yet |
 | Directory entries in one answer | `libs/protocols/src/file.rs::MAX_ENTRIES` | Not tested yet |
+| Bytes of the path of a directory with a key | `libs/protocols/src/sealed.rs::MAX_PATH` | `libs/protocols/src/tests/sealed.rs::the_path_of_a_sealed_directory_is_bounded` |
+| Bytes of an encrypted name in a message | `libs/protocols/src/sealed.rs::MAX_NAME` | `libs/protocols/src/tests/sealed.rs::a_sealed_name_is_bounded` |
+| Encrypted entries in one answer | `libs/protocols/src/sealed.rs::MAX_ENTRIES` | `libs/protocols/src/tests/sealed.rs::the_entries_of_a_sealed_page_are_bounded`, `libs/serve/src/sealed_tests.rs::a_page_lists_max_entries_and_says_whether_more_follow` |
+| Encrypted blocks moved in one call | `libs/protocols/src/sealed.rs::MAX_BLOCKS` | `libs/serve/src/sealed_tests.rs::a_call_moves_at_most_max_blocks_and_only_what_the_memory_holds` |
 | Bytes of screen text in one message | `libs/protocols/src/screen.rs::MAX_TEXT` | Not tested yet |
 | Bytes of an echo label | `libs/protocols/src/echo.rs::MAX_LABEL` | Not tested yet |
 | Bytes of a program's arguments | `libs/protocols/src/process.rs::MAX_ARGUMENTS` | Not tested yet |

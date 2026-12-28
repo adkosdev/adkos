@@ -86,6 +86,20 @@ block drivers must report and, once the scenario types the disk password,
 `users` are served only to `users`, and `users` gets nothing else; any other
 request answers `Denied`.
 
+On that channel, and on no other, `files` also serves the `sealed` protocol of
+`idl/sealed.adl`, for directories and files with [a key of their
+own](../volume/adkfs.md#what-a-files-key-encrypts). `open` and `make` take a path
+below `/users`; every other method names a directory or file by its inode's
+number and generation, and answers `denied` when it has no key, so none of
+them reaches a file kept in clear. `files` never holds those keys: names and
+blocks come and go encrypted, and `find`, `open`, `create` and `make` only carry
+each key as `users` wrapped it. A key is wrapped for its file's number and
+generation, so `next` tells what the next file made will be, and `create` and
+`make` refuse with `moved_on` when that is no longer so. `read` and `write` move
+up to 64 whole blocks through shared memory that `users` lends, with the write
+right and no time limit; `files` copies them out before it uses them. Nothing
+calls it yet ([Known debt](../debt.md#known-debt)).
+
 ## Network
 
 For the first virtio network device the kernel starts a `net` process with

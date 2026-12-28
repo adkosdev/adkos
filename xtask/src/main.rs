@@ -1699,14 +1699,18 @@ mod tests {
     fn hostile_bytes_reach_every_request_event_and_reply_of_every_protocol() -> Result {
         let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let protocols = workspace.join("libs/protocols/src");
-        let target =
-            std::fs::read_to_string(workspace.join("fuzz/fuzz_targets/protocol_bytes.rs"))?;
-        let (_, call) = target
-            .split_once("every_message!(")
-            .ok_or("no list of messages")?;
+        for (target, run) in [
+            ("protocols", "one_message"),
+            ("protocol_bytes", "every_message"),
+        ] {
+            let path = workspace.join(format!("fuzz/fuzz_targets/{target}.rs"));
+            assert!(std::fs::read_to_string(path)?.contains(&format!("every_protocol!({run},")));
+        }
+        let lib = std::fs::read_to_string(protocols.join("lib.rs"))?;
+        let (_, call) = lib.split_once("$($given,)*").ok_or("no list of messages")?;
         let lists: Vec<&str> = call.split(['[', ']']).skip(1).step_by(2).collect();
         let listed = |list: &str, module: &str| list.split(',').any(|name| name.trim() == module);
-        for module in protocol_modules(&std::fs::read_to_string(protocols.join("lib.rs"))?) {
+        for module in protocol_modules(&lib) {
             let source = std::fs::read_to_string(protocols.join(format!("{module}.rs")))?;
             let kinds: &[(&str, &[&str])] = &[
                 ("pub enum Request", &[" ", "<"]),
@@ -1718,7 +1722,7 @@ mod tests {
                     .iter()
                     .any(|after| source.contains(&format!("{kind}{after}")));
                 let fuzzed = lists.get(index).is_some_and(|list| listed(list, module));
-                assert_eq!(defined, fuzzed, "{module}::{kind} in protocol_bytes");
+                assert_eq!(defined, fuzzed, "{module}::{kind} in every_protocol");
             }
         }
         Ok(())

@@ -43,6 +43,7 @@ pub mod process;
 #[cfg(test)]
 pub mod sample;
 pub mod screen;
+pub mod sealed;
 pub mod sensor;
 pub mod serial;
 pub mod socket;
@@ -55,6 +56,131 @@ pub mod video_session;
 pub mod video_stream;
 pub mod volume;
 pub mod wireless;
+
+/// Calls the macro `$run` with `$given` and three lists: the modules with
+/// requests, with events and with replies.
+#[cfg(feature = "arbitrary")]
+#[macro_export]
+macro_rules! every_protocol {
+    ($run:ident, $($given:expr),*) => {
+        $run!(
+            $($given,)*
+            [
+                account,
+                audio,
+                audio_stream,
+                block,
+                block_queue,
+                clock,
+                compute,
+                compute_context,
+                device,
+                device_firmware,
+                device_health,
+                device_power,
+                display,
+                display_frames,
+                echo,
+                file,
+                firmware,
+                gpio,
+                health,
+                i2c,
+                input_device,
+                install,
+                lane,
+                network,
+                network_queue,
+                output_aid,
+                power_source,
+                screen,
+                sealed,
+                sensor,
+                serial,
+                socket,
+                spi,
+                usb_c,
+                usb_device,
+                usb_endpoint,
+                video,
+                video_session,
+                video_stream,
+                volume,
+                wireless,
+            ],
+            [
+                audio,
+                audio_stream,
+                block_queue,
+                clock,
+                compute,
+                compute_context,
+                device,
+                device_firmware,
+                device_health,
+                device_power,
+                display,
+                display_frames,
+                gpio,
+                health,
+                input,
+                input_device,
+                network,
+                output_aid,
+                power_source,
+                process,
+                sensor,
+                serial,
+                usb_c,
+                video,
+                video_session,
+                video_stream,
+                wireless,
+            ],
+            [
+                account,
+                audio,
+                audio_stream,
+                block,
+                block_queue,
+                clock,
+                compute,
+                compute_context,
+                device,
+                device_firmware,
+                device_health,
+                device_power,
+                display,
+                display_frames,
+                echo,
+                file,
+                firmware,
+                gpio,
+                health,
+                i2c,
+                input_device,
+                install,
+                network,
+                network_queue,
+                output_aid,
+                power_source,
+                sealed,
+                sensor,
+                serial,
+                socket,
+                spi,
+                usb_c,
+                usb_device,
+                usb_endpoint,
+                video,
+                video_session,
+                video_stream,
+                volume,
+                wireless,
+            ]
+        )
+    };
+}
 
 #[cfg(test)]
 mod tests;

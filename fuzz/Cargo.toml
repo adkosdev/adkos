@@ -194,6 +194,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "serve_sealed"
+path = "fuzz_targets/serve_sealed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "serve_socket"
 path = "fuzz_targets/serve_socket.rs"
 test = false

@@ -1,45 +1,48 @@
-# Protocol identifiers, one `<id> <name>` per line. An identifier is never
-# reused or renumbered, even after its protocol is gone. Identifiers from
-# 0xF000_0000 up are kept for tests and never registered.
-1 echo
-2 input
-3 screen
-4 block
-5 file
-6 socket
-7 process
+# Protocol identifiers, one `<id> <name>` per line, by name. A new one takes the
+# number after the highest: if another change took it first, take the next one.
+# An identifier is never reused or renumbered, and its line is never removed,
+# even after its protocol is gone. Identifiers from 0xF000_0000 up are kept for
+# tests and never registered.
 8 account
-9 volume
-10 lane
-11 device
 12 audio
-13 serial
-14 clock
-15 power_source
-16 sensor
-17 compute
-18 install
-19 usb_endpoint
-20 usb_device
-21 i2c
-22 spi
-23 gpio
-24 device_power
-25 device_health
-26 device_firmware
-27 health
-28 firmware
-29 input_device
 30 audio_stream
-31 network
-32 network_queue
-33 wireless
+4 block
 34 block_queue
+14 clock
+17 compute
+37 compute_context
+11 device
+26 device_firmware
+25 device_health
+24 device_power
 35 display
 36 display_frames
-37 compute_context
+1 echo
+5 file
+28 firmware
+23 gpio
+27 health
+21 i2c
+2 input
+29 input_device
+18 install
+10 lane
+31 network
+32 network_queue
+43 output_aid
+15 power_source
+7 process
+3 screen
+41 sealed
+16 sensor
+13 serial
+6 socket
+22 spi
+42 usb_c
+20 usb_device
+19 usb_endpoint
 38 video
 39 video_session
 40 video_stream
-42 usb_c
-43 output_aid
+9 volume
+33 wireless

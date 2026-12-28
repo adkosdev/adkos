@@ -11,13 +11,16 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_crypto::Secret;
+use adkos_fs::v7::Block;
 use adkos_protocols::file::{self, Request};
+use adkos_protocols::sealed;
 use adkos_serve::file::{self as serve, Reply};
+use adkos_serve::sealed::SealedMemory;
 use adkos_user::protocol::{self, Beside, patience};
 use adkos_user::volume_mount::{New, Opened, Part, System, Users, Volume, open};
 use adkos_user::{
-    FOREVER, MAX_MESSAGE, Text, block, disk_parts, entropy, fill, headers, log, release, volume,
-    wait, wait_any, write,
+    FOREVER, MAX_MESSAGE, Shared, Text, block, disk_parts, entropy, fill, headers, log, release,
+    volume, wait, wait_any, write,
 };
 use adkos_vault::header::disk::{self, Held};
 use adkos_wire::{self as wire, Bytes, Handle, status};
@@ -241,6 +244,13 @@ impl serve::LentMemory for Lent {
     }
 }
 
+impl SealedMemory for Lent {
+    fn read(&mut self, from: u64, blocks: &mut [Block]) -> bool {
+        let bytes = blocks.as_flattened_mut();
+        Shared::map_lent(from).is_ok_and(|memory| memory.read_bytes(0, bytes) == bytes.len())
+    }
+}
+
 /// The mounted file system, and `users`' client of the staging partition
 /// of its disk.
 type Mounted = (Volume<Disk>, Option<StagingClient>);
@@ -297,6 +307,7 @@ fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<Staging
     let mut data = [0; file::MAX_DATA];
     let mut listed = Vec::new();
     let mut sessions = [protocol::Session::default(); 2];
+    let mut keyed = protocol::Session::default();
     let mut channels = Vec::from(clients);
     channels.extend(staging.as_ref().map(|staging| staging.channel));
     loop {
@@ -327,12 +338,13 @@ fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<Staging
             Err(_) => continue,
         };
         let owner = client == clients[1];
-        let sent = reply_to(
-            &mut files,
-            (client, owner, session),
-            (&header, body, moved),
-            (&mut data, &mut listed),
-        );
+        let message = (&header, body, moved);
+        let sent = if owner && header.protocol == sealed::PROTOCOL {
+            reply_sealed(&mut files, (client, &mut keyed), message)
+        } else {
+            let buffers = (&mut data, &mut listed);
+            reply_to(&mut files, (client, owner, session), message, buffers)
+        };
         if let Some(moved) = moved {
             release(moved);
         }
@@ -366,12 +378,51 @@ fn reply_to(
             send(client, header, reply)
         }
         Err(_) if header.transaction == 0 => return Ok(()),
-        Err(wire::Error::Method) => {
-            protocol::answer::<u32>(client, header, Err(status::UNKNOWN_METHOD), file::SINCE)
-        }
-        Err(_) => protocol::answer::<u32>(client, header, Err(status::BAD_MESSAGE), file::SINCE),
+        Err(error) => refuse(client, header, error, level),
     };
     sent.map(drop)
+}
+
+/// Answers one message of the sealed protocol from the users service, the only
+/// one it is served to.
+fn reply_sealed(
+    files: &mut Volume<Disk>,
+    (client, session): (u64, &mut protocol::Session),
+    (header, body, moved): (&wire::Header, &[u8], Option<u64>),
+) -> Result<(), adkos_user::Error> {
+    if header.kind != wire::Kind::Request {
+        return Ok(());
+    }
+    let levels = protocol::Speaks::levels(sealed::SINCE, sealed::SINCE);
+    let Some(level) = protocol::accept(client, session, header, body, levels)? else {
+        return Ok(());
+    };
+    let request = sealed::Request::decode(header, body, moved.as_slice(), level);
+    if header.transaction == 0 {
+        return Ok(());
+    }
+    let sent = match request {
+        Ok(request) => protocol::send_with(client, |bytes, _| {
+            let asked = (header, &request);
+            adkos_serve::sealed::answer(files, &mut Lent, asked, bytes).map(|len| (len, 0))
+        }),
+        Err(error) => refuse(client, header, error, level),
+    };
+    sent.map(drop)
+}
+
+/// Answers a request that does not decode.
+fn refuse(
+    client: u64,
+    header: &wire::Header,
+    error: wire::Error,
+    level: u32,
+) -> Result<u64, adkos_user::Error> {
+    let status = match error {
+        wire::Error::Method => status::UNKNOWN_METHOD,
+        _ => status::BAD_MESSAGE,
+    };
+    protocol::answer::<u32>(client, header, Err(status), level)
 }
 
 fn send(client: u64, header: &wire::Header, reply: Reply<'_>) -> Result<u64, adkos_user::Error> {
