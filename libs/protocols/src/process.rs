@@ -23,6 +23,171 @@ pub const MAX_ARGUMENTS: usize = 4076;
 
 pub const MAX_FAULT: usize = 32;
 
+/// Why the kernel ended a program, the same on every architecture and
+/// whether it is native, runs WebAssembly or runs a virtual machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Cause {
+    /// None of the others: `name` says what.
+    #[default]
+    Other,
+    /// It never ran.
+    NotStarted,
+    /// Whoever held its process handle ended it.
+    Stopped,
+    /// It touched memory it does not have, or not in that way.
+    Memory,
+    /// It ran an instruction it may not, or that does not exist.
+    Instruction,
+    /// A division by zero, or a result that does not fit.
+    Arithmetic,
+    /// A jump or a return went where it may not.
+    ControlFlow,
+}
+
+impl Cause {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        match self {
+            Self::Other => 0,
+            Self::NotStarted => 1,
+            Self::Stopped => 2,
+            Self::Memory => 3,
+            Self::Instruction => 4,
+            Self::Arithmetic => 5,
+            Self::ControlFlow => 6,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Other),
+            1 => Some(Self::NotStarted),
+            2 => Some(Self::Stopped),
+            3 => Some(Self::Memory),
+            4 => Some(Self::Instruction),
+            5 => Some(Self::Arithmetic),
+            6 => Some(Self::ControlFlow),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for Cause {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Cause {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true, true, true, true]) {
+            1 => Self::NotStarted,
+            2 => Self::Stopped,
+            3 => Self::Memory,
+            4 => Self::Instruction,
+            5 => Self::Arithmetic,
+            6 => Self::ControlFlow,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Fault<'a> {
+    pub cause: Cause,
+    /// What the architecture calls it, for a person to read.
+    pub name: wire::Text<'a, MAX_FAULT>,
+    /// The error code of the architecture, or 0.
+    pub code: u64,
+    /// The instruction that failed, in bytes from the start of the
+    /// program in memory. Absent outside the program.
+    pub at: Option<u64>,
+    /// The address it touched, for a `memory` fault that has one.
+    pub address: Option<u64>,
+}
+
+impl<'a> Fault<'a> {
+    /// Sets `cause`.
+    #[must_use]
+    pub const fn with_cause(mut self, cause: Cause) -> Self {
+        self.cause = cause;
+        self
+    }
+
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_FAULT>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `code`.
+    #[must_use]
+    pub const fn with_code(mut self, code: u64) -> Self {
+        self.code = code;
+        self
+    }
+
+    /// Sets `at`.
+    #[must_use]
+    pub const fn with_at(mut self, at: Option<u64>) -> Self {
+        self.at = at;
+        self
+    }
+
+    /// Sets `address`.
+    #[must_use]
+    pub const fn with_address(mut self, address: Option<u64>) -> Self {
+        self.address = address;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Fault<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.cause, encoder)?;
+        wire::Wire::encode(&self.name, encoder)?;
+        wire::Wire::encode(&self.code, encoder)?;
+        wire::Wire::encode(&self.at, encoder)?;
+        wire::Wire::encode(&self.address, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            cause: wire::Wire::decode(decoder)?,
+            name: wire::Wire::decode(decoder)?,
+            code: wire::Wire::decode(decoder)?,
+            at: wire::Wire::decode(decoder)?,
+            address: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Fault<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            cause: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            at: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The child called `exit` with `code`.
 pub const EXITED: u32 = 0;
 
@@ -60,60 +225,6 @@ impl wire::arbitrary::Arbitrary<'_> for ExitedEvent {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             code: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-/// The kernel ended the child: `fault` names the exception, or is
-/// `not-started` when it never ran, and `code` is the exception's error
-/// code.
-pub const KILLED: u32 = 1;
-
-/// The event of [`KILLED`].
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct KilledEvent<'a> {
-    pub code: u64,
-    pub fault: wire::Text<'a, MAX_FAULT>,
-}
-
-impl<'a> KilledEvent<'a> {
-    /// Sets `code`.
-    #[must_use]
-    pub const fn with_code(mut self, code: u64) -> Self {
-        self.code = code;
-        self
-    }
-
-    /// Sets `fault`.
-    #[must_use]
-    pub const fn with_fault(mut self, fault: wire::Text<'a, MAX_FAULT>) -> Self {
-        self.fault = fault;
-        self
-    }
-}
-
-impl<'a> wire::Wire<'a> for KilledEvent<'a> {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.code, encoder)?;
-        wire::Wire::encode(&self.fault, encoder)?;
-        Ok(())
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
-        Ok(Self {
-            code: wire::Wire::decode(decoder)?,
-            fault: wire::Wire::decode(decoder)?,
-        })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for KilledEvent<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            fault: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -159,13 +270,54 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ArgumentsEvent<'a> {
     }
 }
 
+/// The kernel ended the child.
+pub const KILLED: u32 = 3;
+
+/// The event of [`KILLED`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct KilledEvent<'a> {
+    pub fault: Fault<'a>,
+}
+
+impl<'a> KilledEvent<'a> {
+    /// Sets `fault`.
+    #[must_use]
+    pub const fn with_fault(mut self, fault: Fault<'a>) -> Self {
+        self.fault = fault;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for KilledEvent<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.fault, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            fault: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for KilledEvent<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            fault: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Event<'a> {
     Exited(ExitedEvent),
-    Killed(KilledEvent<'a>),
     Arguments(ArgumentsEvent<'a>),
+    Killed(KilledEvent<'a>),
 }
 
 impl<'a> Event<'a> {
@@ -174,8 +326,8 @@ impl<'a> Event<'a> {
     pub const fn method(&self) -> u32 {
         match self {
             Self::Exited(_) => EXITED,
-            Self::Killed(_) => KILLED,
             Self::Arguments(_) => ARGUMENTS,
+            Self::Killed(_) => KILLED,
         }
     }
 
@@ -191,8 +343,8 @@ impl<'a> Event<'a> {
         }
         match header.method {
             EXITED => wire::decode(body, handles, level).map(Self::Exited),
-            KILLED => wire::decode(body, handles, level).map(Self::Killed),
             ARGUMENTS => wire::decode(body, handles, level).map(Self::Arguments),
+            KILLED => wire::decode(body, handles, level).map(Self::Killed),
             _ => Err(wire::Error::Method),
         }
     }
@@ -212,8 +364,8 @@ impl<'a> Event<'a> {
         };
         match self {
             Self::Exited(body) => wire::message(header, body, level, bytes, handles),
-            Self::Killed(body) => wire::message(header, body, level, bytes, handles),
             Self::Arguments(body) => wire::message(header, body, level, bytes, handles),
+            Self::Killed(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -222,8 +374,8 @@ impl<'a> Event<'a> {
 impl<'a> wire::arbitrary::Arbitrary<'a> for Event<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[true, true, true]) {
-            1 => Self::Killed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Arguments(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            1 => Self::Arguments(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Killed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Exited(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -251,18 +403,35 @@ mod tests {
     #[test]
     fn every_value_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
+            round_trip!(Cause::Other, level);
+            round_trip!(Cause::NotStarted, level);
+            round_trip!(Cause::Stopped, level);
+            round_trip!(Cause::Memory, level);
+            round_trip!(Cause::Instruction, level);
+            round_trip!(Cause::Arithmetic, level);
+            round_trip!(Cause::ControlFlow, level);
+            round_trip!(Fault::default(), level);
             round_trip!(ExitedEvent::default(), level);
-            round_trip!(KilledEvent::default(), level);
             round_trip!(ArgumentsEvent::default(), level);
+            round_trip!(KilledEvent::default(), level);
         }
+    }
+
+    #[test]
+    fn what_a_level_lacks_is_refused_there() {
+        assert_eq!(Cause::from_value(7), None);
+        assert_eq!(
+            wire::decode::<Cause>(&7_u32.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
     }
 
     #[test]
     fn every_event_decodes_by_its_ordinal() {
         let messages = [
             Event::Exited(ExitedEvent::default()),
-            Event::Killed(KilledEvent::default()),
             Event::Arguments(ArgumentsEvent::default()),
+            Event::Killed(KilledEvent::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -294,18 +463,25 @@ mod tests {
     #[test]
     fn setters_build_values_0() {
         assert_eq!(
+            Fault::default()
+                .with_cause(<Cause>::default())
+                .with_name(<wire::Text<'_, MAX_FAULT>>::default())
+                .with_code(<u64>::default())
+                .with_at(<Option<u64>>::default())
+                .with_address(<Option<u64>>::default()),
+            Fault::default()
+        );
+        assert_eq!(
             ExitedEvent::default().with_code(<u64>::default()),
             ExitedEvent::default()
         );
         assert_eq!(
-            KilledEvent::default()
-                .with_code(<u64>::default())
-                .with_fault(<wire::Text<'_, MAX_FAULT>>::default()),
-            KilledEvent::default()
-        );
-        assert_eq!(
             ArgumentsEvent::default().with_text(<wire::Text<'_, MAX_ARGUMENTS>>::default()),
             ArgumentsEvent::default()
+        );
+        assert_eq!(
+            KilledEvent::default().with_fault(<Fault<'_>>::default()),
+            KilledEvent::default()
         );
     }
 }

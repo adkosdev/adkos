@@ -15,7 +15,7 @@ use adkos_kernel::process::{
     answer_alone,
 };
 use adkos_kernel::random::Pool;
-use adkos_kernel::{Use, UserOutcome, UserRun};
+use adkos_kernel::{Cause, Killed, Use, UserOutcome, UserRun};
 
 use crate::arch::layout::KERNEL_HALF;
 use crate::arch::{
@@ -543,7 +543,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
 /// Whether the run may be followed by another, whose device gets bus mastering
 /// back.
 const fn killed(run: &UserRun) -> bool {
-    matches!(run.outcome, Some(UserOutcome::Killed { .. }))
+    matches!(run.outcome, Some(UserOutcome::Killed(_)))
 }
 
 /// Maps a page at each end of one top-level entry, 512 GiB of address space,
@@ -866,11 +866,13 @@ impl Events {
 }
 
 const PAGE_PRESENT: u64 = 1;
-const KILLED: UserOutcome = UserOutcome::Killed {
+const KILLED: UserOutcome = UserOutcome::Killed(Killed {
+    cause: Cause::Stopped,
     fault: "killed",
     code: 0,
+    at: None,
     address: None,
-};
+});
 
 static KILLING: AtomicBool = AtomicBool::new(false);
 static REVOKING: AtomicBool = AtomicBool::new(false);
@@ -920,21 +922,14 @@ pub fn stop_if_killed() {
     }
 }
 
-pub fn kill(fault: &'static str, code: u64, address: Option<u64>) {
-    let kernel = address.is_some_and(|address| address >= KERNEL_HALF);
-    let code = if fault == "page-fault" && kernel {
-        code | PAGE_PRESENT
-    } else {
-        code
-    };
+/// Ends the program this thread runs, whose own instruction failed. The code
+/// of a page fault does not tell which addresses of the kernel are in use.
+pub fn kill(mut killed: Killed) {
+    let kernel = killed.address.is_some_and(|address| address >= KERNEL_HALF);
+    if killed.fault == "page-fault" && kernel {
+        killed.code |= PAGE_PRESENT;
+    }
     if let Some(user) = scheduler::user() {
-        leave(
-            user,
-            UserOutcome::Killed {
-                fault,
-                code,
-                address,
-            },
-        );
+        leave(user, UserOutcome::Killed(killed));
     }
 }

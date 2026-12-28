@@ -8,14 +8,44 @@ protocol process = 7 @since(0) {
     const MAX_ARGUMENTS = 4076;
     const MAX_FAULT = 32;
 
+    /// Why the kernel ended a program, the same on every architecture and
+    /// whether it is native, runs WebAssembly or runs a virtual machine.
+    enum Cause : u32 {
+        /// None of the others: `name` says what.
+        other = 0,
+        /// It never ran.
+        not_started = 1,
+        /// Whoever held its process handle ended it.
+        stopped = 2,
+        /// It touched memory it does not have, or not in that way.
+        memory = 3,
+        /// It ran an instruction it may not, or that does not exist.
+        instruction = 4,
+        /// A division by zero, or a result that does not fit.
+        arithmetic = 5,
+        /// A jump or a return went where it may not.
+        control_flow = 6,
+    }
+
+    struct Fault {
+        cause: Cause;
+        /// What the architecture calls it, for a person to read.
+        name: string<MAX_FAULT>;
+        /// The error code of the architecture, or 0.
+        code: u64;
+        /// The instruction that failed, in bytes from the start of the
+        /// program in memory. Absent outside the program.
+        at: u64?;
+        /// The address it touched, for a `memory` fault that has one.
+        address: u64?;
+    }
+
     /// The child called `exit` with `code`.
     @0 event exited(code: u64);
 
-    /// The kernel ended the child: `fault` names the exception, or is
-    /// `not-started` when it never ran, and `code` is the exception's error
-    /// code.
-    @1 event killed(code: u64, fault: string<MAX_FAULT>);
-
     /// The text the parent passed when it launched the child.
     @2 event arguments(text: string<MAX_ARGUMENTS>);
+
+    /// The kernel ended the child.
+    @3 event killed(fault: Fault);
 }

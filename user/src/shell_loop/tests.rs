@@ -14,7 +14,7 @@ use super::*;
 use crate::client::Client;
 use crate::lending::Lender;
 use crate::run_steps::Next;
-use crate::{Ended, Options};
+use crate::{Cause, Ended, Killed, Options};
 
 const SESSION: u64 = 40;
 const GONE: Error = Error::PeerClosed;
@@ -287,7 +287,11 @@ impl Program for Services {
             .last()
             .is_some_and(|last| last == "kill");
         Ok(if stopped {
-            Ended::Killed("killed")
+            Ended::Killed(
+                Killed::default()
+                    .with_cause(Cause::Stopped)
+                    .with_name(Text("killed")),
+            )
         } else {
             Ended::Exited(3)
         })

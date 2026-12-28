@@ -40,6 +40,7 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
+pub use adkos_protocols::process::Cause;
 use adkos_report::records;
 use lock::Locks;
 pub use lock_times::{LockCycles, LockTimes};
@@ -94,11 +95,19 @@ pub type Work = Box<dyn FnOnce(usize) + Send>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserOutcome {
     Exited(u64),
-    Killed {
-        fault: &'static str,
-        code: u64,
-        address: Option<u64>,
-    },
+    Killed(Killed),
+}
+
+/// How a program failed, as the architecture layer tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Killed {
+    pub cause: Cause,
+    pub fault: &'static str,
+    pub code: u64,
+    /// The address of the instruction that failed.
+    pub at: Option<u64>,
+    /// The address that instruction touched.
+    pub address: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -120,12 +129,12 @@ impl UserRun {
         match self.outcome {
             Some(UserOutcome::Exited(code)) if testing => writeln!(out, "exited code={code}"),
             Some(UserOutcome::Exited(_)) => writeln!(out, "exited"),
-            Some(UserOutcome::Killed { fault, address, .. }) if testing => {
+            Some(UserOutcome::Killed(Killed { fault, address, .. })) if testing => {
                 let address = address.unwrap_or(0);
                 let stack = self.stack;
                 writeln!(out, "killed {fault} address={address:#x} stack={stack:#x}")
             }
-            Some(UserOutcome::Killed { fault, .. }) => writeln!(out, "killed {fault}"),
+            Some(UserOutcome::Killed(Killed { fault, .. })) => writeln!(out, "killed {fault}"),
             None => writeln!(out, "not started"),
         }
     }
@@ -746,19 +755,21 @@ impl Expected {
             (Self::Exit, Some(UserOutcome::Exited(0))) => true,
             (
                 Self::Fault(name, expected, at),
-                Some(UserOutcome::Killed {
+                Some(UserOutcome::Killed(Killed {
                     fault,
                     code,
                     address,
-                }),
+                    ..
+                })),
             ) => fault == name && code == expected && address == at,
             (
                 Self::CodeWrite,
-                Some(UserOutcome::Killed {
+                Some(UserOutcome::Killed(Killed {
                     fault,
                     code,
                     address,
-                }),
+                    ..
+                })),
             ) => {
                 fault == "page-fault"
                     && code == PAGE_FAULT_USER_WRITE
@@ -1746,15 +1757,16 @@ fn run_user(
         ));
         logged(match run.outcome {
             Some(UserOutcome::Exited(code)) => writeln!(platform, "exited code={code}"),
-            Some(UserOutcome::Killed {
+            Some(UserOutcome::Killed(Killed {
                 fault,
                 code,
                 address: Some(address),
-            }) => writeln!(
+                ..
+            })) => writeln!(
                 platform,
                 "killed {fault} code={code:#x} address={address:#x}"
             ),
-            Some(UserOutcome::Killed { fault, code, .. }) => {
+            Some(UserOutcome::Killed(Killed { fault, code, .. })) => {
                 writeln!(platform, "killed {fault} code={code:#x}")
             }
             None => writeln!(platform, "not loaded"),
@@ -1864,11 +1876,13 @@ mod tests {
             ..UserRun::default()
         };
         let killed = UserRun {
-            outcome: Some(UserOutcome::Killed {
+            outcome: Some(UserOutcome::Killed(Killed {
+                cause: Cause::Memory,
                 fault: "page-fault",
                 code: 4,
+                at: Some(0x4343_4343),
                 address: Some(0x4242_4242),
-            }),
+            })),
             ..exited
         };
         let line = |run: &UserRun, testing| {
@@ -2142,10 +2156,14 @@ mod tests {
                 self.layouts = self.layouts.saturating_add(1);
             }
             let code = self.layouts.saturating_add(1) << 32;
-            let killed = |fault, code, address| UserOutcome::Killed {
-                fault,
-                code,
-                address,
+            let killed = |fault, code, address| {
+                UserOutcome::Killed(Killed {
+                    cause: Cause::Other,
+                    fault,
+                    code,
+                    at: None,
+                    address,
+                })
             };
             let outcome = match (id, argument) {
                 _ if self.user_flaw == Some(UserFlaw::Wrong(id)) => UserOutcome::Exited(1),
