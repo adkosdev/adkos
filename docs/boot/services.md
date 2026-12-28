@@ -116,7 +116,9 @@ checksum before it trusts a byte, and drops IPv4 fragments.
 - **UDP.** A bound port keeps up to four waiting datagrams; anything else is
   dropped. Sending looks up the next hop (the address itself inside the
   subnet, otherwise the router) in a small neighbor cache learned from ARP and
-  incoming packets, and sends an ARP request first when it is missing.
+  incoming packets, and sends an ARP request first when it is missing. The
+  cache keeps only next hops, so senders beyond the router take no room in it,
+  and drops its oldest entry when full, but never the router's.
 - **TCP.** Listening ports queue up to four connections not yet accepted,
   which are reset when the program that listens ends, so that the next one on
   the port gets neither them nor what they carry; each owner accepts or opens
