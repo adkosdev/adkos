@@ -338,7 +338,8 @@ fn the_types_of_a_protocol_can_be_in_a_module_of_their_own() {
 #[test]
 fn the_messages_of_a_protocol_with_many_values_get_a_test_of_their_own() {
     let split = |values: usize| {
-        let members: String = (0..values).map(|n| format!("m{n} = {n}, ")).collect();
+        let members: Vec<String> = (0..values).map(|n| format!("m{n} = {n}")).collect();
+        let members = members.join(", ");
         let source = format!(
             "/// What it is.\n///\n/// Attack: `fuzz demo`\nprotocol demo = 3 @since(1) {{\n\
              enum E : u8 {{ {members} }}\n@1 go(e: E) -> ();\n}}\n"
