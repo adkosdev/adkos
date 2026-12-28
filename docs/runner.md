@@ -70,7 +70,9 @@ big-endian --since`); a shard left with no test still lists the
 tests before it stops. Undefined behaviour or a test too slow for Miri then
 shows on the pull request instead of failing its queue entry and every entry
 behind it. For the same reason a pull request boots the two scenarios with
-little memory under KASAN, where a program that grows stops fitting first. The
+little memory under KASAN, where a program that grows stops fitting first; outside the queue
+`opens_the_disk_with_the_least_memory` gets 2 MiB less, so the change that
+uses the margin up fails and not the queue. The
 rest of the scenarios under KASAN, coverage, the full Miri, Loom and every proof of Kani run
 once, in the merge queue, on the exact tree that lands on `main`, so a merge
 gets no second run. Every job of a run takes a runner from the account's shared pool,
