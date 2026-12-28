@@ -52,7 +52,7 @@ pub const MAX_ENGINES: usize = 16;
 
 pub const MAX_DETAILS: usize = 2048;
 
-pub const MAX_BINDINGS: usize = 64;
+pub const MAX_BINDINGS: usize = 16;
 
 pub const MAX_OPTIONS: usize = 256;
 

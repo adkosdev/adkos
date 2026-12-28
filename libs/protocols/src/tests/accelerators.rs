@@ -157,10 +157,10 @@ fn the_bindings_changed_at_once_are_bounded() {
         body.extend([0; 8]);
         decode_as::<compute_context::BindRequest>(&body)
     };
-    assert_eq!(compute_context::MAX_BINDINGS, 64);
+    assert_eq!(compute_context::MAX_BINDINGS, 16);
     assert_eq!(bindings(0, 0), Ok(()));
-    assert_eq!(bindings(64, 64), Ok(()));
-    for count in [65, 640, 1_000_000, u32::MAX] {
-        assert_eq!(bindings(count, 640), Err(Error::Long));
+    assert_eq!(bindings(16, 16), Ok(()));
+    for count in [17, 160, 1_000_000, u32::MAX] {
+        assert_eq!(bindings(count, 160), Err(Error::Long));
     }
 }
