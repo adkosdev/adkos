@@ -320,16 +320,32 @@ fn each_end_does_only_its_part() {
 #[test]
 fn only_a_timeline_has_points() {
     let mut shared = Shared::new();
-    let asked = Registration {
-        handle: 0,
-        key: 1,
-        signals: READABLE,
-        mode: EDGE,
-        point: 1,
-    };
+    let serial = shared.waiting.system.processes[A].serial;
+    let objects = [
+        Object::Interrupt { number: 5 },
+        Object::Pressure { id: A, serial },
+        Object::Console,
+        Object::Launcher,
+    ];
+    let mut handles: Vec<u64> = objects
+        .into_iter()
+        .map(|object| shared.waiting.system.grant(B, object, Rights::ALL).unwrap())
+        .collect();
+    let memory = shared.waiting.b(call::SHARE, [1, 0, 0, 0]);
+    handles.extend([0, memory]);
     let before = shared.waiting.spare();
-    let refused = shared.waiting.watch(asked);
-    assert_eq!(refused, Error::WrongObject.code());
+    for handle in handles {
+        for point in [1, MAX_VALUE] {
+            let refused = shared.waiting.watch(Registration {
+                handle,
+                key: 1,
+                signals: READABLE,
+                mode: EDGE,
+                point,
+            });
+            assert_eq!(refused, Error::WrongObject.code(), "{handle}");
+        }
+    }
     let refused = shared.wait_for(MAX_VALUE + 1);
     assert_eq!(refused, Error::BadCall.code());
     assert_eq!(shared.waiting.spare(), before);

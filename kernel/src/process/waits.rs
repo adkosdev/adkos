@@ -128,6 +128,9 @@ impl<L: Locks> System<L> {
         if asked.signals & WRITABLE != 0 && !matches!(object, Object::Channel { .. }) {
             return Err(Error::WrongObject);
         }
+        if asked.mode == LEVEL && matches!(object, Object::Interrupt { .. }) {
+            return Err(Error::BadCall);
+        }
         if self.watches_of(call.id, object) >= MAX_WATCHES {
             return Err(Error::NoMemory);
         }
@@ -295,24 +298,19 @@ impl<L: Locks> System<L> {
     }
 
     /// Lists the registration of `event` as ready again if it reports for as
-    /// long as a signal lasts. An interrupt is over once it is reported. Ends
-    /// the one that asked to hear once of a point, which comes only once.
+    /// long as a signal lasts. Ends the one that asked to hear once of a
+    /// point, which comes only once.
     fn repeat(&mut self, id: usize, event: Event) {
         let watcher = (id, event.registration);
         let Some(watch) = self.registration(watcher) else {
             return;
         };
-        match (watch.object, watch.asked.mode) {
-            (Object::Interrupt { .. }, _) => {}
-            (_, LEVEL) => {
-                if let Some(set) = self.set(id) {
-                    set.note(event.registration, event.signals);
-                }
+        if watch.asked.mode == LEVEL {
+            if let Some(set) = self.set(id) {
+                set.note(event.registration, event.signals);
             }
-            (Object::Timeline { .. }, _) => {
-                self.end_watch(watcher);
-            }
-            _ => {}
+        } else if matches!(watch.object, Object::Timeline { .. }) {
+            self.end_watch(watcher);
         }
     }
 

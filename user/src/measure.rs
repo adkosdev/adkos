@@ -13,7 +13,8 @@ use alloc::vec::Vec;
 
 pub use adkos_report::{MOST_SHOWN, NEAR_PERCENT, REPETITIONS, SLOW_TIMES, Spread};
 
-use crate::{clock, cycles, yield_now};
+use crate::wait_set::{Events, READABLE, WaitSet};
+use crate::{channel, clock, cycles, receive, release, send, wait_any, yield_now};
 
 /// How long, in milliseconds of the system clock, the counter's rate is
 /// measured over.
@@ -54,6 +55,43 @@ pub fn cycles_of(tries: usize, mut operation: impl FnMut()) -> Option<Spread> {
         samples.push(cycles()?.saturating_sub(start));
     }
     Spread::of(&mut samples)
+}
+
+/// How long a message takes to send, wait for and receive while `sources`
+/// channels are watched, the last of which gets it: with every handle listed
+/// at each wait, then with a wait set that knows them. `None` when the
+/// kernel refuses a call.
+#[must_use]
+pub fn waits(tries: usize, sources: usize) -> Option<[Spread; 2]> {
+    let ends: Vec<(u64, u64)> = (0..sources).map_while(|_| channel().ok()).collect();
+    let spreads = (ends.len() == sources).then(|| time_waits(tries, &ends));
+    for (near, far) in ends {
+        release(near);
+        release(far);
+    }
+    spreads.flatten()
+}
+
+fn time_waits(tries: usize, ends: &[(u64, u64)]) -> Option<[Spread; 2]> {
+    let &(near, far) = ends.last()?;
+    let watched: Vec<u64> = ends.iter().map(|&(_, far)| far).collect();
+    let (mut buffer, mut answered) = ([0; 8], true);
+    let mut pass = |wait: &mut dyn FnMut() -> bool| {
+        cycles_of(tries, || {
+            answered &=
+                send(near, b"message", None).is_ok() && wait() && receive(far, &mut buffer).is_ok();
+        })
+    };
+    let listed = pass(&mut || wait_any(&watched, 0).is_ok())?;
+    let (set, mut events) = (WaitSet::new().ok()?, Events::new());
+    for &handle in &watched {
+        set.register(handle, handle, READABLE).ok()?;
+    }
+    let known = pass(&mut || {
+        let came = set.collect(&mut events, 0);
+        came.is_ok_and(|mut came| came.next().is_some_and(|event| event.key == far))
+    })?;
+    answered.then_some([listed, known])
 }
 
 /// `total` over `count`, with two decimals, as a report shows an average
