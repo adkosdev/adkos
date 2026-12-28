@@ -16,6 +16,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -72,16 +75,6 @@ impl wire::Wire<'_> for Direction {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Direction {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Input,
-            _ => Self::Output,
-        }
     }
 }
 
@@ -142,22 +135,6 @@ impl wire::Wire<'_> for Kind {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Kind {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true, true]) {
-            1 => Self::Speaker,
-            2 => Self::Headphones,
-            3 => Self::Headset,
-            4 => Self::Microphone,
-            5 => Self::Line,
-            6 => Self::Digital,
-            7 => Self::Screen,
-            _ => Self::Other,
-        }
     }
 }
 
@@ -233,27 +210,6 @@ impl wire::Wire<'_> for Sample {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Sample {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true,
-        ]) {
-            1 => Self::S24,
-            2 => Self::S32,
-            3 => Self::F32,
-            4 => Self::S24In32,
-            5 => Self::Ac3,
-            6 => Self::EAc3,
-            7 => Self::Dts,
-            8 => Self::DtsHd,
-            9 => Self::TrueHd,
-            10 => Self::Aac,
-            _ => Self::S16,
-        }
     }
 }
 
@@ -359,39 +315,6 @@ impl wire::Wire<'_> for Position {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Position {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true,
-        ]) {
-            1 => Self::Mono,
-            2 => Self::FrontLeft,
-            3 => Self::FrontRight,
-            4 => Self::FrontCenter,
-            5 => Self::Low,
-            6 => Self::BackLeft,
-            7 => Self::BackRight,
-            8 => Self::SideLeft,
-            9 => Self::SideRight,
-            10 => Self::BackCenter,
-            11 => Self::FrontLeftOfCenter,
-            12 => Self::FrontRightOfCenter,
-            13 => Self::TopFrontLeft,
-            14 => Self::TopFrontRight,
-            15 => Self::TopFrontCenter,
-            16 => Self::TopBackLeft,
-            17 => Self::TopBackRight,
-            18 => Self::TopBackCenter,
-            19 => Self::TopSideLeft,
-            20 => Self::TopSideRight,
-            21 => Self::TopCenter,
-            _ => Self::None,
-        }
-    }
-}
-
 /// The volume in the device, in hundredths of a decibel: 0 is the sound
 /// as it comes, and lower is quieter.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -450,18 +373,6 @@ impl wire::Wire<'_> for Volume {
             step: wire::Wire::decode(decoder)?,
             now: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Volume {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            lowest: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            highest: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            step: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            now: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -582,23 +493,6 @@ impl<'a> wire::Wire<'a> for Port<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Port<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            direction: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            plugged: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            switched_off: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            volume: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            clock: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            plugs: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Format {
@@ -659,18 +553,6 @@ impl wire::Wire<'_> for Format {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Format {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sample: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            lowest: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            highest: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            channels: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -720,18 +602,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Busy,
-            2 => Self::Gone,
-            3 => Self::Failed,
-            _ => Self::Refused,
-        }
-    }
-}
-
 pub const PORTS: u32 = 6;
 
 /// The request of [`PORTS`].
@@ -740,13 +610,6 @@ pub const PORTS: u32 = 6;
 pub struct PortsRequest;
 
 wire::empty!(PortsRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for PortsRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`PORTS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -777,15 +640,6 @@ impl<'a> wire::Wire<'a> for PortsResponse<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for PortsResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            ports: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Something of the ports changed, also a volume that a person turned on
 /// the device. It is sent once until the next `ports`.
 pub const CHANGED: u32 = 7;
@@ -796,13 +650,6 @@ pub const CHANGED: u32 = 7;
 pub struct ChangedEvent;
 
 wire::empty!(ChangedEvent);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 ///
 /// Fails with [`Failure`].
@@ -837,15 +684,6 @@ impl wire::Wire<'_> for FormatsRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for FormatsRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`FORMATS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -872,15 +710,6 @@ impl wire::Wire<'_> for FormatsResponse {
         Ok(Self {
             formats: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for FormatsResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            formats: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -928,16 +757,6 @@ impl wire::Wire<'_> for PlacesRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for PlacesRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            channels: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`PLACES`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -964,15 +783,6 @@ impl wire::Wire<'_> for PlacesResponse {
         Ok(Self {
             places: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for PlacesResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            places: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1051,19 +861,6 @@ impl wire::Wire<'_> for OpenRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            sample: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            rate: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            channels: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            frames: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -1090,15 +887,6 @@ impl wire::Wire<'_> for OpenResponse {
         Ok(Self {
             stream: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for OpenResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            stream: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1147,16 +935,6 @@ impl wire::Wire<'_> for VolumeRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for VolumeRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            level: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`VOLUME`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -1183,15 +961,6 @@ impl wire::Wire<'_> for VolumeResponse {
         Ok(Self {
             level: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for VolumeResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            level: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1259,19 +1028,6 @@ impl Request {
             Self::Places(body) => wire::message(header, body, level, bytes, handles),
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
             Self::Volume(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Formats(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Places(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Volume(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Ports(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -1357,13 +1113,6 @@ impl Event {
         match self {
             Self::Changed(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

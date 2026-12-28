@@ -1,5 +1,5 @@
 use super::rust::{PROOF_BODY, PROOF_UNWIND, camel, literal};
-use super::{compile, registry};
+use super::{Compiled, MARK, compile, leftovers, registry};
 
 /// The protocols a test protocol's handles may name.
 const KNOWN: &[&str] = &["file"];
@@ -21,11 +21,28 @@ fn a_small_protocol_compiles() {
         "/// Doc.\nconst MAX = 0x1_0;\nenum E : u32 { a = 1, b = 2 @since(2), }\n\
          @1 go(name: string<MAX>, more: vec<u8, 2>?) -> (ok: bool) ! E;",
     );
-    let (name, code, id) = compile(&source, "test", false, KNOWN).unwrap();
+    let Compiled { name, code, id, .. } = compile(&source, "test", false, KNOWN).unwrap();
     assert_eq!((name.as_str(), id), ("demo", 3));
     assert!(code.contains("pub const MAX: usize = 16;"));
     assert!(code.contains("Fails with [`E`]."));
     assert!(code.contains("pub enum Request<'a>"));
+}
+
+#[test]
+fn the_arbitrary_impls_are_in_a_module_of_their_own() {
+    let source = wrap(
+        "enum E : u8 { a = 1, b = 2 }\nbits F : u8 { x = 1 }\nstruct S { e: E; f: F; }\n\
+         @1 go(s: S) -> ();",
+    );
+    let Compiled {
+        code, arbitrary, ..
+    } = compile(&source, "test", false, KNOWN).unwrap();
+    assert!(code.contains("#[cfg(feature = \"arbitrary\")]\nmod arbitrary;"));
+    assert!(!code.contains("Arbitrary"));
+    for name in ["E", "F", "S", "GoRequest", "Request"] {
+        let start = format!("impl wire::arbitrary::Arbitrary<'_> for {name} {{");
+        assert_eq!(arbitrary.matches(&start).count(), 1, "{name}");
+    }
 }
 
 #[test]
@@ -193,7 +210,8 @@ fn identifiers_are_split_between_the_system_and_tests() {
 #[test]
 fn third_party_protocols_go_by_a_reverse_domain_name() {
     let named = |name: &str| format!("protocol greeter = \"{name}\" @since(1) {{ @1 greet(); }}");
-    let (_, code, id) = compile(&named("dev.adkos.example.greeter"), "test", true, KNOWN).unwrap();
+    let Compiled { code, id, .. } =
+        compile(&named("dev.adkos.example.greeter"), "test", true, KNOWN).unwrap();
     assert_eq!(id, 0xE000_0000);
     assert!(
         code.contains("pub const PROTOCOL: u32 = 0xe000_0000;"),
@@ -272,6 +290,23 @@ fn the_generated_code_in_the_repository_is_up_to_date() {
 }
 
 #[test]
+fn only_generated_files_that_no_protocol_has_are_leftovers() {
+    let root = std::env::temp_dir().join(format!("adkos-idl-{}", std::process::id()));
+    let file = |name: &str| root.join(name);
+    std::fs::create_dir_all(file("gone")).unwrap();
+    let marked = format!("{MARK} from `idl/gone.adl`. Do not edit.\n");
+    for name in ["kept.rs", "gone.rs", "gone/arbitrary.rs"] {
+        std::fs::write(file(name), &marked).unwrap();
+    }
+    std::fs::write(file("gone/by_hand.rs"), "//! Written by hand.\n").unwrap();
+    let found = leftovers(&root, &[(file("kept.rs"), marked)]);
+    std::fs::remove_dir_all(&root).unwrap();
+    let mut found = found.unwrap();
+    found.sort();
+    assert_eq!(found, [file("gone/arbitrary.rs"), file("gone.rs")]);
+}
+
+#[test]
 fn the_example_in_the_wire_format_document_compiles() {
     let doc = std::fs::read_to_string(crate::build::workspace().join("docs/wire.md")).unwrap();
     let example = doc
@@ -279,13 +314,13 @@ fn the_example_in_the_wire_format_document_compiles() {
         .nth(1)
         .and_then(|rest| rest.split("```").next())
         .unwrap();
-    let (name, _, id) = compile(example, "docs/wire.md", false, KNOWN).unwrap();
+    let Compiled { name, id, .. } = compile(example, "docs/wire.md", false, KNOWN).unwrap();
     assert_eq!((name.as_str(), id), ("file", 5));
 }
 
 #[test]
 fn a_lane_lists_calls_without_handles() {
-    let (_, code, _) = compile(
+    let Compiled { code, .. } = compile(
         &wrap("@1 go(x: u8) -> ();\n@2 stop() -> ();\n/// Doc.\nlane { go, stop, }"),
         "test",
         false,
@@ -330,7 +365,7 @@ fn every_message_without_text_or_long_lists_gets_a_kani_proof() {
          @4 event moved(at: u64);\n\
          @5 many() -> (all: vec<u8, 5>);",
     );
-    let (_, code, _) = compile(&source, "test", false, KNOWN).unwrap();
+    let Compiled { code, .. } = compile(&source, "test", false, KNOWN).unwrap();
     let (_, proofs) = code.split_once("mod proofs").unwrap();
     let unwind = format!("#[kani::unwind({PROOF_UNWIND})]");
     let names: Vec<&str> = proofs
@@ -353,7 +388,7 @@ fn deprecated_items_name_their_level_and_replacement() {
          struct S { x: u8 @deprecated(3); }\n\
          @1 go() @since(1) @deprecated(2, run);\n@2 run();",
     );
-    let (_, code, _) = compile(&source, "test", false, KNOWN).unwrap();
+    let Compiled { code, .. } = compile(&source, "test", false, KNOWN).unwrap();
     assert!(code.contains("#[deprecated(note = \"since level 2: use `C` instead\")]"));
     assert!(code.contains("#[deprecated(note = \"since level 3: kept only for older programs\")]"));
     assert!(code.contains("#[deprecated(note = \"since level 2: use `RUN` instead\")]"));
@@ -449,7 +484,7 @@ fn handles_carry_what_they_refer_to() {
     let source = wrap(
         "@1 go(memory: handle<memory>, any: handle<channel>, back: handle<demo>, other: handle<file>?, raw: handle);",
     );
-    let (_, code, _) = compile(&source, "test", false, KNOWN).unwrap();
+    let Compiled { code, .. } = compile(&source, "test", false, KNOWN).unwrap();
     for typed in [
         "memory: wire::Handle<wire::kind::Memory>",
         "any: wire::Handle<wire::kind::Channel>",

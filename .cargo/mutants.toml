@@ -167,12 +167,9 @@ exclude_re = [
     # protocols: these have one request, whose ordinal is 1.
     "^libs/protocols/src/(device_health|firmware|health)\\.rs:\\d+:9: replace Request(<'a>)?::method -> u32 with 1$",
     # Harness written inline beside the code: Kani proofs (`mod proofs`) and
-    # what only fuzz targets build (the `arbitrary` feature: `Arbitrary`
-    # impls and the reply checks `reply_again` that the protocol fuzzing
-    # adds). No `cargo test` compiles them, so all their
+    # the reply checks `reply_again`, which only fuzz targets build. No `cargo test` compiles them, so all their
     # mutants would survive; Kani and the fuzzers are what check them.
     "(replace|in) (\\S+::)?proofs::",
-    "<impl wire::arbitrary::Arbitrary",
     "(replace|in) reply_again( |$)",
     # tcp: | and ^ agree on disjoint flag bits.
     "^libs/net/src/tcp\\.rs:\\d+:52: replace \\| with \\^ in Stack::write$",

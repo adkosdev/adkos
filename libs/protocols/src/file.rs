@@ -8,6 +8,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -67,16 +70,6 @@ impl wire::Wire<'_> for Kind {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Kind {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Directory,
-            _ => Self::File,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Entry<'a> {
@@ -122,17 +115,6 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
             kind: wire::Wire::decode(decoder)?,
             size: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Entry<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -204,27 +186,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true,
-        ]) {
-            1 => Self::Corrupt,
-            2 => Self::NotFound,
-            3 => Self::Exists,
-            4 => Self::NotEmpty,
-            5 => Self::Full,
-            6 => Self::BadName,
-            7 => Self::NotDirectory,
-            8 => Self::IsDirectory,
-            9 => Self::TooLarge,
-            10 => Self::Denied,
-            _ => Self::Device,
-        }
-    }
-}
-
 /// The entries of a directory from `start` on, and whether more follow;
 /// a file lists as itself.
 ///
@@ -270,16 +231,6 @@ impl<'a> wire::Wire<'a> for ListRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ListRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            start: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -316,16 +267,6 @@ impl<'a> wire::Wire<'a> for ListResponse<'a> {
             entries: wire::Wire::decode(decoder)?,
             more: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ListResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            entries: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            more: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -373,16 +314,6 @@ impl<'a> wire::Wire<'a> for GetRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for GetRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`GET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -409,15 +340,6 @@ impl<'a> wire::Wire<'a> for GetResponse<'a> {
         Ok(Self {
             data: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for GetResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -454,28 +376,12 @@ impl<'a> wire::Wire<'a> for NewRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for NewRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`NEW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct NewResponse;
 
 wire::empty!(NewResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for NewResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 ///
 /// Fails with [`Failure`].
@@ -510,28 +416,12 @@ impl<'a> wire::Wire<'a> for NewDirectoryRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for NewDirectoryRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`NEW_DIRECTORY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct NewDirectoryResponse;
 
 wire::empty!(NewDirectoryResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for NewDirectoryResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Replaces the contents of a file, creating it if needed.
 ///
@@ -577,29 +467,12 @@ impl<'a> wire::Wire<'a> for SetRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for SetRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct SetResponse;
 
 wire::empty!(SetResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SetResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 ///
 /// Fails with [`Failure`].
@@ -634,28 +507,12 @@ impl<'a> wire::Wire<'a> for RemoveRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for RemoveRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`REMOVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RemoveResponse;
 
 wire::empty!(RemoveResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RemoveResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 ///
 /// Fails with [`Failure`].
@@ -700,29 +557,12 @@ impl<'a> wire::Wire<'a> for RenameRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for RenameRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            to: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`RENAME`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RenameResponse;
 
 wire::empty!(RenameResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RenameResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Writes at `offset`, which may be at most the size of the file.
 ///
@@ -778,30 +618,12 @@ impl<'a> wire::Wire<'a> for WriteRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct WriteResponse;
 
 wire::empty!(WriteResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Copies the file into `into`, shared memory the caller made, and so
 /// pays for, and lends with the write right, as far as it fits, and
@@ -850,16 +672,6 @@ impl<'a> wire::Wire<'a> for MapRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for MapRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            into: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`MAP`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -886,15 +698,6 @@ impl wire::Wire<'_> for MapResponse {
         Ok(Self {
             size: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for MapResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -978,23 +781,6 @@ impl<'a> Request<'a> {
             Self::Rename(body) => wire::message(header, body, level, bytes, handles),
             Self::Write(body) => wire::message(header, body, level, bytes, handles),
             Self::Map(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true, true, true]) {
-            1 => Self::Get(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::New(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::NewDirectory(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Set(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Remove(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            6 => Self::Rename(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            7 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            8 => Self::Map(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

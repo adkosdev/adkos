@@ -17,6 +17,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -81,17 +84,6 @@ impl wire::Wire<'_> for Piece {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Piece {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            region: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            length: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// How a large packet is cut, or was joined. The numbers are those of
 /// virtio, so that a card for a virtual machine passes them on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -137,18 +129,6 @@ impl wire::Wire<'_> for Segments {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Segments {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Tcp4,
-            2 => Self::Tcp6,
-            3 => Self::Udp,
-            _ => Self::None,
-        }
     }
 }
 
@@ -247,21 +227,6 @@ impl wire::Wire<'_> for Offload {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Offload {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            checksum: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            start: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            segments: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            headers: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            congestion: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Checksum {
@@ -308,18 +273,6 @@ impl wire::Wire<'_> for Checksum {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Checksum {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Right,
-            2 => Self::Wrong,
-            3 => Self::Partial,
-            _ => Self::Unknown,
-        }
     }
 }
 
@@ -438,23 +391,6 @@ impl wire::Wire<'_> for Received {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Received {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            posted: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            headers: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            length: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            more: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            checksum: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offload: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            hash: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            vlan: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            at: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -506,18 +442,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Full,
-            2 => Self::Dropped,
-            3 => Self::Late,
-            _ => Self::Refused,
-        }
-    }
-}
-
 /// Lends memory for packets, which is named by the number returned.
 /// Refused for memory the client holds for a limited time or, on a queue
 /// that receives, only to read.
@@ -554,15 +478,6 @@ impl wire::Wire<'_> for LendRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LendRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`LEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -589,15 +504,6 @@ impl wire::Wire<'_> for LendResponse {
         Ok(Self {
             region: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LendResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            region: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -636,28 +542,12 @@ impl wire::Wire<'_> for TakeBackRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for TakeBackRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            region: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`TAKE_BACK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct TakeBackResponse;
 
 wire::empty!(TakeBackResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for TakeBackResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Sends a packet, and is answered once the card is done with its memory,
 /// with the time it left, in nanoseconds, if `stamp` asks for it. The packets of a queue
@@ -736,19 +626,6 @@ impl wire::Wire<'_> for SendRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SendRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            pieces: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offload: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            vlan: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            stamp: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            launch: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`SEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -775,15 +652,6 @@ impl wire::Wire<'_> for SendResponse {
         Ok(Self {
             at: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SendResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            at: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -866,32 +734,12 @@ impl wire::Wire<'_> for PostRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for PostRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            posted: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            region: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            headers: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`POST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct PostResponse;
 
 wire::empty!(PostResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for PostResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Waits for packets, and is answered with whole ones: once they fill
 /// `most` pieces of memory, which is enough for the largest and at most
@@ -943,16 +791,6 @@ impl wire::Wire<'_> for ReceiveRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReceiveRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            most: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            wait: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`RECEIVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -992,16 +830,6 @@ impl wire::Wire<'_> for ReceiveResponse {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReceiveResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            packets: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            dropped: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Ends every call in flight with `dropped`, and takes back all memory
 /// posted. It is answered after them, when the card reaches none of it.
 ///
@@ -1015,26 +843,12 @@ pub struct CancelRequest;
 
 wire::empty!(CancelRequest);
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for CancelRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
 /// The response to [`CANCEL`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct CancelResponse;
 
 wire::empty!(CancelResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for CancelResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 pub const LANE: [u32; 5] = [TAKE_BACK, SEND, POST, RECEIVE, CANCEL];
 
@@ -1112,20 +926,6 @@ impl Request {
             Self::Post(body) => wire::message(header, body, level, bytes, handles),
             Self::Receive(body) => wire::message(header, body, level, bytes, handles),
             Self::Cancel(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
-            1 => Self::TakeBack(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Send(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Post(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Receive(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Cancel(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

@@ -7,6 +7,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -69,17 +72,6 @@ impl wire::Wire<'_> for Uses {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Uses {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self(
-            <u8 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
-                & Self::ALL.0
-                & !Self::later(level).0,
-        )
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Pin<'a> {
@@ -115,16 +107,6 @@ impl<'a> wire::Wire<'a> for Pin<'a> {
             name: wire::Wire::decode(decoder)?,
             uses: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Pin<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            uses: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -178,18 +160,6 @@ impl wire::Wire<'_> for Drive {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Drive {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::PushPull,
-            2 => Self::OpenDrain,
-            3 => Self::OpenSource,
-            _ => Self::None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Pull {
@@ -234,18 +204,6 @@ impl wire::Wire<'_> for Pull {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Pull {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::None,
-            2 => Self::Up,
-            3 => Self::Down,
-            _ => Self::Unchanged,
-        }
     }
 }
 
@@ -302,20 +260,6 @@ impl wire::Wire<'_> for Trigger {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Trigger {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
-            1 => Self::Rising,
-            2 => Self::Falling,
-            3 => Self::Both,
-            4 => Self::High,
-            5 => Self::Low,
-            _ => Self::None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -359,16 +303,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Unsupported,
-            _ => Self::Refused,
-        }
-    }
-}
-
 /// The pins, in order: the first is pin 0.
 ///
 /// Fails with [`Failure`].
@@ -380,13 +314,6 @@ pub const PINS: u32 = 1;
 pub struct PinsRequest;
 
 wire::empty!(PinsRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for PinsRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`PINS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -414,15 +341,6 @@ impl<'a> wire::Wire<'a> for PinsResponse<'a> {
         Ok(Self {
             pins: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for PinsResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            pins: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -491,31 +409,12 @@ impl wire::Wire<'_> for ConfigureRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ConfigureRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            pin: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            drive: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            pull: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            high: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`CONFIGURE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ConfigureResponse;
 
 wire::empty!(ConfigureResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ConfigureResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The level on each pin the client may read, a bit for each, set for
 /// high; 0 for the others.
@@ -529,13 +428,6 @@ pub const READ: u32 = 3;
 pub struct ReadRequest;
 
 wire::empty!(ReadRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -563,15 +455,6 @@ impl wire::Wire<'_> for ReadResponse {
         Ok(Self {
             high: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            high: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -620,29 +503,12 @@ impl wire::Wire<'_> for WriteRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WriteRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            pins: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            high: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct WriteResponse;
 
 wire::empty!(WriteResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Reports `trigger` on a pin from now on, until it is watched for
 /// `none`. Edges seen before are forgotten, and a pin already reported
@@ -690,29 +556,12 @@ impl wire::Wire<'_> for WatchRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WatchRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            pin: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            trigger: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`WATCH`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct WatchResponse;
 
 wire::empty!(WatchResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WatchResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Pins that triggered, and when the last did, in nanoseconds of the
 /// monotonic clock. A pin reported is not reported again until `rearm`,
@@ -758,16 +607,6 @@ impl wire::Wire<'_> for TriggeredEvent {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for TriggeredEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            pins: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            time: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Reports the pins set in `pins` again: at once one that holds the level
 /// it is watched for, or that had an edge since it was reported.
 ///
@@ -803,28 +642,12 @@ impl wire::Wire<'_> for RearmRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RearmRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            pins: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`REARM`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RearmResponse;
 
 wire::empty!(RearmResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RearmResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -894,20 +717,6 @@ impl Request {
             Self::Write(body) => wire::message(header, body, level, bytes, handles),
             Self::Watch(body) => wire::message(header, body, level, bytes, handles),
             Self::Rearm(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
-            1 => Self::Configure(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Watch(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Rearm(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Pins(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -996,13 +805,6 @@ impl Event {
         match self {
             Self::Triggered(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Triggered(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

@@ -14,6 +14,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -128,30 +131,6 @@ impl wire::Wire<'_> for Quantity {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Quantity {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-        ]) {
-            1 => Self::Voltage,
-            2 => Self::Current,
-            3 => Self::Power,
-            4 => Self::Fan,
-            5 => Self::Humidity,
-            6 => Self::Light,
-            7 => Self::Acceleration,
-            8 => Self::Rotation,
-            9 => Self::MagneticField,
-            10 => Self::Pressure,
-            11 => Self::Proximity,
-            12 => Self::Lid,
-            13 => Self::Place,
-            _ => Self::Temperature,
-        }
-    }
-}
-
 /// The part of the machine a sensor is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -193,17 +172,6 @@ impl wire::Wire<'_> for Part {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Part {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Screen,
-            2 => Self::Base,
-            _ => Self::Unknown,
-        }
     }
 }
 
@@ -288,20 +256,6 @@ impl<'a> wire::Wire<'a> for Info<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Info<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            quantity: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            part: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            minimum: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            maximum: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            period: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Sample {
@@ -340,16 +294,6 @@ impl wire::Wire<'_> for Sample {
             at: wire::Wire::decode(decoder)?,
             values: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Sample {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            at: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            values: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -404,18 +348,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Failed,
-            2 => Self::Stopped,
-            3 => Self::Nothing,
-            _ => Self::Refused,
-        }
-    }
-}
-
 /// The sensors from the place `from` on, and whether there are more.
 /// They are named by that place, which does not change.
 pub const SENSORS: u32 = 5;
@@ -446,15 +378,6 @@ impl wire::Wire<'_> for SensorsRequest {
         Ok(Self {
             from: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SensorsRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            from: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -497,16 +420,6 @@ impl<'a> wire::Wire<'a> for SensorsResponse<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for SensorsResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            sensors: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            more: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// One sample, taken now, or the last one if this comes sooner after it
 /// than the grant allows. It does not wait for a value.
 ///
@@ -542,15 +455,6 @@ impl wire::Wire<'_> for ReadRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sensor: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -577,15 +481,6 @@ impl wire::Wire<'_> for ReadResponse {
         Ok(Self {
             sample: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sample: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -647,17 +542,6 @@ impl wire::Wire<'_> for StartRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StartRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sensor: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            period: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            latency: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`START`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -684,15 +568,6 @@ impl wire::Wire<'_> for StartResponse {
         Ok(Self {
             period: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StartResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            period: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -729,28 +604,12 @@ impl wire::Wire<'_> for StopRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StopRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sensor: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`STOP`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct StopResponse;
 
 wire::empty!(StopResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StopResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Samples wait to be taken. It is sent once until the next `take`.
 pub const READY: u32 = 9;
@@ -781,15 +640,6 @@ impl wire::Wire<'_> for ReadyEvent {
         Ok(Self {
             sensor: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadyEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sensor: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -826,15 +676,6 @@ impl wire::Wire<'_> for TakeRequest {
         Ok(Self {
             sensor: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for TakeRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sensor: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -884,17 +725,6 @@ impl wire::Wire<'_> for TakeResponse {
             lost: wire::Wire::decode(decoder)?,
             more: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for TakeResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            samples: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            lost: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            more: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -955,30 +785,12 @@ impl wire::Wire<'_> for WatchRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WatchRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sensor: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            low: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            high: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`WATCH`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct WatchResponse;
 
 wire::empty!(WatchResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WatchResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1048,20 +860,6 @@ impl Request {
             Self::Stop(body) => wire::message(header, body, level, bytes, handles),
             Self::Take(body) => wire::message(header, body, level, bytes, handles),
             Self::Watch(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
-            1 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Start(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Stop(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Take(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Watch(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Sensors(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -1150,13 +948,6 @@ impl Event {
         match self {
             Self::Ready(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Ready(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

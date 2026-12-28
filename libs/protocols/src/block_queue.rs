@@ -19,6 +19,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -221,29 +224,6 @@ impl wire::Wire<'_> for Description {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Description {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sector: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            sectors: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            best: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            whole: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            most: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            most_discarded: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            most_zeroed: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            in_flight: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            regions: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            lent: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            cached: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            read_only: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            discards: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            copies: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            streams: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -301,19 +281,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Failed,
-            2 => Self::Unreadable,
-            3 => Self::ReadOnly,
-            4 => Self::Full,
-            _ => Self::Refused,
-        }
-    }
-}
-
 pub const DESCRIBE: u32 = 1;
 
 /// The request of [`DESCRIBE`].
@@ -322,13 +289,6 @@ pub const DESCRIBE: u32 = 1;
 pub struct DescribeRequest;
 
 wire::empty!(DescribeRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DescribeRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`DESCRIBE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -359,15 +319,6 @@ impl wire::Wire<'_> for DescribeResponse {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DescribeResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            description: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The disk has more sectors, or `read_only` changed. It is sent once until
 /// the next `describe`. For any other change the driver closes every queue.
 pub const CHANGED: u32 = 2;
@@ -378,13 +329,6 @@ pub const CHANGED: u32 = 2;
 pub struct ChangedEvent;
 
 wire::empty!(ChangedEvent);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The model name and serial number, so that a person can tell which disk
 /// it is: ASCII, empty if the disk has none.
@@ -398,13 +342,6 @@ pub const IDENTITY: u32 = 3;
 pub struct IdentityRequest;
 
 wire::empty!(IdentityRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for IdentityRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`IDENTITY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -442,16 +379,6 @@ impl<'a> wire::Wire<'a> for IdentityResponse<'a> {
             model: wire::Wire::decode(decoder)?,
             serial: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for IdentityResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            model: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            serial: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -493,15 +420,6 @@ impl wire::Wire<'_> for LendRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LendRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`LEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -528,15 +446,6 @@ impl wire::Wire<'_> for LendResponse {
         Ok(Self {
             region: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LendResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            region: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -574,28 +483,12 @@ impl wire::Wire<'_> for TakeBackRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for TakeBackRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            region: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`TAKE_BACK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct TakeBackResponse;
 
 wire::empty!(TakeBackResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for TakeBackResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Reads `count` sectors from `sector` to `offset` of a region, from the
 /// copy `copy`, from 0, or from whichever is best if absent. Copies can
@@ -675,32 +568,12 @@ impl wire::Wire<'_> for ReadRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            region: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            sector: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            copy: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ReadResponse;
 
 wire::empty!(ReadResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Writes `count` sectors at `sector` from `offset` of a region, in every
 /// copy that still works. With `durable`, it is answered once it can no
@@ -790,33 +663,12 @@ impl wire::Wire<'_> for WriteRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WriteRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            region: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            sector: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            durable: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            stream: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct WriteResponse;
 
 wire::empty!(WriteResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Answered once no write, `zero` or `discard` answered before it was
 /// asked, on any queue, can be lost. If one fails, any of those since the
@@ -836,26 +688,12 @@ pub struct FlushRequest;
 
 wire::empty!(FlushRequest);
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for FlushRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
 /// The response to [`FLUSH`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct FlushResponse;
 
 wire::empty!(FlushResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for FlushResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Says that the sectors hold nothing of use. Until they are written
 /// again, reading them gives anything, even different each time.
@@ -902,29 +740,12 @@ impl wire::Wire<'_> for DiscardRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DiscardRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sector: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`DISCARD`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct DiscardResponse;
 
 wire::empty!(DiscardResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DiscardResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Has the sectors read as zeros, without sending them. It can be lost like
 /// a write.
@@ -971,29 +792,12 @@ impl wire::Wire<'_> for ZeroRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ZeroRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sector: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`ZERO`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ZeroResponse;
 
 wire::empty!(ZeroResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ZeroResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 pub const LANE: [u32; 6] = [TAKE_BACK, READ, WRITE, FLUSH, DISCARD, ZERO];
 
@@ -1083,23 +887,6 @@ impl Request {
             Self::Flush(body) => wire::message(header, body, level, bytes, handles),
             Self::Discard(body) => wire::message(header, body, level, bytes, handles),
             Self::Zero(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true, true, true]) {
-            1 => Self::Identity(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::TakeBack(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            6 => Self::Flush(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            7 => Self::Discard(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            8 => Self::Zero(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Describe(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -1197,13 +984,6 @@ impl Event {
         match self {
             Self::Changed(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 
