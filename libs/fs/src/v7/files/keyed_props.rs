@@ -234,7 +234,7 @@ fn a_file_without_a_key_enters_no_directory_with_one() {
     let at = (directory, &[7; 64][..]);
     let owner = files.next_owner().unwrap();
     let made = files.create_with_key(at, Kind::File, (owner, [0; FILE_KEY]), 1);
-    assert_eq!(made, Err(Error::BadName));
+    assert_eq!(made, Err(Error::WrongContent));
     files.create("clear", Kind::File, 1).unwrap();
     assert_eq!(
         files.rename_in((ROOT, b"clear"), at, 1),
@@ -320,7 +320,7 @@ fn a_key_with_a_reserved_byte_in_use_is_refused() {
         let mut key = key(1);
         key[reserved] = 1;
         let made = files.create_with_key(at, Kind::File, (owner, key), 1);
-        assert_eq!(made, Err(Error::BadName), "{reserved}");
+        assert_eq!(made, Err(Error::WrongContent), "{reserved}");
     }
     let owner = files.next_owner().unwrap();
     let mut unknown = [0xff; FILE_KEY];

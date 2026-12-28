@@ -128,8 +128,8 @@ impl<D: Device> Files<D> {
     /// # Errors
     ///
     /// [`Error::OtherHandle`] when the next file has another handle by now, so
-    /// that the key has to be wrapped again, [`Error::BadName`] for a key with a
-    /// reserved byte in use, and those of [`Files::create`].
+    /// that the key has to be wrapped again, [`Error::WrongContent`] for a key
+    /// without a class or with a reserved byte in use, and those of [`Files::create`].
     pub fn create_with_key(
         &mut self,
         (directory, name): (Owner, &[u8]),
@@ -142,7 +142,7 @@ impl<D: Device> Files<D> {
             ..new_inode(kind, now)
         };
         if !inode.has_key() || key[2..8] != [0; 6] {
-            return Err(Error::BadName);
+            return Err(Error::WrongContent);
         }
         let place = Place::In(directory, name);
         self.create_empty(place, inode, Some(owner)).map(drop)

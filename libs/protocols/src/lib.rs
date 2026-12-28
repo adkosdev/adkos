@@ -32,6 +32,7 @@ pub mod process;
 #[cfg(test)]
 pub mod sample;
 pub mod screen;
+pub mod sealed;
 pub mod sensor;
 pub mod serial;
 pub mod socket;

@@ -6,7 +6,7 @@
 use adkos_protocols::{
     account, audio, audio_stream, block, clock, compute, device, device_firmware, device_health,
     device_power, echo, file, firmware, gpio, health, i2c, input, input_device, install, lane,
-    power_source, screen, sensor, serial, socket, spi, usb_device, usb_endpoint, volume,
+    power_source, screen, sealed, sensor, serial, socket, spi, usb_device, usb_endpoint, volume,
 };
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE};
@@ -95,6 +95,7 @@ fuzz_target!(|data: &[u8]| {
         lane,
         power_source,
         screen,
+        sealed,
         sensor,
         serial,
         socket,
