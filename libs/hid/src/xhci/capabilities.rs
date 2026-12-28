@@ -58,6 +58,12 @@ pub const fn context_size(features: u32) -> usize {
     if features & 1 << 2 == 0 { 32 } else { 64 }
 }
 
+/// HCCPARAMS1.AC64 (bit 0): how many bits of address the controller takes.
+#[must_use]
+pub const fn address_bits(features: u32) -> u64 {
+    if features & 1 == 0 { 32 } else { 64 }
+}
+
 /// RTSOFF: where the runtime registers start, its low 5 bits reserved.
 #[must_use]
 pub const fn runtime_offset(register: u32) -> usize {
@@ -113,6 +119,12 @@ mod tests {
             }
         }
         assert_eq!(scratchpad_pages(u32::MAX), 1023);
+    }
+
+    #[test]
+    fn address_bits_is_bit_0_alone() {
+        assert_eq!(address_bits(!1), 32);
+        assert_eq!(address_bits(1), 64);
     }
 
     #[test]

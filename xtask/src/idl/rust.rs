@@ -285,8 +285,7 @@ impl Writer<'_> {
 
     fn structure(&mut self, name: &str, fields: &[Field]) {
         let borrows = self.context.fields(fields).borrows;
-        let (params, life) = Self::lifetime(borrows);
-        let impl_params = if borrows { "<'a>" } else { "" };
+        let (params, _) = Self::lifetime(borrows);
         let _ = write!(
             self.out,
             "#[derive(Debug, Clone, Copy, PartialEq, Default)]\n#[non_exhaustive]\npub struct {name}{params}"
@@ -307,50 +306,11 @@ impl Writer<'_> {
             self.out.push_str("}\n\n");
             self.setters(name, fields, borrows);
         }
-        let (encoder, decoder) = if fields.is_empty() {
-            ("_encoder", "_decoder")
-        } else {
-            ("encoder", "decoder")
-        };
-        let _ = writeln!(
-            self.out,
-            "impl{impl_params} wire::Wire<{life}> for {name}{params} {{\n    fn encode(&self, {encoder}: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {{"
-        );
-        for field in fields {
-            let call = format!("wire::Wire::encode(&self.{}, encoder)?;", field.name);
-            match self.later(field.since) {
-                Some(level) => {
-                    let _ = writeln!(
-                        self.out,
-                        "        if encoder.level() >= {level} {{ {call} }}"
-                    );
-                }
-                None => {
-                    let _ = writeln!(self.out, "        {call}");
-                }
-            }
-        }
-        let _ = writeln!(
-            self.out,
-            "        Ok(())\n    }}\n\n    fn decode({decoder}: &mut wire::Decoder<{life}>) -> Result<Self, wire::Error> {{"
-        );
         if fields.is_empty() {
-            self.out.push_str("        Ok(Self)\n");
+            let _ = writeln!(self.out, "wire::empty!({name});\n");
         } else {
-            self.out.push_str("        Ok(Self {\n");
-            for field in fields {
-                let value = match self.later(field.since) {
-                    Some(level) => format!(
-                        "if decoder.level() >= {level} {{ wire::Wire::decode(decoder)? }} else {{ <{}>::default() }}",
-                        self.ty(&field.ty)
-                    ),
-                    None => "wire::Wire::decode(decoder)?".to_owned(),
-                };
-                let _ = writeln!(self.out, "            {}: {value},", field.name);
-            }
-            self.out.push_str("        })\n");
+            self.fields_on_wire(name, fields);
         }
-        self.out.push_str("    }\n}\n\n");
         self.arbitrary_header(name, borrows, (!fields.is_empty(), !fields.is_empty()));
         if fields.is_empty() {
             self.out.push_str("        Self\n");
@@ -369,6 +329,48 @@ impl Writer<'_> {
             }
             self.out.push_str("        }\n");
         }
+        self.out.push_str("    }\n}\n\n");
+    }
+
+    /// The encoding of a struct: its fields in order.
+    fn fields_on_wire(&mut self, name: &str, fields: &[Field]) {
+        let borrows = self.context.fields(fields).borrows;
+        let (params, life) = Self::lifetime(borrows);
+        let impl_params = if borrows { "<'a>" } else { "" };
+        let _ = writeln!(
+            self.out,
+            "impl{impl_params} wire::Wire<{life}> for {name}{params} {{\n    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {{"
+        );
+        for field in fields {
+            let call = format!("wire::Wire::encode(&self.{}, encoder)?;", field.name);
+            match self.later(field.since) {
+                Some(level) => {
+                    let _ = writeln!(
+                        self.out,
+                        "        if encoder.level() >= {level} {{ {call} }}"
+                    );
+                }
+                None => {
+                    let _ = writeln!(self.out, "        {call}");
+                }
+            }
+        }
+        let _ = writeln!(
+            self.out,
+            "        Ok(())\n    }}\n\n    fn decode(decoder: &mut wire::Decoder<{life}>) -> Result<Self, wire::Error> {{"
+        );
+        self.out.push_str("        Ok(Self {\n");
+        for field in fields {
+            let value = match self.later(field.since) {
+                Some(level) => format!(
+                    "if decoder.level() >= {level} {{ wire::Wire::decode(decoder)? }} else {{ <{}>::default() }}",
+                    self.ty(&field.ty)
+                ),
+                None => "wire::Wire::decode(decoder)?".to_owned(),
+            };
+            let _ = writeln!(self.out, "            {}: {value},", field.name);
+        }
+        self.out.push_str("        })\n");
         self.out.push_str("    }\n}\n\n");
     }
 
@@ -908,6 +910,13 @@ impl Writer<'_> {
                 self.dispatch_test(name, event, &chosen);
             }
         }
+        if protocol
+            .decls
+            .iter()
+            .any(|decl| matches!(decl, Decl::Lane { .. }))
+        {
+            self.out.push_str(LANE_TEST);
+        }
         for (index, group) in self.setters.chunks(SETTERS_PER_TEST).enumerate() {
             let _ = writeln!(
                 self.out,
@@ -1039,7 +1048,7 @@ impl Writer<'_> {
         let all = members.iter().fold(0, |all, member| all | member.value);
         let _ = writeln!(
             refused,
-            "        assert!({name}::ALL.contains({name}::default().union({name}::ALL)));"
+            "        assert_eq!({name}::default().union({name}::ALL), {name}::ALL);\n        assert_eq!({name}::ALL.union({name}::ALL), {name}::ALL);\n        assert!({name}::ALL.contains({name}::default()));\n        assert!(!{name}::default().contains({name}::ALL));"
         );
         if let Some(bit) = (0..base.size() * 8)
             .map(|bit| 1_u64 << bit)
@@ -1107,6 +1116,15 @@ const ROUND_TRIP: &str = "    macro_rules! round_trip {
             let (len, count) = wire::encode(&value, $level, &mut bytes, &mut handles).unwrap();
             assert_eq!(wire::decode(&bytes[..len], &handles[..count], $level), Ok(value));
         }};
+    }
+";
+
+const LANE_TEST: &str = "
+    #[test]
+    fn only_the_calls_listed_travel_on_the_lane() {
+        for method in (0..=0xff).chain(LANE).chain([wire::CONTROL]) {
+            assert_eq!(on_lane(method), LANE.contains(&method));
+        }
     }
 ";
 

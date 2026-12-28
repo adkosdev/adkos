@@ -5,18 +5,43 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use adkos_vault::header::COPY;
+use adkos_fs::v7::superblock::Superblock;
+use adkos_vault::header::{COPY, Header, State, Suite};
 
 use super::*;
 
 /// Blocks a copy of the header takes.
 const COPY_BLOCKS: usize = COPY / BLOCK;
-const BLOCKS: usize = 2 * COPY_BLOCKS + 600;
+const BLOCKS: usize = 2 * COPY_BLOCKS + 1100;
 const PARTITION: u64 = BLOCKS as u64 * BLOCK_BYTES;
-const FIRST: &[u8] = b"the header of a volume being made";
-/// Headers of two blocks, so a power loss can leave half of one.
-const FINISHED: &[u8] = &[1; 2 * BLOCK];
-const CHANGED: &[u8] = &[2; 2 * BLOCK];
+const KEY_BYTES: [u8; KEY] = [7; KEY];
+
+fn made() -> Header {
+    let len = disk::file_system_len(PARTITION).unwrap();
+    Header::new(Suite::AesXts, [1; 32], len)
+}
+
+/// The header of a volume being made.
+fn first() -> Vec<u8> {
+    made().encode_first(&KEY_BYTES).unwrap()
+}
+
+/// The one that replaces it once the volume is made.
+fn finished() -> Vec<u8> {
+    let mut ready = made();
+    ready.state = State::Ready;
+    ready.finish(&first(), PARTITION, &KEY_BYTES).unwrap()
+}
+
+/// The one that `users` replaces it by later.
+fn changed() -> Vec<u8> {
+    let finished = finished();
+    let copies = header::read([&finished, &[]], PARTITION).unwrap();
+    let proved = copies.prove(&KEY_BYTES).unwrap();
+    let mut other = proved.header().clone();
+    other.key_generation = 1;
+    proved.replace(&other, &KEY_BYTES).unwrap().1
+}
 
 /// What a disk holds, which outlives a power loss, and how many more writes
 /// it takes before one.
@@ -82,15 +107,15 @@ impl Ram {
     }
 }
 
-impl Device for Ram {
-    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
+impl Ram {
+    fn read_block(&self, block: u64, data: &mut [u8; BLOCK]) -> bool {
         let platter = self.0.borrow();
         let found = platter.blocks.get(usize::try_from(block).unwrap());
         *data = *found.unwrap_or(&[0; BLOCK]);
         found.is_some()
     }
 
-    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+    fn write_block(&self, block: u64, data: &[u8; BLOCK]) -> bool {
         let mut platter = self.0.borrow_mut();
         let block = usize::try_from(block).unwrap();
         if platter.broken.contains(&block) || block >= BLOCKS {
@@ -104,6 +129,20 @@ impl Device for Ram {
         platter.unflushed.push((block, [before, *data]));
         true
     }
+}
+
+impl disk::Disk for Ram {
+    fn read(&mut self, offset: u64, data: &mut [u8]) -> bool {
+        (offset / BLOCK_BYTES..)
+            .zip(data.as_chunks_mut().0)
+            .all(|(block, data)| self.read_block(block, data))
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) -> bool {
+        (offset / BLOCK_BYTES..)
+            .zip(data.as_chunks().0)
+            .all(|(block, data)| self.write_block(block, data))
+    }
 
     fn flush(&mut self) -> bool {
         let mut platter = self.0.borrow_mut();
@@ -112,24 +151,6 @@ impl Device for Ram {
             platter.unflushed.clear();
         }
         powered
-    }
-}
-
-impl disk::Disk for Ram {
-    fn read(&mut self, offset: u64, data: &mut [u8]) -> bool {
-        (offset / BLOCK_BYTES..)
-            .zip(data.as_chunks_mut().0)
-            .all(|(block, data)| Device::read(self, block, data))
-    }
-
-    fn write(&mut self, offset: u64, data: &[u8]) -> bool {
-        (offset / BLOCK_BYTES..)
-            .zip(data.as_chunks().0)
-            .all(|(block, data)| Device::write(self, block, data))
-    }
-
-    fn flush(&mut self) -> bool {
-        Device::flush(self)
     }
 }
 
@@ -172,8 +193,8 @@ impl Users for Owner {
         assert_eq!(partition, PARTITION);
         (!self.refuses).then(|| New {
             key: Secret::new([self.key; KEY]),
-            first: FIRST.into(),
-            finished: FINISHED.into(),
+            first: first(),
+            finished: finished(),
             epoch: self.counter,
         })
     }
@@ -220,34 +241,28 @@ impl System for Machine {
 }
 
 fn header() -> Held {
-    Held::Header([FINISHED.into(), FINISHED.into()])
+    Held::Header([finished(), finished()])
 }
 
-/// What the headers on `disk` say it holds, as `files` finds it.
+/// What `disk` holds, as `files` finds it.
 fn held(disk: &Ram) -> Held {
-    let copy = |place| {
-        [FINISHED, CHANGED]
-            .into_iter()
-            .find(|header| disk.starts_with(place, header))
-            .map_or(Vec::new(), Vec::from)
-    };
-    let copies = [copy(0), copy(1)];
-    let begun = disk.starts_with(1, FIRST);
-    if disk.starts_with(0, disk::SCRATCH) {
-        Held::Scratch
-    } else if copies.iter().any(|copy| !copy.is_empty()) {
-        Held::Header(copies)
-    } else if begun {
+    let held = disk::find(&mut disk.clone()).unwrap();
+    if held.is_unfinished(PARTITION) {
         Held::Scratch
     } else {
-        Held::Unknown
+        held
     }
+}
+
+fn superblock(files: &mut Volume<Ram>) -> Superblock {
+    *files.superblock().unwrap()
 }
 
 /// Sets the disk up when it asks for it, and opens it otherwise, as a boot
 /// does; answers the epoch the volume then holds.
-fn boot(disk: &Ram, users: &mut Owner) -> Result<Option<u64>, Refusal> {
-    open(disk.clone(), &held(disk), users, &Machine::default()).map(|fs| fs.epoch())
+fn boot(disk: &Ram, users: &mut Owner) -> Result<u64, Refusal> {
+    open(disk.clone(), &held(disk), users, &Machine::default())
+        .map(|mut files| superblock(&mut files).epoch)
 }
 
 /// A disk that was set up and then booted `boots` times, and its `users`.
@@ -263,23 +278,26 @@ fn used(boots: usize) -> (Ram, Owner) {
 #[test]
 fn a_new_disk_takes_its_finished_header_and_opens_on_every_boot_after() {
     let (disk, mut users) = (Ram::new(), owner(4));
-    assert_eq!(boot(&disk, &mut users), Ok(Some(4)));
-    assert!(disk.starts_with(0, FINISHED) && disk.starts_with(1, FINISHED));
+    assert_eq!(boot(&disk, &mut users), Ok(4));
+    assert!(disk.starts_with(0, &finished()) && disk.starts_with(1, &finished()));
     assert_eq!(users.kept, []);
     for counter in 5..8 {
-        assert_eq!(boot(&disk, &mut users), Ok(Some(counter)));
+        assert_eq!(boot(&disk, &mut users), Ok(counter));
         assert_eq!(users.counter, counter);
     }
     assert_eq!(users.kept, [false; 3]);
-    assert_eq!(users.shown[0], [FINISHED, FINISHED]);
+    let shown = users.shown[0]
+        .each_ref()
+        .map(|copy| &copy[..finished().len()]);
+    assert_eq!(shown, [finished(), finished()]);
 }
 
 #[test]
 fn nothing_of_the_volume_is_on_the_disk_in_the_clear() {
     let disk = Ram::new();
     let held = Held::Scratch;
-    let mut fs = open(disk.clone(), &held, &mut owner(4), &Machine::default()).unwrap();
-    fs.create_file("/note", &[0x5a; 3 * BLOCK]).unwrap();
+    let mut files = open(disk.clone(), &held, &mut owner(4), &Machine::default()).unwrap();
+    files.create_with("/note", &[0x5a; 3 * BLOCK], 0).unwrap();
     let platter = disk.0.borrow();
     let run = [0x5a; 16];
     let shows = |block: &[u8; BLOCK]| block.windows(run.len()).any(|bytes| bytes == run);
@@ -297,34 +315,61 @@ fn a_volume_put_back_from_an_earlier_boot_is_refused() {
         assert_eq!(boot(&earlier.copy(), &mut users), Err(OUT_OF_STEP));
         assert_eq!((users.counter, users.kept.len()), (before, 0));
     }
-    users.header = Some((0, CHANGED.into()));
+    users.header = Some((0, changed()));
     let refused = earlier.copy();
     assert_eq!(boot(&refused, &mut users), Err(OUT_OF_STEP));
-    assert!(refused.starts_with(0, FINISHED));
+    assert!(refused.starts_with(0, &finished()));
 }
 
 #[test]
 fn an_epoch_is_in_step_with_the_counter_or_one_ahead() {
     for counter in [1, 5, u64::MAX - 2] {
         let next = Ok(Some(counter + 1));
-        assert_eq!(next_epoch(Some(counter), counter), next);
-        assert_eq!(next_epoch(Some(counter + 1), counter), next);
-        for recorded in [Some(counter - 1), Some(counter + 2), Some(u64::MAX), None] {
+        assert_eq!(next_epoch(counter, counter), next);
+        assert_eq!(next_epoch(counter + 1, counter), next);
+        for recorded in [counter - 1, counter + 2, u64::MAX] {
             assert_eq!(next_epoch(recorded, counter), Err(OUT_OF_STEP));
         }
     }
-    for recorded in [None, Some(0), Some(9)] {
+    for recorded in [0, 9] {
         assert_eq!(next_epoch(recorded, 0), Ok(None));
     }
-    assert_eq!(next_epoch(Some(u64::MAX), u64::MAX), Err(OUT_OF_STEP));
+    assert_eq!(next_epoch(u64::MAX, u64::MAX), Err(OUT_OF_STEP));
 }
 
 #[test]
 fn without_a_tpm_the_counter_is_neither_checked_nor_moved() {
     let (disk, _) = used(2);
     let mut users = owner(0);
-    assert_eq!(boot(&disk, &mut users), Ok(Some(6)));
+    assert_eq!(boot(&disk, &mut users), Ok(6));
     assert_eq!(users.kept, []);
+}
+
+/// Turns on a feature this release does not know, which lets it only read.
+fn use_a_later_feature(disk: &Ram) {
+    let finished = finished();
+    let copies = header::read([&finished, &[]], PARTITION).unwrap();
+    let (keys, identity) = copies
+        .prove(&KEY_BYTES)
+        .unwrap()
+        .header()
+        .file_system(&KEY_BYTES);
+    let mut volume = volume::Volume::mount(Blocks(disk.clone()), keys, identity).unwrap();
+    volume.superblock_mut().unwrap().flags.ro_compat = 1 << 40;
+    volume.commit().unwrap();
+}
+
+#[test]
+fn a_volume_to_read_only_opens_when_the_boot_has_nothing_to_record() {
+    let (disk, mut users) = used(1);
+    use_a_later_feature(&disk);
+    let counter = users.counter;
+    assert_eq!(boot(&disk, &mut users), Err(READ_ONLY));
+    assert_eq!(users.counter, counter);
+    let held = held(&disk);
+    let mut files = open(disk, &held, &mut owner(0), &Machine::default()).unwrap();
+    assert!(files.lookup("/").is_ok());
+    assert_eq!(files.create_with("/a", b"a", 0), Err(Error::ReadOnly));
 }
 
 #[test]
@@ -333,9 +378,9 @@ fn a_new_counter_is_adopted_only_when_users_says_so() {
     let mut users = owner(90);
     assert_eq!(boot(&disk, &mut users), Err(OUT_OF_STEP));
     users.adopt = true;
-    assert_eq!(boot(&disk, &mut users), Ok(Some(91)));
+    assert_eq!(boot(&disk, &mut users), Ok(91));
     users.adopt = false;
-    assert_eq!(boot(&disk, &mut users), Ok(Some(92)));
+    assert_eq!(boot(&disk, &mut users), Ok(92));
 }
 
 #[test]
@@ -345,20 +390,20 @@ fn a_counter_that_does_not_move_opens_nothing() {
     let refused = boot(&disk, &mut users);
     assert_eq!(refused, Err(&b"files cannot move the boot counter"[..]));
     users.stuck = false;
-    assert_eq!(boot(&disk, &mut users), Ok(Some(users.counter)));
+    assert_eq!(boot(&disk, &mut users), Ok(users.counter));
 }
 
 #[test]
 fn a_changed_header_is_stored_in_its_copy_first_and_users_is_told_how_it_went() {
     for place in [0, 1] {
         let (disk, mut users) = used(1);
-        users.header = Some((place, CHANGED.into()));
+        users.header = Some((place, changed()));
         disk.0.borrow_mut().broken = place * COPY_BLOCKS..(place + 1) * COPY_BLOCKS;
-        assert_eq!(boot(&disk, &mut users), Ok(Some(6)));
-        assert!(disk.starts_with(0, FINISHED) && disk.starts_with(1, FINISHED));
+        assert_eq!(boot(&disk, &mut users), Ok(6));
+        assert!(disk.starts_with(0, &finished()) && disk.starts_with(1, &finished()));
         disk.0.borrow_mut().broken = 0..0;
-        assert_eq!(boot(&disk, &mut users), Ok(Some(7)));
-        assert!(disk.starts_with(0, CHANGED) && disk.starts_with(1, CHANGED));
+        assert_eq!(boot(&disk, &mut users), Ok(7));
+        assert!(disk.starts_with(0, &changed()) && disk.starts_with(1, &changed()));
         assert_eq!(users.kept, [false, true, false]);
     }
 }
@@ -374,7 +419,7 @@ fn the_console_is_told_how_storing_a_header_went() {
         (0..COPY_BLOCKS, "files cannot replace the volume header"),
     ] {
         let (disk, mut users) = used(0);
-        users.header = Some((0, CHANGED.into()));
+        users.header = Some((0, changed()));
         disk.0.borrow_mut().broken = broken;
         let machine = Machine::default();
         open(disk, &header(), &mut users, &machine).unwrap();
@@ -390,7 +435,7 @@ const FEW: usize = 8;
 #[cfg_attr(miri, ignore = "a boot for each of thousands of writes takes too long")]
 fn power_lost_at_any_write_of_a_setup_or_a_boot_never_loses_the_volume() {
     let (used_disk, mut before) = used(1);
-    before.header = Some((0, CHANGED.into()));
+    before.header = Some((0, changed()));
     for (disk, counter) in [(Ram::new(), 4), (used_disk, before.counter)] {
         for writes in 0.. {
             let cut = disk.copy();
@@ -438,9 +483,6 @@ fn a_disk_that_does_not_open_says_why() {
     assert_eq!(refusal(&header(), &disk, &mut users), NO_KEY);
     assert_eq!(refusal(&Held::Scratch, &Ram::new(), &mut users), NO_KEY);
     users.refuses = false;
-    users.key = 8;
-    let refused = refusal(&header(), &disk, &mut users);
-    assert!(refused.starts_with(b"files cannot mount the volume"));
     let machine = Machine {
         no_entropy: true,
         ..Machine::default()
@@ -448,7 +490,7 @@ fn a_disk_that_does_not_open_says_why() {
     let new = Ram::new();
     let refused = open(new.clone(), &Held::Scratch, &mut users, &machine).map(|_| ());
     assert_eq!(refused, Err(NOT_FORMATTED));
-    assert!(new.starts_with(0, disk::SCRATCH) && new.starts_with(1, FIRST));
+    assert!(new.starts_with(0, disk::SCRATCH) && new.starts_with(1, &first()));
 }
 
 #[test]
@@ -467,61 +509,77 @@ fn a_setup_whose_headers_the_disk_refuses_is_not_opened() {
 }
 
 #[test]
-fn the_volume_is_encrypted_and_sealed_as_disks_in_use_are() {
-    let (disk, _) = used(0);
-    let key = Secret::new([7; KEY]);
-    let seal = *block_seal_key(key.expose()).expose();
-    assert!(Fs::mount_sealed(Volume::new(disk.clone(), &key), seal).is_ok());
-    let mut volume = Volume::new(disk.clone(), &key);
-    assert!(volume.write(9, &[1; BLOCK]));
-    let mut sealed = [1; BLOCK];
-    Xts::new(key.expose()).encrypt(9, &mut sealed);
-    assert_eq!(disk.0.borrow().blocks[2 * COPY_BLOCKS + 9], sealed);
+fn a_header_older_than_its_volume_is_refused() {
+    let (disk, mut users) = used(1);
+    let old = disk.0.borrow().blocks[..2 * COPY_BLOCKS].to_vec();
+    users.header = Some((0, changed()));
+    boot(&disk, &mut users).unwrap();
+    users.header = None;
+    assert!(boot(&disk, &mut users).is_ok());
+    disk.0.borrow_mut().blocks[..2 * COPY_BLOCKS].copy_from_slice(&old);
+    let before = users.counter;
+    assert_eq!(boot(&disk, &mut users), Err(OLD_HEADER));
+    assert_eq!(users.counter, before);
 }
 
 #[test]
-fn a_volume_that_is_not_sealed_is_refused() {
-    let disk = Ram::new();
-    let key = Secret::new([7; KEY]);
-    let volume = Volume::new(disk.clone(), &key);
-    Fs::format(volume, 100).unwrap();
-    let refused = open(disk, &header(), &mut owner(4), &Machine::default()).map(|_| ());
-    assert_eq!(refused, Err(unmounted(Error::Denied)));
+fn a_volume_records_the_generation_of_the_header_on_the_disk() {
+    let recorded = |broken: core::ops::Range<usize>| {
+        let (disk, mut users) = used(1);
+        users.header = Some((0, changed()));
+        disk.0.borrow_mut().broken = broken;
+        let files = open(disk.clone(), &held(&disk), &mut users, &Machine::default());
+        superblock(&mut files.unwrap()).header_generation
+    };
+    assert_eq!(recorded(0..0), 3);
+    assert_eq!(recorded(COPY_BLOCKS..2 * COPY_BLOCKS), 3);
+    assert_eq!(recorded(0..COPY_BLOCKS), 2);
 }
 
 #[test]
-fn blocks_read_together_are_those_written_one_by_one_and_a_failing_disk_shows() {
+fn a_header_the_key_does_not_prove_opens_nothing() {
+    let (disk, mut users) = used(1);
+    users.key = 8;
+    assert_eq!(boot(&disk, &mut users), Err(NO_HEADER));
+    let (disk, mut users) = used(1);
+    users.header = Some((0, vec![1; BLOCK]));
+    assert_eq!(boot(&disk, &mut users), Err(NO_HEADER));
+    assert!(disk.starts_with(0, &finished()) && disk.starts_with(1, &finished()));
+}
+
+#[test]
+fn blocks_go_after_the_header_and_a_failing_disk_shows() {
     let disk = Ram::new();
-    let mut volume = Volume::new(disk.clone(), &Secret::new([7; KEY]));
+    let mut blocks = Blocks(disk.clone());
     let written = [[1; BLOCK], [2; BLOCK], [3; BLOCK]];
-    for (block, data) in (4..).zip(&written) {
-        assert!(volume.write(block, data));
-    }
+    assert!(blocks.write(4, &written));
+    assert_eq!(disk.0.borrow().blocks[2 * COPY_BLOCKS + 4..][..3], written);
     let mut read = [[0; BLOCK]; 3];
-    assert!(volume.read_blocks(4, &mut read));
+    assert!(blocks.read(4, &mut read));
     assert_eq!(read, written);
-    assert!(!volume.read_blocks(BLOCKS as u64, &mut read));
-    assert!(!volume.read_blocks(u64::MAX, &mut read));
-    assert!(!volume.write(u64::MAX, &written[0]));
-    assert!(volume.flush());
+    for past in [BLOCKS as u64, u64::MAX / BLOCK_BYTES, u64::MAX] {
+        assert!(!blocks.read(past, &mut read));
+        assert!(!blocks.write(past, &written));
+    }
+    assert!(blocks.flush());
     disk.lose_power_after(0);
-    assert!(!volume.flush());
+    assert!(!blocks.flush());
 }
 
 #[test]
 fn each_reason_a_volume_does_not_mount_has_its_line() {
     for (error, line) in [
         (
-            Error::Denied,
-            "files refused an encrypted volume that is not sealed",
-        ),
-        (
             Error::Device,
             "files cannot mount the volume: the disk failed to read or write it",
         ),
         (
-            Error::Corrupt,
+            Error::Refused(Refused::Corrupt),
             "files cannot mount the volume: it is damaged",
+        ),
+        (
+            Error::Refused(Refused::Unsupported),
+            "files cannot mount the volume: a newer release made it",
         ),
         (Error::Full, "files cannot mount the volume"),
     ] {

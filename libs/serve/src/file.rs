@@ -3,9 +3,14 @@
 //! Attack: `fuzz serve_file`
 
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
-use adkos_fs::{Device, Error, Fs, Kind};
+use adkos_fs::v7::extents::Owner;
+use adkos_fs::v7::files::Files;
+use adkos_fs::v7::inode::{Inode, Kind};
+use adkos_fs::v7::volume::{Device, Error};
+use adkos_fs::v7::{BLOCK, Refused};
 use adkos_protocols::file::{
     self, Failure, GetRequest, ListRequest, MapRequest, NewDirectoryRequest, NewRequest,
     RemoveRequest, RenameRequest, Request, SetRequest, WriteRequest,
@@ -13,6 +18,12 @@ use adkos_protocols::file::{
 
 /// The users service's private tree, which only its own channel reaches.
 pub const PRIVATE: &str = "users";
+
+/// The date of every change: none, until a clock is served.
+const NO_DATE: u64 = 0;
+
+/// How many blocks `map` reads at once, since each read looks the file up again.
+const COPY_BLOCKS: usize = 16;
 
 /// The path every request names first; empty for a method of a later
 /// level that this code does not know.
@@ -56,7 +67,7 @@ pub enum Reply<'a> {
 
 /// Answers `request`; `owner` says it came from the users service.
 pub fn answer<'a, D: Device>(
-    fs: &mut Fs<D>,
+    files: &mut Files<D>,
     lent: &mut impl LentMemory,
     owner: bool,
     request: &Request<'_>,
@@ -70,20 +81,25 @@ pub fn answer<'a, D: Device>(
         return Reply::Failed(Failure::Denied);
     }
     let result = match request {
-        Request::Map(map) => copy(fs, path, (lent, map.into.raw()), data).map(Reply::Map),
+        Request::Map(map) => copy(files, path, (lent, map.into.raw())).map(Reply::Map),
         Request::List(list) => {
-            self::list(fs, path, list.start, listed).map(|more| Reply::List(listed, more))
+            self::list(files, path, list.start, listed).map(|more| Reply::List(listed, more))
         }
-        Request::Get(get) => read(fs, path, get.offset, data)
-            .and_then(|len| data.get(..len).map(Reply::Get).ok_or(Error::Corrupt)),
-        Request::New(_) => fs.create(path, Kind::File).map(|_| Reply::Done),
-        Request::NewDirectory(_) => fs.create(path, Kind::Directory).map(|_| Reply::Done),
-        Request::Set(set) => set_file(fs, path, set.data.0).map(|()| Reply::Done),
+        Request::Get(get) => read(files, path, get.offset, data).and_then(|len| {
+            data.get(..len)
+                .map(Reply::Get)
+                .ok_or(Error::Refused(Refused::Corrupt))
+        }),
+        Request::New(_) => create(files, path, Kind::File).map(|()| Reply::Done),
+        Request::NewDirectory(_) => create(files, path, Kind::Directory).map(|()| Reply::Done),
+        Request::Set(set) => set_file(files, path, set.data.0).map(|()| Reply::Done),
         Request::Write(write) => {
-            write_at(fs, path, write.offset, write.data.0).map(|()| Reply::Done)
+            write_at(files, path, write.offset, write.data.0).map(|()| Reply::Done)
         }
-        Request::Remove(_) => fs.remove(path).map(|()| Reply::Done),
-        Request::Rename(rename) => fs.rename(path, rename.to.0).map(|()| Reply::Done),
+        Request::Remove(_) => files.remove(path, NO_DATE).map(|()| Reply::Done),
+        Request::Rename(rename) => check_new(rename.to.0)
+            .and_then(|()| files.rename(path, rename.to.0, NO_DATE))
+            .map(|()| Reply::Done),
         _ => Ok(Reply::Unknown),
     };
     result.unwrap_or_else(|error| Reply::Failed(failure(error)))
@@ -92,7 +108,7 @@ pub fn answer<'a, D: Device>(
 pub(crate) const fn failure(error: Error) -> Failure {
     match error {
         Error::Device => Failure::Device,
-        Error::Corrupt => Failure::Corrupt,
+        Error::Refused(_) => Failure::Corrupt,
         Error::NotFound => Failure::NotFound,
         Error::Exists => Failure::Exists,
         Error::NotEmpty => Failure::NotEmpty,
@@ -101,7 +117,7 @@ pub(crate) const fn failure(error: Error) -> Failure {
         Error::NotDirectory => Failure::NotDirectory,
         Error::IsDirectory => Failure::IsDirectory,
         Error::TooLarge => Failure::TooLarge,
-        Error::Denied => Failure::Denied,
+        Error::ReadOnly => Failure::Denied,
     }
 }
 
@@ -110,93 +126,132 @@ fn private(path: &str) -> bool {
     path.split('/').find(|part| !part.is_empty()) == Some(PRIVATE)
 }
 
+/// Refuses a new name that starts or ends with white space, which is easy to
+/// mistake for another.
+fn check_new(path: &str) -> Result<(), Error> {
+    let path = path.trim_end_matches('/');
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name.trim() == name {
+        Ok(())
+    } else {
+        Err(Error::BadName)
+    }
+}
+
+/// Makes an empty file or directory at `path`.
+fn create<D: Device>(files: &mut Files<D>, path: &str, kind: Kind) -> Result<(), Error> {
+    check_new(path)?;
+    files.create(path, kind, NO_DATE).map(drop)
+}
+
 /// Up to `MAX_ENTRIES` entries from `start` on into `listed`; whether more follow.
 fn list<D: Device>(
-    fs: &mut Fs<D>,
+    files: &mut Files<D>,
     path: &str,
     start: u32,
     listed: &mut Vec<Listed>,
 ) -> Result<bool, Error> {
-    let kind = |kind| {
-        if kind == Kind::Directory {
-            file::Kind::Directory
-        } else {
-            file::Kind::File
-        }
-    };
     listed.clear();
-    let (inode, found, size) = fs.lookup(path)?;
-    if found == Kind::File {
+    let (owner, inode) = files.lookup(path)?;
+    if inode.kind != Kind::Directory {
         let name = path.rsplit('/').next().unwrap_or(path);
-        listed.push((String::from(name), file::Kind::File, size));
+        listed.push((String::from(name), file::Kind::File, inode.size));
         return Ok(false);
     }
     let start = usize::try_from(start).unwrap_or(usize::MAX);
-    let mut seen = 0_usize;
-    fs.list(inode, |entry| {
-        if seen >= start && listed.len() < file::MAX_ENTRIES {
-            listed.push((String::from(entry.name), kind(entry.kind), entry.size));
-        }
-        seen = seen.saturating_add(1);
-    })?;
-    Ok(seen > start.saturating_add(listed.len()))
+    let entries = files.list(owner, start, file::MAX_ENTRIES + 1)?;
+    listed.extend(entries.iter().take(file::MAX_ENTRIES).map(shown));
+    Ok(entries.len() > file::MAX_ENTRIES)
+}
+
+/// An entry of a directory as the protocol gives it. One whose inode is damaged
+/// shows as an empty file, so it does not hide the others.
+fn shown(entry: &adkos_fs::v7::files::Listed) -> Listed {
+    let kind = if entry.kind == Some(Kind::Directory) {
+        file::Kind::Directory
+    } else {
+        file::Kind::File
+    };
+    let name = String::from_utf8_lossy(&entry.name).into_owned();
+    (name, kind, entry.size)
+}
+
+/// The file at `path`, which must reach `offset`.
+fn reaching<D: Device>(
+    files: &mut Files<D>,
+    path: &str,
+    offset: u64,
+) -> Result<(Owner, Inode), Error> {
+    let (owner, inode) = files.lookup(path)?;
+    if inode.kind == Kind::Directory {
+        return Err(Error::IsDirectory);
+    }
+    if offset > inode.size {
+        return Err(Error::TooLarge);
+    }
+    Ok((owner, inode))
 }
 
 fn read<D: Device>(
-    fs: &mut Fs<D>,
+    files: &mut Files<D>,
     path: &str,
     offset: u64,
     data: &mut [u8],
 ) -> Result<usize, Error> {
-    let (inode, kind, size) = fs.lookup(path)?;
-    if kind == Kind::Directory {
-        return Err(Error::IsDirectory);
-    }
-    if offset > size {
-        return Err(Error::TooLarge);
-    }
-    fs.read(inode, offset, data)
+    let (owner, _) = reaching(files, path, offset)?;
+    files.read(owner, offset, data)
 }
 
-/// Copies the file at `path` into lent memory as far as it fits, through
-/// `chunk`, and returns its size.
+/// Copies the file at `path` into lent memory as far as it fits, and returns
+/// its size. Where a read fails it goes on one block at a time, so damage past
+/// the first block that does not fit does no harm.
 fn copy<D: Device>(
-    fs: &mut Fs<D>,
+    files: &mut Files<D>,
     path: &str,
     (lent, into): (&mut impl LentMemory, u64),
-    chunk: &mut [u8],
 ) -> Result<u64, Error> {
-    let (inode, kind, size) = fs.lookup(path)?;
-    if kind == Kind::Directory {
-        return Err(Error::IsDirectory);
-    }
+    let (owner, inode) = reaching(files, path, 0)?;
+    let mut buffer = vec![[0; BLOCK]; COPY_BLOCKS];
     let mut offset = 0;
-    while offset < size {
-        let read = fs.read(inode, offset, chunk)?;
-        let bytes = chunk.get(..read).unwrap_or_default();
-        if bytes.is_empty() || !lent.write(into, offset, bytes) {
-            break;
+    loop {
+        let read = match files.read(owner, offset, buffer.as_flattened_mut()) {
+            Ok(read) => read,
+            Err(_) => files.read(owner, offset, buffer.first_mut().ok_or(Error::Full)?)?,
+        };
+        if read == 0 {
+            return Ok(inode.size);
         }
-        offset = offset.saturating_add(read as u64);
+        for bytes in buffer
+            .as_flattened()
+            .get(..read)
+            .unwrap_or_default()
+            .chunks(BLOCK)
+        {
+            if !lent.write(into, offset, bytes) {
+                return Ok(inode.size);
+            }
+            offset = offset.saturating_add(bytes.len() as u64);
+        }
     }
-    Ok(size)
 }
 
-fn set_file<D: Device>(fs: &mut Fs<D>, path: &str, data: &[u8]) -> Result<(), Error> {
-    match fs.lookup(path) {
-        Ok((inode, _, _)) => fs.write(inode, data),
-        Err(Error::NotFound) => fs.create_file(path, data).map(drop),
+fn set_file<D: Device>(files: &mut Files<D>, path: &str, data: &[u8]) -> Result<(), Error> {
+    match files.lookup(path) {
+        Ok((owner, _)) => files.replace(owner, data, NO_DATE),
+        Err(Error::NotFound) => {
+            check_new(path)?;
+            files.create_with(path, data, NO_DATE).map(drop)
+        }
         Err(error) => Err(error),
     }
 }
 
-fn write_at<D: Device>(fs: &mut Fs<D>, path: &str, offset: u64, data: &[u8]) -> Result<(), Error> {
-    let (inode, kind, size) = fs.lookup(path)?;
-    if kind == Kind::Directory {
-        return Err(Error::IsDirectory);
-    }
-    if offset > size {
-        return Err(Error::TooLarge);
-    }
-    fs.write_at(inode, offset, data)
+fn write_at<D: Device>(
+    files: &mut Files<D>,
+    path: &str,
+    offset: u64,
+    data: &[u8],
+) -> Result<(), Error> {
+    let (owner, _) = reaching(files, path, offset)?;
+    files.write(owner, offset, data, NO_DATE)
 }

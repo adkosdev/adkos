@@ -530,6 +530,27 @@ pub trait Wire<'a>: Sized {
     fn decode(decoder: &mut Decoder<'a>) -> Result<Self, Error>;
 }
 
+/// Gives a unit struct its encoding: no bytes.
+#[macro_export]
+macro_rules! empty {
+    ($name:ident) => {
+        impl $crate::Wire<'_> for $name {
+            fn encode(
+                &self,
+                _encoder: &mut $crate::Encoder<'_>,
+            ) -> ::core::result::Result<(), $crate::Error> {
+                ::core::result::Result::Ok(())
+            }
+
+            fn decode(
+                _decoder: &mut $crate::Decoder<'_>,
+            ) -> ::core::result::Result<Self, $crate::Error> {
+                ::core::result::Result::Ok(Self)
+            }
+        }
+    };
+}
+
 /// Encodes `value` alone as a body; returns the bytes and handles written.
 pub fn encode<'a, T: Wire<'a>>(
     value: &T,

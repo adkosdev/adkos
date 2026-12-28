@@ -324,15 +324,7 @@ pub const CAPABILITIES: u32 = 1;
 #[non_exhaustive]
 pub struct CapabilitiesRequest;
 
-impl wire::Wire<'_> for CapabilitiesRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(CapabilitiesRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for CapabilitiesRequest {
@@ -612,15 +604,7 @@ impl wire::arbitrary::Arbitrary<'_> for SubmitRequest {
 #[non_exhaustive]
 pub struct SubmitResponse;
 
-impl wire::Wire<'_> for SubmitResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(SubmitResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for SubmitResponse {
@@ -896,7 +880,10 @@ mod tests {
             wire::decode::<Engine>(&4_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
-        assert!(Features::ALL.contains(Features::default().union(Features::ALL)));
+        assert_eq!(Features::default().union(Features::ALL), Features::ALL);
+        assert_eq!(Features::ALL.union(Features::ALL), Features::ALL);
+        assert!(Features::ALL.contains(Features::default()));
+        assert!(!Features::default().contains(Features::ALL));
         assert_eq!(
             wire::encode(&Features(8), LATEST, &mut [0; 8], &mut []),
             Err(wire::Error::Enum)

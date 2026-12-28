@@ -5,7 +5,11 @@
 //! mount again afterwards.
 #![no_main]
 
-use adkos_fs::{BLOCK, Device, Fs};
+use adkos_crypto::{Secret, Xts};
+use adkos_fs::v7::crypt::Keys;
+use adkos_fs::v7::files::{Files, ROOT};
+use adkos_fs::v7::memory::Memory;
+use adkos_fs::v7::volume::{Identity, New, Volume};
 use adkos_protocols::file::{
     self, Failure, GetRequest, GetResponse, ListResponse, MapResponse, NewResponse, Request, SINCE,
 };
@@ -14,25 +18,21 @@ use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{self as wire, Bytes, Header, MAX_HANDLES, MAX_MESSAGE, message};
 use libfuzzer_sys::fuzz_target;
 
-const BLOCKS: usize = 512;
+const BLOCKS: u64 = 1024;
+const IDENTITY: Identity = Identity {
+    suite: 1,
+    volume: [1; 32],
+    available: BLOCKS,
+};
 
-struct Memory(Vec<[u8; BLOCK]>);
-
-impl Device for &mut Memory {
-    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        let found = usize::try_from(block).ok().and_then(|at| self.0.get(at));
-        found.inspect(|stored| *data = **stored).is_some()
-    }
-
-    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        let found = usize::try_from(block)
-            .ok()
-            .and_then(|at| self.0.get_mut(at));
-        found.map(|stored| *stored = *data).is_some()
-    }
-
-    fn flush(&mut self) -> bool {
-        true
+fn keys() -> Keys {
+    let key = |byte| Secret::new([byte; 32]);
+    Keys {
+        data: Xts::new(&[1; 64]),
+        tag: key(2),
+        superblock: key(3),
+        digest: key(4),
+        log: key(5),
     }
 }
 
@@ -115,15 +115,29 @@ fn encode(request: &Request<'_>, reply: Reply<'_>) -> Result<usize, wire::Error>
 
 fuzz_target!(|data: &[u8]| {
     let mut source = Source::new(data);
-    let mut memory = Memory(vec![[0; BLOCK]; BLOCKS]);
-    let mut fs = Fs::format(&mut memory, BLOCKS as u64).expect("a volume formats");
+    let mut memory = Memory::new(BLOCKS);
+    let new = New {
+        name_key: [6; 16],
+        epoch: 0,
+        header_generation: 1,
+        created: 0,
+    };
+    let volume = Volume::create(&mut memory, keys(), IDENTITY, &new).expect("a volume is made");
+    let mut files = Files::mount(volume).expect("a new volume mounts");
     let mut lent = Page([0; 4096]);
     let mut data = [0; file::MAX_DATA];
     let mut listed: Vec<Listed> = Vec::new();
     while !source.is_empty() {
         let owner = source.below(2) == 1;
         let request = Request::arbitrary(&mut source, SINCE);
-        let reply = answer(&mut fs, &mut lent, owner, &request, &mut data, &mut listed);
+        let reply = answer(
+            &mut files,
+            &mut lent,
+            owner,
+            &request,
+            &mut data,
+            &mut listed,
+        );
         let named = path(&request);
         let renames_out =
             matches!(request, Request::Rename(rename) if private(rename.to.0) != private(named));
@@ -144,7 +158,7 @@ fuzz_target!(|data: &[u8]| {
                     .with_offset(0),
             );
             let mut back = [0; file::MAX_DATA];
-            let read = answer(&mut fs, &mut lent, owner, &get, &mut back, &mut listed);
+            let read = answer(&mut files, &mut lent, owner, &get, &mut back, &mut listed);
             let expected = &set.data.0[..set.data.0.len().min(file::MAX_DATA)];
             assert!(
                 matches!(read, Reply::Get(got) if got == expected),
@@ -152,9 +166,8 @@ fuzz_target!(|data: &[u8]| {
             );
         }
     }
-    drop(fs);
-    let mut fs = Fs::mount(&mut memory).expect("the volume mounts again");
-    assert!(!fs.recovered());
-    let (root, _, _) = fs.lookup("/").expect("the root is there");
-    fs.list(root, |_| {}).expect("the root lists");
+    drop(files);
+    let volume = Volume::mount(&mut memory, keys(), IDENTITY).expect("the volume mounts again");
+    let mut files = Files::mount(volume).expect("its files too");
+    files.list(ROOT, 0, 1).expect("the root lists");
 });

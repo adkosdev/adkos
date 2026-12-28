@@ -5,7 +5,7 @@
 
 use alloc::vec::Vec;
 
-use super::{ANY, Address, Event, FRAME, Mac, Owner, Stack, held, open};
+use super::{ANY, Address, Event, FRAME, Mac, ORPHANS, Owner, Stack, held, open};
 use segment::{Reply, emit};
 
 pub const PROTOCOL: u8 = 6;
@@ -42,6 +42,8 @@ pub struct Connection {
     id: u16,
     accepted: bool,
     owner: Option<Owner>,
+    /// Its program ended, and it is still closing.
+    orphan: bool,
     fin_sent: bool,
     mac: Mac,
     address: Address,
@@ -64,6 +66,7 @@ impl Connection {
         id: 0,
         accepted: false,
         owner: None,
+        orphan: false,
         fin_sent: false,
         mac: [0; 6],
         address: [0; 4],
@@ -322,17 +325,53 @@ impl Stack {
         (Ok(data.len()), sent)
     }
 
+    /// Takes back what `owner`, which ended, still holds: one connection a
+    /// call, whose last segment goes to `out`, until there is none left. The
+    /// connections waiting on its ports go too, as no program can accept them.
     pub fn abandon(&mut self, owner: Owner, out: &mut [u8; FRAME]) -> Option<usize> {
         self.listening.retain(|slot| slot.1 != owner);
         self.bound.retain(|slot| slot.1 != owner);
         let bound = &self.bound;
         self.datagrams.retain(|slot| open(bound, slot.port));
-        let handle = self
+        let held = self
             .connections
             .iter()
-            .find(|connection| connection.accepted && connection.owner == Some(owner))?
-            .id;
-        Some(self.close(owner, handle, out).0)
+            .find(|connection| connection.accepted && connection.owner == Some(owner));
+        match held.map(|connection| connection.id) {
+            Some(handle) => Some(self.close(owner, handle, out).0),
+            None => self.reset_unheard(out),
+        }
+    }
+
+    /// Resets one connection that waits to be accepted on a port where no
+    /// program listens any more.
+    fn reset_unheard(&mut self, out: &mut [u8; FRAME]) -> Option<usize> {
+        let local = self.local();
+        let connection = self.connections.iter_mut().find(|connection| {
+            connection.state != State::Free
+                && connection.owner.is_none()
+                && !open(&self.listening, connection.local)
+        })?;
+        connection.free();
+        Some(local.send(connection, connection.next, RST, &[], out))
+    }
+
+    /// Leaves the connections of `owner`, which ended, closing with no
+    /// program behind them. Past [`ORPHANS`] of those, the ones whose program
+    /// ended first are dropped, and their peer is reset when it next sends.
+    pub(crate) fn orphan(&mut self, owner: Owner) {
+        let ended = |connection: &Connection| connection.owner == Some(owner);
+        self.connections.sort_by_key(ended);
+        for connection in self.connections.iter_mut().filter(|c| ended(c)) {
+            connection.orphan = true;
+        }
+        let orphans = self.connections.iter_mut().rev();
+        for connection in orphans
+            .filter(|c| c.orphan && c.state != State::Free)
+            .skip(ORPHANS)
+        {
+            connection.free();
+        }
     }
 
     pub fn close(

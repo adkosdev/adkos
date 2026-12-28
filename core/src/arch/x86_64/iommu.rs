@@ -55,12 +55,11 @@ impl DeviceIsolation for Engine {
         unit: &mut Unit,
         source: u16,
         address: u64,
-        physical: u64,
-        pages: u64,
+        frames: &[u64],
     ) -> Result<(), Error> {
         match &mut self.kind {
-            Kind::Intel(iommu) => iommu.map(unit, source, address, physical, pages),
-            Kind::Amd(iommu) => iommu.map(unit, source, address, physical, pages),
+            Kind::Intel(iommu) => iommu.map_frames(unit, source, address, frames),
+            Kind::Amd(iommu) => iommu.map_frames(unit, source, address, frames),
         }
     }
 

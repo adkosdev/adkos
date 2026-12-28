@@ -298,8 +298,8 @@ claim it as a BAR.
   takes DMA memory, which every driver does only after it has reset or
   stopped its device. If one did not, the device could still finish what the dead driver
   asked of it. Behind an IOMMU such a
-  late write can only reach memory the new instance has mapped for the device
-  itself. Where
+  late write reaches no memory, since the new instance gets none of the dead
+  one's bus addresses (`keeps_late_dma_out_of_new_memory_behind_an_iommu`). Where
   no IOMMU holds the device back (`no-iommu` or test mode) the kernel keeps
   every frame of a killed driver until reboot too, and says
   `keeps its frames`, so at most the memory of four instances of each driver
@@ -382,10 +382,34 @@ claim it as a BAR.
   the kernel counts it as isolated from the feature word it offers at boot,
   and trusts the hypervisor to keep its DMA behind the IOMMU whatever its
   driver then accepts, as QEMU does ([Known debt](../debt.md#known-debt)).
-- **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
-  contiguous frames, clears them, maps them writable and never executable at
-  a random address, and returns their physical address too. They are freed
-  with the process.
+- **DMA memory.** `map` on a DMA handle allocates 1 to 16 frames, clears
+  them, maps them writable and never executable at a random address, and
+  returns the address the device uses for them too: one of the device's own
+  domain, below 4 GiB on a machine with 64 MiB of memory in a row there, that
+  says nothing of where the frames lie and is given to no other buffer of
+  that device until reboot. The frames may lie anywhere, since the domain
+  puts them in a row for the device. `map` fails with `NoMemory` once a
+  device has had as many addresses as the machine's longest range of memory
+  there holds, which stops no other device. Only where no IOMMU holds the
+  device back (`no-iommu` or test mode) is it their physical address, and
+  the frames lie in a row in memory. Either way the buffer crosses no
+  multiple of its size rounded up to a power of two, so one of up to 64 KiB
+  never crosses a 64 KiB boundary, which many devices cannot. The frames are
+  freed with the process.
+- **What a device reaches.** A driver asks for DMA memory with `DmaOptions`
+  (`libs/abi`), passed by pointer as `Launch` is: the size in bytes, how many
+  bits of address the device takes, and a sub-domain (PASID), which must be 0,
+  for none. When any byte of the buffer would lie past those bits, `map` fails
+  with `NoMemory` and keeps nothing. `ahci` and `xhci` ask for 32 bits when
+  their controller says it takes no more.
+- **Large DMA buffers.** `map` also takes 512 pages, 2 MiB, for a pool that a
+  driver keeps for its life. While the kernel has a free run of memory that
+  size, aligned to it, the pool takes one large page in the program's tables
+  and one in the domain's, on every AMD-Vi unit and on a VT-d unit that says
+  it takes them, so neither the CPU nor the IOMMU looks up 512 entries.
+  Otherwise it takes small pages, or fails with `NoMemory` for a device no
+  IOMMU holds back. `keeps_late_dma_out_of_new_memory_behind_an_iommu` and its
+  AMD-Vi twin, `…_behind_an_amd_iommu`, have a card write into one. No driver of the base asks for one yet.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
   size, the start of sector 0, the disk's model and the last four characters
@@ -423,6 +447,13 @@ claim it as a BAR.
   buffers, so the driver then refuses every later request. The device is reset
   before the driver exits, so it can no longer reach the DMA memory that is
   freed with the process.
+- **Who holds a buffer.** The drivers say when a DMA
+  buffer changes hands: `Dma::hand_over` before the index or the doorbell
+  that makes the device look, `Dma::take_back` before they read a status in
+  memory and again before what it covers. The order this needs is in each
+  architecture's layer of the `adkos` library, which gets the range; on
+  `x86_64`, whose DMA is cache coherent and which keeps loads in order among
+  themselves and stores too, it costs no instruction.
 
 Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
 with interrupt remapping where every unit supports it). While interrupts are
@@ -481,24 +512,34 @@ every keyboard without knowing where they come from. The driver:
   with interrupts on;
 - powers every root port the reset left off (controllers with port power
   control) and waits 200 ms for devices to show up;
-- resets every connected port that is not yet enabled, waits the 10 ms
-  reset recovery of USB 2.0, then enables a slot and addresses the device
-  with its port speed; for a full-speed device it reads the first 8 bytes of
+- resets every connected port, but a USB 3 one already enabled, waits the
+  10 ms reset recovery of USB 2.0, then enables a slot, addresses the device
+  with its port speed and gives it 2 ms to take the address; for a full-speed device it reads the first 8 bytes of
   the device descriptor and, when the control endpoint takes larger packets
   (16, 32 or 64 bytes), tells the controller with Evaluate Context, since a
   longer reply would otherwise end as babble; any other size, which USB 2.0
   does not allow, leaves the device unused (`libs/hid`, tested on the host);
+- tries a device that fails before its descriptors are read twice more, from
+  the port's reset on, with 50 and then 200 ms of recovery: some keyboards miss
+  the first request after a reset that finds them already configured, as when
+  the driver starts again after a crash. In between it frees the device's slot
+  (Disable Slot). A device is not tried again when the controller does not
+  free its slot or still owes an answer to a command, nor 10 seconds after
+  the ports got power (`adkos_hid::xhci::identify`, tested on the host);
 - reads the configuration descriptor and looks for a HID boot keyboard
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
   sets the configuration, the boot protocol and idle rate 0, and configures
   that endpoint;
-- keeps one 8-byte report request queued, and for each report sends every
-  key that was not down in the previous one (US layout with shift, and the
-  arrows, home, end and delete as VT sequences, as `input` sends them);
+- keeps one 8-byte report request queued for each keyboard, and for each
+  report sends every key that was not down in the previous one (US layout with
+  shift, and the arrows, home, end and delete as VT sequences, as `input` sends
+  them); a device that is both a keyboard and a stick is used as a stick once
+  another keyboard was found;
 - gives a command, a control transfer or a bulk transfer one second. After a
   command that takes longer it sends no other until that one's completion
   comes, matched by the address of the command. A device whose control or bulk
-  transfer takes longer gets no more of that kind until the next boot. Each
+  transfer takes longer gets no more of that kind until the next boot, unless
+  it is tried again from its port's reset on. Each
   device has its own buffers, so one that answers late changes nothing of
   another's.
 
@@ -512,22 +553,24 @@ interfaces (each one's first alternate setting, as many as fit the line), the po
 `5.2`; then what it made of it, `xhci hub`, `xhci keyboard`, `xhci storage`
 or `xhci unused port=<port>`; and for a device it could not set up, `xhci
 port=<port> skipped at <stage>: <error> code=<completion code>`, the stage
-being `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
+being `reset`, `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
 `storage` or, for a hub's port, `hub port`, and the code that of the last
-transfer or command the controller failed for that device (0 for none). The `types_on_a_usb_keyboard`
-scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
-expects both driven, waits for `xhci keyboard port=` from the second, types
-`get sys mem free` through the QEMU monitor, and expects `xhci first key`
-and the shell's echo of the line. `drives_more_than_four_usb_controllers`
+transfer or command the controller failed for that device (0 for none). Each
+attempt after which the device could be tried again is logged the same way,
+with `attempt failed` for `skipped`. The `types_on_a_usb_keyboard`
+scenario adds two `qemu-xhci` controllers and two `usb-kbd` on the second,
+expects both driven, waits for both keyboards' `xhci keyboard port=` from the
+second, types `get sys mem free` through the QEMU monitor, which reaches only
+the last one, and expects its `xhci first key slot=2` and the shell's echo of
+the line. `drives_more_than_four_usb_controllers`
 adds six controllers, the keyboard on the fifth, and two at function 2 of
 a device whose function 1 is missing: one beside the sixth controller, which
 gets no driver, and one beside a device no driver takes, which gets one; it
 expects seven driven, each by its own process, `xhci first key` from the
 fifth, the boot log lines of both and the driver of the second.
 
-Hubs are enumerated (five tiers, eight devices; the first keyboard found
-is used): USB 2 hubs, and USB 3 hubs, which the driver reads through their
-USB 3 hub descriptor and tells their depth (SET_HUB_DEPTH), the place their
+Hubs are enumerated (five tiers, eight devices): USB 2 hubs, and USB 3 hubs,
+which the driver reads through their USB 3 hub descriptor and tells their depth (SET_HUB_DEPTH), the place their
 port takes in the route string of the devices below them, and whose ports
 get a warm reset, which also brings back a link left inactive. A device below a
 USB 3 hub is addressed with the SuperSpeed speed id even when it runs

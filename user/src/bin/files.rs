@@ -11,7 +11,6 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_crypto::Secret;
-use adkos_fs::Fs;
 use adkos_protocols::file::{self, Request};
 use adkos_serve::file::{self as serve, Reply};
 use adkos_user::protocol::{self, Beside, patience};
@@ -146,7 +145,7 @@ fn main(argument: u64) -> u64 {
     let users = FIRST_DISK.saturating_add(disks);
     let staging_channel = users.saturating_add(1);
     match mount_first(disks, token, (users, staging_channel)) {
-        Ok(Some((fs, staging))) => serve(fs, [SHELL, users], staging),
+        Ok(Some((files, staging))) => serve(files, [SHELL, users], staging),
         Ok(None) => {
             if write(CONSOLE, b"files found no file system").is_err() {
                 return 1;
@@ -207,28 +206,28 @@ fn mount_first(
             channel: users,
             staging: staging.as_mut(),
         };
-        let fs = match open(disk, &held, &mut owner, &Kernel) {
-            Ok(fs) => fs,
+        let mut files = match open(disk, &held, &mut owner, &Kernel) {
+            Ok(files) => files,
             Err(refusal) => {
                 log(CONSOLE, refusal);
                 return Err(());
             }
         };
         let mut line = Text::<128>::new();
-        let answer = |yes: bool| if yes { "yes" } else { "no" };
+        let is_new = held == Held::Scratch;
+        let blocks = files.superblock().map_or(0, |known| known.space.blocks());
         if write!(
             line,
-            "files ok disk={index} recovered={} blocks={} formatted={}",
-            answer(fs.recovered()),
-            fs.blocks(),
-            answer(held == Held::Scratch),
+            "files ok disk={index} lost={} blocks={blocks} formatted={}",
+            files.lost(),
+            if is_new { "yes" } else { "no" },
         )
         .is_err()
             || write(CONSOLE, line.as_bytes()).is_err()
         {
             return Err(());
         }
-        return Ok(Some((fs, staging)));
+        return Ok(Some((files, staging)));
     }
     Ok(None)
 }
@@ -244,7 +243,7 @@ impl serve::LentMemory for Lent {
 
 /// The mounted file system, and `users`' client of the staging partition
 /// of its disk.
-type Mounted = (Fs<Volume<Disk>>, Option<StagingClient>);
+type Mounted = (Volume<Disk>, Option<StagingClient>);
 
 /// `users`' channel to the staging partition.
 struct StagingClient {
@@ -293,7 +292,7 @@ impl Beside for StagingClient {
 /// either closes its channel, and the block protocol on the staging partition
 /// to `users` while that channel lasts. A message that cannot be read, or an
 /// answer its client has no room for, is dropped.
-fn serve(mut fs: Fs<Volume<Disk>>, clients: [u64; 2], mut staging: Option<StagingClient>) -> u64 {
+fn serve(mut files: Volume<Disk>, clients: [u64; 2], mut staging: Option<StagingClient>) -> u64 {
     for client in clients {
         protocol::limit(client, file::MESSAGE_HANDLES);
     }
@@ -332,7 +331,7 @@ fn serve(mut fs: Fs<Volume<Disk>>, clients: [u64; 2], mut staging: Option<Stagin
         };
         let owner = client == clients[1];
         let sent = reply_to(
-            &mut fs,
+            &mut files,
             (client, owner, session),
             (&header, body, moved),
             (&mut data, &mut listed),
@@ -349,7 +348,7 @@ fn serve(mut fs: Fs<Volume<Disk>>, clients: [u64; 2], mut staging: Option<Stagin
 /// Answers one message from `client`, which is the users service when
 /// `owner`; an error means the answer did not reach it.
 fn reply_to(
-    fs: &mut Fs<Volume<Disk>>,
+    files: &mut Volume<Disk>,
     (client, owner, session): (u64, bool, &mut protocol::Session),
     (header, body, moved): (&wire::Header, &[u8], Option<u64>),
     (data, listed): (&mut [u8; file::MAX_DATA], &mut Vec<serve::Listed>),
@@ -363,7 +362,7 @@ fn reply_to(
     };
     let sent = match Request::decode(header, body, moved.as_slice(), level) {
         Ok(request) => {
-            let reply = serve::answer(fs, &mut Lent, owner, &request, data, listed);
+            let reply = serve::answer(files, &mut Lent, owner, &request, data, listed);
             if header.transaction == 0 {
                 return Ok(());
             }

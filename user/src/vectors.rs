@@ -1,25 +1,28 @@
 //! Test mode's proof that this machine computes the cryptography of a
 //! disk's data and keys right: the known answers of the algorithms it uses,
 //! then an encrypted, sealed `adkfs` volume in memory, under keys written
-//! here, that must not open under another seal key, give back what was written and
+//! here, that must not open under another superblock key, give back what was written and
 //! never anything else once a block of it changes. No disk, account or key
 //! of the machine is touched. The signatures and the algorithms only the TPM
 //! needs are not covered.
 //!
 //! Crypto: wraps adkos-crypto
 //!
-//! Attack: `fuzz fs_image`
+//! Attack: `fuzz fs_v7_files`
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use adkos_crypto::{Aes256, Cost, Xts, argon2id, blake2b_keyed, hmac, sha256, sha384};
-use adkos_fs::{BLOCK, Device, Error, Fs, SEAL_KEY};
+use adkos_crypto::{Aes256, Cost, Secret, Xts, argon2id, blake2b_keyed, hmac, sha256, sha384};
+use adkos_fs::v7::KEY;
+use adkos_fs::v7::crypt::Keys;
+use adkos_fs::v7::files::Files;
+use adkos_fs::v7::memory::Memory;
+use adkos_fs::v7::volume::{Error, Identity, New, Volume};
 
 /// The blocks of the volume in memory.
-const BLOCKS: usize = 1024;
-type Volume = Vec<[u8; BLOCK]>;
+const BLOCKS: u64 = 1024;
 const FILE: &str = "secret";
 /// What the file holds before [`TEXT`].
 const OLD: &[u8] = b"an older line of the same file, which must not come back";
@@ -30,10 +33,7 @@ const TEXT: &[u8] = b"adkos test mode writes this line, and no other, in its vol
 /// names the first algorithm or property that did not hold.
 #[must_use]
 pub fn proof() -> String {
-    let (Some(blocks), Some(before), Some(altered)) = (zeros(), zeros(), zeros()) else {
-        return String::from("untested: not enough memory for a volume");
-    };
-    let volume = volume_holds(blocks, before, altered) == Ok(true);
+    let volume = volume_holds() == Ok(true);
     let checks = known_answers()
         .into_iter()
         .chain([("sealed volume", volume)]);
@@ -121,114 +121,88 @@ fn argon2id_holds() -> bool {
     argon2id(b"password", b"saltsaltsalt", cost, &mut out).is_ok() && is(&out, ARGON2ID)
 }
 
-/// A disk in memory that keeps each block encrypted as `files` does.
-struct Memory<'a> {
-    blocks: &'a mut [[u8; BLOCK]],
-    cipher: &'a Xts,
+/// The keys and the identity of the volume, which opens under one `superblock`
+/// key only.
+fn described(superblock: [u8; KEY]) -> (Keys, Identity) {
+    let keys = Keys {
+        data: Xts::new(&counting()),
+        tag: Secret::new([2; KEY]),
+        superblock: Secret::new(superblock),
+        digest: Secret::new([3; KEY]),
+        log: Secret::new([4; KEY]),
+    };
+    let identity = Identity {
+        suite: 1,
+        volume: counting(),
+        available: BLOCKS,
+    };
+    (keys, identity)
 }
 
-impl Device for Memory<'_> {
-    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        let at = usize::try_from(block).unwrap_or(usize::MAX);
-        let Some(stored) = self.blocks.get(at) else {
-            return false;
-        };
-        *data = *stored;
-        self.cipher.decrypt(block, data);
-        true
-    }
-
-    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        let at = usize::try_from(block).unwrap_or(usize::MAX);
-        let Some(stored) = self.blocks.get_mut(at) else {
-            return false;
-        };
-        *stored = *data;
-        self.cipher.encrypt(block, stored);
-        true
-    }
-
-    fn flush(&mut self) -> bool {
-        true
-    }
-}
-
-/// Whether a sealed volume in memory gives back the file written to it,
-/// stores none of its first bytes in the clear, does not open under another seal key
+/// Whether a volume in memory gives back the file written to it, stores none
+/// of its first bytes in the clear, does not open under another superblock key
 /// and, with a bit changed in any one block it wrote or that block as it was
 /// before the last write, never gives back another text and refuses at
 /// least one change of each kind.
-fn volume_holds(
-    mut blocks: Volume,
-    mut before: Volume,
-    mut altered: Volume,
-) -> Result<bool, Error> {
-    let cipher = Xts::new(&counting());
-    let seal = counting::<SEAL_KEY>();
-    let disk = Memory {
-        blocks: &mut blocks,
-        cipher: &cipher,
+fn volume_holds() -> Result<bool, Error> {
+    let mut disk = Memory::new(BLOCKS);
+    let new = New {
+        name_key: counting(),
+        epoch: 0,
+        header_generation: 1,
+        created: 0,
     };
-    let mut volume = Fs::format_sealed(disk, BLOCKS as u64, counting(), seal)?;
-    volume.create_file(FILE, OLD)?;
-    drop(volume);
-    before.copy_from_slice(&blocks);
-    let mut volume = mounted(&mut blocks, &cipher, seal)?;
-    let (file, _, _) = volume.lookup(FILE)?;
-    volume.write(file, TEXT)?;
-    drop(volume);
-    let hidden = !blocks
-        .iter()
+    let (keys, identity) = described(counting());
+    let mut files = Files::mount(Volume::create(&mut disk, keys, identity, &new)?)?;
+    files.create_with(FILE, OLD, 0)?;
+    drop(files);
+    let before = disk.clone();
+    let mut files = mounted(&mut disk, counting())?;
+    let (file, _) = files.lookup(FILE)?;
+    files.replace(file, TEXT, 0)?;
+    drop(files);
+    let hidden = !disk
+        .blocks
+        .values()
         .any(|block| block.windows(16).any(|part| TEXT.starts_with(part)));
-    let whole = read_back(&mut blocks, &cipher)? == TEXT;
-    let locked = mounted(&mut blocks, &cipher, [1; SEAL_KEY]).is_err();
+    let whole = read_back(&mut disk)? == TEXT;
+    let locked = mounted(&mut disk, [1; KEY]).is_err();
     let (mut flips, mut replays) = (0_u32, 0_u32);
-    for (at, (now, old)) in blocks.iter().zip(&before).enumerate() {
-        let mut flipped = *now;
+    let mut altered = disk.clone();
+    for (at, now) in &disk.blocks {
+        let mut flipped = now.clone();
         if let Some(byte) = flipped.first_mut() {
             *byte ^= 1;
         }
-        for (other, refused) in [(&flipped, &mut flips), (old, &mut replays)] {
-            if *now == [0; BLOCK] || now == other {
+        let old = before.blocks.get(at);
+        for (other, refused) in [(Some(&flipped), &mut flips), (old, &mut replays)] {
+            let Some(other) = other.filter(|other| *other != now) else {
                 continue;
-            }
-            altered.copy_from_slice(&blocks);
-            if let Some(block) = altered.get_mut(at) {
-                *block = *other;
-            }
-            match read_back(&mut altered, &cipher) {
+            };
+            altered.blocks.insert(*at, other.clone());
+            match read_back(&mut altered) {
                 Ok(text) if text == TEXT => {}
                 Ok(_) => return Ok(false),
                 Err(_) => *refused = refused.saturating_add(1),
             }
+            altered.blocks.clone_from(&disk.blocks);
         }
     }
     Ok(hidden && whole && locked && flips > 0 && replays > 0)
 }
 
-/// The volume in `blocks`, mounted under the key `seal`.
-fn mounted<'a>(
-    blocks: &'a mut [[u8; BLOCK]],
-    cipher: &'a Xts,
-    seal: [u8; SEAL_KEY],
-) -> Result<Fs<Memory<'a>>, Error> {
-    Fs::mount_sealed(Memory { blocks, cipher }, seal)
+/// The files of the volume in `disk`, opened with the key `superblock`.
+fn mounted(disk: &mut Memory, superblock: [u8; KEY]) -> Result<Files<&mut Memory>, Error> {
+    let (keys, identity) = described(superblock);
+    Files::mount(Volume::mount(disk, keys, identity)?)
 }
 
-/// [`BLOCKS`] blocks of zeros, or `None` without the memory for them.
-fn zeros() -> Option<Volume> {
-    let mut blocks = Vec::new();
-    blocks.try_reserve_exact(BLOCKS).ok()?;
-    blocks.resize(BLOCKS, [0; BLOCK]);
-    Some(blocks)
-}
-
-/// The file of the volume in `blocks`, mounted anew.
-fn read_back(blocks: &mut [[u8; BLOCK]], cipher: &Xts) -> Result<Vec<u8>, Error> {
-    let mut volume = mounted(blocks, cipher, counting())?;
-    let (file, _, _) = volume.lookup(FILE)?;
+/// The file of the volume in `disk`, mounted anew.
+fn read_back(disk: &mut Memory) -> Result<Vec<u8>, Error> {
+    let mut files = mounted(disk, counting())?;
+    let (file, _) = files.lookup(FILE)?;
     let mut text = [0; 2 * TEXT.len()];
-    let read = volume.read(file, 0, &mut text)?;
+    let read = files.read(file, 0, &mut text)?;
     Ok(Vec::from(text.get(..read).unwrap_or_default()))
 }
 

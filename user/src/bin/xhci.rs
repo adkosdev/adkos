@@ -12,7 +12,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use core::fmt::Write;
+use core::fmt::{self, Write};
 
 use adkos_bytes::le;
 use adkos_hid::{
@@ -21,13 +21,15 @@ use adkos_hid::{
     hub_ports, interface_class, pressed, read_command, speed_name, write_command,
     xhci::{
         CYCLE, FULL_SPEED, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted, TRB, TRBS, Trb,
-        Wanted, capabilities, legacy_support, speed_id,
+        Wanted, capabilities,
+        identify::{Attempt, Failed, identify},
+        legacy_support, speed_id,
     },
 };
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
 use adkos_user::{
-    Dma, Error, FOREVER, MAX_MESSAGE, Patience, Registers, Text, barrier, blocked_dma, clock,
+    Dma, Error, FOREVER, MAX_MESSAGE, Patience, Registers, Text, blocked_dma, clock,
     driver::{self, Failure, Step},
     input, log, receive, release, sleep, wait_any,
 };
@@ -69,8 +71,11 @@ const RESET_DONE: u32 = 1 << 21;
 const PORT_POWERED: u32 = 1 << 9;
 /// How long a root port takes to see a device once it has power.
 const SETTLE_MS: u64 = 200;
-/// How long a device may take to recover after its port is reset (USB 2.0, 7.1.7.5).
-const RECOVERY_MS: u64 = 10;
+/// How long a device may take to answer at the address it was given (USB 2.0, 9.2.6.3).
+const ADDRESSED_MS: u64 = 2;
+/// How long after the ports have power a device that failed is still tried
+/// again, so that many silent ones do not hold up the driver's start.
+const RETRIES_MS: u64 = 10_000;
 const CHANGES: u32 = 0x7f << 17;
 const FIRMWARE_OWNED: u32 = 1 << 16;
 const SYSTEM_OWNED: u32 = 1 << 24;
@@ -109,6 +114,7 @@ const DATA: u32 = 3;
 const STATUS_STAGE: u32 = 4;
 const LINK: u32 = 6;
 const ENABLE_SLOT: u32 = 9;
+const DISABLE_SLOT: u32 = 10;
 const ADDRESS_DEVICE: u32 = 11;
 const CONFIGURE_ENDPOINT: u32 = 12;
 const EVALUATE_CONTEXT: u32 = 13;
@@ -201,6 +207,8 @@ struct Controller {
     runtime: usize,
     doorbells: usize,
     stride: usize,
+    /// How many bits of address the controller takes.
+    address_bits: u64,
     ports: usize,
     commands: Ring,
     /// The command that ran out of time, until its completion comes.
@@ -208,6 +216,10 @@ struct Controller {
     events: Ring,
     line: Option<u64>,
     devices: Vec<Device>,
+    /// The cleared memory of a device given up, for the next one.
+    spare: Option<Dma>,
+    /// The clock reading from which no device is tried again.
+    retries_end: u64,
     stashed: Vec<Trb>,
     tag: u32,
     /// The interface version, in binary-coded decimal (0x0110 for 1.10).
@@ -217,6 +229,36 @@ struct Controller {
     /// The completion code of the last transfer or command that failed for
     /// the device being set up.
     failed_code: u32,
+}
+
+/// Where a device plugs in: a root hub port, from 1, or a port of the hub
+/// `device` at `place`.
+#[derive(Clone, Copy)]
+enum Socket {
+    Root(u32),
+    Hub {
+        device: usize,
+        place: Place,
+        port: u8,
+    },
+}
+
+impl fmt::Display for Socket {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root(port) => write!(out, "{port}"),
+            Self::Hub { place, port, .. } => write!(out, "{place}.{port}"),
+        }
+    }
+}
+
+/// A device that answered: its index, its place, and its device and
+/// configuration descriptors.
+struct Identified {
+    device: usize,
+    place: Place,
+    identity: [u8; 18],
+    configuration: [u8; DESCRIPTORS as usize],
 }
 
 /// Why a device was not attached: the stage that failed, its error and the
@@ -238,24 +280,50 @@ impl<T> At<T> for Result<T, Error> {
     }
 }
 
+/// Writes `bytes` at `at` in `memory` and hands them over, so the controller
+/// sees them before anything written later: only what tells it to look, a
+/// cycle bit or a doorbell, has to come after.
 fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
     if memory.write(at, bytes) {
-        Ok(())
+        memory.hand_over(at..at.saturating_add(bytes.len()))
     } else {
         Err(Error::BadAddress)
     }
 }
 
-/// The physical address of offset `at` in `memory`.
+/// The same for a word, in one write that the controller cannot see half of.
+fn put_word(memory: &mut Dma, at: usize, word: u32) -> Result<(), Error> {
+    if memory.store_u32(at, word) {
+        memory.hand_over(at..at.saturating_add(4))
+    } else {
+        Err(Error::BadAddress)
+    }
+}
+
+/// The `N` bytes at `at` in `memory`, as the controller left them once it
+/// said, in an event or its cycle bit, that they are there.
+fn taken<const N: usize>(memory: &mut Dma, at: usize) -> Result<[u8; N], Error> {
+    memory.take_back(at..at.saturating_add(N))?;
+    memory.read(at).ok_or(Error::BadAddress)
+}
+
+/// The same for the word at `at`, in one read that the controller cannot
+/// tear.
+fn taken_word(memory: &mut Dma, at: usize) -> Result<u32, Error> {
+    memory.take_back(at..at.saturating_add(4))?;
+    memory.word(at).ok_or(Error::BadAddress)
+}
+
+/// The bus address of offset `at` in `memory`.
 const fn bus_address(memory: &Dma, at: usize) -> u64 {
-    memory.physical().saturating_add(at as u64)
+    memory.address().saturating_add(at as u64)
 }
 
 /// The `pages` scratchpad pages the controller asks for, in allocations of
 /// at most [`SCRATCH_CHUNK`] pages. Scratchpad pages have the controller's
 /// page size, so a controller that asks for more than [`MAX_SCRATCH`] pages,
 /// or for any without taking 4 KiB pages, is refused.
-fn scratchpad(pages: usize, sizes: u32) -> Result<Vec<Dma>, Error> {
+fn scratchpad(pages: usize, sizes: u32, address_bits: u64) -> Result<Vec<Dma>, Error> {
     if pages > MAX_SCRATCH || (pages > 0 && sizes & 1 == 0) {
         return Err(Error::NoMemory);
     }
@@ -263,7 +331,7 @@ fn scratchpad(pages: usize, sizes: u32) -> Result<Vec<Dma>, Error> {
     let mut left = pages;
     while left > 0 {
         let chunk = left.min(SCRATCH_CHUNK);
-        buffers.push(Dma::allocate(MEMORY, chunk as u64)?);
+        buffers.push(Dma::allocate_within(MEMORY, chunk as u64, address_bits)?);
         left = left.saturating_sub(chunk);
     }
     Ok(buffers)
@@ -278,12 +346,16 @@ fn link(memory: &mut Dma, at: usize) -> Result<(), Error> {
     put(memory, at.saturating_add(LINK_AT), &trb.bytes(0))
 }
 
+/// Adds `trb` to `ring`: the word with its cycle bit goes last, since a
+/// controller already running the ring may look at any time.
 fn push(memory: &mut Dma, ring: &mut Ring, trb: Trb) -> Result<(), Error> {
-    put(memory, ring.current(), &trb.bytes(ring.cycle()))?;
+    let (at, cycle) = (ring.current(), ring.cycle());
+    put(memory, at, trb.bytes(cycle).split_at(CONTROL_WORD).0)?;
+    put_word(memory, at.saturating_add(CONTROL_WORD), trb.control | cycle)?;
     if let Some(cycle) = ring.produced() {
         let control = LINK_CONTROL | cycle;
         let at = ring.start().saturating_add(LINK_AT + CONTROL_WORD);
-        put(memory, at, &control.to_le_bytes())?;
+        put_word(memory, at, control)?;
     }
     Ok(())
 }
@@ -330,14 +402,16 @@ impl Controller {
             take_ownership(&mut registers, extended).step("firmware handoff")?;
         }
         halt_and_reset(&mut registers, operational).step("reset")?;
-        let memory = Dma::allocate(MEMORY, BASE_PAGES).step("memory")?;
+        let address_bits = capabilities::address_bits(features);
+        let memory = Dma::allocate_within(MEMORY, BASE_PAGES, address_bits).step("memory")?;
         let sizes = registers.read(operational.saturating_add(PAGE_SIZES));
-        let buffers = scratchpad(scratch, sizes).step("scratchpad")?;
+        let buffers = scratchpad(scratch, sizes, address_bits).step("scratchpad")?;
         let mut controller = Self {
             operational,
             runtime: capabilities::runtime_offset(registers.read(RUNTIME)),
             doorbells: capabilities::doorbell_offset(registers.read(DOORBELLS)),
             stride: capabilities::context_size(features),
+            address_bits,
             ports: capabilities::root_ports(structure),
             registers,
             memory,
@@ -347,6 +421,8 @@ impl Controller {
             events: Ring::new(EVENTS_AT),
             line: interrupts.then_some(INTERRUPT),
             devices: Vec::new(),
+            spare: None,
+            retries_end: 0,
             stashed: Vec::new(),
             tag: 0,
             version,
@@ -368,7 +444,8 @@ impl Controller {
         Ok(controller)
     }
 
-    const fn physical(&self, at: usize) -> u64 {
+    /// The bus address of offset `at` in the controller's own memory.
+    const fn address_of(&self, at: usize) -> u64 {
         bus_address(&self.memory, at)
     }
 
@@ -423,23 +500,23 @@ impl Controller {
                 let entry = SCRATCH_AT.saturating_add(index.saturating_mul(8));
                 put(&mut self.memory, entry, &page.to_le_bytes())?;
             }
-            let array = self.physical(SCRATCH_AT);
+            let array = self.address_of(SCRATCH_AT);
             put(&mut self.memory, SLOTS_AT, &array.to_le_bytes())?;
         }
         self.operational(CONFIGURE, slots);
-        self.wide(self.operational_at(CONTEXTS), self.physical(SLOTS_AT));
+        self.wide(self.operational_at(CONTEXTS), self.address_of(SLOTS_AT));
         link(&mut self.memory, COMMANDS_AT)?;
         self.wide(
             self.operational_at(COMMAND_RING),
-            self.physical(COMMANDS_AT) | u64::from(CYCLE),
+            self.address_of(COMMANDS_AT) | u64::from(CYCLE),
         );
         let mut segment = [0; 16];
-        segment[..8].copy_from_slice(&self.physical(EVENTS_AT).to_le_bytes());
+        segment[..8].copy_from_slice(&self.address_of(EVENTS_AT).to_le_bytes());
         segment[8..12].copy_from_slice(&(TRBS as u32).to_le_bytes());
         put(&mut self.memory, SEGMENTS_AT, &segment)?;
         self.registers.write(self.interrupter_at(8), 1);
-        self.wide(self.interrupter_at(0x18), self.physical(EVENTS_AT));
-        self.wide(self.interrupter_at(0x10), self.physical(SEGMENTS_AT));
+        self.wide(self.interrupter_at(0x18), self.address_of(EVENTS_AT));
+        self.wide(self.interrupter_at(0x10), self.address_of(SEGMENTS_AT));
         self.registers
             .write(self.interrupter_at(0), PENDING | ENABLED);
         self.operational(COMMAND, RUN | INTERRUPTS_ON);
@@ -447,7 +524,6 @@ impl Controller {
     }
 
     fn doorbell(&mut self, slot: u32, target: u32) {
-        barrier();
         self.registers.write(
             self.doorbells
                 .saturating_add((slot as usize).saturating_mul(4)),
@@ -457,21 +533,14 @@ impl Controller {
 
     fn event(&mut self) -> Result<Option<Trb>, Error> {
         let at = self.events.current();
-        let control = self
-            .memory
-            .word(at.saturating_add(CONTROL_WORD))
-            .ok_or(Error::BadAddress)?;
+        let control = taken_word(&mut self.memory, at.saturating_add(CONTROL_WORD))?;
         if !self.events.holds(control) {
             return Ok(None);
         }
-        barrier();
-        let parameter = self.memory.read::<8>(at).ok_or(Error::BadAddress)?;
-        let status = self
-            .memory
-            .word(at.saturating_add(STATUS_WORD))
-            .ok_or(Error::BadAddress)?;
+        let parameter = taken(&mut self.memory, at)?;
+        let status = taken_word(&mut self.memory, at.saturating_add(STATUS_WORD))?;
         self.events.consumed();
-        let dequeue = self.physical(self.events.current()) | BUSY_EVENTS;
+        let dequeue = self.address_of(self.events.current()) | BUSY_EVENTS;
         self.wide(self.interrupter_at(0x18), dequeue);
         Ok(Some(Trb {
             parameter: le::u64(parameter),
@@ -534,7 +603,7 @@ impl Controller {
     /// Runs `command` and returns the slot ID its completion event carries.
     fn command(&mut self, command: Trb) -> Result<u32, Error> {
         self.settle()?;
-        let wanted = Wanted::Command(self.physical(self.commands.current()));
+        let wanted = Wanted::Command(self.address_of(self.commands.current()));
         push(&mut self.memory, &mut self.commands, command)?;
         self.doorbell(0, 0);
         let answer = self.expect(wanted);
@@ -576,6 +645,7 @@ impl Controller {
             }
         }
         sleep(SETTLE_MS);
+        self.retries_end = deadline(RETRIES_MS);
     }
 
     /// Sets `bits` in the port status and control register at `at`, keeping
@@ -587,20 +657,30 @@ impl Controller {
             .write(at, state & !(PORT_ENABLED | CHANGES) | bits);
     }
 
-    fn reset(&mut self, port: usize) -> Result<Option<u32>, Error> {
-        let at = self.port_at(port);
+    /// Resets root hub port `port`, from 1, gives its device the pause of
+    /// this `attempt`, and returns the speed, or `None` when nothing is
+    /// connected. A USB 2 device is reset even on an enabled port, since it
+    /// may still hold the address an earlier driver gave it.
+    fn reset(&mut self, port: u32, attempt: Attempt) -> Result<Option<u32>, Error> {
+        let at = self.port_at((port as usize).saturating_sub(1));
         let state = self.registers.read(at);
         if state & CONNECTED == 0 {
             return Ok(None);
         }
-        if state & PORT_ENABLED == 0 {
-            self.set_port(at, PORT_RESET);
+        if state & PORT_ENABLED == 0 || speed_id(state) < SUPER_SPEED || attempt.again {
+            self.set_port(at, PORT_RESET | RESET_DONE);
             wait(None, LIMIT, || self.registers.read(at) & RESET_DONE != 0)?;
-            sleep(RECOVERY_MS);
+            sleep(attempt.recovery_ms);
         }
         let state = self.registers.read(at);
         self.set_port(at, RESET_DONE);
-        Ok((state & PORT_ENABLED != 0).then_some(speed_id(state)))
+        if state & PORT_ENABLED != 0 {
+            Ok(Some(speed_id(state)))
+        } else if state & CONNECTED == 0 {
+            Ok(None)
+        } else {
+            Err(Error::NotFound)
+        }
     }
 
     fn context(&mut self, index: usize, words: &[(usize, u32)]) -> Result<(), Error> {
@@ -626,22 +706,29 @@ impl Controller {
         ]
     }
 
-    fn address(&mut self, place: Place) -> Result<usize, Error> {
+    /// Gives a slot and an address to the device at `place`. A device that
+    /// takes no address stays in `devices` for [`Self::give_up`].
+    fn address(&mut self, place: Place) -> Result<(), Error> {
         if self.devices.len() >= MAX_DEVICES as usize {
             return Err(Error::NoMemory);
         }
-        let mut memory = Dma::allocate(MEMORY, DEVICE_PAGES)?;
+        let spare = self.spare.take();
+        let allocate = || Dma::allocate_within(MEMORY, DEVICE_PAGES, self.address_bits);
+        let mut memory = spare.map_or_else(allocate, Ok)?;
+        let slot = match self.command(Trb::command(0, ENABLE_SLOT, 0)) {
+            Ok(slot @ 1..=MAX_DEVICES) => slot,
+            other => {
+                self.spare = Some(memory);
+                return Err(other.err().unwrap_or(Error::NoMemory));
+            }
+        };
         for ring in [CONTROL_RING, FIRST_RING, SECOND_RING] {
             link(&mut memory, ring)?;
-        }
-        let slot = self.command(Trb::command(0, ENABLE_SLOT, 0))?;
-        if slot == 0 || slot > MAX_DEVICES {
-            return Err(Error::NoMemory);
         }
         put(
             &mut self.memory,
             SLOTS_AT.saturating_add((slot as usize).saturating_mul(8)),
-            &memory.physical().to_le_bytes(),
+            &memory.address().to_le_bytes(),
         )?;
         let packet = match place.speed {
             HIGH_SPEED => 64,
@@ -649,6 +736,16 @@ impl Controller {
             _ => 8,
         };
         let [low, high] = ring_pointer(&memory, CONTROL_RING);
+        self.devices.push(Device {
+            slot,
+            place,
+            memory,
+            control: Ring::new(CONTROL_RING),
+            first: Ring::new(FIRST_RING),
+            second: Ring::new(SECOND_RING),
+            control_stuck: false,
+            bulk_stuck: false,
+        });
         self.clear_input()?;
         self.context(0, &[(1, 0b11)])?;
         self.context(1, &Self::slot_words(place, 1, 0))?;
@@ -661,19 +758,35 @@ impl Controller {
                 (4, 8),
             ],
         )?;
-        self.command(Trb::command(self.physical(INPUT_AT), ADDRESS_DEVICE, slot))?;
-        let index = self.devices.len();
-        self.devices.push(Device {
+        self.command(Trb::command(
+            self.address_of(INPUT_AT),
+            ADDRESS_DEVICE,
             slot,
-            place,
-            memory,
-            control: Ring::new(CONTROL_RING),
-            first: Ring::new(FIRST_RING),
-            second: Ring::new(SECOND_RING),
-            control_stuck: false,
-            bulk_stuck: false,
-        });
-        Ok(index)
+        ))?;
+        sleep(ADDRESSED_MS);
+        Ok(())
+    }
+
+    /// Gives up the device at `index`, the last one, if it got that far:
+    /// frees its slot and keeps its memory for the next device. On an error
+    /// the controller may still use both, so they stay taken.
+    fn give_up(&mut self, index: usize) -> Result<(), Error> {
+        let Some(slot) = self.devices.get(index).map(|device| device.slot) else {
+            return Ok(());
+        };
+        self.command(Trb::command(0, DISABLE_SLOT, slot))?;
+        put(
+            &mut self.memory,
+            SLOTS_AT.saturating_add((slot as usize).saturating_mul(8)),
+            &[0; 8],
+        )?;
+        self.stashed.retain(|event| event.slot() != slot);
+        let mut memory = self.devices.remove(index).memory;
+        for page in (0..memory.len()).step_by(PAGE) {
+            put(&mut memory, page, &[0; PAGE])?;
+        }
+        self.spare = Some(memory);
+        Ok(())
     }
 
     /// Runs a control request on `device`, reading up to `length` bytes into
@@ -693,11 +806,8 @@ impl Controller {
     }
 
     /// The first `N` bytes the last request to `device` read.
-    fn reply<const N: usize>(&self, device: usize) -> Result<[u8; N], Error> {
-        self.device(device)?
-            .memory
-            .read(DATA_AT)
-            .ok_or(Error::BadAddress)
+    fn reply<const N: usize>(&mut self, device: usize) -> Result<[u8; N], Error> {
+        taken(&mut self.device_mut(device)?.memory, DATA_AT)
     }
 
     /// Runs a control request on `device`, which writes up to `length` bytes
@@ -759,7 +869,7 @@ impl Controller {
             &[(1, endpoint_info(CONTROL_ENDPOINT, u32::from(packet)))],
         )?;
         self.command(Trb::command(
-            self.physical(INPUT_AT),
+            self.address_of(INPUT_AT),
             EVALUATE_CONTEXT,
             slot,
         ))
@@ -806,34 +916,106 @@ impl Controller {
         for (target, words) in endpoints {
             self.context((*target as usize).saturating_add(1), words)?;
         }
-        let input = self.physical(INPUT_AT);
+        let input = self.address_of(INPUT_AT);
         self.command(Trb::command(input, CONFIGURE_ENDPOINT, slot))
             .map(drop)
     }
 
-    /// Addresses the device at `place`, logs what it is, and sets it up as a
-    /// hub, the keyboard or a stick, or logs it as unused.
-    fn attach(&mut self, place: Place, found: &mut Found) -> Result<(), Skipped> {
+    /// Sets up the device in `socket`, if any, or logs why it was skipped.
+    fn connect(&mut self, socket: Socket, found: &mut Found) {
+        let attached = match identify(|attempt| self.try_identify(socket, attempt)) {
+            Ok(None) => return,
+            Ok(Some(identified)) => {
+                self.set_up(&identified, found)
+                    .map_err(|(stage, error)| Skipped {
+                        stage,
+                        error,
+                        code: self.failed_code,
+                    })
+            }
+            Err(skipped) => Err(skipped),
+        };
+        if let Err(skipped) = attached {
+            say_failed(socket, "skipped", &skipped);
+        }
+    }
+
+    /// Resets the port at `socket` and reads what its device is. A device
+    /// that fails is given up, so that it can be tried again from the start,
+    /// unless the controller still owes an answer to a command or
+    /// [`RETRIES_MS`] are over.
+    fn try_identify(
+        &mut self,
+        socket: Socket,
+        attempt: Attempt,
+    ) -> Result<Option<Identified>, Failed<Skipped>> {
         self.failed_code = 0;
-        self.attach_stages(place, found)
-            .map_err(|(stage, error)| Skipped {
-                stage,
-                error,
-                code: self.failed_code,
+        let index = self.devices.len();
+        self.identify_stages(socket, attempt)
+            .map_err(|(stage, error)| {
+                let skipped = Skipped {
+                    stage,
+                    error,
+                    code: self.failed_code,
+                };
+                let over = error == Error::NoMemory || clock() >= self.retries_end;
+                if over || self.give_up(index).is_err() || self.late.is_some() {
+                    return Failed::Final(skipped);
+                }
+                say_failed(socket, "attempt failed", &skipped);
+                Failed::Again(skipped)
             })
     }
 
-    fn attach_stages(
+    fn identify_stages(
         &mut self,
-        place: Place,
-        found: &mut Found,
-    ) -> Result<(), (&'static str, Error)> {
-        let device = self.address(place).at("address")?;
+        socket: Socket,
+        attempt: Attempt,
+    ) -> Result<Option<Identified>, (&'static str, Error)> {
+        let (stage, place) = match socket {
+            Socket::Root(port) => {
+                let speed = self.reset(port, attempt);
+                let place = speed.map(|speed| speed.map(|speed| Place::root(port, speed)));
+                ("reset", place)
+            }
+            Socket::Hub { device, port, .. } => {
+                ("hub port", self.hub_port_place(device, port, attempt))
+            }
+        };
+        let place = match place.at(stage)? {
+            Some(place) => place,
+            None if attempt.again => return Err((stage, Error::NotFound)),
+            None => return Ok(None),
+        };
+        let device = self.devices.len();
+        self.address(place).at("address")?;
         if place.speed == FULL_SPEED {
             self.learn_packet_size(device).at("packet size")?;
         }
         let (identity, configuration) = self.descriptors(device).at("descriptors")?;
-        say_device(place, &identity, &configuration);
+        Ok(Some(Identified {
+            device,
+            place,
+            identity,
+            configuration,
+        }))
+    }
+
+    /// Logs what the device is, and sets it up as a hub, a keyboard or a
+    /// stick, or logs it as unused. One that is both a keyboard and a stick
+    /// is a stick once another keyboard was found.
+    fn set_up(
+        &mut self,
+        identified: &Identified,
+        found: &mut Found,
+    ) -> Result<(), (&'static str, Error)> {
+        let Identified {
+            device,
+            place,
+            ref identity,
+            ref configuration,
+        } = *identified;
+        say_device(place, identity, configuration);
         let mut line = Text::<96>::new();
         line.add(format_args!("xhci "));
         if identity[4] == HUB {
@@ -842,26 +1024,35 @@ impl Controller {
             line.add(format_args!(" ports={ports}"));
             say_text(&line);
             for port in 1..=ports {
-                if let Err(skipped) = self.hub_port(device, port, found) {
-                    say_skipped(place, Some(port), &skipped);
-                }
+                self.connect(
+                    Socket::Hub {
+                        device,
+                        place,
+                        port,
+                    },
+                    found,
+                );
             }
             return Ok(());
         }
-        if found.keyboard.is_none()
-            && let Some(keyboard) = find_keyboard(&configuration)
+        let storage = find_storage(configuration);
+        if (found.keyboards.is_empty() || storage.is_none())
+            && let Some(keyboard) = find_keyboard(configuration)
         {
             let target = self.keyboard(device, keyboard).at("keyboard")?;
-            line.add(format_args!("keyboard port={place}"));
-            line.add(format_args!(
-                " slot={}",
-                self.device(device).at("keyboard")?.slot
-            ));
+            let slot = self.device(device).at("keyboard")?.slot;
+            line.add(format_args!("keyboard port={place} slot={slot}"));
             say_text(&line);
-            found.keyboard = Some((device, target));
+            found.keyboards.push(Typing {
+                device,
+                target,
+                slot,
+                previous: [0; REPORT],
+                typed: false,
+            });
             return Ok(());
         }
-        if let Some(storage) = find_storage(&configuration) {
+        if let Some(storage) = storage {
             let (stick, head) = self.storage(device, storage).at("storage")?;
             found.stick.get_or_insert(stick);
             line.add(format_args!("storage port={place}"));
@@ -933,22 +1124,15 @@ impl Controller {
         Ok(le::u16(status))
     }
 
-    fn hub_port(&mut self, device: usize, port: u8, found: &mut Found) -> Result<(), Skipped> {
-        self.failed_code = 0;
-        match self.hub_port_place(device, port) {
-            Ok(Some(place)) => self.attach(place, found),
-            Ok(None) => Ok(()),
-            Err(error) => Err(Skipped {
-                stage: "hub port",
-                error,
-                code: self.failed_code,
-            }),
-        }
-    }
-
-    /// Resets `port` of the hub `device` and returns where its device is,
-    /// or `None` when nothing is connected to it.
-    fn hub_port_place(&mut self, device: usize, port: u8) -> Result<Option<Place>, Error> {
+    /// Resets `port` of the hub `device`, gives its device the pause of this
+    /// `attempt` and returns where it is, or `None` when nothing is
+    /// connected to it.
+    fn hub_port_place(
+        &mut self,
+        device: usize,
+        port: u8,
+        attempt: Attempt,
+    ) -> Result<Option<Place>, Error> {
         let parent = self.device(device)?.place;
         if self.port_status(device, port)? & HUB_CONNECTED == 0 {
             return Ok(None);
@@ -957,6 +1141,7 @@ impl Controller {
             return Err(Error::NoMemory);
         }
         let status = self.reset_hub_port(device, port, parent.speed >= SUPER_SPEED)?;
+        sleep(attempt.recovery_ms);
         let slot = self.device(device)?.slot;
         let place = parent.below(port, status, slot).ok_or(Error::NotFound)?;
         Ok(Some(place))
@@ -988,7 +1173,6 @@ impl Controller {
         for &change in changes {
             self.request(device, CLEAR_PORT_FEATURE | feature(change), 0)?;
         }
-        sleep(RECOVERY_MS);
         Ok(status)
     }
 
@@ -1165,16 +1349,18 @@ impl Controller {
             self.bulk(device, output, BULK_AT, data.len())?
         };
         moved_all(self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)?)?;
-        let memory = &self.device(device)?.memory;
-        let status = memory
-            .read::<BULK_STATUS>(BULK_STATUS_AT)
-            .ok_or(Error::BadAddress)?;
+        let memory = &mut self.device_mut(device)?.memory;
+        let status = taken::<BULK_STATUS>(memory, BULK_STATUS_AT)?;
         match command_status(tag, &status) {
             Some(Outcome::Passed { residue: 0 }) if missing == 0 => {}
             Some(Outcome::Failed) => return Err(Error::AccessDenied),
             _ => return Err(Error::BadAddress),
         }
-        if !inward || memory.read_into(BULK_AT, data) {
+        if !inward {
+            return Ok(());
+        }
+        memory.take_back(BULK_AT..BULK_AT.saturating_add(data.len()))?;
+        if memory.read_into(BULK_AT, data) {
             Ok(())
         } else {
             Err(Error::BadAddress)
@@ -1194,18 +1380,16 @@ impl Controller {
         Ok(())
     }
 
-    /// Passes the keyboard's keys on and serves the reports zone, until
-    /// neither is left.
-    fn run(&mut self, mut keyboard: Option<Typing>, mut zone: Option<Zone>) -> Result<(), Error> {
-        if let Some(typing) = &keyboard {
+    /// Passes the keys of every keyboard on and serves the reports zone,
+    /// until neither is left.
+    fn run(&mut self, mut keyboards: Vec<Typing>, mut zone: Option<Zone>) -> Result<(), Error> {
+        for typing in &keyboards {
             self.listen(typing.device, typing.target)?;
         }
         let mut received = [0; MAX_MESSAGE];
         loop {
             if let Some(event) = self.next_event()? {
-                if let Some(typing) = &mut keyboard
-                    && typing.owns(event)
-                {
+                if let Some(typing) = keyboards.iter_mut().find(|typing| typing.owns(event)) {
                     self.key(typing, event, zone.is_some())?;
                 }
                 continue;
@@ -1223,7 +1407,7 @@ impl Controller {
                     }
                 }
             }
-            if keyboard.is_none() && zone.is_none() {
+            if keyboards.is_empty() && zone.is_none() {
                 return Ok(());
             }
             self.acknowledge();
@@ -1247,11 +1431,8 @@ impl Controller {
     /// no room is dropped, as its reader may be waiting for the zone.
     fn key(&mut self, typing: &mut Typing, event: Trb, serves: bool) -> Result<(), Error> {
         if event.succeeded() {
-            let report = self
-                .device(typing.device)?
-                .memory
-                .read::<REPORT>(REPORT_AT)
-                .ok_or(Error::BadAddress)?;
+            let memory = &mut self.device_mut(typing.device)?.memory;
+            let report = taken::<REPORT>(memory, REPORT_AT)?;
             let send = if serves {
                 input::send_or_drop
             } else {
@@ -1261,7 +1442,7 @@ impl Controller {
             pressed(&typing.previous, &report, |key| {
                 if !typing.typed {
                     typing.typed = true;
-                    say(format_args!("xhci first key"));
+                    say(format_args!("xhci first key slot={}", typing.slot));
                 }
                 failed = failed || send(KEYS, key).is_err();
             });
@@ -1399,7 +1580,7 @@ struct Zone {
     server: Server,
 }
 
-/// The keyboard: its transfer endpoint and the keys its last report held.
+/// A keyboard: its transfer endpoint and the keys its last report held.
 struct Typing {
     device: usize,
     target: u32,
@@ -1420,7 +1601,7 @@ impl Typing {
 
 #[derive(Default)]
 struct Found {
-    keyboard: Option<(usize, u32)>,
+    keyboards: Vec<Typing>,
     stick: Option<Stick>,
 }
 
@@ -1519,16 +1700,13 @@ fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
     say_text(&line);
 }
 
-/// Logs why the device at `place`, or at its hub's `port`, was skipped.
-fn say_skipped(place: Place, port: Option<u8>, skipped: &Skipped) {
-    let mut line = Text::<96>::new();
-    line.add(format_args!("xhci port={place}"));
-    if let Some(port) = port {
-        line.add(format_args!(".{port}"));
-    }
+/// Logs that the device in `socket` was `skipped` or that one attempt at
+/// it failed, and why.
+fn say_failed(socket: Socket, how: &str, skipped: &Skipped) {
     let Skipped { stage, error, code } = skipped;
-    line.add(format_args!(" skipped at {stage}: {error:?} code={code}"));
-    say_text(&line);
+    say(format_args!(
+        "xhci port={socket} {how} at {stage}: {error:?} code={code}"
+    ));
 }
 
 fn say(line: core::fmt::Arguments<'_>) {
@@ -1562,37 +1740,16 @@ fn main(argument: u64) -> u64 {
     ));
     controller.power_ports();
     let mut found = Found::default();
-    for (port, root) in (0..controller.ports).zip(1..) {
-        let speed = match controller.reset(port) {
-            Ok(Some(speed)) => speed,
-            Ok(None) => continue,
-            Err(error) => {
-                say(format_args!("xhci port={root} reset failed: {error:?}"));
-                continue;
-            }
-        };
-        let place = Place::root(root, speed);
-        if let Err(skipped) = controller.attach(place, &mut found) {
-            say_skipped(place, None, &skipped);
-        }
+    for port in (1..).take(controller.ports) {
+        controller.connect(Socket::Root(port), &mut found);
     }
-    let typing = found.keyboard.and_then(|(device, target)| {
-        let slot = controller.device(device).ok()?.slot;
-        Some(Typing {
-            device,
-            target,
-            slot,
-            previous: [0; REPORT],
-            typed: false,
-        })
-    });
-    if typing.is_none() {
+    if found.keyboards.is_empty() {
         say(format_args!("xhci found no keyboard"));
     }
     let zone = (argument & driver::TEST_MODE != 0)
         .then(|| controller.zone(found.stick, INTERRUPT.saturating_add(interrupts)))
         .flatten();
-    let code = u64::from(controller.run(typing, zone).is_err());
+    let code = u64::from(controller.run(found.keyboards, zone).is_err());
     controller.operational(COMMAND, 0);
     code
 }

@@ -122,7 +122,7 @@ fn slots(ram: &Rc<Ram>, sectors: u64) -> [(u64, Slot); 2] {
 #[test]
 fn nothing_past_the_end_of_a_part_is_reached() {
     let ram = Rc::new(Ram::default());
-    let mut part = span(&ram, 10, 20);
+    let part = span(&ram, 10, 20);
     assert_eq!(part.bytes(), 20 * BLOCK_BYTES);
     assert_eq!(adkos_gpt::Disk::last_block(&part), 19);
     for (block, count, inside) in [
@@ -135,21 +135,17 @@ fn nothing_past_the_end_of_a_part_is_reached() {
         (u64::MAX - 9, 1, false),
         (u64::MAX, 1, false),
     ] {
-        let mut data = vec![[1; BLOCK]; count];
+        let mut data = vec![1; count * BLOCK];
         let before = ram.moved.borrow().len();
-        assert_eq!(part.read_blocks(block, &mut data), inside, "{block}");
-        assert_eq!(part.write_from(block, data.as_flattened()), inside);
-        if count == 1 {
-            assert_eq!(Device::write(&mut part, block, &data[0]), inside);
-            assert_eq!(Device::read(&mut part, block, &mut data[0]), inside);
-        }
+        assert_eq!(part.read_from(block, &mut data), inside, "{block}");
+        assert_eq!(part.write_from(block, &data), inside);
         assert_eq!(ram.moved.borrow().len() > before, inside, "{block}");
     }
     let inside = |&(first, count): &(u64, u64)| first >= 10 && first + count <= 30;
     assert!(ram.moved.borrow().iter().all(inside));
-    let mut far = span(&ram, u64::MAX, u64::MAX);
+    let far = span(&ram, u64::MAX, u64::MAX);
     for block in [0, 1] {
-        assert!(!Device::read(&mut far, block, &mut [0; BLOCK]));
+        assert!(!far.read_from(block, &mut [0; BLOCK]));
     }
     assert_eq!(far.bytes(), u64::MAX);
 }
@@ -176,9 +172,6 @@ fn a_long_transfer_goes_in_pieces_and_arrives_whole() {
         let mut read = vec![0; count * BLOCK];
         assert!(disk::Disk::read(&mut part, offset, &mut read));
         assert_eq!(read, written);
-        let mut read = vec![[0; BLOCK]; count];
-        assert!(part.read_blocks(3, &mut read));
-        assert_eq!(read.as_flattened(), written);
     }
 }
 
@@ -194,16 +187,16 @@ fn a_disk_without_a_table_is_used_whole() {
 #[test]
 fn an_installed_disk_gives_its_data_and_staging_and_neither_reaches_the_other() {
     let (ram, sectors, starts) = installed_disk();
-    let (mut data, staging) = split(Rc::clone(&ram), sectors, 0, &Console::default());
+    let (data, staging) = split(Rc::clone(&ram), sectors, 0, &Console::default());
     let mut staging = staging.unwrap();
     assert_eq!((data.start, data.len), (starts[4], SIZES[4]));
     assert_eq!(staging.disk.sectors(), sectors);
     assert_eq!((staging.first, staging.sectors()), (starts[3], SIZES[3]));
     ram.moved.borrow_mut().clear();
     for block in [0, SIZES[4] - 1] {
-        assert!(Device::write(&mut data, block, &[4; BLOCK]));
+        assert!(data.write_from(block, &[4; BLOCK]));
     }
-    assert!(!Device::write(&mut data, SIZES[4], &[4; BLOCK]));
+    assert!(!data.write_from(SIZES[4], &[4; BLOCK]));
     for sector in [0, SIZES[3] - 1] {
         assert_eq!(staging.transfer(true, sector, &mut [3; BLOCK]), Ok(()));
     }
@@ -225,11 +218,11 @@ fn a_dead_disk_is_told_to_whoever_uses_a_part_of_it() {
     let (ram, sectors, _) = installed_disk();
     let (mut data, staging) = split(Rc::clone(&ram), sectors, 0, &Console::default());
     let mut staging = staging.unwrap();
-    assert!(Device::flush(&mut data) && disk::Disk::flush(&mut data));
+    assert!(disk::Disk::flush(&mut data));
     assert!(adkos_gpt::Disk::flush(&mut data));
     assert_eq!(staging.flush(), Ok(()));
     ram.dead.set(true);
-    assert!(!Device::flush(&mut data) && !disk::Disk::flush(&mut data));
+    assert!(!disk::Disk::flush(&mut data));
     assert!(!adkos_gpt::Disk::flush(&mut data));
     assert_eq!(staging.flush(), Err(Error::PeerClosed));
     let read = staging.transfer(false, 0, &mut [0; BLOCK]);

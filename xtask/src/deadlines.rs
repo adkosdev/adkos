@@ -48,6 +48,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "stops waiting for the boot log to go quiet; it returns the log either way",
     ),
     (
+        "user/src/bin/xhci.rs",
+        "|| clock() >= self.retries_end",
+        "stops trying failed devices again; each attempt's own waits count their steps",
+    ),
+    (
         "core/src/user.rs",
         "|| (expiry != u64::MAX && crate::clock() >= expiry)",
         "the expiry of a lend, a moment on the clock",

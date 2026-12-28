@@ -15,8 +15,9 @@ use std::vec::Vec;
 
 use adkos_crypto::{Secret, Xts, blake2b_keyed};
 
-use super::super::groups::{GROUP, JOURNAL, MIN_BLOCKS};
+use super::super::groups::{ARITY, GROUP, JOURNAL, MIN_BLOCKS};
 use super::super::journal::Descriptor;
+use super::super::log::LOG_BYTES;
 use super::super::{Reserved, TAG};
 use super::*;
 
@@ -28,15 +29,18 @@ pub(super) const FREE: u64 = 136 + 145 + 1;
 /// writes lands or not as the bits of `lands` say, and the one under way
 /// lands its first `torn` bytes.
 #[derive(Clone, Default)]
-pub(super) struct Disk {
+pub(in crate::v7) struct Disk {
     pub blocks: BTreeMap<u64, Block>,
     unsafe_writes: Vec<(u64, Block)>,
     pub left: Option<usize>,
     pub lands: u64,
     pub torn: usize,
     pub refuses_reads: bool,
+    /// Which of the reads, from 1 on, is refused.
+    pub refused_read: Option<usize>,
     pub operations: usize,
     pub reads: usize,
+    pub discarded: Vec<(u64, u64)>,
 }
 
 impl Disk {
@@ -83,7 +87,7 @@ impl Device for &mut Disk {
             *block = self.seen(number);
         }
         self.reads += 1;
-        !self.refuses_reads
+        !self.refuses_reads && self.refused_read != Some(self.reads)
     }
 
     fn write(&mut self, first: u64, blocks: &[Block]) -> bool {
@@ -110,6 +114,16 @@ impl Device for &mut Disk {
         self.blocks.extend(self.unsafe_writes.drain(..));
         true
     }
+
+    fn discard(&mut self, first: u64, len: u64) {
+        self.discarded.push((first, len));
+        let end = first + len;
+        self.unsafe_writes
+            .retain(|(at, _)| !(first..end).contains(at));
+        for block in first..end {
+            self.blocks.remove(&block);
+        }
+    }
 }
 
 pub(super) fn keys() -> Keys {
@@ -118,6 +132,7 @@ pub(super) fn keys() -> Keys {
         tag: Secret::new([1; 32]),
         superblock: Secret::new([2; 32]),
         digest: Secret::new([3; 32]),
+        log: Secret::new([4; 32]),
     }
 }
 
@@ -129,17 +144,21 @@ pub(super) fn identity(available: u64) -> Identity {
     }
 }
 
-const NEW: New = New {
+pub(super) const NEW: New = New {
     name_key: [4; 16],
     epoch: 5,
     header_generation: 6,
     created: 7,
 };
 
-pub(super) fn create(disk: &mut Disk, available: u64) -> Volume<&mut Disk> {
+pub(in crate::v7) fn create(disk: &mut Disk, available: u64) -> Volume<&mut Disk> {
     Volume::create(disk, keys(), identity(available), &NEW)
         .ok()
         .unwrap()
+}
+
+pub(in crate::v7) fn mounted(disk: &mut Disk, blocks: u64) -> Volume<&mut Disk> {
+    Volume::mount(disk, keys(), identity(blocks)).ok().unwrap()
 }
 
 pub(super) fn mount(disk: &mut Disk) -> Result<Volume<&mut Disk>, Error> {
@@ -315,7 +334,13 @@ fn changes_are_kept_only_once_committed() {
     volume.superblock_mut().unwrap().epoch = 50;
     let read =
         |volume: &mut Volume<&mut Disk>| [0, 1, 2].map(|at| filled(volume, FREE + at).unwrap());
+    let read_at_once = |volume: &mut Volume<&mut Disk>| {
+        let mut contents = [[0xee; BLOCK]; 3];
+        volume.read_run(FREE, &mut contents).unwrap();
+        contents.map(|content| content[BLOCK - 1])
+    };
     assert_eq!(read(&mut volume), [1, 2, 3]);
+    assert_eq!(read_at_once(&mut volume), [1, 2, 3]);
     volume.abort();
     assert_eq!(
         (read(&mut volume), volume.superblock().unwrap().epoch),
@@ -329,6 +354,7 @@ fn changes_are_kept_only_once_committed() {
     assert_eq!(volume.superblock().unwrap().generation, 2);
     volume.free(FREE + 1).unwrap();
     assert_eq!(read(&mut volume), [1, 0, 3]);
+    assert_eq!(read_at_once(&mut volume), [1, 0, 3]);
     drop(volume);
     let mut volume = mount(&mut disk).ok().unwrap();
     assert_eq!(
@@ -681,7 +707,7 @@ fn a_write_refused_for_lack_of_room_takes_none() {
     let mut volume = create(&mut disk, 2 * GROUP);
     let first = volume.superblock().unwrap().space.journal().blocks().end + 1;
     let mut last = first;
-    while volume.path.len() + volume.changed.len() + 1 < groups::MAX_SLOTS as usize - 4 {
+    while volume.logged.slots(&volume.pending) < groups::MAX_SLOTS as usize - 4 {
         volume.put(last, &[1; BLOCK]).unwrap();
         last += 1;
     }
@@ -816,6 +842,192 @@ fn a_block_half_written_over_another_is_never_committed() {
     assert_eq!(filled(&mut volume, FREE), Ok(3));
 }
 
+/// The first block of a new volume of this size that nothing uses.
+fn free_of(blocks: u64) -> u64 {
+    Journal::for_volume(blocks).blocks().end + 1
+}
+
+fn volume_of(disk: &mut Disk, available: u64) -> Volume<&mut Disk> {
+    let mut volume = create(disk, available);
+    volume.write(free_of(available), &[[7; BLOCK]]).unwrap();
+    volume.commit().unwrap();
+    volume
+}
+
+const SIZES: [u64; 6] = [
+    MIN_BLOCKS,
+    MIN_BLOCKS + 9,
+    GROUP,
+    GROUP + MIN_BLOCKS,
+    5 * GROUP,
+    200 * GROUP,
+];
+
+#[test]
+fn a_volume_grows_to_any_size_and_keeps_what_it_has() {
+    for (at, from) in SIZES.into_iter().enumerate() {
+        for to in SIZES.into_iter().skip(at + 1) {
+            let mut disk = Disk::default();
+            drop(volume_of(&mut disk, from));
+            let mut volume = mounted(&mut disk, to);
+            assert_eq!(volume.grow(), Ok(true));
+            assert_eq!(volume.grow(), Ok(false));
+            let space = volume.superblock().unwrap().space;
+            assert_eq!(
+                (space.blocks(), space.journal()),
+                (to, Journal::for_volume(from))
+            );
+            let last = to - 1;
+            volume.write(last, &[[8; BLOCK]]).unwrap();
+            volume.commit().unwrap();
+            drop(volume);
+            let mut volume = mounted(&mut disk, to);
+            assert_eq!(filled(&mut volume, free_of(from)), Ok(7));
+            assert_eq!(filled(&mut volume, last), Ok(8));
+            let mut expected = *space.new_bitmap(0);
+            mark_used(&mut expected, free_of(from) - 1);
+            let used = content(&mut volume, bitmap(0)).unwrap();
+            let is_same = used == expected;
+            assert!(is_same, "{from} {to}");
+        }
+    }
+}
+
+#[test]
+fn a_volume_smaller_than_its_header_says_goes_on_growing() {
+    for left in 0..40 {
+        for lands in [0, u64::MAX, 0x5555_5555_5555_5555] {
+            let mut disk = Disk::default();
+            drop(volume_of(&mut disk, GROUP - 3000));
+            disk.settle();
+            disk.left = Some(left);
+            let to = 130 * GROUP;
+            let grown = mounted(&mut disk, to).grow();
+            assert!(matches!(grown, Ok(true) | Err(Error::Device)));
+            disk.lands = lands;
+            disk.lose_power();
+            disk.left = None;
+            let mut volume = mounted(&mut disk, to);
+            let blocks = volume.superblock().unwrap().space.blocks();
+            assert_eq!(volume.grow(), Ok(blocks != to));
+            assert_eq!(volume.superblock().unwrap().space.blocks(), to);
+            assert_eq!(filled(&mut volume, free_of(GROUP - 3000)), Ok(7));
+            assert_eq!(filled(&mut volume, to - 1), Ok(0));
+        }
+    }
+}
+
+#[test]
+fn a_commit_of_the_superblock_alone_changes_no_tag() {
+    let mut disk = Disk::default();
+    let mut volume = volume_of(&mut disk, MIN_BLOCKS);
+    let root = volume.superblock().unwrap().root;
+    volume.superblock_mut().unwrap().epoch += 1;
+    volume.commit().unwrap();
+    assert_eq!(volume.superblock().unwrap().root, root);
+}
+
+#[test]
+fn a_volume_grows_after_the_other_changes_and_never_shrinks() {
+    let mut disk = Disk::default();
+    drop(volume_of(&mut disk, GROUP));
+    assert!(Volume::mount(&mut disk, keys(), identity(GROUP - 1)).is_err());
+    let mut volume = mounted(&mut disk, 2 * GROUP);
+    volume.put(free_of(GROUP) + 1, &[1; BLOCK]).unwrap();
+    assert_eq!(volume.grow(), Ok(true));
+    let generation = volume.superblock().unwrap().generation;
+    assert_eq!(volume.commit(), Ok(()));
+    assert_eq!(volume.superblock().unwrap().generation, generation);
+    assert_eq!(filled(&mut volume, free_of(GROUP) + 1), Ok(1));
+}
+
+#[test]
+fn only_blocks_that_hold_nothing_are_discarded() {
+    let mut disk = Disk::default();
+    let mut volume = volume_of(&mut disk, MIN_BLOCKS);
+    volume.write(FREE + 1, &[[1; BLOCK]]).unwrap();
+    volume.put(FREE + 2, &[2; BLOCK]).unwrap();
+    for (first, len) in [
+        (FREE, 1),
+        (FREE - 1, 5),
+        (FREE + 1, 1),
+        (FREE + 2, 1),
+        (135, 1),
+    ] {
+        assert_eq!(volume.discard(first, len), Err(CORRUPT), "{first}");
+    }
+    assert_eq!(volume.discard(MIN_BLOCKS - 1, 2), Err(CORRUPT));
+    assert_eq!(volume.discard(FREE, u64::MAX), Err(CORRUPT));
+    assert_eq!(volume.discard(FREE + 9, 0), Err(CORRUPT));
+    volume.commit().unwrap();
+    volume.free(FREE).unwrap();
+    assert_eq!(volume.discard(FREE, 1), Err(CORRUPT));
+    volume.commit().unwrap();
+    assert_eq!(volume.discard(FREE, 1), Ok(()));
+    assert_eq!(volume.discard(FREE + 3, MIN_BLOCKS - FREE - 3), Ok(()));
+    assert_eq!(
+        volume.device().discarded,
+        [(FREE, 1), (FREE + 3, MIN_BLOCKS - FREE - 3)]
+    );
+    assert_eq!(filled(&mut volume, FREE), Ok(0));
+    assert_eq!(filled(&mut volume, FREE + 1), Ok(1));
+}
+
+/// A block that whoever carries out the log chooses counts with the two nodes
+/// above it, its bitmap and the leaf of that.
+#[test]
+fn a_logical_commit_leaves_room_for_the_blocks_chosen_later() {
+    let mut disk = Disk::default();
+    let mut volume = create(&mut disk, MIN_BLOCKS);
+    volume.put(FREE, &[1; BLOCK]).unwrap();
+    let most = (volume.room().unwrap()) / 5;
+    for chosen in [most + 1, 10 * most, usize::MAX] {
+        assert_eq!(volume.log(&[], chosen), Ok(false));
+        assert!(volume.is_changed() && !volume.is_logged());
+    }
+    assert_eq!(volume.log(&[], most), Ok(true));
+    assert!(!volume.is_changed() && volume.is_logged());
+    assert_eq!(filled(&mut volume, FREE), Ok(1));
+    assert_eq!(volume.log(&[0; LOG_BYTES + 1], 0), Ok(false));
+    volume.commit().unwrap();
+    assert!(!volume.is_logged());
+    assert_eq!(filled(&mut mounted(&mut disk, MIN_BLOCKS), FREE), Ok(1));
+}
+
+/// Until a block commit, nothing takes the place of what a logical one wrote or
+/// freed, since a mount would read it again.
+#[test]
+fn what_the_log_names_is_not_written_again() {
+    let mut disk = Disk::default();
+    let mut volume = create(&mut disk, MIN_BLOCKS);
+    volume.write(FREE, &[[1; BLOCK]; 2]).unwrap();
+    assert_eq!(volume.written_tags(FREE, 2).len(), 2);
+    assert_eq!(volume.log(&[], 0), Ok(true));
+    volume.free(FREE).unwrap();
+    assert_eq!(volume.log(&[], 0), Ok(true));
+    for block in [FREE, FREE + 1] {
+        assert_eq!(volume.write(block, &[[2; BLOCK]]), Err(CORRUPT));
+        assert_eq!(volume.discard(block, 1), Err(CORRUPT));
+    }
+    volume.commit().unwrap();
+    assert_eq!(volume.write(FREE, &[[2; BLOCK]]), Ok(()));
+    assert_eq!(volume.write(FREE + 1, &[[2; BLOCK]]), Err(CORRUPT));
+}
+
+/// The first commit after a mount is of blocks, so a place of the log is never
+/// written twice under one generation.
+#[test]
+fn a_mount_writes_nothing_to_the_log_before_a_block_commit() {
+    let mut disk = Disk::default();
+    drop(create(&mut disk, MIN_BLOCKS));
+    let mut volume = mounted(&mut disk, MIN_BLOCKS);
+    volume.put(FREE, &[1; BLOCK]).unwrap();
+    assert_eq!(volume.log(&[], 0), Ok(false));
+    volume.commit().unwrap();
+    volume.put(FREE, &[2; BLOCK]).unwrap();
+    assert_eq!(volume.log(&[], 0), Ok(true));
+}
+
 #[test]
 fn a_failed_commit_cannot_put_an_older_volume_in_force() {
     let mut disk = Disk::default();
@@ -847,4 +1059,50 @@ fn a_failed_commit_cannot_put_an_older_volume_in_force() {
         volume.put(FREE, &[4; BLOCK]).unwrap();
         volume.commit().unwrap();
     }
+}
+
+#[test]
+fn a_failed_commit_cannot_drop_what_the_log_made_safe() {
+    let mut disk = Disk::default();
+    let mut volume = create(&mut disk, MIN_BLOCKS);
+    let mut safe = Vec::new();
+    for _ in 0..3 {
+        safe.push(volume.device.blocks.clone());
+        assert_eq!(volume.log(&[], 0), Ok(true));
+    }
+    let last = volume.device.blocks.clone();
+    let refuses = |volume: &mut Volume<&mut Disk>| {
+        volume.device.left = None;
+        for older in &safe {
+            volume.device.blocks.clone_from(older);
+            assert_eq!(volume.superblock(), Err(CORRUPT));
+        }
+        volume.device.blocks.clone_from(&last);
+        assert!(volume.superblock().is_ok());
+    };
+    volume.device.left = Some(0);
+    assert_eq!(volume.log(&[], 0), Err(Error::Device));
+    refuses(&mut volume);
+    drop(volume);
+    let mut volume = mount(&mut disk).unwrap();
+    volume.put(FREE, &[1; BLOCK]).unwrap();
+    volume.device.left = Some(0);
+    assert_eq!(volume.commit(), Err(Error::Device));
+    refuses(&mut volume);
+}
+
+#[test]
+fn a_block_the_log_changed_takes_no_more_room() {
+    let mut disk = Disk::default();
+    let mut volume = create(&mut disk, MIN_BLOCKS);
+    let first = 3 * ARITY;
+    let mut end = first;
+    while volume.put(end, &[1; BLOCK]).is_ok() {
+        end += 1;
+    }
+    assert_eq!(tree_node(0, end), tree_node(0, first));
+    assert_eq!(volume.log(&[], 0), Ok(true));
+    assert_eq!(volume.put(end, &[2; BLOCK]), Err(Error::TooLarge));
+    volume.put(first, &[2; BLOCK]).unwrap();
+    volume.commit().unwrap();
 }

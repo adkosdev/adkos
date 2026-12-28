@@ -261,15 +261,7 @@ pub const FORMATS: u32 = 1;
 #[non_exhaustive]
 pub struct FormatsRequest;
 
-impl wire::Wire<'_> for FormatsRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(FormatsRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for FormatsRequest {
@@ -508,15 +500,7 @@ impl wire::arbitrary::Arbitrary<'_> for VolumeRequest {
 #[non_exhaustive]
 pub struct VolumeResponse;
 
-impl wire::Wire<'_> for VolumeResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(VolumeResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for VolumeResponse {

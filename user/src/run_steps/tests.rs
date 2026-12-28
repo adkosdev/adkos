@@ -8,6 +8,7 @@ use adkos_console::STOP;
 use adkos_shell::files::Place;
 
 use super::*;
+use crate::Killed;
 
 const OUTPUT: u64 = 30;
 const CHILD: Child = Child {
@@ -35,6 +36,11 @@ impl Shelf {
         ));
         self.refuses.map_or(Ok(CHILD), Err)
     }
+}
+
+fn killed(cause: Cause) -> Ended<'static> {
+    let fault = Killed::default().with_cause(cause);
+    Ended::Killed(fault.with_name(adkos_wire::Text("by a test")))
 }
 
 impl Programs for Shelf {
@@ -207,7 +213,7 @@ fn ctrl_c_stops_the_program_and_forgets_the_keys_before_it() {
         Ok(Next::End),
     ];
     let ahead = &mut Ahead::new();
-    let said = followed(events, Ended::Killed("killed"), true, ahead);
+    let said = followed(events, killed(Cause::Stopped), true, ahead);
     assert_eq!(said, (String::from("stopped\n"), 1, 0));
     assert_eq!(ahead.next_key(|| Err(())), Ok(b's'));
 }
@@ -217,14 +223,9 @@ fn only_a_program_ctrl_c_killed_counts_as_stopped() {
     let stop = || vec![Ok(Next::Key(Some(STOP))), Ok(Next::End)];
     let end = || vec![Ok(Next::End)];
     for (events, end, runs, expected) in [
-        (end(), Ended::Killed("killed"), true, "killed killed\n"),
-        (stop(), Ended::Killed("killed"), false, "killed killed\n"),
-        (
-            stop(),
-            Ended::Killed("page fault"),
-            true,
-            "killed page fault\n",
-        ),
+        (end(), killed(Cause::Stopped), true, "killed by a test\n"),
+        (stop(), killed(Cause::Stopped), false, "killed by a test\n"),
+        (stop(), killed(Cause::Memory), true, "killed by a test\n"),
         (stop(), Ended::Exited(0), true, "exited code=0\n"),
     ] {
         let (said, ..) = followed(events, end, runs, &mut Ahead::new());
@@ -243,7 +244,7 @@ fn a_program_that_cannot_be_followed_says_why() {
 #[test]
 fn a_program_is_killed_when_the_keys_are_lost() {
     let events = vec![Ok(Next::Key(None)), Ok(Next::End)];
-    let said = followed(events, Ended::Killed("killed"), true, &mut Ahead::new());
+    let said = followed(events, killed(Cause::Stopped), true, &mut Ahead::new());
     assert_eq!(said, (String::from("stopped\n"), 1, 0));
 }
 

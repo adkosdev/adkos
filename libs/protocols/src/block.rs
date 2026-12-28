@@ -201,15 +201,7 @@ impl wire::arbitrary::Arbitrary<'_> for BufferRequest {
 #[non_exhaustive]
 pub struct BufferResponse;
 
-impl wire::Wire<'_> for BufferResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(BufferResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for BufferResponse {
@@ -228,15 +220,7 @@ pub const SIZE: u32 = 1;
 #[non_exhaustive]
 pub struct SizeRequest;
 
-impl wire::Wire<'_> for SizeRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(SizeRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for SizeRequest {
@@ -447,15 +431,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
 #[non_exhaustive]
 pub struct WriteResponse;
 
-impl wire::Wire<'_> for WriteResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(WriteResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
@@ -475,15 +451,7 @@ pub const FLUSH: u32 = 4;
 #[non_exhaustive]
 pub struct FlushRequest;
 
-impl wire::Wire<'_> for FlushRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(FlushRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for FlushRequest {
@@ -497,15 +465,7 @@ impl wire::arbitrary::Arbitrary<'_> for FlushRequest {
 #[non_exhaustive]
 pub struct FlushResponse;
 
-impl wire::Wire<'_> for FlushResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(FlushResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for FlushResponse {
@@ -527,15 +487,7 @@ pub const IDENTITY: u32 = 5;
 #[non_exhaustive]
 pub struct IdentityRequest;
 
-impl wire::Wire<'_> for IdentityRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(IdentityRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for IdentityRequest {
@@ -825,6 +777,13 @@ mod tests {
                 Request::decode(&wrong, body, handles, LATEST),
                 Err(wire::Error::Header)
             );
+        }
+    }
+
+    #[test]
+    fn only_the_calls_listed_travel_on_the_lane() {
+        for method in (0..=0xff).chain(LANE).chain([wire::CONTROL]) {
+            assert_eq!(on_lane(method), LANE.contains(&method));
         }
     }
 
