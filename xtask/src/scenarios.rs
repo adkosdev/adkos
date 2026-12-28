@@ -488,11 +488,14 @@ const LOCKOUT_FROZEN: Duration = Duration::from_millis(1200);
 const LOCKOUT_RUNNING: Duration = Duration::from_millis(300);
 /// Rounds of [`gives_back_what_every_lifecycle_takes`] before it notes what
 /// is held: the shell's heap and the file system's largest transaction reach
-/// their size within them.
+/// their size within them, but for one arena that the heap of `files` may take
+/// later.
 const LIFECYCLE_WARM_ROUNDS: u32 = 16;
-/// Rounds it counts after that, twice: more than the 64 mappings a process
-/// may hold at once, so a mapping `files` kept would also run out.
-const LIFECYCLE_ROUNDS: u32 = 72;
+/// Rounds it counts after that: more than the 64 mappings a process may hold
+/// at once, so a mapping `files` kept would also run out, and enough that the
+/// KiB a round [`gave_back`] lets go exceeds that arena, of 25 pages, and its
+/// page table.
+const LIFECYCLE_ROUNDS: u32 = 144;
 /// The time each round adds to the session.
 const LIFECYCLE_ROUND_TIME: Duration = Duration::from_secs(3);
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
@@ -6085,11 +6088,9 @@ fn answers_what_a_day_asks(esp: &Path) -> Result {
 }
 
 /// Two lifecycles repeated: a file written and mapped into `shout`, and a
-/// directory made and removed. After [`LIFECYCLE_WARM_ROUNDS`] come
-/// [`LIFECYCLE_ROUNDS`] more, twice, and in one of the two at least they must
-/// give back the memory they took: a leak loses some both times, while
-/// `files` may take the last arena its heap needs, 104 KiB, in either. The
-/// network's programs are counted once, as [`gave_back`] does, in
+/// directory made and removed. After [`LIFECYCLE_WARM_ROUNDS`] and then
+/// [`LIFECYCLE_ROUNDS`] more, they must have given back what they took
+/// ([`gave_back`]). The network's programs are counted the same way in
 /// [`serves_program_after_program`], in test mode: QEMU's card reaches the
 /// network only there, and test mode opens no disk (see Known debt on legacy
 /// virtio).
@@ -6097,29 +6098,19 @@ fn gives_back_what_every_lifecycle_takes(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.allow(LIFECYCLE_ROUND_TIME * (LIFECYCLE_WARM_ROUNDS + 2 * LIFECYCLE_ROUNDS));
+    session.allow(LIFECYCLE_ROUND_TIME * (LIFECYCLE_WARM_ROUNDS + LIFECYCLE_ROUNDS));
     for round in 1..=LIFECYCLE_WARM_ROUNDS {
         lives_once(&mut session).map_err(|error| format!("warm round {round}: {error}"))?;
     }
     let before = held(&mut session)?;
-    let middle = held_after_more_lives(&mut session)?;
-    let after = held_after_more_lives(&mut session)?;
+    for round in 1..=LIFECYCLE_ROUNDS {
+        lives_once(&mut session).map_err(|error| format!("round {round}: {error}"))?;
+    }
+    let after = held(&mut session)?;
     for bad in ["panic", "process 9 says error", "process 9 says killed"] {
         session.reject(bad)?;
     }
-    same_processes(&before.0, &middle.0)?;
-    same_processes(&before.0, &after.0)?;
-    let first = same_memory(before.1, middle.1, LIFECYCLE_ROUNDS);
-    let second = same_memory(middle.1, after.1, LIFECYCLE_ROUNDS);
-    first.or(second)
-}
-
-/// What is held after [`LIFECYCLE_ROUNDS`] more rounds.
-fn held_after_more_lives(session: &mut Session) -> Result<(Vec<String>, u64)> {
-    for round in 1..=LIFECYCLE_ROUNDS {
-        lives_once(session).map_err(|error| format!("round {round}: {error}"))?;
-    }
-    held(session)
+    gave_back(&before, &after, LIFECYCLE_ROUNDS)
 }
 
 /// One round of [`gives_back_what_every_lifecycle_takes`].
@@ -6134,27 +6125,23 @@ fn lives_once(session: &mut Session) -> Result {
     session.reject("process 9 says error")
 }
 
-/// Checks that `rounds` of a lifecycle gave back what they took, so a handle,
-/// page or fixed table slot that each round keeps fails here.
+/// Checks that `rounds` of a lifecycle gave back what they took: `ls proc`
+/// lists the same processes with the same handles as `before` them, and
+/// free memory is within a quarter of a page a round of it, so a handle,
+/// page or fixed table slot that each round keeps fails here. What a program
+/// keeps in its heap shows only as whole arenas.
 fn gave_back(before: &(Vec<String>, u64), after: &(Vec<String>, u64), rounds: u32) -> Result {
-    same_processes(&before.0, &after.0)?;
-    same_memory(before.1, after.1, rounds)
-}
-
-/// Checks that `ls proc` lists the same processes with the same handles.
-fn same_processes(before: &[String], after: &[String]) -> Result {
-    if after != before {
-        return Err(format!("ls proc lists {after:?}, before the rounds {before:?}").into());
-    }
-    Ok(())
-}
-
-/// Checks that free memory, in KiB, fell by at most a quarter of a page a
-/// round.
-fn same_memory(before: u64, after: u64, rounds: u32) -> Result {
-    if after + u64::from(rounds) < before {
+    if after.0 != before.0 {
         return Err(format!(
-            "free memory after {rounds} rounds {after} KiB, before them {before} KiB"
+            "after {rounds} rounds ls proc lists {:?}, before them {:?}",
+            after.0, before.0
+        )
+        .into());
+    }
+    if after.1 + u64::from(rounds) < before.1 {
+        return Err(format!(
+            "free memory after {rounds} rounds {} KiB, before them {} KiB",
+            after.1, before.1
         )
         .into());
     }
