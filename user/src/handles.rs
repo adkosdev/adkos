@@ -6,7 +6,8 @@
 //! queue in a channel and more handles than it may hold, each of which must
 //! fail with the error the interface gives for it. A copy asked to outlive
 //! its handle must end with it, and a message must arrive with the protocol
-//! rights left to the handle it was sent through. It touches no handle it was started with.
+//! rights left to the handle it was sent through. A wait set must report a
+//! message once, and nothing of a handle that was closed. It touches no handle it was started with.
 //! Not covered: the size of the handle quota, only that there is one, and
 //! the message, memory and program quotas.
 //!
@@ -16,6 +17,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos::wait_set::{Events, READABLE, WaitSet};
 use adkos::{
     CHANNEL_DEPTH, Error, NO_HANDLE, Shared, channel, close, deadline, duplicate, duplicate_until,
     fill, narrow, receive, receive_with_rights, release, rights, send, share, sleep,
@@ -54,7 +56,7 @@ pub fn proof() -> String {
         right,
         memory,
     };
-    let checks: [(&str, Refused); 9] = [
+    let checks: [(&str, Refused); 10] = [
         ("a forged handle", forged_is_refused),
         ("a moved handle", moved_is_refused),
         ("a closed handle", closed_is_refused),
@@ -62,6 +64,7 @@ pub fn proof() -> String {
         ("wider rights", rights_never_widen),
         ("wider protocol rights", protocol_rights_arrive_narrowed),
         ("another kind of object", kinds_never_mix),
+        ("a wait on a closed handle", waits_end_with_their_handle),
         (
             "more messages than a sender may queue",
             messages_stay_within_depth,
@@ -164,6 +167,30 @@ fn protocol_rights_arrive_narrowed(_: &Own) -> bool {
         && receive_with_rights(far, &mut [0; 8]) == Ok((6, None, ONE));
     [near, far].into_iter().for_each(release);
     narrowed
+}
+
+/// A wait set reports a message that came, once, and forgets a handle when
+/// it is closed, though another message came for it before.
+fn waits_end_with_their_handle(_: &Own) -> bool {
+    const KEY: u64 = 7;
+    let (Ok(set), Ok((near, far))) = (WaitSet::new(), channel()) else {
+        return false;
+    };
+    let mut events = Events::new();
+    let mut reported = || {
+        let came = set.collect(&mut events, 0)?;
+        Ok(came.map(|event| (event.key, event.signals)).collect())
+    };
+    let once = set.register(far, KEY, READABLE).is_ok()
+        && reported() == Err(Error::TimedOut)
+        && send(near, b"one", None) == Ok(3)
+        && reported() == Ok(Vec::from([(KEY, READABLE)]))
+        && reported() == Err(Error::TimedOut)
+        && send(near, b"two", None) == Ok(3);
+    release(far);
+    let forgotten = reported() == Err(Error::TimedOut);
+    release(near);
+    once && forgotten
 }
 
 /// A channel is no memory, and memory no channel.

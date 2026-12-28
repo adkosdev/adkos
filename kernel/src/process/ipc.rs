@@ -13,7 +13,7 @@ use crate::lock::Locks;
 use super::handles::Table;
 use super::{
     CHANNEL_DEPTH, Call, Channel, Error, FOREVER, Handle, Inbox, MAX_MESSAGE, Message, NO_HANDLE,
-    Object, Owner, Rights, System, UserAccess, peer, take_first,
+    Object, Owner, Rights, System, UserAccess, peer, take_first, wait_set,
 };
 
 /// How many handles waiting reads from user memory at a time.
@@ -47,6 +47,7 @@ impl<L: Locks> System<L> {
         self.check(call, handle, Rights::NONE, "close")?;
         let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
         let object = process.handles.with(|handles| handles.close(handle))?;
+        self.forget_lost(call.id, handle);
         self.release(object);
         Ok(0)
     }
@@ -82,9 +83,7 @@ impl<L: Locks> System<L> {
         let owner = (call.id, sender.serial);
         let (closed, queued) = self
             .with_channel(id, |channel| {
-                let inbox = channel.inbox(peer(end)).iter();
-                let queued = inbox.filter(|queued| queued.sender == Some(owner));
-                (channel.peer_closed(end), queued.count())
+                (channel.peer_closed(end), channel.queued(end, owner))
             })
             .ok_or(Error::BadHandle)?;
         if closed {
@@ -97,6 +96,7 @@ impl<L: Locks> System<L> {
             self.check(call, transfer, Rights::TRANSFER, "transfer")?;
         }
         if sender.messages == 0 || queued >= CHANNEL_DEPTH {
+            self.starve(call.id, (id, end));
             return Err(Error::WouldBlock);
         }
         let size = usize::try_from(len)
@@ -131,7 +131,10 @@ impl<L: Locks> System<L> {
         if let Some(sender) = self.processes.get_mut(call.id) {
             sender.messages = sender.messages.saturating_sub(1);
         }
-        self.notify(Object::Channel { id, end: peer(end) });
+        self.forget_lost(call.id, transfer);
+        let receiver = Object::Channel { id, end: peer(end) };
+        self.notify(receiver);
+        self.signal(receiver, wait_set::READABLE);
         Ok(len)
     }
 
@@ -157,7 +160,7 @@ impl<L: Locks> System<L> {
         for start in (0..count).step_by(WAIT_CHUNK) {
             let (handles, read) = read_handles(call, address, start, count)?;
             for handle in handles.iter().take(read) {
-                objects.push(self.waitable(call, *handle)?);
+                objects.push(self.waitable(call, *handle, Rights::READ)?);
             }
         }
         self.stop_waiting(call.id);
@@ -166,6 +169,18 @@ impl<L: Locks> System<L> {
                 return Ok(Some(index as u64));
             }
         }
+        self.block(call, objects, deadline)?;
+        Ok(None)
+    }
+
+    /// Makes the caller wait on `objects`, none of which is ready, unless
+    /// `deadline` has passed.
+    pub(super) fn block(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        objects: Vec<Object>,
+        deadline: u64,
+    ) -> Result<(), Error> {
         if deadline != FOREVER && call.user.clock() >= deadline {
             return Err(Error::TimedOut);
         }
@@ -178,13 +193,18 @@ impl<L: Locks> System<L> {
         {
             self.wakes.push(call.id);
         }
-        Ok(None)
+        Ok(())
     }
 
-    /// The object of `handle`, which waiting needs to read and must be one
-    /// a process can wait on.
-    fn waitable(&self, call: &mut Call<'_, impl UserAccess>, handle: u64) -> Result<Object, Error> {
-        let (object, _) = self.check(call, handle, Rights::READ, "wait")?;
+    /// The object of `handle`, which must have the rights `needed` and be
+    /// one a process can wait on.
+    pub(super) fn waitable(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        needed: Rights,
+    ) -> Result<Object, Error> {
+        let (object, _) = self.check(call, handle, needed, "wait")?;
         if matches!(
             object,
             Object::Channel { .. }
@@ -327,6 +347,7 @@ impl<L: Locks> System<L> {
         self.repay_message(message);
         if let Some(sender) = message.sender {
             self.keep(sender, slot);
+            self.signal_room((id, peer(end)), sender);
         }
         Ok(result)
     }

@@ -213,15 +213,16 @@ impl<L: Locks> System<L> {
             call::KILL => self.kill(&mut call, first),
             call::PRESSURE => self.pressure(&mut call, first),
             call::WAIT => match self.wait(&mut call, first, second, third) {
+                Ok(None) => return Outcome::Block(self.next_unmap(id).min(third)),
                 Ok(Some(index)) => Ok(index),
-                Ok(None) => {
-                    let mapped = self
-                        .processes
-                        .get(id)
-                        .into_iter()
-                        .flat_map(|process| process.mapped.iter().map(|mapping| mapping.until));
-                    return Outcome::Block(mapped.fold(third, u64::min));
-                }
+                Err(error) => Err(error),
+            },
+            call::WAIT_SET => self.wait_set(&mut call),
+            call::REGISTER => self.watch_source(&mut call, first, second),
+            call::UNREGISTER => self.unwatch_source(&mut call, first, second),
+            call::COLLECT => match self.collect_events(&mut call, first, (second, third), fourth) {
+                Ok(None) => return Outcome::Block(self.next_unmap(id).min(fourth)),
+                Ok(Some(count)) => Ok(count),
                 Err(error) => Err(error),
             },
             _ => Err(Error::BadCall),
@@ -230,6 +231,17 @@ impl<L: Locks> System<L> {
         let tables = call.user.tables();
         self.admit(id, held, tables);
         Outcome::Return(result.unwrap_or_else(Error::code))
+    }
+
+    /// When the first mapping of process `id` that expires does, which it
+    /// must be awake for.
+    fn next_unmap(&self, id: u32) -> u64 {
+        let mapped = self
+            .processes
+            .get(id)
+            .into_iter()
+            .flat_map(|process| process.mapped.iter().map(|mapping| mapping.until));
+        mapped.fold(FOREVER, u64::min)
     }
 }
 

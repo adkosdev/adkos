@@ -14,7 +14,7 @@ use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
     Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS,
     MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, options_size,
-    pressure, queue,
+    pressure, queue, wait_set,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};
@@ -28,6 +28,7 @@ mod launch;
 mod memory;
 mod processes;
 mod query;
+mod waits;
 
 use audit::Quiet;
 pub use calls::{CallQueue, answer_alone};
@@ -37,6 +38,7 @@ use crate::lock::{Locks, Rank, Ranked};
 pub use processes::MAX_PROCESSES;
 use processes::Processes;
 pub use query::GrantedPort;
+use waits::{WaitSet, Watcher};
 
 use crate::speculation;
 
@@ -108,7 +110,7 @@ const LEAST_TABLES: u64 = start_tables(1) + tables_for(1);
 const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 /// One past the highest call number.
-const CALLS: u64 = call::NARROW + 1;
+const CALLS: u64 = call::COLLECT + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -158,6 +160,7 @@ pub enum Object {
     Registers { base: u64, size: u64 },
     Process { id: usize },
     Pressure { id: u32, serial: u64 },
+    WaitSet { id: usize },
     Record(Record),
 }
 
@@ -399,6 +402,8 @@ struct Channel {
     /// The processes waiting on each end, each once, so a message wakes
     /// them without looking at any other waiter.
     waiters: [Vec<u32>; 2],
+    /// The registrations in wait sets that watch each end.
+    watchers: [Vec<Watcher>; 2],
 }
 
 /// Puts `value` in the first empty slot of `slots`, or in a new one, and
@@ -448,6 +453,10 @@ impl Channel {
 
     fn waiters_mut(&mut self, end: usize) -> &mut Vec<u32> {
         &mut self.waiters[end]
+    }
+
+    fn watchers_mut(&mut self, end: usize) -> &mut Vec<Watcher> {
+        &mut self.watchers[end]
     }
 
     /// Whether no handle names the end that sends to `end`.
@@ -507,6 +516,13 @@ struct Process<L: Locks> {
     reserved: Vec<(u64, u64)>,
     heap: BTreeMap<u64, u64>,
     seen: BTreeMap<u64, u64>,
+    /// Its registrations in wait sets, by the handle they watch.
+    registered: BTreeMap<u64, Vec<Watcher>>,
+    /// The channel ends a send was refused on for want of `messages`, and
+    /// that a wait set watches.
+    starved: BTreeSet<(usize, usize)>,
+    /// The registrations in wait sets that watch its memory pressure.
+    watchers: Vec<Watcher>,
     quiet: Quiet,
 }
 
@@ -557,6 +573,8 @@ struct Exit {
     child: Option<u32>,
     report: Option<Vec<u8>>,
     references: usize,
+    /// The registrations in wait sets that watch it.
+    watchers: Vec<Watcher>,
 }
 
 #[derive(Debug, Default)]
@@ -569,6 +587,7 @@ pub struct System<L: Locks> {
     supervised: BTreeMap<u32, Supervision>,
     waiting: BTreeMap<u32, Vec<Object>>,
     wakes: Vec<u32>,
+    wait_sets: Vec<Option<WaitSet>>,
     memories: Vec<Option<Memory>>,
     freed: Vec<u64>,
     programs: &'static [u8],
@@ -643,6 +662,7 @@ impl<L: Locks> System<L> {
             supervised: BTreeMap::new(),
             waiting: BTreeMap::new(),
             wakes: Vec::new(),
+            wait_sets: Vec::new(),
             memories: Vec::new(),
             freed: Vec::new(),
             programs: &[],
@@ -692,6 +712,9 @@ impl<L: Locks> System<L> {
                 reserved: Vec::new(),
                 heap: BTreeMap::new(),
                 seen: BTreeMap::new(),
+                registered: BTreeMap::new(),
+                starved: BTreeSet::new(),
+                watchers: Vec::new(),
                 quiet: Quiet::new(),
             },
         );
@@ -804,8 +827,14 @@ impl<L: Locks> System<L> {
         supervision.left = supervision.left.saturating_sub(1);
         let attempt = supervision.attempts.saturating_sub(supervision.left);
         let attempts = supervision.attempts;
+        let sets = process
+            .handles
+            .with(|handles| handles.take_all(|object| matches!(object, Object::WaitSet { .. })));
         for mapping in mapped {
             self.release(Object::Memory { id: mapping.memory });
+        }
+        for set in sets {
+            self.release(set);
         }
         Some((attempt, attempts))
     }
@@ -924,6 +953,9 @@ impl<L: Locks> System<L> {
         }
         self.doomed.remove(&id);
         let serial = self.processes.get(id).map(|process| process.serial);
+        if let Some(serial) = serial {
+            self.signal(Object::Pressure { id, serial }, wait_set::CLOSED);
+        }
         self.remove(id);
         if let Some(serial) = serial {
             for process in self.processes.values_mut() {
@@ -1056,6 +1088,7 @@ impl<L: Locks> System<L> {
         process
             .handles
             .with(|handles| handles.narrow(handle, rights, expires))?;
+        self.forget_lost(call.id, handle);
         self.expiry = self.expiry.min(expires);
         Ok(0)
     }
@@ -1098,6 +1131,7 @@ impl<L: Locks> System<L> {
             expired.extend(objects);
         }
         for id in affected {
+            self.forget_expired(id);
             if self.stop_waiting(id) {
                 self.wakes.push(id);
             }

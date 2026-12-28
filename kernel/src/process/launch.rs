@@ -14,7 +14,7 @@ use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
     LAUNCH_SHARE, LEAST_TABLES, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message,
     Object, Owner, PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess,
-    options_size, read_message, store,
+    options_size, read_message, store, wait_set,
 };
 
 /// The most page tables a program is lent past its part of the caller's.
@@ -269,6 +269,7 @@ impl<L: Locks> System<L> {
             child: Some(id),
             report: None,
             references: 1,
+            watchers: Vec::new(),
         };
         let exit = store(&mut self.exits, record);
         let process = Object::Process { id: exit };
@@ -287,6 +288,9 @@ impl<L: Locks> System<L> {
         if let (Some(watch), Some(talk)) = (watch, talk)
             && call.user.start(id, image, start.word())
         {
+            for &handle in &moved {
+                self.forget_lost(call.id, handle);
+            }
             return Ok(watch | talk << 32);
         }
         self.unlaunch(call, id, &moved, [watch, talk]);
@@ -362,6 +366,7 @@ impl<L: Locks> System<L> {
             entry.child = None;
             entry.report = Some(bytes);
             self.notify(Object::Process { id: exit });
+            self.signal(Object::Process { id: exit }, wait_set::READABLE);
         }
     }
 
@@ -380,6 +385,11 @@ impl<L: Locks> System<L> {
             .with(|handles| handles.repay(usize::try_from(lent.handles).unwrap_or(usize::MAX)));
         process.messages = process.messages.saturating_add(lent.messages);
         process.programs = process.programs.saturating_add(lent.programs);
+        if process.messages > 0 {
+            for (id, end) in core::mem::take(&mut process.starved) {
+                self.signal(Object::Channel { id, end }, wait_set::WRITABLE);
+            }
+        }
     }
 
     /// Gives `tables` page tables a program was lent back to its parent.

@@ -22,6 +22,7 @@ mod entropy;
 mod extreme;
 mod message_slots;
 mod quotas;
+mod waits;
 
 #[derive(Default)]
 struct User {

@@ -17,6 +17,7 @@ pub mod lane;
 pub mod protocol;
 pub mod screen;
 pub mod socket;
+pub mod wait_set;
 mod waiting;
 
 use alloc::vec::Vec;

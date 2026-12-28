@@ -400,6 +400,7 @@ impl<L: Locks> System<L> {
             self.stop_waiting(id);
             self.wakes.push(id);
         }
+        self.signal_pressure();
     }
 
     /// Counts `pages` charged to a process as frames of its address space.
