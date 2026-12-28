@@ -517,8 +517,8 @@ without the TPM ([device authority](authority.md)).
 ## Escrow for an organization
 
 An escrow slot wraps the volume key and never an account key, and no account
-key can be derived from the volume key or any slot: everything of a user,
-file names included, stays under the account key. It is created only by a
+key can be derived from the volume key or any slot: the names and the
+content of a user's files stay under the account key. It is created only by a
 profile an owner signs, which names the organization's key in the slot, and
 every user sees at login that it exists. Removing it needs a new volume key.
 

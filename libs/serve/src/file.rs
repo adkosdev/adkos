@@ -110,7 +110,7 @@ pub(crate) const fn failure(error: Error) -> Failure {
         Error::Device => Failure::Device,
         Error::Refused(_) => Failure::Corrupt,
         Error::NotFound => Failure::NotFound,
-        Error::Exists => Failure::Exists,
+        Error::Exists | Error::OtherHandle => Failure::Exists,
         Error::NotEmpty => Failure::NotEmpty,
         Error::Full => Failure::Full,
         Error::BadName => Failure::BadName,

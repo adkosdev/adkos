@@ -318,3 +318,53 @@ fn argon2id_without_its_memory_says_so() {
         Err(super::Argon2Refused::BadCost)
     );
 }
+
+/// Made apart from this code, with Python's `hmac` and `cryptography`.
+#[test]
+fn bytes_sealed_alike_match_ones_made_apart() {
+    let key = core::array::from_fn(|at| u8::try_from(at).unwrap());
+    let mut data = vec![b'a'; 33];
+    let tag = super::seal_alike(&key, &mut data);
+    assert_eq!(
+        Vec::from(tag),
+        hex("fdb63bce0ef2be7069de8b24119db3758a82dc67f2d7c518bc51623bdbdd5837")
+    );
+    assert_eq!(
+        data,
+        hex("036b245df527b406a2516db92ad754f93d0d857470ae388dc0142bba78465465fe")
+    );
+}
+
+/// The same bytes give the same result, and what is not genuine is wiped.
+#[test]
+fn bytes_sealed_alike_open_and_a_changed_one_leaves_zeros() {
+    let key = core::array::from_fn(|at| u8::try_from(at).unwrap());
+    for len in [0, 1, 16, 33] {
+        let clear = vec![0x61; len];
+        let mut data = clear.clone();
+        let tag = super::seal_alike(&key, &mut data);
+        let mut again = clear.clone();
+        assert_eq!(super::seal_alike(&key, &mut again), tag);
+        assert_eq!(again, data);
+        let mut wrong = tag;
+        wrong[31] ^= 1;
+        assert!(!super::open_alike(&key, &mut again, &wrong));
+        assert_eq!(again, vec![0; len]);
+        assert!(super::open_alike(&key, &mut data, &tag));
+        assert_eq!(data, clear);
+    }
+}
+
+/// The counter is one number of 128 bits, highest byte first.
+#[test]
+fn the_counter_carries_through_all_its_bytes() {
+    let after = |first: [u8; 16]| {
+        let mut data = [0; 32];
+        super::counter(&[7; 32], &first, &mut data);
+        <[u8; 16]>::try_from(&data[16..]).unwrap()
+    };
+    let block = |number: u128| super::Aes256::new(&[7; 32]).encrypt(&number.to_be_bytes());
+    for first in [0, 0xff, u128::from(u64::MAX), u128::MAX] {
+        assert_eq!(after(first.to_be_bytes()), block(first.wrapping_add(1)));
+    }
+}

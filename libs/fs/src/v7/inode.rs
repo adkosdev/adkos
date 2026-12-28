@@ -2,6 +2,7 @@
 //!
 //! Attack: `fuzz fs_v7_structures`
 
+use super::directory::Naming;
 use super::extents::Owner;
 use super::groups::Space;
 use super::superblock::Flags;
@@ -56,7 +57,9 @@ impl Kind {
         })
     }
 
-    pub(super) const fn code(self) -> u8 {
+    /// The number that stands for this kind on the disk.
+    #[must_use]
+    pub const fn code(self) -> u8 {
         match self {
             Self::Free => 0,
             Self::File => 1,
@@ -247,6 +250,22 @@ impl Inode {
             ..Self::default()
         };
         ensure(self.kind != Kind::Free || *self == without_content)
+    }
+
+    /// Whether the file has a key of its own, under which it is encrypted.
+    #[must_use]
+    pub const fn has_key(&self) -> bool {
+        self.key[0] != 0
+    }
+
+    /// How this directory keeps its names.
+    #[must_use]
+    pub const fn naming(&self) -> Naming {
+        if self.has_key() {
+            Naming::Encrypted
+        } else {
+            Naming::Clear
+        }
     }
 
     /// Writes the inode over `raw`, whose reserved bytes stay.

@@ -5,7 +5,7 @@
 
 use alloc::vec::Vec;
 
-use super::{ANY, Address, Event, FRAME, Mac, Owner, Stack, held, open};
+use super::{ANY, Address, Event, FRAME, Mac, ORPHANS, Owner, Stack, held, open};
 use segment::{Reply, emit};
 
 pub const PROTOCOL: u8 = 6;
@@ -42,6 +42,8 @@ pub struct Connection {
     id: u16,
     accepted: bool,
     owner: Option<Owner>,
+    /// Its program ended, and it is still closing.
+    orphan: bool,
     fin_sent: bool,
     mac: Mac,
     address: Address,
@@ -64,6 +66,7 @@ impl Connection {
         id: 0,
         accepted: false,
         owner: None,
+        orphan: false,
         fin_sent: false,
         mac: [0; 6],
         address: [0; 4],
@@ -351,6 +354,24 @@ impl Stack {
         })?;
         connection.free();
         Some(local.send(connection, connection.next, RST, &[], out))
+    }
+
+    /// Leaves the connections of `owner`, which ended, closing with no
+    /// program behind them. Past [`ORPHANS`] of those, the ones whose program
+    /// ended first are dropped, and their peer is reset when it next sends.
+    pub(crate) fn orphan(&mut self, owner: Owner) {
+        let ended = |connection: &Connection| connection.owner == Some(owner);
+        self.connections.sort_by_key(ended);
+        for connection in self.connections.iter_mut().filter(|c| ended(c)) {
+            connection.orphan = true;
+        }
+        let orphans = self.connections.iter_mut().rev();
+        for connection in orphans
+            .filter(|c| c.orphan && c.state != State::Free)
+            .skip(ORPHANS)
+        {
+            connection.free();
+        }
     }
 
     pub fn close(

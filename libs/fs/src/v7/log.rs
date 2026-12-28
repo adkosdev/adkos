@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::crypt::{Keys, NO_TAG, Tag};
-use super::directory::{Entry as Named, is_name};
+use super::directory::{Entry as Named, Naming};
 use super::extents::Owner;
 use super::groups::Space;
 use super::inode::{EXTENT, Extent, FILE_KEY, INODE, Kind, MAX_FILE_BLOCKS};
@@ -309,7 +309,9 @@ impl Entry {
                     && matches!(kind, Kind::File | Kind::Directory | Kind::GuestLink)
                     && (key[0] != 0 || *key == [0; FILE_KEY])
             }
-            Self::AddName { name, .. } | Self::RemoveName { name, .. } => is_name(&name.name),
+            Self::AddName { name, .. } | Self::RemoveName { name, .. } => {
+                Naming::Clear.takes(&name.name) || Naming::Encrypted.takes(&name.name)
+            }
             Self::AddExtent { .. } | Self::Free(_) => true,
         })
     }

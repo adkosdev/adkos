@@ -213,6 +213,15 @@ impl<T: Copy> Table<T> {
             .ok_or(Error::NoMemory)
     }
 
+    /// Leaves `handle` with `rights` alone, all of which it must have, until
+    /// `expires` at the latest.
+    pub fn narrow(&mut self, handle: u64, rights: Rights, expires: u64) -> Result<(), Error> {
+        let (object, _) = self.check(handle, rights)?;
+        let (_, _, until) = self.take(handle).ok_or(Error::BadHandle)?;
+        self.place(handle, (object, rights, until.min(expires)));
+        Ok(())
+    }
+
     pub fn expire(&mut self, now: u64) -> Vec<T> {
         let mut expired = Vec::new();
         for slot in &mut self.slots {
