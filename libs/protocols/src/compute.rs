@@ -321,17 +321,17 @@ impl wire::Wire<'_> for OpenResponse {
 /// but it gets no more.
 ///
 /// Fails with [`Failure`].
-pub const LIMIT: u32 = 3;
+pub const RESTRICT: u32 = 3;
 
-/// The request of [`LIMIT`].
+/// The request of [`RESTRICT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct LimitRequest {
+pub struct RestrictRequest {
     pub number: u32,
     pub limits: Limits,
 }
 
-impl LimitRequest {
+impl RestrictRequest {
     /// Sets `number`.
     #[must_use]
     pub const fn with_number(mut self, number: u32) -> Self {
@@ -347,7 +347,7 @@ impl LimitRequest {
     }
 }
 
-impl wire::Wire<'_> for LimitRequest {
+impl wire::Wire<'_> for RestrictRequest {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.number, encoder)?;
         wire::Wire::encode(&self.limits, encoder)?;
@@ -362,12 +362,12 @@ impl wire::Wire<'_> for LimitRequest {
     }
 }
 
-/// The response to [`LIMIT`].
+/// The response to [`RESTRICT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct LimitResponse;
+pub struct RestrictResponse;
 
-wire::empty!(LimitResponse);
+wire::empty!(RestrictResponse);
 
 /// The bytes it has of each heap, and the nanoseconds its work has run on
 /// each engine, both in the order of `compute_context.describe`. The time
@@ -523,7 +523,7 @@ impl wire::Wire<'_> for ClosedEvent {
 pub enum Request {
     Describe(DescribeRequest),
     Open(OpenRequest),
-    Limit(LimitRequest),
+    Restrict(RestrictRequest),
     Usage(UsageRequest),
     Close(CloseRequest),
 }
@@ -535,7 +535,7 @@ impl Request {
         match self {
             Self::Describe(_) => DESCRIBE,
             Self::Open(_) => OPEN,
-            Self::Limit(_) => LIMIT,
+            Self::Restrict(_) => RESTRICT,
             Self::Usage(_) => USAGE,
             Self::Close(_) => CLOSE,
         }
@@ -554,7 +554,7 @@ impl Request {
         match header.method {
             DESCRIBE => wire::decode(body, handles, level).map(Self::Describe),
             OPEN => wire::decode(body, handles, level).map(Self::Open),
-            LIMIT => wire::decode(body, handles, level).map(Self::Limit),
+            RESTRICT => wire::decode(body, handles, level).map(Self::Restrict),
             USAGE => wire::decode(body, handles, level).map(Self::Usage),
             CLOSE => wire::decode(body, handles, level).map(Self::Close),
             _ => Err(wire::Error::Method),
@@ -578,7 +578,7 @@ impl Request {
         match self {
             Self::Describe(body) => wire::message(header, body, level, bytes, handles),
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
-            Self::Limit(body) => wire::message(header, body, level, bytes, handles),
+            Self::Restrict(body) => wire::message(header, body, level, bytes, handles),
             Self::Usage(body) => wire::message(header, body, level, bytes, handles),
             Self::Close(body) => wire::message(header, body, level, bytes, handles),
         }
@@ -605,9 +605,9 @@ pub fn reply_again(
         OPEN => {
             wire::arbitrary::reply_again::<OpenResponse>(header, body, handles, level, bytes, sent)
         }
-        LIMIT => {
-            wire::arbitrary::reply_again::<LimitResponse>(header, body, handles, level, bytes, sent)
-        }
+        RESTRICT => wire::arbitrary::reply_again::<RestrictResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         USAGE => {
             wire::arbitrary::reply_again::<UsageResponse>(header, body, handles, level, bytes, sent)
         }
@@ -703,8 +703,8 @@ mod tests {
             round_trip!(DescribeResponse::default(), level);
             round_trip!(OpenRequest::default(), level);
             round_trip!(OpenResponse::default(), level);
-            round_trip!(LimitRequest::default(), level);
-            round_trip!(LimitResponse, level);
+            round_trip!(RestrictRequest::default(), level);
+            round_trip!(RestrictResponse, level);
             round_trip!(UsageRequest::default(), level);
             round_trip!(UsageResponse::default(), level);
             round_trip!(CloseRequest::default(), level);
@@ -732,7 +732,7 @@ mod tests {
         let messages = [
             Request::Describe(DescribeRequest),
             Request::Open(OpenRequest::default()),
-            Request::Limit(LimitRequest::default()),
+            Request::Restrict(RestrictRequest::default()),
             Request::Usage(UsageRequest::default()),
             Request::Close(CloseRequest::default()),
         ];
@@ -819,10 +819,10 @@ mod tests {
             OpenResponse::default()
         );
         assert_eq!(
-            LimitRequest::default()
+            RestrictRequest::default()
                 .with_number(<u32>::default())
                 .with_limits(<Limits>::default()),
-            LimitRequest::default()
+            RestrictRequest::default()
         );
         assert_eq!(
             UsageRequest::default().with_number(<u32>::default()),
@@ -867,8 +867,8 @@ mod proofs {
 
     #[kani::proof]
     #[kani::unwind(34)]
-    fn limit_response() {
-        wire::decodes_back!(LimitResponse, 32);
+    fn restrict_response() {
+        wire::decodes_back!(RestrictResponse, 32);
     }
 
     #[kani::proof]

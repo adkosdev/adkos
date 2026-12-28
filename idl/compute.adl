@@ -51,7 +51,7 @@ protocol compute = 17 @since(0) {
     @2 open(limits: Limits) -> (number: u32, context: handle<compute_context>) ! Failure;
     /// Changes the limits. What the context already has past them it keeps,
     /// but it gets no more.
-    @3 limit(number: u32, limits: Limits) -> () ! Failure;
+    @3 restrict(number: u32, limits: Limits) -> () ! Failure;
     /// The bytes it has of each heap, and the nanoseconds its work has run on
     /// each engine, both in the order of `compute_context.describe`. The time
     /// only grows.
