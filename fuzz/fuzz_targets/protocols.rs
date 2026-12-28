@@ -4,8 +4,9 @@
 #![no_main]
 
 use adkos_protocols::{
-    account, audio, block, clock, compute, device, echo, file, gpio, i2c, input, install, lane,
-    power_source, screen, sensor, serial, socket, spi, usb_device, usb_endpoint, volume,
+    account, audio, block, clock, compute, device, device_firmware, device_health, device_power,
+    echo, file, gpio, i2c, input, install, lane, power_source, screen, sensor, serial, socket, spi,
+    usb_device, usb_endpoint, volume,
 };
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE};
@@ -68,7 +69,7 @@ macro_rules! events {
 fuzz_target!(|data: &[u8]| {
     let mut source = Source::new(data);
     let level = u32::try_from(source.below(3)).unwrap_or(0);
-    let chosen = source.below(32);
+    let chosen = source.below(64);
     let requests = requests!(
         &mut source,
         level,
@@ -79,6 +80,9 @@ fuzz_target!(|data: &[u8]| {
         clock,
         compute,
         device,
+        device_firmware,
+        device_health,
+        device_power,
         echo,
         file,
         gpio,
@@ -104,6 +108,9 @@ fuzz_target!(|data: &[u8]| {
             clock,
             compute,
             device,
+            device_firmware,
+            device_health,
+            device_power,
             gpio,
             input,
             power_source,

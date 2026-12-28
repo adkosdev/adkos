@@ -1,0 +1,44 @@
+/// The power states of a device, which its driver serves to the base alone.
+/// The base chooses the state, from the leases of `device` and from what
+/// depends on what: a device sleeps after those that hang from it and wakes
+/// before them. The driver only enters it.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
+protocol device_power = 24 @since(0) {
+    const MAX_STATES = 8;
+
+    struct State {
+        /// The longest it takes to work again, in microseconds.
+        wait: u32;
+        /// Whether the device keeps its registers and memory. If not, the
+        /// driver sets it up again when it leaves the state.
+        keeps: bool;
+        /// Whether the device can wake the machine from it.
+        wakes: bool;
+        /// The most it draws, in milliwatts, when the driver knows.
+        milliwatts: u32?;
+    }
+
+    enum Failure : u32 {
+        /// No such state, or `wake` in one that does not wake.
+        refused = 1,
+        /// The device has something to tell, such as a key pressed: it stays
+        /// as it was.
+        awake = 2,
+        /// The device did not do it: only a reset brings it back.
+        failed = 3,
+    }
+
+    /// From the first, in which it works, to the deepest.
+    @1 states() -> (states: vec<State, MAX_STATES>);
+    /// Puts the device in a state, by its place in `states`, once the
+    /// requests its driver took are done; the driver keeps new ones until the
+    /// device works again. With `wake`, an event of the device wakes the
+    /// machine: one that comes before the state is entered fails the call
+    /// with `awake`, so none is lost in between.
+    @2 enter(state: u8, wake: bool) -> () ! Failure;
+    /// A request or an event of the device needs it to work: the base answers
+    /// with `enter(0, false)`.
+    @3 event wanted();
+}

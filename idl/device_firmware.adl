@@ -1,0 +1,58 @@
+/// The firmware a device keeps through a power cut, which its driver serves
+/// to the base alone. The base starts a change only when the owner or the
+/// profile of the machine orders it. It takes the image by its hash from the
+/// signed index, not below the version floor, and lends it to read only and
+/// unchanging, so the driver checks neither. Firmware that a driver loads at
+/// each start is not this.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
+protocol device_firmware = 26 @since(0) {
+    const MAX_TEXT = 64;
+    const MAX_PARTS = 8;
+
+    /// When a prepared image starts to run.
+    bits Moments : u8 {
+        /// At once, with the device working.
+        now = 0x1,
+        /// At the next reset of the device, which the base does.
+        reset = 0x2,
+        /// When the machine next starts.
+        restart = 0x4,
+    }
+
+    struct Part {
+        name: string<MAX_TEXT>;
+        /// The version that runs.
+        version: string<MAX_TEXT>;
+        /// The version ready to be activated.
+        prepared: string<MAX_TEXT>?;
+        /// The moments the device can activate it at.
+        moments: Moments;
+        /// Whether a new image goes beside the one that runs. If not, a power
+        /// cut while it is written may leave the device without any.
+        beside: bool;
+    }
+
+    enum Failure : u32 {
+        /// No such part or moment, an image longer than its memory, or
+        /// nothing prepared.
+        refused = 1,
+        /// Another image is being written.
+        busy = 2,
+        /// The device does not take the image.
+        rejected = 3,
+        /// The device did not do it.
+        failed = 4,
+    }
+
+    @1 parts() -> (parts: vec<Part, MAX_PARTS>) ! Failure;
+    /// Starts to write an image for a part, by its place in `parts`, which
+    /// replaces one prepared before; `prepared` tells the end. It changes
+    /// nothing that runs, where `beside` says so.
+    @2 prepare(part: u8, image: handle<memory>, length: u64) -> () ! Failure;
+    /// The writing ended: well if `failure` is absent.
+    @3 event prepared(part: u8, failure: Failure?);
+    /// Has the prepared image run from `moment` on, one of the part's.
+    @4 activate(part: u8, moment: Moments) -> () ! Failure;
+}

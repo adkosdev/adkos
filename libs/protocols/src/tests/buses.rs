@@ -1,61 +1,7 @@
-//! The limits of the bus protocols, each driven to its value on the wire,
-//! past it and to absurd counts.
+//! The limits of the bus protocols.
 
-extern crate std;
-
-use std::vec;
-use std::vec::Vec;
-
-use adkos_wire::{Error, MAX_BODY, Wire, decode};
-
+use super::limits::{Field, check, decode_as};
 use crate::{gpio, i2c, spi, usb_device, usb_endpoint};
-
-type Decode = fn(&[u8]) -> Result<(), Error>;
-
-fn decode_as<'a, T: Wire<'a>>(body: &'a [u8]) -> Result<(), Error> {
-    decode::<T>(body, &[], 0).map(|_| ())
-}
-
-/// Where a list lies in the body of a message, in bytes: what comes before
-/// its count, each item, and what comes after the last.
-#[derive(Clone, Copy)]
-struct Field {
-    before: usize,
-    item: usize,
-    after: usize,
-}
-
-impl Field {
-    /// The body of a message with `count` items, all zeros but the count, and
-    /// with no more items than a message could hold.
-    fn body(self, count: usize) -> Vec<u8> {
-        let mut body = vec![0; self.before];
-        body.extend_from_slice(&u32::try_from(count).unwrap().to_le_bytes());
-        let items = count.saturating_mul(self.item).min(MAX_BODY);
-        body.extend(vec![0; items]);
-        body.extend(vec![0; self.after]);
-        body
-    }
-}
-
-/// Checks that a list takes `limit` items, which is the number `on_wire` that
-/// other languages also hold to, in a body that fits in a message, and
-/// refuses any more.
-fn check(decode: Decode, limit: usize, on_wire: usize, field: Field) {
-    assert_eq!(limit, on_wire);
-    let full = field.body(limit);
-    assert!(full.len() <= MAX_BODY);
-    assert_eq!(decode(&field.body(0)), Ok(()));
-    assert_eq!(decode(&full), Ok(()));
-    for count in [
-        limit.saturating_add(1),
-        limit.saturating_mul(10),
-        1_000_000,
-        u32::MAX as usize,
-    ] {
-        assert_eq!(decode(&field.body(count)), Err(Error::Long));
-    }
-}
 
 #[test]
 fn the_operations_of_an_i2c_transfer_are_bounded() {
