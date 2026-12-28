@@ -27,10 +27,9 @@
 //! - the TPM lost 0 to 8 seconds after the first user's passwords are
 //!   typed: the shell still answers, nothing faults and no process is
 //!   killed or restarted, and the next boot, with the TPM back, makes the
-//!   disk anew or opens the one it sealed, and uses the TPM again; a debug
-//!   build boots this kind with at least 256 MiB, which its line shows;
-//! - 64, 80, 112 or 160 MiB of memory, too little to open the disk in
-//!   a debug build, which the line shows as its memory: the loader stops with
+//!   disk anew or opens the one it sealed, and uses the TPM again;
+//! - 64, 80, 112 or 160 MiB of memory, around the least that opens the
+//!   disk, which the line shows as its memory: the loader stops with
 //!   an error, or the kernel stops and names the service the memory left
 //!   cannot start, or the right password, typed up to four times, opens the
 //!   disk and the shell answers, or each time `users` says it had no
@@ -111,10 +110,8 @@ const LATEST_RECOVERY_CUT_PERMILLE: u64 = 1500;
 /// are drawn from: 1 to 2^11 = 2048, from one bit, which most often hits a
 /// block no file uses, to enough that the volume no longer mounts.
 const ROTTEN_BITS_POWERS: u64 = 12;
-/// The least memory a debug boot from an installed disk gets, in MiB.
-const DEBUG_INSTALLED_MIB: u32 = 256;
-/// The memories, in MiB, a machine too small to open its disk in
-/// a debug build may have.
+/// The memories, in MiB, of a machine short of it: around the least that
+/// opens the disk.
 const LOW_MEMORY_MIB: [u32; 4] = [64, 80, 112, 160];
 /// The longest the network cable stays out, in seconds.
 const LONGEST_LINK_DOWN_SECONDS: u64 = 20;
@@ -237,20 +234,6 @@ impl Draw {
             cpu,
             interruption,
         }
-    }
-
-    /// The draw as a boot of `profile` runs it. A boot that loses the TPM
-    /// starts from an installed disk's slot; a debug image, whose kernel
-    /// keeps its debug information, is about 40 MiB, and the loader cannot
-    /// read it into the memory the firmware leaves free on a machine of
-    /// 224 MiB, so a debug boot gets at least [`DEBUG_INSTALLED_MIB`], and
-    /// its line says so. A release image fits in 224 MiB.
-    fn for_profile(mut self, profile: Profile) -> Self {
-        let lost = matches!(self.interruption, Some(Interruption::TpmLost(_)));
-        if lost && matches!(profile, Profile::Debug) {
-            self.memory_mib = self.memory_mib.max(DEBUG_INSTALLED_MIB);
-        }
-        self
     }
 
     fn machine(&self, esp: PathBuf) -> Machine {
@@ -550,7 +533,6 @@ pub fn run(profile: Profile, options: &[String]) -> Result {
     let boots = |worker: usize| {
         let mut ends = Vec::new();
         while let Some(&(seed, draw)) = seeds.get(started.fetch_add(1, Ordering::Relaxed)) {
-            let draw = draw.for_profile(profile);
             let again = if request.kept {
                 format!("cargo xtask chaos --kept{}", flag(profile))
             } else {
@@ -692,21 +674,6 @@ mod tests {
             std::fs::read_to_string(&file).ok().as_deref(),
             Some("what the boot printed\n")
         );
-    }
-
-    #[test]
-    fn a_debug_boot_that_loses_the_tpm_gets_and_shows_more_memory() {
-        let draw = (0..1000)
-            .map(Draw::from_seed)
-            .find(|draw| {
-                draw.memory_mib < DEBUG_INSTALLED_MIB
-                    && matches!(draw.interruption, Some(Interruption::TpmLost(_)))
-            })
-            .expect("a draw that loses the TPM on a small machine");
-        assert_eq!(draw.for_profile(Profile::Release), draw);
-        let debug = draw.for_profile(Profile::Debug);
-        assert_eq!(debug.memory_mib, DEBUG_INSTALLED_MIB);
-        assert!(debug.to_string().contains(" memory=256 "));
     }
 
     #[test]

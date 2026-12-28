@@ -2986,8 +2986,14 @@ fn opens_the_disk_with(esp: &Path, mib: u32) -> Result {
     if !first.contains(LOCKED_PROMPT) {
         return Err(format!("with {mib} MiB the machine went on to {first:?}").into());
     }
-    if opens_with_the_password(&mut session)? != Answer::Opened {
-        return Err(format!("with {mib} MiB the right password did not open the disk").into());
+    match opens_with_the_password(&mut session)? {
+        Answer::Opened => {}
+        Answer::NoMemory => {
+            return Err(format!("with {mib} MiB `users` lacks memory to open the disk").into());
+        }
+        Answer::UsersEnded => {
+            return Err(format!("with {mib} MiB `users` ended before it opened the disk").into());
+        }
     }
     answers_a_command(&mut session)?;
     session.settle()?;
