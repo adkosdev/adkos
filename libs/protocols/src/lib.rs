@@ -16,6 +16,7 @@ pub mod block;
 pub mod block_queue;
 pub mod clock;
 pub mod compute;
+pub mod compute_context;
 pub mod device;
 pub mod device_firmware;
 pub mod device_health;
@@ -48,6 +49,9 @@ pub mod socket;
 pub mod spi;
 pub mod usb_device;
 pub mod usb_endpoint;
+pub mod video;
+pub mod video_session;
+pub mod video_stream;
 pub mod volume;
 pub mod wireless;
 

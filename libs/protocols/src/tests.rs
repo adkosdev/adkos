@@ -3,6 +3,7 @@
     reason = "the sample deprecates items to test the generator"
 )]
 
+mod accelerators;
 mod buses;
 mod classes;
 mod devices;
@@ -10,6 +11,7 @@ mod displays;
 mod limits;
 mod networks;
 mod sealed;
+mod videos;
 
 extern crate std;
 

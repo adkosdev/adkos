@@ -10,142 +10,138 @@
 
 use super::*;
 
-impl wire::arbitrary::Arbitrary<'_> for Engine {
+impl wire::arbitrary::Arbitrary<'_> for Priority {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[true, true, true, true]) {
-            1 => Self::Graphics,
-            2 => Self::Copy,
-            3 => Self::Video,
-            _ => Self::Compute,
+            1 => Self::Normal,
+            2 => Self::High,
+            3 => Self::Urgent,
+            _ => Self::Idle,
         }
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for Features {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self(
-            <u32 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
-                & Self::ALL.0
-                & !Self::later(level).0,
-        )
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for Queue {
+impl wire::arbitrary::Arbitrary<'_> for Limits {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
-            engine: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl<'a> wire::arbitrary::Arbitrary<'a> for Capabilities<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            features: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            queues: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            heaps: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            priority: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            patience: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
 
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Unsupported,
-            2 => Self::Busy,
-            3 => Self::Gone,
-            _ => Self::NoMemory,
+        match source.pick(&[true, true, true]) {
+            1 => Self::Busy,
+            2 => Self::Failed,
+            _ => Self::Refused,
         }
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for CapabilitiesRequest {
+impl wire::arbitrary::Arbitrary<'_> for DescribeRequest {
     fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         Self
     }
 }
 
-impl<'a> wire::arbitrary::Arbitrary<'a> for CapabilitiesResponse<'a> {
+impl<'a> wire::arbitrary::Arbitrary<'a> for DescribeResponse<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
-            capabilities: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            contexts: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            heaps: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for AllocateRequest {
+impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
-            bytes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            limits: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for AllocateResponse {
+impl wire::arbitrary::Arbitrary<'_> for OpenResponse {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
-            buffer: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            context: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for OpenQueueRequest {
+impl wire::arbitrary::Arbitrary<'_> for RestrictRequest {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
-            engine: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            limits: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for OpenQueueResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            queue: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for SubmitRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            queue: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            commands: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            fence: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
-impl wire::arbitrary::Arbitrary<'_> for SubmitResponse {
+impl wire::arbitrary::Arbitrary<'_> for RestrictResponse {
     fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         Self
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for SignaledEvent {
+impl wire::arbitrary::Arbitrary<'_> for UsageRequest {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
-            queue: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            fence: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for UsageResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            heaps: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            engines: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for CloseRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for CloseResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for ClosedEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
 
 impl wire::arbitrary::Arbitrary<'_> for Request {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Allocate(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::OpenQueue(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Submit(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Capabilities(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        match source.pick(&[true, true, true, true, true]) {
+            1 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Restrict(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::Usage(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            4 => Self::Close(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Describe(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
 
 impl wire::arbitrary::Arbitrary<'_> for Event {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Signaled(wire::arbitrary::Arbitrary::arbitrary(source, level))
+        Self::Closed(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }

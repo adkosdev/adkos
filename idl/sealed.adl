@@ -9,7 +9,7 @@
 /// copies them out before it uses them.
 ///
 /// Attack: `fuzz serve_sealed`
-protocol sealed = 37 @since(0) {
+protocol sealed = 41 @since(0) {
     const MAX_PATH = 512;
     /// The longest name as it is stored.
     const MAX_NAME = 288;

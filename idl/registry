@@ -37,4 +37,8 @@
 34 block_queue
 35 display
 36 display_frames
-37 sealed
+37 compute_context
+38 video
+39 video_session
+40 video_stream
+41 sealed
