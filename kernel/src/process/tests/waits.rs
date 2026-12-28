@@ -39,14 +39,8 @@ impl Waiting {
 
     pub(super) fn call(&mut self, id: u32, number: u64, arguments: [u64; 4]) -> u64 {
         let result = call(&mut self.system, &mut self.user, id, number, arguments);
-        self.check();
+        assert!(self.system.wait_sets_agree(), "after call {number}");
         result
-    }
-
-    /// Whether the sets agree with what they watch; too slow for Miri, which
-    /// looks for undefined behaviour only.
-    fn check(&mut self) {
-        assert!(cfg!(miri) || self.system.wait_sets_agree());
     }
 
     pub(super) fn b(&mut self, number: u64, arguments: [u64; 4]) -> u64 {
@@ -71,7 +65,7 @@ impl Waiting {
     pub(super) fn enter(&mut self, room: u64, deadline: u64) -> Outcome {
         let arguments = [self.set, EVENTS_AT, room, deadline];
         let outcome = self.system.run(B, &mut self.user, call::COLLECT, arguments);
-        self.check();
+        assert!(self.system.wait_sets_agree());
         outcome
     }
 
@@ -331,6 +325,7 @@ fn a_sender_out_of_messages_hears_when_it_may_send_again() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "watches 65 channels, minutes under Miri")]
 fn a_full_set_reports_in_the_order_things_came_and_leaves_none_behind() {
     let mut waiting = Waiting::new();
     let ends: Vec<_> = (0..=MAX_EVENTS).map(|_| waiting.channel()).collect();
