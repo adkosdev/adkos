@@ -122,13 +122,14 @@ Part of the [guarantees](../guarantees.md).
   encodes back to the same bytes and handles:
   `fuzz protocol_bytes`,
   `xtask/src/main.rs::hostile_bytes_reach_every_request_event_and_reply_of_every_protocol`.
-  For every message without text or lists of more than 4 items, Kani
-  proves the same for any body of up to 32 bytes with up to two handles,
-  at any level; the others are left to the fuzzer, as UTF-8 validation and
-  long lists are too large for CBMC:
+  For every message without text, lists of more than 4 items or a list
+  beside an optional value, Kani proves the same for any body of up to 32
+  bytes with up to two handles, at any level; the others are left to the
+  fuzzer, as UTF-8 validation, long lists and lists beside optional values
+  are too large for CBMC:
   `libs/protocols/src/block.rs::read_request`,
   `libs/protocols/src/socket.rs::listen_response`,
-  `xtask/src/idl/tests.rs::every_message_without_text_or_long_lists_gets_a_kani_proof`.
+  `xtask/src/idl/tests.rs::every_message_that_cbmc_can_take_gets_a_kani_proof`.
 - Whatever a hostile disk's partition table claims, a table copy the reader
   keeps has both copies of its entries and both headers outside the usable
   blocks, so writing a partition never overwrites a table and repairing a
