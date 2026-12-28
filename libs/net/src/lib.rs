@@ -395,7 +395,9 @@ impl Stack {
 
     /// Remembers that `mac` answers for `address`, if frames are sent straight
     /// to it: any other address is reached through the router, so its sender's
-    /// entry would never be read and would push a neighbor's out.
+    /// entry would never be read and would push a neighbor's out. The oldest
+    /// neighbor goes when there is no room, but never the router, which every
+    /// remote address needs.
     fn learn(&mut self, address: Address, mac: Mac) {
         if self.next_hop(address) != Some(address) {
             return;
@@ -403,6 +405,10 @@ impl Stack {
         if let Some(entry) = self.neighbors.iter_mut().find(|entry| entry.0 == address) {
             entry.1 = mac;
         } else {
+            let router = self.lease().map(|lease| lease.router);
+            if router == Some(self.neighbors[0].0) {
+                self.neighbors.swap(0, 1);
+            }
             self.neighbors.rotate_left(1);
             self.neighbors[NEIGHBORS - 1] = (address, mac);
         }
