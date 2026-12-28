@@ -365,7 +365,12 @@ fn every_message_that_cbmc_can_take_gets_a_kani_proof() {
          @4 event moved(at: u64);\n\
          @5 many() -> (all: vec<u8, 5>);\n\
          @6 send(all: vec<u8, 2>, at: u64?) -> (at: u64?, to: u8?);\n\
+<<<<<<< HEAD
          @7 each(all: vec<S, 2>) -> ();",
+=======
+         @7 each(all: vec<S, 2>) -> ();\n\
+         @8 maybe(all: vec<S, 2>?) -> ();",
+>>>>>>> claude/project-thread-johugr-network
     );
     let Compiled { code, .. } = compile(&source, "test", false, KNOWN).unwrap();
     let (_, proofs) = code.split_once("mod proofs").unwrap();
@@ -384,7 +389,12 @@ fn every_message_that_cbmc_can_take_gets_a_kani_proof() {
             "moved_event",
             "many_request",
             "send_response",
+<<<<<<< HEAD
             "each_response"
+=======
+            "each_response",
+            "maybe_response"
+>>>>>>> claude/project-thread-johugr-network
         ]
     );
     assert!(code.contains(&format!("wire::decodes_back!(GoRequest, {PROOF_BODY});")));

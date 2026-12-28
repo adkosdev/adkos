@@ -235,7 +235,7 @@ impl Writer<'_> {
     }
 
     /// One Kani proof per message that is not too large for one (see
-    /// `Shape::heavy`): any hostile body either fails to decode or encodes
+    /// `ProofSize::too_large`): any hostile body either fails to decode or encodes
     /// back to the same bytes. The others are left to the fuzzer. Like
     /// `tests`, it writes one module for the file's one `protocol` block.
     fn proofs(&mut self) {
@@ -245,7 +245,11 @@ impl Writer<'_> {
             let mut messages = vec![(suffix, &method.params)];
             messages.extend(method.reply.as_ref().map(|reply| ("Response", reply)));
             for (suffix, fields) in messages {
+<<<<<<< HEAD
                 if self.context.fields(fields).heavy() {
+=======
+                if self.context.fields(fields).proof.too_large() {
+>>>>>>> claude/project-thread-johugr-network
                     continue;
                 }
                 let _ = writeln!(
