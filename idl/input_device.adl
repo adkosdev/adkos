@@ -100,8 +100,8 @@ protocol input_device = 29 @since(0) {
         lights: vec<Light, MAX_LIGHTS>;
         /// How many contacts it tells at once.
         contacts: u8;
-        /// Whether `shake` does something.
-        shakes: bool;
+        /// Whether `rumble` does something.
+        rumbles: bool;
     }
 
     enum What : u8 {
@@ -154,8 +154,8 @@ protocol input_device = 29 @since(0) {
     @4 held() -> (codes: vec<u32, MAX_HELD>);
     /// Sets a light that the device has.
     @5 light(light: Light, value: u32) -> () ! Failure;
-    /// Shakes a controller for so long, at most 5000, with its slow and its
+    /// Rumbles a controller for so long, at most 5000, with its slow and its
     /// fast motor from 0 to 65535. It replaces what was going on, and ends
     /// when the channel closes.
-    @6 shake(slow: u16, fast: u16, milliseconds: u16) -> () ! Failure;
+    @6 rumble(slow: u16, fast: u16, milliseconds: u16) -> () ! Failure;
 }
