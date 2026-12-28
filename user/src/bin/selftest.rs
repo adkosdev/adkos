@@ -565,9 +565,14 @@ const MAPS: usize = 1_000;
 /// How many account unlocks [`unlock`] times: one is milliseconds of work.
 const UNLOCKS: usize = 10;
 
+/// How many messages are waited for to time a wait, among few sources and
+/// among many.
+const WAITS: usize = 1_000;
+const MANY_SOURCES: usize = 256;
+
 /// The cycle counter's rate and how long an empty system call, encrypting
-/// 4 KiB as a disk's blocks are, mapping and unmapping a page and an account
-/// unlock take, in nanoseconds; nothing on an architecture without a counter.
+/// 4 KiB as a disk's blocks are, mapping and unmapping a page, an account
+/// unlock and a message waited for take, in nanoseconds; nothing on an architecture without a counter.
 fn measure() -> Fields {
     let Some(rate) = measure::cycles_per_microsecond() else {
         return Vec::new();
@@ -592,6 +597,17 @@ fn measure() -> Fields {
     }
     if let Some(unlock) = unlock() {
         fields.push(("unlock-ns", format!("{}", unlock.nanoseconds(rate))));
+    }
+    for (sources, keys) in [
+        (1, ["wait-1-ns", "collect-1-ns"]),
+        (MANY_SOURCES, ["wait-256-ns", "collect-256-ns"]),
+    ] {
+        for (key, spread) in keys
+            .into_iter()
+            .zip(measure::waits(WAITS, sources).into_iter().flatten())
+        {
+            fields.push((key, format!("{}", spread.nanoseconds(rate))));
+        }
     }
     fields
 }
