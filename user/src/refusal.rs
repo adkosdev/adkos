@@ -48,6 +48,7 @@ pub fn code(failure: Failure) -> account::Failure {
         "reseal" => Code::Reseal,
         "boot options" => Code::BootOptions,
         "first unlock" => Code::FirstUnlock,
+        "out of step" => Code::OutOfStep,
         _ => Code::Unavailable,
     }
 }
@@ -111,6 +112,7 @@ mod tests {
             ("reseal", Code::Reseal),
             ("boot options", Code::BootOptions),
             ("first unlock", Code::FirstUnlock),
+            ("out of step", Code::OutOfStep),
             ("no memory", Code::Unavailable),
             ("anything else", Code::Unavailable),
         ] {

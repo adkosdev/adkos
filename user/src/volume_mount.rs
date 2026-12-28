@@ -47,6 +47,9 @@ pub trait Users {
     /// The volume in a partition of `partition` bytes with these `copies` of
     /// its header.
     fn open(&mut self, partition: u64, copies: &[Vec<u8>; 2]) -> Option<Opened>;
+    /// Whether the person agrees that the volume, which is out of step with
+    /// the boot counter, takes the counter's value.
+    fn adopt(&mut self) -> bool;
     /// Moves the boot counter on, told whether the disk `kept` its header
     /// before, and answers its new value.
     fn advance(&mut self, kept: bool) -> Option<u64>;
@@ -140,7 +143,8 @@ pub fn open<D: Part>(
 /// counter. A header `users` answers is stored only in a volume in step, and
 /// before the counter moves, which tells `users` whether it was; a cut in
 /// between leaves the old one, which `users` changes again on the next boot. A
-/// new boot counter is adopted as the volume's epoch.
+/// new boot counter is adopted as the volume's epoch, and so is one the volume
+/// is out of step with, once the person agrees.
 fn mount_encrypted<D: Part>(
     disk: D,
     copies: &[Vec<u8>; 2],
@@ -161,7 +165,7 @@ fn mount_encrypted<D: Part>(
         return Err(OLD_HEADER);
     }
     let mut epoch = recorded.epoch;
-    if opened.adopt {
+    if opened.adopt || agreed(epoch, opened.epoch, users, system)? {
         epoch = opened.epoch;
         record(&mut files, epoch, recorded.header_generation)?;
     }
@@ -179,6 +183,26 @@ fn mount_encrypted<D: Part>(
         return Err(b"files cannot move the boot counter");
     }
     Ok(files)
+}
+
+/// Whether a volume that records the epoch `recorded`, out of step with
+/// `counter`, adopts it, which the person has to agree to; one in step has
+/// nothing to adopt.
+fn agreed(
+    recorded: u64,
+    counter: u64,
+    users: &mut impl Users,
+    system: &impl System,
+) -> Result<bool, Refusal> {
+    if next_epoch(recorded, counter).is_ok() {
+        return Ok(false);
+    }
+    system.say(b"files found a volume out of step with the boot counter");
+    if users.adopt() {
+        Ok(true)
+    } else {
+        Err(OUT_OF_STEP)
+    }
 }
 
 /// Records the `epoch` of the boot counter and the `generation` of the header

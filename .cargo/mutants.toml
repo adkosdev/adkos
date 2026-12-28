@@ -80,6 +80,7 @@ examine_globs = [
     "user/src/tpm_chip/writer.rs",
     "user/src/volume_desk.rs",
     "user/src/volume_desk/answers.rs",
+    "user/src/volume_desk/settling.rs",
     "user/src/boot_records.rs",
     "user/src/keyboard_controller.rs",
     "user/src/lending.rs",

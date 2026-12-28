@@ -39,6 +39,9 @@ pub(super) struct World {
     pub(super) kernel: Kernel,
 }
 
+/// A header with the copy it goes in first, and the counter's value.
+type Answered = (Option<(u8, Vec<u8>)>, u64);
+
 /// The files service and what it keeps on the disk.
 #[derive(Default)]
 pub(super) struct Disk {
@@ -58,6 +61,8 @@ pub(super) struct Disk {
     pub(super) gone: Cell<bool>,
     /// There is no memory to lend.
     pub(super) full: Cell<bool>,
+    /// It asks again to adopt the counter's value once it may.
+    pub(super) insists: Cell<bool>,
     /// The boot this disk serves a volume in.
     pub(super) serving: Cell<bool>,
     /// What it sent and `users` has not read.
@@ -67,6 +72,9 @@ pub(super) struct Disk {
     pub(super) refused: Cell<u32>,
     /// The lowest header generation its volume takes.
     pub(super) lowest: Cell<u64>,
+    /// The header and the counter's value it was answered, while it asks to
+    /// adopt that value.
+    held: RefCell<Option<Answered>>,
     items: Shelf,
     memories: RefCell<BTreeMap<u64, Vec<Vec<u8>>>>,
     handles: Cell<u64>,
@@ -144,14 +152,30 @@ impl Disk {
             }
             return;
         }
-        let mut kept = false;
-        if let Some(header) = answer.header {
+        let header = answer.header.map(|header| {
             let [stored] = self.given(header.raw(), [answer.length]);
+            (answer.place, stored)
+        });
+        let next = answer.epoch.checked_add(1).unwrap();
+        let recorded = self.epoch.get();
+        if answer.epoch == 0 || answer.adopt || [answer.epoch, next].contains(&recorded) {
+            self.go_on(header, answer.epoch);
+        } else {
+            *self.held.borrow_mut() = Some((header, answer.epoch));
+            let adopt = volume::AdoptRequest::default();
+            self.ask(&volume::Request::Adopt(adopt));
+        }
+    }
+
+    /// Stores `header` and records the epoch after the counter's value `epoch`.
+    fn go_on(&self, header: Option<(u8, Vec<u8>)>, epoch: u64) {
+        let mut kept = false;
+        if let Some((place, stored)) = header {
             kept = self.worn.get();
             if !kept {
                 let mut copies = self.copies.borrow_mut();
                 let [first, second] = copies.as_mut().unwrap();
-                let (to, other) = match answer.place {
+                let (to, other) = match place {
                     0 => (first, second),
                     _ => (second, first),
                 };
@@ -162,17 +186,14 @@ impl Disk {
                 }
             }
         }
-        if answer.epoch == 0 {
+        if epoch == 0 {
             self.serving.set(true);
             return;
         }
-        let next = answer.epoch.checked_add(1).unwrap();
-        if answer.adopt || [answer.epoch, next].contains(&self.epoch.get()) {
-            self.epoch.set(next);
-            self.lowest.set(self.header().generation());
-            let advance = volume::AdvanceRequest::default().with_kept(kept);
-            self.ask(&volume::Request::Advance(advance));
-        }
+        self.epoch.set(epoch.checked_add(1).unwrap());
+        self.lowest.set(self.header().generation());
+        let advance = volume::AdvanceRequest::default().with_kept(kept);
+        self.ask(&volume::Request::Advance(advance));
     }
 
     pub(super) fn key(&self) -> Key {
@@ -285,6 +306,14 @@ impl Client for &Disk {
         match asked {
             volume::NEW => self.set_up(&wire::decode(body, handles, volume::SINCE).unwrap()),
             volume::OPEN => self.open(&wire::decode(body, handles, volume::SINCE).unwrap()),
+            volume::ADOPT => {
+                if self.insists.get() {
+                    self.ask(&volume::Request::Adopt(volume::AdoptRequest::default()));
+                } else {
+                    let (header, epoch) = self.held.take().unwrap();
+                    self.go_on(header, epoch);
+                }
+            }
             _ => {
                 let answer: volume::AdvanceResponse =
                     wire::decode(body, handles, volume::SINCE).unwrap();

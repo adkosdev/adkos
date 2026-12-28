@@ -23,6 +23,11 @@ use crate::account_line::{call_for, item_call, item_level};
 use crate::prompt::{Console, ask_new, ask_secret, removal_confirmed};
 use crate::{Error, MAX_MESSAGE};
 
+/// What the shell asks for when the disk is out of step with the boot counter.
+const OUT_OF_STEP: &str = "this disk is not as this machine left it: it is an older copy, it lost \
+what was written, or the tpm was put back. Passwords changed and accounts removed since then are \
+back as they were. To go on with it, type the disk recovery code";
+
 /// The users service, and the sessions it answers.
 pub trait Users {
     /// Sends `request` on the account's `session`, or on the service's own
@@ -347,7 +352,10 @@ impl<U: Users> Unlocked<U> {
                 .call::<accounts::DiskResponse>(None, &request, &mut reply, &mut slot);
             match state.map(|answer| answer.state) {
                 Ok(accounts::Disk::New) => self.set_up_disk(console)?,
-                Ok(accounts::Disk::Locked) => self.start_disk(console)?,
+                Ok(accounts::Disk::Locked) => {
+                    self.start_disk(console, "disk locked: type its password or recovery code")?;
+                }
+                Ok(accounts::Disk::OutOfStep) => self.start_disk(console, OUT_OF_STEP)?,
                 Err(fault) => break refused(fault, console),
                 Ok(_) => return Ok(()),
             }
@@ -393,11 +401,10 @@ impl<U: Users> Unlocked<U> {
     }
 
     /// Opens the locked disk with its password, a server's secret or the
-    /// recovery code.
-    fn start_disk(&self, console: &mut impl Console) -> fmt::Result {
-        let asked = format_args!("disk locked: type its password or recovery code");
+    /// recovery code, which `asked` asks for.
+    fn start_disk(&self, console: &mut impl Console, asked: &str) -> fmt::Result {
         let mut line = Secret::unfilled();
-        let secret = ask_secret(console, asked, &mut line)?;
+        let secret = ask_secret(console, format_args!("{asked}"), &mut line)?;
         let request =
             accounts::Request::Start(accounts::StartRequest::default().with_secret(Text(secret)));
         let mut buffer: Secret<[u8; MAX_MESSAGE]> = Secret::unfilled();
