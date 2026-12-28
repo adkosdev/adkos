@@ -363,15 +363,7 @@ pub const IDENTIFY: u32 = 1;
 #[non_exhaustive]
 pub struct IdentifyRequest;
 
-impl wire::Wire<'_> for IdentifyRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(IdentifyRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for IdentifyRequest {
@@ -425,15 +417,7 @@ pub const PROTOCOLS: u32 = 2;
 #[non_exhaustive]
 pub struct ProtocolsRequest;
 
-impl wire::Wire<'_> for ProtocolsRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(ProtocolsRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for ProtocolsRequest {

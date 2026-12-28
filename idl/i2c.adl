@@ -1,0 +1,43 @@
+/// One device on an I2C bus, served by the driver of the bus. The address is
+/// part of the grant: no message carries one, so a client reaches no other
+/// device. A client has one call in flight.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
+protocol i2c = 21 @since(0) {
+    /// The most bytes a transfer writes, and the most it reads.
+    const MAX_DATA = 3584;
+    const MAX_OPERATIONS = 16;
+
+    enum Direction : u8 { write = 0, read = 1 }
+
+    /// One part of a transfer, after its own start condition.
+    struct Operation {
+        direction: Direction;
+        length: u16;
+    }
+
+    enum Failure : u32 {
+        /// No operations, an empty one, more than `describe` allows,
+        /// reads that add up to more than `MAX_DATA`, or `data` that is not
+        /// what the writes add up to.
+        refused = 1,
+        /// No device answered at the address.
+        absent = 2,
+        /// The device stopped taking bytes.
+        rejected = 3,
+        /// The bus was lost to another master, or held for too long.
+        failed = 4,
+    }
+
+    /// The bus speed in hertz, and the most bytes of one operation.
+    @1 describe() -> (hertz: u32, length: u16) ! Failure;
+    /// Runs the operations in order as one transfer, which no other client of
+    /// the bus comes between: a start before each and one stop at the end.
+    /// `data` holds the bytes of the writes one after another, and the
+    /// answer those of the reads. After a failure, the device may have taken
+    /// some of them.
+    @2 transfer(operations: vec<Operation, MAX_OPERATIONS>, data: bytes<MAX_DATA>) -> (data: bytes<MAX_DATA>) ! Failure;
+
+    lane { transfer }
+}

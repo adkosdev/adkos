@@ -238,6 +238,16 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of a disk's kind for the installer | `libs/protocols/src/install.rs::MAX_KIND` | Not tested yet |
 | Bytes of a device's text | `libs/protocols/src/device.rs::MAX_TEXT` | Not tested yet |
 | Protocols one device offers | `libs/protocols/src/device.rs::MAX_PROTOCOLS` | Not tested yet |
+| Parts of one I2C transfer | `libs/protocols/src/i2c.rs::MAX_OPERATIONS` | `libs/protocols/src/tests/buses.rs::the_operations_of_an_i2c_transfer_are_bounded` |
+| Bytes an I2C transfer writes, or reads | `libs/protocols/src/i2c.rs::MAX_DATA` | `libs/protocols/src/tests/buses.rs::the_data_of_an_i2c_transfer_is_bounded` |
+| Parts of one SPI transfer | `libs/protocols/src/spi.rs::MAX_OPERATIONS` | `libs/protocols/src/tests/buses.rs::the_operations_of_an_spi_transfer_are_bounded` |
+| Bytes an SPI transfer sends, or receives | `libs/protocols/src/spi.rs::MAX_DATA` | `libs/protocols/src/tests/buses.rs::the_data_of_an_spi_transfer_is_bounded` |
+| GPIO pins granted to one client | `libs/protocols/src/gpio.rs::MAX_PINS` | `libs/protocols/src/tests/buses.rs::the_pins_of_a_grant_are_bounded` |
+| Bytes of a GPIO pin's name | `libs/protocols/src/gpio.rs::MAX_NAME` | `libs/protocols/src/tests/buses.rs::the_name_of_a_pin_is_bounded` |
+| Bytes of USB control data or of a descriptor in one message | `libs/protocols/src/usb_device.rs::MAX_DATA` | `libs/protocols/src/tests/buses.rs::the_data_of_a_usb_control_request_is_bounded` |
+| Interfaces of a USB device granted to one client | `libs/protocols/src/usb_device.rs::MAX_INTERFACES` | `libs/protocols/src/tests/buses.rs::the_interfaces_granted_of_a_usb_device_are_bounded` |
+| Bytes of a USB transfer in a message | `libs/protocols/src/usb_endpoint.rs::MAX_DATA` | `libs/protocols/src/tests/buses.rs::the_data_of_a_usb_transfer_in_a_message_is_bounded` |
+| Service intervals in one isochronous USB transfer | `libs/protocols/src/usb_endpoint.rs::MAX_INTERVALS` | `libs/protocols/src/tests/buses.rs::the_intervals_of_an_isochronous_transfer_are_bounded` |
 
 ## Not limits
 

@@ -241,15 +241,7 @@ pub const LIST: u32 = 1;
 #[non_exhaustive]
 pub struct ListRequest;
 
-impl wire::Wire<'_> for ListRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(ListRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for ListRequest {
@@ -446,15 +438,7 @@ impl wire::arbitrary::Arbitrary<'_> for WatchRequest {
 #[non_exhaustive]
 pub struct WatchResponse;
 
-impl wire::Wire<'_> for WatchResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(WatchResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for WatchResponse {

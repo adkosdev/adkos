@@ -9,7 +9,7 @@ Rust and without a runtime of ours.
 `echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`,
 `block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format, and every protocol served today runs on it. The
-others (`device` and the unserved device classes) are defined in the IDL and
+others (`device`, the buses and the unserved device classes) are defined in the IDL and
 are served on it when their drivers come.
 
 ## Messages
@@ -210,7 +210,7 @@ A deprecated item, and the variant of `Request` or `Event` of a deprecated
 method, carries `#[deprecated]` with a note that names the level and the Rust
 item to use instead, so code built against it is warned; a server that still
 serves a deprecated method states it with `#[expect(deprecated)]`.
-Each module also gets generated tests: every type, value and message round-trips at the protocol's first and latest level, what an earlier level lacks is refused there, and every message decodes back by its ordinal. `libs/protocols/sample.adl` uses every feature and is compiled only for tests.
+Each module also gets generated tests: every type, value and message round-trips at the protocol's first and latest level, what an earlier level lacks is refused there, every message decodes back by its ordinal, `on_lane` takes the calls of `LANE` and no other, and the `contains` and `union` of flags hold. `libs/protocols/sample.adl` uses every feature and is compiled only for tests.
 
 With the `arbitrary` feature, which only the fuzzers enable, every type, request and event also implements `adkos_wire::arbitrary::Arbitrary`: it builds a value valid at a given level from fuzzer input, picking only the members, variants, methods and fields that level has. The `protocols` fuzzer round-trips every message built this way, and the `serve_*` fuzzers send runs of them to the code of the services in `libs/serve`.
 

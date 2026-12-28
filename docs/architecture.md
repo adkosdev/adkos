@@ -193,7 +193,8 @@ that has a driver. Every class is defined in the base before any driver
 serves it, so later drivers fit without redesign (roadmap item 6: `block`,
 `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`
 are defined in `idl/`; `network`, `wireless` and the display class are still
-to come).
+to come). So are the buses that a class driver reaches its device through:
+`usb_device` with its `usb_endpoint`, `i2c`, `spi` and `gpio`.
 
 Every driver is a user-space process in safe Rust with its own resource handles
 (its MMIO ranges, interrupts and DMA buffers only), guarded by the IOMMU, so a

@@ -19,3 +19,8 @@
 16 sensor
 17 compute
 18 install
+19 usb_endpoint
+20 usb_device
+21 i2c
+22 spi
+23 gpio

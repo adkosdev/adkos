@@ -82,15 +82,7 @@ pub const NOW: u32 = 1;
 #[non_exhaustive]
 pub struct NowRequest;
 
-impl wire::Wire<'_> for NowRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(NowRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for NowRequest {
@@ -195,15 +187,7 @@ impl wire::arbitrary::Arbitrary<'_> for SetRequest {
 #[non_exhaustive]
 pub struct SetResponse;
 
-impl wire::Wire<'_> for SetResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(SetResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for SetResponse {

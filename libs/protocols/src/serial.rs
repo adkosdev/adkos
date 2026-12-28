@@ -240,15 +240,7 @@ impl wire::arbitrary::Arbitrary<'_> for ConfigureRequest {
 #[non_exhaustive]
 pub struct ConfigureResponse;
 
-impl wire::Wire<'_> for ConfigureResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(ConfigureResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for ConfigureResponse {
@@ -427,15 +419,7 @@ pub const READABLE: u32 = 4;
 #[non_exhaustive]
 pub struct ReadableEvent;
 
-impl wire::Wire<'_> for ReadableEvent {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(ReadableEvent);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for ReadableEvent {
