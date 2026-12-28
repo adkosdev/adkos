@@ -239,24 +239,51 @@ fn rename<'a>(from: &'a str, to: &'a str) -> file::Request<'a> {
     )
 }
 
+/// What the shell is answered to `request`.
+fn asked<D: Device>(files: &mut Files<D>, request: file::Request<'_>) -> String {
+    let (mut data, mut listed) = ([0; file::MAX_DATA], Vec::new());
+    let lent = &mut Window::default();
+    let reply = crate::file::answer(files, lent, false, &request, &mut data, &mut listed);
+    std::format!("{reply:?}")
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "a volume takes many minutes under Miri")]
+fn a_new_name_is_only_taken_in_normalization_form_c() {
+    let mut disk = RamDisk::new(1024);
+    let files = &mut new_files(&mut disk);
+    let old = "/u\u{308}";
+    files.create(old, Kind::Directory, 0).unwrap();
+    for name in ["\u{e9}", "\u{d55c}", "\u{915}\u{301}\u{1f600}", "K"] {
+        let path = std::format!("{old}/{name}");
+        assert_eq!(asked(files, new(&path)), "Done", "{name:?}");
+        assert_eq!(asked(files, set(&path, b"1")), "Done", "{name:?}");
+    }
+    assert_eq!(asked(files, new("/x")), "Done");
+    for bad in [
+        "/e\u{301}",
+        "/e\u{301}/",
+        "/\u{1112}\u{1161}",
+        "/\u{212a}",
+        "/\u{958}",
+    ] {
+        for request in [new(bad), new_dir(bad), set(bad, b""), rename("/x", bad)] {
+            assert_eq!(asked(files, request), "Failed(BadName)", "{bad:?}");
+        }
+    }
+    let kept = "/d/u\u{308}/";
+    assert_eq!(asked(files, new_dir("/d")), "Done");
+    assert_eq!(asked(files, rename(old, kept)), "Done");
+    assert_eq!(asked(files, rename(kept, "/a\u{308}")), "Failed(BadName)");
+    assert_eq!(asked(files, rename(kept, "/\u{fc}")), "Done");
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "a volume takes many minutes under Miri")]
 fn no_new_name_starts_or_ends_with_white_space() {
     let mut disk = RamDisk::new(1024);
     let mut files = new_files(&mut disk);
-    let (mut data, mut listed) = ([0; file::MAX_DATA], Vec::new());
-    let mut ask = |request| {
-        let mut lent = Window::default();
-        let reply = crate::file::answer(
-            &mut files,
-            &mut lent,
-            false,
-            &request,
-            &mut data,
-            &mut listed,
-        );
-        std::format!("{reply:?}")
-    };
+    let mut ask = |request| asked(&mut files, request);
     assert_eq!(ask(new_dir("/docs")), "Done");
     assert_eq!(ask(new("/docs/x y")), "Done");
     for bad in ["/docs/ x", "/docs/x /", "/docs/\u{3000}x", "/docs/x\n", " "] {

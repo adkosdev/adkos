@@ -265,10 +265,12 @@ A block of the tree starts with 32 bytes:
   rule, so an earlier release never sees its volume as corrupt; a name
   outside it needs an `incompat` flag.
 - Spaces inside a name are allowed. When a name is created, the `files`
-  service also requires no space at the start or end and, once it is built
-  ([Known debt](../debt.md#known-debt)), Unicode normalization form C, so a
-  name typed composed or decomposed is stored as the same bytes; reading never
-  checks this.
+  service also requires no space at the start or end and Unicode normalization
+  form C, and refuses the name otherwise, so no two new names differ only in how
+  their accents are encoded. A name from before is still read, and kept when its
+  file is moved. `files` does not change the name itself: a program that listed
+  one name and was given another could replace a file it took for missing. A
+  program that takes names from a person brings them to form C.
 - Lookups compare bytes, and the directory hash is over the bytes. Finding a
   name whatever its case or form is left to the program that asks, such as a
   file picker.

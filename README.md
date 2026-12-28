@@ -278,4 +278,5 @@ under the SIL Open Font License 1.1
 ([FONT-LICENSE.txt](libs/console/FONT-LICENSE.txt)). The cryptographic crates
 compiled into the images keep their own licences: Apache-2.0 for `libcrux`,
 BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and `subtle`, and ISC for
-`rustls-webpki` and `untrusted`, in [LICENSES](LICENSES).
+`rustls-webpki` and `untrusted`, in [LICENSES](LICENSES). So do the Unicode
+tables of `unicode-normalization`, under Unicode-3.0.
