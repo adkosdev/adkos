@@ -475,7 +475,7 @@ fn a_directory_of_many_names_splits_and_gives_them_all_back() {
     files.read_block(&root, 0, &mut raw).unwrap();
     let key = files.name_key().unwrap();
     let hash = |name: &[u8]| crate::siphash::siphash(key, name);
-    let first = NameNode::decode(&raw, Reserved::Zero, hash).unwrap();
+    let first = NameNode::decode(&raw, directory::Naming::Clear, Reserved::Zero, hash).unwrap();
     assert!(matches!(first.content, Content::Inner(_)));
     let listed: BTreeSet<Vec<u8>> = files
         .list(ROOT, 0, usize::MAX)
