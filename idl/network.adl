@@ -1,0 +1,126 @@
+/// A network card, or a program that acts as one, such as a VPN, served to
+/// the network service of the base alone. Packets never travel here:
+/// `open` gives a queue of them (`network_queue`).
+///
+/// The base chooses the address the card uses, at random for each network,
+/// before the link comes up. The address of the maker tells one machine from
+/// another, so the driver neither uses it by itself nor tells it but here.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol network = 31 @since(0) {
+    /// Bytes of a hardware address.
+    const ADDRESS = 6;
+    /// Bytes of an IPv6 address.
+    const MAX_IP = 16;
+    /// Bytes of 32 hardware addresses.
+    const MAX_GROUPS = 192;
+    const MAX_KEY = 52;
+    const MAX_TABLE = 128;
+
+    /// What the card does for its client. A client that does not ask for it in
+    /// a packet, or a queue, gets none of it.
+    bits Offloads : u32 {
+        /// Fills in the checksum of a packet it sends.
+        checksum_sent = 0x1,
+        /// Tells whether the checksum of one it received is right.
+        checksum_received = 0x2,
+        /// Cuts a large packet in segments: TCP over IPv4, over IPv6, UDP.
+        segment_tcp4 = 0x4,
+        segment_tcp6 = 0x8,
+        segment_udp = 0x10,
+        /// Joins the segments of one flow it receives.
+        join = 0x20,
+        /// Puts the headers of a packet apart from its data.
+        split = 0x40,
+        /// Puts in and takes out the VLAN tag.
+        vlan = 0x80,
+        /// Tells when a packet left or came, by the clock of the card.
+        stamp = 0x100,
+        /// Holds a packet until a time of the clock of the card.
+        launch = 0x200,
+    }
+
+    struct Description {
+        /// The address its maker gave it, if it has one.
+        maker: bytes<ADDRESS>;
+        /// The largest packet it takes, without the Ethernet header.
+        most: u32;
+        offloads: Offloads;
+        /// How many queues of each kind may be open.
+        senders: u16;
+        receivers: u16;
+        /// The most packets in flight in one queue.
+        depth: u32;
+        /// Bytes of the key of `spread`, or 0 if it cannot, and how many
+        /// entries its table has, at most `MAX_TABLE`.
+        key: u8;
+        table: u8;
+        /// How many rules `steer` takes at once.
+        rules: u16;
+    }
+
+    struct Link {
+        up: bool;
+        /// Megabits a second, or 0 if not known.
+        speed: u32;
+        /// Whether the other side cannot send while this one does.
+        half: bool;
+        /// Whether traffic costs money or runs out, as far as it knows.
+        metered: bool;
+    }
+
+    enum Kind : u8 { send = 0, receive = 1 }
+
+    enum Protocol : u8 { tcp = 0, udp = 1 }
+
+    /// The packets of a flow. What is absent may be anything.
+    struct Flow {
+        protocol: Protocol;
+        /// Addresses of 4 bytes or 16, as they are on the wire, and empty for
+        /// any.
+        from: bytes<MAX_IP>;
+        to: bytes<MAX_IP>;
+        from_port: u16?;
+        to_port: u16?;
+    }
+
+    enum Failure : u32 {
+        /// A value out of range, a queue that is not there or an address that
+        /// is not of one card.
+        refused = 1,
+        unsupported = 2,
+        /// No room for another queue or rule.
+        full = 3,
+        failed = 4,
+    }
+
+    @1 describe() -> (description: Description);
+    @2 link() -> (link: Link);
+    /// Only the last change is sent to a client that is behind.
+    @3 event changed(link: Link);
+    /// Brings the link up with this address, or takes it down. Nothing is
+    /// sent or received while it is down. A new address needs it down first.
+    @4 up(address: bytes<ADDRESS>) -> () ! Failure;
+    @5 down() -> () ! Failure;
+    /// The addresses of groups, one after another, whose packets it receives,
+    /// besides its own and the broadcast one, or with `every` those of all
+    /// groups. It replaces the last.
+    @6 groups(groups: bytes<MAX_GROUPS>, every: bool) -> () ! Failure;
+    /// Whether it receives the packets for others too, as a bridge needs.
+    @7 all(on: bool) -> () ! Failure;
+    /// Opens a queue, which speaks `network_queue`, for at most `depth`
+    /// packets in flight. Queues of a kind are numbered from 0 in the order
+    /// they were opened, and one that closes leaves its number free. The first
+    /// to receive gets every packet until `spread` or `steer`.
+    @8 open(kind: Kind, depth: u32) -> (queue: handle<channel>, number: u16) ! Failure;
+    /// Spreads flows over the queues that receive, by the Toeplitz hash of
+    /// their addresses and ports with a key the base keeps secret, so nobody
+    /// outside can aim at one queue. The last bits of the hash pick an entry
+    /// of the table, which is the number of a queue.
+    @9 spread(key: bytes<MAX_KEY>, table: bytes<MAX_TABLE>) -> () ! Failure;
+    /// Sends a flow to a queue, whatever `spread` says, and gives the number
+    /// of the rule. If several match, the one with more present wins, and of
+    /// those the first.
+    @10 steer(flow: Flow, queue: u16) -> (rule: u32) ! Failure;
+    @11 forget(rule: u32) -> () ! Failure;
+}

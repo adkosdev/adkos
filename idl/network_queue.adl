@@ -1,0 +1,104 @@
+/// One queue of packets of a card, as `network` opens it, to send or to
+/// receive. A packet is an Ethernet frame without its checksum, in memory the
+/// client lent. Every call but the first two is meant for the lane, where many
+/// fit before one wake-up.
+///
+/// What another machine sent is not to be trusted, and neither is the driver:
+/// a client checks each region, place and length it is told against what it
+/// gave, and copies the headers before it reads them.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol network_queue = 32 @since(0) {
+    const MAX_PIECES = 4;
+    const MAX_PACKETS = 64;
+
+    /// Bytes in a row in a region.
+    struct Piece {
+        region: u32;
+        length: u32;
+        offset: u64;
+    }
+
+    /// How a large packet is cut, or was joined. The numbers are those of
+    /// virtio, so that a card for a virtual machine passes them on.
+    enum Segments : u8 { none = 0, tcp4 = 1, udp = 3, tcp6 = 4, udp_large = 5 }
+
+    /// Work left to the card, with the fields of virtio's header.
+    struct Offload {
+        /// The card sums from `start` to the end and puts the result `offset`
+        /// bytes after it, where the sum of the pseudo header is already.
+        checksum: bool;
+        start: u16;
+        offset: u16;
+        segments: Segments;
+        /// Bytes of all headers, repeated in each segment, and of data in
+        /// each but the last.
+        headers: u16;
+        size: u16;
+    }
+
+    enum Checksum : u8 {
+        /// The card did not look.
+        unknown = 0,
+        right = 1,
+        wrong = 2,
+        /// It came from this same machine and was never on a wire: `start` and
+        /// `offset` of the offload say where it would go.
+        partial = 3,
+    }
+
+    struct Received {
+        /// The number `post` gave the memory.
+        posted: u32;
+        /// Bytes of headers at the start of that memory, if they were put
+        /// apart, and of what follows, which is then after the room for them.
+        headers: u16;
+        length: u32;
+        /// Whether the packet goes on in the next one of the list.
+        more: bool;
+        checksum: Checksum;
+        offload: Offload?;
+        /// The hash that `spread` works with.
+        hash: u32?;
+        vlan: u16?;
+        /// When it came, in the nanoseconds of the clock of the card.
+        at: u64?;
+    }
+
+    enum Failure : u32 {
+        /// Memory not lent or past its end, an offload the card does not have,
+        /// or a call for the other kind of queue.
+        refused = 1,
+        /// Too much is in flight.
+        full = 2,
+        /// The link went down, or the queue was reset.
+        dropped = 3,
+        /// The time of `launch` had passed.
+        late = 4,
+    }
+
+    /// Lends memory for packets, which is named by the number returned.
+    @1 lend(memory: handle<memory>) -> (region: u32) ! Failure;
+    /// Ends a loan, once the card can no longer reach the region. Refused
+    /// while a packet is in it.
+    @2 take_back(region: u32) -> () ! Failure;
+    /// Sends a packet, and is answered once the card is done with its memory,
+    /// with the time it left if `stamp` asks for it. The packets of a queue
+    /// leave in order. `launch` holds one until a time of the clock of the
+    /// card.
+    @3 send(pieces: vec<Piece, MAX_PIECES>, offload: Offload?, vlan: u16?, stamp: bool, launch: u64?) -> (at: u64?) ! Failure;
+    /// Gives memory for `count` packets, or parts of one, of `piece.length`
+    /// bytes each, in a row from `piece.offset`. They are numbered from
+    /// `posted` up, and no other memory in the queue has those numbers. The
+    /// first `headers` bytes of each are for headers, if the card puts them
+    /// apart.
+    @4 post(posted: u32, count: u16, piece: Piece, headers: u16) -> () ! Failure;
+    /// Waits for packets, at most `most` and `MAX_PACKETS`, and is answered
+    /// with what came once there are that many, or `wait` microseconds after
+    /// the first came. Memory is used in the order it was given, and is the
+    /// client's again once told here. `dropped` counts the packets lost since
+    /// the last answer because no memory was left. One at a time.
+    @5 receive(most: u16, wait: u32) -> (packets: vec<Received, MAX_PACKETS>, dropped: u32) ! Failure;
+
+    lane { take_back, send, post, receive }
+}

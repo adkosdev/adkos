@@ -31,3 +31,6 @@
 28 firmware
 29 input_device
 30 audio_stream
+31 network
+32 network_queue
+33 wireless
