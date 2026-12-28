@@ -2897,12 +2897,15 @@ const KERNEL_STOPPED_FOR_MEMORY: &str = "adkos: stopped: not enough memory: ";
 /// its share of the memory ran out as it began.
 const USERS_UNREACHABLE: &str =
     "adkos: process 9 says error: the users service could not be reached";
-/// What `users` says when `files` found no disk to serve, as when the
-/// driver of the volume's disk ran out of memory.
+/// What `users` says when `files` serves no volume, as when it or the driver
+/// of the volume's disk ran out of memory.
 const USERS_WITHOUT_STORAGE: &str = "says users unavailable reason=no storage";
 /// How the driver of the volume's disk, without the memory it needs, says
 /// why it ends.
 const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
+/// What the kernel says when `files` asks for more than its share of the
+/// memory: without it `files` ends as it begins, before it serves the volume.
+const FILES_OUT_OF_MEMORY: &str = "adkos: audit process 14 exceeded its memory budget";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
@@ -2988,8 +2991,8 @@ const LOW_MEMORY_OUTCOMES: &[&str] = &[
 /// Boots a machine with less memory than the system is built for. Either the loader stops with an error of its own, or, where
 /// [`may_fall_short`], the kernel stops and says which service the memory
 /// left cannot start, or the shell says `users` cannot be reached and the
-/// disk stays closed, or the disk's driver says it had no memory and
-/// `users` that it has no storage, or the shell asks for the disk's password: then,
+/// disk stays closed, or the disk's driver or `files` had no memory and
+/// `users` says that it has no storage, or the shell asks for the disk's password: then,
 /// typed right up to [`LOW_MEMORY_ATTEMPTS`] times, it either opens the
 /// disk and the shell answers a command, or `users` says each time that it
 /// had no memory, which counts as no attempt, and the shell says the disk
@@ -3050,16 +3053,18 @@ fn stays_closed(session: &mut Session, short_allowed: bool) -> Result {
 }
 
 /// After `users` said it has no storage, which only a machine short of
-/// memory may: the disk's driver said it had no memory, the shell still
-/// starts, and nothing panics or faults.
+/// memory may: the disk's driver said it had no memory or `files` went past
+/// its share, the shell still starts, and nothing panics or faults.
 fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     let cause = session
         .saw(DISK_DRIVER_OUT_OF_MEMORY)
-        .ok_or("users has no storage, and the disk's driver did not say it ran out of memory")?;
+        .or_else(|| session.saw(FILES_OUT_OF_MEMORY))
+        .ok_or("users has no storage, and neither the disk's driver nor files lacked memory")?;
     if !short_allowed {
-        return Err(
-            format!("the disk's driver lacked memory on a machine with enough: {cause:?}").into(),
-        );
+        return Err(format!(
+            "the volume was not served on a machine with enough memory: {cause:?}"
+        )
+        .into());
     }
     session.sees(&format!("{SHELL_SAYS}shell ready"))?;
     session.settle()?;
