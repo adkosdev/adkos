@@ -43,6 +43,7 @@ to a disk time out.
 | `nightly` | every night at 03:17 UTC                 | the stages of `cargo xtask nightly` over six runners | ~1 h 30 min, set by the longest part |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
+| `settings` | every day at 03:37 UTC, and on a pull request that changes what it expects | `.github/scripts/settings.mjs`: fails when a setting of the repository on GitHub is not the one its files rely on | seconds |
 | `weekly-count` | every Monday at 05:23 UTC | `.github/scripts/weekly-count.mjs` over the last seven days of `ci-full` in the merge queue and on the schedule | a few minutes |
 
 `ci-fast` and `ci-full` are the required checks for merging into `main`.
@@ -269,6 +270,14 @@ request could run its own code on that machine.
   more for each failed run, about 450 requests in a week of 375 runs, of the
   1000 an hour that the workflows of the repository share; the API lists at
   most 1000 runs for each of the two events.
+- `settings` reads what a file of the repository cannot carry and GitHub keeps:
+  the property that points code scanning at `.github/codeql/config.yml`, the
+  rules of `main`, private vulnerability reporting and discussions. It fails
+  with each one that is missing, changed or not readable, and says why it is
+  needed. A setting something in the repository comes to rely on is added to
+  `.github/scripts/settings.mjs`. The token of a workflow cannot read who may
+  bypass the rules of `main` nor the setup of code scanning itself, so neither
+  is checked.
 - `contribution-gate` may comment on and close pull
   requests. Every 15 minutes it runs from `main` over the open pull
   requests, reads them only through the API and never checks out their code.
