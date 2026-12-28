@@ -10,9 +10,9 @@ use alloc::vec::Vec;
 use adkos_bytes::be;
 
 use super::{
-    Command, Hash, IndexWrite, MALFORMED, NO_DA, NV_READ_PUBLIC, OWNER, OWNER_READ, POLICY_WRITE,
-    RELEASE_HASH, Session, body, define_space, name, nv_bytes, nv_policy, nv_read, policy_nv,
-    secret_policy, undefine_space, written, written_name,
+    Command, Hash, IndexWrite, NO_DA, NV_READ_PUBLIC, OWNER, OWNER_READ, POLICY_WRITE,
+    RELEASE_HASH, Session, define_space, done, index_missing, name, nv_bytes, nv_policy, nv_read,
+    policy_nv, secret_policy, undefine_space, written_name,
 };
 
 /// Where an index may be: the next one is defined at the handle that the
@@ -63,15 +63,6 @@ impl Index<'_> {
         define_space(&self.public())
     }
 
-    /// Checks, from an answer to [`read_public`], that the TPM holds this
-    /// index at its handle, written before. One that never was counts as
-    /// missing: someone else deleted the index and defined it again, or a
-    /// power loss came before its first write.
-    pub fn is_held(&self, response: &[u8]) -> Result<bool, u32> {
-        let public = body(response)?.sized().ok_or(MALFORMED)?;
-        Ok(public == written(self.public()))
-    }
-
     /// The first write of the index just defined, with every bit clear.
     #[must_use]
     pub fn begin(&self) -> IndexWrite {
@@ -107,21 +98,59 @@ impl Index<'_> {
         )
     }
 
-    /// Requires in the policy session `session` that `bit` is clear; `None`
-    /// for a bit past [`BITS`].
-    #[must_use]
-    pub fn policy_clear(&self, session: u32, bit: u8) -> Option<Vec<u8>> {
-        let operand = mask(bit)?.to_be_bytes();
-        Some(policy_nv(session, self.handle, &operand, BIT_CLEAR))
-    }
-
-    /// `digest` extended with [`Self::policy_clear`] on the written index.
+    /// `digest` extended with [`policy_clear`] for `bit` of the written
+    /// index; `None` for a bit past [`BITS`].
     #[must_use]
     pub fn clear_policy(&self, hash: Hash, digest: &[u8], bit: u8) -> Option<Vec<u8>> {
         let operand = mask(bit)?.to_be_bytes();
         let name = self.name();
         Some(nv_policy(hash, digest, &name, &operand, BIT_CLEAR))
     }
+}
+
+/// The bit that a seal needs clear, by the handle of its index. The seal's
+/// policy names the whole index, so another one at that handle opens
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bit {
+    pub handle: u32,
+    pub number: u8,
+}
+
+/// The handle an index goes to after the one at `handle`, which is still
+/// needed until the volume that names the new index is on the disk.
+#[must_use]
+pub const fn next_handle(handle: u32) -> u32 {
+    let [first, second] = HANDLES;
+    if handle == first { second } else { first }
+}
+
+/// Requires in the policy session `session` that `bit` is clear; `None` for
+/// a bit past [`BITS`].
+#[must_use]
+pub fn policy_clear(session: u32, bit: Bit) -> Option<Vec<u8>> {
+    let operand = mask(bit.number)?.to_be_bytes();
+    Some(policy_nv(session, bit.handle, &operand, BIT_CLEAR))
+}
+
+/// Whether an answer to [`read_public`] shows an index at the handle, rather
+/// than none (`TPM_RC_HANDLE`).
+pub fn is_taken(response: &[u8]) -> Result<bool, u32> {
+    match done(response) {
+        Ok(()) => Ok(true),
+        Err(0x18b) => Ok(false),
+        Err(code) => Err(code),
+    }
+}
+
+/// Whether `code` answers [`policy_clear`] for a bit that is set
+/// (`TPM_RC_POLICY`), an index that is gone or was never written, or another
+/// one at its handle: one the owner hierarchy cannot read
+/// (`TPM_RC_NV_AUTHORIZATION`), one whose reads are locked
+/// (`TPM_RC_NV_LOCKED`) or one too short (`TPM_RC_SIZE` on the operand).
+#[must_use]
+pub fn is_revoked(code: u32) -> bool {
+    matches!(code, 0x126 | 0x148 | 0x149 | 0x1d5) || index_missing(code)
 }
 
 fn mask(bit: u8) -> Option<u64> {
