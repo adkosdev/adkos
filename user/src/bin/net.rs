@@ -651,7 +651,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             Err(Failure::Refused)
         }
         Request::Network(_) => Err(Failure::Refused),
-        Request::Server(asked) if owner == SHELL => Ok(set_server(clients, net.resolver, &asked)),
+        Request::Server(asked) if owner == SHELL => Ok(set_server(clients, net.resolver, asked)),
         request if patience(&request) > 0 => {
             match Deferred::new(header, body, carried, patience(&request)) {
                 Some(wait) => {
@@ -661,10 +661,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
                 None => Err(Failure::Refused),
             }
         }
-        request => {
-            let asker = (owner, &mut clients[index].names);
-            net.answer(asker, &request, &mut data)
-        }
+        request => net.answer((owner, &mut clients[index].names), &request, &mut data),
     };
     respond(
         &clients[index],
@@ -680,7 +677,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
 fn set_server(
     clients: &mut [Client],
     resolver: &mut Resolver,
-    asked: &socket::ServerRequest,
+    asked: socket::ServerRequest,
 ) -> Outcome<'static> {
     let (address, port) = (asked.address.to_le_bytes(), asked.port);
     resolver.server = (port != 0).then_some((address, port));
