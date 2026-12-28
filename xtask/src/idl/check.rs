@@ -14,9 +14,11 @@ const MAX_FLAGS: usize = 32;
 
 /// The longest list a generated Kani proof decodes.
 pub const PROOF_LIST: u64 = 4;
+/// The most bytes of each item of such a list.
+pub const PROOF_ITEM: u64 = 8;
 
 /// What a declared type is, as the generator needs to know.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
     /// Holds text or bytes borrowed from the message, so it takes `'a`.
     pub borrows: bool,
@@ -24,9 +26,38 @@ pub struct Shape {
     pub max: u64,
     /// The most handles it holds.
     pub handles: u64,
-    /// Too large for a Kani proof: holds text, whose UTF-8 check alone
-    /// exhausts CBMC, or a list of more than [`PROOF_LIST`] items.
-    pub heavy: bool,
+    /// What makes a Kani proof of it large.
+    pub proof: ProofSize,
+}
+
+/// What makes the Kani proof of a value large.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ProofSize {
+    /// Holds text, whose UTF-8 check alone exhausts CBMC, or a list of more
+    /// than [`PROOF_LIST`] items or of items past [`PROOF_ITEM`] bytes.
+    large: bool,
+    /// Holds a list.
+    list: bool,
+    /// Holds an optional value, other than one that only wraps a list.
+    optional: bool,
+}
+
+impl ProofSize {
+    /// Too large for CBMC. A list beside an optional value is: the length of
+    /// one and the presence of the other each move what follows, and together
+    /// they take more memory than a runner has. A union counts as if it held
+    /// all its variants at once.
+    pub const fn too_large(self) -> bool {
+        self.large || self.list && self.optional
+    }
+
+    const fn with(self, other: Self) -> Self {
+        Self {
+            large: self.large || other.large,
+            list: self.list || other.list,
+            optional: self.optional || other.optional,
+        }
+    }
 }
 
 /// Constants and declared types of one protocol, in declaration order.
@@ -50,22 +81,22 @@ impl Context {
     pub fn shape(&self, ty: &Type) -> Shape {
         match ty {
             Type::Scalar(scalar) => Shape {
-                borrows: false,
                 max: scalar.size(),
-                handles: 0,
-                heavy: false,
+                ..Shape::default()
             },
             Type::Handle(_) => Shape {
-                borrows: false,
                 max: 4,
                 handles: 1,
-                heavy: false,
+                ..Shape::default()
             },
             Type::Text(size) | Type::Bytes(size) => Shape {
                 borrows: true,
                 max: self.size(size).saturating_add(4),
-                handles: 0,
-                heavy: matches!(ty, Type::Text(_)),
+                proof: ProofSize {
+                    large: matches!(ty, Type::Text(_)),
+                    ..ProofSize::default()
+                },
+                ..Shape::default()
             },
             Type::List(item, size) => {
                 let item = self.shape(item);
@@ -73,43 +104,38 @@ impl Context {
                     borrows: item.borrows,
                     max: item.max.saturating_mul(self.size(size)).saturating_add(4),
                     handles: item.handles.saturating_mul(self.size(size)),
-                    heavy: item.heavy || self.size(size) > PROOF_LIST,
+                    proof: item.proof.with(ProofSize {
+                        large: self.size(size) > PROOF_LIST || item.max > PROOF_ITEM,
+                        list: true,
+                        optional: false,
+                    }),
                 }
             }
             Type::Optional(inner) => {
                 let inner = self.shape(inner);
                 Shape {
                     max: inner.max.saturating_add(1),
+                    proof: ProofSize {
+                        optional: inner.proof.optional || !inner.proof.list,
+                        ..inner.proof
+                    },
                     ..inner
                 }
             }
-            Type::Named(name) => self.types.get(name).copied().unwrap_or(Shape {
-                borrows: false,
-                max: 0,
-                handles: 0,
-                heavy: false,
-            }),
+            Type::Named(name) => self.types.get(name).copied().unwrap_or_default(),
         }
     }
 
     pub fn fields(&self, fields: &[Field]) -> Shape {
-        fields.iter().fold(
+        fields.iter().fold(Shape::default(), |shape, field| {
+            let field = self.shape(&field.ty);
             Shape {
-                borrows: false,
-                max: 0,
-                handles: 0,
-                heavy: false,
-            },
-            |shape, field| {
-                let field = self.shape(&field.ty);
-                Shape {
-                    borrows: shape.borrows || field.borrows,
-                    max: shape.max.saturating_add(field.max),
-                    handles: shape.handles.saturating_add(field.handles),
-                    heavy: shape.heavy || field.heavy,
-                }
-            },
-        )
+                borrows: shape.borrows || field.borrows,
+                max: shape.max.saturating_add(field.max),
+                handles: shape.handles.saturating_add(field.handles),
+                proof: shape.proof.with(field.proof),
+            }
+        })
     }
 }
 
@@ -268,10 +294,8 @@ pub fn check(protocol: &Protocol, testing: bool, protocols: &[&str]) -> Result<C
                 context.types.insert(
                     n.clone(),
                     Shape {
-                        borrows: false,
                         max: base.size(),
-                        handles: 0,
-                        heavy: false,
+                        ..Shape::default()
                     },
                 );
             }
@@ -387,7 +411,7 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
 }
 
 /// The kinds of handle that are not a protocol.
-const KINDS: &[&str] = &["memory", "channel"];
+const KINDS: &[&str] = &["memory", "channel", "timeline"];
 
 /// Names every generated module already declares.
 const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "Endpoint"];
@@ -520,7 +544,7 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
         Type::Handle(Some(target)) => Err(Error::at(
             at,
             format!(
-                "handle<{target}> must name `memory`, `channel` or a protocol generated with this one"
+                "handle<{target}> must name `memory`, `channel`, `timeline` or a protocol generated with this one"
             ),
         )),
         Type::Text(max) | Type::Bytes(max) => size(max),
@@ -714,12 +738,7 @@ fn union(
     undeprecated_default(n, variants[0].deprecated.as_ref())?;
     let mut seen = BTreeSet::new();
     let mut tags = BTreeSet::new();
-    let mut shape = Shape {
-        borrows: false,
-        max: 0,
-        handles: 0,
-        heavy: false,
-    };
+    let mut shape = Shape::default();
     for variant in variants {
         name(
             variant.at,
@@ -748,7 +767,7 @@ fn union(
         }
         let inner = context.shape(&variant.ty);
         shape.borrows |= inner.borrows;
-        shape.heavy |= inner.heavy;
+        shape.proof = shape.proof.with(inner.proof);
         shape.max = shape.max.max(inner.max);
         shape.handles = shape.handles.max(inner.handles);
     }

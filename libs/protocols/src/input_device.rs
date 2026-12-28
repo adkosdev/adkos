@@ -8,6 +8,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -80,17 +83,6 @@ impl wire::Wire<'_> for Kinds {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Kinds {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self(
-            <u16 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
-                & Self::ALL.0
-                & !Self::later(level).0,
-        )
-    }
-}
-
 /// What touches or comes near a surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -137,18 +129,6 @@ impl wire::Wire<'_> for Tool {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Tool {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Finger,
-            2 => Self::Pen,
-            3 => Self::Eraser,
-            _ => Self::None,
-        }
     }
 }
 
@@ -254,36 +234,6 @@ impl wire::Wire<'_> for Axis {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Axis {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true,
-        ]) {
-            1 => Self::MoveY,
-            2 => Self::Wheel,
-            3 => Self::WheelAcross,
-            4 => Self::LeftX,
-            5 => Self::LeftY,
-            6 => Self::RightX,
-            7 => Self::RightY,
-            8 => Self::LeftTrigger,
-            9 => Self::RightTrigger,
-            10 => Self::X,
-            11 => Self::Y,
-            12 => Self::Pressure,
-            13 => Self::Distance,
-            14 => Self::TiltX,
-            15 => Self::TiltY,
-            16 => Self::Turn,
-            17 => Self::Length,
-            18 => Self::Width,
-            _ => Self::MoveX,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Range {
@@ -355,19 +305,6 @@ impl wire::Wire<'_> for Range {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Range {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            axis: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            tool: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            minimum: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            maximum: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            metre: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Light {
@@ -424,21 +361,6 @@ impl wire::Wire<'_> for Light {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Light {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true]) {
-            1 => Self::CapsLock,
-            2 => Self::ScrollLock,
-            3 => Self::Muted,
-            4 => Self::Player,
-            5 => Self::Keys,
-            6 => Self::Color,
-            _ => Self::NumLock,
-        }
     }
 }
 
@@ -523,20 +445,6 @@ impl<'a> wire::Wire<'a> for Description<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Description<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            kinds: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            axes: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            lights: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            contacts: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            rumbles: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum What {
@@ -593,18 +501,6 @@ impl wire::Wire<'_> for What {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for What {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Axis,
-            2 => Self::Contact,
-            3 => Self::End,
-            _ => Self::Key,
-        }
     }
 }
 
@@ -679,19 +575,6 @@ impl wire::Wire<'_> for Change {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Change {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            at: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            what: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            contact: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            value: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -735,17 +618,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Unsupported,
-            2 => Self::Failed,
-            _ => Self::Refused,
-        }
-    }
-}
-
 pub const DESCRIBE: u32 = 1;
 
 /// The request of [`DESCRIBE`].
@@ -754,13 +626,6 @@ pub const DESCRIBE: u32 = 1;
 pub struct DescribeRequest;
 
 wire::empty!(DescribeRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DescribeRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`DESCRIBE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -791,15 +656,6 @@ impl<'a> wire::Wire<'a> for DescribeResponse<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for DescribeResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            description: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Changes wait to be taken. It is sent once until the next `take`, so a
 /// mouse that reports thousands of times a second does not wake the base
 /// as often, and again if that one left some.
@@ -811,13 +667,6 @@ pub const READY: u32 = 2;
 pub struct ReadyEvent;
 
 wire::empty!(ReadyEvent);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadyEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The oldest changes that wait since the channel was opened, without waiting for more, and whether
 /// others do. With `lost`, some before these were dropped because nobody
@@ -831,13 +680,6 @@ pub const TAKE: u32 = 3;
 pub struct TakeRequest;
 
 wire::empty!(TakeRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for TakeRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`TAKE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -888,17 +730,6 @@ impl wire::Wire<'_> for TakeResponse {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for TakeResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            changes: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            more: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            lost: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The keys and buttons that are down after the last change taken, by
 /// their `code`. The contacts, and the place of every stick and trigger,
 /// are told by new changes, as if all had just come. Asked after `lost`,
@@ -911,13 +742,6 @@ pub const HELD: u32 = 4;
 pub struct HeldRequest;
 
 wire::empty!(HeldRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for HeldRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`HELD`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -945,15 +769,6 @@ impl wire::Wire<'_> for HeldResponse {
         Ok(Self {
             codes: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for HeldResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            codes: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1001,29 +816,12 @@ impl wire::Wire<'_> for LightRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LightRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            light: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            value: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`LIGHT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct LightResponse;
 
 wire::empty!(LightResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LightResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Rumbles a controller for so long, at most 5000, with its slow and its
 /// fast motor from 0 to 65535. It replaces what was going on, and ends
@@ -1081,30 +879,12 @@ impl wire::Wire<'_> for RumbleRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RumbleRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            slow: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            fast: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            milliseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`RUMBLE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RumbleResponse;
 
 wire::empty!(RumbleResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RumbleResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1170,19 +950,6 @@ impl Request {
             Self::Held(body) => wire::message(header, body, level, bytes, handles),
             Self::Light(body) => wire::message(header, body, level, bytes, handles),
             Self::Rumble(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Take(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Held(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Light(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Rumble(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Describe(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -1268,13 +1035,6 @@ impl Event {
         match self {
             Self::Ready(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Ready(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

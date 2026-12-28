@@ -4,17 +4,24 @@
 //! Attack: none, declares modules and re-exports, with no logic
 #![no_std]
 #![forbid(unsafe_code)]
+#![allow(
+    clippy::large_enum_variant,
+    reason = "messages are kept inline, so nothing allocates"
+)]
 
 pub mod account;
 pub mod audio;
 pub mod audio_stream;
 pub mod block;
+pub mod block_queue;
 pub mod clock;
 pub mod compute;
 pub mod device;
 pub mod device_firmware;
 pub mod device_health;
 pub mod device_power;
+pub mod display;
+pub mod display_frames;
 pub mod echo;
 pub mod file;
 pub mod firmware;
@@ -27,6 +34,8 @@ pub mod input;
 pub mod input_device;
 pub mod install;
 pub mod lane;
+pub mod network;
+pub mod network_queue;
 pub mod power_source;
 pub mod process;
 #[cfg(test)]
@@ -40,6 +49,7 @@ pub mod spi;
 pub mod usb_device;
 pub mod usb_endpoint;
 pub mod volume;
+pub mod wireless;
 
 #[cfg(test)]
 mod tests;

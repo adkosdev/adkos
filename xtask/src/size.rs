@@ -53,7 +53,7 @@ const UNSAFE: Budget = Budget {
 
 /// Code lines any source file may hold: past it a file is hard to read and
 /// to test, and is split into modules with their own tests.
-const FILE_LINES: usize = 1_500;
+pub(crate) const FILE_LINES: usize = 1_500;
 
 /// Fails on a file past its line limit, then prints the kernel's and the
 /// programs' code lines and the `unsafe` sites; with `since`, fails when one

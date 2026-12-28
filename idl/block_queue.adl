@@ -1,0 +1,118 @@
+/// One queue of requests to a disk, whatever its kind, which its driver
+/// serves to the file service and the installer. Each channel opened is a
+/// queue of its own, so each CPU can have one. `block` is the simpler protocol
+/// that the drivers serve today, with no queue.
+///
+/// Requests in flight are done in any order and can mix, also two for the
+/// same sectors: a client waits for one before it asks what must come after.
+/// A client that opened a lane sends every call the lane takes there and none
+/// on the channel. No request of a closed queue is done after one asked on a
+/// queue opened later. A client does not trust the driver: it checks the
+/// description and every answer.
+///
+/// The disk may reach the memory of a request until it is answered. The client
+/// does not change that of a write meanwhile, or the disk may keep any mix of
+/// what it held.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol block_queue = 34 @since(0) {
+    /// The longest model name and serial number a disk reports.
+    const MAX_MODEL = 40;
+    const MAX_SERIAL = 20;
+
+    struct Description {
+        /// Bytes of a sector, a power of two from 512 up, and how many there
+        /// are. All of them in bytes fit in 64 bits.
+        sector: u32;
+        sectors: u64;
+        /// Bytes the disk writes best at once, in a row from a multiple of
+        /// them.
+        best: u32;
+        /// One write of at most this many bytes, that does not cross a
+        /// multiple of them, is all there or not at all after the power is
+        /// cut. 0 if the disk does not tell.
+        whole: u32;
+        /// The most bytes of one read or write, the most sectors of one
+        /// `discard`, and those of one `zero`; 0 for one it does not do.
+        most: u32;
+        most_discarded: u64;
+        most_zeroed: u64;
+        /// Of this queue: how many requests may be in flight, how many regions
+        /// lent, and their bytes in all. What goes past is refused.
+        in_flight: u16;
+        regions: u16;
+        lent: u64;
+        /// Whether a write answered can still be lost with the power, until
+        /// `flush`. True if the disk does not tell.
+        cached: bool;
+        read_only: bool;
+        /// A discard helps only for whole groups of this many sectors, from a
+        /// multiple of them; the rest of it may do nothing. At least 1.
+        discards: u32;
+        /// How many copies it keeps of each sector, that `read` can choose
+        /// from; 1 for a single disk.
+        copies: u8;
+        /// How many `stream` values it tells apart, or 0.
+        streams: u16;
+    }
+
+    enum Failure : u32 {
+        /// Sectors out of range, a count of 0 or past the most, an offset that
+        /// is not a multiple of a sector, memory not lent, or a value or an
+        /// amount that the description does not allow.
+        refused = 1,
+        /// The disk did not do it, or only a part. It is over: no more of it
+        /// is done later.
+        failed = 2,
+        /// The disk lost what was there. Writing the sectors again may mend
+        /// them.
+        unreadable = 3,
+        read_only = 4,
+        /// The disk has no more room, although it has the sectors.
+        full = 5,
+    }
+
+    @1 describe() -> (description: Description);
+    /// The disk has more sectors, or `read_only` changed. It is sent once until
+    /// the next `describe`. For any other change the driver closes every queue.
+    @2 event changed();
+    /// The model name and serial number, so that a person can tell which disk
+    /// it is: ASCII, empty if the disk has none.
+    @3 identity() -> (model: bytes<MAX_MODEL>, serial: bytes<MAX_SERIAL>) ! Failure;
+    /// Lends memory for requests, which is named by the number returned.
+    /// Refused for memory the client holds for a limited time. One held only
+    /// to read serves only for writes. The loan ends when `take_back` is
+    /// answered or, once the queue is closed, when the disk can no longer reach
+    /// the memory.
+    @4 lend(memory: handle<memory>) -> (region: u32) ! Failure;
+    /// Refused while a request uses the region.
+    @5 take_back(region: u32) -> () ! Failure;
+    /// Reads `count` sectors from `sector` to `offset` of a region, from the
+    /// copy `copy`, from 0, or from whichever is best if absent. Copies can
+    /// differ after a write that failed or was never answered, until the
+    /// sectors are written again. A client that finds one wrong asks for
+    /// another and writes the right one again.
+    @6 read(region: u32, offset: u64, sector: u64, count: u32, copy: u8?) -> () ! Failure;
+    /// Writes `count` sectors at `sector` from `offset` of a region, in every
+    /// copy that still works. With `durable`, it is answered once it can no
+    /// longer be lost, as after a `flush` for these sectors alone. Writes with
+    /// the same `stream`, from 1, are likely to be discarded together, so the
+    /// disk may keep them together; 0 says nothing.
+    @7 write(region: u32, offset: u64, sector: u64, count: u32, durable: bool, stream: u16) -> () ! Failure;
+    /// Answered once no write, `zero` or `discard` answered before it was
+    /// asked, on any queue, can be lost. If one fails, any of those since the
+    /// last that went well may be lost, and the next `flush` of every other
+    /// queue fails too, as does that of every queue once the disk may have lost
+    /// some in a reset. A later one that goes well says nothing of them: the
+    /// client writes them again or stops. A queue that the driver closes counts
+    /// as a `flush` that failed.
+    @8 flush() -> () ! Failure;
+    /// Says that the sectors hold nothing of use. Until they are written
+    /// again, reading them gives anything, even different each time.
+    @9 discard(sector: u64, count: u64) -> () ! Failure;
+    /// Has the sectors read as zeros, without sending them. It can be lost like
+    /// a write.
+    @10 zero(sector: u64, count: u64) -> () ! Failure;
+
+    lane { take_back, read, write, flush, discard, zero }
+}

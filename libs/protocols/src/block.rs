@@ -12,6 +12,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -84,18 +87,6 @@ impl wire::Wire<'_> for Bus {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Bus {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::Nvme,
-            2 => Self::Sata,
-            3 => Self::Usb,
-            _ => Self::Virtio,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -140,16 +131,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Failed,
-            _ => Self::Refused,
-        }
-    }
-}
-
 /// Lends one page, shared with the driver, that `read` fills and `write`
 /// takes from its start instead of `data`; sent at most once.
 ///
@@ -185,28 +166,12 @@ impl wire::Wire<'_> for BufferRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for BufferRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`BUFFER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct BufferResponse;
 
 wire::empty!(BufferResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for BufferResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// How many sectors the disk holds.
 ///
@@ -219,13 +184,6 @@ pub const SIZE: u32 = 1;
 pub struct SizeRequest;
 
 wire::empty!(SizeRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SizeRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`SIZE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -253,15 +211,6 @@ impl wire::Wire<'_> for SizeResponse {
         Ok(Self {
             sectors: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SizeResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sectors: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -310,16 +259,6 @@ impl wire::Wire<'_> for ReadRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            sector: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -346,15 +285,6 @@ impl<'a> wire::Wire<'a> for ReadResponse<'a> {
         Ok(Self {
             data: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ReadResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -413,30 +343,12 @@ impl<'a> wire::Wire<'a> for WriteRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            sector: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct WriteResponse;
 
 wire::empty!(WriteResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Returns once every write answered before this call is on stable
 /// storage, past any volatile write cache of the disk.
@@ -451,26 +363,12 @@ pub struct FlushRequest;
 
 wire::empty!(FlushRequest);
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for FlushRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
 /// The response to [`FLUSH`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct FlushResponse;
 
 wire::empty!(FlushResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for FlushResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The disk's model name and serial number, as the disk reports them in
 /// its own identify data: ASCII, without trailing spaces or NULs, and
@@ -486,13 +384,6 @@ pub const IDENTITY: u32 = 5;
 pub struct IdentityRequest;
 
 wire::empty!(IdentityRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for IdentityRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`IDENTITY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -540,17 +431,6 @@ impl<'a> wire::Wire<'a> for IdentityResponse<'a> {
             serial: wire::Wire::decode(decoder)?,
             bus: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for IdentityResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            model: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            serial: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            bus: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -630,20 +510,6 @@ impl<'a> Request<'a> {
             Self::Write(body) => wire::message(header, body, level, bytes, handles),
             Self::Flush(body) => wire::message(header, body, level, bytes, handles),
             Self::Identity(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
-            1 => Self::Size(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Flush(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Identity(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Buffer(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

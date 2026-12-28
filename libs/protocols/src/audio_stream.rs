@@ -9,6 +9,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -73,17 +76,6 @@ impl wire::Wire<'_> for Ring {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Ring {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            frames: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            piece: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            shortest: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Position {
@@ -138,17 +130,6 @@ impl wire::Wire<'_> for Position {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Position {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            frames: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            at: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            delay: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -195,17 +176,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Failed,
-            2 => Self::Gone,
-            _ => Self::Refused,
-        }
-    }
-}
-
 /// The memory of the ring, whose first frame is at its start: to write
 /// for an output, only to read for an input. It is silent before `start`.
 ///
@@ -218,13 +188,6 @@ pub const RING: u32 = 1;
 pub struct RingRequest;
 
 wire::empty!(RingRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RingRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`RING`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -265,16 +228,6 @@ impl wire::Wire<'_> for RingResponse {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RingResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            ring: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Starts at the first frame. `passed` comes each time `every` frames
 /// went by; with 0 it never does, and the client looks by its own clock,
 /// which lets the CPU sleep longer.
@@ -311,28 +264,12 @@ impl wire::Wire<'_> for StartRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StartRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            every: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`START`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct StartResponse;
 
 wire::empty!(StartResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StartResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Stops at once, and tells the last frame that passed. What was left of an
 /// output is not played. The ring is silent again, and `until` is absent.
@@ -346,13 +283,6 @@ pub const STOP: u32 = 3;
 pub struct StopRequest;
 
 wire::empty!(StopRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StopRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`STOP`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -383,15 +313,6 @@ impl wire::Wire<'_> for StopResponse {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StopResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            position: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Where the device is now, also between two `passed`.
 ///
 /// Fails with [`Failure`].
@@ -403,13 +324,6 @@ pub const POSITION: u32 = 4;
 pub struct PositionRequest;
 
 wire::empty!(PositionRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for PositionRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`POSITION`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -437,15 +351,6 @@ impl wire::Wire<'_> for PositionResponse {
         Ok(Self {
             position: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for PositionResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            position: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -478,15 +383,6 @@ impl wire::Wire<'_> for PassedEvent {
         Ok(Self {
             position: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for PassedEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            position: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -530,28 +426,12 @@ impl wire::Wire<'_> for UntilRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for UntilRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            end: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`UNTIL`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct UntilResponse;
 
 wire::empty!(UntilResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for UntilResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The stream broke, and only `stop` and `start` bring it back; or, with
 /// `gone`, nothing does.
@@ -583,15 +463,6 @@ impl wire::Wire<'_> for BrokeEvent {
         Ok(Self {
             failure: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for BrokeEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            failure: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -659,19 +530,6 @@ impl Request {
             Self::Stop(body) => wire::message(header, body, level, bytes, handles),
             Self::Position(body) => wire::message(header, body, level, bytes, handles),
             Self::Until(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Start(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Stop(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Position(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Until(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Ring(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -760,16 +618,6 @@ impl Event {
         match self {
             Self::Passed(body) => wire::message(header, body, level, bytes, handles),
             Self::Broke(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Broke(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Passed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

@@ -213,6 +213,17 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Sectors in one block request | `libs/protocols/src/block.rs::MAX_SECTORS` | Not tested yet |
 | Bytes of block data in one message | `libs/protocols/src/block.rs::MAX_DATA` | Not tested yet |
+| Bytes of the model name of a disk | `libs/protocols/src/block_queue.rs::MAX_MODEL` | `libs/protocols/src/tests/classes.rs::the_model_of_a_disk_is_bounded` |
+| Bytes of the serial number of a disk | `libs/protocols/src/block_queue.rs::MAX_SERIAL` | `libs/protocols/src/tests/classes.rs::the_serial_number_of_a_disk_is_bounded` |
+| Outputs of a graphics card | `libs/protocols/src/display.rs::MAX_OUTPUTS` | `libs/protocols/src/tests/displays.rs::the_outputs_of_a_card_are_bounded` |
+| Planes of a graphics card | `libs/protocols/src/display.rs::MAX_PLANES` | `libs/protocols/src/tests/displays.rs::the_planes_of_a_card_are_bounded` |
+| Outputs one plane can be on | `libs/protocols/src/display_frames.rs::MAX_OUTPUTS` | `libs/protocols/src/tests/displays.rs::the_outputs_a_plane_can_be_on_are_bounded` |
+| Timings of a screen in one answer | `libs/protocols/src/display_frames.rs::MAX_MODES` | `libs/protocols/src/tests/displays.rs::the_timings_told_at_once_are_bounded` |
+| Picture formats of a plane in one answer | `libs/protocols/src/display_frames.rs::MAX_FORMATS` | `libs/protocols/src/tests/displays.rs::the_formats_told_at_once_are_bounded` |
+| Steps of a pipeline for color | `libs/protocols/src/display_frames.rs::MAX_STEPS` | `libs/protocols/src/tests/displays.rs::the_steps_of_a_pipeline_are_bounded` |
+| Memory areas of one picture | `libs/protocols/src/display_frames.rs::MAX_LAYERS` | `libs/protocols/src/tests/displays.rs::the_layers_of_a_picture_are_bounded` |
+| Bytes on the light of a picture, for the screen | `libs/protocols/src/display_frames.rs::MAX_LIGHT` | `libs/protocols/src/tests/displays.rs::what_a_screen_is_told_of_the_light_is_bounded` |
+| Changes of a commit in one message | `libs/protocols/src/display_frames.rs::MAX_CHANGES` | `libs/protocols/src/tests/displays.rs::the_changes_added_at_once_are_bounded` |
 | Bytes of an input device's name | `libs/protocols/src/input_device.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_an_input_device_is_bounded` |
 | Axes of an input device | `libs/protocols/src/input_device.rs::MAX_AXES` | `libs/protocols/src/tests/classes.rs::the_axes_of_an_input_device_are_bounded` |
 | Lights of an input device | `libs/protocols/src/input_device.rs::MAX_LIGHTS` | `libs/protocols/src/tests/classes.rs::the_lights_of_an_input_device_are_bounded` |
@@ -222,6 +233,20 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of the name of a sound output or input | `libs/protocols/src/audio.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_a_sound_port_is_bounded` |
 | Audio formats in one answer | `libs/protocols/src/audio.rs::MAX_FORMATS` | `libs/protocols/src/tests/classes.rs::the_formats_of_a_sound_port_are_bounded` |
 | Channels of an audio stream | `libs/protocols/src/audio.rs::MAX_CHANNELS` | `libs/protocols/src/tests/classes.rs::the_channels_of_a_sound_format_are_bounded` |
+| Bytes of an address in a rule of a network card | `libs/protocols/src/network.rs::MAX_IP` | `libs/protocols/src/tests/networks.rs::the_address_of_a_flow_is_bounded` |
+| Bytes of the group addresses a network card receives | `libs/protocols/src/network.rs::MAX_GROUPS` | `libs/protocols/src/tests/networks.rs::the_groups_of_a_network_card_are_bounded` |
+| Bytes of the key that spreads flows over queues | `libs/protocols/src/network.rs::MAX_KEY` | `libs/protocols/src/tests/networks.rs::the_key_that_spreads_flows_is_bounded` |
+| Entries of the table that spreads flows over queues | `libs/protocols/src/network.rs::MAX_TABLE` | `libs/protocols/src/tests/networks.rs::the_table_that_spreads_flows_is_bounded` |
+| Pieces of memory of one packet sent | `libs/protocols/src/network_queue.rs::MAX_PIECES` | `libs/protocols/src/tests/networks.rs::the_pieces_of_a_packet_are_bounded` |
+| Packets received in one answer | `libs/protocols/src/network_queue.rs::MAX_PACKETS` | `libs/protocols/src/tests/networks.rs::the_packets_received_at_once_are_bounded` |
+| Channels of a radio | `libs/protocols/src/wireless.rs::MAX_CHANNELS` | `libs/protocols/src/tests/networks.rs::the_channels_of_a_radio_are_bounded` |
+| Ciphers of a radio | `libs/protocols/src/wireless.rs::MAX_CIPHERS` | `libs/protocols/src/tests/networks.rs::the_ciphers_of_a_radio_are_bounded` |
+| Rules for the radios of a country | `libs/protocols/src/wireless.rs::MAX_RULES` | `libs/protocols/src/tests/networks.rs::the_rules_of_a_country_are_bounded` |
+| Bytes that say what a radio can do | `libs/protocols/src/wireless.rs::MAX_ABILITIES` | `libs/protocols/src/tests/networks.rs::the_abilities_of_a_radio_are_bounded` |
+| Channels one Wi-Fi scan names | `libs/protocols/src/wireless.rs::MAX_SCANNED` | `libs/protocols/src/tests/networks.rs::the_channels_of_a_scan_are_bounded` |
+| Bytes of the name of a Wi-Fi network | `libs/protocols/src/wireless.rs::MAX_NAME` | `libs/protocols/src/tests/networks.rs::the_name_of_a_wireless_network_is_bounded` |
+| Bytes of a Wi-Fi key | `libs/protocols/src/wireless.rs::MAX_KEY` | `libs/protocols/src/tests/networks.rs::the_key_of_a_radio_is_bounded` |
+| Bytes of a Wi-Fi management frame | `libs/protocols/src/wireless.rs::MAX_FRAME` | `libs/protocols/src/tests/networks.rs::a_frame_of_a_radio_is_bounded` |
 | Bytes of a compute device's name | `libs/protocols/src/compute.rs::MAX_NAME` | Not tested yet |
 | Queues of a compute device | `libs/protocols/src/compute.rs::MAX_QUEUES` | Not tested yet |
 | Bytes of serial data in one message | `libs/protocols/src/serial.rs::MAX_DATA` | `libs/protocols/src/tests/classes.rs::the_data_of_a_serial_message_is_bounded` |

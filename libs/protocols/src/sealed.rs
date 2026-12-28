@@ -13,6 +13,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -20,7 +23,7 @@ use adkos_wire as wire;
 pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
-pub const PROTOCOL: u32 = 31;
+pub const PROTOCOL: u32 = 37;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
 
@@ -74,16 +77,6 @@ impl wire::Wire<'_> for Kind {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Kind {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Directory,
-            _ => Self::File,
-        }
     }
 }
 
@@ -173,32 +166,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true,
-        ]) {
-            1 => Self::Corrupt,
-            2 => Self::NotFound,
-            3 => Self::Exists,
-            4 => Self::NotEmpty,
-            5 => Self::Full,
-            6 => Self::BadName,
-            7 => Self::NotDirectory,
-            8 => Self::IsDirectory,
-            9 => Self::TooLarge,
-            10 => Self::Denied,
-            11 => Self::MovedOn,
-            12 => Self::BadMemory,
-            13 => Self::BadRange,
-            14 => Self::BadKey,
-            _ => Self::Device,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct File {
@@ -234,16 +201,6 @@ impl wire::Wire<'_> for File {
             inode: wire::Wire::decode(decoder)?,
             generation: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for File {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            inode: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            generation: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -295,17 +252,6 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Entry<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The directory with a key at `path`, below the private tree of `users`.
 ///
 /// Fails with [`Failure`].
@@ -337,15 +283,6 @@ impl<'a> wire::Wire<'a> for OpenRequest<'a> {
         Ok(Self {
             path: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for OpenRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -385,16 +322,6 @@ impl<'a> wire::Wire<'a> for OpenResponse<'a> {
             directory: wire::Wire::decode(decoder)?,
             key: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for OpenResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            directory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            key: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -454,30 +381,12 @@ impl<'a> wire::Wire<'a> for MakeRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for MakeRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            file: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            key: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`MAKE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct MakeResponse;
 
 wire::empty!(MakeResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for MakeResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// What the next file made will be, which its key has to be wrapped for.
 ///
@@ -490,13 +399,6 @@ pub const NEXT: u32 = 2;
 pub struct NextRequest;
 
 wire::empty!(NextRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for NextRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`NEXT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -524,15 +426,6 @@ impl wire::Wire<'_> for NextResponse {
         Ok(Self {
             file: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for NextResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            file: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -576,16 +469,6 @@ impl<'a> wire::Wire<'a> for FindRequest<'a> {
             directory: wire::Wire::decode(decoder)?,
             name: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for FindRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            directory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -648,18 +531,6 @@ impl<'a> wire::Wire<'a> for FindResponse<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for FindResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            file: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            key: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The entries of a directory from place `start` on, and whether more
 /// follow. A name added or removed moves the others to other places, so a
 /// directory is emptied by listing it from 0 each time.
@@ -706,16 +577,6 @@ impl wire::Wire<'_> for ListRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ListRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            directory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            start: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -752,16 +613,6 @@ impl<'a> wire::Wire<'a> for ListResponse<'a> {
             entries: wire::Wire::decode(decoder)?,
             more: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ListResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            entries: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            more: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -838,32 +689,12 @@ impl<'a> wire::Wire<'a> for CreateRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for CreateRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            directory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            file: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            key: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`CREATE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct CreateResponse;
 
 wire::empty!(CreateResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for CreateResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Copies up to `most` whole blocks from `first` on into `into`, and
 /// answers how many and, a bit for each from the lowest, which ones are
@@ -931,18 +762,6 @@ impl wire::Wire<'_> for ReadRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            file: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            first: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            most: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            into: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -979,16 +798,6 @@ impl wire::Wire<'_> for ReadResponse {
             blocks: wire::Wire::decode(decoder)?,
             there: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ReadResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            blocks: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            there: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1070,32 +879,12 @@ impl wire::Wire<'_> for WriteRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WriteRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            file: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            first: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            blocks: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            from: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct WriteResponse;
 
 wire::empty!(WriteResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Removes a file or an empty directory.
 ///
@@ -1141,29 +930,12 @@ impl<'a> wire::Wire<'a> for RemoveRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for RemoveRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            directory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`REMOVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RemoveResponse;
 
 wire::empty!(RemoveResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RemoveResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Moves what `directory` calls `name`, all or nothing. A file replaces a
 /// file there; a directory stays in the one it is in, and elsewhere is a
@@ -1231,31 +1003,12 @@ impl<'a> wire::Wire<'a> for RenameRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for RenameRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            directory: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            to: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            new: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`RENAME`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RenameResponse;
 
 wire::empty!(RenameResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RenameResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1341,24 +1094,6 @@ impl<'a> Request<'a> {
             Self::Write(body) => wire::message(header, body, level, bytes, handles),
             Self::Remove(body) => wire::message(header, body, level, bytes, handles),
             Self::Rename(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true, true, true, true]) {
-            1 => Self::Make(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Next(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Find(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Create(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            6 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            7 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            8 => Self::Remove(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            9 => Self::Rename(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

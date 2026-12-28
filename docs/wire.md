@@ -177,7 +177,8 @@ those that move handles, travel only on the channel. The generator adds
 refuse the rest when they arrive on the lane.
 
 A handle names what it must refer to: `handle<memory>` for shared memory,
-`handle<channel>` for a channel of any protocol, `handle<p>` for a channel
+`handle<channel>` for a channel of any protocol, `handle<timeline>` for a
+timeline, `handle<p>` for a channel
 that speaks protocol `p` (another protocol generated with it, or itself),
 and a bare `handle` for any object. The wire carries the same index for all
 of them. In the generated Rust the kind is part of the type,
@@ -206,13 +207,15 @@ and `Event` that decode a message by its ordinal and encode it with its
 header. Text and bytes are borrowed from the message and lists are kept
 inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
+A module that would pass the line limit of a source file has its types in
+`<name>/types.rs`.
 A deprecated item, and the variant of `Request` or `Event` of a deprecated
 method, carries `#[deprecated]` with a note that names the level and the Rust
 item to use instead, so code built against it is warned; a server that still
 serves a deprecated method states it with `#[expect(deprecated)]`.
 Each module also gets generated tests: every type, value and message round-trips at the protocol's first and latest level, what an earlier level lacks is refused there, every message decodes back by its ordinal, `on_lane` takes the calls of `LANE` and no other, and the `contains` and `union` of flags hold. `libs/protocols/sample.adl` uses every feature and is compiled only for tests.
 
-With the `arbitrary` feature, which only the fuzzers enable, every type, request and event also implements `adkos_wire::arbitrary::Arbitrary`: it builds a value valid at a given level from fuzzer input, picking only the members, variants, methods and fields that level has. The `protocols` fuzzer round-trips every message built this way, and the `serve_*` fuzzers send runs of them to the code of the services in `libs/serve`.
+With the `arbitrary` feature, which only the fuzzers enable, every type, request and event also implements `adkos_wire::arbitrary::Arbitrary`, in `libs/protocols/src/<name>/arbitrary.rs`: it builds a value valid at a given level from fuzzer input, picking only the members, variants, methods and fields that level has. The `protocols` fuzzer round-trips every message built this way, and the `serve_*` fuzzers send runs of them to the code of the services in `libs/serve`.
 
 Every generated struct and enum is `#[non_exhaustive]`, so adding a method, an event, a field, a member or a union variant does not break code built against an older version: outside `adkos-protocols` a struct is built from `default()` and its `with_<field>` setters, read with `..` in patterns, and a `match` on an enum has a `_` arm (a service answers a method it does not know with `UNKNOWN_METHOD`). Only removing or changing something is a break. `adkos-protocols` and `adkos` have versions of their own, and `cargo xtask semver` (cargo-semver-checks) fails a pull request that breaks their public API without a new version (a new minor version before 1.0).
 
