@@ -8,6 +8,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -87,18 +90,6 @@ impl wire::Wire<'_> for State {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for State {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            wait: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            keeps: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            signals: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            milliwatts: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
@@ -146,17 +137,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Awake,
-            2 => Self::Failed,
-            _ => Self::Refused,
-        }
-    }
-}
-
 /// From the first, in which it works, to the deepest, which never keeps:
 /// a driver lists it even if its device has none of its own.
 pub const STATES: u32 = 1;
@@ -167,13 +147,6 @@ pub const STATES: u32 = 1;
 pub struct StatesRequest;
 
 wire::empty!(StatesRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StatesRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`STATES`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -201,15 +174,6 @@ impl wire::Wire<'_> for StatesResponse {
         Ok(Self {
             states: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StatesResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            states: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -267,29 +231,12 @@ impl wire::Wire<'_> for EnterRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for EnterRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            state: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            signal: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`ENTER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct EnterResponse;
 
 wire::empty!(EnterResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for EnterResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// A request or an event needs the device to work. The base answers with
 /// `enter(0, false)`, also when this comes while another `enter` is
@@ -303,13 +250,6 @@ pub const WANTED: u32 = 3;
 pub struct WantedEvent;
 
 wire::empty!(WantedEvent);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for WantedEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -363,16 +303,6 @@ impl Request {
         match self {
             Self::States(body) => wire::message(header, body, level, bytes, handles),
             Self::Enter(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true]) {
-            1 => Self::Enter(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::States(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -449,13 +379,6 @@ impl Event {
         match self {
             Self::Wanted(body) => wire::message(header, body, level, bytes, handles),
         }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Wanted(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

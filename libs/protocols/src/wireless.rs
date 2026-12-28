@@ -16,6 +16,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -94,17 +97,6 @@ impl wire::Wire<'_> for Band {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Band {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Ghz5,
-            2 => Self::Ghz6,
-            _ => Self::Ghz2,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Widths(pub u16);
 
@@ -148,17 +140,6 @@ impl wire::Wire<'_> for Widths {
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Self(wire::Wire::decode(decoder)?).check(decoder.level())
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Widths {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self(
-            <u16 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
-                & Self::ALL.0
-                & !Self::later(level).0,
-        )
     }
 }
 
@@ -231,19 +212,6 @@ impl wire::Wire<'_> for Channel {
             quiet: wire::Wire::decode(decoder)?,
             radar: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Channel {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            megahertz: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            widths: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            power: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            quiet: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            radar: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -329,20 +297,6 @@ impl wire::Wire<'_> for Rule {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Rule {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            from: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            to: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            widths: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            power: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            quiet: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            radar: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Description {
@@ -406,18 +360,6 @@ impl wire::Wire<'_> for Description {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Description {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            on: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            joins: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            channels: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            ciphers: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Where the card tunes to talk to a network.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -465,17 +407,6 @@ impl wire::Wire<'_> for Tuning {
             width: wire::Wire::decode(decoder)?,
             middle: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Tuning {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            megahertz: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            width: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            middle: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -539,21 +470,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true]) {
-            1 => Self::Unsupported,
-            2 => Self::Busy,
-            3 => Self::Failed,
-            4 => Self::Unheard,
-            5 => Self::Off,
-            6 => Self::Rejected,
-            _ => Self::Refused,
-        }
-    }
-}
-
 pub const DESCRIBE: u32 = 1;
 
 /// The request of [`DESCRIBE`].
@@ -562,13 +478,6 @@ pub const DESCRIBE: u32 = 1;
 pub struct DescribeRequest;
 
 wire::empty!(DescribeRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DescribeRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`DESCRIBE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -599,15 +508,6 @@ impl wire::Wire<'_> for DescribeResponse {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DescribeResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            description: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The description changed: the radio was turned on or off, or the card
 /// chose other channels. It is sent once until the next `describe`.
 pub const CHANGED: u32 = 2;
@@ -618,13 +518,6 @@ pub const CHANGED: u32 = 2;
 pub struct ChangedEvent;
 
 wire::empty!(ChangedEvent);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// What the card can do in a band, as elements of IEEE 802.11, for the
 /// frames with which the service joins.
@@ -661,15 +554,6 @@ impl wire::Wire<'_> for AbilitiesRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for AbilitiesRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            band: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`ABILITIES`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -696,15 +580,6 @@ impl<'a> wire::Wire<'a> for AbilitiesResponse<'a> {
         Ok(Self {
             elements: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for AbilitiesResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            elements: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -754,29 +629,12 @@ impl<'a> wire::Wire<'a> for AllowRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for AllowRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            country: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            rules: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`ALLOW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct AllowResponse;
 
 wire::empty!(AllowResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for AllowResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Listens on some channels, or on all allowed if empty, for `dwell`
 /// milliseconds each. With `ask`, it also asks what networks there are,
@@ -848,31 +706,12 @@ impl<'a> wire::Wire<'a> for ScanRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ScanRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            channels: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            dwell: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            ask: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`SCAN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ScanResponse;
 
 wire::empty!(ScanResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ScanResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 ///
 /// Fails with [`Failure`].
@@ -885,26 +724,12 @@ pub struct StopRequest;
 
 wire::empty!(StopRequest);
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StopRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
 /// The response to [`STOP`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct StopResponse;
 
 wire::empty!(StopResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for StopResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Stays with one access point, whose address is `peer`, using `address`,
 /// and leaves the one before. `beacon` is the whole beacon or answer the
@@ -972,31 +797,12 @@ impl<'a> wire::Wire<'a> for TuneRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for TuneRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            peer: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            tuning: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            beacon: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`TUNE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct TuneResponse;
 
 wire::empty!(TuneResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for TuneResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Goes to another channel with the access point, `after` microseconds
 /// from now, keeping the connection and its keys.
@@ -1043,29 +849,12 @@ impl wire::Wire<'_> for RetuneRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RetuneRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            tuning: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            after: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`RETUNE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct RetuneResponse;
 
 wire::empty!(RetuneResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for RetuneResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The service joined with frames it sent: `answer` is the whole frame
 /// with which the access point took it.
@@ -1102,28 +891,12 @@ impl<'a> wire::Wire<'a> for AssociatedRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for AssociatedRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            answer: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`ASSOCIATED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct AssociatedResponse;
 
 wire::empty!(AssociatedResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for AssociatedResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Joins the access point of `tune`, for a card that does it by itself,
 /// with the elements the service gives, and returns the whole answer.
@@ -1170,16 +943,6 @@ impl<'a> wire::Wire<'a> for JoinRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for JoinRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            elements: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`JOIN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -1206,15 +969,6 @@ impl<'a> wire::Wire<'a> for JoinResponse<'a> {
         Ok(Self {
             answer: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for JoinResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            answer: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1253,28 +1007,12 @@ impl<'a> wire::Wire<'a> for ProveRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ProveRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            packet: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`PROVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ProveResponse;
 
 wire::empty!(ProveResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ProveResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Such a packet came from the access point, which `network` never tells.
 /// `clear` says that no key protected it.
@@ -1316,16 +1054,6 @@ impl<'a> wire::Wire<'a> for ProofEvent<'a> {
             packet: wire::Wire::decode(decoder)?,
             clear: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for ProofEvent<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            packet: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            clear: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1412,32 +1140,12 @@ impl<'a> wire::Wire<'a> for KeyRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for KeyRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            slot: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            group: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            cipher: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            key: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`KEY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct KeyResponse;
 
 wire::empty!(KeyResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for KeyResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Lets packets through the queues, and brings the link of `network` up.
 ///
@@ -1451,26 +1159,12 @@ pub struct OpenRequest;
 
 wire::empty!(OpenRequest);
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
 /// The response to [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct OpenResponse;
 
 wire::empty!(OpenResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for OpenResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Leaves the access point and forgets every key.
 ///
@@ -1484,26 +1178,12 @@ pub struct LeaveRequest;
 
 wire::empty!(LeaveRequest);
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LeaveRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
 /// The response to [`LEAVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct LeaveResponse;
 
 wire::empty!(LeaveResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for LeaveResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Sends a management frame, whole but for its checksum, protected if
 /// there is a key and the kind asks for it. Answered once it was
@@ -1541,28 +1221,12 @@ impl<'a> wire::Wire<'a> for SendRequest<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for SendRequest<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            frame: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`SEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct SendResponse;
 
 wire::empty!(SendResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for SendResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// A management frame came from the access point of `tune`, to this card
 /// or to all: a beacon only if it says something new. With `clear`, no key
@@ -1605,16 +1269,6 @@ impl<'a> wire::Wire<'a> for FrameEvent<'a> {
             frame: wire::Wire::decode(decoder)?,
             clear: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for FrameEvent<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            frame: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            clear: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -1671,17 +1325,6 @@ impl<'a> wire::Wire<'a> for HeardEvent<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for HeardEvent<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            frame: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            megahertz: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            power: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The access point is no longer heard, the radio was turned off or the
 /// card lost its keys: as after `leave`.
 pub const ENDED: u32 = 19;
@@ -1715,15 +1358,6 @@ impl wire::Wire<'_> for EndedEvent {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for EndedEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            failure: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// How it hears the access point, in hundredths of a decibel over a
 /// milliwatt, and how fast it sends, in kilobits a second.
 ///
@@ -1736,13 +1370,6 @@ pub const QUALITY: u32 = 20;
 pub struct QualityRequest;
 
 wire::empty!(QualityRequest);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for QualityRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// The response to [`QUALITY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -1783,16 +1410,6 @@ impl wire::Wire<'_> for QualityResponse {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for QualityResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            power: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            speed: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Sleeps between what the access point tells it is waiting, which saves
 /// energy and takes longer to answer.
 ///
@@ -1828,28 +1445,12 @@ impl wire::Wire<'_> for DozeRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DozeRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            on: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`DOZE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct DozeResponse;
 
 wire::empty!(DozeResponse);
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for DozeResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1959,33 +1560,6 @@ impl<'a> Request<'a> {
             Self::Send(body) => wire::message(header, body, level, bytes, handles),
             Self::Quality(body) => wire::message(header, body, level, bytes, handles),
             Self::Doze(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true,
-        ]) {
-            1 => Self::Abilities(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Allow(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Scan(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Stop(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Tune(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            6 => Self::Retune(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            7 => Self::Associated(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            8 => Self::Join(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            9 => Self::Prove(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            10 => Self::Key(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            11 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            12 => Self::Leave(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            13 => Self::Send(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            14 => Self::Quality(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            15 => Self::Doze(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Describe(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -2119,19 +1693,6 @@ impl<'a> Event<'a> {
             Self::Frame(body) => wire::message(header, body, level, bytes, handles),
             Self::Heard(body) => wire::message(header, body, level, bytes, handles),
             Self::Ended(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for Event<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Proof(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Frame(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Heard(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Ended(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

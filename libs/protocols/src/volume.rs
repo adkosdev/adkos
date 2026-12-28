@@ -14,6 +14,9 @@
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+
 use adkos_wire as wire;
 
 /// A channel that speaks this protocol, for `wire::Handle<Endpoint>`.
@@ -64,13 +67,6 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Failure {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self::Refused
-    }
-}
-
 /// A key for a new volume in a partition of `partition` bytes, and in
 /// `headers` the header of a volume being made, of `first` bytes, then
 /// the finished one, of `finished` bytes, which replaces it.
@@ -104,15 +100,6 @@ impl wire::Wire<'_> for NewRequest {
         Ok(Self {
             partition: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for NewRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            partition: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -185,19 +172,6 @@ impl<'a> wire::Wire<'a> for NewResponse<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for NewResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            key: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            epoch: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            headers: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            first: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            finished: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The key of a volume in a partition of `partition` bytes, from the
 /// copies of its header: `first` bytes and then `second` bytes of
 /// `copies`, either 0 for a copy the disk does not hold. With `header`,
@@ -265,18 +239,6 @@ impl wire::Wire<'_> for OpenRequest {
             first: wire::Wire::decode(decoder)?,
             second: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            partition: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            copies: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            first: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            second: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -359,20 +321,6 @@ impl<'a> wire::Wire<'a> for OpenResponse<'a> {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl<'a> wire::arbitrary::Arbitrary<'a> for OpenResponse<'a> {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        Self {
-            key: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            epoch: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            header: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            length: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            place: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            adopt: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// Moves the boot counter on, once the opened volume records the next
 /// epoch, and answers its new value. With `kept` the disk refused the
 /// header `open` answered and may hold only the one before: `users` then
@@ -410,15 +358,6 @@ impl wire::Wire<'_> for AdvanceRequest {
     }
 }
 
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for AdvanceRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            kept: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
-    }
-}
-
 /// The response to [`ADVANCE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -445,15 +384,6 @@ impl wire::Wire<'_> for AdvanceResponse {
         Ok(Self {
             epoch: wire::Wire::decode(decoder)?,
         })
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for AdvanceResponse {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self {
-            epoch: wire::arbitrary::Arbitrary::arbitrary(source, level),
-        }
     }
 }
 
@@ -513,17 +443,6 @@ impl Request {
             Self::New(body) => wire::message(header, body, level, bytes, handles),
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
             Self::Advance(body) => wire::message(header, body, level, bytes, handles),
-        }
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true]) {
-            1 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Advance(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::New(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
