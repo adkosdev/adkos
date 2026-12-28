@@ -6,13 +6,7 @@
 //! many handles come with it.
 #![no_main]
 
-use adkos_protocols::{
-    account, audio, audio_stream, block, block_queue, clock, compute, compute_context, device,
-    device_firmware, device_health, device_power, display, display_frames, echo, file, firmware,
-    gpio, health, i2c, input, input_device, install, lane, network, network_queue, power_source,
-    process, screen, sealed, sensor, serial, socket, spi, usb_device, usb_endpoint, video,
-    video_session, video_stream, volume, wireless,
-};
+use adkos_protocols::every_protocol;
 use adkos_wire::{Header, Kind, MAX_BODY, MAX_HANDLES, MAX_MESSAGE};
 use libfuzzer_sys::fuzz_target;
 
@@ -75,7 +69,7 @@ impl<'a> Message<'a> {
 }
 
 macro_rules! every_message {
-    ($message:expr, [$($request:ident),*], [$($event:ident),*], [$($reply:ident),*]) => {{
+    ($message:expr, [$($request:ident,)*], [$($event:ident,)*], [$($reply:ident,)*]) => {{
         let message = $message;
         let messages = [$(stringify!($request),)* $(stringify!($event),)* $(stringify!($reply),)*].len();
         let chosen = message.chosen % messages;
@@ -84,8 +78,8 @@ macro_rules! every_message {
         let mut sent = [0; MAX_HANDLES];
         $(
             if index == chosen {
-                let header = message.header(Kind::Request, $request::PROTOCOL);
-                if let Ok(request) = $request::Request::decode(&header, message.body, message.handles, message.level) {
+                let header = message.header(Kind::Request, adkos_protocols::$request::PROTOCOL);
+                if let Ok(request) = adkos_protocols::$request::Request::decode(&header, message.body, message.handles, message.level) {
                     let written = request.encode(TRANSACTION, message.level, &mut bytes, &mut sent);
                     message.assert_written_back(header, written, &bytes, &sent);
                 }
@@ -94,8 +88,8 @@ macro_rules! every_message {
         )*
         $(
             if index == chosen {
-                let header = message.header(Kind::Event, $event::PROTOCOL);
-                if let Ok(event) = $event::Event::decode(&header, message.body, message.handles, message.level) {
+                let header = message.header(Kind::Event, adkos_protocols::$event::PROTOCOL);
+                if let Ok(event) = adkos_protocols::$event::Event::decode(&header, message.body, message.handles, message.level) {
                     let written = event.encode(message.level, &mut bytes, &mut sent);
                     message.assert_written_back(header, written, &bytes, &sent);
                 }
@@ -104,8 +98,8 @@ macro_rules! every_message {
         )*
         $(
             if index == chosen {
-                let header = message.header(message.answer, $reply::PROTOCOL);
-                if let Some(written) = $reply::reply_again(&header, message.body, message.handles, message.level, &mut bytes, &mut sent) {
+                let header = message.header(message.answer, adkos_protocols::$reply::PROTOCOL);
+                if let Some(written) = adkos_protocols::$reply::reply_again(&header, message.body, message.handles, message.level, &mut bytes, &mut sent) {
                     message.assert_written_back(header, written, &bytes, &sent);
                 }
             }
@@ -122,114 +116,5 @@ fuzz_target!(|data: &[u8]| {
     if message.body.len() > MAX_BODY {
         return;
     }
-    every_message!(
-        &message,
-        [
-            account,
-            audio,
-            audio_stream,
-            block,
-            block_queue,
-            clock,
-            compute,
-            compute_context,
-            device,
-            device_firmware,
-            device_health,
-            device_power,
-            display,
-            display_frames,
-            echo,
-            file,
-            firmware,
-            gpio,
-            health,
-            i2c,
-            input_device,
-            install,
-            lane,
-            network,
-            network_queue,
-            power_source,
-            screen,
-            sealed,
-            sensor,
-            serial,
-            socket,
-            spi,
-            usb_device,
-            usb_endpoint,
-            video,
-            video_session,
-            video_stream,
-            volume,
-            wireless
-        ],
-        [
-            audio,
-            audio_stream,
-            block_queue,
-            clock,
-            compute,
-            compute_context,
-            device,
-            device_firmware,
-            device_health,
-            device_power,
-            display,
-            display_frames,
-            gpio,
-            health,
-            input,
-            input_device,
-            network,
-            power_source,
-            process,
-            sensor,
-            serial,
-            video,
-            video_session,
-            video_stream,
-            wireless
-        ],
-        [
-            account,
-            audio,
-            audio_stream,
-            block,
-            block_queue,
-            clock,
-            compute,
-            compute_context,
-            device,
-            device_firmware,
-            device_health,
-            device_power,
-            display,
-            display_frames,
-            echo,
-            file,
-            firmware,
-            gpio,
-            health,
-            i2c,
-            input_device,
-            install,
-            network,
-            network_queue,
-            power_source,
-            sealed,
-            sensor,
-            serial,
-            socket,
-            spi,
-            usb_device,
-            usb_endpoint,
-            video,
-            video_session,
-            video_stream,
-            volume,
-            wireless
-        ]
-    );
+    every_protocol!(every_message, &message);
 });
