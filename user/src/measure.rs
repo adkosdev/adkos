@@ -19,6 +19,10 @@ use crate::{clock, cycles, yield_now};
 /// measured over.
 pub const CALIBRATION_MS: u64 = 100;
 
+/// The first round of the pings that `ping` and `pong` time while they call
+/// the kernel by interrupt.
+pub const BY_INTERRUPT: u64 = 1 << 32;
+
 /// How many cycles the CPU's counter counts a microsecond, measured over
 /// [`CALIBRATION_MS`] of the system clock from one of its ticks to another;
 /// `None` without a counter or with one slower than a cycle a microsecond.

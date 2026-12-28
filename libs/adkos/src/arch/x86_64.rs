@@ -4,6 +4,7 @@
 //! Attack: none, the system call instruction, with the kernel's numbers
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::Fault;
 
@@ -25,12 +26,26 @@ pub(crate) fn take_from_device(_bytes: *const [u8]) {
     core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
 }
 
+/// Whether calls enter by interrupt 0x80, as before `syscall`.
+static BY_INTERRUPT: AtomicBool = AtomicBool::new(false);
+
+/// Makes this program's calls enter by interrupt from now on, or no longer.
+/// Only a kernel in test mode takes them, to time both entries in one boot.
+pub fn call_by_interrupt(on: bool) {
+    BY_INTERRUPT.store(on, Ordering::Relaxed);
+}
+
 /// Enters the kernel with system call `number` and its four arguments.
 pub(crate) fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
     let result;
+    let by_interrupt = BY_INTERRUPT.load(Ordering::Relaxed);
     // SAFETY: the kernel checks every argument and only touches memory of this process that it validated first.
     unsafe {
-        asm!("syscall", inlateout("rax") number => result, in("rdi") first, in("rsi") second, in("rdx") third, in("r10") fourth, out("rcx") _, out("r11") _, options(nostack));
+        if by_interrupt {
+            asm!("int 0x80", inlateout("rax") number => result, in("rdi") first, in("rsi") second, in("rdx") third, in("r10") fourth, options(nostack));
+        } else {
+            asm!("syscall", inlateout("rax") number => result, in("rdi") first, in("rsi") second, in("rdx") third, in("r10") fourth, out("rcx") _, out("r11") _, options(nostack));
+        }
     }
     result
 }

@@ -3941,6 +3941,8 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "unlock-ns").is_some_and(ten_repetitions)
+        && field("timing", "old-syscall-ns").is_some_and(ten_repetitions)
+        && field("timing", "old-ipc-rtt-ns").is_some_and(ten_repetitions)
         && field("timing", "xts-4k-ns").is_some_and(ten_repetitions)
         && field("proofs", "crypto").is_some_and(|crypto| crypto.starts_with("computed:"))
         && field("proofs", "handles").is_some_and(|handles| handles.starts_with("attack:"))

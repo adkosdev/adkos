@@ -777,6 +777,7 @@ pub(crate) extern "sysv64" fn start(boot_info: *mut BootInfo) -> ! {
     log_protections(&mut machine);
     if adkos_kernel::selftest(command_line) {
         start_measuring(&mut machine);
+        arch::open_interrupt_calls();
     }
     if let Some(exposure) = arch::speculation_left_open() {
         say!(

@@ -36,7 +36,7 @@ use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::process::{Cause, Fault as Killed};
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
-pub use arch::{Fault, NAME as ARCH, cycles, fault};
+pub use arch::{Fault, NAME as ARCH, call_by_interrupt, cycles, fault};
 
 #[macro_export]
 macro_rules! entry {

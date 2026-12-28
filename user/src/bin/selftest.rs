@@ -578,6 +578,14 @@ fn measure() -> Fields {
     }) {
         fields.push(("syscall-ns", format!("{}", syscall.nanoseconds(rate))));
     }
+    adkos_user::call_by_interrupt(true);
+    let old = measure::cycles_of(TRIES, || {
+        core::hint::black_box(adkos_user::version());
+    });
+    adkos_user::call_by_interrupt(false);
+    if let Some(old) = old {
+        fields.push(("old-syscall-ns", format!("{}", old.nanoseconds(rate))));
+    }
     let xts = Xts::new(&[1; 64]);
     let mut page = [[0; BLOCK]; 4096 / BLOCK];
     if let Some(encrypted) = measure::cycles_of(PAGES, || {

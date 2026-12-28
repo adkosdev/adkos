@@ -14,6 +14,8 @@ const EXCEPTIONS: usize = 32;
 const STUB_SIZE: u64 = 16;
 const PAGE_FAULT: u64 = 14;
 const INTERRUPT_GATE: u64 = 0x8e;
+const USER_GATE: u64 = 0xee;
+const SYSCALL_VECTOR: u8 = 0x80;
 
 const NAMES: [&str; EXCEPTIONS] = [
     "divide-error",
@@ -304,6 +306,13 @@ pub fn load() {
 
 /// Writes the gate of `vector`, which every vector fits. Only `load` writes
 /// the table, before any CPU turns interrupts on.
+/// Lets programs call the kernel by interrupt too, so that test mode times
+/// both entries in one boot.
+pub fn open_interrupt_calls() {
+    let stub = (&raw const super::user::adkos_interrupt_call_stub).addr() as u64;
+    set(SYSCALL_VECTOR, gate(stub, 0, USER_GATE));
+}
+
 fn set(vector: u8, gate: [u64; 2]) {
     if let Some(entry) = TABLE.get(usize::from(vector)) {
         for (word, value) in entry.iter().zip(gate) {

@@ -14,7 +14,8 @@ use alloc::format;
 
 use adkos_protocols::echo::{self, LendRequest, PingRequest, PingResponse, Request};
 use adkos_user::{
-    Error, Ring, Shared, duplicate, kernel_entries, measure, protocol, receive, rights, write,
+    Error, Ring, Shared, call_by_interrupt, duplicate, kernel_entries, measure, protocol, receive,
+    rights, write,
 };
 use adkos_wire::control::{HELLO, Hello, Welcome};
 use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, message, reply};
@@ -152,19 +153,21 @@ fn is_answer(round: u64, transaction: u32, answer: Header, body: &[u8], level: u
 }
 
 /// Times `tries` more round trips, then [`BUSY_ROUND_TRIPS`] that poll for
-/// the answer, and says their spreads in nanoseconds and how many times
-/// `ping` entered the kernel for each waited round trip, on average, as
-/// `ping rtt-ns=min:..,avg:..,p90:..,max:..,near:k/n,p99:..,slow:x.y% entries=x.yy busy-rtt-ns=...`;
+/// the answer, then `tries` with both programs calling by interrupt, and says
+/// their spreads in nanoseconds and how many times `ping` entered the kernel
+/// for each of the first ones, on average, as
+/// `ping rtt-ns=min:..,avg:..,p90:..,max:..,near:k/n,p99:..,slow:x.y% entries=x.yy busy-rtt-ns=... old-rtt-ns=...`;
 /// false if one failed.
 /// Without a cycle counter it says nothing.
 fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> bool {
     let Some(rate) = measure::cycles_per_microsecond() else {
         return true;
     };
-    let mut round = ROUNDS;
+    let tries_each = usize::try_from(tries).unwrap_or(usize::MAX);
     let mut answered = true;
+    let mut round = ROUNDS;
     let mut entries = 0_u64;
-    let timed = measure::cycles_of(usize::try_from(tries).unwrap_or(usize::MAX), || {
+    let timed = measure::cycles_of(tries_each, || {
         let before = kernel_entries();
         answered &= round_trip(round, level, buffer);
         entries = entries.saturating_add(kernel_entries().saturating_sub(before));
@@ -174,20 +177,23 @@ fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> b
         answered &= busy_round_trip(round, level, buffer);
         round = round.saturating_add(1);
     });
-    let entries = measure::average(entries, tries);
-    if !answered {
+    round = measure::BY_INTERRUPT;
+    answered &= round_trip(round, level, buffer);
+    call_by_interrupt(true);
+    let old = measure::cycles_of(tries_each, || {
+        round = round.saturating_add(1);
+        answered &= round_trip(round, level, buffer);
+    });
+    call_by_interrupt(false);
+    let (Some(timed), Some(busy), Some(old), true) = (timed, busy, old, answered) else {
         return false;
-    }
-    let Some(timed) = timed else {
-        return true;
-    };
-    let Some(busy) = busy else {
-        return true;
     };
     let line = format!(
-        "ping rtt-ns={} entries={entries} busy-rtt-ns={}",
+        "ping rtt-ns={} entries={} busy-rtt-ns={} old-rtt-ns={}",
         timed.nanoseconds(rate),
-        busy.nanoseconds(rate)
+        measure::average(entries, tries),
+        busy.nanoseconds(rate),
+        old.nanoseconds(rate)
     );
     write(CONSOLE, line.as_bytes()).is_ok()
 }

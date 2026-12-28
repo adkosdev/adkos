@@ -136,6 +136,7 @@ fn main(timed: u64) -> u64 {
             _ => return 3,
         };
         rounds = rounds.saturating_add(1);
+        adkos_user::call_by_interrupt(round >= measure::BY_INTERRUPT);
         let answer = Header {
             kind: Kind::Response,
             ..header
