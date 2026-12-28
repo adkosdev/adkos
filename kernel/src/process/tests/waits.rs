@@ -741,10 +741,15 @@ fn a_source_is_watched_by_few_registrations_of_each_process() {
     assert_eq!(watched, [1; MAX_WATCHES]);
     let spare = waiting.spare();
     let last = core::mem::replace(&mut waiting.set, first);
-    assert_eq!(
-        waiting.register(0, 1, READABLE, EDGE),
-        Error::NoMemory.code()
-    );
+    let more = if cfg!(miri) { 10 } else { 1_000_000 };
+    for _ in 0..more {
+        let arguments = [first, 0x7000, 0, 0];
+        let (system, user) = (&mut waiting.system, &mut waiting.user);
+        assert_eq!(
+            call(system, user, B, call::REGISTER, arguments),
+            Error::NoMemory.code()
+        );
+    }
     assert_eq!(waiting.spare(), spare);
     waiting.b(call::CLOSE, [last, 0, 0, 0]);
     assert_eq!(waiting.register(0, 1, READABLE, EDGE), 1);
