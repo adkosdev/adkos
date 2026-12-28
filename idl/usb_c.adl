@@ -7,7 +7,7 @@
 /// vouches for it.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
-protocol usb_c = 41 @since(0) {
+protocol usb_c = 42 @since(0) {
     const MAX_MODES = 16;
 
     bits Roles : u8 {

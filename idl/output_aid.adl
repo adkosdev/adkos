@@ -10,7 +10,7 @@
 /// can only make that output fail.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
-protocol output_aid = 42 @since(0) {
+protocol output_aid = 43 @since(0) {
     /// The way from the card to the screen, through a USB-C port.
     struct Way {
         /// Fast lanes the port gives to `DisplayPort`, or 0 if unknown.

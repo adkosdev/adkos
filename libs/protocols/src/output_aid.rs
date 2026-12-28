@@ -24,7 +24,7 @@ use adkos_wire as wire;
 pub enum Endpoint {}
 
 /// The identifier in every header of this protocol.
-pub const PROTOCOL: u32 = 42;
+pub const PROTOCOL: u32 = 43;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
 
