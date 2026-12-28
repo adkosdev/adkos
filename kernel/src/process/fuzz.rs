@@ -93,7 +93,7 @@ impl Machine {
             random.next(),
             random.pick(&[1, 2, 3]),
             random.next() % 2,
-            random.pick(&[0, 0, 1, 64]),
+            random.pick(&[0, 0, 1, 64, timeline_abi::MAX_VALUE]),
         ];
     }
 
@@ -245,7 +245,7 @@ fn perhaps_held(random: &mut Random, system: &System, caller: u32, value: u64) -
         .unwrap_or(value)
 }
 
-const VALUES: [u64; 22] = [
+const VALUES: [u64; 23] = [
     0,
     1,
     2,
@@ -268,6 +268,7 @@ const VALUES: [u64; 22] = [
     1 << 40,
     0x9000_0000,
     Machine::USER_END,
+    timeline_abi::MAX_VALUE,
 ];
 
 /// The rounds the fuzzer is timed over. A round is one random call and

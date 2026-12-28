@@ -279,6 +279,7 @@ fn the_protocol_has_the_high_half_of_the_rights_and_the_kernel_the_low_one() {
 fn a_registration_reads_back_and_refuses_what_it_does_not_know() {
     use super::timeline::MAX_VALUE;
     use super::wait_set::{CLOSED, EDGE, LEVEL, READABLE, Registration, WRITABLE};
+    assert_eq!(MAX_VALUE, 0x3fff_ffff_ffff_ffff);
     let decode = |words: &[u64]| {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         Registration::decode(&bytes)

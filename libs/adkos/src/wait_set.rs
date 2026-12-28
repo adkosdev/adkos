@@ -62,7 +62,7 @@ impl WaitSet {
     }
 
     /// Reports `key` once when the timeline of `handle` reaches `point`, or
-    /// `CLOSED` if it failed before.
+    /// `CLOSED` if it failed before. The registration ends with its event.
     pub fn register_point(&self, handle: u64, key: u64, point: u64) -> Result<u64, Error> {
         self.watch(Registration {
             handle,

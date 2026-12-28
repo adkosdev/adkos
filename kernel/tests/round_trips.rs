@@ -461,7 +461,7 @@ fn wait_sets_take_no_more_of_the_heap_than_their_handles_set_aside() {
         programs: 0,
     };
     let aside = kernel_pages(quota) * PAGE as u64;
-    for (sources, sets) in [
+    let shapes = [
         (0, 1),
         (1, 1),
         (1, 2),
@@ -470,7 +470,15 @@ fn wait_sets_take_no_more_of_the_heap_than_their_handles_set_aside() {
         (6, 1),
         (40, 1),
         (3, 8),
-    ] {
+    ];
+    let kinds: [(&str, Source); 2] = [
+        ("channels", (channel_end, 3)),
+        ("timelines", (timeline_end, 1)),
+    ];
+    let all = kinds
+        .iter()
+        .flat_map(|kind| shapes.map(|shape| (kind, shape)));
+    for (&(name, source), (sources, sets)) in all {
         let taken = heap_bytes(|| {
             let mut system = System::<Host>::new();
             let mut memory = Memory(vec![0; SIZE], CallQueue::default());
@@ -478,32 +486,51 @@ fn wait_sets_take_no_more_of_the_heap_than_their_handles_set_aside() {
             let placed = memory.enter(&mut system, SERVER, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
             assert_eq!(placed, Outcome::Return(0));
             for _ in 0..handles / (sources + sets + sources * sets) {
-                watch(&mut system, &mut memory, (sources, sets));
+                watch(&mut system, &mut memory, source, (sources, sets));
             }
         });
         assert!(
             taken <= aside,
-            "{sets} sets of {sources} took {taken} bytes, {aside} are set aside"
+            "{sets} sets of {sources} {name} took {taken} bytes, {aside} are set aside"
         );
     }
 }
 
-/// `SERVER` watches the ends of `sources` new channels in each of `sets` new
+/// Makes a source `SERVER` holds one handle of, and all it can signal.
+type Source = (fn(&mut System<Host>, &mut Memory) -> u64, u64);
+
+fn channel_end(system: &mut System<Host>, _: &mut Memory) -> u64 {
+    let [end, _] = system.channel();
+    system.grant(SERVER, end, Rights::ALL).unwrap_or(NO_HANDLE)
+}
+
+/// A timeline that only the waiting handle keeps.
+fn timeline_end(system: &mut System<Host>, memory: &mut Memory) -> u64 {
+    let ends = memory.call(system, SERVER, call::TIMELINE, [0; 4]);
+    let signals = ends & u64::from(u32::MAX);
+    assert_eq!(
+        memory.call(system, SERVER, call::CLOSE, [signals, 0, 0, 0]),
+        0
+    );
+    ends >> 32
+}
+
+/// `SERVER` watches `sources` new ones of a kind in each of `sets` new
 /// sets.
-fn watch(system: &mut System<Host>, memory: &mut Memory, (sources, sets): (u64, u64)) {
-    let ends: Vec<u64> = (0..sources)
-        .map(|_| {
-            let [end, _] = system.channel();
-            system.grant(SERVER, end, Rights::ALL).unwrap_or(NO_HANDLE)
-        })
-        .collect();
+fn watch(
+    system: &mut System<Host>,
+    memory: &mut Memory,
+    (source, signals): Source,
+    (sources, sets): (u64, u64),
+) {
+    let ends: Vec<u64> = (0..sources).map(|_| source(system, memory)).collect();
     for _ in 0..sets {
         let set = memory.call(system, SERVER, call::WAIT_SET, [0; 4]);
         for &handle in &ends {
             let asked = Registration {
                 handle,
                 key: 0,
-                signals: 3,
+                signals,
                 mode: 0,
                 point: 0,
             };

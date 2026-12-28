@@ -10,6 +10,7 @@
 
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
+use core::ops::Bound;
 
 use crate::lock::Locks;
 
@@ -17,6 +18,9 @@ use super::waits::Watcher;
 use super::{Call, Error, Object, Rights, System, UserAccess, store, timeline_abi, wait_set};
 use timeline_abi::{ADVANCE, FAIL, FAILED, MAX_VALUE};
 use wait_set::{CLOSED, READABLE};
+
+/// Sorts after every registration that waits for the same point.
+const LAST: Watcher = (usize::MAX, u64::MAX);
 
 #[derive(Debug, Default)]
 pub(super) struct Timeline {
@@ -45,7 +49,10 @@ impl Timeline {
     /// The registrations that wait for a point after `value`, up to `last`.
     fn waiting(&self, last: u64) -> Vec<Watcher> {
         self.watchers
-            .range((self.value.saturating_add(1), (0, 0))..=(last, (usize::MAX, u64::MAX)))
+            .range((
+                Bound::Excluded((self.value, LAST)),
+                Bound::Included((last, LAST)),
+            ))
             .map(|&(_, watcher)| watcher)
             .collect()
     }
@@ -137,7 +144,7 @@ impl<L: Locks> System<L> {
     }
 
     /// Takes off one handle to an end of timeline `id`. It fails with the
-    /// last that could signal it, and is freed with the last of all.
+    /// last to the end that signals, and is freed with the last of all.
     pub(super) fn drop_timeline(&mut self, id: usize, signals: bool) {
         let Some(timeline) = self.timeline(id) else {
             return;

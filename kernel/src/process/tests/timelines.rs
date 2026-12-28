@@ -1,7 +1,7 @@
 use adkos_abi::timeline::{ADVANCE, FAIL, FAILED, MAX_VALUE};
 use adkos_abi::wait_set::{CLOSED, EDGE, LEVEL, MAX_WATCHES, READABLE, Registration, WRITABLE};
 
-use super::waits::Waiting;
+use super::waits::{Waiting, event_address};
 use super::*;
 
 /// A timeline `A` signals and `B` waits for, beside the wait set of `B`.
@@ -336,6 +336,63 @@ fn only_a_timeline_has_points() {
 }
 
 #[test]
+fn a_timeline_at_its_highest_value_can_still_fail() {
+    for watched in [1, MAX_VALUE] {
+        let mut shared = Shared::new();
+        shared.watch(watched, LEVEL);
+        shared.advance(MAX_VALUE);
+        shared.close(A, shared.signals);
+        let state = MAX_VALUE | FAILED;
+        assert_eq!(shared.events(), [(watched, READABLE, state)]);
+    }
+}
+
+#[test]
+fn a_registration_ends_once_it_reported_its_point() {
+    let mut shared = Shared::new();
+    let free = shared.waiting.spare();
+    let last = 100;
+    for point in 1..=last {
+        let number = shared.wait_for(point);
+        assert_eq!(shared.waiting.spare(), free - 1);
+        shared.advance(point);
+        assert_eq!(shared.events(), [(point, READABLE, point)]);
+        assert_eq!(shared.waiting.spare(), free);
+        let ended = shared.waiting.unregister(number);
+        assert_eq!(ended, Error::NotFound.code());
+    }
+    shared.wait_for(last + 1);
+    shared.close(A, shared.signals);
+    assert_eq!(shared.events(), [(last + 1, CLOSED, last | FAILED)]);
+    assert_eq!(shared.waiting.spare(), free);
+}
+
+#[test]
+fn a_point_that_could_not_be_written_is_reported_again() {
+    let mut shared = Shared::new();
+    shared.wait_for(1);
+    shared.advance(1);
+    shared.waiting.user.unwritable_from = Some(event_address(0));
+    let failed = Outcome::Return(Error::BadAddress.code());
+    assert_eq!(shared.waiting.enter(4, 0), failed);
+    shared.waiting.user.unwritable_from = None;
+    assert_eq!(shared.events(), [(1, READABLE, 1)]);
+}
+
+/// The count is of handles, not of rights, as the interface says.
+#[test]
+fn a_signalling_handle_without_its_right_still_counts() {
+    let mut shared = Shared::new();
+    shared.wait_for(1);
+    let narrow = [shared.signals, 0, FOREVER, 0];
+    assert_eq!(shared.waiting.call(A, call::NARROW, narrow), 0);
+    assert_eq!(shared.signal(1, ADVANCE), Error::AccessDenied.code());
+    assert_eq!(shared.events(), []);
+    shared.close(A, shared.signals);
+    assert_eq!(shared.events(), [(1, CLOSED, FAILED)]);
+}
+
+#[test]
 fn a_timeline_is_watched_by_few_registrations_of_each_process() {
     let mut shared = Shared::new();
     for point in 1..=MAX_WATCHES as u64 {
@@ -479,7 +536,8 @@ impl Model {
         expected.sort_unstable();
         assert_eq!(events, expected);
         for (_, number) in due {
-            assert_eq!(self.shared.waiting.unregister(number), 0);
+            let ended = self.shared.waiting.unregister(number);
+            assert_eq!(ended, Error::NotFound.code());
         }
     }
 }

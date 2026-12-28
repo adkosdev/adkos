@@ -521,9 +521,10 @@ pub mod map {
 /// has two ends, each with handles of its own that can be copied and handed on:
 /// one signals and the other waits, through a wait set.
 ///
-/// It fails, for good, when whoever signals says so or when no handle is left
-/// that could, wherever: one in a message nobody receives still counts, so
-/// whoever waits for a program it does not trust sets a deadline. The points
+/// It fails, for good, when whoever signals says so or when no handle to the
+/// end that signals is left, wherever. One in a message nobody receives still
+/// counts, and so does one without the right to signal, so whoever waits for
+/// a program it does not trust sets a deadline. The points
 /// reached before stay reached.
 pub mod timeline {
     /// The highest value.
@@ -584,7 +585,8 @@ pub mod wait_set {
         /// [`EDGE`] or [`LEVEL`].
         pub mode: u64,
         /// The value of a timeline to wait for, at most
-        /// [`super::timeline::MAX_VALUE`]; zero for any other source.
+        /// [`super::timeline::MAX_VALUE`]; zero for any other source. A
+        /// registration in mode [`EDGE`] ends once it reported its point.
         pub point: u64,
     }
 

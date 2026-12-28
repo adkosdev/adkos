@@ -296,14 +296,24 @@ impl<L: Locks> System<L> {
     }
 
     /// Lists the registration of `event` as ready again if it reports for as
-    /// long as a signal lasts. An interrupt is over once it is reported.
+    /// long as a signal lasts. An interrupt is over once it is reported. Ends
+    /// the one that asked to hear once of a point, which comes only once.
     fn repeat(&mut self, id: usize, event: Event) {
-        if let Some(set) = self.set(id)
-            && set.watches.get(&event.registration).is_some_and(|watch| {
-                watch.asked.mode == LEVEL && !matches!(watch.object, Object::Interrupt { .. })
-            })
-        {
-            set.note(event.registration, event.signals);
+        let watcher = (id, event.registration);
+        let Some(watch) = self.registration(watcher) else {
+            return;
+        };
+        match (watch.object, watch.asked.mode) {
+            (Object::Interrupt { .. }, _) => {}
+            (_, LEVEL) => {
+                if let Some(set) = self.set(id) {
+                    set.note(event.registration, event.signals);
+                }
+            }
+            (Object::Timeline { .. }, _) => {
+                self.end_watch(watcher);
+            }
+            _ => {}
         }
     }
 
