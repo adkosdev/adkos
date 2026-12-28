@@ -1,0 +1,101 @@
+/// A USB device, served by the driver of its bus to the driver of its class
+/// or its maker. A channel speaks for the interfaces it was granted: all of a
+/// device, or one function of a device with several. The bus driver refuses
+/// what would reach past them, and grants nothing of a configuration in which
+/// two interfaces share a number or an endpoint address. It alone gives
+/// addresses and resets ports.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol usb_device = 20 @since(0) {
+    /// The most bytes of a descriptor or of control data in one message.
+    const MAX_DATA = 3584;
+    const MAX_INTERFACES = 32;
+
+    enum Speed : u8 {
+        /// 1.5 Mbit/s.
+        low = 0,
+        /// 12 Mbit/s.
+        full = 1,
+        /// 480 Mbit/s.
+        high = 2,
+        /// 5 Gbit/s.
+        super_speed = 3,
+        /// 10 Gbit/s or more.
+        super_speed_plus = 4,
+    }
+
+    enum Failure : u32 {
+        /// Something not granted or not there, a control request that is not
+        /// among those `control_out` and `control_in` take, or a length over
+        /// `MAX_DATA`.
+        refused = 1,
+        /// The device answered with a stall: it does not take the request.
+        stalled = 2,
+        /// The bus gave up on the request.
+        failed = 3,
+        /// The endpoint is already open.
+        busy = 4,
+        /// The device was unplugged.
+        gone = 5,
+    }
+
+    /// What the device says it is, which nothing vouches for.
+    struct Description {
+        vendor: u16;
+        product: u16;
+        /// The device's release, in binary-coded decimal.
+        release: u16;
+        class: u8;
+        subclass: u8;
+        protocol: u8;
+        speed: Speed;
+        /// The value of the configuration in use; 0 for none.
+        configuration: u8;
+        /// Whether the whole device was granted.
+        whole: bool;
+        /// The numbers of the interfaces granted.
+        interfaces: vec<u8, MAX_INTERFACES>;
+    }
+
+    /// The setup packet of a control request, as the USB specification lays
+    /// it out, without the length, which the call gives.
+    struct Setup {
+        request_type: u8;
+        request: u8;
+        value: u16;
+        index: u16;
+    }
+
+    @1 describe() -> (description: Description) ! Failure;
+    /// The bytes from `offset` on of a descriptor and its length in all, up
+    /// to 65535. `language` is 0 but for a string. Those of the device and of
+    /// its configurations are the copies the grant was decided on; any other
+    /// is asked of the device at each call, so two pieces may not match.
+    @2 descriptor(kind: u8, index: u8, language: u16, offset: u16) -> (length: u16, data: bytes<MAX_DATA>) ! Failure;
+    /// A control request that sends `data` to the device. Its setup must say
+    /// so, and be one of these:
+    ///
+    /// - a class request to an interface granted, which is the low byte of
+    ///   `index` or, for `GET_DEVICE_ID` (type 0xA1, request 0), the high one
+    ///   when that interface is a printer;
+    /// - a class request to an endpoint of an interface granted, whose
+    ///   address is the low byte of `index`;
+    /// - a class request to the device, or a vendor request to any of the
+    ///   three, only when the device was granted whole, as nothing says which
+    ///   function they reach.
+    @3 control_out(setup: Setup, data: bytes<MAX_DATA>) -> () ! Failure;
+    /// A control request that asks the device for up to `length` bytes: one
+    /// that `control_out` lists, or a standard `GET_STATUS` of the device or
+    /// of an interface or endpoint granted, or a `GET_INTERFACE` or
+    /// `GET_DESCRIPTOR` of an interface granted.
+    @4 control_in(setup: Setup, length: u16) -> (data: bytes<MAX_DATA>) ! Failure;
+    /// Puts the device in a configuration, which closes its endpoints.
+    /// Refused unless it was granted whole.
+    @5 configure(configuration: u8) -> () ! Failure;
+    /// Gives an interface another of its settings, which closes its
+    /// endpoints.
+    @6 set_interface(interface: u8, setting: u8) -> () ! Failure;
+    /// A channel to an endpoint of the interfaces granted, by its address,
+    /// whose highest bit says that the device sends. Never the control one.
+    @7 open(endpoint: u8) -> (channel: handle<usb_endpoint>) ! Failure;
+}

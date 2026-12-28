@@ -145,10 +145,19 @@ impl ProcessSpace for AddressSpace {
         address: u64,
         physical: u64,
         size: u64,
-        kind: (bool, Caching),
+        caching: Caching,
         tables: impl FnMut() -> Option<u64>,
     ) -> bool {
-        Self::map_physical(self, address, physical, size, kind, tables)
+        Self::map_physical(self, address, physical, size, caching, tables)
+    }
+
+    fn map_owned(
+        &mut self,
+        address: u64,
+        frames: &[u64],
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool {
+        Self::map_owned(self, address, frames, tables)
     }
 
     fn map_shared(

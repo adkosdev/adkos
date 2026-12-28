@@ -33,7 +33,7 @@ pub mod verify;
 pub use adkos_sign::sha384;
 pub use aes::{Aes256, Xts, aes128_cfb_encrypt};
 pub use argon2::{Cost, Refused as Argon2Refused, argon2id};
-pub use blake2b::{blake2b, blake2b_keyed};
+pub use blake2b::blake2b_keyed;
 pub use p256::{p256_public, p256_shared};
 pub use secret::{Secret, then_wiped};
 pub use sha256::{Sha256, sha256};
@@ -142,6 +142,40 @@ pub fn open(key: &[u8; 64], nonce: &[u8; 16], data: &mut [u8], tag: &[u8; TAG]) 
     }
     counter(cipher.expose(), nonce, data);
     true
+}
+
+/// Encrypts `data` in place so that the same bytes under the same key always
+/// give the same result, and answers its seal: the first 32 bytes of
+/// HMAC-SHA512 over `data` in clear, whose first 16 are the counter's first
+/// block. Built as SIV (RFC 5297) is, from the cipher and the MAC of [`seal`].
+#[must_use]
+pub fn seal_alike(key: &[u8; 64], data: &mut [u8]) -> [u8; TAG] {
+    let (cipher, mac) = keys(key);
+    let tag = synthetic(&mac, data);
+    counter(cipher.expose(), &first_block(&tag), data);
+    tag
+}
+
+/// Decrypts in place what [`seal_alike`] encrypted, and says whether it is
+/// genuine. When it is not, `data` is zeros.
+#[must_use]
+pub fn open_alike(key: &[u8; 64], data: &mut [u8], tag: &[u8; TAG]) -> bool {
+    let (cipher, mac) = keys(key);
+    counter(cipher.expose(), &first_block(tag), data);
+    let genuine = tags_match(&synthetic(&mac, data), tag);
+    if !genuine {
+        data.zeroize();
+    }
+    genuine
+}
+
+fn synthetic(mac: &Secret<[u8; KEY]>, data: &[u8]) -> [u8; TAG] {
+    let full = hmac(mac.expose(), &[data]);
+    core::array::from_fn(|index| full[index])
+}
+
+fn first_block(tag: &[u8; TAG]) -> [u8; 16] {
+    core::array::from_fn(|index| tag[index])
 }
 
 #[cfg(test)]

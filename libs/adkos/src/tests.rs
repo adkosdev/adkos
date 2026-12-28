@@ -2,7 +2,7 @@ extern crate std;
 
 use adkos_bytes::le;
 
-use super::{Dma, Framebuffer, Global, Patience, RUN, Registers, Shared, Text};
+use super::{Dma, Error, Framebuffer, Global, Patience, RUN, Registers, Shared, Text};
 use core::alloc::{GlobalAlloc, Layout};
 use core::fmt::Write;
 use core::ptr::NonNull;
@@ -22,7 +22,7 @@ fn dma_stays_inside_its_pages() {
     let mut dma = Dma {
         base: memory.0.as_mut_ptr(),
         len: 4096,
-        physical: 0,
+        address: 0,
     };
     assert!(dma.write(4092, &[1, 2, 3, 4]));
     assert_eq!(dma.read::<4>(4092), Some([1, 2, 3, 4]));
@@ -49,7 +49,7 @@ fn dma_stores_a_16_bit_value_only_where_it_is_aligned() {
     let mut dma = Dma {
         base: memory.0.as_mut_ptr(),
         len: 4096,
-        physical: 0,
+        address: 0,
     };
     assert!(dma.store_u16(4094, 0x0100));
     assert_eq!(dma.read(4094), Some([0, 1]));
@@ -58,6 +58,47 @@ fn dma_stores_a_16_bit_value_only_where_it_is_aligned() {
     }
     assert_eq!(dma.read(0), Some([0; 4]));
     assert_eq!(dma.read(4094), Some([0, 1]));
+}
+
+#[test]
+fn dma_stores_a_32_bit_value_only_where_it_is_aligned() {
+    let mut memory = page();
+    let mut dma = Dma {
+        base: memory.0.as_mut_ptr(),
+        len: 4096,
+        address: 0,
+    };
+    assert!(dma.store_u32(4092, 0x0403_0201));
+    assert_eq!(dma.read(4092), Some([1, 2, 3, 4]));
+    for refused in [2, 4094, 4096, usize::MAX, usize::MAX - 3] {
+        assert!(!dma.store_u32(refused, u32::MAX));
+    }
+    assert_eq!(dma.read(0), Some([0; 8]));
+    assert_eq!(dma.read(4092), Some([1, 2, 3, 4]));
+}
+
+#[test]
+fn dma_changes_hands_only_inside_its_pages() {
+    let mut memory = page();
+    let mut dma = Dma {
+        base: memory.0.as_mut_ptr(),
+        len: 4096,
+        address: 0,
+    };
+    for inside in [0..0, 0..4096, 1..2, 4095..4096, 4096..4096] {
+        assert_eq!(dma.hand_over(inside.clone()), Ok(()));
+        assert_eq!(dma.take_back(inside), Ok(()));
+    }
+    let part = dma.part(&(1..3)).unwrap();
+    assert_eq!(
+        (part.cast(), part.len()),
+        (dma.base.wrapping_add(1).cast_const(), 2)
+    );
+    #[expect(clippy::reversed_empty_ranges, reason = "a caller may compute one")]
+    for outside in [0..4097, 4097..4097, 4096..usize::MAX, 2..1] {
+        assert_eq!(dma.hand_over(outside.clone()), Err(Error::BadAddress));
+        assert_eq!(dma.take_back(outside), Err(Error::BadAddress));
+    }
 }
 
 #[test]
@@ -121,7 +162,7 @@ fn dma_moves_whole_runs_and_the_bytes_after_them() {
         let mut dma = Dma {
             base: memory.0.as_mut_ptr(),
             len: 4096,
-            physical: 0,
+            address: 0,
         };
         let bytes: Vec<u8> = (1..=u8::MAX).cycle().take(len).collect();
         assert!(dma.write(3, &bytes));
@@ -269,12 +310,12 @@ fn dma_bus_addresses_stay_inside_the_memory() {
     let mut dma = Dma {
         base: memory.0.as_mut_ptr(),
         len: 4096,
-        physical: 0x1000,
+        address: 0x1000,
     };
     assert_eq!(dma.bus(0), Ok(0x1000));
     assert_eq!(dma.bus(4096), Ok(0x2000));
     assert_eq!(dma.bus(4097), Err(crate::Error::BadAddress));
-    dma.physical = u64::MAX;
+    dma.address = u64::MAX;
     assert_eq!(dma.bus(1), Err(crate::Error::BadAddress));
 }
 

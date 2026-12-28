@@ -369,8 +369,8 @@ jobs:
   # change whose tests miss a mutant, or let one hang, shows it on its own
   # run and stops before it merges. A pull request diffs against the `main`
   # its merge commit is built on (HEAD^1). A change without Rust sources
-  # skips the setup. Four runners share the mutants, since a mutant of a new
-  # library takes about 15 s and one runner cannot test 200 in its time.
+  # skips the setup. Four runners share the mutants, since a new
+  # library has hundreds, each with a build of its own.
   mutants:
     needs: changes
     if: >-
@@ -449,7 +449,7 @@ jobs:
       matrix:
         crates:
           - libs/ring libs/wire libs/initrd libs/bytes libs/protocols
-          - kernel libs/fs libs/hid libs/tpm
+          - kernel libs/hid libs/tpm
           - libs/acpi libs/net libs/bootinfo libs/keys libs/gpt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

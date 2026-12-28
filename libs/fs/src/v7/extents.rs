@@ -21,8 +21,8 @@ pub const PER_INNER: usize = (BLOCK - HEADER) / PAIR;
 /// The highest level a tree has.
 pub const MAX_LEVEL: u8 = 6;
 
-/// The file a tree belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A file, by the number and the generation of its inode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Owner {
     pub inode: u64,
     pub generation: u64,

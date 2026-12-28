@@ -201,6 +201,11 @@ impl Superblock {
     }
 }
 
+/// The tag that the superblock in `raw` has.
+pub(super) fn tag_in(raw: &Block) -> [u8; TAG] {
+    field::<OWN_TAG, TAG, _>(raw)
+}
+
 fn is_genuine(raw: &Block, key: &[u8; KEY]) -> bool {
     raw[..8] == MAGIC && same_bytes(&raw[OWN_TAG..], &own_tag(raw, key))
 }

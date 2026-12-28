@@ -1,10 +1,12 @@
-//! The Secure Boot key in the TPM, which alone writes the release index.
+//! The Secure Boot key in the TPM, which alone writes the release and
+//! revocation indexes.
 //!
 //! Attack: `fuzz tpm_responses`, `mutants user/src/tpm_chip/writer.rs`
 
 use alloc::vec::Vec;
 
-use adkos_tpm::{Format, MODULUS};
+use adkos_tpm::revocation::{self, Index};
+use adkos_tpm::{Format, IndexWrite, MODULUS};
 
 use super::{Failure, SessionKind, TpmChip};
 use crate::chip::{Pinned, WriterKey};
@@ -12,6 +14,7 @@ use crate::refusal::{self, NOT_HELD};
 use crate::tpm::Device;
 use crate::volume_desk::Machine;
 
+const REVOCATION: Failure = "revocation index";
 /// How long a TPM may take to make an RSA key: tens of seconds on many.
 pub(super) const KEY_PATIENCE: u64 = 300_000;
 
@@ -251,6 +254,38 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         self.write_index(key, key_auth, values, false)
     }
 
+    /// Defines the revocation `index` again, written only with the writer
+    /// `key` used with `key_auth`, and writes it with every bit clear.
+    pub(super) fn define_revocation(
+        &mut self,
+        key: &WriterKey,
+        key_auth: &[u8],
+        index: &Index<'_>,
+    ) -> Result<(), Failure> {
+        self.remove_revocation(index.handle)?;
+        let defined = self.call(&index.define())?;
+        adkos_tpm::done(&defined).map_err(|_| REVOCATION)?;
+        self.with_writer(key, |tpm, ready| {
+            let write = index.begin();
+            tpm.write_as_writer(ready, (&key.name, key_auth), index.reference, &write)
+        })
+        .map_err(|_| REVOCATION)
+    }
+
+    /// Whether an index is at `handle`.
+    pub(super) fn revocation_is_taken(&mut self, handle: u32) -> Result<bool, Failure> {
+        revocation::is_taken(&self.call(&revocation::read_public(handle))?).map_err(|_| REVOCATION)
+    }
+
+    /// Deletes the revocation index at `handle`, if there is one.
+    pub(super) fn remove_revocation(&mut self, handle: u32) -> Result<(), Failure> {
+        let remove = revocation::undefine(handle).ok_or(REVOCATION)?;
+        match adkos_tpm::done(&self.call(&remove)?) {
+            Err(code) if !adkos_tpm::index_missing(code) => Err(REVOCATION),
+            _ => Ok(()),
+        }
+    }
+
     /// Writes `values` to the release index with the writer `key` used with
     /// `key_auth`; `written` tells whether the index was written before,
     /// which changes its name. The writer's name and the seal's primary are
@@ -263,37 +298,45 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         values: (u64, u64),
         written: bool,
     ) -> Result<(), Failure> {
-        let index = adkos_tpm::release_name(&key.name, written);
+        let write = adkos_tpm::write_release(&key.name, written, values);
         self.with_writer(key, |tpm, ready| {
-            tpm.write_release(ready, (&key.name, key_auth), (&index, values))
+            tpm.write_as_writer(ready, (&key.name, key_auth), &[], &write)
         })
     }
 
-    fn write_release(
+    /// Runs `write` with the writer `ready`, named `name` and used with
+    /// `key_auth`, on an index whose policy has the `policyRef` `reference`.
+    fn write_as_writer(
         &mut self,
         ready: &ReadyKey,
         (name, key_auth): (&[u8], &[u8]),
-        (index, values): (&[u8], (u64, u64)),
+        reference: &[u8],
+        write: &IndexWrite,
     ) -> Result<(), Failure> {
         let primary = &ready.primary;
         let policy = self.start_session(primary, adkos_tpm::RELEASE_HASH, SessionKind::Policy)?;
         let written = self
-            .prove_key(primary, (ready.handle, name), key_auth, &policy)
-            .and_then(|()| self.write_values(&policy, index, values));
+            .prove_key(
+                primary,
+                (ready.handle, name),
+                key_auth,
+                ((&policy, reference), write),
+            )
+            .and_then(|()| self.run_write(&policy, write));
         if written.is_err() {
             self.device.flush(policy.handle);
         }
         written
     }
 
-    /// Runs `PolicySecret` with the loaded `key` in the session `policy`,
-    /// proving `key_auth` through a salted HMAC session.
+    /// Runs `PolicySecret` with the loaded `key` in the session `policy`, for
+    /// `write` alone, proving `key_auth` through a salted HMAC session.
     fn prove_key(
         &mut self,
         primary: &adkos_tpm::Primary,
         key: (u32, &[u8]),
         key_auth: &[u8],
-        policy: &adkos_tpm::Session,
+        ((policy, reference), write): ((&adkos_tpm::Session, &[u8]), &IndexWrite),
     ) -> Result<(), Failure> {
         let hash = policy.hash;
         let fresh = self.nonce(hash)?;
@@ -302,7 +345,8 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         let proved = self
             .call(&adkos_tpm::policy_secret(
                 key,
-                policy.handle,
+                (policy, reference),
+                write,
                 &keyed,
                 &fresh,
             ))
@@ -315,16 +359,17 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         proved
     }
 
-    /// Writes `values` to the release index, named `index`, through the
-    /// session `policy`, which has proved the writer key.
-    fn write_values(
+    /// Runs `write` through the session `policy`, which has proved the writer
+    /// key for it.
+    fn run_write(
         &mut self,
         policy: &adkos_tpm::Session,
-        index: &[u8],
-        values: (u64, u64),
+        write: &IndexWrite,
     ) -> Result<(), Failure> {
         let fresh = self.nonce(policy.hash)?;
-        let answer = self.call(&adkos_tpm::write_release(policy, &fresh, index, values))?;
-        adkos_tpm::release_written(&answer, policy, &fresh).map_err(|_| "release index")
+        let answer = self.call(&write.command(policy, &fresh))?;
+        write
+            .done(&answer, policy, &fresh)
+            .map_err(|_| "release index")
     }
 }

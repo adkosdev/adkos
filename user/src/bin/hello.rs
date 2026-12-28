@@ -8,9 +8,9 @@ extern crate alloc;
 use core::sync::atomic::Ordering;
 
 use adkos_user::{
-    Ended, Error, FOREVER, Options, Shared, VERSION, call, clock, close, deadline, duplicate,
-    duplicate_until, entropy, pressure, pressure_level, raw_call, rights, share, sleep, spawn,
-    version, wait_any, write,
+    Cause, Ended, Error, FOREVER, Options, Shared, VERSION, call, clock, close, deadline,
+    duplicate, duplicate_until, entropy, pressure, pressure_level, raw_call, rights, share, sleep,
+    spawn, version, wait_any, write,
 };
 
 adkos_user::entry!(main);
@@ -29,6 +29,7 @@ const KILLED: u32 = 2;
 /// How many times a mapping is tried through a handle that expires soon.
 const BRIEF_TRIES: u32 = 3;
 const KERNEL: u64 = 0xffff_ffff_8000_0000;
+const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
 /// Holds an address, so the kernel relocates it before the program starts.
 static RELOCATED: &[u8] = MESSAGE;
 
@@ -68,6 +69,7 @@ fn main(start: u64) -> u64 {
         mapping_expires(),
         heap_returns(),
         !by_the_kernel || killed_before_it_exits(),
+        !by_the_kernel || tells_how_a_program_failed(),
     ];
     checks
         .iter()
@@ -117,9 +119,48 @@ fn killed_before_it_exits() -> bool {
     state.store(KILLED, Ordering::Release);
     let ended = wait_any(&[child.process], FOREVER);
     let mut buffer = [0; 256];
-    let as_killed = child.ended(&mut buffer) == Ok(Ended::Killed("killed"));
+    let as_killed = matches!(
+        child.ended(&mut buffer),
+        Ok(Ended::Killed(killed)) if killed.cause == Cause::Stopped
+    );
     child.close();
     killed == Ok(0) && ended == Ok(0) && as_killed && close(memory) == Ok(0)
+}
+
+/// Whoever started a program learns why it failed, and where in it: at the
+/// same place in two runs, and at another for another instruction.
+fn tells_how_a_program_failed() -> bool {
+    let [read, again] = [(); 2].map(|()| failure("1"));
+    let Some((Cause::Memory, Some(place), Some(KERNEL_HALF..))) = read else {
+        return false;
+    };
+    let others = [
+        ("2", Cause::Other),
+        ("7", Cause::Instruction),
+        ("8", Cause::Instruction),
+    ];
+    again == read
+        && others.iter().all(|&(argument, expected)| {
+            matches!(failure(argument), Some((cause, Some(at), None)) if cause == expected && at != place)
+        })
+}
+
+/// The cause, the place and the address of what ends `fault` when it gets
+/// `argument`.
+fn failure(argument: &str) -> Option<(Cause, Option<u64>, Option<u64>)> {
+    let options = Options {
+        arguments: argument,
+        ..Options::default()
+    };
+    let child = spawn(LAUNCHER, "fault", &options).ok()?;
+    let ended = wait_any(&[child.process], FOREVER);
+    let mut buffer = [0; 256];
+    let failure = match child.ended(&mut buffer) {
+        Ok(Ended::Killed(killed)) => Some((killed.cause, killed.at, killed.address)),
+        _ => None,
+    };
+    child.close();
+    failure.filter(|_| ended == Ok(0))
 }
 
 /// What the copy of [`killed_before_it_exits`] does.

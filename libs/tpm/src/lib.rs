@@ -291,28 +291,41 @@ fn selection_of(hash: Hash, pcrs: &[u32]) -> [u8; 10] {
     bytes
 }
 
-/// What a seal requires of the [`RELEASE`] index: the name of the key that
-/// writes it, and the version and floor it holds.
+/// What a seal requires of the TPM's indexes: the version and floor that the
+/// [`RELEASE`] index holds, and that `bit` of the `revocation` index is
+/// clear. The key named by that index writes both.
 #[derive(Debug, Clone, Copy)]
 pub struct Requirement<'a> {
-    pub writer: &'a [u8],
     pub values: (u64, u64),
+    pub revocation: revocation::Index<'a>,
+    pub bit: u8,
+}
+
+impl Requirement<'_> {
+    /// The bit of the revocation index, as a blob records it.
+    const fn clear(&self) -> revocation::Bit {
+        revocation::Bit {
+            handle: self.revocation.handle,
+            number: self.bit,
+        }
+    }
 }
 
 /// The policy digest of `PolicyPCR` on PCRs 4, 7 and 12 at `measured`, in
 /// that order, PCR 13 at `options` (see [`options_pcr`]), PCR 14 as the
 /// loader extends it with the release `values`, and PCR 15 at its reset
-/// value in the `hash` bank, then [`policy_release`] and
-/// `PolicyAuthValue`.
+/// value in the `hash` bank, then [`policy_release`],
+/// [`revocation::policy_clear`] and `PolicyAuthValue`; `None` when `required`
+/// names a bit no index has.
 #[must_use]
 pub fn policy(
     hash: Hash,
     measured: &[Vec<u8>; 3],
     options: &[u8],
-    release: Requirement<'_>,
-) -> Vec<u8> {
+    required: Requirement<'_>,
+) -> Option<Vec<u8>> {
     let zeros = vec![0; hash.size()];
-    let loaded = release_pcr(hash, release.values);
+    let loaded = release_pcr(hash, required.values);
     let values = hash.digest(&[&measured.concat()[..], options, &loaded, &zeros].concat());
     let pcrs = hash.digest(
         &[
@@ -323,38 +336,43 @@ pub fn policy(
         ]
         .concat(),
     );
-    let nv = release_policy(hash, &pcrs, release.writer, release.values);
-    hash.digest(&[&nv[..], &POLICY_AUTH_VALUE.to_be_bytes()].concat())
+    let index = &required.revocation;
+    let release = release_policy(hash, &pcrs, index.writer, required.values);
+    let clear = index.clear_policy(hash, &release, required.bit)?;
+    Some(hash.digest(&[&clear[..], &POLICY_AUTH_VALUE.to_be_bytes()].concat()))
 }
 
-/// The policy of a seal to the [`RELEASE`] index, and the format its blob
+/// The policy of a seal to the TPM's indexes, and the format its blob
 /// records.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReleasePolicy {
     pub digest: Vec<u8>,
+    clear: revocation::Bit,
     either: Option<[Vec<u8>; 2]>,
 }
 
 impl ReleasePolicy {
-    /// The policy of a seal to `release` with PCR 13 at `options`: [`policy`] with the values the
-    /// index holds, or, while a raise moves the index to `raised`,
-    /// `PolicyOR` of that and [`policy`] with the raised values, so the seal
-    /// opens under either until the index is raised, and then under the
-    /// raised values alone.
+    /// The policy of a seal to `required` with PCR 13 at `options`:
+    /// [`policy`] with the values the release index holds, or, while a raise
+    /// moves it to `raised`, `PolicyOR` of that and [`policy`] with the
+    /// raised values, so the seal opens under either until the index is
+    /// raised, and then under the raised values alone.
     #[must_use]
     pub fn new(
         hash: Hash,
         measured: &[Vec<u8>; 3],
         options: &[u8],
-        release: Requirement<'_>,
+        required: Requirement<'_>,
         raised: Option<(u64, u64)>,
-    ) -> Self {
-        let held = policy(hash, measured, options, release);
+    ) -> Option<Self> {
+        let clear = required.clear();
+        let held = policy(hash, measured, options, required)?;
         let Some(raised) = raised else {
-            return Self {
+            return Some(Self {
                 digest: held,
+                clear,
                 either: None,
-            };
+            });
         };
         let raised = policy(
             hash,
@@ -362,13 +380,14 @@ impl ReleasePolicy {
             options,
             Requirement {
                 values: raised,
-                ..release
+                ..required
             },
-        );
-        Self {
+        )?;
+        Some(Self {
             digest: either_policy(hash, [&held, &raised]),
+            clear,
             either: Some([held, raised]),
-        }
+        })
     }
 
     /// The digest of each branch the seal opens under: one, or two during a
@@ -385,8 +404,10 @@ impl ReleasePolicy {
     #[must_use]
     pub fn format(&self) -> Format<'_> {
         match &self.either {
-            Some([held, raised]) => Format::Either([held.as_slice(), raised.as_slice()]),
-            None => Format::Release,
+            Some([held, raised]) => {
+                Format::Either(self.clear, [held.as_slice(), raised.as_slice()])
+            }
+            None => Format::Release(self.clear),
         }
     }
 }
@@ -986,9 +1007,15 @@ fn counter_name() -> Vec<u8> {
 /// written by them.
 #[must_use]
 pub fn writer_policy(writer: &[u8]) -> Vec<u8> {
+    secret_policy(writer, &[])
+}
+
+/// The digest of a policy of only `PolicySecret` with the key named `writer`
+/// and the `policyRef` `reference`.
+fn secret_policy(writer: &[u8], reference: &[u8]) -> Vec<u8> {
     let zeros = [0; 32];
     let secret = RELEASE_HASH.digest(&[&zeros[..], &POLICY_SECRET.to_be_bytes(), writer].concat());
-    RELEASE_HASH.digest(&secret)
+    RELEASE_HASH.digest(&[&secret[..], reference].concat())
 }
 
 /// The public area of the [`RELEASE`] index written with `writer`'s
@@ -1015,12 +1042,18 @@ pub fn release_name(writer: &[u8], written: bool) -> Vec<u8> {
     }
 }
 
-/// The name of the index `public` once written, with `TPMA_NV_WRITTEN` set.
-fn written_name(mut public: Vec<u8>) -> Vec<u8> {
+/// The public area of the index `public` once written, with
+/// `TPMA_NV_WRITTEN` set.
+fn written(mut public: Vec<u8>) -> Vec<u8> {
     if let Some(attributes) = public.get_mut(6..).and_then(<[u8]>::first_chunk_mut) {
         *attributes = (be::u32(*attributes) | WRITTEN).to_be_bytes();
     }
-    name(Hash::Sha256, &public)
+    public
+}
+
+/// The name of the index `public` once written.
+fn written_name(public: Vec<u8>) -> Vec<u8> {
+    name(Hash::Sha256, &written(public))
 }
 
 /// Defines the [`RELEASE`] index under the owner hierarchy, written only
@@ -1034,9 +1067,14 @@ pub fn define_release(writer: &[u8]) -> Vec<u8> {
 /// be defined again for a new writer.
 #[must_use]
 pub fn undefine_release() -> Vec<u8> {
+    undefine_space(RELEASE)
+}
+
+/// `TPM2_NV_UndefineSpace` of `index` with the owner's empty password.
+fn undefine_space(index: u32) -> Vec<u8> {
     Command::new(true, NV_UNDEFINE_SPACE)
         .u32(OWNER)
-        .u32(RELEASE)
+        .u32(index)
         .authorized(PASSWORD)
         .finish()
 }
@@ -1085,57 +1123,106 @@ pub fn signature(response: &[u8], session: &Session, nonce: &[u8]) -> Result<[u8
     signature.try_into().map_err(|_| MALFORMED)
 }
 
+/// How long a proof of [`policy_secret`] holds, in seconds of the TPM's clock
+/// from the start of its policy session: enough for the few commands up to its write.
+const PROOF_SECONDS: u32 = 60;
+
+/// A command that writes an NV index whose policy is `PolicySecret` of its
+/// writer key: [`policy_secret`] proves that key for this command alone, and
+/// [`Self::command`] then runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexWrite {
+    code: u32,
+    index: u32,
+    /// The index's name, which its first write changes.
+    name: Vec<u8>,
+    parameters: Vec<u8>,
+}
+
+impl IndexWrite {
+    fn cp_hash(&self) -> Vec<u8> {
+        RELEASE_HASH.digest(
+            &[
+                &self.code.to_be_bytes()[..],
+                &self.name,
+                &self.name,
+                &self.parameters,
+            ]
+            .concat(),
+        )
+    }
+
+    /// The command through `session`, a salted policy session on
+    /// [`RELEASE_HASH`] that has run [`policy_secret`] for it.
+    #[must_use]
+    pub fn command(&self, session: &Session, nonce: &[u8]) -> Vec<u8> {
+        Command::new(true, self.code)
+            .u32(self.index)
+            .u32(self.index)
+            .session_auth(session, nonce, 0, &self.cp_hash())
+            .bytes(&self.parameters)
+            .finish()
+    }
+
+    /// Checks the answer to [`Self::command`] by its HMAC.
+    pub fn done(&self, response: &[u8], session: &Session, nonce: &[u8]) -> Result<(), u32> {
+        let (parameters, _, _) = authenticated(response, self.code, session, nonce)?;
+        parameters.is_empty().then_some(()).ok_or(MALFORMED)
+    }
+}
+
 /// `PolicySecret` with the key `key`, named `name`, in the policy session
-/// `policy`: the key's auth value is proved through `session`, a salted HMAC
-/// session keyed with the session key followed by that auth value.
+/// `policy`, with the `policyRef` `reference`, empty for the release index:
+/// the key's auth value is proved through `session`, a salted HMAC
+/// session on [`RELEASE_HASH`] keyed with the session key followed by that
+/// auth value. The proof holds only for `write`, for a minute of the TPM's
+/// clock from the start of `policy` and never past a power off: a device on
+/// the TPM's bus that puts another session in place of `policy` can run no
+/// other command with it, nor keep it past that minute.
 #[must_use]
 pub fn policy_secret(
     (key, name): (u32, &[u8]),
-    policy: u32,
+    (policy, reference): (&Session, &[u8]),
+    write: &IndexWrite,
     session: &Session,
     nonce: &[u8],
 ) -> Vec<u8> {
-    let parameters = Command(Vec::new()).u16(0).u16(0).u16(0).u32(0).0;
+    let parameters = Command(Vec::new())
+        .sized(&policy.nonce)
+        .sized(&write.cp_hash())
+        .sized(reference)
+        .u32(PROOF_SECONDS)
+        .0;
     let cp_hash = session.hash.digest(
         &[
             &POLICY_SECRET.to_be_bytes()[..],
             name,
-            &policy.to_be_bytes(),
+            &policy.handle.to_be_bytes(),
             &parameters,
         ]
         .concat(),
     );
     Command::new(true, POLICY_SECRET)
         .u32(key)
-        .u32(policy)
+        .u32(policy.handle)
         .session_auth(session, nonce, 0, &cp_hash)
         .bytes(&parameters)
         .finish()
 }
 
-/// Writes `version` and `floor` to the [`RELEASE`] index, named `name`,
-/// through `session`, a salted policy session that has run
-/// [`policy_secret`] with the writer key.
+/// Writes `version` and `floor` to the [`RELEASE`] index of `writer`;
+/// `written` tells whether it was written before, which changes its name.
 #[must_use]
-pub fn write_release(
-    session: &Session,
-    nonce: &[u8],
-    name: &[u8],
-    (version, floor): (u64, u64),
-) -> Vec<u8> {
-    let parameters = Command(Vec::new())
-        .sized(&release_bytes(version, floor))
-        .u16(0)
-        .0;
-    let cp_hash = session
-        .hash
-        .digest(&[&NV_WRITE.to_be_bytes()[..], name, name, &parameters].concat());
-    Command::new(true, NV_WRITE)
-        .u32(RELEASE)
-        .u32(RELEASE)
-        .session_auth(session, nonce, 0, &cp_hash)
-        .bytes(&parameters)
-        .finish()
+pub fn write_release(writer: &[u8], written: bool, (version, floor): (u64, u64)) -> IndexWrite {
+    IndexWrite {
+        code: NV_WRITE,
+        index: RELEASE,
+        name: release_name(writer, written),
+        parameters: Command(Vec::new())
+            .sized(&release_bytes(version, floor))
+            .u16(0)
+            .0,
+    }
 }
 
 /// Reads the written [`RELEASE`] index, written with `writer`, with the
@@ -1160,14 +1247,21 @@ pub fn read_release(writer: &[u8], session: &Session, nonce: &[u8]) -> Vec<u8> {
 /// auth value.
 #[must_use]
 pub fn policy_release(session: u32, (version, floor): (u64, u64)) -> Vec<u8> {
+    policy_nv(session, RELEASE, &release_bytes(version, floor), EQUAL)
+}
+
+/// `PolicyNV` in the policy session `session`: `index`, read with the owner
+/// hierarchy's empty auth value, must compare to `operand` as `operation`
+/// says.
+fn policy_nv(session: u32, index: u32, operand: &[u8], operation: u16) -> Vec<u8> {
     Command::new(true, POLICY_NV)
         .u32(OWNER)
-        .u32(RELEASE)
+        .u32(index)
         .u32(session)
         .authorized(PASSWORD)
-        .sized(&release_bytes(version, floor))
+        .sized(operand)
         .u16(0)
-        .u16(EQUAL)
+        .u16(operation)
         .finish()
 }
 
@@ -1180,17 +1274,19 @@ pub fn release_policy(
     writer: &[u8],
     (version, floor): (u64, u64),
 ) -> Vec<u8> {
-    let operand = Command(Vec::new())
-        .bytes(&release_bytes(version, floor))
-        .u16(0)
-        .u16(EQUAL)
-        .0;
+    let name = release_name(writer, true);
+    nv_policy(hash, digest, &name, &release_bytes(version, floor), EQUAL)
+}
+
+/// `digest` extended with [`policy_nv`] on the index named `name`.
+fn nv_policy(hash: Hash, digest: &[u8], name: &[u8], operand: &[u8], operation: u16) -> Vec<u8> {
+    let compared = Command(Vec::new()).bytes(operand).u16(0).u16(operation).0;
     hash.digest(
         &[
             digest,
             &POLICY_NV.to_be_bytes(),
-            &hash.digest(&operand),
-            &release_name(writer, true),
+            &hash.digest(&compared),
+            name,
         ]
         .concat(),
     )
@@ -1562,11 +1658,15 @@ fn kdfe(
     Some((share, Secret::new(hash.digest(input.expose()))))
 }
 
-/// The handle and the TPM's nonce from a session's start.
-pub fn started(response: &[u8]) -> Result<(u32, &[u8]), u32> {
+/// The handle and the TPM's nonce from the start of a session on `hash`. The
+/// answer is not authenticated, so a nonce of any other length than a digest
+/// is refused: with an empty one, [`policy_secret`] would be tied to no
+/// session and its time would count from the TPM's power on.
+pub fn started(response: &[u8], hash: Hash) -> Result<(u32, &[u8]), u32> {
     let mut reader = body(response)?;
     let handle = reader.u32().ok_or(MALFORMED)?;
-    Ok((handle, reader.sized().ok_or(MALFORMED)?))
+    let nonce = reader.sized().filter(|nonce| nonce.len() == hash.size());
+    Ok((handle, nonce.ok_or(MALFORMED)?))
 }
 
 #[must_use]
@@ -1575,8 +1675,8 @@ pub fn session_key(hash: Hash, salt: &[u8], tpm: &[u8], caller: &[u8]) -> Secret
 }
 
 /// The sealed blob: the profile, the sealed object and the name of its
-/// primary, checked on release, then for a seal that requires the release
-/// index a format byte, followed for [`Format::Either`] by its branches.
+/// primary, checked on release, then for a seal a format byte and the bit it
+/// needs clear, followed for [`Format::Either`] by its branches.
 #[must_use]
 pub fn pin(profile: Profile, object: &[u8], name: &[u8], format: Format<'_>) -> Vec<u8> {
     let blob = Command(Vec::new())
@@ -1586,33 +1686,41 @@ pub fn pin(profile: Profile, object: &[u8], name: &[u8], format: Format<'_>) -> 
         .sized(name);
     match format {
         Format::Key => blob.0,
-        Format::Release => blob.u8(RELEASE_FORMAT).0,
-        Format::Either(branches) => blob.u8(EITHER_FORMAT).bytes(&branches.concat()).0,
+        Format::Release(clear) => seal_format(blob, RELEASE_FORMAT, clear).0,
+        Format::Either(clear, branches) => {
+            seal_format(blob, EITHER_FORMAT, clear)
+                .bytes(&branches.concat())
+                .0
+        }
     }
 }
 
-/// The byte that ends the blob of a seal to the release index.
+fn seal_format(blob: Command, format: u8, clear: revocation::Bit) -> Command {
+    blob.u8(format).u32(clear.handle).u8(clear.number)
+}
+
+/// The byte that starts the format of a seal.
 const RELEASE_FORMAT: u8 = 1;
-/// The byte that precedes the branches of a seal made during a raise.
+/// The byte that starts the format of a seal made during a raise.
 const EITHER_FORMAT: u8 = 2;
 
 /// What a blob holds: a Secure Boot key, or a seal and what its policy
 /// holds besides its PCRs. The format is read from the blob, which anyone
-/// who can write the disk can change; a changed format or branch only makes
-/// the TPM's policy fail. Seals made in older formats, without an auth
+/// who can write the disk can change; a changed format, bit or branch only
+/// makes the TPM's policy fail. Seals made in older formats, without an auth
 /// value or the release index, are not read: such a disk is installed
 /// again (see `docs/installer.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format<'a> {
     /// A Secure Boot key, used with its auth value alone.
     Key,
-    /// The auth value and the release index (see [`policy`]).
-    Release,
+    /// The auth value, the release index and the clear bit (see [`policy`]).
+    Release(revocation::Bit),
     /// Sealed during a raise of the release index: [`policy`] with the
     /// values the index held, or with the raised values, joined by
     /// `PolicyOR` (see [`ReleasePolicy`]), and the digests of both, in
     /// that order, which [`policy_or`] names on release.
-    Either([&'a [u8]; 2]),
+    Either(revocation::Bit, [&'a [u8]; 2]),
 }
 
 /// A sealed blob, or a Secure Boot key's, read back: its profile, the object
@@ -1638,12 +1746,9 @@ pub fn unpin(blob: &[u8]) -> Option<Sealed<'_>> {
             *id == hash.id().to_be_bytes() && digest.len() == hash.size()
         })
     })?;
-    let format = match (reader.0, attributes) {
-        ([], SIGNING) => Format::Key,
-        ([RELEASE_FORMAT], SEALED) => Format::Release,
-        ([EITHER_FORMAT, branches @ ..], SEALED) => {
-            Format::Either(either_branches(branches, hash)?)
-        }
+    let format = match attributes {
+        SIGNING => reader.0.is_empty().then_some(Format::Key)?,
+        SEALED => read_seal_format(reader, hash)?,
         _ => return None,
     };
     Some(Sealed {
@@ -1653,6 +1758,20 @@ pub fn unpin(blob: &[u8]) -> Option<Sealed<'_>> {
         pinned,
         format,
     })
+}
+
+/// The format of a seal, which is all that `reader` has left.
+fn read_seal_format(mut reader: Reader<'_>, hash: Hash) -> Option<Format<'_>> {
+    let format = reader.u8()?;
+    let clear = revocation::Bit {
+        handle: reader.u32()?,
+        number: reader.u8()?,
+    };
+    match (format, reader.0) {
+        (RELEASE_FORMAT, []) => Some(Format::Release(clear)),
+        (EITHER_FORMAT, branches) => Some(Format::Either(clear, either_branches(branches, hash)?)),
+        _ => None,
+    }
 }
 
 /// The two `hash` digests that end a [`Format::Either`] blob, and nothing
@@ -1766,11 +1885,6 @@ pub fn secret_proved(response: &[u8], session: &Session, nonce: &[u8]) -> Result
     authenticated(response, POLICY_SECRET, session, nonce).map(drop)
 }
 
-/// Checks the answer to [`write_release`] by its HMAC.
-pub fn release_written(response: &[u8], session: &Session, nonce: &[u8]) -> Result<(), u32> {
-    authenticated(response, NV_WRITE, session, nonce).map(drop)
-}
-
 /// The key list version and the floor in the [`RELEASE`] index, once the
 /// response HMAC of `session` proves they came from the TPM.
 pub fn release_values(response: &[u8], session: &Session, nonce: &[u8]) -> Result<(u64, u64), u32> {
@@ -1829,5 +1943,6 @@ pub mod manufacturers;
 pub mod probe;
 #[cfg(kani)]
 mod proofs;
+pub mod revocation;
 #[cfg(test)]
 mod tests;

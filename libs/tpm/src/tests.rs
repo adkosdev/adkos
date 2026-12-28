@@ -8,7 +8,7 @@ use adkos_bytes::be;
 
 use super::*;
 
-fn hex(text: &str) -> Vec<u8> {
+pub(crate) fn hex(text: &str) -> Vec<u8> {
     text.as_bytes()
         .chunks(2)
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
@@ -22,7 +22,7 @@ fn sum(parts: &[usize]) -> usize {
         .unwrap()
 }
 
-fn response(code: u32, body: &[u8]) -> Vec<u8> {
+pub(crate) fn response(code: u32, body: &[u8]) -> Vec<u8> {
     let len = u32::try_from(sum(&[HEADER, body.len()])).unwrap();
     [
         &NO_SESSIONS.to_be_bytes()[..],
@@ -116,16 +116,17 @@ fn banks_holding_every_sealed_pcr_are_listed() {
 }
 
 #[test]
-fn the_seal_policy_binds_the_boot_and_the_release_index_with_no_options_and_pcr_15_reset() {
+fn the_seal_policy_binds_the_boot_and_both_indexes_with_no_options_and_pcr_15_reset() {
     let policy = policy(
         Hash::Sha256,
         &[vec![3; 32], vec![4; 32], vec![5; 32]],
         &[0; 32],
         RELEASED,
-    );
+    )
+    .unwrap();
     assert_eq!(
         policy,
-        hex("784b7f7b96238ca3bcb46fda088b4f3dd29c7775beeacaa775e17002b8168ddb")
+        hex("d125279c3f63d61b89ac470b58ae33c4fb7cbd7d822badd357c9328541f94b7e")
     );
     assert_eq!(
         release_pcr(Hash::Sha256, (3, 5)),
@@ -151,7 +152,7 @@ fn the_seal_policy_binds_the_boot_and_the_release_index_with_no_options_and_pcr_
     assert_eq!(
         strong,
         hex(
-            "511ce885babd9c2f360447d2b4a5c70bea3629d0bf9310c286dcb54061b9c0018dfc85ae49d730da366ea9404a1a97db"
+            "a3306d286287df1ce2fac3698f147d160bfac1a3411db3adfc718b52dcd7ac52238fb30aae7e96cbc6decfd355c5b8aa"
         )
     );
     let session = test_session(Hash::Sha384);
@@ -314,11 +315,22 @@ fn policy_of_sha384() -> Vec<u8> {
         &[0; 48],
         RELEASED,
     )
+    .unwrap()
 }
 
 const RELEASED: Requirement<'static> = Requirement {
-    writer: &WRITER,
     values: (3, 5),
+    revocation: revocation::Index {
+        handle: CLEAR.handle,
+        writer: &WRITER,
+        reference: &[0x55; 32],
+    },
+    bit: CLEAR.number,
+};
+
+const CLEAR: revocation::Bit = revocation::Bit {
+    handle: revocation::HANDLES[0],
+    number: 5,
 };
 
 #[test]
@@ -676,9 +688,24 @@ fn the_session_is_salted_and_encrypts_with_xor() {
     assert!(strong.ends_with(&[&hex(SHARED_Y)[..], &hex("01000a000c000c")].concat()));
     let hmac_only = hmac_session(0x8000_0001, &ours, &tpm_point(), Hash::Sha256);
     assert!(hmac_only.ends_with(&[&hex(SHARED_Y)[..], &hex("00000a000b000b")].concat()));
-    let answer = response(0, &[3, 0, 0, 0, 0, 2, 7, 8]);
-    let (handle, nonce) = started(&answer).unwrap();
-    assert_eq!((handle, nonce), (0x0300_0000, &[7, 8][..]));
+}
+
+#[test]
+fn a_session_starts_only_with_a_whole_nonce() {
+    let answer = |nonce: &[u8]| {
+        let size = u16::try_from(nonce.len()).unwrap().to_be_bytes();
+        response(0, &[&[3, 0, 0, 0][..], &size, nonce].concat())
+    };
+    for hash in [Hash::Sha256, Hash::Sha384] {
+        let nonce = vec![7; hash.size()];
+        assert_eq!(
+            started(&answer(&nonce), hash),
+            Ok((0x0300_0000, &nonce[..]))
+        );
+        for len in [0, 1, hash.size() - 1, hash.size() + 1] {
+            assert_eq!(started(&answer(&vec![7; len]), hash), Err(MALFORMED));
+        }
+    }
 }
 
 #[test]
@@ -691,8 +718,11 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
     for (profile, own) in [(OLD, old_own), (STRONG, strong_own)] {
         let name = [&own[..2], &vec![9; profile.hash.size()]].concat();
         let seal_before_index = pin(profile, &object, &name, Format::Key);
-        let released = pin(profile, &object, &name, Format::Release);
-        assert_eq!(released, [&seal_before_index[..], &[1]].concat());
+        let released = pin(profile, &object, &name, Format::Release(CLEAR));
+        assert_eq!(
+            released,
+            [&seal_before_index[..], &hex("010180ad0205")].concat()
+        );
         assert_eq!(
             unpin(&released),
             Some(Sealed {
@@ -700,22 +730,33 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
                 object: &object,
                 name: own,
                 pinned: &name,
-                format: Format::Release,
+                format: Format::Release(CLEAR),
             })
         );
         assert_eq!(unpin(&seal_before_index), None);
-        assert_eq!(unpin(&[&seal_before_index[..], &[2]].concat()), None);
+        assert_eq!(unpin(&[&seal_before_index[..], &[1]].concat()), None);
+        assert_eq!(unpin(&[&released[..], &[0]].concat()), None);
+        assert_eq!(
+            unpin(&[&seal_before_index[..], &hex("020180ad0205")].concat()),
+            None
+        );
         assert_eq!(unpin(&released[..released.len() - 1]), None);
-        assert_eq!(unpin(&[&seal_before_index[..], &[0]].concat()), None);
+        assert_eq!(
+            unpin(&[&seal_before_index[..], &hex("000180ad0205")].concat()),
+            None
+        );
         assert_eq!(unpin(&released[4..]), None);
     }
     let name = [&[0, 0x0b][..], &[9; 32]].concat();
     let before_auth = hex("0002010200080008000b00000412");
     assert_eq!(unpin(&pin(OLD, &before_auth, &name, Format::Key)), None);
-    assert_eq!(unpin(&pin(OLD, &before_auth, &name, Format::Release)), None);
+    assert_eq!(
+        unpin(&pin(OLD, &before_auth, &name, Format::Release(CLEAR))),
+        None
+    );
     let other_attributes = hex("0002010200080008000b00000052");
     assert_eq!(
-        unpin(&pin(OLD, &other_attributes, &name, Format::Release)),
+        unpin(&pin(OLD, &other_attributes, &name, Format::Release(CLEAR))),
         None
     );
     let pinned_before = [&object[..], &[0, 34, 0, 0x0b], &[9; 32]].concat();
@@ -724,14 +765,14 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
         STRONG,
         &object,
         &[&[0, 0x0b][..], &[9; 48]].concat(),
-        Format::Release,
+        Format::Release(CLEAR),
     );
     assert_eq!(unpin(&mismatched), None);
     let short_name = pin(
         STRONG,
         &object,
         &[&[0, 0x0c][..], &[9; 32]].concat(),
-        Format::Release,
+        Format::Release(CLEAR),
     );
     assert_eq!(unpin(&short_name), None);
     let odd_key = pin(
@@ -741,7 +782,7 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
         },
         &object,
         &[&[0, 0x0c][..], &[9; 48]].concat(),
-        Format::Release,
+        Format::Release(CLEAR),
     );
     assert_eq!(unpin(&odd_key), None);
     let unknown = [&[0, 0x0d, 1, 0][..], &object, &[0, 0]].concat();
@@ -754,27 +795,38 @@ fn a_seal_during_a_raise_records_both_branches() {
     let name = [&[0, 0x0b][..], &[9; 32]].concat();
     let held = [1; 32];
     let raised = [2; 32];
-    let either = pin(OLD, &object, &name, Format::Either([&held, &raised]));
-    let release = pin(OLD, &object, &name, Format::Release);
+    let either = pin(OLD, &object, &name, Format::Either(CLEAR, [&held, &raised]));
+    let release = pin(OLD, &object, &name, Format::Release(CLEAR));
     assert_eq!(
         either,
-        [&release[..release.len() - 1], &[2], &held, &raised].concat()
+        [
+            &release[..release.len() - 6],
+            &hex("020180ad0205"),
+            &held,
+            &raised
+        ]
+        .concat()
     );
     assert_eq!(
         unpin(&either).map(|sealed| sealed.format),
-        Some(Format::Either([&held[..], &raised[..]]))
+        Some(Format::Either(CLEAR, [&held[..], &raised[..]]))
     );
     assert_eq!(unpin(&either[..either.len() - 1]), None);
     assert_eq!(unpin(&[&either[..], &[0]].concat()), None);
     let before_auth = hex("0002010200080008000b00000412");
-    let without_auth = pin(OLD, &before_auth, &name, Format::Either([&held, &raised]));
+    let without_auth = pin(
+        OLD,
+        &before_auth,
+        &name,
+        Format::Either(CLEAR, [&held, &raised]),
+    );
     assert_eq!(unpin(&without_auth), None);
     let strong_name = [&[0, 0x0c][..], &[9; 48]].concat();
     let short = pin(
         STRONG,
         &object,
         &strong_name,
-        Format::Either([&held, &raised]),
+        Format::Either(CLEAR, [&held, &raised]),
     );
     assert_eq!(unpin(&short), None);
 }
@@ -811,21 +863,25 @@ fn policy_or_matches_the_specification() {
 #[test]
 fn a_raise_seals_to_either_the_held_or_the_raised_values() {
     let measured = [vec![3; 32], vec![4; 32], vec![5; 32]];
-    let held = policy(Hash::Sha256, &measured, &[0; 32], RELEASED);
+    let held = policy(Hash::Sha256, &measured, &[0; 32], RELEASED).unwrap();
     let raised_requirement = Requirement {
         values: (4, 6),
         ..RELEASED
     };
-    let raised = policy(Hash::Sha256, &measured, &[0; 32], raised_requirement);
-    let during = ReleasePolicy::new(Hash::Sha256, &measured, &[0; 32], RELEASED, Some((4, 6)));
+    let raised = policy(Hash::Sha256, &measured, &[0; 32], raised_requirement).unwrap();
+    let during =
+        ReleasePolicy::new(Hash::Sha256, &measured, &[0; 32], RELEASED, Some((4, 6))).unwrap();
     assert_eq!(during.digest, either_policy(Hash::Sha256, [&held, &raised]));
-    assert_eq!(during.format(), Format::Either([&held[..], &raised[..]]));
+    assert_eq!(
+        during.format(),
+        Format::Either(CLEAR, [&held[..], &raised[..]])
+    );
     assert_eq!(during.branches(), [held.clone(), raised.clone()]);
     assert_ne!(during.digest, held);
     assert_ne!(during.digest, raised);
-    let without = ReleasePolicy::new(Hash::Sha256, &measured, &[0; 32], RELEASED, None);
+    let without = ReleasePolicy::new(Hash::Sha256, &measured, &[0; 32], RELEASED, None).unwrap();
     assert_eq!(without.digest, held);
-    assert_eq!(without.format(), Format::Release);
+    assert_eq!(without.format(), Format::Release(CLEAR));
     assert_eq!(without.branches().concat(), held);
     let strong = ReleasePolicy::new(
         Hash::Sha384,
@@ -833,8 +889,17 @@ fn a_raise_seals_to_either_the_held_or_the_raised_values() {
         &[0; 48],
         RELEASED,
         None,
-    );
+    )
+    .unwrap();
     assert_eq!(strong.digest, policy_of_sha384());
+    let past = Requirement {
+        bit: revocation::BITS,
+        ..RELEASED
+    };
+    for raised in [None, Some((4, 6))] {
+        let none = ReleasePolicy::new(Hash::Sha256, &measured, &[0; 32], past, raised);
+        assert_eq!(none, None);
+    }
 }
 
 #[test]
@@ -946,14 +1011,14 @@ fn a_secure_boot_keys_name_follows_from_its_modulus() {
             Profile { hash, aes: 128 },
             &object,
             &pinned,
-            Format::Either([&vec![1; hash.size()], &vec![2; hash.size()]]),
+            Format::Either(CLEAR, [&vec![1; hash.size()], &vec![2; hash.size()]]),
         );
         assert_eq!(unpin(&either), None);
         let release = pin(
             Profile { hash, aes: 128 },
             &object,
             &pinned,
-            Format::Release,
+            Format::Release(CLEAR),
         );
         assert_eq!(unpin(&release), None);
     }
@@ -1010,7 +1075,7 @@ fn a_persistent_writer_is_taken_only_by_the_name_its_public_area_hashes_to() {
     }
 }
 
-fn test_session(hash: Hash) -> Session {
+pub(crate) fn test_session(hash: Hash) -> Session {
     Session {
         handle: 0x0200_0000,
         hash,
@@ -1020,7 +1085,7 @@ fn test_session(hash: Hash) -> Session {
 }
 
 const PARENT_NAME: [u8; 6] = [0, 0x0b, 1, 2, 3, 4];
-const CALLER_NONCE: [u8; 4] = [0x33; 4];
+pub(crate) const CALLER_NONCE: [u8; 4] = [0x33; 4];
 
 fn parent(session: &Session) -> Authorized<'_> {
     Authorized {
@@ -1134,7 +1199,7 @@ fn a_created_object_is_taken_only_with_the_tpm_hmac() {
     assert_eq!(created(&genuine, &session, &[0x55; 4]), Err(MALFORMED));
 }
 
-const WRITER: [u8; 34] = {
+pub(crate) const WRITER: [u8; 34] = {
     let mut name = [0x77; 34];
     name[0] = 0;
     name[1] = 0x0b;
@@ -1164,9 +1229,10 @@ const READ_RELEASE: &str = concat!(
     "00100000"
 );
 const POLICY_SECRET_COMMAND: &str = concat!(
-    "80020000004d0000015181000001030000000000002d02000000000433333333000020",
-    "d938f0f13d772793de17d15f2f46ba238f326e6301627ea66b1c45046c570d27",
-    "00000000000000000000"
+    "80020000008d0000015181000001030000000000002d0200000000043333333300002009a300",
+    "a3910da7a153f985bd2a134254a0bc5e1cd23d82e36ce5f0fdad497017002066666666666666",
+    "66666666666666666666666666666666666666666666666666002053f67354e3b85927db119a",
+    "546a8873a0439fad2b1eff1b2c9307df18384f47c700000000003c"
 );
 const POLICY_RELEASE: &str = concat!(
     "800200000039000001494000000101",
@@ -1206,10 +1272,10 @@ fn the_release_index_is_written_only_with_the_writer_key() {
 #[test]
 fn the_release_index_commands_match_the_specification_encoding() {
     let session = test_session(Hash::Sha256);
-    let first = write_release(&session, &CALLER_NONCE, &hex(FRESH_RELEASE), (3, 5));
-    assert_eq!(first, hex(FIRST_WRITE));
-    let later = write_release(&session, &CALLER_NONCE, &hex(WRITTEN_RELEASE), (3, 5));
-    assert_eq!(later, hex(LATER_WRITE));
+    let first = write_release(&WRITER, false, (3, 5));
+    assert_eq!(first.command(&session, &CALLER_NONCE), hex(FIRST_WRITE));
+    let later = write_release(&WRITER, true, (3, 5));
+    assert_eq!(later.command(&session, &CALLER_NONCE), hex(LATER_WRITE));
     assert_eq!(
         read_release(&WRITER, &session, &CALLER_NONCE),
         hex(READ_RELEASE)
@@ -1219,7 +1285,13 @@ fn the_release_index_commands_match_the_specification_encoding() {
         key: adkos_crypto::Secret::new([&session.key.expose()[..], &auth[..32]].concat()),
         ..test_session(Hash::Sha256)
     };
-    let secret = policy_secret((0x8100_0001, &WRITER), 0x0300_0000, &keyed, &CALLER_NONCE);
+    let policy = Session {
+        handle: 0x0300_0000,
+        nonce: vec![0x66; 32],
+        ..test_session(Hash::Sha256)
+    };
+    let key = (0x8100_0001, &WRITER[..]);
+    let secret = policy_secret(key, (&policy, &[]), &later, &keyed, &CALLER_NONCE);
     assert_eq!(secret, hex(POLICY_SECRET_COMMAND));
     assert_eq!(policy_release(0x0300_0000, (3, 5)), hex(POLICY_RELEASE));
 }
@@ -1245,19 +1317,31 @@ fn the_seal_policy_requires_exactly_the_release_values() {
     }
 }
 
+/// The answer to the command `code` with `parameters`, under the session of
+/// [`test_session`] with `key`.
+pub(crate) fn authenticated_answer(code: u32, parameters: &[u8], key: &[u8]) -> Vec<u8> {
+    let fresh = [0x44; 4];
+    let rp_hash = Hash::Sha256.digest(&[&[0; 4][..], &code.to_be_bytes(), parameters].concat());
+    let proof = hmac(Hash::Sha256, key, &[&rp_hash, &fresh, &CALLER_NONCE, &[0]]);
+    let size = u32::try_from(parameters.len()).unwrap().to_be_bytes();
+    let body = [
+        &size[..],
+        parameters,
+        &[0, 4],
+        &fresh,
+        &[0, 0, 0x20],
+        &proof,
+    ]
+    .concat();
+    let mut bytes = response(0, &body);
+    bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
+    bytes
+}
+
 #[test]
 fn release_values_are_taken_only_with_the_tpm_hmac() {
     let session = test_session(Hash::Sha256);
-    let fresh = [0x44; 4];
-    let answer = |code: u32, values: &[u8], key: &[u8]| {
-        let rp_hash = Hash::Sha256.digest(&[&[0; 4][..], &code.to_be_bytes(), values].concat());
-        let proof = hmac(Hash::Sha256, key, &[&rp_hash, &fresh, &CALLER_NONCE, &[0]]);
-        let size = u32::try_from(values.len()).unwrap().to_be_bytes();
-        let body = [&size[..], values, &[0, 4], &fresh, &[0, 0, 0x20], &proof].concat();
-        let mut bytes = response(0, &body);
-        bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
-        bytes
-    };
+    let answer = authenticated_answer;
     let values = hex("001000000000000000030000000000000005");
     let read = |answer: Vec<u8>| release_values(&answer, &session, &CALLER_NONCE);
     assert_eq!(
@@ -1280,7 +1364,10 @@ fn release_values_are_taken_only_with_the_tpm_hmac() {
         Err(MALFORMED)
     );
     let empty = answer(NV_WRITE, &[], session.key.expose());
-    assert_eq!(release_written(&empty, &session, &CALLER_NONCE), Ok(()));
+    let write = write_release(&WRITER, true, (3, 5));
+    assert_eq!(write.done(&empty, &session, &CALLER_NONCE), Ok(()));
+    let more = answer(NV_WRITE, &[0], session.key.expose());
+    assert_eq!(write.done(&more, &session, &CALLER_NONCE), Err(MALFORMED));
     assert_eq!(
         secret_proved(&empty, &session, &CALLER_NONCE),
         Err(MALFORMED)

@@ -5,7 +5,7 @@ use std::vec::Vec;
 use aes::cipher::{BlockEncrypt, KeyInit};
 
 use super::{
-    Aes256, Cost, Secret, Sha256, Xts, argon2id, blake2b, blake2b_keyed, derive, hmac, hmac_sha256,
+    Aes256, Cost, Secret, Sha256, Xts, argon2id, blake2b_keyed, derive, hmac, hmac_sha256,
     hmac_sha384, open, same_bytes, seal, sha256,
 };
 
@@ -66,20 +66,6 @@ fn hashes_match_reference_values() {
         sha256(&[b'a'; 1000]).to_vec(),
         hex("41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3")
     );
-    let mut long = [0; 64];
-    blake2b(&mut long, &[b"a", b"bc"]);
-    assert_eq!(
-        long.to_vec(),
-        hex(
-            "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
-        )
-    );
-    let mut short = [0; 32];
-    blake2b(&mut short, &[&b"adkos".repeat(50)]);
-    assert_eq!(
-        short.to_vec(),
-        hex("9a97131c560a404cbad6a92913a61c36c7ca18bcfbd9f5f6c91d07f612a0bf64")
-    );
     let mut keyed = [0; 32];
     blake2b_keyed(
         &mut keyed,
@@ -89,6 +75,15 @@ fn hashes_match_reference_values() {
     assert_eq!(
         keyed.to_vec(),
         hex("d63a32d3e44738d7907f964316c241adaba0abfeabc32349677578a15a203f7f")
+    );
+    blake2b_keyed(
+        &mut keyed,
+        &core::array::from_fn(|at| at as u8),
+        &[&b"adkos".repeat(50)],
+    );
+    assert_eq!(
+        keyed.to_vec(),
+        hex("b7b14ff13e101b9ef0a5da41956ca2b0a40592aaadd07bcb68376aef8324f5fc")
     );
     assert_eq!(
         hmac(
@@ -322,4 +317,54 @@ fn argon2id_without_its_memory_says_so() {
         argon2id(b"password", b"salt", too_much, &mut [0; 32]),
         Err(super::Argon2Refused::BadCost)
     );
+}
+
+/// Made apart from this code, with Python's `hmac` and `cryptography`.
+#[test]
+fn bytes_sealed_alike_match_ones_made_apart() {
+    let key = core::array::from_fn(|at| u8::try_from(at).unwrap());
+    let mut data = vec![b'a'; 33];
+    let tag = super::seal_alike(&key, &mut data);
+    assert_eq!(
+        Vec::from(tag),
+        hex("fdb63bce0ef2be7069de8b24119db3758a82dc67f2d7c518bc51623bdbdd5837")
+    );
+    assert_eq!(
+        data,
+        hex("036b245df527b406a2516db92ad754f93d0d857470ae388dc0142bba78465465fe")
+    );
+}
+
+/// The same bytes give the same result, and what is not genuine is wiped.
+#[test]
+fn bytes_sealed_alike_open_and_a_changed_one_leaves_zeros() {
+    let key = core::array::from_fn(|at| u8::try_from(at).unwrap());
+    for len in [0, 1, 16, 33] {
+        let clear = vec![0x61; len];
+        let mut data = clear.clone();
+        let tag = super::seal_alike(&key, &mut data);
+        let mut again = clear.clone();
+        assert_eq!(super::seal_alike(&key, &mut again), tag);
+        assert_eq!(again, data);
+        let mut wrong = tag;
+        wrong[31] ^= 1;
+        assert!(!super::open_alike(&key, &mut again, &wrong));
+        assert_eq!(again, vec![0; len]);
+        assert!(super::open_alike(&key, &mut data, &tag));
+        assert_eq!(data, clear);
+    }
+}
+
+/// The counter is one number of 128 bits, highest byte first.
+#[test]
+fn the_counter_carries_through_all_its_bytes() {
+    let after = |first: [u8; 16]| {
+        let mut data = [0; 32];
+        super::counter(&[7; 32], &first, &mut data);
+        <[u8; 16]>::try_from(&data[16..]).unwrap()
+    };
+    let block = |number: u128| super::Aes256::new(&[7; 32]).encrypt(&number.to_be_bytes());
+    for first in [0, 0xff, u128::from(u64::MAX), u128::MAX] {
+        assert_eq!(after(first.to_be_bytes()), block(first.wrapping_add(1)));
+    }
 }

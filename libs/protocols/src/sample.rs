@@ -608,15 +608,7 @@ pub const CLOSE: u32 = 3;
 #[non_exhaustive]
 pub struct CloseRequest;
 
-impl wire::Wire<'_> for CloseRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(CloseRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for CloseRequest {
@@ -752,15 +744,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for AimRequest<'a> {
 #[non_exhaustive]
 pub struct AimResponse;
 
-impl wire::Wire<'_> for AimResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(AimResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for AimResponse {
@@ -1112,7 +1096,10 @@ mod tests {
             wire::decode::<Kind>(&2_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
-        assert!(Flags::ALL.contains(Flags::default().union(Flags::ALL)));
+        assert_eq!(Flags::default().union(Flags::ALL), Flags::ALL);
+        assert_eq!(Flags::ALL.union(Flags::ALL), Flags::ALL);
+        assert!(Flags::ALL.contains(Flags::default()));
+        assert!(!Flags::default().contains(Flags::ALL));
         assert_eq!(
             wire::encode(&Flags(4), LATEST, &mut [0; 8], &mut []),
             Err(wire::Error::Enum)

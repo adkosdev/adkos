@@ -27,15 +27,7 @@ pub const GREET: u32 = 1;
 #[non_exhaustive]
 pub struct GreetRequest;
 
-impl wire::Wire<'_> for GreetRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(GreetRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for GreetRequest {
@@ -49,15 +41,7 @@ impl wire::arbitrary::Arbitrary<'_> for GreetRequest {
 #[non_exhaustive]
 pub struct GreetResponse;
 
-impl wire::Wire<'_> for GreetResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(GreetResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for GreetResponse {

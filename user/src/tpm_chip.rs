@@ -176,7 +176,7 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         };
         let started = self.call(&start)?;
         let handle = adkos_tpm::handle(&started).map_err(|_| "refused")?;
-        let Ok((_, theirs)) = adkos_tpm::started(&started) else {
+        let Ok((_, theirs)) = adkos_tpm::started(&started, hash) else {
             self.device.flush(handle);
             return Err("refused");
         };
@@ -311,11 +311,11 @@ impl<D: Device, S: Machine> Chip for TpmChip<D, S> {
         &mut self,
         secret: (&MachineSecret, &[u8]),
         boot: &Sealable,
-        release: adkos_tpm::Requirement<'_>,
+        required: adkos_tpm::Requirement<'_>,
         raised: Option<(u64, u64)>,
         proved: &Pinned,
     ) -> Result<SealedBlob, Failure> {
-        Self::seal(self, secret, boot, release, raised, proved)
+        Self::seal(self, secret, boot, required, raised, proved)
     }
 
     fn proved_primary(&mut self, hash: Hash, mode: Mode) -> Result<Pinned, Failure> {
@@ -359,6 +359,23 @@ impl<D: Device, S: Machine> Chip for TpmChip<D, S> {
         values: (u64, u64),
     ) -> Result<(), Failure> {
         self.write_index(key, auth, values, true)
+    }
+
+    fn define_revocation(
+        &mut self,
+        key: &WriterKey,
+        auth: &[u8],
+        index: &adkos_tpm::revocation::Index<'_>,
+    ) -> Result<(), Failure> {
+        Self::define_revocation(self, key, auth, index)
+    }
+
+    fn revocation_is_taken(&mut self, handle: u32) -> Result<bool, Failure> {
+        Self::revocation_is_taken(self, handle)
+    }
+
+    fn remove_revocation(&mut self, handle: u32) -> Result<(), Failure> {
+        Self::remove_revocation(self, handle)
     }
 
     fn define_counter(&mut self) -> Result<bool, Failure> {

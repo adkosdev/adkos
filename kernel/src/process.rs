@@ -12,9 +12,9 @@ use core::fmt;
 
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
-    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
-    MAX_MESSAGE_HANDLES, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call,
-    message, pressure, queue,
+    Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS,
+    MAX_MESSAGE, MAX_MESSAGE_HANDLES, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION,
+    call, message, options_size, pressure, queue,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};
@@ -287,7 +287,18 @@ pub trait UserAccess {
     fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64>;
     fn port_in(&mut self, port: GrantedPort) -> u32;
     fn port_out(&mut self, port: GrantedPort, value: u32);
-    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool>;
+    /// Maps `pages` new zeroed frames as one buffer for the caller and, if
+    /// any, its `device`, and answers its address and the one the device
+    /// uses, which is the physical one only where no IOMMU domain holds the
+    /// device's DMA back. The device reaches no address past `last`, so none
+    /// of the buffer may lie there. Fails with whether the caller holds the
+    /// frames all the same.
+    fn map_memory(
+        &mut self,
+        pages: u64,
+        last: u64,
+        device: Option<Pci>,
+    ) -> Result<(u64, u64), bool>;
     /// Maps `pages` zeroed pages at `place`, if it is free, or at a random
     /// place, and answers their address.
     fn map_heap(&mut self, pages: u64, place: Option<u64>) -> Option<u64>;
@@ -901,7 +912,7 @@ impl<L: Locks> System<L> {
         let launched = self.launched.remove(&id);
         let told_to_parent = launched.is_some() && !self.testing;
         if let Some(launched) = launched {
-            self.report(launched.exit, run.outcome);
+            self.report(launched.exit, &run);
             self.release(launched.channel);
             self.release(Object::Process { id: launched.exit });
             let kept = self.hand_over(id, launched.parent);

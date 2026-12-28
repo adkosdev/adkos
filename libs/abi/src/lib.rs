@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 31;
+pub const VERSION: u64 = 32;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
@@ -17,6 +17,14 @@ pub const CHANNEL_DEPTH: usize = 16;
 pub const SERVICE_MESSAGES: usize = 256;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
+/// The one size of DMA buffer past [`MAX_DMA_PAGES`]: 2 MiB, for a pool a
+/// driver keeps, which the kernel maps with one entry where it can.
+pub const LARGE_DMA_PAGES: u64 = 512;
+/// The most bytes of a DMA buffer, but for one of [`LARGE_DMA`].
+pub const MAX_DMA: u64 = 64 << 10;
+/// The one size of DMA buffer past [`MAX_DMA`], for a pool a driver keeps,
+/// which the kernel maps with one entry where it can.
+pub const LARGE_DMA: u64 = 2 << 20;
 pub const MAX_ALLOCATION_PAGES: u64 = 1024;
 pub const MAX_MESSAGE: usize = 4096;
 /// The most handles one message carries.
@@ -233,7 +241,9 @@ pub mod rights {
     pub const DUPLICATE: u64 = 4;
     pub const TRANSFER: u64 = 8;
     pub const MAP: u64 = 16;
-    /// Every right of the kernel's half.
+    /// Every right of the kernel's half that a call gives without being asked
+    /// for it by name. It never grows: a right added later comes only from a
+    /// new call or option, so no program gains a power it does not know.
     pub const ALL: u64 = 31;
     /// The half each protocol gives its own meaning. A channel's first
     /// handles have all of it.
@@ -349,18 +359,95 @@ pub struct Quota {
     pub programs: u64,
 }
 
+/// The most bytes of options a caller may pass by pointer, their own size
+/// word included. Options are little-endian words: the size of the whole
+/// structure in bytes, then its fields. A caller built against an older list
+/// passes fewer fields, and the missing ones read as zero; one built against
+/// a newer list passes more, and the kernel refuses them unless they are zero.
+pub const MAX_OPTIONS: usize = 4096;
+
+/// The size a caller's options declare in their first eight bytes: whole
+/// words, from the size word alone up to [`MAX_OPTIONS`].
+pub fn options_size(first: &[u8]) -> Result<usize, Error> {
+    let size = adkos_bytes::Fields::new(first)
+        .u64_le(0)
+        .ok_or(Error::BadAddress)?;
+    usize::try_from(size)
+        .ok()
+        .filter(|size| (8..=MAX_OPTIONS).contains(size) && size % 8 == 0)
+        .ok_or(Error::BadCall)
+}
+
+/// Reads the word at an offset of options of the size their first word
+/// declares, which must be the length of `bytes`; words past the first
+/// `known` bytes must be zero.
+fn options(bytes: &[u8], known: usize) -> Result<impl Fn(usize) -> u64, Error> {
+    let unknown = bytes.get(known..).unwrap_or_default();
+    if options_size(bytes)? != bytes.len() || unknown.iter().any(|byte| *byte != 0) {
+        return Err(Error::BadCall);
+    }
+    let fields = adkos_bytes::Fields::new(bytes);
+    Ok(move |offset| fields.u64_le(offset).unwrap_or(0))
+}
+
+/// What a driver asks of a DMA buffer mapped as [`map::DMA_WITHIN`], passed
+/// by pointer as [`MAX_OPTIONS`] says, with the fields in the order below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DmaOptions {
+    /// Up to [`MAX_DMA`], or [`LARGE_DMA`]; the kernel rounds it up to pages.
+    pub bytes: u64,
+    /// How many bits of address the device reaches, for all of the buffer: 1
+    /// to 64, or 0 for 64.
+    pub address_bits: u64,
+    /// The part of the device's domain that is to hold the buffer: 0 for
+    /// DMA without a PASID, the only one so far. It never names PASID 0.
+    pub subdomain: u64,
+}
+
+impl DmaOptions {
+    /// The bytes of the options this build knows, the size word included.
+    pub const SIZE: usize = 32;
+
+    #[must_use]
+    pub const fn words(self) -> [u64; Self::SIZE / 8] {
+        [
+            Self::SIZE as u64,
+            self.bytes,
+            self.address_bits,
+            self.subdomain,
+        ]
+    }
+
+    /// Reads options of the size [`options_size`] says, all of them, and
+    /// refuses with `BadCall` any value a field does not allow.
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let word = options(bytes, Self::SIZE)?;
+        let asked = Self {
+            bytes: word(8),
+            address_bits: word(16),
+            subdomain: word(24),
+        };
+        let size = (1..=MAX_DMA).contains(&asked.bytes) || asked.bytes == LARGE_DMA;
+        (size && asked.address_bits <= 64 && asked.subdomain == 0)
+            .then_some(asked)
+            .ok_or(Error::BadCall)
+    }
+
+    /// The last address the device reaches.
+    #[must_use]
+    pub const fn last_address(self) -> u64 {
+        match self.address_bits {
+            1..64 => (1_u64 << self.address_bits).saturating_sub(1),
+            _ => u64::MAX,
+        }
+    }
+}
+
 pub mod process {
     use super::{Error, Quota};
 
-    /// The most bytes of launch options a caller may pass, its own size word
-    /// included.
-    pub const MAX_LAUNCH: usize = 4096;
-
-    /// The options of a launch, passed by pointer as little-endian words: the
-    /// size of the whole structure in bytes, then the fields in the order
-    /// below. A caller built against an older list passes fewer fields, and
-    /// the missing ones read as zero; one built against a newer list passes
-    /// more, and the kernel refuses them unless they are zero.
+    /// The options of a launch, passed by pointer as [`super::MAX_OPTIONS`]
+    /// says, with the fields in the order below.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Launch {
         pub arguments: (u64, u64),
@@ -398,31 +485,9 @@ pub mod process {
             bytes
         }
 
-        /// The size a caller's options declare in their first eight bytes:
-        /// whole words, from the size word alone up to `MAX_LAUNCH`.
-        pub fn size(first: &[u8]) -> Result<usize, Error> {
-            let size = adkos_bytes::Fields::new(first)
-                .u64_le(0)
-                .ok_or(Error::BadAddress)?;
-            usize::try_from(size)
-                .ok()
-                .filter(|size| (8..=MAX_LAUNCH).contains(size) && size % 8 == 0)
-                .ok_or(Error::BadCall)
-        }
-
-        /// Reads options of the size their first word declares, which must be
-        /// the length of `bytes`; words past the fields this build knows must
-        /// be zero.
+        /// Reads options as [`options_size`](super::options_size) says, all of them.
         pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-            if Self::size(bytes)? != bytes.len() {
-                return Err(Error::BadCall);
-            }
-            let unknown = bytes.get(Self::SIZE..).unwrap_or_default();
-            if unknown.iter().any(|byte| *byte != 0) {
-                return Err(Error::BadCall);
-            }
-            let fields = adkos_bytes::Fields::new(bytes);
-            let word = |offset: usize| fields.u64_le(offset).unwrap_or(0);
+            let word = super::options(bytes, Self::SIZE)?;
             Ok(Self {
                 arguments: (word(8), word(16)),
                 handles: (word(24), word(32)),
@@ -474,6 +539,9 @@ pub mod map {
     /// mapped: a handle without the write right, or that expires, is
     /// `AccessDenied`, as using that mapping would later end the caller.
     pub const LENT: u64 = 5;
+    /// DMA memory as [`super::DmaOptions`] ask, at the address the second
+    /// argument gives. 6 and 7 are reserved.
+    pub const DMA_WITHIN: u64 = 8;
 }
 
 pub mod display {

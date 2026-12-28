@@ -31,7 +31,7 @@ impl Stack {
         let waiting = self
             .connections
             .iter()
-            .filter(|connection| connection.local == segment.local && !connection.accepted)
+            .filter(|connection| connection.local == segment.local && connection.owner.is_none())
             .filter(|connection| connection.state != State::Free)
             .count();
         let listening = open(&self.listening, segment.local) && waiting < BACKLOG;

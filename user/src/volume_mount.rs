@@ -1,5 +1,5 @@
 //! How `files` opens the encrypted volume of a disk: it asks `users` for the
-//! key, refuses a volume that is not sealed or is out of step with the boot
+//! key, refuses a volume that is out of step with its header or with the boot
 //! counter, and stores the headers `users` answers in an order that a power
 //! loss at any point leaves whole.
 //!
@@ -7,14 +7,17 @@
 
 use alloc::vec::Vec;
 
-use adkos_crypto::{Secret, Xts};
-use adkos_fs::{BLOCK, Device, Error, Fs, MAX_BLOCKS};
+use adkos_crypto::Secret;
+use adkos_fs::v7::files::Files;
+use adkos_fs::v7::volume::{self, Device, Error};
+use adkos_fs::v7::{BLOCK, Block, Refused};
 use adkos_vault::header::disk::{self, Held, Stored};
-use adkos_vault::header::{FILE_SYSTEM, block_seal_key};
+use adkos_vault::header::{self, FILE_SYSTEM};
 
 const BLOCK_BYTES: u64 = BLOCK as u64;
-/// The block of the disk where the volume's file system starts.
-const FIRST_BLOCK: u64 = FILE_SYSTEM / BLOCK_BYTES;
+const _: () = assert!(BLOCK == disk::UNIT);
+/// The date of what is made without a clock, which none serves yet.
+const NO_DATE: u64 = 0;
 /// Bytes of a volume's key.
 pub const KEY: usize = 64;
 
@@ -23,12 +26,16 @@ pub const KEY: usize = 64;
 pub type Refusal = &'static [u8];
 
 const OUT_OF_STEP: Refusal = b"files refused a volume out of step with the boot counter";
+const OLD_HEADER: Refusal = b"files refused a volume header older than its volume";
 const RECORD_EPOCH: Refusal = b"files cannot record the boot counter in the volume";
+const READ_ONLY: Refusal =
+    b"files cannot record the boot counter in the volume: a newer release changed it";
 const NO_KEY: Refusal = b"files was refused the volume key";
+const NO_HEADER: Refusal = b"files does not take the volume header";
 const NOT_FORMATTED: Refusal = b"files cannot format the disk";
 
 /// The partition that holds the volume.
-pub trait Part: Device + disk::Disk {
+pub trait Part: disk::Disk {
     /// Its size in bytes.
     fn bytes(&self) -> u64;
 }
@@ -80,61 +87,38 @@ pub struct Opened {
     pub adopt: bool,
 }
 
-/// The blocks of the file system on a partition, encrypted.
-#[expect(
-    missing_debug_implementations,
-    reason = "it holds the volume's key, which is never printed"
-)]
-pub struct Volume<D> {
-    disk: D,
-    cipher: Xts,
+/// The blocks of the file system on a partition.
+#[derive(Debug)]
+pub struct Blocks<D>(D);
+
+/// The files of a volume on a partition.
+pub type Volume<D> = Files<Blocks<D>>;
+
+/// Where the volume's `block` lies on the disk, in bytes.
+fn on_disk(block: u64) -> Option<u64> {
+    block.checked_mul(BLOCK_BYTES)?.checked_add(FILE_SYSTEM)
 }
 
-impl<D> Volume<D> {
-    fn new(disk: D, key: &Secret<[u8; KEY]>) -> Self {
-        Self {
-            disk,
-            cipher: Xts::new(key.expose()),
-        }
-    }
-}
-
-/// Where the volume's `block` lies on the disk.
-const fn on_disk(block: u64) -> Option<u64> {
-    block.checked_add(FIRST_BLOCK)
-}
-
-impl<D: Device> Device for Volume<D> {
-    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        let read = on_disk(block).is_some_and(|at| self.disk.read(at, data));
-        if read {
-            self.cipher.decrypt(block, data);
-        }
-        read
+impl<D: disk::Disk> Device for Blocks<D> {
+    fn read(&mut self, first: u64, blocks: &mut [Block]) -> bool {
+        on_disk(first).is_some_and(|at| self.0.read(at, blocks.as_flattened_mut()))
     }
 
-    fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
-        let read = on_disk(block).is_some_and(|at| self.disk.read_blocks(at, data));
-        if read {
-            for (index, data) in (block..).zip(data) {
-                self.cipher.decrypt(index, data);
-            }
-        }
-        read
-    }
-
-    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        let Some(at) = on_disk(block) else {
-            return false;
-        };
-        let mut sealed = *data;
-        self.cipher.encrypt(block, &mut sealed);
-        self.disk.write(at, &sealed)
+    fn write(&mut self, first: u64, blocks: &[Block]) -> bool {
+        on_disk(first).is_some_and(|at| self.0.write(at, blocks.as_flattened()))
     }
 
     fn flush(&mut self) -> bool {
-        self.disk.flush()
+        self.0.flush()
     }
+
+    fn discard(&mut self, _first: u64, _len: u64) {}
+}
+
+/// The generation of the header `stored`, which `key` proves.
+fn generation(stored: &[u8], partition: u64, key: &[u8; KEY]) -> Option<u64> {
+    let copies = header::read([stored, &[]], partition).ok()?;
+    Some(copies.prove(key)?.header().generation())
 }
 
 /// Sets up or mounts the encrypted `disk` that holds `held`.
@@ -143,7 +127,7 @@ pub fn open<D: Part>(
     held: &Held,
     users: &mut impl Users,
     system: &impl System,
-) -> Result<Fs<Volume<D>>, Refusal> {
+) -> Result<Volume<D>, Refusal> {
     match held {
         Held::Scratch => format_encrypted(disk, users, system),
         Held::Header(copies) => mount_encrypted(disk, copies, users, system),
@@ -152,40 +136,69 @@ pub fn open<D: Part>(
 }
 
 /// Asks `users` for the key that opens the volume with these `copies` of its
-/// header, then mounts it if it is sealed and in step with the boot counter.
-/// A header `users` answers is stored only in a volume in step, and before
-/// the counter moves, which tells `users` whether it was; a cut in between
-/// leaves the old one, which `users` changes again on the next boot. A new
-/// boot counter is adopted as the volume's epoch.
+/// header, then mounts it if it is in step with that header and with the boot
+/// counter. A header `users` answers is stored only in a volume in step, and
+/// before the counter moves, which tells `users` whether it was; a cut in
+/// between leaves the old one, which `users` changes again on the next boot. A
+/// new boot counter is adopted as the volume's epoch.
 fn mount_encrypted<D: Part>(
     disk: D,
     copies: &[Vec<u8>; 2],
     users: &mut impl Users,
     system: &impl System,
-) -> Result<Fs<Volume<D>>, Refusal> {
-    let opened = users.open(disk.bytes(), copies).ok_or(NO_KEY)?;
-    let seal = *block_seal_key(opened.key.expose()).expose();
-    let volume = Volume::new(disk, &opened.key);
-    let mut fs = Fs::mount_sealed(volume, seal).map_err(unmounted)?;
+) -> Result<Volume<D>, Refusal> {
+    let partition = disk.bytes();
+    let opened = users.open(partition, copies).ok_or(NO_KEY)?;
+    let key = opened.key.expose();
+    let copies = header::read([&copies[0], &copies[1]], partition).map_err(|_| NO_HEADER)?;
+    let header = copies.prove(key).ok_or(NO_HEADER)?.header();
+    let (keys, identity) = header.file_system(key);
+    let mut files = volume::Volume::mount(Blocks(disk), keys, identity)
+        .and_then(Files::mount)
+        .map_err(unmounted)?;
+    let recorded = *files.superblock().map_err(unmounted)?;
+    if header.generation() < recorded.header_generation {
+        return Err(OLD_HEADER);
+    }
+    let mut epoch = recorded.epoch;
     if opened.adopt {
-        fs.set_epoch(opened.epoch).map_err(|_| RECORD_EPOCH)?;
+        epoch = opened.epoch;
+        record(&mut files, epoch, recorded.header_generation)?;
     }
-    let next = next_epoch(fs.epoch(), opened.epoch)?;
-    let stored = opened
-        .header
-        .map(|(place, header)| store_header(&mut fs.device_mut().disk, place, &header, system));
-    if let Some(next) = next {
-        record_epoch(&mut fs, next, stored == Some(Stored::Failed), users)?;
+    let next = next_epoch(epoch, opened.epoch)?;
+    let (mut in_force, mut is_kept) = (header.generation(), false);
+    if let Some((place, changed)) = &opened.header {
+        let changed_generation = generation(changed, partition, key).ok_or(NO_HEADER)?;
+        is_kept = store_header(&mut files.device().0, *place, changed, system) == Stored::Failed;
+        if !is_kept {
+            in_force = changed_generation;
+        }
     }
-    Ok(fs)
+    record(&mut files, next.unwrap_or(epoch), in_force)?;
+    if next.is_some() && users.advance(is_kept) != next {
+        return Err(b"files cannot move the boot counter");
+    }
+    Ok(files)
+}
+
+/// Records the `epoch` of the boot counter and the `generation` of the header
+/// in force in the volume.
+fn record<D: Part>(files: &mut Volume<D>, epoch: u64, generation: u64) -> Result<(), Refusal> {
+    let recorded = files.record_boot(epoch, generation);
+    recorded.map_err(|error| match error {
+        Error::ReadOnly => READ_ONLY,
+        _ => RECORD_EPOCH,
+    })
 }
 
 /// What `files` says when the volume does not mount for `error`.
 fn unmounted(error: Error) -> Refusal {
     match error {
-        Error::Denied => b"files refused an encrypted volume that is not sealed",
         Error::Device => b"files cannot mount the volume: the disk failed to read or write it",
-        Error::Corrupt => b"files cannot mount the volume: it is damaged",
+        Error::Refused(Refused::Corrupt) => b"files cannot mount the volume: it is damaged",
+        Error::Refused(Refused::Unsupported) => {
+            b"files cannot mount the volume: a newer release made it"
+        }
         _ => b"files cannot mount the volume",
     }
 }
@@ -195,33 +208,15 @@ fn unmounted(error: Error) -> Refusal {
 /// whose `recorded` epoch is behind the counter, which a copy put back from
 /// an earlier boot would be. One that recorded the next epoch but lost power
 /// before the counter moved is one ahead, and is accepted.
-fn next_epoch(recorded: Option<u64>, counter: u64) -> Result<Option<u64>, Refusal> {
+fn next_epoch(recorded: u64, counter: u64) -> Result<Option<u64>, Refusal> {
     if counter == 0 {
         return Ok(None);
     }
     let next = counter.checked_add(1).ok_or(OUT_OF_STEP)?;
-    let recorded = recorded.ok_or(OUT_OF_STEP)?;
     if recorded == counter || recorded == next {
         Ok(Some(next))
     } else {
         Err(OUT_OF_STEP)
-    }
-}
-
-/// Records the epoch `next` in the volume and moves the boot counter to it.
-fn record_epoch<D: Part>(
-    fs: &mut Fs<Volume<D>>,
-    next: u64,
-    kept: bool,
-    users: &mut impl Users,
-) -> Result<(), Refusal> {
-    if fs.epoch() != Some(next) {
-        fs.set_epoch(next).map_err(|_| RECORD_EPOCH)?;
-    }
-    if users.advance(kept) == Some(next) {
-        Ok(())
-    } else {
-        Err(b"files cannot move the boot counter")
     }
 }
 
@@ -249,26 +244,33 @@ fn format_encrypted<D: Part>(
     mut disk: D,
     users: &mut impl Users,
     system: &impl System,
-) -> Result<Fs<Volume<D>>, Refusal> {
+) -> Result<Volume<D>, Refusal> {
     let partition = disk.bytes();
     let new = users.new_volume(partition).ok_or(NO_KEY)?;
     if !disk::begin(&mut disk, &new.first) {
         return Err(NOT_FORMATTED);
     }
-    let seal = *block_seal_key(new.key.expose()).expose();
-    let volume = Volume::new(disk, &new.key);
-    let mut directory_key = [0; 16];
-    if !system.random(&mut directory_key) {
+    let key = new.key.expose();
+    let copies = header::read([&new.first, &[]], partition).map_err(|_| NO_HEADER)?;
+    let header = copies.prove(key).ok_or(NO_HEADER)?.header();
+    let header_generation = generation(&new.finished, partition, key).ok_or(NO_HEADER)?;
+    let mut name_key = [0; 16];
+    if !system.random(&mut name_key) {
         return Err(NOT_FORMATTED);
     }
-    let len = disk::file_system_len(partition).ok_or(NOT_FORMATTED)?;
-    let blocks = (len / BLOCK_BYTES).min(MAX_BLOCKS);
-    let mut fs =
-        Fs::format_sealed(volume, blocks, directory_key, seal).map_err(|_| NOT_FORMATTED)?;
-    fs.set_epoch(new.epoch).map_err(|_| RECORD_EPOCH)?;
-    match disk::store_both(&mut fs.device_mut().disk, 0, &new.finished) {
+    let (keys, identity) = header.file_system(key);
+    let start = volume::New {
+        name_key,
+        epoch: new.epoch,
+        header_generation,
+        created: NO_DATE,
+    };
+    let mut files = volume::Volume::create(Blocks(disk), keys, identity, &start)
+        .and_then(Files::mount)
+        .map_err(|_| NOT_FORMATTED)?;
+    match disk::store_both(&mut files.device().0, 0, &new.finished) {
         Stored::Failed => Err(NOT_FORMATTED),
-        Stored::Whole | Stored::OldLeft => Ok(fs),
+        Stored::Whole | Stored::OldLeft => Ok(files),
     }
 }
 

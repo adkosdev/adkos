@@ -323,15 +323,7 @@ pub const DISKS: u32 = 1;
 #[non_exhaustive]
 pub struct DisksRequest;
 
-impl wire::Wire<'_> for DisksRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(DisksRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for DisksRequest {

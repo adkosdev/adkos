@@ -224,6 +224,14 @@ fn a_re_encryption_under_way_is_refused() {
 }
 
 #[test]
+fn the_tag_of_the_superblock_is_its_last_bytes() {
+    let mut raw = [0; BLOCK];
+    superblock().encode(&mut raw, &TAG_KEY);
+    assert_ne!(raw[BLOCK - TAG..], [0; TAG]);
+    assert_eq!(tag_in(&raw)[..], raw[BLOCK - TAG..]);
+}
+
+#[test]
 fn what_a_later_release_keeps_in_reserved_bytes_stays() {
     let reserved = [58, 63, 225, 479, 488, 551, 552, 4063];
     let mut raw = [0; BLOCK];

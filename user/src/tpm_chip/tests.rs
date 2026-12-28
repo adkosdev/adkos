@@ -2,7 +2,8 @@ use alloc::collections::BTreeSet;
 use core::cell::{Cell, RefCell};
 
 use adkos_secure_boot::{SecureBootKey, certificate_list};
-use adkos_tpm::Requirement;
+use adkos_tpm::revocation::{Bit, HANDLES, Index};
+use adkos_tpm::{Format, Requirement};
 use adkos_vault::account::{WAIT, WRONG};
 use adkos_vault::header::SECRET;
 
@@ -66,10 +67,14 @@ const ACTIVATE: u32 = 0x147;
 const UNSEAL: u32 = 0x15e;
 const READ_RELEASE: Command = (0x14e, OWNER);
 const TEST_PARMS: u32 = 0x18a;
+const UNDEFINE: u32 = 0x122;
 const PCR_EXTEND: u32 = 0x182;
 /// The first byte of the attributes of an index whose wrong auth values do
 /// not count.
 const NO_DA: u8 = 0x02;
+/// The second byte: who may read the index.
+const OWNER_READ: u8 = 0x02;
+const AUTH_READ: u8 = 0x04;
 
 const MACHINE: [u8; SECRET] = [0x5a; SECRET];
 const PASSWORD: &[u8; SECRET] = &[7; SECRET];
@@ -89,7 +94,7 @@ const LIMIT_TRIES: Command = (0x13a, 0x4000_000a);
 const DISPENSABLE: [Command; 7] = [
     PERSIST_WRITER,
     EVICT_WRITER,
-    (0x122, OWNER),
+    (UNDEFINE, OWNER),
     LIMIT_TRIES,
     (0x169, adkos_tpm::RELEASE),
     (0x173, adkos_tpm::WRITER_HANDLE),
@@ -215,8 +220,19 @@ struct Made {
 
 impl Made {
     fn at(&self, values: (u64, u64)) -> Requirement<'_> {
-        let writer = &self.writer.name;
-        Requirement { writer, values }
+        Requirement {
+            values,
+            revocation: self.index(HANDLES[0]),
+            bit: 0,
+        }
+    }
+
+    fn index(&self, handle: u32) -> Index<'_> {
+        Index {
+            handle,
+            writer: &self.writer.name,
+            reference: &[0x55; 32],
+        }
     }
 }
 
@@ -233,6 +249,7 @@ fn set_up(tpm: &mut impl Chip) -> Result<Made, Failure> {
         writer,
         sealed: Vec::new(),
     };
+    tpm.define_revocation(&made.writer, WRITER, &made.index(HANDLES[0]))?;
     let secret = (&Secret::new(MACHINE), &PASSWORD[..]);
     let sealed = tpm.seal(secret, &boot, made.at(FIRST), None, &made.primary)?;
     made.sealed = sealed.blob;
@@ -284,7 +301,68 @@ fn a_disk_lives(world: &World) -> Outcome {
 
     let mut tpm = world.boot(&BOOT, Some(RAISED))?;
     world.refused(tpm.release(&made.sealed, PASSWORD), "locked")?;
-    released(tpm.release(&either.blob, PASSWORD))
+    released(tpm.release(&either.blob, PASSWORD))?;
+    a_new_index_revokes_the_old(world, &mut tpm, (&made, &either.blob))
+}
+
+/// A seal to the next revocation index opens beside the `old` one, which
+/// opens no more once its index is deleted, also when it was defined again.
+fn a_new_index_revokes_the_old(
+    world: &World,
+    tpm: &mut impl Chip,
+    (made, old): (&Made, &[u8]),
+) -> Outcome {
+    let secret = (&Secret::new(MACHINE), &PASSWORD[..]);
+    let boot = tpm.sealable()?;
+    let next = made.index(HANDLES[1]);
+    tpm.define_revocation(&made.writer, WRITER, &next)?;
+    let mut required = made.at(RAISED);
+    required.revocation = next;
+    let sealed = tpm.seal(secret, &boot, required, None, &made.primary)?;
+    released(tpm.release(old, PASSWORD))?;
+    tpm.remove_revocation(HANDLES[0])?;
+    tpm.remove_revocation(HANDLES[0])?;
+    world.refused(tpm.release(old, PASSWORD), "locked")?;
+    holds(!tpm.revocation_is_taken(HANDLES[0])? && tpm.revocation_is_taken(HANDLES[1])?)?;
+    world.run(&made.index(HANDLES[0]).define(), "define")?;
+    world.refused(tpm.release(old, PASSWORD), "locked")?;
+    a_planted_index_locks_the_seal(world, tpm, (made, old))?;
+    world.refused(tpm.ready(&without_index(old)?), "locked")?;
+    released(tpm.release(&sealed.blob, PASSWORD))
+}
+
+/// Another system's index at the handle of the one that `sealed` needs, which
+/// the owner hierarchy cannot read, counts as that index gone, so the recovery
+/// code can seal the disk again.
+fn a_planted_index_locks_the_seal(
+    world: &World,
+    tpm: &mut impl Chip,
+    (made, sealed): (&Made, &[u8]),
+) -> Outcome {
+    let mut planted = made.index(HANDLES[0]).define();
+    let attributes = planted.len().checked_sub(39).ok_or("no attributes")?;
+    planted[attributes] ^= OWNER_READ | AUTH_READ;
+    tpm.remove_revocation(HANDLES[0])?;
+    world.run(&planted, "define")?;
+    world.refused(tpm.release(sealed, PASSWORD), "locked")?;
+    world.answer(Some((UNDEFINE, FAILED.to_vec())));
+    world.refused(tpm.remove_revocation(HANDLES[0]), "revocation index")
+}
+
+/// `sealed`, of a header that names no revocation index.
+fn without_index(sealed: &[u8]) -> Result<Vec<u8>, Failure> {
+    let blob = adkos_tpm::unpin(sealed).ok_or("corrupt")?;
+    let none = Bit {
+        handle: 0,
+        number: 0,
+    };
+    let format = Format::Release(none);
+    Ok(adkos_tpm::pin(
+        blob.profile,
+        blob.object,
+        blob.pinned,
+        format,
+    ))
 }
 
 /// The Secure Boot key signs to its auth value alone, from the TPM or from
@@ -604,6 +682,21 @@ fn an_answer_cut_after_its_handle_ends_what_reads_the_rest() {
         if end.command == CREATE_ENDORSEMENT_KEY {
             assert_eq!(end.world.told("reason=no endorsement key"), Ok(()));
         }
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the elliptic curve takes too long")]
+fn a_session_with_an_empty_nonce_is_not_used() {
+    let ends = break_each(Break::NoNonce, |command, answer| {
+        let command = told_apart(command);
+        command.0 == START_ENDORSEMENT_SESSION.0
+            && command != START_ENDORSEMENT_SESSION
+            && adkos_tpm::done(answer).is_ok()
+    });
+    assert!(!ends.is_empty());
+    for end in ends {
+        assert!(!end.went_on(), "{:x?} {:?}", end.command, end.outcome);
     }
 }
 

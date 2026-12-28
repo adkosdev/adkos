@@ -51,9 +51,9 @@ Every rule below answers a real failure of another system; the
   the new manifest. The previous generation stays until the next one is
   confirmed, so going back is moving the pointer back.
 - **Data survives rollback**: a service reads the data format of the previous
-  release, so returning to it never leaves data unreadable. (started: adkfs mounts
-  format 4 volumes as they are, without converting them, see
-  [boot](boot/services.md#file-system).)
+  release, so returning to it never leaves data unreadable. (started: the
+  [feature flags](volume/adkfs.md#feature-flags) of `adkfs` tell a release
+  which volumes it may write, read or not open.)
 - **Security floor**: every signed release carries its version and a floor,
   the lowest version allowed to run after it. A release that closes a
   vulnerability raises the floor; one that does not keeps it, so the previous

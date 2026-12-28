@@ -29,7 +29,7 @@ released level never changes. A level is retired only as
 
 ## System calls
 
-`libs/abi::VERSION` (today 31) is an internal counter that goes up with every
+`libs/abi::VERSION` (today 32) is an internal counter that goes up with every
 change while everything is at level 0. From adkos 1 on, system calls belong to
 the level: calls, numbers, rights and errors are only added, never renumbered
 or changed, and a level's calls keep working while the level is supported.
@@ -48,23 +48,22 @@ key, is decided with the first edition that asks for it.
 
 ## On-disk and signed formats
 
-Every format carries its own number in its magic or domain string,
-independent of the release: `adkfs` format 5 and its sealed variant, format 6, the journal format 2,
-`adkos-keys-2`, `adkos-boot-3`, `adkos-slot-2`, `adkos-program-1`, the
-envelope of capsule, profile, catalog and script records `adkos-signed-1`
-(planned, [capsules](capsules.md#encoding)), the
-USB stick's boot reports `adkos-report-1`, the
-encrypted disk `adkos-crypt5`, and the
-standard `GPT` that holds the base slots. A format is
-named by that number alone. A change that an older reader would misread takes
-a new number; a reader accepts the current and the previous format and does
-not convert a volume in place, so a volume made before an update is still read
-by the previous release, which a rollback may return to (`adkfs` mounts format
-4 this way). A volume made in the new format is not readable there. The
-exceptions are a format that breaks a principle, such as the first encrypted
-disk, `adkos-crypt`, whose key came from the TPM alone, and the encrypted
-disks made before the final volume (`adkos-crypt2`, `adkos-crypt3` and
-`adkos-crypt4`, none of which held real data): all of them are refused, and such a disk is installed
+Every format carries its own number in its magic or domain string, independent
+of the release: `adkfs` format 7, its journal format 3, `adkos-keys-2`,
+`adkos-boot-3`, `adkos-slot-2`, `adkos-program-1`, the envelope of capsule,
+profile, catalog and script records `adkos-signed-1` (planned,
+[capsules](capsules.md#encoding)), the USB stick's boot reports
+`adkos-report-1`, the encrypted disk `adkos-crypt5`, and the standard `GPT`
+that holds the base slots. A format is named by that number alone. A change
+that an older reader would misread takes a new number; a reader accepts the
+current and the previous format and does not convert a volume in place, so a
+volume made before an update is still read by the previous release, which a
+rollback may return to. A volume made in the new format is not readable there.
+The exceptions are a format that breaks a principle, such as the first
+encrypted disk, `adkos-crypt`, whose key came from the TPM alone, and the
+encrypted disks made before the final volume (`adkos-crypt2`, `adkos-crypt3`
+and `adkos-crypt4`, and those with a file system older than `adkfs` 7, none of
+which held real data): all of them are refused, and such a disk is installed
 again.
 
 So are the account records made before they carried a version byte

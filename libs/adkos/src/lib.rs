@@ -23,26 +23,29 @@ pub mod screen;
 pub mod socket;
 mod waiting;
 
+use alloc::vec::Vec;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 #[cfg(target_os = "none")]
 use adkos_abi::MAX_ALLOCATION_PAGES;
-use adkos_abi::map;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
     CHANNEL_DEPTH, Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_MESSAGE_HANDLES,
     MAX_SHARED_PAGES, NO_HANDLE, Quota, SERVICE_MESSAGES, VERSION, call, display, message,
     pressure, process, queue, rights,
 };
+use adkos_abi::{DmaOptions, map};
 use adkos_bytes::le;
 use adkos_protocols::process::Event as ProcessEvent;
+pub use adkos_protocols::process::{Cause, Fault as Killed};
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
 const _: () = assert!(
     MAX_MESSAGE == adkos_wire::MAX_MESSAGE && MAX_MESSAGE_HANDLES == adkos_wire::MAX_HANDLES
 );
 
-pub use arch::{Fault, NAME as ARCH, barrier, cycles, fault};
+pub use arch::{Fault, NAME as ARCH, cycles, fault};
 
 #[macro_export]
 macro_rules! entry {
@@ -318,10 +321,10 @@ pub struct Child {
     pub channel: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ended<'a> {
     Exited(u64),
-    Killed(&'a str),
+    Killed(Killed<'a>),
 }
 
 impl Child {
@@ -338,7 +341,7 @@ impl Child {
         let (len, _) = receive(self.process, buffer)?;
         match process_event(buffer.get(..len).ok_or(Error::BadAddress)?)? {
             ProcessEvent::Exited(event) => Ok(Ended::Exited(event.code)),
-            ProcessEvent::Killed(event) => Ok(Ended::Killed(event.fault.0)),
+            ProcessEvent::Killed(event) => Ok(Ended::Killed(event.fault)),
             _ => Err(Error::BadAddress),
         }
     }
@@ -538,7 +541,7 @@ const fn after<const N: usize>(offset: usize, runs: &[[u8; N]]) -> usize {
 pub struct Dma {
     base: *mut u8,
     len: usize,
-    physical: u64,
+    address: u64,
 }
 
 impl Dma {
@@ -556,35 +559,78 @@ impl Dma {
 
     /// The address a device uses for the first byte.
     #[must_use]
-    pub const fn physical(&self) -> u64 {
-        self.physical
+    pub const fn address(&self) -> u64 {
+        self.address
     }
 
     /// The address a device uses for byte `offset` of this memory, or
     /// `BadAddress` when `offset` lies past its end.
     pub fn bus(&self, offset: usize) -> Result<u64, Error> {
         (offset <= self.len)
-            .then(|| self.physical.checked_add(offset as u64))
+            .then(|| self.address.checked_add(offset as u64))
             .flatten()
             .ok_or(Error::BadAddress)
     }
 
+    /// Hands `bytes` to the device: it sees what the driver wrote there
+    /// before it sees any later write, such as the index or the doorbell
+    /// that makes it look. The driver takes back what the device writes
+    /// before it reads it, and leaves alone what the device reads until it is
+    /// done. New memory is already handed over. `BadAddress`, and nothing
+    /// handed over, when they pass the end.
+    pub fn hand_over(&mut self, bytes: Range<usize>) -> Result<(), Error> {
+        arch::hand_to_device(self.part(&bytes)?);
+        Ok(())
+    }
+
+    /// Takes `bytes` back from the device once it said it is done with them:
+    /// the driver then reads what the device wrote there before it said so.
+    /// Also taken before each look at a status in memory. `BadAddress` when
+    /// they pass the end.
+    pub fn take_back(&mut self, bytes: Range<usize>) -> Result<(), Error> {
+        arch::take_from_device(self.part(&bytes)?);
+        Ok(())
+    }
+
+    fn part(&self, bytes: &Range<usize>) -> Result<*const [u8], Error> {
+        let len = bytes.end.checked_sub(bytes.start);
+        len.filter(|_| bytes.end <= self.len)
+            .map(|len| core::ptr::slice_from_raw_parts(self.base.wrapping_add(bytes.start), len))
+            .ok_or(Error::BadAddress)
+    }
+
+    /// `pages` of 4 KiB for a device that reaches every address.
     pub fn allocate(handle: u64, pages: u64) -> Result<Self, Error> {
-        let mut physical = 0_u64;
-        let address = checked(
+        Self::allocate_within(handle, pages, 64)
+    }
+
+    /// `pages` of 4 KiB for a device that reaches `address_bits` bits of
+    /// address, up to 64: `NoMemory` when none so low are left.
+    pub fn allocate_within(handle: u64, pages: u64, address_bits: u64) -> Result<Self, Error> {
+        let asked = DmaOptions {
+            bytes: pages.checked_mul(4096).ok_or(Error::BadCall)?,
+            address_bits,
+            subdomain: 0,
+        };
+        let options = asked.words().map(u64::to_le);
+        let mut bus = 0_u64;
+        let [at, answer] = [options.as_ptr().addr(), (&raw mut bus).addr()];
+        let base = checked(
             call::MAP,
-            [handle, pages, (&raw mut physical).addr() as u64, map::DMA],
+            [handle, at as u64, answer as u64, map::DMA_WITHIN],
         )?;
-        Ok(Self {
+        let mut memory = Self {
             base: core::ptr::with_exposed_provenance_mut(
-                usize::try_from(address).map_err(|_| Error::BadAddress)?,
+                usize::try_from(base).map_err(|_| Error::BadAddress)?,
             ),
             len: pages
                 .checked_mul(4096)
                 .and_then(|len| usize::try_from(len).ok())
                 .ok_or(Error::BadAddress)?,
-            physical,
-        })
+            address: bus,
+        };
+        memory.hand_over(0..memory.len)?;
+        Ok(memory)
     }
 
     #[must_use]
@@ -649,6 +695,11 @@ impl Dma {
     /// reads it meanwhile sees the old value or the new one, never half of
     /// each. False, and nothing stored, at an odd offset or past the end.
     pub fn store_u16(&mut self, offset: usize, value: u16) -> bool {
+        self.store(offset, value.to_le())
+    }
+
+    /// The same for 32 bits; false at an offset not a multiple of 4.
+    pub fn store_u32(&mut self, offset: usize, value: u32) -> bool {
         self.store(offset, value.to_le())
     }
 

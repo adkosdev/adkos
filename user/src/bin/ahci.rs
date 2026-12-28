@@ -8,7 +8,7 @@
 use adkos_disk::ahci::{self, ata_string};
 use adkos_user::protocol::patience;
 use adkos_user::{
-    Dma, Error, Patience, Registers, barrier,
+    Dma, Error, Patience, Registers,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
     blocked_dma,
     driver::{self, Failure, Step},
@@ -211,7 +211,8 @@ impl Port {
         if !ready {
             return Err(Error::BadAddress);
         }
-        barrier();
+        let whole = 0..self.memory.len();
+        self.memory.hand_over(whole.clone())?;
         self.write(PORT_INTERRUPTS, u32::MAX);
         self.registers.write(PENDING, 1 << self.index);
         self.write(ISSUED, 1);
@@ -228,7 +229,7 @@ impl Port {
             failed || self.read(ISSUED) & 1 == 0
         })
         .inspect_err(|_| self.stuck = true)?;
-        barrier();
+        self.memory.take_back(whole)?;
         if failed {
             Err(Error::BadAddress)
         } else {
@@ -389,6 +390,7 @@ impl driver::StrayDma for Stray {
             self.write(SWITCHING, switching & !SWITCHING_ON);
         }
         put_command(&mut self.memory, CHECK_POWER_MODE, 0, 0, false)?;
+        self.memory.hand_over(0..self.memory.len())?;
         let list = self.memory.bus(LIST_AT)?;
         point(&mut self.registers, self.index, list, driver::STRAY);
         self.write(ERRORS, u32::MAX);
@@ -399,7 +401,6 @@ impl driver::StrayDma for Stray {
     /// Starts the receive engine, which may write at once, then, once the
     /// disk is idle, the port and the command, as the normal start does.
     fn stray(&mut self) {
-        barrier();
         let command = self.read(COMMAND);
         self.write(COMMAND, command | RECEIVE);
         let idle = wait(None, SETTLE, || {
@@ -442,14 +443,11 @@ fn prove_blocked_dma() -> u64 {
     0
 }
 
-/// `pages` of DMA memory the controller can reach: refused above 4 GiB when
-/// it only takes 32-bit addresses, whose upper halves it would drop.
+/// `pages` of DMA memory the controller can reach: below 4 GiB when it only
+/// takes 32-bit addresses, whose upper halves it would drop.
 fn allocate(registers: &Registers, pages: u64) -> Result<Dma, Error> {
-    let memory = Dma::allocate(MEMORY, pages)?;
-    if memory.physical() >> 32 != 0 && registers.read(CAPABILITIES) & WIDE_ADDRESSES == 0 {
-        return Err(Error::NoMemory);
-    }
-    Ok(memory)
+    let wide = registers.read(CAPABILITIES) & WIDE_ADDRESSES != 0;
+    Dma::allocate_within(MEMORY, pages, if wide { 64 } else { 32 })
 }
 
 /// Points port `index`'s command list and received FIS area at `list` and

@@ -7,8 +7,9 @@
 #![no_main]
 
 use adkos_protocols::{
-    account, audio, block, clock, compute, device, echo, file, input, install, lane, power_source,
-    process, screen, sensor, serial, socket, volume,
+    account, audio, block, clock, compute, device, device_firmware, device_health, device_power,
+    echo, file, firmware, gpio, health, i2c, input, install, lane, power_source, process, screen,
+    sensor, serial, socket, spi, usb_device, usb_endpoint, volume,
 };
 use adkos_wire::{Header, Kind, MAX_BODY, MAX_HANDLES, MAX_MESSAGE};
 use libfuzzer_sys::fuzz_target;
@@ -18,7 +19,7 @@ const HANDLES: [u64; MAX_HANDLES] = [
 ];
 const TRANSACTION: u32 = 7;
 /// The requests, events and replies listed below.
-const MESSAGES: usize = 39;
+const MESSAGES: usize = 64;
 
 /// What the first four bytes of the input choose.
 struct Message<'a> {
@@ -128,8 +129,15 @@ fuzz_target!(|data: &[u8]| {
             clock,
             compute,
             device,
+            device_firmware,
+            device_health,
+            device_power,
             echo,
             file,
+            firmware,
+            gpio,
+            health,
+            i2c,
             install,
             lane,
             power_source,
@@ -137,6 +145,9 @@ fuzz_target!(|data: &[u8]| {
             sensor,
             serial,
             socket,
+            spi,
+            usb_device,
+            usb_endpoint,
             volume
         ],
         [
@@ -144,6 +155,11 @@ fuzz_target!(|data: &[u8]| {
             clock,
             compute,
             device,
+            device_firmware,
+            device_health,
+            device_power,
+            gpio,
+            health,
             input,
             power_source,
             process,
@@ -157,13 +173,23 @@ fuzz_target!(|data: &[u8]| {
             clock,
             compute,
             device,
+            device_firmware,
+            device_health,
+            device_power,
             echo,
             file,
+            firmware,
+            gpio,
+            health,
+            i2c,
             install,
             power_source,
             sensor,
             serial,
             socket,
+            spi,
+            usb_device,
+            usb_endpoint,
             volume
         ]
     );
