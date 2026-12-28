@@ -3,8 +3,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{env, fmt, fs};
@@ -3291,8 +3291,7 @@ fn connects_out(session: &mut Session) -> Result {
     Ok(())
 }
 
-/// Answers one query, finding only `adkos.test`, with a one-hour lifetime, so that `net`
-/// still remembers the name at the end of a long run of programs.
+/// Answers one query, finding only `adkos.test`.
 fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
     let mut query = [0; 512];
     let (len, from) = socket.recv_from(&mut query)?;
@@ -3327,12 +3326,14 @@ fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
 
 fn resolves_and_lends(session: &mut Session) -> Result {
     let dns = UdpSocket::bind("127.0.0.1:0")?;
-    dns.set_read_timeout(Some(Duration::from_secs(3)))?;
+    dns.set_read_timeout(Some(Duration::from_millis(200)))?;
     let dns_port = dns.local_addr()?.port();
+    let serving = Arc::new(());
+    let served = Arc::downgrade(&serving);
     let resolver = thread::spawn(move || {
         let mut answered = 0;
-        while answer_dns(&dns).is_ok() {
-            answered += 1;
+        while served.strong_count() > 0 {
+            answered += u32::from(answer_dns(&dns).is_ok());
         }
         answered
     });
@@ -3375,6 +3376,7 @@ fn resolves_and_lends(session: &mut Session) -> Result {
     }
     serves_program_after_program(session, port)?;
     host.join().map_err(|_| "host server panicked")??;
+    drop(serving);
     let answered = resolver.join().map_err(|_| "dns server panicked")?;
     if answered < 2 {
         return Err(format!("the dns server answered {answered} queries").into());

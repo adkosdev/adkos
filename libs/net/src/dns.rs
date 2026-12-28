@@ -4,6 +4,8 @@ use adkos_bytes::be;
 
 use super::{Address, be16};
 
+pub mod names;
+
 pub const PORT: u16 = 53;
 pub const LONGEST: usize = 253;
 const HEADER: usize = 12;
