@@ -22,7 +22,7 @@ protocol compute = 17 @since(0) {
         urgent = 3,
     }
 
-    /// What a context may take.
+    /// What a context may take. `priority` is as in `compute_context`.
     struct Limits {
         /// Bytes from each heap, in the order of `compute_context.describe`.
         /// A heap left out gives none.
@@ -49,15 +49,18 @@ protocol compute = 17 @since(0) {
     /// A new context and its number, which is not used again while this
     /// channel is open. Closing this channel closes all it opened.
     @2 open(limits: Limits) -> (number: u32, context: handle<compute_context>) ! Failure;
-    /// Changes the limits. What the context already has past them it keeps,
-    /// but it gets no more.
+    /// Changes the limits. Memory past them stays, but the context gets no
+    /// more. Queues past them fall at once to the new priority and patience.
     @3 restrict(number: u32, limits: Limits) -> () ! Failure;
     /// The bytes it has of each heap, and the nanoseconds its work has run on
     /// each engine, both in the order of `compute_context.describe`. The time
-    /// only grows.
+    /// only grows. Memory allocated counts until nothing has it any more, also
+    /// after `take_back` or `closed`, and memory lent to the context never does.
     @4 usage(number: u32) -> (heaps: vec<u64, MAX_HEAPS>, engines: vec<u64, MAX_ENGINES>) ! Failure;
-    /// Closes a context at once, whoever has its other end.
+    /// Closes a context at once, whoever has its other end, and forgets its
+    /// number.
     @5 close(number: u32) -> () ! Failure;
-    /// Whoever had the other end of a context closed it.
+    /// Whoever had the other end of a context closed it. `usage` still answers
+    /// for it until `close`.
     @6 event closed(number: u32);
 }

@@ -4,14 +4,23 @@
 //! opens it.
 //!
 //! The commands are those of the maker of the device, and the driver does not
-//! judge them. Whatever they are, they reach only what `bind` put in this
-//! space. The device keeps nothing of one context where another can read it,
+//! promise to check them. Whatever they are, they reach only what `bind` put in
+//! this space. The device keeps nothing of one context where another can read it,
 //! also in the small memories inside its engines.
 //!
 //! A queue does its bindings and its work one after another, in the order they
 //! were asked. Between queues there is no order but that of timelines. A
 //! client that opened a lane sends every call the lane takes there and none on
 //! the channel. A client does not trust the driver: it checks every answer.
+//!
+//! Numbers are not used again while the channel is open. However it ends, also
+//! by `lost`, the timelines in `done` of everything unfinished fail, and the
+//! memory lent is the client's again once the device can no longer reach it.
+//!
+//! Memory allocated here lasts while a region, here or in another context or
+//! device, a handle or a mapping has it. If the device loses what was in it,
+//! whoever still reads it finds zeros or something that this context wrote,
+//! and does not fail for it.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -31,6 +40,10 @@ pub const PROTOCOL: u32 = 37;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
 
+mod types;
+
+pub use types::*;
+
 pub const MAX_NAME: usize = 64;
 
 pub const MAX_HEAPS: usize = 8;
@@ -39,867 +52,13 @@ pub const MAX_ENGINES: usize = 16;
 
 pub const MAX_DETAILS: usize = 2048;
 
-pub const MAX_BINDINGS: usize = 16;
+pub const MAX_BINDINGS: usize = 64;
+
+pub const MAX_OPTIONS: usize = 256;
 
 pub const MAX_WORK: usize = 16;
 
 pub const MAX_POINTS: usize = 16;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Traits(pub u16);
-
-impl Traits {
-    /// The own memory of the device, the fastest for it.
-    pub const OWN: Self = Self(1);
-    /// The CPU can map it.
-    pub const MAPPED: Self = Self(2);
-    /// The CPU writes it fast in order, but reads it slowly.
-    pub const COMBINED: Self = Self(4);
-    /// Every bit the protocol defines.
-    pub const ALL: Self = Self(7);
-
-    #[must_use]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    #[must_use]
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Bits added after the protocol, which `level` does not have.
-    #[must_use]
-    pub const fn later(_level: u32) -> Self {
-        Self(0)
-    }
-
-    fn check(self, level: u32) -> Result<Self, wire::Error> {
-        if self.0 & !Self::ALL.0 != 0 || self.0 & Self::later(level).0 != 0 {
-            return Err(wire::Error::Enum);
-        }
-        Ok(self)
-    }
-}
-
-impl wire::Wire<'_> for Traits {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.check(encoder.level())?.0, encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Self(wire::Wire::decode(decoder)?).check(decoder.level())
-    }
-}
-
-/// A place where memory can be.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct Heap {
-    pub traits: Traits,
-    pub bytes: u64,
-    /// Addresses, offsets and sizes in `bind` are multiples of this, a
-    /// power of two, and so are the sizes in `allocate`.
-    pub page: u32,
-}
-
-impl Heap {
-    /// Sets `traits`.
-    #[must_use]
-    pub const fn with_traits(mut self, traits: Traits) -> Self {
-        self.traits = traits;
-        self
-    }
-
-    /// Sets `bytes`.
-    #[must_use]
-    pub const fn with_bytes(mut self, bytes: u64) -> Self {
-        self.bytes = bytes;
-        self
-    }
-
-    /// Sets `page`.
-    #[must_use]
-    pub const fn with_page(mut self, page: u32) -> Self {
-        self.page = page;
-        self
-    }
-}
-
-impl wire::Wire<'_> for Heap {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.traits, encoder)?;
-        wire::Wire::encode(&self.bytes, encoder)?;
-        wire::Wire::encode(&self.page, encoder)?;
-        Ok(())
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self {
-            traits: wire::Wire::decode(decoder)?,
-            bytes: wire::Wire::decode(decoder)?,
-            page: wire::Wire::decode(decoder)?,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Kinds(pub u16);
-
-impl Kinds {
-    pub const COMPUTE: Self = Self(1);
-    pub const GRAPHICS: Self = Self(2);
-    pub const COPY: Self = Self(4);
-    pub const DECODE: Self = Self(8);
-    pub const ENCODE: Self = Self(16);
-    /// Every bit the protocol defines.
-    pub const ALL: Self = Self(31);
-
-    #[must_use]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    #[must_use]
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Bits added after the protocol, which `level` does not have.
-    #[must_use]
-    pub const fn later(_level: u32) -> Self {
-        Self(0)
-    }
-
-    fn check(self, level: u32) -> Result<Self, wire::Error> {
-        if self.0 & !Self::ALL.0 != 0 || self.0 & Self::later(level).0 != 0 {
-            return Err(wire::Error::Enum);
-        }
-        Ok(self)
-    }
-}
-
-impl wire::Wire<'_> for Kinds {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.check(encoder.level())?.0, encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Self(wire::Wire::decode(decoder)?).check(decoder.level())
-    }
-}
-
-/// When work that began gives way to that of a higher priority.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Stops {
-    #[default]
-    Never,
-    /// Between two pieces of `Work`, or of a picture.
-    Between,
-    /// At almost any time.
-    Anywhere,
-}
-
-impl Stops {
-    /// The value on the wire.
-    #[must_use]
-    pub const fn value(self) -> u8 {
-        match self {
-            Self::Never => 0,
-            Self::Between => 1,
-            Self::Anywhere => 2,
-        }
-    }
-
-    /// The member with this value, at any level.
-    #[must_use]
-    pub const fn from_value(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Never),
-            1 => Some(Self::Between),
-            2 => Some(Self::Anywhere),
-            _ => None,
-        }
-    }
-}
-
-impl wire::Wire<'_> for Stops {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.value(), encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
-        Ok(value)
-    }
-}
-
-/// Engines of the same kind, among which the device shares the queues.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct Engine {
-    pub kinds: Kinds,
-    pub count: u16,
-    pub stops: Stops,
-}
-
-impl Engine {
-    /// Sets `kinds`.
-    #[must_use]
-    pub const fn with_kinds(mut self, kinds: Kinds) -> Self {
-        self.kinds = kinds;
-        self
-    }
-
-    /// Sets `count`.
-    #[must_use]
-    pub const fn with_count(mut self, count: u16) -> Self {
-        self.count = count;
-        self
-    }
-
-    /// Sets `stops`.
-    #[must_use]
-    pub const fn with_stops(mut self, stops: Stops) -> Self {
-        self.stops = stops;
-        self
-    }
-}
-
-impl wire::Wire<'_> for Engine {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.kinds, encoder)?;
-        wire::Wire::encode(&self.count, encoder)?;
-        wire::Wire::encode(&self.stops, encoder)?;
-        Ok(())
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self {
-            kinds: wire::Wire::decode(decoder)?,
-            count: wire::Wire::decode(decoder)?,
-            stops: wire::Wire::decode(decoder)?,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct Description<'a> {
-    /// The format of the commands and of `details`, named by a reverse
-    /// domain, and its version. A program that does not know it can only
-    /// use the memory.
-    pub commands: wire::Text<'a, MAX_NAME>,
-    pub version: u32,
-    /// The addresses `bind` can use, from the first to the last.
-    pub first: u64,
-    pub last: u64,
-    pub heaps: wire::List<Heap, MAX_HEAPS>,
-    pub engines: wire::List<Engine, MAX_ENGINES>,
-    /// The most regions, timelines and queues at once, and the most
-    /// `bind` and `submit` of one queue that are not over. What goes past
-    /// is `busy`.
-    pub regions: u32,
-    pub timelines: u32,
-    pub queues: u16,
-    pub in_flight: u16,
-}
-
-impl<'a> Description<'a> {
-    /// Sets `commands`.
-    #[must_use]
-    pub const fn with_commands(mut self, commands: wire::Text<'a, MAX_NAME>) -> Self {
-        self.commands = commands;
-        self
-    }
-
-    /// Sets `version`.
-    #[must_use]
-    pub const fn with_version(mut self, version: u32) -> Self {
-        self.version = version;
-        self
-    }
-
-    /// Sets `first`.
-    #[must_use]
-    pub const fn with_first(mut self, first: u64) -> Self {
-        self.first = first;
-        self
-    }
-
-    /// Sets `last`.
-    #[must_use]
-    pub const fn with_last(mut self, last: u64) -> Self {
-        self.last = last;
-        self
-    }
-
-    /// Sets `heaps`.
-    #[must_use]
-    pub const fn with_heaps(mut self, heaps: wire::List<Heap, MAX_HEAPS>) -> Self {
-        self.heaps = heaps;
-        self
-    }
-
-    /// Sets `engines`.
-    #[must_use]
-    pub const fn with_engines(mut self, engines: wire::List<Engine, MAX_ENGINES>) -> Self {
-        self.engines = engines;
-        self
-    }
-
-    /// Sets `regions`.
-    #[must_use]
-    pub const fn with_regions(mut self, regions: u32) -> Self {
-        self.regions = regions;
-        self
-    }
-
-    /// Sets `timelines`.
-    #[must_use]
-    pub const fn with_timelines(mut self, timelines: u32) -> Self {
-        self.timelines = timelines;
-        self
-    }
-
-    /// Sets `queues`.
-    #[must_use]
-    pub const fn with_queues(mut self, queues: u16) -> Self {
-        self.queues = queues;
-        self
-    }
-
-    /// Sets `in_flight`.
-    #[must_use]
-    pub const fn with_in_flight(mut self, in_flight: u16) -> Self {
-        self.in_flight = in_flight;
-        self
-    }
-}
-
-impl<'a> wire::Wire<'a> for Description<'a> {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.commands, encoder)?;
-        wire::Wire::encode(&self.version, encoder)?;
-        wire::Wire::encode(&self.first, encoder)?;
-        wire::Wire::encode(&self.last, encoder)?;
-        wire::Wire::encode(&self.heaps, encoder)?;
-        wire::Wire::encode(&self.engines, encoder)?;
-        wire::Wire::encode(&self.regions, encoder)?;
-        wire::Wire::encode(&self.timelines, encoder)?;
-        wire::Wire::encode(&self.queues, encoder)?;
-        wire::Wire::encode(&self.in_flight, encoder)?;
-        Ok(())
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
-        Ok(Self {
-            commands: wire::Wire::decode(decoder)?,
-            version: wire::Wire::decode(decoder)?,
-            first: wire::Wire::decode(decoder)?,
-            last: wire::Wire::decode(decoder)?,
-            heaps: wire::Wire::decode(decoder)?,
-            engines: wire::Wire::decode(decoder)?,
-            regions: wire::Wire::decode(decoder)?,
-            timelines: wire::Wire::decode(decoder)?,
-            queues: wire::Wire::decode(decoder)?,
-            in_flight: wire::Wire::decode(decoder)?,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Uses(pub u16);
-
-impl Uses {
-    /// The CPU will map it.
-    pub const MAPPED: Self = Self(1);
-    /// Another context or device will use it.
-    pub const SHARED: Self = Self(2);
-    /// A `display` of this device will show it.
-    pub const SHOWN: Self = Self(4);
-    /// Every bit the protocol defines.
-    pub const ALL: Self = Self(7);
-
-    #[must_use]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    #[must_use]
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Bits added after the protocol, which `level` does not have.
-    #[must_use]
-    pub const fn later(_level: u32) -> Self {
-        Self(0)
-    }
-
-    fn check(self, level: u32) -> Result<Self, wire::Error> {
-        if self.0 & !Self::ALL.0 != 0 || self.0 & Self::later(level).0 != 0 {
-            return Err(wire::Error::Enum);
-        }
-        Ok(self)
-    }
-}
-
-impl wire::Wire<'_> for Uses {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.check(encoder.level())?.0, encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Self(wire::Wire::decode(decoder)?).check(decoder.level())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Access(pub u8);
-
-impl Access {
-    pub const READ: Self = Self(1);
-    pub const WRITE: Self = Self(2);
-    pub const RUN: Self = Self(4);
-    /// Every bit the protocol defines.
-    pub const ALL: Self = Self(7);
-
-    #[must_use]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    #[must_use]
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Bits added after the protocol, which `level` does not have.
-    #[must_use]
-    pub const fn later(_level: u32) -> Self {
-        Self(0)
-    }
-
-    fn check(self, level: u32) -> Result<Self, wire::Error> {
-        if self.0 & !Self::ALL.0 != 0 || self.0 & Self::later(level).0 != 0 {
-            return Err(wire::Error::Enum);
-        }
-        Ok(self)
-    }
-}
-
-impl wire::Wire<'_> for Access {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.check(encoder.level())?.0, encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Self(wire::Wire::decode(decoder)?).check(decoder.level())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct Range {
-    pub region: u32,
-    pub offset: u64,
-    pub access: Access,
-    /// How the device keeps it in its caches, as `commands` numbers it. 0
-    /// always works.
-    pub caching: u32,
-}
-
-impl Range {
-    /// Sets `region`.
-    #[must_use]
-    pub const fn with_region(mut self, region: u32) -> Self {
-        self.region = region;
-        self
-    }
-
-    /// Sets `offset`.
-    #[must_use]
-    pub const fn with_offset(mut self, offset: u64) -> Self {
-        self.offset = offset;
-        self
-    }
-
-    /// Sets `access`.
-    #[must_use]
-    pub const fn with_access(mut self, access: Access) -> Self {
-        self.access = access;
-        self
-    }
-
-    /// Sets `caching`.
-    #[must_use]
-    pub const fn with_caching(mut self, caching: u32) -> Self {
-        self.caching = caching;
-        self
-    }
-}
-
-impl wire::Wire<'_> for Range {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.region, encoder)?;
-        wire::Wire::encode(&self.offset, encoder)?;
-        wire::Wire::encode(&self.access, encoder)?;
-        wire::Wire::encode(&self.caching, encoder)?;
-        Ok(())
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self {
-            region: wire::Wire::decode(decoder)?,
-            offset: wire::Wire::decode(decoder)?,
-            access: wire::Wire::decode(decoder)?,
-            caching: wire::Wire::decode(decoder)?,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
-pub enum Target {
-    Memory(Range),
-    /// Reads give 0 and writes do nothing.
-    Zeros(bool),
-    /// Nothing: touching it stops the queue.
-    Nothing(bool),
-}
-
-impl Default for Target {
-    fn default() -> Self {
-        Self::Memory(<Range>::default())
-    }
-}
-
-impl wire::Wire<'_> for Target {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        match self {
-            Self::Memory(value) => {
-                encoder.u32(1)?;
-                wire::Wire::encode(value, encoder)
-            }
-            Self::Zeros(value) => {
-                encoder.u32(2)?;
-                wire::Wire::encode(value, encoder)
-            }
-            Self::Nothing(value) => {
-                encoder.u32(3)?;
-                wire::Wire::encode(value, encoder)
-            }
-        }
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        match decoder.u32()? {
-            1 => wire::Wire::decode(decoder).map(Self::Memory),
-            2 => wire::Wire::decode(decoder).map(Self::Zeros),
-            3 => wire::Wire::decode(decoder).map(Self::Nothing),
-            _ => Err(wire::Error::Tag),
-        }
-    }
-}
-
-/// What the device sees from `address` on, in place of what was there.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct Binding {
-    pub address: u64,
-    pub bytes: u64,
-    pub target: Target,
-}
-
-impl Binding {
-    /// Sets `address`.
-    #[must_use]
-    pub const fn with_address(mut self, address: u64) -> Self {
-        self.address = address;
-        self
-    }
-
-    /// Sets `bytes`.
-    #[must_use]
-    pub const fn with_bytes(mut self, bytes: u64) -> Self {
-        self.bytes = bytes;
-        self
-    }
-
-    /// Sets `target`.
-    #[must_use]
-    pub const fn with_target(mut self, target: Target) -> Self {
-        self.target = target;
-        self
-    }
-}
-
-impl wire::Wire<'_> for Binding {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.address, encoder)?;
-        wire::Wire::encode(&self.bytes, encoder)?;
-        wire::Wire::encode(&self.target, encoder)?;
-        Ok(())
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self {
-            address: wire::Wire::decode(decoder)?,
-            bytes: wire::Wire::decode(decoder)?,
-            target: wire::Wire::decode(decoder)?,
-        })
-    }
-}
-
-/// Commands, by their address in the space.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct Work {
-    pub address: u64,
-    pub bytes: u64,
-}
-
-impl Work {
-    /// Sets `address`.
-    #[must_use]
-    pub const fn with_address(mut self, address: u64) -> Self {
-        self.address = address;
-        self
-    }
-
-    /// Sets `bytes`.
-    #[must_use]
-    pub const fn with_bytes(mut self, bytes: u64) -> Self {
-        self.bytes = bytes;
-        self
-    }
-}
-
-impl wire::Wire<'_> for Work {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.address, encoder)?;
-        wire::Wire::encode(&self.bytes, encoder)?;
-        Ok(())
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self {
-            address: wire::Wire::decode(decoder)?,
-            bytes: wire::Wire::decode(decoder)?,
-        })
-    }
-}
-
-/// A value of a timeline that `follow` named.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct Point {
-    pub timeline: u32,
-    pub value: u64,
-}
-
-impl Point {
-    /// Sets `timeline`.
-    #[must_use]
-    pub const fn with_timeline(mut self, timeline: u32) -> Self {
-        self.timeline = timeline;
-        self
-    }
-
-    /// Sets `value`.
-    #[must_use]
-    pub const fn with_value(mut self, value: u64) -> Self {
-        self.value = value;
-        self
-    }
-}
-
-impl wire::Wire<'_> for Point {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.timeline, encoder)?;
-        wire::Wire::encode(&self.value, encoder)?;
-        Ok(())
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self {
-            timeline: wire::Wire::decode(decoder)?,
-            value: wire::Wire::decode(decoder)?,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Priority {
-    #[default]
-    Idle,
-    Normal,
-    High,
-    Urgent,
-}
-
-impl Priority {
-    /// The value on the wire.
-    #[must_use]
-    pub const fn value(self) -> u8 {
-        match self {
-            Self::Idle => 0,
-            Self::Normal => 1,
-            Self::High => 2,
-            Self::Urgent => 3,
-        }
-    }
-
-    /// The member with this value, at any level.
-    #[must_use]
-    pub const fn from_value(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Idle),
-            1 => Some(Self::Normal),
-            2 => Some(Self::High),
-            3 => Some(Self::Urgent),
-            _ => None,
-        }
-    }
-}
-
-impl wire::Wire<'_> for Priority {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.value(), encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
-        Ok(value)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Cause {
-    #[default]
-    Other,
-    /// A timeline it waited for failed.
-    Wait,
-    /// The work took longer than its patience.
-    Late,
-    /// It touched an address in a way that nothing bound allows.
-    Address,
-    /// The device did not take the commands.
-    Commands,
-    /// There was no room to bring its memory back to the device.
-    Memory,
-    /// The device was reset for something that this context did not do.
-    Reset,
-}
-
-impl Cause {
-    /// The value on the wire.
-    #[must_use]
-    pub const fn value(self) -> u8 {
-        match self {
-            Self::Other => 0,
-            Self::Wait => 1,
-            Self::Late => 2,
-            Self::Address => 3,
-            Self::Commands => 4,
-            Self::Memory => 5,
-            Self::Reset => 6,
-        }
-    }
-
-    /// The member with this value, at any level.
-    #[must_use]
-    pub const fn from_value(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Other),
-            1 => Some(Self::Wait),
-            2 => Some(Self::Late),
-            3 => Some(Self::Address),
-            4 => Some(Self::Commands),
-            5 => Some(Self::Memory),
-            6 => Some(Self::Reset),
-            _ => None,
-        }
-    }
-}
-
-impl wire::Wire<'_> for Cause {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.value(), encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
-        Ok(value)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Failure {
-    /// A number that names nothing, a range that goes past its end or is
-    /// not a multiple of a page, or a value out of range.
-    #[default]
-    Refused,
-    /// The device can never do it.
-    Unsupported,
-    /// It goes past the limits of the context, or the heaps are full.
-    NoMemory,
-    /// There are as many as `Description` allows.
-    Busy,
-    /// It is more than the context was granted.
-    Denied,
-    /// The queue stopped, or the context is lost.
-    Over,
-    /// The device did not do it.
-    Failed,
-}
-
-impl Failure {
-    /// The value on the wire.
-    #[must_use]
-    pub const fn value(self) -> u32 {
-        match self {
-            Self::Refused => 1,
-            Self::Unsupported => 2,
-            Self::NoMemory => 3,
-            Self::Busy => 4,
-            Self::Denied => 5,
-            Self::Over => 6,
-            Self::Failed => 7,
-        }
-    }
-
-    /// The member with this value, at any level.
-    #[must_use]
-    pub const fn from_value(value: u32) -> Option<Self> {
-        match value {
-            1 => Some(Self::Refused),
-            2 => Some(Self::Unsupported),
-            3 => Some(Self::NoMemory),
-            4 => Some(Self::Busy),
-            5 => Some(Self::Denied),
-            6 => Some(Self::Over),
-            7 => Some(Self::Failed),
-            _ => None,
-        }
-    }
-}
-
-impl wire::Wire<'_> for Failure {
-    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.value(), encoder)
-    }
-
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
-        Ok(value)
-    }
-}
 
 pub const DESCRIBE: u32 = 1;
 
@@ -1013,8 +172,12 @@ impl<'a> wire::Wire<'a> for DetailsResponse<'a> {
     }
 }
 
-/// Memory full of zeros, in one of `heaps`, best first. The driver may move
-/// it among them, and only among them, without a client noticing.
+/// Memory full of zeros, in one of `heaps`, best first and each once. The
+/// driver may move it among them, and put it aside elsewhere while no work
+/// uses it, without a client noticing; aside, it still counts where it was.
+/// `options` means what `commands` says, and so does `name`, by which the
+/// commands may know the memory. Empty options always work, and `name` is 0
+/// if there is none.
 ///
 /// Fails with [`Failure`].
 pub const ALLOCATE: u32 = 3;
@@ -1026,6 +189,7 @@ pub struct AllocateRequest<'a> {
     pub bytes: u64,
     pub heaps: wire::Bytes<'a, MAX_HEAPS>,
     pub uses: Uses,
+    pub options: wire::Bytes<'a, MAX_OPTIONS>,
 }
 
 impl<'a> AllocateRequest<'a> {
@@ -1049,6 +213,13 @@ impl<'a> AllocateRequest<'a> {
         self.uses = uses;
         self
     }
+
+    /// Sets `options`.
+    #[must_use]
+    pub const fn with_options(mut self, options: wire::Bytes<'a, MAX_OPTIONS>) -> Self {
+        self.options = options;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for AllocateRequest<'a> {
@@ -1056,6 +227,7 @@ impl<'a> wire::Wire<'a> for AllocateRequest<'a> {
         wire::Wire::encode(&self.bytes, encoder)?;
         wire::Wire::encode(&self.heaps, encoder)?;
         wire::Wire::encode(&self.uses, encoder)?;
+        wire::Wire::encode(&self.options, encoder)?;
         Ok(())
     }
 
@@ -1064,6 +236,7 @@ impl<'a> wire::Wire<'a> for AllocateRequest<'a> {
             bytes: wire::Wire::decode(decoder)?,
             heaps: wire::Wire::decode(decoder)?,
             uses: wire::Wire::decode(decoder)?,
+            options: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1073,6 +246,7 @@ impl<'a> wire::Wire<'a> for AllocateRequest<'a> {
 #[non_exhaustive]
 pub struct AllocateResponse {
     pub region: u32,
+    pub name: u64,
 }
 
 impl AllocateResponse {
@@ -1082,17 +256,26 @@ impl AllocateResponse {
         self.region = region;
         self
     }
+
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: u64) -> Self {
+        self.name = name;
+        self
+    }
 }
 
 impl wire::Wire<'_> for AllocateResponse {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.region, encoder)?;
+        wire::Wire::encode(&self.name, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
             region: wire::Wire::decode(decoder)?,
+            name: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1162,8 +345,8 @@ impl wire::Wire<'_> for ShareResponse {
 }
 
 /// Lends memory of the client, of another context or of another device.
-/// Refused for memory the client holds for a limited time. One held only to
-/// read is never bound with `write`.
+/// Refused for memory the client holds for a limited time. To bind with
+/// `write` one held only to read is `denied`.
 ///
 /// Fails with [`Failure`].
 pub const LEND: u32 = 5;
@@ -1226,8 +409,9 @@ impl wire::Wire<'_> for LendResponse {
     }
 }
 
-/// Gives a region up. It ends once no binding has it, and what was lent is
-/// the client's again when this is answered: `refused` while bound.
+/// Gives a region up. Refused while it is bound or an unfinished `bind`
+/// names it. Memory that was lent is the client's again once this is
+/// answered.
 ///
 /// Fails with [`Failure`].
 pub const TAKE_BACK: u32 = 6;
@@ -1268,7 +452,8 @@ pub struct TakeBackResponse;
 
 wire::empty!(TakeBackResponse);
 
-/// Names a timeline: to signal it, or else to wait for it.
+/// Names a timeline: to signal it, only in `done`, or else to wait for it,
+/// only in `after`. Refused for one the client holds for a limited time.
 ///
 /// Fails with [`Failure`].
 pub const FOLLOW: u32 = 7;
@@ -1382,9 +567,10 @@ pub struct ForgetResponse;
 
 wire::empty!(ForgetResponse);
 
-/// A queue for an engine, by its place in `engines`. Work that is not over
-/// `patience` milliseconds after it began stops the queue; the time it
-/// waits for others does not count.
+/// A queue for an engine, by its place in `engines`. One `submit` that runs
+/// for more than `patience` milliseconds, at least 1, stops the queue; the
+/// time others have the engine does not count. `options` is as in
+/// `allocate`.
 ///
 /// Fails with [`Failure`].
 pub const QUEUE: u32 = 9;
@@ -1392,13 +578,14 @@ pub const QUEUE: u32 = 9;
 /// The request of [`QUEUE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct QueueRequest {
+pub struct QueueRequest<'a> {
     pub engine: u8,
     pub priority: Priority,
     pub patience: u32,
+    pub options: wire::Bytes<'a, MAX_OPTIONS>,
 }
 
-impl QueueRequest {
+impl<'a> QueueRequest<'a> {
     /// Sets `engine`.
     #[must_use]
     pub const fn with_engine(mut self, engine: u8) -> Self {
@@ -1419,21 +606,30 @@ impl QueueRequest {
         self.patience = patience;
         self
     }
+
+    /// Sets `options`.
+    #[must_use]
+    pub const fn with_options(mut self, options: wire::Bytes<'a, MAX_OPTIONS>) -> Self {
+        self.options = options;
+        self
+    }
 }
 
-impl wire::Wire<'_> for QueueRequest {
+impl<'a> wire::Wire<'a> for QueueRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.engine, encoder)?;
         wire::Wire::encode(&self.priority, encoder)?;
         wire::Wire::encode(&self.patience, encoder)?;
+        wire::Wire::encode(&self.options, encoder)?;
         Ok(())
     }
 
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             engine: wire::Wire::decode(decoder)?,
             priority: wire::Wire::decode(decoder)?,
             patience: wire::Wire::decode(decoder)?,
+            options: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1468,7 +664,8 @@ impl wire::Wire<'_> for QueueResponse {
 }
 
 /// Ends a queue and drops what it has not done, whose timelines fail. It is
-/// answered once the device does nothing more of it.
+/// answered once the device does nothing more of it. Work that the device
+/// cannot stop is ended as if it were `late`, with no `stopped`.
 ///
 /// Fails with [`Failure`].
 pub const END: u32 = 10;
@@ -1510,9 +707,16 @@ pub struct EndResponse;
 wire::empty!(EndResponse);
 
 /// Changes what the space has, in order, once every point of `after` has
-/// come, and then signals those of `done`. It is answered once it is sure
-/// that there is memory to do it. Work of other queues that uses a range
-/// while it changes sees the old or the new.
+/// come, and then signals those of `done`. It is answered at once, without
+/// waiting for a point or for other work, when the driver has set aside all
+/// it needs to do it. Work of other queues that uses a range while it
+/// changes sees the old or the new. A change that covers only a part of an
+/// earlier binding splits it at a page of the memory it has.
+///
+/// A `bind` or `submit` that fails does nothing, and leaves its timelines as
+/// they are, so a client waits for the answer to a `bind` before it asks for
+/// work that needs it. In `done`, a value the timeline already reached
+/// changes nothing.
 ///
 /// Fails with [`Failure`].
 pub const BIND: u32 = 11;
@@ -1584,8 +788,9 @@ pub struct BindResponse;
 wire::empty!(BindResponse);
 
 /// Does the work, in order, once every point of `after` has come, and then
-/// signals those of `done`. It sees what the CPU wrote before asking, and
-/// the CPU sees what it wrote once a point of `done` came.
+/// signals those of `done`. It is answered as `bind` is. The work sees what
+/// the CPU wrote before asking, or before it signaled a point of `after`,
+/// and the CPU sees what the work wrote once a point of `done` came.
 ///
 /// Fails with [`Failure`].
 pub const SUBMIT: u32 = 12;
@@ -1657,8 +862,8 @@ pub struct SubmitResponse;
 wire::empty!(SubmitResponse);
 
 /// A queue does no more, and what it had not finished may be done in part.
-/// The timelines of `done` of all that fail. The client ends the queue and
-/// opens another; other queues go on. `address` is the one touched if the
+/// The timelines in `done` of everything unfinished fail. The client ends
+/// the queue and opens another; other queues go on. `address` is the one touched if the
 /// cause is `address` and the device tells it, or 0.
 pub const STOPPED: u32 = 13;
 
@@ -1711,8 +916,9 @@ impl wire::Wire<'_> for StoppedEvent {
     }
 }
 
-/// The whole context is over: every queue stopped, and its memory holds
-/// nothing that counts. All that is left is to close the channel.
+/// The whole context is over, with no `stopped` for its queues, and its
+/// memory holds nothing that counts. All that is left is to close the
+/// channel.
 pub const LOST: u32 = 14;
 
 /// The event of [`LOST`].
@@ -1764,7 +970,7 @@ pub enum Request<'a> {
     TakeBack(TakeBackRequest),
     Follow(FollowRequest),
     Forget(ForgetRequest),
-    Queue(QueueRequest),
+    Queue(QueueRequest<'a>),
     End(EndRequest),
     Bind(BindRequest),
     Submit(SubmitRequest),
@@ -2014,6 +1220,12 @@ mod tests {
             round_trip!(Failure::Denied, level);
             round_trip!(Failure::Over, level);
             round_trip!(Failure::Failed, level);
+        }
+    }
+
+    #[test]
+    fn every_message_round_trips_at_the_first_and_latest_level() {
+        for level in [SINCE, LATEST] {
             round_trip!(DescribeRequest, level);
             round_trip!(DescribeResponse::default(), level);
             round_trip!(DetailsRequest::default(), level);
@@ -2198,7 +1410,8 @@ mod tests {
             Engine::default()
                 .with_kinds(<Kinds>::default())
                 .with_count(<u16>::default())
-                .with_stops(<Stops>::default()),
+                .with_stops(<Stops>::default())
+                .with_timed(<bool>::default()),
             Engine::default()
         );
         assert_eq!(
@@ -2207,6 +1420,7 @@ mod tests {
                 .with_version(<u32>::default())
                 .with_first(<u64>::default())
                 .with_last(<u64>::default())
+                .with_page(<u32>::default())
                 .with_heaps(<wire::List<Heap, MAX_HEAPS>>::default())
                 .with_engines(<wire::List<Engine, MAX_ENGINES>>::default())
                 .with_regions(<u32>::default())
@@ -2264,11 +1478,14 @@ mod tests {
             AllocateRequest::default()
                 .with_bytes(<u64>::default())
                 .with_heaps(<wire::Bytes<'_, MAX_HEAPS>>::default())
-                .with_uses(<Uses>::default()),
+                .with_uses(<Uses>::default())
+                .with_options(<wire::Bytes<'_, MAX_OPTIONS>>::default()),
             AllocateRequest::default()
         );
         assert_eq!(
-            AllocateResponse::default().with_region(<u32>::default()),
+            AllocateResponse::default()
+                .with_region(<u32>::default())
+                .with_name(<u64>::default()),
             AllocateResponse::default()
         );
         assert_eq!(
@@ -2313,7 +1530,8 @@ mod tests {
             QueueRequest::default()
                 .with_engine(<u8>::default())
                 .with_priority(<Priority>::default())
-                .with_patience(<u32>::default()),
+                .with_patience(<u32>::default())
+                .with_options(<wire::Bytes<'_, MAX_OPTIONS>>::default()),
             QueueRequest::default()
         );
         assert_eq!(

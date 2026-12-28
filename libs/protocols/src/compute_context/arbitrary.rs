@@ -56,6 +56,7 @@ impl wire::arbitrary::Arbitrary<'_> for Engine {
             kinds: wire::arbitrary::Arbitrary::arbitrary(source, level),
             count: wire::arbitrary::Arbitrary::arbitrary(source, level),
             stops: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            timed: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -67,6 +68,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Description<'a> {
             version: wire::arbitrary::Arbitrary::arbitrary(source, level),
             first: wire::arbitrary::Arbitrary::arbitrary(source, level),
             last: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            page: wire::arbitrary::Arbitrary::arbitrary(source, level),
             heaps: wire::arbitrary::Arbitrary::arbitrary(source, level),
             engines: wire::arbitrary::Arbitrary::arbitrary(source, level),
             regions: wire::arbitrary::Arbitrary::arbitrary(source, level),
@@ -222,6 +224,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for AllocateRequest<'a> {
             bytes: wire::arbitrary::Arbitrary::arbitrary(source, level),
             heaps: wire::arbitrary::Arbitrary::arbitrary(source, level),
             uses: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            options: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -230,6 +233,7 @@ impl wire::arbitrary::Arbitrary<'_> for AllocateResponse {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             region: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -311,12 +315,13 @@ impl wire::arbitrary::Arbitrary<'_> for ForgetResponse {
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for QueueRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+impl<'a> wire::arbitrary::Arbitrary<'a> for QueueRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             engine: wire::arbitrary::Arbitrary::arbitrary(source, level),
             priority: wire::arbitrary::Arbitrary::arbitrary(source, level),
             patience: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            options: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }

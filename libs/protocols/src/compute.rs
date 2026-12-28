@@ -80,7 +80,7 @@ impl wire::Wire<'_> for Priority {
     }
 }
 
-/// What a context may take.
+/// What a context may take. `priority` is as in `compute_context`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Limits {
@@ -317,8 +317,8 @@ impl wire::Wire<'_> for OpenResponse {
     }
 }
 
-/// Changes the limits. What the context already has past them it keeps,
-/// but it gets no more.
+/// Changes the limits. Memory past them stays, but the context gets no
+/// more. Queues past them fall at once to the new priority and patience.
 ///
 /// Fails with [`Failure`].
 pub const RESTRICT: u32 = 3;
@@ -371,7 +371,8 @@ wire::empty!(RestrictResponse);
 
 /// The bytes it has of each heap, and the nanoseconds its work has run on
 /// each engine, both in the order of `compute_context.describe`. The time
-/// only grows.
+/// only grows. Memory allocated counts until nothing has it any more, also
+/// after `take_back` or `closed`, and memory lent to the context never does.
 ///
 /// Fails with [`Failure`].
 pub const USAGE: u32 = 4;
@@ -444,7 +445,8 @@ impl wire::Wire<'_> for UsageResponse {
     }
 }
 
-/// Closes a context at once, whoever has its other end.
+/// Closes a context at once, whoever has its other end, and forgets its
+/// number.
 ///
 /// Fails with [`Failure`].
 pub const CLOSE: u32 = 5;
@@ -485,7 +487,8 @@ pub struct CloseResponse;
 
 wire::empty!(CloseResponse);
 
-/// Whoever had the other end of a context closed it.
+/// Whoever had the other end of a context closed it. `usage` still answers
+/// for it until `close`.
 pub const CLOSED: u32 = 6;
 
 /// The event of [`CLOSED`].

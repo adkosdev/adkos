@@ -56,7 +56,7 @@ fn the_name_of_a_command_format_is_bounded() {
         Field {
             before: 0,
             item: 1,
-            after: 40,
+            after: 44,
         },
     );
 }
@@ -68,7 +68,7 @@ fn the_heaps_a_context_sees_are_bounded() {
         compute_context::MAX_HEAPS,
         8,
         Field {
-            before: 24,
+            before: 28,
             item: 14,
             after: 16,
         },
@@ -82,8 +82,8 @@ fn the_engines_a_context_sees_are_bounded() {
         compute_context::MAX_ENGINES,
         16,
         Field {
-            before: 28,
-            item: 5,
+            before: 32,
+            item: 6,
             after: 12,
         },
     );
@@ -99,6 +99,20 @@ fn the_details_of_an_accelerator_are_bounded() {
             before: 0,
             item: 1,
             after: 4,
+        },
+    );
+}
+
+#[test]
+fn the_options_of_an_allocation_are_bounded() {
+    check(
+        |body| decode_as::<compute_context::AllocateRequest<'_>>(body),
+        compute_context::MAX_OPTIONS,
+        256,
+        Field {
+            before: 14,
+            item: 1,
+            after: 0,
         },
     );
 }
@@ -143,10 +157,10 @@ fn the_bindings_changed_at_once_are_bounded() {
         body.extend([0; 8]);
         decode_as::<compute_context::BindRequest>(&body)
     };
-    assert_eq!(compute_context::MAX_BINDINGS, 16);
+    assert_eq!(compute_context::MAX_BINDINGS, 64);
     assert_eq!(bindings(0, 0), Ok(()));
-    assert_eq!(bindings(16, 16), Ok(()));
-    for count in [17, 160, 1_000_000, u32::MAX] {
-        assert_eq!(bindings(count, 160), Err(Error::Long));
+    assert_eq!(bindings(64, 64), Ok(()));
+    for count in [65, 640, 1_000_000, u32::MAX] {
+        assert_eq!(bindings(count, 640), Err(Error::Long));
     }
 }

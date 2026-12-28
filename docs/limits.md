@@ -254,6 +254,7 @@ counts in [Known debt](debt.md#known-debt).
 | Kinds of memory a context sees | `libs/protocols/src/compute_context.rs::MAX_HEAPS` | `libs/protocols/src/tests/accelerators.rs::the_heaps_a_context_sees_are_bounded` |
 | Kinds of engine a context sees | `libs/protocols/src/compute_context.rs::MAX_ENGINES` | `libs/protocols/src/tests/accelerators.rs::the_engines_a_context_sees_are_bounded` |
 | Bytes on an accelerator in one answer | `libs/protocols/src/compute_context.rs::MAX_DETAILS` | `libs/protocols/src/tests/accelerators.rs::the_details_of_an_accelerator_are_bounded` |
+| Bytes of the options of memory or a queue of an accelerator | `libs/protocols/src/compute_context.rs::MAX_OPTIONS` | `libs/protocols/src/tests/accelerators.rs::the_options_of_an_allocation_are_bounded` |
 | Pieces of work asked at once | `libs/protocols/src/compute_context.rs::MAX_WORK` | `libs/protocols/src/tests/accelerators.rs::the_work_asked_at_once_is_bounded` |
 | Points of timelines waited for, or signaled, at once | `libs/protocols/src/compute_context.rs::MAX_POINTS` | `libs/protocols/src/tests/accelerators.rs::the_points_waited_for_at_once_are_bounded` |
 | Ranges of addresses changed at once | `libs/protocols/src/compute_context.rs::MAX_BINDINGS` | `libs/protocols/src/tests/accelerators.rs::the_bindings_changed_at_once_are_bounded` |

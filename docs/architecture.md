@@ -73,10 +73,11 @@ Pieces that make this safe and fast:
   generation wakes with an error, and its channels, queues, timelines and
   device memory are revoked, those lent to others too; only a lease on the
   device lasts. A client then opens them again. Resetting one context leaves
-  the others, and the device's own generation, as they were. Still open, and
-  to be settled before `compute`, `audio_stream` and the display class are
-  frozen: a program that touches a mapping after it was revoked ends today, and
-  one reset of a GPU must not end every program that draws.
+  the others, and the device's own generation, as they were. Still to be
+  built, before `compute`, `audio_stream` and the display class are frozen: a
+  program that touches a mapping after it was revoked ends today, and one reset
+  of a GPU must not end every program that draws, so `compute_context` promises
+  that the mapping stays and reads as zeros or what its owner wrote.
 
 What still cannot be survived: a bug in the kernel itself, which is why it stays
 small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
