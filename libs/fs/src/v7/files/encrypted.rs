@@ -6,6 +6,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::num::NonZeroU64;
 
 use super::super::extents::Owner;
 use super::super::inode::{Inode, Kind};
@@ -39,8 +40,8 @@ impl<D: Device> Files<D> {
         let end = first.saturating_add(left.min(most.min(MAX_READ) as u64));
         let mut blocks = Vec::new();
         let mut at = first;
-        while at < end {
-            let run = self.run(&inode, at, end.saturating_sub(at))?;
+        while let Some(rest) = NonZeroU64::new(end.saturating_sub(at)) {
+            let run = self.run(&inode, at, rest.get())?;
             let len = usize::try_from(run.len).map_err(|_| Error::TooLarge)?;
             match run.first {
                 Some(place) => {
