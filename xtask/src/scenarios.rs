@@ -488,11 +488,14 @@ const LOCKOUT_FROZEN: Duration = Duration::from_millis(1200);
 const LOCKOUT_RUNNING: Duration = Duration::from_millis(300);
 /// Rounds of [`gives_back_what_every_lifecycle_takes`] before it notes what
 /// is held: the shell's heap and the file system's largest transaction reach
-/// their size within them.
+/// their size within them, but for one arena that the heap of `files` may take
+/// later.
 const LIFECYCLE_WARM_ROUNDS: u32 = 16;
 /// Rounds it counts after that: more than the 64 mappings a process may hold
-/// at once, so a mapping `files` kept would also run out.
-const LIFECYCLE_ROUNDS: u32 = 72;
+/// at once, so a mapping `files` kept would also run out, and enough that the
+/// KiB a round [`gave_back`] lets go exceeds that arena, of 25 pages, and its
+/// page table.
+const LIFECYCLE_ROUNDS: u32 = 144;
 /// The time each round adds to the session.
 const LIFECYCLE_ROUND_TIME: Duration = Duration::from_secs(3);
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
@@ -6125,7 +6128,8 @@ fn lives_once(session: &mut Session) -> Result {
 /// Checks that `rounds` of a lifecycle gave back what they took: `ls proc`
 /// lists the same processes with the same handles as `before` them, and
 /// free memory is within a quarter of a page a round of it, so a handle,
-/// page or fixed table slot that each round keeps fails here.
+/// page or fixed table slot that each round keeps fails here. What a program
+/// keeps in its heap shows only as whole arenas.
 fn gave_back(before: &(Vec<String>, u64), after: &(Vec<String>, u64), rounds: u32) -> Result {
     if after.0 != before.0 {
         return Err(format!(
