@@ -452,8 +452,8 @@ pub struct Description<'a> {
     pub lights: wire::List<Light, MAX_LIGHTS>,
     /// How many contacts it tells at once.
     pub contacts: u8,
-    /// Whether `shake` does something.
-    pub shakes: bool,
+    /// Whether `rumble` does something.
+    pub rumbles: bool,
 }
 
 impl<'a> Description<'a> {
@@ -492,10 +492,10 @@ impl<'a> Description<'a> {
         self
     }
 
-    /// Sets `shakes`.
+    /// Sets `rumbles`.
     #[must_use]
-    pub const fn with_shakes(mut self, shakes: bool) -> Self {
-        self.shakes = shakes;
+    pub const fn with_rumbles(mut self, rumbles: bool) -> Self {
+        self.rumbles = rumbles;
         self
     }
 }
@@ -507,7 +507,7 @@ impl<'a> wire::Wire<'a> for Description<'a> {
         wire::Wire::encode(&self.axes, encoder)?;
         wire::Wire::encode(&self.lights, encoder)?;
         wire::Wire::encode(&self.contacts, encoder)?;
-        wire::Wire::encode(&self.shakes, encoder)?;
+        wire::Wire::encode(&self.rumbles, encoder)?;
         Ok(())
     }
 
@@ -518,7 +518,7 @@ impl<'a> wire::Wire<'a> for Description<'a> {
             axes: wire::Wire::decode(decoder)?,
             lights: wire::Wire::decode(decoder)?,
             contacts: wire::Wire::decode(decoder)?,
-            shakes: wire::Wire::decode(decoder)?,
+            rumbles: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -532,7 +532,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Description<'a> {
             axes: wire::arbitrary::Arbitrary::arbitrary(source, level),
             lights: wire::arbitrary::Arbitrary::arbitrary(source, level),
             contacts: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            shakes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            rumbles: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -1025,23 +1025,23 @@ impl wire::arbitrary::Arbitrary<'_> for LightResponse {
     }
 }
 
-/// Shakes a controller for so long, at most 5000, with its slow and its
+/// Rumbles a controller for so long, at most 5000, with its slow and its
 /// fast motor from 0 to 65535. It replaces what was going on, and ends
 /// when the channel closes.
 ///
 /// Fails with [`Failure`].
-pub const SHAKE: u32 = 6;
+pub const RUMBLE: u32 = 6;
 
-/// The request of [`SHAKE`].
+/// The request of [`RUMBLE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct ShakeRequest {
+pub struct RumbleRequest {
     pub slow: u16,
     pub fast: u16,
     pub milliseconds: u16,
 }
 
-impl ShakeRequest {
+impl RumbleRequest {
     /// Sets `slow`.
     #[must_use]
     pub const fn with_slow(mut self, slow: u16) -> Self {
@@ -1064,7 +1064,7 @@ impl ShakeRequest {
     }
 }
 
-impl wire::Wire<'_> for ShakeRequest {
+impl wire::Wire<'_> for RumbleRequest {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.slow, encoder)?;
         wire::Wire::encode(&self.fast, encoder)?;
@@ -1082,7 +1082,7 @@ impl wire::Wire<'_> for ShakeRequest {
 }
 
 #[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ShakeRequest {
+impl wire::arbitrary::Arbitrary<'_> for RumbleRequest {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             slow: wire::arbitrary::Arbitrary::arbitrary(source, level),
@@ -1092,15 +1092,15 @@ impl wire::arbitrary::Arbitrary<'_> for ShakeRequest {
     }
 }
 
-/// The response to [`SHAKE`].
+/// The response to [`RUMBLE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct ShakeResponse;
+pub struct RumbleResponse;
 
-wire::empty!(ShakeResponse);
+wire::empty!(RumbleResponse);
 
 #[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for ShakeResponse {
+impl wire::arbitrary::Arbitrary<'_> for RumbleResponse {
     fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         Self
     }
@@ -1114,7 +1114,7 @@ pub enum Request {
     Take(TakeRequest),
     Held(HeldRequest),
     Light(LightRequest),
-    Shake(ShakeRequest),
+    Rumble(RumbleRequest),
 }
 
 impl Request {
@@ -1126,7 +1126,7 @@ impl Request {
             Self::Take(_) => TAKE,
             Self::Held(_) => HELD,
             Self::Light(_) => LIGHT,
-            Self::Shake(_) => SHAKE,
+            Self::Rumble(_) => RUMBLE,
         }
     }
 
@@ -1145,7 +1145,7 @@ impl Request {
             TAKE => wire::decode(body, handles, level).map(Self::Take),
             HELD => wire::decode(body, handles, level).map(Self::Held),
             LIGHT => wire::decode(body, handles, level).map(Self::Light),
-            SHAKE => wire::decode(body, handles, level).map(Self::Shake),
+            RUMBLE => wire::decode(body, handles, level).map(Self::Rumble),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1169,7 +1169,7 @@ impl Request {
             Self::Take(body) => wire::message(header, body, level, bytes, handles),
             Self::Held(body) => wire::message(header, body, level, bytes, handles),
             Self::Light(body) => wire::message(header, body, level, bytes, handles),
-            Self::Shake(body) => wire::message(header, body, level, bytes, handles),
+            Self::Rumble(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1181,7 +1181,7 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
             1 => Self::Take(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Held(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Light(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Shake(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            4 => Self::Rumble(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Describe(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -1213,9 +1213,9 @@ pub fn reply_again(
         LIGHT => {
             wire::arbitrary::reply_again::<LightResponse>(header, body, handles, level, bytes, sent)
         }
-        SHAKE => {
-            wire::arbitrary::reply_again::<ShakeResponse>(header, body, handles, level, bytes, sent)
-        }
+        RUMBLE => wire::arbitrary::reply_again::<RumbleResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -1350,8 +1350,8 @@ mod tests {
             round_trip!(HeldResponse::default(), level);
             round_trip!(LightRequest::default(), level);
             round_trip!(LightResponse, level);
-            round_trip!(ShakeRequest::default(), level);
-            round_trip!(ShakeResponse, level);
+            round_trip!(RumbleRequest::default(), level);
+            round_trip!(RumbleResponse, level);
         }
     }
 
@@ -1399,7 +1399,7 @@ mod tests {
             Request::Take(TakeRequest),
             Request::Held(HeldRequest),
             Request::Light(LightRequest::default()),
-            Request::Shake(ShakeRequest::default()),
+            Request::Rumble(RumbleRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1475,7 +1475,7 @@ mod tests {
                 .with_axes(<wire::List<Range, MAX_AXES>>::default())
                 .with_lights(<wire::List<Light, MAX_LIGHTS>>::default())
                 .with_contacts(<u8>::default())
-                .with_shakes(<bool>::default()),
+                .with_rumbles(<bool>::default()),
             Description::default()
         );
         assert_eq!(
@@ -1509,11 +1509,11 @@ mod tests {
             LightRequest::default()
         );
         assert_eq!(
-            ShakeRequest::default()
+            RumbleRequest::default()
                 .with_slow(<u16>::default())
                 .with_fast(<u16>::default())
                 .with_milliseconds(<u16>::default()),
-            ShakeRequest::default()
+            RumbleRequest::default()
         );
     }
 }
@@ -1560,13 +1560,13 @@ mod proofs {
 
     #[kani::proof]
     #[kani::unwind(34)]
-    fn shake_request() {
-        wire::decodes_back!(ShakeRequest, 32);
+    fn rumble_request() {
+        wire::decodes_back!(RumbleRequest, 32);
     }
 
     #[kani::proof]
     #[kani::unwind(34)]
-    fn shake_response() {
-        wire::decodes_back!(ShakeResponse, 32);
+    fn rumble_response() {
+        wire::decodes_back!(RumbleResponse, 32);
     }
 }
