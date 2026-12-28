@@ -56,7 +56,9 @@ impl Kind {
         })
     }
 
-    pub(super) const fn code(self) -> u8 {
+    /// The number that stands for this kind on the disk.
+    #[must_use]
+    pub const fn code(self) -> u8 {
         match self {
             Self::Free => 0,
             Self::File => 1,
