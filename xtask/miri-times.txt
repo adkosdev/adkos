@@ -204,6 +204,12 @@
 183 adkos-vault account::tests::the_right_password_opens_and_clears_the_count
 185 adkos-vault attempts::limits::a_million_failures_keep_only_kept_names_and_no_wait_ends_early
 122 adkos-vault disk_secret::tests::a_typo_in_any_group_is_caught
+156 adkos-vault file_key::tests::a_block_matches_one_made_apart_and_opens
+137 adkos-vault file_key::tests::a_block_opens_only_in_its_place_of_its_file
+103 adkos-vault file_key::tests::a_changed_name_or_that_of_another_directory_does_not_open
+70 adkos-vault file_key::tests::a_key_changes_class_and_keeps_its_content
+103 adkos-vault file_key::tests::a_wrapped_key_opens_in_no_other_place_class_or_release
+56 adkos-vault file_key::tests::what_seal_never_makes_does_not_open_though_genuine
 50 adkos-vault header::disk::power_cuts::a_copy_that_is_not_whole_takes_one_unit
 110 adkos-vault header::disk::power_cuts::a_cut_setup_still_asks_for_a_setup
 72 adkos-vault header::disk::power_cuts::a_setup_ends_with_one_finished_copy_on_a_worn_disk

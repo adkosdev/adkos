@@ -1,0 +1,43 @@
+# GitHub-hosted runner (free and unlimited in a public repository).
+# See docs/runner.md.
+#
+# It only reads the settings through the API; it checks out the scripts and
+# runs no other code.
+name: settings
+
+# Every day, and when a pull request changes what is expected. Fails if a
+# setting of the repository on GitHub is not what its files rely on.
+on:
+  schedule:
+    # Off the hour: GitHub delays or drops scheduled runs at busy times.
+    - cron: "37 3 * * *"
+  pull_request:
+    paths:
+      - .github/codeql/config.yml
+      - .github/scripts/settings.mjs
+      - .github/workflows/settings.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: settings-${{ github.ref }}
+
+jobs:
+  settings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      # `shell: bash` makes a failed check fail the step despite the pipe.
+      - shell: bash
+        run: >-
+          node --input-type=module -e
+          'import { main } from "./.github/scripts/settings.mjs"; await main();'
+          | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

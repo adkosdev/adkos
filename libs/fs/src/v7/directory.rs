@@ -25,6 +25,31 @@ pub(super) const HASH_BITS: u8 = 64;
 const LEAF: u8 = 1;
 const INNER: u8 = 2;
 
+/// The bytes of an encrypted name, a multiple of [`ENCRYPTED_STEP`].
+const ENCRYPTED_NAME: core::ops::RangeInclusive<usize> = 64..=288;
+const ENCRYPTED_STEP: usize = 32;
+
+/// How a directory keeps its names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Naming {
+    Clear,
+    /// Encrypted under the directory's own key, which only `users` has.
+    Encrypted,
+}
+
+impl Naming {
+    /// Whether the format takes the bytes of `name` in such a directory.
+    #[must_use]
+    pub fn takes(self, name: &[u8]) -> bool {
+        match self {
+            Self::Clear => is_name(name),
+            Self::Encrypted => {
+                ENCRYPTED_NAME.contains(&name.len()) && name.len().is_multiple_of(ENCRYPTED_STEP)
+            }
+        }
+    }
+}
+
 /// The highest bits of a hash, which every name below a node shares.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Prefix {
@@ -110,7 +135,8 @@ pub enum Content {
 }
 
 impl Node {
-    /// The node in `raw`, whose names `hash` spreads.
+    /// The node in `raw` of a directory that keeps names as `naming` says and
+    /// spreads them by `hash`.
     ///
     /// # Errors
     ///
@@ -118,6 +144,7 @@ impl Node {
     /// that belongs in another node.
     pub fn decode(
         raw: &Block,
+        naming: Naming,
         reserved: Reserved,
         hash: impl Fn(&[u8]) -> u64,
     ) -> Result<Self, Refused> {
@@ -126,7 +153,10 @@ impl Node {
         ensure(prefix.len == raw[1] && prefix.bits == bits)?;
         reserved.check(&raw[4..8])?;
         let content = match raw[0] {
-            LEAF => Content::Leaf(leaf_entries(raw, used, |name| prefix.leads(hash(name)))?),
+            LEAF => {
+                let belongs = |name: &[u8]| naming.takes(name) && prefix.leads(hash(name));
+                Content::Leaf(leaf_entries(raw, used, belongs)?)
+            }
             INNER => {
                 ensure(used == 0 && prefix.len < HASH_BITS)?;
                 ensure(prefix.len.is_multiple_of(INNER_BITS))?;
@@ -205,7 +235,7 @@ pub fn places(above: Prefix, leaf: Prefix) -> Option<core::ops::Range<usize>> {
 }
 
 /// The entries in the first `used` bytes of a leaf, when only zeros follow and
-/// each name is there once, is one the format takes and `belongs` here.
+/// each name is there once and `belongs` here.
 fn leaf_entries(
     raw: &Block,
     used: usize,
@@ -223,7 +253,7 @@ fn leaf_entries(
         let len = usize::from(half::<8, _>(header));
         let (name, tail) = tail.split_at_checked(len).ok_or(Refused::Corrupt)?;
         let inode = long::<0, _>(header);
-        ensure(inode != 0 && is_name(name) && belongs(name))?;
+        ensure(inode != 0 && belongs(name))?;
         ensure(entries.iter().all(|entry| *entry.name != *name))?;
         entries.push(Entry {
             inode,

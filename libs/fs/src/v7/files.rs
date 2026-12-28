@@ -173,6 +173,8 @@ impl<D: Device> Files<D> {
 #[cfg(test)]
 mod damage_props;
 #[cfg(test)]
+mod keyed_props;
+#[cfg(test)]
 mod log_props;
 #[cfg(test)]
 mod props;

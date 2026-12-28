@@ -51,6 +51,8 @@ pub enum Error {
     Full,
     NotFound,
     Exists,
+    /// The next file made will have another handle than the one given.
+    OtherHandle,
     NotEmpty,
     NotDirectory,
     IsDirectory,

@@ -1361,8 +1361,8 @@ fn isolates_on_meltdown(speculation: &str, meltdown: bool) -> Result {
     Ok(())
 }
 
-/// How often the machine is stopped to look at its entry stack, and how many
-/// of those looks must find the CPU as expected.
+/// How often the machine is stopped to look at its CPU, and how many looks at
+/// its entry stack must find it as expected.
 const ENTRY_LOOKS: usize = 200;
 const ENTRY_LOOKS_EXPECTED: usize = 3;
 
@@ -1389,12 +1389,29 @@ fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
     opens_the_scratch_disk(&mut session)?;
     session.expect("says shell ready")?;
     session.type_serial("run fault 5\r")?;
+    session.expect("process 9 says > run fault 5")?;
     finds_no_registers(&session, true)?;
+    stops_in_user_mode(&session)?;
     session.monitor("nmi")?;
+    session.monitor("cont")?;
     session.expect("killed non-maskable-interrupt")?;
     session.type_serial("get sys mem free\r")?;
     session.expect("process 9 says > get sys mem free")?;
     session.reject("adkos: exception")
+}
+
+/// Leaves the machine stopped with the CPU in user mode. An NMI raised while it
+/// runs may land in the kernel instead, which then halts, as it should.
+fn stops_in_user_mode(session: &Session) -> Result {
+    for _ in 0..ENTRY_LOOKS {
+        session.monitor("stop")?;
+        if session.monitor("info registers")?.contains("CPL=3") {
+            return Ok(());
+        }
+        session.monitor("cont")?;
+        thread::sleep(Duration::from_millis(37));
+    }
+    Err(format!("{ENTRY_LOOKS} looks never found the CPU in user mode").into())
 }
 
 /// Looks at the entry stack until enough looks found the CPU in user mode or
@@ -2889,9 +2906,9 @@ const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
-/// (167, 137 and 179 MiB). `users` keeps up to three quarters of the memory
+/// (168, 137 and 179 MiB). `users` keeps up to three quarters of the memory
 /// the services share, and stretching a disk password takes 64 MiB of it.
-const LEAST_MEMORY_MIB: [u32; 3] = [168, 138, 180];
+const LEAST_MEMORY_MIB: [u32; 3] = [169, 138, 180];
 /// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
 const LEAST_MEMORY_HEADROOM_MIB: u32 = 1;
 /// Sizes around the one, about 98 MiB, where the shares of a KASAN build,
@@ -6249,7 +6266,7 @@ mod tests {
         }
         assert_eq!(below_the_least(Profile::Kasan), [178, 97, 100]);
         assert_eq!(below_the_least(Profile::Release), [136]);
-        assert_eq!(below_the_least(Profile::Debug), [166]);
+        assert_eq!(below_the_least(Profile::Debug), [167]);
     }
 
     #[test]

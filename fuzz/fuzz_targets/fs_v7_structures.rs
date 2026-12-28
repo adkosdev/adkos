@@ -4,7 +4,7 @@
 //! this release may write is written back as the same bytes.
 #![no_main]
 
-use adkos_fs::v7::directory::{self, Content, LEAF_BYTES, Prefix, places};
+use adkos_fs::v7::directory::{self, Content, LEAF_BYTES, Naming, Prefix, places};
 use adkos_fs::v7::extents::{self, Owner};
 use adkos_fs::v7::groups::{Journal, Space};
 use adkos_fs::v7::inode::{EXTENT, Extent, INODE, Inode};
@@ -75,22 +75,22 @@ fn check_extents(raw: &Block, owner: Owner) {
     }
 }
 
-fn check_directory(raw: &Block) {
+fn check_directory(raw: &Block, naming: Naming) {
     for reserved in BOTH {
-        let Ok(node) = directory::Node::decode(raw, reserved, hash) else {
+        let Ok(node) = directory::Node::decode(raw, naming, reserved, hash) else {
             continue;
         };
         let again = *node.encode().unwrap();
         assert!(reserved == Reserved::Any || again == *raw);
-        let read = directory::Node::decode(&again, reserved, hash);
+        let read = directory::Node::decode(&again, naming, reserved, hash);
         assert_eq!(read.as_ref(), Ok(&node));
-        check_split(node, word(raw, 8));
+        check_split(node, naming, word(raw, 8));
     }
 }
 
 /// Splits a leaf whose shared bits are `bits`: each half hangs from the inner
 /// node above, and every name is found through it.
-fn check_split(node: directory::Node, bits: u64) {
+fn check_split(node: directory::Node, naming: Naming, bits: u64) {
     let above = Prefix::of(bits, node.prefix.len() / 8 * 8);
     let Content::Leaf(entries) = &node.content else {
         return;
@@ -110,7 +110,7 @@ fn check_split(node: directory::Node, bits: u64) {
         let places = places(above, half.prefix).unwrap();
         let raw = half.encode().unwrap();
         assert_eq!(
-            directory::Node::decode(&raw, Reserved::Zero, hash).as_ref(),
+            directory::Node::decode(&raw, naming, Reserved::Zero, hash).as_ref(),
             Ok(&half)
         );
         if let Content::Leaf(entries) = half.content {
@@ -170,7 +170,8 @@ fn padded<const LEN: usize>(data: &[u8]) -> [u8; LEN] {
 
 fuzz_target!(|data: &[u8]| {
     let raw: Block = padded(data);
-    check_directory(&raw);
+    check_directory(&raw, Naming::Clear);
+    check_directory(&raw, Naming::Encrypted);
     check_log(&raw);
     check_superblock(raw);
     check_inode(&padded(data));

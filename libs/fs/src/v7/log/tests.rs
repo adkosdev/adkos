@@ -91,7 +91,7 @@ fn one_of_each() -> Vec<Entry> {
         },
         Entry::RemoveName {
             directory: 1,
-            name: name(&[b'x'; 255]),
+            name: name(&[b'x'; 254]),
         },
         Entry::Free(OWNER),
     ]
@@ -205,6 +205,26 @@ fn a_block_cut_or_with_anything_left_over_is_refused() {
         raw[at] = 1;
         assert_eq!(decoded(&raw), Err(Refused::Corrupt), "{at}");
         assert!(decode(&raw, space(), Reserved::Any).is_ok(), "{at}");
+    }
+}
+
+#[test]
+fn an_entry_takes_a_name_of_either_kind() {
+    let read = |name: &[u8]| {
+        let entry = Entry::AddName {
+            directory: 1,
+            name: Named {
+                inode: 7,
+                name: name.into(),
+            },
+        };
+        decoded(&block(&bytes(&[entry]))).map(drop)
+    };
+    for name in [&[b'x'; 255][..], &[0xff; 64], &[0; 96], &[0xff; 288]] {
+        assert_eq!(read(name), Ok(()), "{}", name.len());
+    }
+    for name in [&[b'x'; 257][..], &[0xff; 32], &[0xff; 65], &[0; 320]] {
+        assert_eq!(read(name), Err(Refused::Corrupt), "{}", name.len());
     }
 }
 

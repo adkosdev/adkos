@@ -196,7 +196,7 @@ impl<D: Device> Files<D> {
         let at = self.name_block(inode, logical)?;
         let mut raw = zeros();
         self.volume.read(at, &mut raw)?;
-        let node = Node::decode(&raw, reserved, |name| siphash(key, name))?;
+        let node = Node::decode(&raw, inode.naming(), reserved, |name| siphash(key, name))?;
         Ok(Found { logical, node })
     }
 

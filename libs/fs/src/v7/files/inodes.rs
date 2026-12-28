@@ -80,6 +80,19 @@ impl<D: Device> Files<D> {
         }
     }
 
+    /// What [`Files::new_inode`] will answer next, unless a block commit comes
+    /// before.
+    pub(super) fn next_inode(&mut self) -> Result<Owner, Error> {
+        let (number, used) = match self.first_free()? {
+            Some((number, free)) => (number, free.generation),
+            None => (self.volume.superblock()?.inodes, 0),
+        };
+        Ok(Owner {
+            inode: number,
+            generation: used.checked_add(1).ok_or(CORRUPT)?,
+        })
+    }
+
     /// Takes a free number for `inode`, of a generation never used with it.
     pub(super) fn new_inode(&mut self, inode: Inode) -> Result<Owner, Error> {
         let mut first = self.first_free()?;

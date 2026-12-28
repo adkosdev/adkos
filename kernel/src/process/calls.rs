@@ -187,6 +187,7 @@ impl<L: Locks> System<L> {
             call::WRITE => self.write(&mut call, first, (second, third), None),
             call::FILL => self.write(&mut call, first, (second, third), Some(fourth)),
             call::DUPLICATE => self.duplicate(&mut call, first, Rights(second), third),
+            call::NARROW => self.narrow(&mut call, first, Rights(second), third),
             call::CLOSE => self.close(&mut call, first),
             call::SEND => self.send(&mut call, first, second, third, fourth),
             call::RECEIVE => self.receive(&mut call, first, second, third, fourth),

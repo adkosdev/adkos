@@ -36,7 +36,7 @@ fn inner(prefix: Prefix) -> Node {
 }
 
 fn decode(raw: &Block) -> Result<Node, Refused> {
-    Node::decode(raw, Reserved::Zero, hash)
+    Node::decode(raw, Naming::Clear, Reserved::Zero, hash)
 }
 
 /// The bits that names starting with `a` share: 0x61.
@@ -140,7 +140,10 @@ fn a_node_that_breaks_a_rule_is_refused() {
     assert_eq!(decode(&nobody), Err(Refused::Corrupt));
     let mut later = table;
     (later[4], later[4095]) = (1, 1);
-    assert_eq!(Node::decode(&later, Reserved::Any, hash), Ok(inner(a(8))));
+    assert_eq!(
+        Node::decode(&later, Naming::Clear, Reserved::Any, hash),
+        Ok(inner(a(8)))
+    );
 }
 
 #[test]
