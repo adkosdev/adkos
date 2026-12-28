@@ -39,8 +39,14 @@ impl Waiting {
 
     pub(super) fn call(&mut self, id: u32, number: u64, arguments: [u64; 4]) -> u64 {
         let result = call(&mut self.system, &mut self.user, id, number, arguments);
-        assert!(self.system.wait_sets_agree(), "after call {number}");
+        self.check();
         result
+    }
+
+    /// Whether the sets agree with what they watch; too slow for Miri, which
+    /// looks for undefined behaviour only.
+    fn check(&mut self) {
+        assert!(cfg!(miri) || self.system.wait_sets_agree());
     }
 
     pub(super) fn b(&mut self, number: u64, arguments: [u64; 4]) -> u64 {
@@ -65,7 +71,7 @@ impl Waiting {
     pub(super) fn enter(&mut self, room: u64, deadline: u64) -> Outcome {
         let arguments = [self.set, EVENTS_AT, room, deadline];
         let outcome = self.system.run(B, &mut self.user, call::COLLECT, arguments);
-        assert!(self.system.wait_sets_agree());
+        self.check();
         outcome
     }
 
