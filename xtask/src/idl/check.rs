@@ -14,6 +14,8 @@ const MAX_FLAGS: usize = 32;
 
 /// The longest list a generated Kani proof decodes.
 pub const PROOF_LIST: u64 = 4;
+/// The most bytes of each item of such a list.
+pub const PROOF_ITEM: u64 = 8;
 
 /// What a declared type is, as the generator needs to know.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +34,7 @@ pub struct Shape {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ProofSize {
     /// Holds text, whose UTF-8 check alone exhausts CBMC, or a list of more
-    /// than [`PROOF_LIST`] items.
+    /// than [`PROOF_LIST`] items or of items past [`PROOF_ITEM`] bytes.
     large: bool,
     /// Holds a list.
     list: bool,
@@ -103,7 +105,7 @@ impl Context {
                     max: item.max.saturating_mul(self.size(size)).saturating_add(4),
                     handles: item.handles.saturating_mul(self.size(size)),
                     proof: item.proof.with(ProofSize {
-                        large: self.size(size) > PROOF_LIST,
+                        large: self.size(size) > PROOF_LIST || item.max > PROOF_ITEM,
                         list: true,
                         optional: false,
                     }),
@@ -409,7 +411,7 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
 }
 
 /// The kinds of handle that are not a protocol.
-const KINDS: &[&str] = &["memory", "channel"];
+const KINDS: &[&str] = &["memory", "channel", "timeline"];
 
 /// Names every generated module already declares.
 const GENERATED_NAMES: &[&str] = &["PROTOCOL", "SINCE", "Endpoint"];
@@ -542,7 +544,7 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
         Type::Handle(Some(target)) => Err(Error::at(
             at,
             format!(
-                "handle<{target}> must name `memory`, `channel` or a protocol generated with this one"
+                "handle<{target}> must name `memory`, `channel`, `timeline` or a protocol generated with this one"
             ),
         )),
         Type::Text(max) | Type::Bytes(max) => size(max),

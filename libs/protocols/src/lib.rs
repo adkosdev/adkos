@@ -4,6 +4,10 @@
 //! Attack: none, declares modules and re-exports, with no logic
 #![no_std]
 #![forbid(unsafe_code)]
+#![allow(
+    clippy::large_enum_variant,
+    reason = "messages are kept inline, so nothing allocates"
+)]
 
 pub mod account;
 pub mod audio;
@@ -16,6 +20,8 @@ pub mod device;
 pub mod device_firmware;
 pub mod device_health;
 pub mod device_power;
+pub mod display;
+pub mod display_frames;
 pub mod echo;
 pub mod file;
 pub mod firmware;

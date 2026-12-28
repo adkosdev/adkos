@@ -5,9 +5,9 @@
 
 use adkos_protocols::{
     account, audio, audio_stream, block, block_queue, clock, compute, device, device_firmware,
-    device_health, device_power, echo, file, firmware, gpio, health, i2c, input, input_device,
-    install, lane, network, network_queue, power_source, screen, sensor, serial, socket, spi,
-    usb_device, usb_endpoint, volume, wireless,
+    device_health, device_power, display, display_frames, echo, file, firmware, gpio, health, i2c,
+    input, input_device, install, lane, network, network_queue, power_source, screen, sensor,
+    serial, socket, spi, usb_device, usb_endpoint, volume, wireless,
 };
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE};
@@ -86,6 +86,8 @@ fuzz_target!(|data: &[u8]| {
         device_firmware,
         device_health,
         device_power,
+        display,
+        display_frames,
         echo,
         file,
         firmware,
@@ -122,6 +124,8 @@ fuzz_target!(|data: &[u8]| {
             device_firmware,
             device_health,
             device_power,
+            display,
+            display_frames,
             gpio,
             health,
             input,

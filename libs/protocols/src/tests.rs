@@ -6,6 +6,7 @@
 mod buses;
 mod classes;
 mod devices;
+mod displays;
 mod limits;
 mod networks;
 

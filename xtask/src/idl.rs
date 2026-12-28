@@ -14,6 +14,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::size::{FILE_LINES, code_lines};
 use parse::Position;
 
 /// Method ordinals from here up are control methods (`adkos_wire::CONTROL`).
@@ -57,25 +58,35 @@ pub struct Compiled {
     pub id: u64,
     /// The module of the protocol.
     pub code: String,
+    /// Its `types` module, if it has one.
+    pub types: Option<String>,
     /// Its `arbitrary` module, which only fuzzers build.
     pub arbitrary: String,
 }
 
 /// A protocol checked and turned into Rust; `protocols` are the other
-/// protocols its handles may name.
+/// protocols its handles may name. With `apart`, its types get a
+/// file of their own, as those of a protocol whose module would otherwise
+/// pass the limit of lines do.
 pub fn compile(
     source: &str,
     file: &str,
     testing: bool,
     protocols: &[&str],
+    apart: bool,
 ) -> Result<Compiled, Error> {
     let protocol = parse::parse(source)?;
     let context = check::check(&protocol, testing, protocols)?;
-    let (code, arbitrary) = rust::generate(&protocol, &context, file);
+    let rust::Files {
+        module: code,
+        types,
+        arbitrary,
+    } = rust::generate(&protocol, &context, file, apart);
     Ok(Compiled {
         name: protocol.name,
         id: protocol.id,
         code,
+        types,
         arbitrary,
     })
 }
@@ -165,18 +176,24 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
         let named: Vec<&str> = protocols.iter().map(String::as_str).collect();
         for path in paths {
             let file = path.strip_prefix(root)?.display().to_string();
+            let source = fs::read_to_string(&path)?;
+            let compiled = |apart| {
+                compile(&source, &format!("`{file}`"), testing, &named, apart)
+                    .map_err(|error| format!("{file}:{error}"))
+            };
+            let mut protocol = compiled(false)?;
+            let mut code = rustfmt(root, &protocol.code)?;
+            if code_lines(&code) > FILE_LINES {
+                protocol = compiled(true)?;
+                code = rustfmt(root, &protocol.code)?;
+            }
             let Compiled {
                 name,
                 id,
-                code,
+                types,
                 arbitrary,
-            } = compile(
-                &fs::read_to_string(&path)?,
-                &format!("`{file}`"),
-                testing,
-                &named,
-            )
-            .map_err(|error| format!("{file}:{error}"))?;
+                ..
+            } = protocol;
             if !testing && !registered.contains(&(id, name.clone())) {
                 return Err(format!("{file}: `{id} {name}` is not in idl/registry").into());
             }
@@ -185,7 +202,10 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
             }
             let cfg = if testing { "#[cfg(test)]\n" } else { "" };
             let _ = writeln!(modules, "{cfg}pub mod {name};");
-            files.push((out.join(format!("{name}.rs")), rustfmt(root, &code)?));
+            files.push((out.join(format!("{name}.rs")), code));
+            if let Some(types) = types {
+                files.push((out.join(&name).join("types.rs"), rustfmt(root, &types)?));
+            }
             files.push((
                 out.join(&name).join("arbitrary.rs"),
                 rustfmt(root, &arbitrary)?,
@@ -193,7 +213,7 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
         }
     }
     let lib = format!(
-        "{MARK} from `idl/`. Do not edit.\n//! The system protocols, generated from their IDL. See `docs/wire.md`.\n//!\n//! Attack: none, declares modules and re-exports, with no logic\n#![no_std]\n#![forbid(unsafe_code)]\n\n{modules}\n#[cfg(test)]\nmod tests;\n"
+        "{MARK} from `idl/`. Do not edit.\n//! The system protocols, generated from their IDL. See `docs/wire.md`.\n//!\n//! Attack: none, declares modules and re-exports, with no logic\n#![no_std]\n#![forbid(unsafe_code)]\n#![allow(clippy::large_enum_variant, reason = \"messages are kept inline, so nothing allocates\")]\n\n{modules}\n#[cfg(test)]\nmod tests;\n"
     );
     files.push((out.join("lib.rs"), rustfmt(root, &lib)?));
     Ok(files)

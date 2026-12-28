@@ -35,3 +35,5 @@
 32 network_queue
 33 wireless
 34 block_queue
+35 display
+36 display_frames

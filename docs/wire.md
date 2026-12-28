@@ -177,7 +177,8 @@ those that move handles, travel only on the channel. The generator adds
 refuse the rest when they arrive on the lane.
 
 A handle names what it must refer to: `handle<memory>` for shared memory,
-`handle<channel>` for a channel of any protocol, `handle<p>` for a channel
+`handle<channel>` for a channel of any protocol, `handle<timeline>` for a
+timeline, `handle<p>` for a channel
 that speaks protocol `p` (another protocol generated with it, or itself),
 and a bare `handle` for any object. The wire carries the same index for all
 of them. In the generated Rust the kind is part of the type,
@@ -206,6 +207,8 @@ and `Event` that decode a message by its ordinal and encode it with its
 header. Text and bytes are borrowed from the message and lists are kept
 inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
+A module that would pass the line limit of a source file has its types in
+`<name>/types.rs`.
 A deprecated item, and the variant of `Request` or `Event` of a deprecated
 method, carries `#[deprecated]` with a note that names the level and the Rust
 item to use instead, so code built against it is warned; a server that still

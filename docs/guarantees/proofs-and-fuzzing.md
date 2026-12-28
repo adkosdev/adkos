@@ -122,10 +122,10 @@ Part of the [guarantees](../guarantees.md).
   encodes back to the same bytes and handles:
   `fuzz protocol_bytes`,
   `xtask/src/main.rs::hostile_bytes_reach_every_request_event_and_reply_of_every_protocol`.
-  For every message without text, lists of more than 4 items or a list
-  beside an optional value, Kani proves the same for any body of up to 32
+  For every message without text, lists of more than 4 items or of items
+  past 8 bytes, or a list beside an optional value, Kani proves the same for any body of up to 32
   bytes with up to two handles, at any level; the others are left to the
-  fuzzer, as UTF-8 validation, long lists and lists beside optional values
+  fuzzer, as UTF-8 validation, large lists and lists beside optional values
   are too large for CBMC:
   `libs/protocols/src/block.rs::read_request`,
   `libs/protocols/src/socket.rs::listen_response`,
