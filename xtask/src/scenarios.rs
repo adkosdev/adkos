@@ -5151,10 +5151,13 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     again.type_serial(&format!("unlock user dan\r{once}\rdanpass11\rdanpass11\r"))?;
     again.expect("adkos: process 9 says unlocked dan")?;
     let dan = shown_code(&mut again, "adkos: process 9 says recovery key ", 49)?;
+    let anchored = "adkos: process 18 says users anchored the disk epoch=";
+    let line = again.sees(anchored)?;
+    let epoch: u64 = line.rsplit('=').next().unwrap_or_default().trim().parse()?;
     fs::copy(&disk, &copy)?;
     again.type_serial("set user dan password\rdanpass11\rdanpass12\rdanpass12\r")?;
     again.expect("adkos: process 9 says password changed for dan")?;
-    again.sees("adkos: process 18 says users anchored the disk epoch=")?;
+    again.sees(&format!("{anchored}{}", epoch.saturating_add(1)))?;
     for secret in ["hunter43", DISK_PASSWORD, "danpass11", "danpass12"] {
         again.reject(secret)?;
     }
