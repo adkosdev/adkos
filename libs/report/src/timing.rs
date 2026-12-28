@@ -40,6 +40,7 @@ pub const TIMING_KEYS: &[&str] = &[
     "cycles-per-us",
     "syscall-ns",
     "old-syscall-ns",
+    "new-syscall-ns",
     "old-ipc-rtt-ns",
     "new-ipc-rtt-ns",
     "unlock-ns",

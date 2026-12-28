@@ -171,7 +171,8 @@ const RETURN_SEGMENTS: u64 = USER_DATA - 8;
 const _: () = assert!(USER_CODE == RETURN_SEGMENTS + 16);
 const STUB_SIZE: u64 = 32;
 
-/// Opens `syscall`, the only way a program calls the kernel, on this CPU,
+/// Opens `syscall`, the only way a program calls the kernel but in a
+/// `selftest` boot (`open_interrupt_calls`), on this CPU,
 /// `cpu`, whose stub finds the CPU's entry stack from its own address, so no
 /// `swapgs` is needed. No program can run 32-bit code, as no segment holds
 /// any, but its `syscall` would come to the same stub, and `sysenter` faults.

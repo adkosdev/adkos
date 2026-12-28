@@ -179,13 +179,13 @@ fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> b
         round = round.saturating_add(1);
     });
     round = measure::IN_TURNS;
-    answered &= round_trip(round, level, buffer);
-    let turns = measure::cycles_in_turns(tries_each, || {
-        round = round.saturating_add(1);
-        call_by_interrupt(measure::by_interrupt(round));
+    let turns = measure::cycles_in_turns(tries_each, |by_interrupt| {
+        call_by_interrupt(by_interrupt);
         answered &= round_trip(round, level, buffer);
+        round = round.saturating_add(1);
     });
-    let (Some(timed), Some(busy), Some([old, new]), true) = (timed, busy, turns, answered) else {
+    call_by_interrupt(false);
+    let (Some(timed), Some(busy), Some([new, old]), true) = (timed, busy, turns, answered) else {
         return false;
     };
     let line = format!(

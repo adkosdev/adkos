@@ -304,8 +304,6 @@ pub fn load() {
     install();
 }
 
-/// Writes the gate of `vector`, which every vector fits. Only `load` writes
-/// the table, before any CPU turns interrupts on.
 /// Lets programs call the kernel by interrupt too, so that test mode times
 /// both entries in one boot.
 pub fn open_interrupt_calls() {
@@ -313,6 +311,8 @@ pub fn open_interrupt_calls() {
     set(SYSCALL_VECTOR, gate(stub, 0, USER_GATE));
 }
 
+/// Writes the gate of `vector`, which every vector fits. Only `load` and
+/// `open_interrupt_calls` write the table, before any CPU turns interrupts on.
 fn set(vector: u8, gate: [u64; 2]) {
     if let Some(entry) = TABLE.get(usize::from(vector)) {
         for (word, value) in entry.iter().zip(gate) {
