@@ -356,14 +356,16 @@ fn a_lane_lists_calls_without_handles() {
 }
 
 #[test]
-fn every_message_without_text_or_long_lists_gets_a_kani_proof() {
+fn every_message_that_cbmc_can_take_gets_a_kani_proof() {
     let source = wrap(
-        "struct Named { label: string<4>; }\nunion Either { @1 n: Named; @2 x: u8; }\n\
+        "struct S { at: u64?; }\nstruct Named { label: string<4>; }\nunion Either { @1 n: Named; @2 x: u8; }\n\
          @1 go(x: u8, data: bytes<4>) -> (name: Named);\n\
          @2 pick(e: Either) -> (all: vec<u16, 2>?);\n\
          @3 event changed(label: string<4>);\n\
          @4 event moved(at: u64);\n\
-         @5 many() -> (all: vec<u8, 5>);",
+         @5 many() -> (all: vec<u8, 5>);\n\
+         @6 send(all: vec<u8, 2>, at: u64?) -> (at: u64?, to: u8?);\n\
+         @7 each(all: vec<S, 2>) -> ();",
     );
     let Compiled { code, .. } = compile(&source, "test", false, KNOWN).unwrap();
     let (_, proofs) = code.split_once("mod proofs").unwrap();
@@ -376,7 +378,14 @@ fn every_message_without_text_or_long_lists_gets_a_kani_proof() {
         .collect();
     assert_eq!(
         names,
-        ["go_request", "pick_response", "moved_event", "many_request"]
+        [
+            "go_request",
+            "pick_response",
+            "moved_event",
+            "many_request",
+            "send_response",
+            "each_response"
+        ]
     );
     assert!(code.contains(&format!("wire::decodes_back!(GoRequest, {PROOF_BODY});")));
 }

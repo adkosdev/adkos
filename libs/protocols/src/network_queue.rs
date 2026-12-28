@@ -1197,12 +1197,6 @@ mod proofs {
 
     #[kani::proof]
     #[kani::unwind(34)]
-    fn send_request() {
-        wire::decodes_back!(SendRequest, 32);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(34)]
     fn send_response() {
         wire::decodes_back!(SendResponse, 32);
     }
