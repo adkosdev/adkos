@@ -87,11 +87,16 @@ every commit message, sign-offs included, its body.
 ## A person signs off every commit
 
 Using an LLM is expected here, not a problem. Say in the description which
-parts it wrote. But a person always answers for the code: you have read it,
-you understand it, and you may submit it under the project's licence.
+parts it wrote. But a person always answers for the code. When you send a
+change from outside the project, that is you: you have read all of it, you
+understand it, and you may submit it under the project's licence.
 
-You state this with the [Developer Certificate of Origin](https://developercertificate.org/):
-every commit ends with a `Signed-off-by` line with your real name and the
+The project's own changes are written by LLMs under the direction of the
+maintainer, who answers for them, and an agent that took no part in writing
+the code audits each one before it is merged.
+
+Whoever answers for a change signs it off under the
+[Developer Certificate of Origin](https://developercertificate.org/): every commit ends with a `Signed-off-by` line with your real name and the
 same address as the commit's author.
 
 ```sh
