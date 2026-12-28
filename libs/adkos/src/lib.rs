@@ -23,7 +23,6 @@ pub mod screen;
 pub mod socket;
 mod waiting;
 
-use alloc::vec::Vec;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 

@@ -2244,7 +2244,7 @@ fn outcome(system: &mut System, user: &mut User, process: u64) -> Vec<u8> {
         user,
         A,
         call::RECEIVE,
-        [process, 0x3000, one(64), 0x3100],
+        [process, 0x3000, one(MAX_MESSAGE), 0x3100],
     );
     let bytes = user.memory[&0x3000].clone();
     assert_eq!(len, bytes.len() as u64);
