@@ -114,16 +114,24 @@ fn registry(text: &str) -> Result<Vec<(u64, String)>, String> {
                 ));
             }
         };
-        if entries.last().is_some_and(|(_, last)| *last >= entry.1)
-            || entries.iter().any(|(id, _)| *id == entry.0)
-            || entry.0 >= u64::from(NAMED)
-        {
-            return Err(format!(
-                "idl/registry:{}: names go in order and once, and identifiers once, below {NAMED:#x}",
-                index + 1
-            ));
+        let (id, name) = &entry;
+        let fault = if let Some((_, taken)) = entries.iter().find(|(other, _)| other == id) {
+            Some(format!("{id} is already `{taken}`"))
+        } else if entries.last().is_some_and(|(_, last)| last >= name) {
+            Some("names go in order, each once".to_owned())
+        } else {
+            None
+        };
+        if let Some(fault) = fault {
+            return Err(format!("idl/registry:{}: {fault}", index + 1));
         }
         entries.push(entry);
+    }
+    let count = entries.len() as u64;
+    if let Some(lost) = (1..=count).find(|id| entries.iter().all(|(other, _)| other != id)) {
+        return Err(format!(
+            "idl/registry: {lost} is missing: numbers go up by one, and a line is never removed"
+        ));
     }
     Ok(entries)
 }
@@ -167,11 +175,14 @@ struct Lists {
 impl Lists {
     fn add(&mut self, name: &str, code: &str) {
         for (list, defined) in [
-            (&mut self.requests, "pub enum Request"),
-            (&mut self.events, "pub enum Event"),
-            (&mut self.replies, "pub fn reply_again("),
+            (
+                &mut self.requests,
+                &["pub enum Request ", "pub enum Request<"][..],
+            ),
+            (&mut self.events, &["pub enum Event ", "pub enum Event<"]),
+            (&mut self.replies, &["pub fn reply_again("]),
         ] {
-            if code.contains(defined) {
+            if defined.iter().any(|defined| code.contains(defined)) {
                 let _ = writeln!(list, "                {name},");
             }
         }

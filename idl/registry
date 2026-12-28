@@ -1,5 +1,6 @@
 # Protocol identifiers, one `<id> <name>` per line, by name. A new one takes the
-# next number that no line has. An identifier is never reused or renumbered,
+# number after the highest: if another change took it first, take the next one.
+# An identifier is never reused or renumbered, and its line is never removed,
 # even after its protocol is gone. Identifiers from 0xF000_0000 up are kept for
 # tests and never registered.
 8 account
