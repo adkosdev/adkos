@@ -1,0 +1,94 @@
+/// One queue of requests to a disk, whatever its kind, which its driver
+/// serves to the file service and the installer. Each channel opened is a
+/// queue of its own, so each CPU can have one. `block` is the simpler protocol
+/// that the drivers serve today, with no queue.
+///
+/// Requests in flight are done in any order, also two for the same sectors: a
+/// client waits for one before it asks what must come after. A client that
+/// opened a lane sends every call the lane takes there and none on the
+/// channel. The disk may reach the memory of a request until it is answered,
+/// and that of a queue until its channel is closed and a `take_back` or
+/// another reset ended it.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol block_queue = 34 @since(0) {
+    struct Description {
+        /// Bytes of a sector, a power of two from 512 up, and how many there
+        /// are.
+        sector: u32;
+        sectors: u64;
+        /// Bytes the disk writes best at once, in a row from a multiple of
+        /// them.
+        best: u32;
+        /// The most bytes, in a row from a multiple of them, that are written
+        /// whole or not at all when the power is cut, at least a sector. A disk
+        /// that does not tell has a sector.
+        whole: u32;
+        /// The most bytes of one read or write.
+        most: u32;
+        /// How many requests may be in flight, how many regions lent, and
+        /// their bytes in all.
+        in_flight: u16;
+        regions: u16;
+        lent: u64;
+        /// Whether a write answered can still be lost with the power, until
+        /// `flush`. True if the disk does not tell.
+        cached: bool;
+        read_only: bool;
+        /// Sectors `discard` works in, or 0 if it does nothing.
+        discards: u32;
+        /// How many copies it keeps of each sector, that `read` can choose
+        /// from; 1 for a single disk.
+        copies: u8;
+        /// How many `stream` values it tells apart, or 0.
+        streams: u16;
+    }
+
+    enum Failure : u32 {
+        /// Out of range or not whole sectors, memory not lent, or a value that
+        /// the description does not allow.
+        refused = 1,
+        /// The disk did not do it, and may never. Part of a write may be done.
+        failed = 2,
+        /// The disk lost what was there: writing the sectors again mends them.
+        unreadable = 3,
+        read_only = 4,
+        /// The disk has no more room, although it has the sectors.
+        full = 5,
+    }
+
+    @1 describe() -> (description: Description);
+    /// The description changed, such as the size of a virtual disk. It is sent
+    /// once until the next `describe`. A size only grows.
+    @2 event changed();
+    /// Lends memory for requests, which is named by the number returned.
+    /// Refused for memory the client holds for a limited time. One held only
+    /// to read serves only for writes.
+    @3 lend(memory: handle<memory>) -> (region: u32) ! Failure;
+    /// Ends a loan, once the disk can no longer reach the region. Refused
+    /// while a request uses it.
+    @4 take_back(region: u32) -> () ! Failure;
+    /// Reads `count` sectors from `sector` to `offset` of a region, from the
+    /// copy `copy`, or from whichever is best if absent: a client that finds
+    /// one wrong asks for another and writes the right one over all.
+    @5 read(region: u32, offset: u64, sector: u64, count: u32, copy: u8?) -> () ! Failure;
+    /// Writes `count` sectors at `sector` from `offset` of a region, in every
+    /// copy. With `last`, it is answered once it can no longer be lost, as
+    /// after a `flush` for these sectors alone. Writes with the same `stream`,
+    /// from 1, are likely to be discarded together, so the disk may keep them
+    /// together; 0 says nothing.
+    @6 write(region: u32, offset: u64, sector: u64, count: u32, last: bool, stream: u16) -> () ! Failure;
+    /// Answered once no write answered before it was asked, on any queue, can
+    /// be lost. If it fails, any of those since the last that went well may
+    /// be lost, and a later one that goes well says nothing of them: the
+    /// client writes them again or stops.
+    @7 flush() -> () ! Failure;
+    /// Says that the sectors hold nothing of use. Until they are written
+    /// again, reading them gives anything, even different each time.
+    @8 discard(sector: u64, count: u64) -> () ! Failure;
+    /// Has the sectors read as zeros, faster than writing them. It can be lost
+    /// like a write.
+    @9 zero(sector: u64, count: u64) -> () ! Failure;
+
+    lane { take_back, read, write, flush, discard, zero }
+}

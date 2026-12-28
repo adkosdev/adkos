@@ -9,6 +9,7 @@ pub mod account;
 pub mod audio;
 pub mod audio_stream;
 pub mod block;
+pub mod block_queue;
 pub mod clock;
 pub mod compute;
 pub mod device;
