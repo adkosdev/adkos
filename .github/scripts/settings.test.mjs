@@ -22,7 +22,7 @@ function answers() {
       { type: "merge_queue", parameters: { merge_method: "SQUASH", grouping_strategy: "ALLGREEN" } },
     ],
     "/private-vulnerability-reporting": { enabled: true },
-    "": { has_discussions: true },
+    "": { has_discussions: true, squash_merge_commit_message: "COMMIT_MESSAGES" },
   };
 }
 
@@ -72,9 +72,11 @@ test("a setting that cannot be read is wrong and does not stop the others", asyn
   assert.match(text, /ok: discussions/);
 });
 
-test("an object may hold more than expected, a list may not", () => {
+test("an object or a list may hold more than expected, a list in any order", () => {
   assert.ok(holds({ a: 1, b: 2 }, { a: 1 }));
-  assert.ok(!holds([1, 2], [1]));
+  assert.ok(holds([3, 2, 1], [1, 2]));
+  assert.ok(!holds([1], [1, 2]));
+  assert.ok(!holds([], [{}]));
   assert.ok(!holds(undefined, {}));
   assert.ok(!holds(null, { a: 1 }));
   assert.ok(!holds("1", 1));

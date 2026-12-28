@@ -12,7 +12,7 @@ const rule = (type) => (rules) => rules.filter((each) => each.type === type).map
 /**
  * Each setting: its name, why the repository needs it, the path that answers
  * for it below `/repos/<owner>/<name>`, what to pick from the answer, and the
- * value expected. An object may hold more fields than are expected here.
+ * value expected, compared by `holds`.
  */
 export const SETTINGS = [
   {
@@ -79,6 +79,13 @@ export const SETTINGS = [
     expected: true,
   },
   {
+    name: "squash messages",
+    why: "CONTRIBUTING.md promises that a merge keeps the message and the sign-off of every commit",
+    path: "",
+    pick: (answer) => answer.squash_merge_commit_message,
+    expected: "COMMIT_MESSAGES",
+  },
+  {
     name: "discussions",
     why: "README.md and CONTRIBUTING.md send questions there",
     path: "",
@@ -87,14 +94,10 @@ export const SETTINGS = [
   },
 ];
 
-/** Whether `actual` holds everything in `expected`; a list, item by item and nothing else. */
+/** Whether `actual` holds everything in `expected`: an object or a list may hold more, a list in any order. */
 export function holds(actual, expected) {
   if (Array.isArray(expected)) {
-    return (
-      Array.isArray(actual) &&
-      actual.length === expected.length &&
-      expected.every((each, index) => holds(actual[index], each))
-    );
+    return Array.isArray(actual) && expected.every((each) => actual.some((item) => holds(item, each)));
   }
   if (expected !== null && typeof expected === "object") {
     return (
