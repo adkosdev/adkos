@@ -22,7 +22,8 @@ log and a mount do. In short, on blocks of 4 KiB:
 - A directory is a tree of nodes over leaves of names up to 255 bytes, placed
   by SipHash-2-4 of the name under the volume's own random key, so nobody
   chooses names that collide. `files` refuses new names with control
-  characters, or with white space at their start or end.
+  characters, with white space at their start or end, or outside Unicode
+  normalization form C.
 - A failed write or flush answers `Device`, and the next use of the volume
   reads from the disk what is in force: the operation landed whole or not at
   all. Only what was in force before or what that operation made is taken, so

@@ -26,7 +26,8 @@ unused-allowed-license = "allow"
 # The libcrux crates of docs/dependencies.md ship in the images under
 # Apache-2.0, the licence of adkos itself, in LICENSE.
 # The dalek crates and subtle ship under BSD-3-Clause, and rustls-webpki and
-# untrusted under ISC, compatible with it, with their notices in LICENSES/. unicode-ident runs only at build time,
+# untrusted under ISC, compatible with it, with their notices in LICENSES/, as
+# are the Unicode tables of unicode-normalization. unicode-ident runs only at build time,
 # inside a macro.
 exceptions = [
     { crate = "curve25519-dalek", allow = ["BSD-3-Clause"] },
@@ -48,6 +49,7 @@ exceptions = [
     { crate = "libcrux-sha3", allow = ["Apache-2.0"] },
     { crate = "libcrux-traits", allow = ["Apache-2.0"] },
     { crate = "unicode-ident", allow = ["Unicode-3.0"] },
+    { crate = "unicode-normalization", allow = ["Unicode-3.0"] },
 ]
 
 [licenses.private]
