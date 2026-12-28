@@ -1,30 +1,124 @@
-/// Sound output and input, whoever made the hardware. Samples travel in a
-/// shared ring per stream; messages only set up and report.
+/// The outputs and inputs of a sound device, which its driver serves to the
+/// sound service of the base, or to a program that was lent one of them for
+/// itself. Samples never travel here: `open` gives a stream (`audio_stream`).
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// A driver never turns an output into an input by itself, as headphones can
+/// be made to listen, and what a switch on the machine turned off stays off
+/// whatever anybody asks.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol audio = 12 @since(0) {
-    const MAX_FORMATS = 16;
+    const MAX_NAME = 64;
+    const MAX_PORTS = 32;
+    const MAX_FORMATS = 32;
+    const MAX_CHANNELS = 64;
 
     enum Direction : u8 { output = 0, input = 1 }
-    enum Sample : u8 { s16 = 0, s24 = 1, s32 = 2, f32 = 3 }
+
+    enum Kind : u8 {
+        other = 0,
+        speaker = 1,
+        headphones = 2,
+        headset = 3,
+        microphone = 4,
+        line = 5,
+        /// S/PDIF, over copper or light.
+        digital = 6,
+        /// The speakers of a screen, over HDMI or `DisplayPort`.
+        screen = 7,
+    }
+
+    /// Interleaved, little-endian.
+    enum Sample : u8 {
+        s16 = 0,
+        /// Three bytes.
+        s24 = 1,
+        /// The upper 24 bits of four bytes.
+        s24_in_32 = 2,
+        s32 = 3,
+        /// From -1 to 1.
+        f32 = 4,
+        /// Frames of IEC 61937, which hold sound already encoded, for a
+        /// device that decodes it: nobody mixes them or changes their volume.
+        encoded = 5,
+    }
+
+    /// Where the sound of a channel comes from, around who listens.
+    enum Position : u8 {
+        /// No place: the inputs of a studio.
+        none = 0,
+        mono = 1,
+        front_left = 2,
+        front_right = 3,
+        front_center = 4,
+        low = 5,
+        back_left = 6,
+        back_right = 7,
+        side_left = 8,
+        side_right = 9,
+        back_center = 10,
+        front_left_of_center = 11,
+        front_right_of_center = 12,
+        top_front_left = 13,
+        top_front_right = 14,
+        top_front_center = 15,
+        top_back_left = 16,
+        top_back_right = 17,
+        top_back_center = 18,
+        top_side_left = 19,
+        top_side_right = 20,
+        top_center = 21,
+    }
+
+    struct Port {
+        /// Names it from here on, and is not given to another while the
+        /// driver runs.
+        port: u16;
+        direction: Direction;
+        kind: Kind;
+        name: string<MAX_NAME>;
+        /// Whether something is plugged in, or absent if it cannot tell.
+        plugged: bool?;
+        /// Turned off by a switch on the machine.
+        switched_off: bool;
+        /// Whether `volume` changes it in the device.
+        volume: bool;
+        /// Ports with the same number follow the same clock, so they never
+        /// drift apart. The number means nothing on another device.
+        clock: u16;
+    }
 
     struct Format {
-        direction: Direction;
         sample: Sample;
-        rate: u32;
+        /// The lowest and the highest rate, in frames a second, any between
+        /// being fine; equal for a single one.
+        lowest: u32;
+        highest: u32;
         channels: u8;
     }
 
-    enum Failure : u32 { unsupported = 1, busy = 2, gone = 3 }
+    enum Failure : u32 {
+        /// No such port, or a format it does not have.
+        refused = 1,
+        /// Another stream has the port, or the device has no room for it.
+        busy = 2,
+        /// The port went away.
+        gone = 3,
+        failed = 4,
+    }
 
-    @1 formats() -> (formats: vec<Format, MAX_FORMATS>);
-    /// Starts a stream of `format` with a ring of `frames`; returns the
-    /// shared memory that holds it.
-    @2 start(format: Format, frames: u32) -> (ring: handle<memory>) ! Failure;
-    @3 stop(direction: Direction);
-    /// Volume from 0 (silent) to 65535 (full).
-    @4 volume(direction: Direction, volume: u16) -> () ! Failure;
-    /// Frames played or recorded so far, for clocks and latency.
-    @5 event position(direction: Direction, frames: u64);
+    @6 ports() -> (ports: vec<Port, MAX_PORTS>);
+    /// The ports changed: one came or went, was plugged or switched off. It is
+    /// sent once until the next `ports`.
+    @7 event changed();
+    @8 formats(port: u16) -> (formats: vec<Format, MAX_FORMATS>) ! Failure;
+    /// The place of each channel of a format with so many.
+    @9 places(port: u16, channels: u8) -> (places: vec<Position, MAX_CHANNELS>) ! Failure;
+    /// Opens a port for one stream, which speaks `audio_stream`, with room in
+    /// its ring for at least `frames`. It ends when its channel closes.
+    @10 open(port: u16, sample: Sample, rate: u32, channels: u8, frames: u32) -> (stream: handle<channel>) ! Failure;
+    /// The volume of a port in the device, in hundredths of a decibel: 0 is
+    /// the sound as it comes, and lower is quieter. The closest it has is
+    /// answered. Absent, it is silent.
+    @11 volume(port: u16, level: i32?) -> (level: i32?) ! Failure;
 }
