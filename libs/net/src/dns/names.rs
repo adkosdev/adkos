@@ -1,13 +1,13 @@
-//! The names each program has asked for and what is known of them. A program
-//! has room of its own, so what one asks never drops the lookup another waits
-//! for, nor tells it what others asked.
+//! The names a program has asked for and what is known of them. Each program
+//! has a table of its own, so what one asks never drops the lookup another
+//! waits for, nor tells it what others asked.
 //!
 //! Attack: `mutants libs/net/src/dns/names.rs`
 
 use alloc::vec::Vec;
 
 use super::{Answer, answer};
-use crate::{Address, Owner};
+use crate::Address;
 
 /// The names kept for one program; past them, its oldest goes.
 pub const NAMES: usize = 8;
@@ -36,12 +36,11 @@ enum Lookup {
 
 #[derive(Debug)]
 struct Name {
-    owner: Owner,
     text: Vec<u8>,
     lookup: Lookup,
 }
 
-/// The names of every program, each one's from its oldest to its newest.
+/// The names of one program, from its oldest to its newest.
 #[derive(Debug, Default)]
 pub struct Names(Vec<Name>);
 
@@ -51,13 +50,10 @@ impl Names {
         Self(Vec::new())
     }
 
-    /// What `owner` knows of `name` at `now`, or `None` when it has to ask.
+    /// What is known of `name` at `now`, or `None` when it has to ask.
     #[must_use]
-    pub fn known(&self, owner: Owner, name: &[u8], now: u64) -> Option<Resolution> {
-        let known = self
-            .0
-            .iter()
-            .find(|each| each.owner == owner && each.text == name)?;
+    pub fn known(&self, name: &[u8], now: u64) -> Option<Resolution> {
+        let known = self.0.iter().find(|each| each.text == name)?;
         match known.lookup {
             Lookup::Found(address, until) if now < until => Some(Resolution::Known(address)),
             Lookup::Missing(until) if now < until => Some(Resolution::Missing),
@@ -66,18 +62,13 @@ impl Names {
         }
     }
 
-    /// Records that `owner` asked for `name` at `now` with the query `id`.
-    pub fn asked(&mut self, owner: Owner, name: &[u8], id: u16, now: u64) {
-        self.0
-            .retain(|each| each.owner != owner || each.text != name);
-        let held = self.0.iter().filter(|each| each.owner == owner).count();
-        if held >= NAMES
-            && let Some(oldest) = self.0.iter().position(|each| each.owner == owner)
-        {
-            self.0.remove(oldest);
+    /// Records that `name` was asked for at `now` with the query `id`.
+    pub fn asked(&mut self, name: &[u8], id: u16, now: u64) {
+        self.0.retain(|each| each.text != name);
+        if self.0.len() >= NAMES {
+            self.0.remove(0);
         }
         self.0.push(Name {
-            owner,
             text: name.to_vec(),
             lookup: Lookup::Pending {
                 id,
@@ -127,11 +118,6 @@ impl Names {
                 }
             };
         }
-    }
-
-    /// Drops the names of `owner`, which ended.
-    pub fn forget(&mut self, owner: Owner) {
-        self.0.retain(|each| each.owner != owner);
     }
 
     /// Drops every name, as after a change of server.

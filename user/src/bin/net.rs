@@ -312,6 +312,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             pending: None,
             lane: None,
             session: protocol::Session::default(),
+            names: Names::new(),
             heard: false,
         })
         .collect();
@@ -331,7 +332,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             card.send(filled(&outgoing, len))?;
         }
         report(event, mac, &stack, card, &mut outgoing)?;
-        resolver.poll(now, &mut stack, card, &mut outgoing);
+        resolver.poll(now, &mut clients, (&mut stack, card, &mut outgoing));
         let mut served = false;
         let mut net = Net {
             stack: &mut stack,
@@ -446,7 +447,7 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
             continue;
         };
         let mut data = [0; socket::MAX_DATA];
-        let answer = net.answer(client.owner, &request, &mut data);
+        let answer = net.answer((client.owner, &mut client.names), &request, &mut data);
         if ready(&answer) || clock() >= wait.deadline {
             client.pending = None;
             respond(
@@ -465,6 +466,8 @@ struct Client {
     pending: Option<Deferred>,
     lane: Option<Lane>,
     session: protocol::Session,
+    /// The names it asked for, which go with it.
+    names: Names,
     /// Whether it sent anything `net` took, which may have left it answers
     /// to read.
     heard: bool,
@@ -507,7 +510,6 @@ fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
         }
     }
     net.stack.release(gone.owner);
-    net.resolver.names.forget(gone.owner);
 }
 
 /// Adds a client on `channel` that `owner` lends `limit` to, or closes the
@@ -538,6 +540,7 @@ fn open(
         pending: None,
         lane: None,
         session: protocol::Session::default(),
+        names: Names::new(),
         heard: false,
     });
     Ok(Outcome::Done)
@@ -639,6 +642,13 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             Err(Failure::Refused)
         }
         Request::Network(_) => Err(Failure::Refused),
+        Request::Server(asked) if owner == SHELL => {
+            net.resolver.set(asked.address.to_le_bytes(), asked.port);
+            for client in &mut *clients {
+                client.names.clear();
+            }
+            Ok(Outcome::Done)
+        }
         request if patience(&request) > 0 => {
             match Deferred::new(header, body, carried, patience(&request)) {
                 Some(wait) => {
@@ -648,7 +658,10 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
                 None => Err(Failure::Refused),
             }
         }
-        request => net.answer(owner, &request, &mut data),
+        request => {
+            let asker = (owner, &mut clients[index].names);
+            net.answer(asker, &request, &mut data)
+        }
     };
     respond(
         &clients[index],
@@ -662,16 +675,12 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
 impl Net<'_> {
     fn answer<'r>(
         &mut self,
-        owner: Owner,
+        (owner, names): (Owner, &mut Names),
         request: &Request<'_>,
         data: &'r mut [u8; socket::MAX_DATA],
     ) -> Answered<'r> {
         match request {
-            Request::Resolve(call) => self.resolve(owner, call.name.0.as_bytes()),
-            Request::Server(call) if owner == SHELL => {
-                self.resolver.set(call.address.to_le_bytes(), call.port);
-                Ok(Outcome::Done)
-            }
+            Request::Resolve(call) => self.resolve(names, call.name.0.as_bytes()),
             Request::Server(_) => Err(Failure::Refused),
             _ => {
                 if matches!(request, Request::Connect(_))
@@ -690,13 +699,13 @@ impl Net<'_> {
     }
 
     /// Before the lease there is no way to ask, so the call waits for it.
-    fn resolve(&mut self, owner: Owner, name: &[u8]) -> Answered<'static> {
+    fn resolve(&mut self, names: &mut Names, name: &[u8]) -> Answered<'static> {
         if self.stack.lease().is_none() {
             return Err(Failure::TimedOut);
         }
         let found = self
             .resolver
-            .ask(owner, name, (self.stack, self.card, self.pool, self.out))
+            .ask(names, name, (self.stack, self.card, self.pool, self.out))
             .ok_or(Failure::NotFound)?;
         match found {
             Resolution::Known(address) => Ok(Outcome::Address(address)),
@@ -707,7 +716,6 @@ impl Net<'_> {
 }
 
 struct Resolver {
-    names: Names,
     port: u16,
     server: Option<(Address, u16)>,
 }
@@ -720,16 +728,11 @@ impl Resolver {
         if !stack.bind(RESOLVER, port) {
             return Err(Error::BadAddress);
         }
-        Ok(Self {
-            names: Names::new(),
-            port,
-            server: None,
-        })
+        Ok(Self { port, server: None })
     }
 
     fn set(&mut self, address: Address, port: u16) {
         self.server = (port != 0).then_some((address, port));
-        self.names.clear();
     }
 
     fn target(&self, stack: &Stack) -> Option<(Address, u16)> {
@@ -742,39 +745,50 @@ impl Resolver {
         })
     }
 
-    /// What `owner` knows of `name`, asking the server when it has to, or
+    /// What a program that has asked for `names` knows of `name`, asking the server when it has to, or
     /// `None` when the name cannot be asked for.
     fn ask(
-        &mut self,
-        owner: Owner,
+        &self,
+        names: &mut Names,
         name: &[u8],
         (stack, card, pool, out): (&Stack, &mut Card, &mut Pool, &mut [u8; FRAME]),
     ) -> Option<Resolution> {
         let now = clock();
-        if let Some(known) = self.names.known(owner, name, now) {
+        if let Some(known) = names.known(name, now) {
             return Some(known);
         }
         let target = self.target(stack).filter(|_| dns::valid(name))?;
         let [low, high, ..] = pool.next().ok()?.to_le_bytes();
         let id = le::u16([low, high]);
-        self.names.asked(owner, name, id, now);
+        names.asked(name, id, now);
         query((id, name), (self.port, target), stack, card, out)?;
         Some(Resolution::Waiting)
     }
 
-    fn poll(&mut self, now: u64, stack: &mut Stack, card: &mut Card, out: &mut [u8; FRAME]) {
+    /// Gives every client the answers that arrived for its names, and sends
+    /// again the queries that got none.
+    fn poll(
+        &self,
+        now: u64,
+        clients: &mut [Client],
+        (stack, card, out): (&mut Stack, &mut Card, &mut [u8; FRAME]),
+    ) {
         let target = self.target(stack);
         let mut packet = [0; DATAGRAM];
         while let Some((address, port, len)) = stack.receive_from(RESOLVER, self.port, &mut packet)
         {
             if Some((address, port)) == target {
-                self.names.answered(filled(&packet, len), now);
+                for client in &mut *clients {
+                    client.names.answered(filled(&packet, len), now);
+                }
             }
         }
-        let own = self.port;
-        self.names.retry(now, |id, name| {
-            let _ = target.and_then(|target| query((id, name), (own, target), stack, card, out));
-        });
+        for client in clients {
+            client.names.retry(now, |id, name| {
+                let _ = target
+                    .and_then(|target| query((id, name), (self.port, target), stack, card, out));
+            });
+        }
     }
 }
 

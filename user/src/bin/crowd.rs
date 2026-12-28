@@ -10,7 +10,7 @@
 //! says, each with its lane, holds them all, checks that each one it got
 //! answers, and says how many it got and how many were refused. Last, it lets
 //! go of them and checks that it can get one again. The scenario sets `net`'s
-//! resolver first, so that `adkos.test` is answered from its cache.
+//! resolver first, so that `adkos.test` has an answer.
 //!
 //! Exits with 0; 1 if it was given no network; 2 if a bad lane was not
 //! ended; 3 if an ask failed other than by a refusal; 4 if a channel it got
@@ -151,7 +151,8 @@ fn lane_is_ended(memory: Result<u64, Error>) -> bool {
 }
 
 /// Gets channels until one is refused, each left with as many unread answers
-/// as it can hold: `net` has read half of the questions once the last is
+/// as it can hold: each reads the answer to its first question, so `net`
+/// remembers it and answers the next ones at once. `net` has read half of the questions once the last is
 /// sent, and answers each before it reads the next. A bad lane then must not
 /// make `net` let go of a channel whose answers still count against it. The
 /// refusal is itself an answer `net` owes the parent, so this never ends when
@@ -172,6 +173,12 @@ fn asks_and_never_reads() -> bool {
             Err(_) => return false,
         };
         deaf.push(channel);
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let first: Result<socket::ResolveResponse, _> =
+            socket::call(channel, &request, &mut buffer, &mut slot);
+        if first.is_err() {
+            return false;
+        }
         for _ in 0..=2 * CHANNEL_DEPTH {
             let asked =
                 protocol::send_waiting(channel, protocol::patience::NET, |bytes, handles| {
