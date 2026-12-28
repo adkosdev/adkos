@@ -214,7 +214,7 @@ system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base before any driver
 serves it, so later drivers fit without redesign (roadmap item 6: `block` with
 its `block_queue`, `input_device`, `audio` with its `audio_stream`, `serial`, `clock`,
-`power_source`, `sensor` and `compute` are defined in `idl/`, `network` with its `network_queue`, `wireless`, and `display` with its `display_frames`; `camera`, `video`, `usb_c`, `biometric` and `midi` only have
+`power_source` and `sensor` are defined in `idl/`, `compute` with its `compute_context`, `network` with its `network_queue`, `wireless`, and `display` with its `display_frames`; `camera`, `video`, `usb_c`, `biometric` and `midi` only have
 their number in `idl/device.adl`). So are the buses that a class driver
 reaches its device through: `usb_device` with its `usb_endpoint`, `i2c`, `spi`
 and `gpio`.
@@ -386,9 +386,9 @@ The system discovers what the machine has at boot and adapts to it:
   interrupts steered to the core that owns the queue, so I/O scales without
   shared locks.
 - **Compute class**: GPUs and accelerators (NPUs, DSPs, crypto engines) are
-  exposed through a generic `ComputeDevice` class: memory buffers, command queues,
-  and fences. Programs submit work without knowing the vendor; vendor drivers
-  serve the class.
+  exposed through a generic `ComputeDevice` class: a context for each program, with its memory, its own
+  space of addresses, command queues and timelines. The class carries the
+  commands of each vendor without reading them; vendor drivers serve it.
 
 - **Priorities**: the scheduler runs threads by priority classes (real time,
   interactive, normal, background, idle) with time slices per class, and the

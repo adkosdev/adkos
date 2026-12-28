@@ -16,6 +16,7 @@ pub mod block;
 pub mod block_queue;
 pub mod clock;
 pub mod compute;
+pub mod compute_context;
 pub mod device;
 pub mod device_firmware;
 pub mod device_health;
