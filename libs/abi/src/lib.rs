@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 33;
+pub const VERSION: u64 = 34;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
@@ -116,10 +116,14 @@ pub mod call {
     /// The value a timeline reached, with [`super::timeline::FAILED`] added
     /// if it failed.
     pub const REACHED: u64 = 37;
+    /// Says that the interrupt of the handle, which a wait gave, was served.
+    /// Until then it is not given again; one that arrived meanwhile is given
+    /// by the next wait, and several as one. `NotFound` if none is being
+    /// served.
+    pub const CONFIRM: u64 = 38;
     /// Makes a wait set, which remembers what its maker waits for, so that
     /// waiting costs by what happened and not by how much is watched
     /// ([`super::wait_set`]). Its handle is never copied or handed on.
-    /// 38 is reserved.
     pub const WAIT_SET: u64 = 39;
     /// Adds to the wait set of the first argument what the
     /// [`super::wait_set::Registration`] at the second asks for, and returns
@@ -147,7 +151,7 @@ pub mod call {
     pub const fn arguments(number: u64) -> usize {
         match number {
             YIELD | VERSION | CLOCK | CHANNEL | SUBMIT | TIMELINE | WAIT_SET => 0,
-            EXIT | CLOSE | UNMAP | SHARE | KILL | PRESSURE | QUEUE | REACHED => 1,
+            EXIT | CLOSE | UNMAP | SHARE | KILL | PRESSURE | QUEUE | REACHED | CONFIRM => 1,
             DESCRIBE | ENTROPY | ALLOCATE | FREE | REGISTER | UNREGISTER => 2,
             WRITE | DUPLICATE | NARROW | PORT_IN | WAIT | SIGNAL => 3,
             _ => 4,
@@ -544,7 +548,8 @@ pub mod wait_set {
     use super::Error;
 
     /// A message, the end of a process, a pressure level or an interrupt
-    /// can be taken, or a timeline reached the point waited for.
+    /// can be taken, or a timeline reached the point waited for. An
+    /// interrupt is not taken again before `CONFIRM`.
     pub const READABLE: u64 = 1;
     /// The end of a channel has room for a message, and its holder may send
     /// one more: what a `SEND` refused with `WouldBlock` waits for.

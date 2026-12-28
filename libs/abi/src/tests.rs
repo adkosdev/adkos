@@ -257,6 +257,7 @@ fn only_the_arguments_a_call_reads_may_be_nonzero() {
     assert_eq!(call::arguments(call::TIMELINE), 0);
     assert_eq!(call::arguments(call::SIGNAL), 3);
     assert_eq!(call::arguments(call::REACHED), 1);
+    assert_eq!(call::arguments(call::CONFIRM), 1);
     assert_eq!(call::arguments(call::WAIT_SET), 0);
     assert_eq!(call::arguments(call::REGISTER), 2);
     assert_eq!(call::arguments(call::UNREGISTER), 2);

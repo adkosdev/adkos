@@ -220,6 +220,7 @@ impl<L: Locks> System<L> {
             call::TIMELINE => self.new_timeline(&mut call),
             call::SIGNAL => self.signal_timeline(&mut call, first, second, third),
             call::REACHED => self.read_timeline(&mut call, first),
+            call::CONFIRM => self.confirm(&mut call, first),
             call::WAIT_SET => self.wait_set(&mut call),
             call::REGISTER => self.register_source(&mut call, first, second),
             call::UNREGISTER => self.unregister_source(&mut call, first, second),

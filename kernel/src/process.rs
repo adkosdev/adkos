@@ -621,6 +621,8 @@ pub struct System<L: Locks> {
     wakes: Vec<u32>,
     wait_sets: Vec<Option<WaitSet>>,
     timelines: Vec<Option<Timeline>>,
+    /// The interrupts given to their driver, which did not confirm them yet.
+    serving: BTreeSet<u32>,
     memories: Vec<Option<Memory>>,
     freed: Vec<u64>,
     programs: &'static [u8],
@@ -697,6 +699,7 @@ impl<L: Locks> System<L> {
             wakes: Vec::new(),
             wait_sets: Vec::new(),
             timelines: Vec::new(),
+            serving: BTreeSet::new(),
             memories: Vec::new(),
             freed: Vec::new(),
             programs: &[],
@@ -862,7 +865,13 @@ impl<L: Locks> System<L> {
         supervision.left = supervision.left.saturating_sub(1);
         let attempt = supervision.attempts.saturating_sub(supervision.left);
         let attempts = supervision.attempts;
+        let kept = &mut self.serving;
         let made = process.handles.with(|handles| {
+            for object in handles.objects() {
+                if let Object::Interrupt { number } = object {
+                    kept.remove(&number);
+                }
+            }
             handles.take_all(|object| {
                 matches!(object, Object::WaitSet { .. } | Object::Timeline { .. })
             })

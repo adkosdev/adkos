@@ -7,7 +7,7 @@
 
 use adkos_user::protocol::patience;
 use adkos_user::{
-    Dma, Error, Patience,
+    Dma, Error, Line, Patience,
     block::{self, Bus, Identity, SERIAL},
     blocked_dma,
     driver::{self, Step},
@@ -45,7 +45,7 @@ struct Disk {
     device: Device,
     queue: Queue,
     buffer: Dma,
-    line: Option<u64>,
+    line: Option<Line>,
     /// The device offered `FEATURE_FLUSH`; without it, it writes through.
     flushes: bool,
     /// A request timed out and the device may still own its buffers, so no
@@ -63,7 +63,7 @@ impl Disk {
                 device.ready();
                 Ok::<_, Error>((features, queue, buffer))
             })?;
-        let line = interrupts.then_some(INTERRUPT);
+        let line = interrupts.then(|| Line::new(INTERRUPT));
         Ok(Self {
             device,
             queue,
@@ -122,7 +122,7 @@ impl Disk {
             if patience.ran_out() {
                 break;
             }
-            pause(self.line, PAUSE);
+            pause(self.line.as_ref(), PAUSE);
         }
         self.stuck = true;
         Err(Error::WouldBlock)

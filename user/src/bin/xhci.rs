@@ -29,7 +29,7 @@ use adkos_hid::{
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
 use adkos_user::{
-    Dma, Error, FOREVER, MAX_MESSAGE, Patience, Registers, Text, blocked_dma, clock,
+    Dma, Error, FOREVER, Line, MAX_MESSAGE, Patience, Registers, Text, blocked_dma, clock,
     driver::{self, Failure, Step},
     input, log, receive, release, sleep, wait_any,
 };
@@ -214,7 +214,7 @@ struct Controller {
     /// The command that ran out of time, until its completion comes.
     late: Option<Wanted>,
     events: Ring,
-    line: Option<u64>,
+    line: Option<Line>,
     devices: Vec<Device>,
     /// The cleared memory of a device given up, for the next one.
     spare: Option<Dma>,
@@ -381,9 +381,9 @@ fn halt_and_reset(registers: &mut Registers, operational: usize) -> Result<(), E
     let command = operational.saturating_add(COMMAND);
     let status = operational.saturating_add(STATUS);
     registers.write(command, 0);
-    wait(None, LIMIT, || registers.read(status) & HALTED != 0)?;
+    wait(LIMIT, || registers.read(status) & HALTED != 0)?;
     registers.write(command, RESET);
-    wait(None, LIMIT, || {
+    wait(LIMIT, || {
         registers.read(command) & RESET == 0 && registers.read(status) & NOT_READY == 0
     })
 }
@@ -419,7 +419,7 @@ impl Controller {
             commands: Ring::new(COMMANDS_AT),
             late: None,
             events: Ring::new(EVENTS_AT),
-            line: interrupts.then_some(INTERRUPT),
+            line: interrupts.then(|| Line::new(INTERRUPT)),
             devices: Vec::new(),
             spare: None,
             retries_end: 0,
@@ -520,7 +520,7 @@ impl Controller {
         self.registers
             .write(self.interrupter_at(0), PENDING | ENABLED);
         self.operational(COMMAND, RUN | INTERRUPTS_ON);
-        wait(None, LIMIT, || self.status() & HALTED == 0)
+        wait(LIMIT, || self.status() & HALTED == 0)
     }
 
     fn doorbell(&mut self, slot: u32, target: u32) {
@@ -565,12 +565,20 @@ impl Controller {
 
     fn idle(&mut self, until: u64) {
         self.acknowledge();
-        let lines = self.line.as_slice();
+        self.wait(&[], until);
+    }
+
+    /// Waits until `until` for an interrupt, if there are any, or for one of
+    /// the `others`.
+    fn wait(&self, others: &[u64], until: u64) {
         #[expect(
             clippy::let_underscore_must_use,
             reason = "a wait that ends early or fails only makes the loop look again sooner"
         )]
-        let _ = wait_any(lines, until);
+        let _ = match &self.line {
+            Some(line) => line.wait(others, until),
+            None => wait_any(others, until).map(drop),
+        };
     }
 
     fn expect(&mut self, wanted: Wanted) -> Result<Trb, Error> {
@@ -669,7 +677,7 @@ impl Controller {
         }
         if state & PORT_ENABLED == 0 || speed_id(state) < SUPER_SPEED || attempt.again {
             self.set_port(at, PORT_RESET | RESET_DONE);
-            wait(None, LIMIT, || self.registers.read(at) & RESET_DONE != 0)?;
+            wait(LIMIT, || self.registers.read(at) & RESET_DONE != 0)?;
             sleep(attempt.recovery_ms);
         }
         let state = self.registers.read(at);
@@ -1411,18 +1419,13 @@ impl Controller {
                 return Ok(());
             }
             self.acknowledge();
-            let lines = [self.line, zone.as_ref().map(|served| served.client)];
-            let lines: Vec<u64> = lines.into_iter().flatten().collect();
+            let client = zone.as_ref().map(|served| served.client);
             let until = if self.line.is_some() {
                 FOREVER
             } else {
                 deadline(PAUSE)
             };
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a wait that ends early or fails only makes the loop look again sooner"
-            )]
-            let _ = wait_any(&lines, until);
+            self.wait(client.as_slice(), until);
         }
     }
 
@@ -1611,7 +1614,7 @@ fn take_ownership(registers: &mut Registers, start: usize) -> Result<(), Error> 
     };
     let header = registers.read(at);
     registers.write(at, header | SYSTEM_OWNED);
-    wait(None, LIMIT, || registers.read(at) & FIRMWARE_OWNED == 0)
+    wait(LIMIT, || registers.read(at) & FIRMWARE_OWNED == 0)
 }
 
 /// Whether a bulk transfer moved every byte, given the bytes it left
@@ -1628,17 +1631,13 @@ const fn halves(value: u64) -> [u32; 2] {
     [value as u32, (value >> 32) as u32]
 }
 
-fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) -> Result<(), Error> {
+fn wait(milliseconds: u64, mut done: impl FnMut() -> bool) -> Result<(), Error> {
     let mut patience = Patience::new(milliseconds);
     while !done() {
         if patience.ran_out() {
             return Err(Error::TimedOut);
         }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a wait that ends early or fails only makes the loop look again sooner"
-        )]
-        let _ = wait_any(line.as_slice(), deadline(1));
+        sleep(1);
     }
     Ok(())
 }

@@ -470,5 +470,6 @@ fn random_system_calls_never_panic_or_leak() {
         assert!(system.memories.iter().all(Option::is_none));
         assert!(system.wait_sets.iter().all(Option::is_none));
         assert!(system.timelines.iter().all(Option::is_none));
+        assert!(system.serving.is_empty());
     });
 }

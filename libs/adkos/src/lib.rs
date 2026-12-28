@@ -14,6 +14,7 @@ mod arch;
 pub mod file;
 pub mod input;
 pub mod lane;
+mod line;
 pub mod protocol;
 pub mod screen;
 pub mod socket;
@@ -39,6 +40,7 @@ pub use adkos_protocols::process::{Cause, Fault as Killed};
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
 pub use arch::{Fault, NAME as ARCH, cycles, fault};
+pub use line::{Line, confirm, pause};
 
 #[macro_export]
 macro_rules! entry {
@@ -480,19 +482,6 @@ pub fn sleep(milliseconds: u64) {
         reason = "waiting on no handle ends only at the deadline"
     )]
     let _ = wait_any(&[], clock().saturating_add(milliseconds));
-}
-
-pub fn pause(line: Option<u64>, milliseconds: u64) {
-    match line {
-        Some(line) => {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a wait that ends early only makes the caller look at its device sooner"
-            )]
-            let _ = wait_any(&[line], clock().saturating_add(milliseconds));
-        }
-        None => yield_now(),
-    }
 }
 
 pub fn port_in(handle: u64, offset: u64) -> Result<u8, Error> {

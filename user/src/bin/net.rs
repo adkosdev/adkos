@@ -18,15 +18,15 @@ use adkos_net::{
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    CHANNEL_DEPTH, Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Patience, SERVICE_MESSAGES, Text, clock,
-    deadline,
+    CHANNEL_DEPTH, Dma, Error, Line, MAX_MAPPINGS, MAX_MESSAGE, Patience, SERVICE_MESSAGES, Text,
+    clock, deadline,
     driver::{self, Step},
     entropy,
     lane::{self, Bell, Lane},
     pause, protocol, receive, release, send,
     transmit::{Outgoing, Transmitter},
     virtio::{DEVICE_WRITES, Device, Queue},
-    wait_any, write, yield_now,
+    write, yield_now,
 };
 use adkos_wire::{Header, Kind, status};
 
@@ -98,7 +98,7 @@ struct Card {
     slots: Dma,
     outgoing: Dma,
     transmitter: Transmitter,
-    line: Option<u64>,
+    line: Option<Line>,
 }
 
 impl Card {
@@ -114,7 +114,7 @@ impl Card {
                 slots,
                 outgoing,
                 transmitter: Transmitter::default(),
-                line: interrupts.then_some(INTERRUPT),
+                line: interrupts.then(|| Line::new(INTERRUPT)),
             },
             mac,
         ))
@@ -161,7 +161,7 @@ impl Card {
             device: &mut self.device,
             queue: &mut self.transmit,
             memory: &mut self.outgoing,
-            line: self.line,
+            line: self.line.as_ref(),
             patience: Patience::new(LIMIT),
         };
         self.transmitter.send(&mut outgoing, frame)
@@ -198,7 +198,7 @@ struct Sending<'c> {
     device: &'c mut Device,
     queue: &'c mut Queue,
     memory: &'c mut Dma,
-    line: Option<u64>,
+    line: Option<&'c Line>,
     patience: Patience,
 }
 
@@ -357,7 +357,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
         settle(&mut clients, &mut net);
         let Some(len) = card.receive(&mut incoming)? else {
             if !served {
-                idle(card.line, now, &clients);
+                idle(card.line.as_ref(), now, &clients);
             }
             continue;
         };
@@ -895,17 +895,15 @@ impl Resolver {
     }
 }
 
-fn idle(line: Option<u64>, now: u64, clients: &[Client]) {
+fn idle(line: Option<&Line>, now: u64, clients: &[Client]) {
     match line {
         Some(line) => {
-            let mut handles = Vec::with_capacity(clients.len().saturating_add(1));
-            handles.push(line);
-            handles.extend(clients.iter().map(|client| client.channel));
+            let channels: Vec<u64> = clients.iter().map(|client| client.channel).collect();
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "a wait that ends early or fails only makes the loop look again sooner"
             )]
-            let _ = wait_any(&handles, now.saturating_add(PAUSE));
+            let _ = line.wait(&channels, now.saturating_add(PAUSE));
         }
         None => yield_now(),
     }

@@ -322,17 +322,23 @@ impl<L: Locks> System<L> {
         };
         let watched = core::mem::take(&mut set.interrupts);
         let mut last = None;
+        let mut came = Vec::new();
         for &(line, registration) in &watched {
-            let came = match last {
-                Some((looked, came)) if looked == line => came,
-                _ => call.user.interrupted(line),
+            let given = match last {
+                Some((looked, given)) if looked == line => given,
+                _ => self.interrupted(call, line),
             };
-            last = Some((line, came));
-            if came {
-                set.note(registration, READABLE);
+            last = Some((line, given));
+            if given {
+                came.push(registration);
             }
         }
-        set.interrupts = watched;
+        if let Some(set) = self.set(id) {
+            for registration in came {
+                set.note(registration, READABLE);
+            }
+            set.interrupts = watched;
+        }
     }
 
     /// The signals that hold for `object` now, as process `owner` sees it
