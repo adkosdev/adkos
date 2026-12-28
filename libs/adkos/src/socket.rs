@@ -31,6 +31,15 @@ pub fn call<'b, T: Wire<'b>>(
     )
 }
 
+/// The answer already on `channel`, decoded as `T`, without waiting for it.
+pub fn take_answer<'b, T: Wire<'b>>(
+    channel: u64,
+    buffer: &'b mut [u8; MAX_MESSAGE],
+    slot: &'b mut u64,
+) -> Result<T, Fault> {
+    protocol::take_answer(channel, (buffer, slot), SINCE, Failure::from_value)
+}
+
 /// Sends `request` on the lane of `channel` and decodes its answer as `T`.
 pub fn call_lane<'b, T: Wire<'b>>(
     lane: (&Lane, u64),

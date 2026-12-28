@@ -38,8 +38,6 @@ use adkos_user::{
     release, rights, say, share, sleep, socket, wait,
 };
 
-use adkos_wire::{Header, Kind};
-
 adkos_user::entry!(main);
 
 const NAME: &str = "adkos.test";
@@ -245,19 +243,19 @@ fn resolves_while(asker: u64, flood: &[u64]) -> bool {
     if !asks_for_new_name(asker, protocol::patience::NET, LOOKUP_MS) {
         return false;
     }
-    let mut answer = [0; MAX_MESSAGE];
     loop {
-        match receive(asker, &mut answer) {
-            Ok((len, _)) => {
-                let header = answer.get(..len).map(Header::decode);
-                return matches!(header, Some(Ok((header, _))) if header.kind == Kind::Response);
-            }
-            Err(Error::WouldBlock) if clock().saturating_sub(start) < FLOODED_MS => {}
-            _ => return false,
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let answer: Result<socket::ResolveResponse, _> =
+            socket::take_answer(asker, &mut buffer, &mut slot);
+        match answer {
+            Ok(_) => return true,
+            Err(socket::Fault::Channel(Error::WouldBlock))
+                if clock().saturating_sub(start) < FLOODED_MS => {}
+            Err(_) => return false,
         }
         for &channel in flood {
             asks_for_new_name(channel, 0, 0);
-            while receive(channel, &mut answer).is_ok() {}
+            while receive(channel, &mut buffer).is_ok() {}
         }
     }
 }
