@@ -4,106 +4,49 @@ Part of [boot](../boot.md). The services that sit on the drivers.
 
 ## File system
 
-`libs/fs` is our own file system (`adkfs` format 5, or 6 when sealed) on 512-byte blocks
-with 48-bit block numbers in 64-bit fields (volumes up to 128 PiB), tested on the host. Block 0 holds the magic, the
-size, the inode count, the journal length, the head of the orphan list and
-the 128-bit key of the directory hash, then come the journal, the
-free-block bitmap and the inode table (and on a sealed volume the tree of
-tags), then the data. An inode takes 128 bytes and maps its
-data with extents, five inline and the rest in chained extent blocks; a chain
-that loops, or a volume that claims more blocks than its disk can read, is
-corrupt. A directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
-indexed by SipHash-2-4 of the name under the volume's key (`files` draws it from `entropy`;
-`Fs::format` uses an all-zero key); a leaf holding a name that could not
-be created (empty, with `/`, white space or control characters, or `.` or
-`..`) is corrupt. The root is inode 0. Listing reads a
-directory's blocks through its extents, once each, so neither the size its
-inode claims nor the links of its trie set the work, and extents that map more
-blocks than that size or the volume holds mark the directory corrupt. A format 4
-volume, whose hash had no key, still mounts and keeps hashing names with
-unkeyed FNV-1a, so it stays readable by both releases; it is never converted
-in place, and only new volumes get a key. Older formats are refused. Writing replaces the whole content, spread over several
-transactions and swapped in atomically, and a file created with its content
-(`set` on a new path) is named in the same transaction that takes the
-content, so a failure or a crash leaves it whole or absent, never empty;
-writing at an offset extends or changes part of a file; `rename` is atomic; removing a directory needs it
-empty, and large removals survive a crash through an orphan list. A cache of
-64 pages of 4 KiB keeps recent blocks: a miss reads the whole page in one disk
-request (`Device::read_blocks`), a failed page read falls back to the one
-block, and writes go through to the disk and update the cached page.
+`libs/fs` is our own file system, `adkfs`, tested on the host. Every volume
+is of format 7 and encrypted, inside the [disk's header](../volume.md);
+[its document](../volume/adkfs.md) fixes the bytes and says what a commit, the
+log and a mount do. In short, on blocks of 4 KiB:
 
-Every create, write and remove is one transaction. Its blocks are kept in
-memory, then written to the journal, which is four descriptor blocks with the
-target block numbers and a CRC-32 over the descriptor and the data, followed
-by the data. A flush puts the journal on stable storage; only then are the
-blocks written in place, and a second flush comes before the descriptor is
-cleared. Between two flushes a disk with a write cache may land writes in any
-order, torn or not at all, and the checksum turns away a journal that did not
-land whole. Mounting replays a journal whose checksum matches and ignores any
-other, so a power loss leaves either the old or the new state, and once the
-first flush returns the new one; a sealed volume also checks the journal
-against its superblock first, and turns away one changed or put back by hand
-(below). Replaying flushes the blocks it wrote before
-it clears the descriptor, and formatting flushes before and after it writes
-the superblock. A transaction holds at most 253 blocks or the journal length,
-whichever is smaller; on a sealed volume that count includes the tree path and
-the superblock. An operation refused before it writes changes nothing on
-disk. After a failed write or flush, the next read or change of the volume
-first recovers it as a mount would: it drops what it holds in memory and
-replays the journal, so the operation that failed (and answered `Device`)
-lands whole or not at all. While the disk refuses writes the volume is read
-only: a commit that reached the journal but not its place is held in memory,
-where reads find it, and every change answers `Device` until one gets the held
-blocks written. While the disk refuses reads, they answer `Device` too, and a
-volume whose journal cannot be replayed, or whose orphans cannot be removed,
-does not mount (see Known debt). A sealed volume recovers only to the
-superblock in force before that commit or the one it wrote: a disk that serves
-an older genuine volume after a failed write is refused as corrupt until the
-next mount, so a write error cannot roll the volume back.
+- Every block has a 32-byte tag under a key of the volume's, in a tree whose
+  root is in the superblock, so a block changed, moved or put back to an older
+  version reads as corrupt. A tag of zeros marks a block never written, so
+  making a volume writes only the blocks it fills.
+- Every operation is whole or absent after a power loss: a file made or
+  replaced with its content (`set`) is never found empty, and `rename` is
+  atomic. A small operation is one entry of the log in the journal, written
+  after its data and before one flush; a larger one is a block commit, which
+  writes its blocks to the journal, flushes, and writes them in place. A
+  mount carries out what the journal holds.
+- A directory is a tree of nodes over leaves of names up to 255 bytes, placed
+  by SipHash-2-4 of the name under the volume's own random key, so nobody
+  chooses names that collide. `files` refuses new names with control
+  characters, or with white space at their start or end.
+- A failed write or flush answers `Device`, and the next use of the volume
+  reads from the disk what is in force: the operation landed whole or not at
+  all. Only what was in force before or what that operation made is taken, so
+  a write error cannot roll the volume back. While the disk refuses writes, files are still read and every change
+  answers `Device`; while it refuses reads, they answer `Device` too, and a
+  volume whose journal cannot be written in place does not mount
+  ([Known debt](../debt.md#known-debt)).
+- A damaged file or directory is its own loss: a mount counts what it had to
+  leave out, `files` says how many (`lost=`), a listing shows a damaged entry
+  as an empty file, which can only be removed, and the rest of the volume
+  works.
 
-A sealed volume (format 6, `Fs::format_sealed` and `Fs::mount_sealed`, in
-`libs/fs/src/seal.rs`) also authenticates every block from the bitmap on with
-a secret 256-bit key. A tree follows the inode table: each leaf holds 16-byte
-tags of 32 blocks, BLAKE2b over a key prefix, the block number and the content, each
-node above holds the tags of 32 nodes below, and the superblock holds the tag
-of the top node, a generation, a boot epoch, a digest of the transaction that
-wrote it and a tag of its own. A block that is changed, moved or put back to
-an older version no longer matches its tag and reads as corrupt; a tag of
-zeros marks a block never written, which reads as zeros, so formatting writes
-only the blocks it fills. Every commit adds the changed tree path and the new
-superblock to its transaction, so the tree changes with the blocks under the
-same journal and flushes, and a transaction holds fewer data blocks. Mounting
-replays a journal only when its superblock is genuine, its digest matches the
-other blocks and it follows the superblock in force (or is the one in force,
-when its own blocks had already landed), so an older journal put back is
-ignored while block 0 is intact; its blocks must also come in order, each
-once, as a commit writes them, and the key of the directory hash is taken from
-the superblock replay installs. When block 0 itself fails its tag but keeps
-its magic and the geometry of the journaled superblock, any genuine journal is
-replayed, older ones included; damage to those fields stops the mount before
-replay writes anything. This adds nothing to what the disk already allows:
-an older journal holds a genuine superblock and every block of its commit,
-so whoever keeps one can copy them home by hand, with block 0 intact and no
-replay at all, and the volume mounts at that commit with its epoch. Nothing
-on the disk outside block 0 records the generation, so no check of the disk
-can tell such a state from the commit itself; only the boot counter bounds
-it, as for a whole older copy ([Known debt](../debt.md#known-debt)), and
-`recovered` says that a journal was replayed, not that the volume is fresh.
-Replay writes its blocks while the volume mounts, before `files` compares
-its epoch with the boot counter, so a volume the counter then refuses is
-left at the replayed commit; it was already out of step, and `files` serves
-nothing from it.
-A sealed volume needs a journal of at least twice the room its metadata and
-tree paths take, so it cannot be formatted on a few hundred blocks. A whole
-volume put back to an older state still mounts here: the boot epoch is there
-for the TPM counter of `files` and `users` (below) to catch it. A block read
-once is checked once: the page cache marks it until a write replaces it.
-The page cache, 64 lines of eight blocks (256 KiB), is allocated whole
-when the volume mounts, so reads allocate nothing and the cache holds the
-same memory from the first read on.
-Volumes of format 4 and 5 mount unauthenticated with `Fs::mount`, and
-`Fs::mount_sealed` refuses them before writing anything, so an unsealed
-volume cannot stand in for a sealed one.
+A whole volume put back to an older state still mounts: the superblock keeps
+the boot counter's epoch and the lowest generation of the header that `files`
+takes with it, both checked before anything is served
+([users](encrypted-users.md#encrypted-users-and-the-tpm)). The journal is
+carried out while the volume mounts, before that check, so a volume the counter
+then refuses is left at its last commit; `files` serves nothing from it. A disk
+that holds an older format is refused, and has to be set up again.
+
+`files` keeps up to 1 MiB of tree nodes already checked, and every read of
+data goes to the disk and is checked again. Files have no dates while no
+service gives the time, and freed blocks are not discarded on the disk while
+the `block` protocol cannot ask for it ([Known debt](../debt.md#known-debt)).
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. On a disk with a GPT that holds exactly one data partition, overlapping
@@ -134,7 +77,7 @@ code of the file system error, which the shell prints by name; a request that
 does not decode answers with a common status code, and `files` goes on
 serving.
 
-The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both
+The boot scenarios attach a 10 MiB scratch disk next to the boot disk: both
 block drivers must report and, once the scenario types the disk password,
 `files` must mount the encrypted volume on it.
 
@@ -174,10 +117,13 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   dropped. Sending looks up the next hop (the address itself inside the
   subnet, otherwise the router) in a small neighbor cache learned from ARP and
   incoming packets, and sends an ARP request first when it is missing.
-- **TCP.** Listening ports queue up to four connections not yet accepted;
-  each owner accepts or opens only as many connections, and binds or listens
-  on only as many ports, as its grant allows. A grant is set by whoever lends the channel with `OPEN`,
-  taken out of the lender's own and returned when the channel closes. An outgoing connection takes a random port from 49152 up, sends SYN
+- **TCP.** Listening ports queue up to four connections not yet accepted,
+  which are reset when the program that listens ends, so that the next one on
+  the port gets neither them nor what they carry; each owner accepts or opens
+  only as many connections, and binds or listens on only as many ports, as its
+  grant allows. A grant is set by whoever lends the channel with `OPEN`, taken
+  out of the lender's own and returned when the channel closes.
+  An outgoing connection takes a random port from 49152 up, sends SYN
   (again after one second, up to eight times), and is established by a
   SYN-ACK that acknowledges it; a reset that does so refuses it. Each has a
   16 KiB receive buffer (the advertised window) and a 16 KiB send buffer on

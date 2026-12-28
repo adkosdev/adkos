@@ -1,6 +1,6 @@
 //! What format 7 keeps on the disk, as [its document] fixes it: where each
 //! block of the volume's own is, and the superblock, inodes, extents and
-//! directories as bytes. Nothing uses it yet: every volume is still format 6.
+//! directories as bytes. Every volume is of this format.
 //!
 //! Decoding refuses what this release does not understand. A superblock or an
 //! inode is encoded over the bytes that were there, so what a newer release
@@ -19,9 +19,12 @@ use super::field;
 pub mod crypt;
 pub mod directory;
 pub mod extents;
+pub mod files;
 pub mod groups;
 pub mod inode;
 pub mod journal;
+pub mod log;
+pub mod memory;
 pub mod superblock;
 pub mod volume;
 

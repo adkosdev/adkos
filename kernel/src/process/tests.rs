@@ -6,9 +6,14 @@ use std::vec;
 use std::vec::Vec;
 
 use adkos_bytes::le;
+use adkos_protocols::process::{Fault, MAX_FAULT};
 
 use super::*;
-use adkos_abi::process::{Launch, MAX_LAUNCH, Start};
+use adkos_abi::{
+    MAX_OPTIONS,
+    process::{Launch, Start},
+    rights,
+};
 use handles::Table;
 mod launch_limits;
 
@@ -37,6 +42,8 @@ struct User {
     released: Vec<(u64, u64)>,
     freed_heap: Vec<(u64, u64)>,
     held: u64,
+    /// The last address the device of the last DMA mapping reaches.
+    last: u64,
     frames: Vec<(u64, u64, Vec<u8>)>,
     stuck_clock: bool,
     /// Page tables that a mapping which fails partway leaves behind.
@@ -128,11 +135,14 @@ impl UserAccess for User {
         Some(place.unwrap_or(0x9000_0000))
     }
 
-    fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
+    fn map_memory(&mut self, pages: u64, last: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
+        self.last = last;
+        let bytes = pages << 12;
         let mapped = match pages {
+            _ if bytes.saturating_mul(2) > last.saturating_add(1) => Err(false),
             3 => Err(true),
             4 => Err(false),
-            _ => Ok((0x7000_0000, pages << 12)),
+            _ => Ok((0x7000_0000, bytes)),
         };
         if mapped == Err(false) {
             self.tables = self.tables.saturating_add(self.stray);
@@ -347,8 +357,12 @@ fn submit(
     }
 }
 
+/// Submits a call that returns; of what `RECEIVE` returns, only the length.
 fn call(system: &mut System, user: &mut User, id: u32, number: u64, arguments: [u64; 4]) -> u64 {
     match submit(system, user, id, number, arguments) {
+        Outcome::Return(value) if number == call::RECEIVE && Error::decode(value).is_ok() => {
+            value & !rights::PROTOCOL
+        }
         Outcome::Return(value) => value,
         outcome => panic!("unexpected {outcome:?}"),
     }
@@ -809,6 +823,162 @@ fn connected() -> (System, User) {
     assert_eq!(system.grant(A, a, both), Some(1));
     assert_eq!(system.grant(B, b, both), Some(0));
     (system, user)
+}
+
+#[test]
+fn each_message_brings_the_protocol_rights_its_handle_had() {
+    const APPEND: u64 = 1 << 32;
+    const RENAME: u64 = 1 << 63;
+    let (mut system, mut user) = connected();
+    user.memory.insert(0x2000, b"note".to_vec());
+    let both = rights::READ | rights::WRITE;
+    let wide = both | APPEND | RENAME;
+    let steps = [rights::PROTOCOL | both, wide, both | APPEND, both];
+    for rights in steps {
+        let narrow = [1, rights, FOREVER, 0];
+        assert_eq!(call(&mut system, &mut user, A, call::NARROW, narrow), 0);
+        let sent = [1, 0x2000, 4, NO_HANDLE];
+        assert_eq!(call(&mut system, &mut user, A, call::SEND, sent), 4);
+        let wider = [1, rights | rights::TRANSFER | APPEND << 1, FOREVER, 0];
+        assert_eq!(
+            call(&mut system, &mut user, A, call::NARROW, wider),
+            Error::AccessDenied.code()
+        );
+    }
+    let regain = [1, wide, FOREVER, 0];
+    assert_eq!(
+        call(&mut system, &mut user, A, call::NARROW, regain),
+        Error::AccessDenied.code()
+    );
+    for rights in steps {
+        let received = [0, 0x5000, 64, 0x6000];
+        let result = submit(&mut system, &mut user, B, call::RECEIVE, received);
+        assert_eq!(result, Outcome::Return(rights & rights::PROTOCOL | 4));
+    }
+}
+
+#[test]
+fn a_narrowed_handle_keeps_its_rights_when_it_moves_and_never_outlives_its_end() {
+    const APPEND: u64 = 1 << 32;
+    let (mut system, mut user) = connected();
+    let pair = call(&mut system, &mut user, A, call::CHANNEL, [0; 4]);
+    let (near, far) = (pair & 0xffff_ffff, pair >> 32);
+    user.memory.insert(0x2000, b"note".to_vec());
+    let rights = rights::WRITE | rights::TRANSFER | APPEND;
+    for (expires, until) in [(100, 100), (FOREVER, 100)] {
+        let narrow = [near, rights, expires, 0];
+        assert_eq!(call(&mut system, &mut user, A, call::NARROW, narrow), 0);
+        let entry = system.processes[A]
+            .handles
+            .with(|handles| handles.entry(near));
+        assert_eq!(
+            entry.map(|(_, rights, end)| (rights.0, end)),
+            Some((rights, until))
+        );
+    }
+    let sent = [1, 0x2000, 4, near];
+    assert_eq!(call(&mut system, &mut user, A, call::SEND, sent), 4);
+    let received = [0, 0x5000, 64, 0x6000];
+    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, received), 4);
+    let [moved] = words(&user, 0x6000);
+    let sent = [moved, 0x2000, 4, NO_HANDLE];
+    assert_eq!(call(&mut system, &mut user, B, call::SEND, sent), 4);
+    let received = [far, 0x5000, 64, 0x6000];
+    let result = submit(&mut system, &mut user, A, call::RECEIVE, received);
+    assert_eq!(result, Outcome::Return(APPEND | 4));
+    user.now = 100;
+    assert_eq!(
+        call(&mut system, &mut user, B, call::SEND, sent),
+        Error::BadHandle.code()
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::RECEIVE, received),
+        Error::PeerClosed.code()
+    );
+}
+
+#[test]
+fn a_narrowed_handle_launches_with_its_rights_and_end_or_stays_with_its_owner() {
+    let (mut system, mut user, launcher) = launcher();
+    let [end, _] = system.channel();
+    let first = system.grant(A, end, Rights::ALL).unwrap();
+    call(&mut system, &mut user, A, call::CLOSE, [first, 0, 0, 0]);
+    let [end, _] = system.channel();
+    let given = system.grant(A, end, Rights::ALL).unwrap();
+    assert_ne!(given, first);
+    let narrow = [given, rights::TRANSFER | 1 << 40, 500, 0];
+    assert_eq!(call(&mut system, &mut user, A, call::NARROW, narrow), 0);
+    let entry = |system: &System, id, handle| {
+        let handles = &system.processes[id].handles;
+        handles.with(|handles| handles.entry(handle))
+    };
+    let narrowed = Some((end, Rights(narrow[1]), 500));
+    assert_eq!(entry(&system, A, given), narrowed);
+    let options = Launch {
+        handles: (0x2800, 1),
+        arguments: (0x2600, 1),
+        ..Launch::default()
+    };
+    user.memory.insert(0x2400, options.encode().to_vec());
+    user.memory.insert(0x2600, b"3".to_vec());
+    store(&mut user, 0x2800, &[given]);
+    for refuse in [true, false] {
+        user.refuse = refuse;
+        let spawn = [launcher, 0x2000, 5, 0x2400];
+        let started = call(&mut system, &mut user, A, call::SPAWN, spawn);
+        assert_eq!(Error::decode(started).is_err(), refuse);
+        let (owner, handle) = if refuse {
+            (A, given)
+        } else {
+            (FIRST_LAUNCHED, 0)
+        };
+        assert_eq!(entry(&system, owner, handle), narrowed);
+    }
+    let received = [1, 0x5000, 4096, 0x6000];
+    let arguments = submit(
+        &mut system,
+        &mut user,
+        FIRST_LAUNCHED,
+        call::RECEIVE,
+        received,
+    );
+    assert!(matches!(arguments, Outcome::Return(result)
+        if result & rights::PROTOCOL == rights::PROTOCOL && Error::decode(result).is_ok()));
+}
+
+#[test]
+fn a_channel_end_is_never_copied_whatever_its_rights() {
+    let (mut system, mut user) = system();
+    let [end, _] = system.channel();
+    let handle = system.grant(A, end, Rights::ALL).unwrap();
+    let copy = [handle, rights::WRITE, FOREVER, 0];
+    assert_eq!(
+        call(&mut system, &mut user, A, call::DUPLICATE, copy),
+        Error::AccessDenied.code()
+    );
+}
+
+#[test]
+fn any_handle_narrows_without_a_right_and_kernel_objects_bring_no_protocol_rights() {
+    let (mut system, mut user) = system();
+    let own = [NO_HANDLE, 0, 0, 0];
+    let level = call(&mut system, &mut user, A, call::PRESSURE, own);
+    let wide = Rights::ALL.with(Rights::PROTOCOL);
+    let object = system.processes[A]
+        .handles
+        .with(|handles| handles.get(level))
+        .unwrap()
+        .0;
+    let handle = system.grant(A, object, wide).unwrap();
+    let received = [handle, 0x5000, 64, 0x6000];
+    let result = submit(&mut system, &mut user, A, call::RECEIVE, received);
+    assert_eq!(result, Outcome::Return(8));
+    for _ in 0..2 {
+        let none = [handle, 0, FOREVER, 0];
+        assert_eq!(call(&mut system, &mut user, A, call::NARROW, none), 0);
+    }
+    let closed = call(&mut system, &mut user, A, call::CLOSE, [handle, 0, 0, 0]);
+    assert_eq!(closed, 0);
 }
 
 #[test]
@@ -2105,7 +2275,7 @@ fn outcome(system: &mut System, user: &mut User, process: u64) -> Vec<u8> {
         user,
         A,
         call::RECEIVE,
-        [process, 0x3000, 64, 0x3100],
+        [process, 0x3000, MAX_MESSAGE as u64, 0x3100],
     );
     let bytes = user.memory[&0x3000].clone();
     assert_eq!(len, bytes.len() as u64);
@@ -2117,12 +2287,32 @@ fn event(bytes: &[u8]) -> Event<'_> {
     Event::decode(&header, body, &[], adkos_protocols::process::SINCE).unwrap()
 }
 
-fn killed(code: u64, fault: &str) -> Event<'_> {
-    Event::Killed(
-        KilledEvent::default()
-            .with_code(code)
-            .with_fault(adkos_wire::Text(fault)),
-    )
+fn killed(fault: Fault<'_>) -> Event<'_> {
+    Event::Killed(KilledEvent::default().with_fault(fault))
+}
+
+/// A run of a program of two pages at `0x40_0000` that touched 0x4242.
+fn faulted(fault: &'static str, at: Option<u64>) -> crate::UserRun {
+    crate::UserRun {
+        code: 0x40_0000,
+        size: 0x2000,
+        outcome: Some(crate::UserOutcome::Killed(crate::Killed {
+            cause: crate::Cause::Memory,
+            fault,
+            code: 5,
+            at,
+            address: Some(0x4242),
+        })),
+        ..crate::UserRun::default()
+    }
+}
+
+fn told(name: &str) -> Fault<'_> {
+    Fault::default()
+        .with_cause(crate::Cause::Memory)
+        .with_name(adkos_wire::Text(name))
+        .with_code(5)
+        .with_address(Some(0x4242))
 }
 
 fn split(launched: u64) -> (u64, u64) {
@@ -2238,35 +2428,66 @@ fn allowed_programs_are_launched_and_their_end_is_reported() {
     call(&mut system, &mut user, A, call::CLOSE, [parent, 0, 0, 0]);
     let (again, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
     assert_eq!(user.started[1].0, 100);
-    let run = crate::UserRun {
-        outcome: Some(crate::UserOutcome::Killed {
-            fault: "page-fault",
-            code: 5,
-            address: None,
-        }),
-        ..crate::UserRun::default()
-    };
-    system.finish(100, run);
+    system.finish(100, faulted("page-fault", Some(0x40_0010)));
     assert_eq!(
         event(&outcome(&mut system, &mut user, again)),
-        killed(5, "page-fault")
+        killed(told("page-fault").with_at(Some(0x10)))
+    );
+}
+
+/// The place of a fault is counted from the start of the program, and one
+/// outside the program has none.
+#[test]
+fn a_fault_is_told_from_the_start_of_the_program() {
+    for (at, from_start) in [
+        (Some(0x40_0000), Some(0)),
+        (Some(0x40_1fff), Some(0x1fff)),
+        (Some(0x40_2000), None),
+        (Some(0x3f_ffff), None),
+        (Some(u64::MAX), None),
+        (None, None),
+    ] {
+        let (mut system, mut user, launcher) = launcher();
+        let (process, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+        system.finish(user.started[0].0, faulted("page-fault", at));
+        assert_eq!(
+            event(&outcome(&mut system, &mut user, process)),
+            killed(told("page-fault").with_at(from_start))
+        );
+    }
+}
+
+#[test]
+fn a_program_that_never_ran_is_told_apart() {
+    let (mut system, mut user, launcher) = launcher();
+    let (process, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+    system.finish(user.started[0].0, crate::UserRun::default());
+    let fault = Fault::default()
+        .with_cause(crate::Cause::NotStarted)
+        .with_name(adkos_wire::Text("not-started"));
+    assert_eq!(
+        event(&outcome(&mut system, &mut user, process)),
+        killed(fault)
     );
 }
 
 #[test]
 fn a_fault_name_too_long_for_the_protocol_is_reported_empty() {
-    let (mut system, mut user, launcher) = launcher();
-    let (long, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
-    let run = crate::UserRun {
-        outcome: Some(crate::UserOutcome::Killed {
-            fault: "a fault name longer than the protocol allows",
-            code: 5,
-            address: None,
-        }),
-        ..crate::UserRun::default()
-    };
-    system.finish(user.started[0].0, run);
-    assert_eq!(event(&outcome(&mut system, &mut user, long)), killed(5, ""));
+    const LONGEST: &str = "a-name-of-exactly-32-bytes-long.";
+    assert_eq!(LONGEST.len(), MAX_FAULT);
+    for (name, told_name) in [
+        (LONGEST, LONGEST),
+        ("a-name-of-exactly-33-bytes-long..", ""),
+        ("a fault name much longer than what the protocol allows", ""),
+    ] {
+        let (mut system, mut user, launcher) = launcher();
+        let (long, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+        system.finish(user.started[0].0, faulted(name, None));
+        assert_eq!(
+            event(&outcome(&mut system, &mut user, long)),
+            killed(told(told_name))
+        );
+    }
 }
 
 #[test]
@@ -2320,7 +2541,10 @@ fn a_parent_kills_its_child_through_the_process_handle() {
 fn launched_programs_receive_the_handles_they_are_given() {
     let (mut system, mut user, launcher) = launcher();
     let [end, other] = system.channel();
-    let movable = Rights::READ.with(Rights::WRITE).with(Rights::TRANSFER);
+    let movable = Rights::READ
+        .with(Rights::WRITE)
+        .with(Rights::TRANSFER)
+        .with(Rights::PROTOCOL);
     let given = system.grant(A, end, movable).unwrap();
     let fixed = system.grant(A, other, Rights::READ).unwrap();
     let send = |system: &mut System, user: &mut User, handles: &[u64]| {
@@ -2714,19 +2938,15 @@ fn expiring() -> (System, User) {
 #[test]
 fn expired_handles_are_revoked_and_release_their_objects() {
     let (mut system, mut user) = expiring();
-    let lent = call(&mut system, &mut user, A, call::DUPLICATE, [1, 1, 100, 0]);
-    assert_eq!(lent, 2);
-    assert_eq!(
-        call(&mut system, &mut user, A, call::CLOSE, [1, 0, 0, 0]),
-        0
-    );
+    let brief = [1, rights::WRITE, 100, 0];
+    assert_eq!(call(&mut system, &mut user, A, call::NARROW, brief), 0);
     assert_eq!(
         call(
             &mut system,
             &mut user,
             A,
             call::SEND,
-            [2, 0x2000, 1, NO_HANDLE]
+            [1, 0x2000, 1, NO_HANDLE]
         ),
         1
     );
@@ -2737,7 +2957,7 @@ fn expired_handles_are_revoked_and_release_their_objects() {
             &mut user,
             A,
             call::SEND,
-            [2, 0x2000, 1, NO_HANDLE]
+            [1, 0x2000, 1, NO_HANDLE]
         ),
         Error::BadHandle.code()
     );
@@ -2756,7 +2976,7 @@ fn expired_handles_are_revoked_and_release_their_objects() {
         user.audit,
         [
             "process 7 handles expired: 1",
-            "process 7 used bad handle 2 to send"
+            "process 7 used bad handle 1 to send"
         ]
     );
 }
@@ -2844,9 +3064,10 @@ fn handles_expire_while_queued_in_a_message() {
 #[test]
 fn a_waiter_wakes_when_its_handle_expires() {
     let (mut system, mut user) = expiring();
-    let lent = call(&mut system, &mut user, A, call::DUPLICATE, [1, 2, 100, 0]);
+    let brief = [1, rights::READ, 100, 0];
+    assert_eq!(call(&mut system, &mut user, A, call::NARROW, brief), 0);
     assert_eq!(
-        wait(&mut system, &mut user, A, &[lent], FOREVER),
+        wait(&mut system, &mut user, A, &[1], FOREVER),
         Outcome::Block(FOREVER)
     );
     user.now = 10;
@@ -2856,7 +3077,7 @@ fn a_waiter_wakes_when_its_handle_expires() {
     );
     assert_eq!(system.wakes(), [A]);
     assert_eq!(
-        wait(&mut system, &mut user, A, &[lent], FOREVER),
+        wait(&mut system, &mut user, A, &[1], FOREVER),
         Outcome::Return(Error::BadHandle.code())
     );
     assert_eq!(
@@ -3017,11 +3238,11 @@ fn launch_options_carry_their_size_and_zero_anything_newer() {
         )
     };
     assert_eq!(spawn_sized(Launch::SIZE + 8, 1), Error::BadCall.code());
-    assert_eq!(spawn_sized(MAX_LAUNCH + 8, 0), Error::BadCall.code());
+    assert_eq!(spawn_sized(MAX_OPTIONS + 8, 0), Error::BadCall.code());
     assert_eq!(spawn_sized(0, 0), Error::BadCall.code());
     assert_ne!(Error::decode(spawn_sized(8, 0)), Err(Error::BadCall));
     assert_ne!(
-        Error::decode(spawn_sized(MAX_LAUNCH, 0)),
+        Error::decode(spawn_sized(MAX_OPTIONS, 0)),
         Err(Error::BadCall)
     );
     user.unreadable_from = Some(0x2400 + Launch::SIZE as u64);
@@ -3364,6 +3585,7 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
                     bytes: Vec::new(),
                     handle: Some((object(end), Rights::ALL, FOREVER)),
                     sender: Some((2, serial)),
+                    rights: Rights::NONE,
                 },
             );
             system.processes.get_mut(2).unwrap().messages -= 1;
@@ -4635,11 +4857,17 @@ fn a_map_that_names_a_kind_refuses_every_other_kind() {
         map::MEMORY,
         map::LENT,
         6,
+        map::DMA_WITHIN,
         u64::MAX,
     ];
     for (handle, own) in handles {
-        let lent = |kind| own == map::MEMORY && kind == map::LENT;
-        for kind in kinds.into_iter().filter(|&kind| kind != own && !lent(kind)) {
+        let also = |kind| {
+            matches!(
+                (own, kind),
+                (map::MEMORY, map::LENT) | (map::DMA, map::DMA_WITHIN)
+            )
+        };
+        for kind in kinds.into_iter().filter(|&kind| kind != own && !also(kind)) {
             assert_eq!(
                 call(
                     &mut system,

@@ -31,6 +31,8 @@ pub struct Keys {
     pub superblock: Secret<[u8; KEY]>,
     /// Joins the blocks of a transaction to its superblock.
     pub digest: Secret<[u8; KEY]>,
+    /// Tags the logical commits.
+    pub log: Secret<[u8; KEY]>,
 }
 
 impl Keys {
@@ -70,6 +72,14 @@ impl Keys {
         let mut digest = NO_TAG;
         blake2b_keyed(&mut digest, self.digest.expose(), &parts);
         digest
+    }
+
+    /// The tag of the log block `raw`, whose own tag is zeros there. `before`
+    /// is the tag of the log block before it, or the superblock's own.
+    pub(super) fn log_tag(&self, before: &Tag, raw: &Block) -> Tag {
+        let mut tag = NO_TAG;
+        blake2b_keyed(&mut tag, self.log.expose(), &[before, raw]);
+        tag
     }
 }
 

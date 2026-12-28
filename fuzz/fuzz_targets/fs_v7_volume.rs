@@ -29,6 +29,8 @@ enum Step {
     Free(u8),
     Commit,
     Abort,
+    Grow,
+    Discard(u8),
     Remount,
     /// Changes a byte of the disk.
     Damage {
@@ -52,7 +54,7 @@ struct Forged {
 
 impl Step {
     fn read(input: &mut Unstructured<'_>) -> Result<Self> {
-        Ok(match input.arbitrary::<u8>()? % 10 {
+        Ok(match input.arbitrary::<u8>()? % 12 {
             0 => Self::Put(input.arbitrary()?, input.arbitrary()?),
             1 => Self::Write(input.arbitrary()?, input.arbitrary()?),
             2 => Self::Free(input.arbitrary()?),
@@ -64,6 +66,8 @@ impl Step {
                 at: input.arbitrary()?,
                 by: input.arbitrary()?,
             },
+            10 => Self::Grow,
+            11 => Self::Discard(input.arbitrary()?),
             _ => Self::Forge(Forged {
                 superblock: input.arbitrary()?,
                 generation: input.arbitrary()?,
@@ -97,6 +101,13 @@ impl Device for &mut Disk {
     fn flush(&mut self) -> bool {
         true
     }
+
+    fn discard(&mut self, first: u64, len: u64) {
+        for number in first..first + len {
+            assert!(number < BLOCKS);
+            self.0.remove(&number);
+        }
+    }
 }
 
 fn data() -> Xts {
@@ -109,6 +120,7 @@ fn keys() -> Keys {
         tag: Secret::new([1; 32]),
         superblock: Secret::new([2; 32]),
         digest: Secret::new([3; 32]),
+        log: Secret::new([4; 32]),
     }
 }
 
@@ -182,7 +194,7 @@ fn place(at: u8) -> usize {
     usize::from(at) % PLACES.len()
 }
 
-fn change(volume: &mut Volume<&mut Disk>, model: &mut Model, step: &Step) {
+fn change(volume: &mut Volume<&mut Disk>, model: &mut Model, step: &Step, is_forged: bool) {
     match *step {
         Step::Put(at, byte) => {
             if volume.put(PLACES[place(at)], &[byte; BLOCK]).is_ok() {
@@ -204,6 +216,15 @@ fn change(volume: &mut Volume<&mut Disk>, model: &mut Model, step: &Step) {
                 model.committed = model.changed;
             }
             model.changed = model.committed;
+        }
+        Step::Grow => {
+            change(volume, model, &Step::Commit, is_forged);
+            let _grown = volume.grow();
+        }
+        Step::Discard(at) => {
+            if volume.discard(PLACES[place(at)], 1).is_ok() {
+                assert!(is_forged || model.changed[place(at)] == 0);
+            }
         }
         _ => {
             volume.abort();
@@ -232,8 +253,17 @@ fuzz_target!(|data: &[u8]| {
         steps.push(step);
     }
     let mut disk = Disk::default();
+    let smaller = Identity {
+        available: GROUP,
+        ..IDENTITY
+    };
+    let identity = if data.len().is_multiple_of(2) {
+        smaller
+    } else {
+        IDENTITY
+    };
     drop(
-        Volume::create(&mut disk, keys(), IDENTITY, &NEW)
+        Volume::create(&mut disk, keys(), identity, &NEW)
             .ok()
             .unwrap(),
     );
@@ -252,7 +282,7 @@ fuzz_target!(|data: &[u8]| {
                 outside = Some(step);
                 break;
             }
-            change(&mut volume, &mut model, step);
+            change(&mut volume, &mut model, step, is_forged);
         }
         check(&mut volume, &model, is_forged);
         drop(volume);

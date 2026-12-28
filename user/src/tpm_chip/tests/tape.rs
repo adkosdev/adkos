@@ -46,6 +46,8 @@ pub(super) enum Break {
     Forged,
     /// Nothing follows the handle of what the command loaded.
     Cut,
+    /// The session starts with an empty nonce of the TPM.
+    NoNonce,
     /// The first byte of what `ActivateCredential` gives back is another one.
     OtherCredential,
 }
@@ -62,6 +64,11 @@ impl Break {
             Self::Cut => {
                 answer.truncate(CUT.into());
                 answer[2..6].copy_from_slice(&[0, 0, 0, CUT]);
+            }
+            Self::NoNonce => {
+                answer.truncate(CUT.into());
+                answer.extend([0, 0]);
+                answer[5] = CUT + 2;
             }
             Self::OtherCredential => answer[CREDENTIAL] ^= 1,
         }
@@ -211,7 +218,7 @@ fn closed(command: &[u8]) -> Option<u32> {
     }
     let area = match code(command) {
         0x149 => 26,
-        EVICT | 0x122 | 0x134 | 0x137 | 0x147 | 0x14e | 0x151 => 22,
+        EVICT | 0x122 | 0x134 | 0x135 | 0x137 | 0x147 | 0x14e | 0x151 => 22,
         _ => 18,
     };
     let session = &command[area..];

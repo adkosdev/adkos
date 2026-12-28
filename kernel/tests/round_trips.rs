@@ -12,6 +12,7 @@ use std::ops::Range;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use adkos_abi::process::Launch;
+use adkos_abi::rights;
 use adkos_kernel::lock::{Lock, Locks};
 use adkos_kernel::process::{
     CONFIG_BYTES, CallQueue, Error, GrantedPort, Image, NO_HANDLE, Object, Outcome, Pci, Quota,
@@ -252,7 +253,7 @@ impl UserAccess for Memory {
         0
     }
     fn port_out(&mut self, _: GrantedPort, _: u32) {}
-    fn map_memory(&mut self, _: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
+    fn map_memory(&mut self, _: u64, _: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
         Err(false)
     }
     fn map_heap(&mut self, _: u64, _: Option<u64>) -> Option<u64> {
@@ -320,7 +321,7 @@ fn deliver(system: &mut System<Host>, memory: &mut Memory, (from, to): (u32, u32
     for _ in 0..count {
         assert_eq!(
             memory.call(system, to, call::RECEIVE, [0, BODY, LEN, RECEIVED]),
-            LEN
+            rights::PROTOCOL | LEN
         );
     }
 }

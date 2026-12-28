@@ -151,6 +151,14 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "keeps_late_dma_out_of_new_memory_behind_an_amd_iommu",
+        keeps_late_dma_out_of_new_memory_behind_an_amd_iommu,
+    ),
+    (
+        "keeps_late_dma_out_of_new_memory_behind_an_iommu",
+        keeps_late_dma_out_of_new_memory_behind_an_iommu,
+    ),
+    (
         "keeps_late_dma_out_of_new_memory_without_an_iommu",
         keeps_late_dma_out_of_new_memory_without_an_iommu,
     ),
@@ -480,11 +488,14 @@ const LOCKOUT_FROZEN: Duration = Duration::from_millis(1200);
 const LOCKOUT_RUNNING: Duration = Duration::from_millis(300);
 /// Rounds of [`gives_back_what_every_lifecycle_takes`] before it notes what
 /// is held: the shell's heap and the file system's largest transaction reach
-/// their size within them.
+/// their size within them, but for one arena that the heap of `files` may take
+/// later.
 const LIFECYCLE_WARM_ROUNDS: u32 = 16;
 /// Rounds it counts after that: more than the 64 mappings a process may hold
-/// at once, so a mapping `files` kept would also run out.
-const LIFECYCLE_ROUNDS: u32 = 72;
+/// at once, so a mapping `files` kept would also run out, and enough that the
+/// KiB a round [`gave_back`] lets go exceeds that arena, of 25 pages, and its
+/// page table.
+const LIFECYCLE_ROUNDS: u32 = 144;
 /// The time each round adds to the session.
 const LIFECYCLE_ROUND_TIME: Duration = Duration::from_secs(3);
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
@@ -1020,7 +1031,7 @@ fn refuses_dma_to_virtio_that_bypasses_the_iommu(esp: &Path) -> Result {
     if !started.contains(" isolated=1 ") {
         return Err(format!("virtio around the IOMMU counted as isolated: {started:?}").into());
     }
-    session.sees("nvme ok sectors=6144")?;
+    session.sees("nvme ok sectors=20480")?;
     session.reject("panic")
 }
 
@@ -1049,10 +1060,10 @@ fn drives_modern_virtio_behind_an_iommu(esp: &Path) -> Result {
     if !started.contains(" isolated=3 ") {
         return Err(format!("virtio not isolated: {started:?}").into());
     }
-    session.sees("block ok sectors=6144 first=adkos-crypt5 serial=dkos")?;
+    session.sees("block ok sectors=20480 first=adkos-crypt5 serial=dkos")?;
     opens_the_scratch_disk(&mut session)?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with(" recovered=no blocks=2048 formatted=no") {
+    if !mounted.ends_with(" lost=0 blocks=2048 formatted=no") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     session.reject("dma refused")?;
@@ -1350,8 +1361,8 @@ fn isolates_on_meltdown(speculation: &str, meltdown: bool) -> Result {
     Ok(())
 }
 
-/// How often the machine is stopped to look at its entry stack, and how many
-/// of those looks must find the CPU as expected.
+/// How often the machine is stopped to look at its CPU, and how many looks at
+/// its entry stack must find it as expected.
 const ENTRY_LOOKS: usize = 200;
 const ENTRY_LOOKS_EXPECTED: usize = 3;
 
@@ -1378,12 +1389,29 @@ fn kills_only_the_program_an_nmi_interrupts(esp: &Path) -> Result {
     opens_the_scratch_disk(&mut session)?;
     session.expect("says shell ready")?;
     session.type_serial("run fault 5\r")?;
+    session.expect("process 9 says > run fault 5")?;
     finds_no_registers(&session, true)?;
+    stops_in_user_mode(&session)?;
     session.monitor("nmi")?;
+    session.monitor("cont")?;
     session.expect("killed non-maskable-interrupt")?;
     session.type_serial("get sys mem free\r")?;
     session.expect("process 9 says > get sys mem free")?;
     session.reject("adkos: exception")
+}
+
+/// Leaves the machine stopped with the CPU in user mode. An NMI raised while it
+/// runs may land in the kernel instead, which then halts, as it should.
+fn stops_in_user_mode(session: &Session) -> Result {
+    for _ in 0..ENTRY_LOOKS {
+        session.monitor("stop")?;
+        if session.monitor("info registers")?.contains("CPL=3") {
+            return Ok(());
+        }
+        session.monitor("cont")?;
+        thread::sleep(Duration::from_millis(37));
+    }
+    Err(format!("{ENTRY_LOOKS} looks never found the CPU in user mode").into())
 }
 
 /// Looks at the entry stack until enough looks found the CPU in user mode or
@@ -1631,7 +1659,7 @@ fn shell_said(session: &mut Session) -> Result<Vec<&str>> {
 }
 
 /// The first sector of the second copy of the volume header.
-const SECOND_COPY: u64 = (adkos_vault::header::COPY / adkos_fs::BLOCK) as u64;
+const SECOND_COPY: u64 = (adkos_vault::header::COPY / adkos_gpt::BLOCK) as u64;
 
 /// A disk that lost the second copy of its header, and refuses to write the
 /// sector where that copy begins or one past its end, still opens, reads and
@@ -1646,9 +1674,9 @@ fn opens_a_disk_with_a_worn_header_copy(esp: &Path) -> Result {
     ] {
         let disk = qemu::scratch_disk(esp, false)?;
         let mut image = fs::read(&disk)?;
-        let start = usize::try_from(SECOND_COPY)? * adkos_fs::BLOCK;
+        let start = usize::try_from(SECOND_COPY)? * adkos_gpt::BLOCK;
         image
-            .get_mut(start..start + adkos_fs::BLOCK)
+            .get_mut(start..start + adkos_gpt::BLOCK)
             .ok_or("the disk has no second copy")?
             .fill(0);
         fs::write(&disk, image)?;
@@ -1669,9 +1697,13 @@ fn opens_a_disk_with_a_worn_header_copy(esp: &Path) -> Result {
     Ok(())
 }
 
-/// The sectors the volume holds first: its superblock and the start of its
-/// journal, which every commit and every mount touch.
-const FIRST_HELD_SECTORS: usize = 32;
+/// The sectors of a block of the file system.
+const BLOCK_SECTORS: usize = adkos_fs::v7::BLOCK / adkos_gpt::BLOCK;
+
+/// The sectors the volume holds first: its superblock, the tree above its
+/// first blocks and the start of its journal, which every commit and every
+/// mount touch.
+const FIRST_HELD_SECTORS: usize = 128;
 
 /// Opens the disk, then writes and reads every cut file while the disk
 /// fails every read or every write of one sector, once or every time
@@ -1764,7 +1796,7 @@ fn failing_sector(image: &[u8], pick: u64) -> Result<u64> {
     let index = usize::try_from(pick >> 1)?;
     let first = held.get(..FIRST_HELD_SECTORS).unwrap_or(&held);
     let sector = if pick & 1 == 1 {
-        last + 1 + index % CUT_FILES
+        last + 1 + index % CUT_FILES * BLOCK_SECTORS
     } else {
         first[index % first.len()]
     };
@@ -1772,13 +1804,13 @@ fn failing_sector(image: &[u8], pick: u64) -> Result<u64> {
 }
 
 /// The sectors of the volume's header, before its file system.
-const HEADER_SECTORS: usize = 2 * adkos_vault::header::COPY / adkos_fs::BLOCK;
+const HEADER_SECTORS: usize = 2 * adkos_vault::header::COPY / adkos_gpt::BLOCK;
 
 /// The sectors of the volume past its header area that hold anything but
 /// zeros, in the disk `image`.
 fn held_sectors(image: &[u8]) -> Vec<usize> {
     image
-        .as_chunks::<{ adkos_fs::BLOCK }>()
+        .as_chunks::<{ adkos_gpt::BLOCK }>()
         .0
         .iter()
         .enumerate()
@@ -1802,7 +1834,7 @@ fn only_answer<'a>(said: &[&'a str], echo: &str) -> Option<&'a str> {
 /// volume past its header area that hold anything but zeros, picked by
 /// `seed`; returns the bit offsets it flipped.
 fn rot(path: &Path, flips: usize, seed: u64) -> Result<Vec<usize>> {
-    const SECTOR: usize = adkos_fs::BLOCK;
+    const SECTOR: usize = adkos_gpt::BLOCK;
     let mut image = fs::read(path)?;
     let written = held_sectors(&image);
     if written.is_empty() {
@@ -2273,12 +2305,12 @@ fn starts_drivers(
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
     session.sees(&format!(
-        "{disk} ok sectors=6144 first=adkos-crypt5 serial=dkos model={model}"
+        "{disk} ok sectors=20480 first=adkos-crypt5 serial=dkos model={model}"
     ))?;
     opens_the_scratch_disk(session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with(" recovered=no blocks=2048 formatted=no") {
+    if !mounted.ends_with(" lost=0 blocks=2048 formatted=no") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok(())
@@ -2883,9 +2915,9 @@ const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
-/// (167, 137 and 179 MiB). `users` keeps up to three quarters of the memory
+/// (168, 137 and 179 MiB). `users` keeps up to three quarters of the memory
 /// the services share, and stretching a disk password takes 64 MiB of it.
-const LEAST_MEMORY_MIB: [u32; 3] = [168, 138, 180];
+const LEAST_MEMORY_MIB: [u32; 3] = [169, 138, 180];
 /// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
 const LEAST_MEMORY_HEADROOM_MIB: u32 = 1;
 /// Sizes around the one, about 98 MiB, where the shares of a KASAN build,
@@ -3511,22 +3543,25 @@ fn shows_the_boot_log_until_the_kernel_stops(esp: &Path) -> Result {
     Err("the screen does not show the boot log".into())
 }
 
-/// Two USB controllers are each driven, and keys typed on a keyboard on the
-/// second reach the shell.
+/// Two USB controllers are each driven, and keys typed on the second of the
+/// two keyboards on the second reach the shell: QEMU types on the keyboard
+/// it made last.
 fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .option("-device", "qemu-xhci,id=usb")
         .option("-device", "qemu-xhci,id=second")
         .option("-device", "usb-kbd,bus=second.0")
+        .option("-device", "usb-kbd,bus=second.0")
         .boot()?;
     session.sees("adkos: process 17 says xhci ok ports=8")?;
     session.sees("adkos: process 26 says xhci ok ports=8")?;
-    session.sees("adkos: process 26 says xhci keyboard port=")?;
+    session.sees("adkos: process 26 says xhci keyboard port=5 slot=1")?;
+    session.sees("adkos: process 26 says xhci keyboard port=6 slot=2")?;
     opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     session.sees("adkos: process 18 says users ok")?;
     session.press_keys("get sys mem free\n")?;
-    session.sees("adkos: process 26 says xhci first key")?;
+    session.sees("adkos: process 26 says xhci first key slot=2")?;
     session.sees("adkos: process 9 says > get sys mem free")?;
     session.press_keys("run fault 5\n")?;
     session.sees("adkos: process 9 says > run fault 5")?;
@@ -3751,7 +3786,8 @@ fn repeats_the_checks_without_losing_memory_in_a_long_test(esp: &Path) -> Result
 /// log and shows each check the boot reports, the stress check among them,
 /// then a summary; the shell is ready only after the report is saved, on
 /// the stick of the second of two USB controllers, and its summary written to
-/// the console.
+/// the console. A keyboard on the controller whose driver was crashed then
+/// types into the shell.
 /// Without the `echo` option, nothing listens on port 7 although `net` runs.
 fn shows_every_check_in_selftest(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
@@ -3805,6 +3841,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.expect("adkos: process 19 says [totals]")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::END))?;
     session.expect("shell ready, type help")?;
+    session.press_keys("get sys mem free\n")?;
+    session.sees("adkos: process 26 says xhci first key")?;
+    session.sees("adkos: process 9 says > get sys mem free")?;
     session.reject("adkos: process 14 says files")?;
     session.reject("adkos: process 18 says users")?;
     session.sees("adkos: process 15 says net ok")?;
@@ -3983,7 +4022,56 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
 /// packet sent before the new driver resets the card lands in no memory given
 /// out since, and one sent after lands where the new driver asked.
 fn keeps_late_dma_out_of_new_memory_without_an_iommu(esp: &Path) -> Result {
-    let (mut session, network) = boot_with_a_late_card(esp)?;
+    keeps_late_dma_out_of_new_memory(boot_with_a_late_card(esp, None)?, NEW_DMA_AT)
+}
+
+/// The same behind an IOMMU, which frees the dead driver's memory: the new
+/// driver gets none of its bus addresses, so the card reaches nothing.
+fn keeps_late_dma_out_of_new_memory_behind_an_iommu(esp: &Path) -> Result {
+    keeps_late_dma_out_of_new_memory(
+        boot_with_a_late_card(esp, Some(qemu::INTEL_IOMMU))?,
+        NEW_DMA_AT,
+    )
+}
+
+/// The same with AMD's tables, whose large pages have a format of their own.
+/// QEMU from 10.2 until 11.1 takes one for its first 4 KiB, over and over, so
+/// the new packet lands there; no other tables would send it there.
+fn keeps_late_dma_out_of_new_memory_behind_an_amd_iommu(esp: &Path) -> Result {
+    keeps_late_dma_out_of_new_memory(
+        boot_with_a_late_card(esp, Some(amd_iommu()))?,
+        if repeats_large_amd_pages(&qemu_version()?) {
+            "0x0"
+        } else {
+            NEW_DMA_AT
+        },
+    )
+}
+
+/// Where in its large buffer `fault` asks the card for the new packet.
+const NEW_DMA_AT: &str = "0x123000";
+
+/// What `qemu-system-x86_64 --version` prints.
+fn qemu_version() -> Result<String> {
+    let output = std::process::Command::new("qemu-system-x86_64")
+        .arg("--version")
+        .output()?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Whether the QEMU that prints `version` gives each 4 KiB of a large page of
+/// an AMD IOMMU the first 4 KiB of its memory.
+fn repeats_large_amd_pages(version: &str) -> bool {
+    let number = version.split_whitespace().nth(3).unwrap_or_default();
+    let mut parts = number.split('.').map(|part| part.parse::<u32>().ok());
+    let release = (parts.next().flatten(), parts.next().flatten());
+    ((Some(10), Some(2))..(Some(11), Some(1))).contains(&release)
+}
+
+fn keeps_late_dma_out_of_new_memory(
+    (mut session, network): (Session, TcpListener),
+    new_at: &str,
+) -> Result {
     session.sees("adkos: process 6 restarted 1 of 3")?;
     let (mut card, _) = network.accept()?;
     for ready in ["an early packet", "a late packet", "a new packet"] {
@@ -3991,20 +4079,24 @@ fn keeps_late_dma_out_of_new_memory_without_an_iommu(esp: &Path) -> Result {
         card.write_all(&broadcast())?;
     }
     let landed = session.sees("adkos: process 6 says late dma ")?;
-    if !landed.ends_with("late dma held back, new dma ok") {
+    if !landed.ends_with(&format!("late dma held back, new dma at {new_at}")) {
         return Err(landed.into());
     }
+    session.sees("adkos: process 6 large-pages=1")?;
     session.reject("panic")
 }
 
-/// A machine without an IOMMU whose network card only gets the packets the
-/// scenario sends, once it accepts the card's connection.
-fn boot_with_a_late_card(esp: &Path) -> Result<(Session, TcpListener)> {
+/// A machine with `iommu`, if any, whose network card only gets the packets
+/// the scenario sends, once it accepts the card's connection.
+fn boot_with_a_late_card(
+    esp: &Path,
+    iommu: Option<&'static str>,
+) -> Result<(Session, TcpListener)> {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let network = TcpListener::bind("127.0.0.1:0")?;
     let connect = format!("socket,id=late,connect={}", network.local_addr()?).leak();
     let session = Machine::new(esp.to_path_buf())
-        .iommu(None)
+        .iommu(iommu)
         .option("-netdev", connect)
         .option("-device", "rtl8139,netdev=late,romfile=")
         .boot()?;
@@ -4026,7 +4118,7 @@ const FIRMWARE_BUFFER: u32 = 0x300_0000;
 /// A card the firmware left receiving, as after a network boot, on a machine
 /// without an IOMMU, writes nothing to memory before its driver takes any.
 fn stops_a_device_the_firmware_left_active(esp: &Path) -> Result {
-    let (mut session, network) = boot_with_a_late_card(esp)?;
+    let (mut session, network) = boot_with_a_late_card(esp, None)?;
     session.sees("adkos-boot: loading")?;
     let devices = session.monitor("info pci")?;
     let ports = devices
@@ -4600,7 +4692,7 @@ fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
     let recovery = shown_code(session, "adkos: process 9 says recovery key ", 49)?;
     let disk = shown_code(session, "adkos: process 9 says disk recovery code: ", 79)?;
     let mounted = session.sees("adkos: process 14 says files ok disk=0 ")?;
-    if !(mounted.contains(" recovered=no blocks=") && mounted.ends_with(" formatted=yes")) {
+    if !(mounted.contains(" lost=0 blocks=") && mounted.ends_with(" formatted=yes")) {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok((recovery, disk))
@@ -5039,7 +5131,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     again.expect("adkos: process 9 says error: wrong password")?;
     opens_the_disk(&mut again, DISK_PASSWORD)?;
     again.expect("adkos: process 9 says disk open")?;
-    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2048 formatted=no")?;
+    again.sees("adkos: process 14 says files ok disk=0 lost=0 blocks=1024 formatted=no")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
     if signing_key(&mut again)? != key {
         return Err("the secure boot key changed on the same tpm".into());
@@ -5061,7 +5153,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     fs::rename(put_back.disk(), &current)?;
     fs::rename(&copy, put_back.disk())?;
     let disk = put_back.disk();
-    slots::change_volume_header(&disk, |_| Ok((1, vec![0; adkos_fs::BLOCK])))?;
+    slots::change_volume_header(&disk, |_| Ok((1, vec![0; adkos_gpt::BLOCK])))?;
     let mut put_back = put_back.boot()?;
     opens_the_disk(&mut put_back, DISK_PASSWORD)?;
     put_back
@@ -5263,7 +5355,7 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result 
     other.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
     other.expect(&says("disk open and sealed again"))?;
     other.sees("adkos: process 14 says files replaced the volume header")?;
-    other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2048 formatted=no")?;
+    other.sees("adkos: process 14 says files ok disk=0 lost=0 blocks=1024 formatted=no")?;
     other.sees("adkos: process 18 says users ok tpm=yes")?;
     if signing_key(&mut other)? == key {
         return Err("a new tpm kept the old secure boot key".into());
@@ -5363,7 +5455,7 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
     Ok(())
 }
 
-/// A volume whose superblock no longer decrypts to one is not opened: the
+/// A volume whose blocks no longer decrypt is not opened: the
 /// password is right, but `files` says the volume is damaged and ends, the
 /// shell answers the password with the error that says why rather than
 /// `disk open`, and every later file command with the same error, never a
@@ -5371,11 +5463,10 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
 fn refuses_to_open_a_damaged_volume(esp: &Path) -> Result {
     let disk = qemu::scratch_disk(esp, false)?;
     let mut image = fs::read(&disk)?;
-    let superblock = HEADER_SECTORS * adkos_fs::BLOCK;
-    let sector = image
-        .get_mut(superblock..superblock + adkos_fs::BLOCK)
+    let file_system = image
+        .get_mut(HEADER_SECTORS * adkos_gpt::BLOCK..)
         .ok_or("the scratch disk holds no volume")?;
-    for byte in sector {
+    for byte in file_system {
         *byte ^= 0x5a;
     }
     fs::write(&disk, image)?;
@@ -5394,6 +5485,9 @@ fn refuses_to_open_a_damaged_volume(esp: &Path) -> Result {
     session.reject("exception")
 }
 
+/// How long filling the smallest volume may take.
+const TIME_TO_FILL: Duration = Duration::from_secs(180);
+
 /// Creating an account with a wrong disk secret is refused; filling the
 /// volume must not stop failed passwords being counted.
 fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
@@ -5411,15 +5505,52 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
     sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
-    for index in 0..200 {
-        session.type_serial(&format!("new /fill{index} kind=dir\r"))?;
-    }
-    session.expect(
-        "adkos: process 9 says error: no room is left on the volume or in that directory",
-    )?;
+    fills_the_volume(&mut session)?;
     session.type_serial("help dev\r")?;
     session.expect("fields: name kind base count")?;
     waits_after_three_wrong_passwords(&mut session)
+}
+
+/// Makes files, each of twice the size of the one before, and copies them
+/// from the largest down until none fits, then directories until there is no
+/// room for one.
+fn fills_the_volume(session: &mut Session) -> Result {
+    const FILES: usize = 13;
+    session.allow(TIME_TO_FILL);
+    is_done(session, "ls proc > /f0")?;
+    for file in 1..FILES {
+        let half = file - 1;
+        for _ in 0..2 {
+            is_done(session, &format!("get /f{half} --append > /f{file}"))?;
+        }
+    }
+    for file in (0..FILES).rev() {
+        repeats_until_full(session, |copy| format!("cp /f{file} /c{file}-{copy}"))?;
+    }
+    repeats_until_full(session, |index| format!("new /d{index} kind=dir"))
+}
+
+/// Types what `command` gives for each number until the volume has no room.
+fn repeats_until_full(session: &mut Session, command: impl Fn(usize) -> String) -> Result {
+    let mut number = 0;
+    while is_done(session, &command(number))? {
+        number += 1;
+    }
+    Ok(())
+}
+
+/// Types `command`, and says whether it was done or found no room.
+fn is_done(session: &mut Session, command: &str) -> Result<bool> {
+    session.type_serial(&format!("{command}\r"))?;
+    session.expect(&format!("{SHELL_SAYS}> {command}"))?;
+    let answer = session.expect(SHELL_SAYS)?;
+    if answer.contains("error: no room is left on the volume or in that directory") {
+        return Ok(false);
+    }
+    if !answer.contains("says ok") {
+        return Err(format!("{command} was answered with {answer:?}").into());
+    }
+    Ok(true)
 }
 
 type Attempt<'a> = (u32, [u8; 64], &'a [[u8; 64]], &'a str);
@@ -6023,7 +6154,8 @@ fn lives_once(session: &mut Session) -> Result {
 /// Checks that `rounds` of a lifecycle gave back what they took: `ls proc`
 /// lists the same processes with the same handles as `before` them, and
 /// free memory is within a quarter of a page a round of it, so a handle,
-/// page or fixed table slot that each round keeps fails here.
+/// page or fixed table slot that each round keeps fails here. What a program
+/// keeps in its heap shows only as whole arenas.
 fn gave_back(before: &(Vec<String>, u64), after: &(Vec<String>, u64), rounds: u32) -> Result {
     if after.0 != before.0 {
         return Err(format!(
@@ -6091,6 +6223,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_qemu_from_10_2_until_11_1_repeats_large_amd_pages() {
+        for (number, repeats) in [
+            ("8.2.2", false),
+            ("10.1.5", false),
+            ("10.2.1", true),
+            ("11.0.0", true),
+            ("11.1.0", false),
+            ("", false),
+        ] {
+            let version = format!("QEMU emulator version {number} (Debian)");
+            assert_eq!(repeats_large_amd_pages(&version), repeats, "{number}");
+        }
+    }
+
+    #[test]
     fn the_cpu_proof_must_count_ibpb_after_every_switch() {
         let counted = |counts: &str| {
             format!(
@@ -6128,7 +6275,7 @@ mod tests {
         }
         assert_eq!(below_the_least(Profile::Kasan), [178, 97, 100]);
         assert_eq!(below_the_least(Profile::Release), [136]);
-        assert_eq!(below_the_least(Profile::Debug), [166]);
+        assert_eq!(below_the_least(Profile::Debug), [167]);
     }
 
     #[test]
@@ -6257,7 +6404,7 @@ mod tests {
 
     #[test]
     fn fails_a_held_sector_or_one_the_new_files_take() {
-        const BLOCK: usize = adkos_fs::BLOCK;
+        const BLOCK: usize = adkos_gpt::BLOCK;
         let area = HEADER_SECTORS;
         let mut image = vec![0; (area + 100) * BLOCK];
         for sector in [0, area, area + 2, area + 40] {
@@ -6272,6 +6419,7 @@ mod tests {
             sector((u64::try_from(CUT_FILES).unwrap() << 1) | 1),
             u64::try_from(area + 41).unwrap()
         );
+        assert_eq!(sector(3), u64::try_from(area + 41 + BLOCK_SECTORS).unwrap());
         assert!(failing_sector(&vec![0; area * BLOCK], 0).is_err());
     }
 

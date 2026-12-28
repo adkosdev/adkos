@@ -40,11 +40,15 @@ Part of the [guarantees](../guarantees.md).
   ([isolation](process-and-device-isolation.md)). The keys that a running
   service keeps are a row of [Known debt](../debt.md#known-debt).
 - The machine secret is sealed to the loader, the Secure Boot state, the
-  boot options, the root key and the release index, so another loader or
+  boot options, the root key and the TPM's two indexes, so another loader or
   options cannot release it:
-  `libs/tpm/src/tests.rs::the_seal_policy_binds_the_boot_and_the_release_index_with_no_options_and_pcr_15_reset`,
+  `libs/tpm/src/tests.rs::the_seal_policy_binds_the_boot_and_both_indexes_with_no_options_and_pcr_15_reset`,
   `libs/tpm/src/tests.rs::the_seal_policy_requires_exactly_the_release_values`,
   `xtask/src/scenarios.rs::keeps_the_seal_from_another_loader_and_options`.
+- Sealing the disk again revokes every older copy of its header, also for
+  someone who knows its password:
+  `user/src/volume_desk/tests.rs::a_reseal_revokes_every_older_copy_of_the_header`,
+  `user/src/tpm_chip/tests.rs::every_story_ends_as_it_did_on_a_tpm`.
 - Each file has its own key, and a changed or moved file fails to open:
   `libs/vault/src/tests.rs::files_have_their_own_key_and_detect_tampering_or_renaming`.
 - A password can change, and the old one stops opening the account:
@@ -78,13 +82,9 @@ Part of the [guarantees](../guarantees.md).
 - The volume is encrypted with AES-256-XTS and its blocks are authenticated
   against changes, moves and older copies:
   `libs/crypto/src/tests.rs::xts_matches_openssl_and_round_trips`,
-  `libs/fs/src/tests.rs::a_sealed_volume_keeps_its_files_and_needs_its_key`,
-  `libs/fs/src/tests.rs::a_changed_block_fails_to_read`,
-  `libs/fs/src/tests.rs::a_moved_block_fails_to_read`,
-  `libs/fs/src/tests.rs::an_older_block_or_tree_node_fails_to_read_0`,
-  `libs/fs/src/tests.rs::an_older_block_or_tree_node_fails_to_read_1`,
-  `libs/fs/src/tests.rs::an_older_block_or_tree_node_fails_to_read_2`,
-  `libs/fs/src/tests.rs::an_older_block_or_tree_node_fails_to_read_3`,
+  `libs/fs/src/v7/volume/tests.rs::a_block_changed_moved_or_put_back_is_refused`,
+  `libs/fs/src/v7/volume/tests.rs::a_failed_commit_cannot_put_an_older_volume_in_force`,
+  `libs/fs/src/v7/volume/tests.rs::a_failed_commit_cannot_drop_what_the_log_made_safe`,
   `xtask/src/scenarios.rs::refuses_a_plain_disk_in_place_of_the_encrypted_one`.
 - Planned: Adiantum on CPUs without AES instructions, a row of
   [Known debt](../debt.md#known-debt).

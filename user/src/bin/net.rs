@@ -145,10 +145,10 @@ impl Card {
             .min(receive.size());
         device.ready();
         for slot in 0..count {
-            let physical = slots
+            let address = slots
                 .bus(usize::from(slot).saturating_mul(SLOT))
                 .step("receive buffers")?;
-            if !receive.describe(slot, physical, SLOT_LEN, DEVICE_WRITES) {
+            if !receive.describe(slot, address, SLOT_LEN, DEVICE_WRITES) {
                 return Err(Error::BadAddress).step("receive buffers");
             }
             receive.offer(device, slot).step("receive buffers")?;
@@ -167,18 +167,28 @@ impl Card {
         self.transmitter.send(&mut outgoing, frame)
     }
 
+    /// The length of the next frame, copied to `frame`, if there is one. A
+    /// card that names a slot past its queue or the buffers is broken, which
+    /// ends the driver.
     fn receive(&mut self, frame: &mut [u8; FRAME]) -> Result<Option<usize>, Error> {
         let Some((slot, len)) = self.receive.take() else {
             return Ok(None);
         };
         let len = len.saturating_sub(HEADER).min(FRAME);
-        let start = usize::from(slot)
-            .saturating_mul(SLOT)
-            .saturating_add(HEADER);
+        if slot >= self.receive.size() {
+            return Err(Error::BadAddress);
+        }
+        let at = usize::from(slot).saturating_mul(SLOT);
+        let whole = at..at.saturating_add(SLOT);
+        self.slots.take_back(whole.clone())?;
+        let start = at.saturating_add(HEADER);
         #[expect(clippy::indexing_slicing, reason = "len is at most FRAME")]
-        let read = self.slots.read_into(start, &mut frame[..len]);
+        if !self.slots.read_into(start, &mut frame[..len]) {
+            return Err(Error::BadAddress);
+        }
+        self.slots.hand_over(whole)?;
         self.receive.offer(&mut self.device, slot)?;
-        Ok(read.then_some(len))
+        Ok(Some(len))
     }
 }
 
@@ -205,6 +215,7 @@ impl Outgoing for Sending<'_> {
         {
             return Err(Error::BadAddress);
         }
+        self.memory.hand_over(0..self.memory.len())?;
         self.queue.offer(self.device, 0)
     }
 
@@ -215,7 +226,7 @@ impl Outgoing for Sending<'_> {
             }
             pause(self.line, PAUSE);
         }
-        true
+        self.memory.take_back(0..self.memory.len()).is_ok()
     }
 }
 

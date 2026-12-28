@@ -135,7 +135,7 @@ opened; the signatures and the algorithms only the TPM needs are not covered.
 `handles` is an attack when the kernel refused, with the error the interface
 gives for it, what `selftest` tried on a channel and a page of memory of its
 own: a handle it was never given, one it had moved, closed or let expire, more
-rights than a handle has, a channel used as memory and memory as a channel,
+rights than a handle has, protocol rights a channel end had given up, a channel used as memory and memory as a channel,
 more messages than one sender may queue in a channel and more handles than it
 may hold, where one freed made room for one; and when a copy asked to outlive
 its handle ended with it (`adkos_user::handles`); `failed:`
@@ -387,7 +387,8 @@ back alone. It sends the `xhci` that serves the stick `crash`
 serves only in test mode, and the driver reads the kernel's memory, so the
 kernel kills it, clears its DMA and starts it again as after any crash (the
 [supervisor](drivers.md#drivers-in-user-space)). The new `xhci` resets the
-controller, finds the stick and serves the same channel. `selftest` reads the
+controller, finds the stick and serves the same channel, and its keyboard types
+again, which the `shows_every_check_in_selftest` scenario checks in the shell. `selftest` reads the
 log until the kernel says it restarted that process and the driver says
 whether it serves a zone, 60 seconds at most, then opens the zone anew and looks
 for the header of the first report where it was written, and adds a second

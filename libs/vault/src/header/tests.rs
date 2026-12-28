@@ -539,7 +539,7 @@ fn the_tpm_profile_is_kept_as_the_document_says() {
         aes: 256,
         pcrs: 0x3010,
         revocation_index: 0x0180_ad02,
-        revocation_generation: 5,
+        revocation_number: 5,
         revoked: 6,
         primary: vec![7; 34],
     };
@@ -579,7 +579,7 @@ fn a_revoked_bit_is_never_given_again() {
             aes: 128,
             pcrs: 0,
             revocation_index: 0,
-            revocation_generation: 1,
+            revocation_number: 1,
             revoked,
             primary: vec![1],
         };
@@ -606,10 +606,6 @@ fn a_revoked_bit_is_never_given_again() {
 
 #[test]
 fn each_volume_key_gives_its_own_keys_for_each_use() {
-    let seal = |byte| *block_seal_key(&[byte; crate::KEY]).expose();
-    assert_eq!(seal(1), seal(1));
-    assert_ne!(seal(1), seal(2));
-    assert_ne!(seal(1), [1; BLOCK_SEAL_KEY]);
     let header = |volume| Header::new(Suite::AesXts, [volume; 32], 4096);
     let auth = |volume| *header(volume).secure_boot_auth(&KEY).expose();
     let staging = |volume| *header(volume).staging_key(&KEY).expose();
@@ -620,6 +616,42 @@ fn each_volume_key_gives_its_own_keys_for_each_use() {
     assert_eq!(auth(1)[..], derive(&KEY, &[], &info)[..32]);
     let info = [&b"adkos-crypt5 staging\0\x01\0"[..], &[1; 32]].concat();
     assert_eq!(staging(1), derive(&KEY, &[], &info));
+}
+
+#[test]
+fn each_key_of_the_file_system_is_of_its_label_suite_and_volume() {
+    let header = Header::new(Suite::AesXts, [1; 32], 3 * 4096);
+    let (keys, identity) = header.file_system(&KEY);
+    let described = (identity.suite, identity.volume, identity.available);
+    assert_eq!(described, (1, [1; 32], 3));
+    let expected = |label: &[u8]| derive(&KEY, &[], &[label, &b"\0\x01\0"[..], &[1; 32]].concat());
+    let (mut block, mut same) = ([5; 4096], [5; 4096]);
+    keys.data.encrypt(9, &mut block);
+    Xts::new(&expected(b"adkos-crypt5 data")).encrypt(9, &mut same);
+    assert_eq!(block, same);
+    for (made, label) in [
+        (&keys.tag, &b"adkos-crypt5 tag"[..]),
+        (&keys.superblock, b"adkos-crypt5 super"),
+        (&keys.digest, b"adkos-crypt5 digest"),
+        (&keys.log, b"adkos-crypt5 log"),
+    ] {
+        assert_eq!(made.expose()[..], expected(label)[..32]);
+    }
+}
+
+#[test]
+fn each_volume_and_number_has_a_revocation_index_of_its_own() {
+    let reference = |volume, number| {
+        Header::new(Suite::AesXts, [volume; 32], 4096).revocation_reference(number)
+    };
+    let made_apart = [
+        0x75, 0x91, 0xbe, 0xa8, 0xa5, 0x28, 0xc8, 0x52, 0x38, 0x1f, 0xeb, 0xab, 0x68, 0x03, 0x46,
+        0x10, 0x1c, 0x4a, 0x72, 0x24, 0xea, 0xa9, 0xf1, 0x68, 0x53, 0xf9, 0xa9, 0x10, 0x90, 0x70,
+        0x90, 0xe1,
+    ];
+    assert_eq!(reference(9, 0x0102_0304), made_apart);
+    assert_ne!(reference(9, 0x0102_0305), made_apart);
+    assert_ne!(reference(8, 0x0102_0304), made_apart);
 }
 
 #[test]

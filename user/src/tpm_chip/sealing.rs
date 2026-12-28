@@ -1,11 +1,12 @@
-//! The machine secret sealed to the measured boot, the release index and an
-//! auth value, and its release.
+//! The machine secret sealed to the measured boot, the TPM's two indexes and
+//! an auth value, and its release.
 //!
 //! Attack: `fuzz tpm_responses`, `mutants user/src/tpm_chip/sealing.rs`
 
 use alloc::vec::Vec;
 
 use adkos_crypto::Secret;
+use adkos_tpm::revocation::{self, HANDLES};
 use adkos_tpm::{Format, Hash};
 use adkos_vault::account::{WAIT, WRONG};
 use adkos_vault::header::SECRET;
@@ -43,7 +44,8 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
 
     /// Whether `blob` can be released on this boot, as far as can be told
     /// without its auth value: it parses, the boot has no options and the
-    /// TPM's primary is the one it pins.
+    /// TPM's primary is the one it pins. One that names no revocation index
+    /// is locked, as one whose index is gone.
     pub(super) fn ready(&mut self, blob: &[u8]) -> Result<(), Failure> {
         let sealed = adkos_tpm::unpin(blob)
             .filter(|sealed| sealed.format != Format::Key)
@@ -51,10 +53,16 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         self.measured_mode(sealed.profile.hash)?;
         let primary = self.primary(sealed.profile)?;
         self.device.flush(primary.handle);
-        if sealed.pinned == primary.name {
-            Ok(())
-        } else {
-            Err("tpm key changed")
+        if sealed.pinned != primary.name {
+            return Err("tpm key changed");
+        }
+        match sealed.format {
+            Format::Release(clear) | Format::Either(clear, _)
+                if HANDLES.contains(&clear.handle) =>
+            {
+                Ok(())
+            }
+            _ => Err("locked"),
         }
     }
 
@@ -71,31 +79,34 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
         secret
     }
 
-    /// Seals `secret` to the loader the firmware ran (PCR 4), the Secure Boot
-    /// state (PCR 7), the root key the loader measured (PCR 12), the
-    /// `release` index (PCR 14 as the loader will measure it, and the index
-    /// itself), PCR 13 as the loader leaves it in the mode the boot
-    /// measured and PCR 15 at its reset value, in the bank
-    /// [`Self::bank`] picks, under a primary with AES-256 when the TPM has
-    /// it, and tells the console which. A boot that left PCR 4 or 12
-    /// unmeasured is refused, since another system could reach the same
-    /// values, and so is a boot with options. The object's auth value is
-    /// `auth`, derived from the disk secret, so the TPM releases it only to
-    /// someone who typed that secret. While a raise moves the index to
+    /// Seals `secret` with the auth value `auth` to the measured `boot` and to
+    /// what is `required` of the TPM's indexes: the loader the firmware ran
+    /// (PCR 4), the Secure Boot state (PCR 7), the root key the loader
+    /// measured (PCR 12), PCR 13 as the loader leaves it in the mode the boot
+    /// measured, the release index (PCR 14 as the loader will measure it, and
+    /// the index itself), PCR 15 at its reset value and the slot's bit of the
+    /// revocation index, clear. It goes under the `proved` primary, in the
+    /// bank [`Self::bank`] picks, and the console is told which. A boot that
+    /// left PCR 4 or 12 unmeasured is refused, since another system could
+    /// reach the same values, and so is a boot with options. The auth value is
+    /// derived from the disk secret, so the TPM releases the object only to
+    /// someone who typed that secret. While a raise moves the release index to
     /// `raised`, the seal opens under the values it holds or the raised ones
     /// (see [`adkos_tpm::ReleasePolicy`]).
     pub(super) fn seal(
         &mut self,
         (secret, auth): (&MachineSecret, &[u8]),
         boot: &Sealable,
-        release: adkos_tpm::Requirement<'_>,
+        required: adkos_tpm::Requirement<'_>,
         raised: Option<(u64, u64)>,
         proved: &Pinned,
     ) -> Result<SealedBlob, Failure> {
         let hash = boot.hash;
         let (profile, primary) = (proved.profile, self.pinned_primary(proved)?);
         let options = adkos_tpm::options_pcr(hash, boot.mode.mark());
-        let policy = adkos_tpm::ReleasePolicy::new(hash, &boot.measured, &options, release, raised);
+        let policy =
+            adkos_tpm::ReleasePolicy::new(hash, &boot.measured, &options, required, raised)
+                .ok_or("no such bit")?;
         let object = self.create(&primary, hash, PATIENCE, |parent| {
             adkos_tpm::create_sealed(parent, secret.expose(), auth, &policy.digest, hash)
         });
@@ -188,10 +199,12 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
     }
 
     /// Runs in the policy session `handle` the policy of a seal of `format`:
-    /// its PCRs, the `release` values the index holds and its auth value,
-    /// then for [`Format::Either`] `PolicyOR` over its branches, which holds
-    /// for the branch of the values the index holds. A branch that does not hold answers `locked` before the
-    /// auth value is checked, so it never counts towards the lockout.
+    /// its PCRs, the `release` values the index holds, its clear bit and its
+    /// auth value, then for [`Format::Either`] `PolicyOR` over its branches,
+    /// which holds for the branch of the values the index holds. A bit that
+    /// is set, an index that is gone or a branch that does not hold answers
+    /// `locked` before the auth value is checked, so it never counts towards
+    /// the lockout.
     fn satisfy(
         &mut self,
         handle: u32,
@@ -201,8 +214,21 @@ impl<D: Device, S: Machine> TpmChip<D, S> {
     ) -> Result<(), Failure> {
         self.policy_command(&adkos_tpm::policy_pcr(handle, hash))?;
         self.policy_command(&adkos_tpm::policy_release(handle, release))?;
+        let (clear, branches) = match format {
+            Format::Key => return Err("corrupt seal"),
+            Format::Release(clear) => (clear, None),
+            Format::Either(clear, branches) => (clear, Some(branches)),
+        };
+        let clear = revocation::policy_clear(handle, clear).ok_or("corrupt seal")?;
+        adkos_tpm::done(&self.call(&clear)?).map_err(|code| {
+            if revocation::is_revoked(code) {
+                "locked"
+            } else {
+                "policy"
+            }
+        })?;
         self.policy_command(&adkos_tpm::policy_auth_value(handle))?;
-        let Format::Either(branches) = format else {
+        let Some(branches) = branches else {
             return Ok(());
         };
         let answer = self.call(&adkos_tpm::policy_or(handle, branches))?;

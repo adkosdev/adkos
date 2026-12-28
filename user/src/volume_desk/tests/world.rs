@@ -9,6 +9,7 @@ use core::cell::{Cell, RefCell};
 
 use adkos_secure_boot::SecureBootKey;
 use adkos_secure_boot::measured::StagedKeys;
+use adkos_tpm::revocation::{Bit, HANDLES, Index};
 use adkos_tpm::{Format, Hash, MODULUS, Profile, Requirement};
 use adkos_vault::account::Store;
 use adkos_vault::account::manage::Homes;
@@ -63,6 +64,8 @@ pub(super) struct Disk {
     /// The request it waits for an answer to.
     asked: Cell<Option<u32>>,
     pub(super) refused: Cell<u32>,
+    /// The lowest header generation its volume takes.
+    pub(super) lowest: Cell<u64>,
     memories: RefCell<BTreeMap<u64, Vec<Vec<u8>>>>,
     handles: Cell<u64>,
 }
@@ -133,6 +136,12 @@ impl Disk {
 
     fn open(&self, answer: &volume::OpenResponse<'_>) {
         assert_eq!(answer.key.0, &self.key.borrow()[..]);
+        if self.header().generation() < self.lowest.get() {
+            if let Some(header) = answer.header {
+                Client::release(&self, header.raw());
+            }
+            return;
+        }
         let mut kept = false;
         if let Some(header) = answer.header {
             let [stored] = self.given(header.raw(), [answer.length]);
@@ -158,6 +167,7 @@ impl Disk {
         let next = answer.epoch.checked_add(1).unwrap();
         if answer.adopt || [answer.epoch, next].contains(&self.epoch.get()) {
             self.epoch.set(next);
+            self.lowest.set(self.header().generation());
             let advance = volume::AdvanceRequest::default().with_kept(kept);
             self.ask(&volume::Request::Advance(advance));
         }
@@ -325,6 +335,15 @@ struct Object {
     boot: [u8; 2],
     writer: Vec<u8>,
     values: Vec<(u64, u64)>,
+    revocation: IndexKept,
+    bit: u8,
+}
+
+/// A revocation index: its writer and its reference.
+type IndexKept = (Vec<u8>, [u8; 32]);
+
+fn kept(index: &Index<'_>) -> IndexKept {
+    (index.writer.to_vec(), *index.reference)
 }
 
 /// The TPM of the machine, from boot to boot.
@@ -345,6 +364,8 @@ pub(super) struct ChipState {
     pub(super) enrolled: Option<u8>,
     /// The release index: its writer and values.
     pub(super) index: Option<(Vec<u8>, (u64, u64))>,
+    /// The revocation indexes, by handle.
+    pub(super) revocations: BTreeMap<u32, IndexKept>,
     /// The boot counter, once defined; 0 until it is first moved on.
     pub(super) counter: Option<u64>,
     /// The highest value a counter of this TPM had, which a new one exceeds.
@@ -365,6 +386,7 @@ impl Default for ChipState {
             keys: Vec::new(),
             enrolled: None,
             index: None,
+            revocations: BTreeMap::new(),
             counter: None,
             highest: 40,
             lockout: None,
@@ -412,9 +434,17 @@ impl ChipState {
         }
     }
 
-    /// The number of the signing `key`, which `auth` must open.
+    /// The number of the signing `key`, which `auth` must open: the last one,
+    /// which the TPM keeps, when its blob is not at hand.
     fn signer(&self, key: &WriterKey, auth: &[u8]) -> Result<u8, Failure> {
-        let number = self.loads(key.blob.as_ref().ok_or("gone")?)?;
+        let writes = |(writer, _): &(Vec<u8>, _)| *writer == key.name;
+        let number = match &key.blob {
+            Some(blob) => self.loads(blob)?,
+            None if self.index.as_ref().is_some_and(writes) => {
+                u8::try_from(self.keys.len()).unwrap()
+            }
+            None => return Err("gone"),
+        };
         let held = &self.keys[usize::from(number).checked_sub(1).unwrap()];
         (held == auth).then_some(number).ok_or("wrong auth")
     }
@@ -428,6 +458,14 @@ impl ChipState {
 /// The digest of a branch of a seal, by the `values` it opens to.
 fn branch((keys, floor): (u64, u64)) -> Vec<u8> {
     adkos_crypto::sha256(format!("{keys} {floor}").as_bytes()).to_vec()
+}
+
+/// The bit that `sealed` needs clear.
+fn clear(sealed: &[u8]) -> Bit {
+    match adkos_tpm::unpin(sealed).unwrap().format {
+        Format::Key => panic!("a key is no seal"),
+        Format::Release(clear) | Format::Either(clear, _) => clear,
+    }
 }
 
 fn modulus(number: u8) -> [u8; MODULUS] {
@@ -469,7 +507,11 @@ impl Chip for &Chips {
         let chip = self.borrow();
         chip.works("ready")?;
         chip.mode?;
-        chip.loads(sealed).map(drop)
+        chip.loads(sealed)?;
+        HANDLES
+            .contains(&clear(sealed).handle)
+            .then_some(())
+            .ok_or("locked")
     }
 
     fn release(&mut self, sealed: &[u8], auth: &[u8]) -> Result<MachineSecret, Failure> {
@@ -481,7 +523,10 @@ impl Chip for &Chips {
         let opens = chip.index.as_ref().is_some_and(|(writer, values)| {
             *writer == object.writer && object.values.contains(values)
         });
-        if chip.capped || object.boot != chip.boot || !opens {
+        let clear = clear(sealed);
+        let held = chip.revocations.get(&clear.handle) == Some(&object.revocation);
+        let holds = opens && held && clear.number == object.bit;
+        if chip.capped || object.boot != chip.boot || !holds {
             return Err("locked");
         }
         if object.auth != auth {
@@ -511,7 +556,7 @@ impl Chip for &Chips {
         &mut self,
         (secret, auth): (&MachineSecret, &[u8]),
         boot: &Sealable,
-        release: Requirement<'_>,
+        required: Requirement<'_>,
         raised: Option<(u64, u64)>,
         proved: &Pinned,
     ) -> Result<SealedBlob, Failure> {
@@ -522,19 +567,25 @@ impl Chip for &Chips {
         assert_eq!(boot.measured, chip.measured());
         assert_eq!(Ok(boot.mode), chip.mode);
         let number = u8::try_from(chip.objects.len()).unwrap();
-        let values: Vec<_> = [release.values].into_iter().chain(raised).collect();
+        let values: Vec<_> = [required.values].into_iter().chain(raised).collect();
         let branches: Vec<_> = values.iter().map(|values| branch(*values)).collect();
         let object = Object {
             secret: *secret.expose(),
             auth: auth.to_vec(),
             boot: chip.boot,
-            writer: release.writer.to_vec(),
+            writer: required.revocation.writer.to_vec(),
             values,
+            revocation: kept(&required.revocation),
+            bit: required.bit,
+        };
+        let clear = Bit {
+            handle: required.revocation.handle,
+            number: required.bit,
         };
         chip.objects.push(object);
         let format = match &branches[..] {
-            [held, raised] => Format::Either([held, raised]),
-            _ => Format::Release,
+            [held, raised] => Format::Either(clear, [held, raised]),
+            _ => Format::Release(clear),
         };
         let blob = chip.blob(&SEALED, number, format);
         Ok(SealedBlob { blob, branches })
@@ -608,6 +659,31 @@ impl Chip for &Chips {
         assert_eq!(*writer, key.name);
         assert!(held.0 <= values.0 && held.1 <= values.1, "lowered");
         *held = values;
+        Ok(())
+    }
+
+    fn define_revocation(
+        &mut self,
+        key: &WriterKey,
+        auth: &[u8],
+        index: &Index<'_>,
+    ) -> Result<(), Failure> {
+        self.borrow().works("define_revocation")?;
+        self.borrow().signer(key, auth)?;
+        assert_eq!(index.writer, key.name);
+        let index = (index.handle, kept(index));
+        self.borrow_mut().revocations.extend([index]);
+        Ok(())
+    }
+
+    fn revocation_is_taken(&mut self, handle: u32) -> Result<bool, Failure> {
+        self.borrow().works("revocation_is_taken")?;
+        Ok(self.borrow().revocations.contains_key(&handle))
+    }
+
+    fn remove_revocation(&mut self, handle: u32) -> Result<(), Failure> {
+        self.borrow().works("remove_revocation")?;
+        self.borrow_mut().revocations.remove(&handle);
         Ok(())
     }
 

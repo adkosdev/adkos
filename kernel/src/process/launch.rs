@@ -7,24 +7,34 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use adkos_bytes::le;
+use adkos_protocols::process::{Fault, MAX_FAULT};
+use adkos_wire::Text;
 
 use crate::lock::Locks;
+use crate::{Cause, Killed, UserOutcome, UserRun};
 
 use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
     LAUNCH_SHARE, LEAST_TABLES, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message,
     Object, Owner, PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess,
-    read_message, store,
+    options_size, read_message, store,
 };
 
 /// The most page tables a program is lent past its part of the caller's.
 pub(super) const MOST_SMALL_TABLES: u64 = 256;
 
-fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
+/// The options a caller passes at `address`, as long as they say they are.
+pub(super) fn read_options(
+    call: &mut Call<'_, impl UserAccess>,
+    address: u64,
+) -> Result<Vec<u8>, Error> {
     let first = call.user.read(address, 8).ok_or(Error::BadAddress)?;
-    let size = Launch::size(&first)?;
-    let bytes = call.user.read(address, size).ok_or(Error::BadAddress)?;
-    Launch::decode(&bytes)
+    let size = options_size(&first)?;
+    call.user.read(address, size).ok_or(Error::BadAddress)
+}
+
+fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
+    Launch::decode(&read_options(call, address)?)
 }
 
 const fn share(spare: u64, asked: u64) -> u64 {
@@ -118,9 +128,10 @@ impl<L: Locks> System<L> {
         }
         let text = read_message(call, address, len)?;
         let text = core::str::from_utf8(&text).map_err(|_| Error::BadAddress)?;
-        let event = Event::Arguments(ArgumentsEvent::default().with_text(adkos_wire::Text(text)));
+        let event = Event::Arguments(ArgumentsEvent::default().with_text(Text(text)));
         let mut message = Message::slot();
         encode_into(&event, &mut message.bytes)?;
+        message.rights = Rights::PROTOCOL;
         Ok(Some(message))
     }
 
@@ -306,7 +317,7 @@ impl<L: Locks> System<L> {
                 }
             }
         }
-        self.finish(id, crate::UserRun::default());
+        self.finish(id, UserRun::default());
     }
 
     pub(super) fn kill(
@@ -329,27 +340,8 @@ impl<L: Locks> System<L> {
         self.exits.get(id)?.as_ref()
     }
 
-    pub(super) fn report(&mut self, exit: usize, outcome: Option<crate::UserOutcome>) {
-        let killed = |code, fault| {
-            Event::Killed(
-                KilledEvent::default()
-                    .with_code(code)
-                    .with_fault(adkos_wire::Text(fault)),
-            )
-        };
-        let event = match outcome {
-            Some(crate::UserOutcome::Exited(code)) => {
-                Event::Exited(ExitedEvent::default().with_code(code))
-            }
-            Some(crate::UserOutcome::Killed { fault, code, .. }) => killed(code, fault),
-            None => killed(0, "not-started"),
-        };
-        let bytes = encode(&event)
-            .or_else(|_| match event {
-                Event::Killed(KilledEvent { code, .. }) => encode(&killed(code, "")),
-                _ => Err(Error::BadAddress),
-            })
-            .unwrap_or_default();
+    pub(super) fn report(&mut self, exit: usize, run: &UserRun) {
+        let bytes = encode(&ended(run)).unwrap_or_default();
         if let Some(Some(entry)) = self.exits.get_mut(exit) {
             entry.child = None;
             entry.report = Some(bytes);
@@ -437,6 +429,34 @@ fn words(
         .ok_or(Error::BadAddress)?;
     let (words, _) = bytes.as_chunks::<8>();
     Ok(words.iter().copied().map(le::u64).collect())
+}
+
+/// How a program ended, for whoever holds its process handle. Where it failed
+/// is told from its start, so that it names the same instruction in every
+/// run, whose layouts differ.
+fn ended(run: &UserRun) -> Event<'static> {
+    let killed = match run.outcome {
+        Some(UserOutcome::Exited(code)) => {
+            return Event::Exited(ExitedEvent::default().with_code(code));
+        }
+        Some(UserOutcome::Killed(killed)) => killed,
+        None => Killed {
+            cause: Cause::NotStarted,
+            fault: "not-started",
+            code: 0,
+            at: None,
+            address: None,
+        },
+    };
+    let at = killed.at.and_then(|at| at.checked_sub(run.code));
+    let name = Some(killed.fault).filter(|name| name.len() <= MAX_FAULT);
+    let fault = Fault::default()
+        .with_cause(killed.cause)
+        .with_name(Text(name.unwrap_or_default()))
+        .with_code(killed.code)
+        .with_at(at.filter(|&at| at < run.size))
+        .with_address(killed.address);
+    Event::Killed(KilledEvent::default().with_fault(fault))
 }
 
 fn encode(event: &Event<'_>) -> Result<Vec<u8>, Error> {

@@ -233,8 +233,6 @@ pub trait Paging {
 /// How the CPU caches a mapping of physical memory.
 #[derive(Debug, Clone, Copy)]
 pub enum Caching {
-    /// Memory: cached as usual.
-    WriteBack,
     /// A framebuffer: uncached, with writes gathered and sent in bursts.
     WriteCombining,
     /// Device registers: every access reaches the device, in order.
@@ -322,16 +320,25 @@ pub trait ProcessSpace: Sized {
     fn is_unmapped(&self, address: u64, end: u64) -> bool;
 
     /// Maps `size` bytes of physical memory from the page-aligned
-    /// `physical` at `address`, writable and never executable. `kind` is
-    /// `(owned, caching)`: the space's own (zeroed) if `owned`, else
-    /// borrowed from a device. False if the range is not free user space or
-    /// a table cannot be had.
+    /// `physical` at `address`, borrowed from a device, writable and never
+    /// executable. False if the range is not free user space or a table
+    /// cannot be had.
     fn map_physical(
         &mut self,
         address: u64,
         physical: u64,
         size: u64,
-        kind: (bool, Caching),
+        caching: Caching,
+        tables: impl FnMut() -> Option<u64>,
+    ) -> bool;
+
+    /// Maps `frames` at `address`, zeroed, writable and never executable;
+    /// they become the space's own, released with it. False, with none
+    /// taken, if the range is not free user space or a table cannot be had.
+    fn map_owned(
+        &mut self,
+        address: u64,
+        frames: &[u64],
         tables: impl FnMut() -> Option<u64>,
     ) -> bool;
 
@@ -425,11 +432,11 @@ pub trait DeviceIsolation {
     /// attached, and drops what the unit cached before; `Ok` once it does.
     fn enable(&mut self, unit: &mut Unit) -> Result<(), Self::Error>;
 
-    /// Lets `source` read and write the `pages` pages of 4 KiB at `physical`
-    /// through device address `address`, replacing what those addresses
-    /// translated to. Refused if `source` has no domain, if either address
-    /// is not page-aligned, or if the range leaves the unit's address width
-    /// or the frames a page entry can name. Refused for want of memory, any
+    /// Lets `source` read and write `frames`, each 4 KiB, as pages in a row
+    /// from device address `address`, replacing what those addresses
+    /// translated to. Refused if `source` has no domain, if any address is
+    /// not page-aligned, or if the range leaves the unit's address width or
+    /// a frame is past those a page entry can name. Refused for want of memory, any
     /// page of the range may translate to its old frame or its new one until
     /// [`DeviceIsolation::clear`] returns `Ok`, so neither may be reused.
     fn map(
@@ -437,8 +444,7 @@ pub trait DeviceIsolation {
         unit: &mut Unit,
         source: u16,
         address: u64,
-        physical: u64,
-        pages: u64,
+        frames: &[u64],
     ) -> Result<(), Self::Error>;
 
     /// The requester IDs that the firmware's tables say `source`'s DMA may

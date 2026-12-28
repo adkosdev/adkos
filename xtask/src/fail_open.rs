@@ -16,9 +16,9 @@ const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user"];
 
 /// Files compiled only for tests, through a `#[cfg(test)] mod` line.
 const TEST_ONLY: &[&str] = &[
-    "libs/fs/src/props.rs",
     "libs/gpt/src/power_cuts.rs",
     "libs/fs/src/v7/volume/power_cuts.rs",
+    "libs/fs/src/v7/files/tree_props.rs",
 ];
 
 /// The sites allowed to turn an absent value into `true`: the file, a part
@@ -58,11 +58,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "core/src/user.rs",
         "let cleared = device.is_none_or",
         "a process with no device has no IOMMU domain to clear",
-    ),
-    (
-        "core/src/iommu.rs",
-        "let Some(Remapper { engine, unit, .. }) = owner(units, lost, source(pci))",
-        "only no-iommu or test mode give DMA to a device no unit serves, and then nothing is mapped",
     ),
     (
         "core/src/iommu.rs",
@@ -163,26 +158,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "libs/shell/src/grammar.rs",
         "self.items.first().is_none_or(",
         "no first item: the list is empty",
-    ),
-    (
-        "libs/fs/src/lib.rs",
-        "None => true",
-        "an unsealed volume has no seal to check; mount_sealed is the path that needs one",
-    ),
-    (
-        "libs/fs/src/lib.rs",
-        "is_none_or(|end| end > MAX_FILE)",
-        "an end that overflows is out of range: refused",
-    ),
-    (
-        "libs/fs/src/lib.rs",
-        "is_none_or(|end| end > MAX_FILE)",
-        "an end that overflows is out of range: refused",
-    ),
-    (
-        "libs/fs/src/seal.rs",
-        "let Some(seal) = &self.seal",
-        "an unsealed volume has no seal to check; mount_sealed is the path that needs one",
     ),
     (
         "user/src/block.rs",

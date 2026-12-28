@@ -322,17 +322,35 @@ impl Stack {
         (Ok(data.len()), sent)
     }
 
+    /// Takes back what `owner`, which ended, still holds: one connection a
+    /// call, whose last segment goes to `out`, until there is none left. The
+    /// connections waiting on its ports go too, as no program can accept them.
     pub fn abandon(&mut self, owner: Owner, out: &mut [u8; FRAME]) -> Option<usize> {
         self.listening.retain(|slot| slot.1 != owner);
         self.bound.retain(|slot| slot.1 != owner);
         let bound = &self.bound;
         self.datagrams.retain(|slot| open(bound, slot.port));
-        let handle = self
+        let held = self
             .connections
             .iter()
-            .find(|connection| connection.accepted && connection.owner == Some(owner))?
-            .id;
-        Some(self.close(owner, handle, out).0)
+            .find(|connection| connection.accepted && connection.owner == Some(owner));
+        match held.map(|connection| connection.id) {
+            Some(handle) => Some(self.close(owner, handle, out).0),
+            None => self.reset_unheard(out),
+        }
+    }
+
+    /// Resets one connection that waits to be accepted on a port where no
+    /// program listens any more.
+    fn reset_unheard(&mut self, out: &mut [u8; FRAME]) -> Option<usize> {
+        let local = self.local();
+        let connection = self.connections.iter_mut().find(|connection| {
+            connection.state != State::Free
+                && connection.owner.is_none()
+                && !open(&self.listening, connection.local)
+        })?;
+        connection.free();
+        Some(local.send(connection, connection.next, RST, &[], out))
     }
 
     pub fn close(

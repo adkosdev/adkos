@@ -87,11 +87,18 @@ impl Machine {
     }
 }
 
+/// Where a caller's memory holds valid `DmaOptions`.
+const DMA_OPTIONS_AT: u64 = 0x3000;
+
 impl UserAccess for Machine {
     const USER_END: u64 = (1 << 47) - 4096;
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
         if let Some(bytes) = self.page(address, len) {
             return Some(bytes.to_vec());
+        }
+        if address == DMA_OPTIONS_AT {
+            let words = [32, 1, 32, 0].map(u64::to_le_bytes);
+            return words.as_flattened().get(..len).map(<[u8]>::to_vec);
         }
         (address >= 0x1000 && len <= LARGEST_READ).then(|| vec![0x5a; len])
     }
@@ -115,7 +122,7 @@ impl UserAccess for Machine {
         0
     }
     fn port_out(&mut self, _: GrantedPort, _: u32) {}
-    fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
+    fn map_memory(&mut self, pages: u64, _: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
         Ok((0x7000_0000, pages << 12))
     }
     fn unmap_heap(&mut self, _: u64, _: u64) -> bool {
@@ -215,7 +222,7 @@ fn perhaps_held(random: &mut Random, system: &System, caller: u32, value: u64) -
         .unwrap_or(value)
 }
 
-const VALUES: [u64; 20] = [
+const VALUES: [u64; 21] = [
     0,
     1,
     2,
@@ -227,6 +234,7 @@ const VALUES: [u64; 20] = [
     u64::MAX,
     0x1000,
     0x2000,
+    DMA_OPTIONS_AT,
     0xffff_8000_0000_0000,
     8,
     64,

@@ -26,11 +26,6 @@ pub struct StageRun {
 }
 
 impl Night {
-    /// Whether every stage passed.
-    pub fn is_clean(&self) -> bool {
-        self.stages.iter().all(|stage| stage.passed)
-    }
-
     fn seconds_of_pass(&self, stage: &str) -> Option<u64> {
         self.stages
             .iter()
@@ -124,15 +119,6 @@ fn passes<'a>(nights: &'a [Night], cpu: &'a str, stage: &'a str) -> impl Iterato
         .filter_map(move |night| night.seconds_of_pass(stage))
 }
 
-/// How many of the newest nights in a row were clean.
-pub fn clean_in_a_row(nights: &[Night]) -> usize {
-    nights
-        .iter()
-        .rev()
-        .take_while(|night| night.is_clean())
-        .count()
-}
-
 /// Whether `stage` passed on the newest night that ran it.
 pub fn passed_last(nights: &[Night], stage: &str) -> bool {
     nights
@@ -216,12 +202,9 @@ mod tests {
     }
 
     #[test]
-    fn counts_the_clean_nights_since_the_last_failure() {
+    fn a_stage_passed_last_if_it_did_on_the_newest_night_that_ran_it() {
         let clean = || night("a", &[("fuzz", true, 1)]);
         let failed = || night("a", &[("fuzz", false, 1)]);
-        assert_eq!(clean_in_a_row(&[failed(), clean(), clean()]), 2);
-        assert_eq!(clean_in_a_row(&[clean(), failed()]), 0);
-        assert_eq!(clean_in_a_row(&[]), 0);
         assert!(passed_last(&[failed(), clean()], "fuzz"));
         assert!(!passed_last(&[clean(), failed()], "fuzz"));
         assert!(!passed_last(&[clean()], "kasan"));

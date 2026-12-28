@@ -468,15 +468,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for NewRequest<'a> {
 #[non_exhaustive]
 pub struct NewResponse;
 
-impl wire::Wire<'_> for NewResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(NewResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for NewResponse {
@@ -532,15 +524,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for NewDirectoryRequest<'a> {
 #[non_exhaustive]
 pub struct NewDirectoryResponse;
 
-impl wire::Wire<'_> for NewDirectoryResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(NewDirectoryResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for NewDirectoryResponse {
@@ -608,15 +592,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for SetRequest<'a> {
 #[non_exhaustive]
 pub struct SetResponse;
 
-impl wire::Wire<'_> for SetResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(SetResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for SetResponse {
@@ -672,15 +648,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for RemoveRequest<'a> {
 #[non_exhaustive]
 pub struct RemoveResponse;
 
-impl wire::Wire<'_> for RemoveResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(RemoveResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for RemoveResponse {
@@ -747,15 +715,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for RenameRequest<'a> {
 #[non_exhaustive]
 pub struct RenameResponse;
 
-impl wire::Wire<'_> for RenameResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(RenameResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for RenameResponse {
@@ -834,15 +794,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
 #[non_exhaustive]
 pub struct WriteResponse;
 
-impl wire::Wire<'_> for WriteResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(WriteResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for WriteResponse {

@@ -46,19 +46,37 @@ Pieces that make this safe and fast:
   notification on a handle owned by that driver.
 - **Supervisor**: a user-space service starts every driver and service, watches
   them (crash, timeout, watchdog heartbeat, memory limit) and restarts them with
-  backoff. A component that keeps failing is disabled and reported instead of
-  looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
+  backoff and fresh handles. The heartbeat is a question of `health`
+  (`idl/health.adl`), which every driver and service offers. The manifest says
+  how often it is asked, how long an answer and the start may take and how
+  many failures in a row end the program, within limits the base sets and the
+  profile may narrow. A component that keeps failing is disabled and reported
+  instead of looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
   service is killed, it turns off its device's bus mastering, drops its DMA
   mappings and restarts it up to three times with the same handles, with no
   timeout, heartbeat or backoff ([boot](boot/drivers.md#pci-and-disks)); `users` is
   never restarted, since a restart would forget the wrong attempts it counts.
 - **State recovery** (planned: roadmap item 15): on restart the supervisor resets the device (PCIe function
   level reset, USB port reset), revokes the old handles and DMA mappings, and
-  starts a clean driver. The class layer re-submits requests that were in flight
-  (block reads and writes are idempotent; network packets may be retransmitted
+  starts a clean driver, which asks the firmware service (`idl/firmware.adl`)
+  for the firmware the reset made the device forget. The class layer
+  re-submits requests that were in flight (block reads and writes are idempotent; network packets may be retransmitted
   by TCP). Long-lived state, such as open files or USB device lists, lives in the
   client or the class layer, not in the driver, so a new driver instance can
   rebuild it.
+- **Generations** (planned: roadmap item 15): whatever can be reset by itself
+  has a generation, a number that only goes up: a device, a part of it given
+  out as a device of its own, and one client's context on a GPU. The base
+  counts those of devices (`idl/device.adl`), and a driver those of the
+  contexts it gives out, which it tells their clients. All of them fail in the
+  same way. When the number goes up, whoever waits for something of the old
+  generation wakes with an error, and its channels, queues, timelines and
+  device memory are revoked, those lent to others too; only a lease on the
+  device lasts. A client then opens them again. Resetting one context leaves
+  the others, and the device's own generation, as they were. Still open, and
+  to be settled before `compute` and the display class are frozen: a program
+  that touches a mapping after it was revoked ends today, and one reset of a
+  GPU must not end every program that draws.
 
 What still cannot be survived: a bug in the kernel itself, which is why it stays
 small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
@@ -71,7 +89,7 @@ system pauses the system until it restarts, instead of crashing it.
 ## Native interface
 
 - Every resource is a kernel object (process, memory region, channel, device and its registers, ports, DMA and interrupts) or is served over a channel by a process (files, sockets); threads in user space come with roadmap item 5.
-- Access is through handles that carry rights, can be duplicated with fewer rights and an expiry, and passed over channels; a copy never outlives the handle it comes from.
+- Access is through handles that carry rights, can be narrowed, or duplicated with fewer rights and an expiry, and passed over channels; a copy never outlives the handle it comes from. Half of the rights belong to the protocol spoken over a channel: the kernel narrows them like its own and gives the receiver, with each message, those of the handle it was sent through. No server reads them yet.
 - Each process has its own namespace built from the handles it was granted; there is no global root user.
 - System calls go through a per-process submission and completion queue in a page the process names with `queue`; `submit` runs up to 32 entries in order, and only `queue`, `submit` and `exit` enter the kernel directly. The `adkos` library sends each call through the queue one at a time (see Known debt).
 - A protocol message is at most 4096 bytes: a 16-byte header and a body of up to 4080 bytes ([wire format](wire.md)). This is a deliberate invariant, not a debt: every container in the IDL has a maximum and the generator refuses a message that could exceed it or hold more than 16 handles, so a decoder never allocates on a peer's word and every message fits one page. The kernel refuses larger messages. Bulk data moves through lanes or lent shared memory, and a protocol that does so also offers copying in pieces of at most 4080 bytes, so it keeps working when the peer is not local.
@@ -90,7 +108,7 @@ system pauses the system until it restarts, instead of crashing it.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot/loader.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
 - `x86_64` first; then `aarch64`, on QEMU `virt` from stage 2 of the roadmap (today the signed loader boots there and the kernel reaches its log, in the scenarios `boots_the_signed_loader_on_aarch64` and `boots_the_kernel_on_aarch64`) and then, with roadmap item 26, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64` after the four stages (item 26).
-- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel, `boot/src/<arch>.rs` in the loader (`x86_64.rs` and `aarch64.rs`, reached as `crate::arch`, with how a page may be reached said once in `boot/src/paging.rs`) and `libs/adkos/src/arch/<arch>` in the `adkos` library (the system call instruction and the barrier drivers put between their memory and their device's DMA). On `x86_64`, the kernel's memory map (kernel half, KASAN shadow, heap, thread stacks and device registers) is in `core/src/arch/x86_64/layout.rs`, which the `aarch64` layer does not have yet; the window where the loader maps physical memory, and where a KASAN loader keeps it below the shadow, is chosen by the loader and handed over in `libs/bootinfo`, and `layout.rs` checks at build time that the two agree. The kernel logic takes the end of the user half from the layer through `UserAccess::USER_END`. The kernel's start is per architecture: `core/src/pc.rs` on `x86_64` PCs, and `core/src/board.rs` on machines a Devicetree describes, which so far on `aarch64` reads the console UART and the virtio devices (`kernel/src/devicetree.rs`), logs them and stops (scenario `boots_the_kernel_on_aarch64`). Today the PCI code in `core`, `libs/iommu` and `kernel/src/speculation.rs` are still `x86_64`-only, the loader boots on `aarch64` but takes over only `x86_64`'s IOMMUs, the `aarch64` layer of the kernel implements none of the traits below yet, part of the layer is still a set of `x86_64` functions rather than the traits below, and two system calls read and write `x86_64` ports ([Known debt](debt.md#known-debt)). `cargo xtask lint` builds the kernel for `aarch64`, and the kernel logic and the libraries for `aarch64` and `riscv64` too, so new code of that kind cannot assume `x86_64`.
+- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel, `boot/src/<arch>.rs` in the loader (`x86_64.rs` and `aarch64.rs`, reached as `crate::arch`, with how a page may be reached said once in `boot/src/paging.rs`) and `libs/adkos/src/arch/<arch>` in the `adkos` library (the system call instruction and what orders a driver's memory against its device's DMA when a buffer changes hands). On `x86_64`, the kernel's memory map (kernel half, KASAN shadow, heap, thread stacks and device registers) is in `core/src/arch/x86_64/layout.rs`, which the `aarch64` layer does not have yet; the window where the loader maps physical memory, and where a KASAN loader keeps it below the shadow, is chosen by the loader and handed over in `libs/bootinfo`, and `layout.rs` checks at build time that the two agree. The kernel logic takes the end of the user half from the layer through `UserAccess::USER_END`. The kernel's start is per architecture: `core/src/pc.rs` on `x86_64` PCs, and `core/src/board.rs` on machines a Devicetree describes, which so far on `aarch64` reads the console UART and the virtio devices (`kernel/src/devicetree.rs`), logs them and stops (scenario `boots_the_kernel_on_aarch64`). Today the PCI code in `core`, `libs/iommu` and `kernel/src/speculation.rs` are still `x86_64`-only, the loader boots on `aarch64` but takes over only `x86_64`'s IOMMUs, the `aarch64` layer of the kernel implements none of the traits below yet, part of the layer is still a set of `x86_64` functions rather than the traits below, and two system calls read and write `x86_64` ports ([Known debt](debt.md#known-debt)). `cargo xtask lint` builds the kernel for `aarch64`, and the kernel logic and the libraries for `aarch64` and `riscv64` too, so new code of that kind cannot assume `x86_64`.
 
 ## Real hardware first
 
@@ -185,15 +203,21 @@ on the one below:
    - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
    - `ComputeDevice`: buffers, address spaces, command queues and timelines for GPUs and accelerators.
 
-Every driver also serves `Device` (`idl/device.adl`): what the device is, which
-protocols it speaks at which levels, and a channel to each. A class added
-later, such as `camera`, adds a protocol there without changing the others. Drivers serve a class protocol. File systems, the network stack, the window
+The base serves `Device` (`idl/device.adl`) for every device: what it is, which
+protocols its driver speaks at which levels, a channel to each, and a
+generation that every reset or restart raises. A class added
+later, such as `camera`, adds a protocol there without changing the others.
+To the base alone, a driver also serves the power states of its device
+(`device_power`) and the firmware it keeps (`device_firmware`), and to who may
+diagnose the machine its wear (`device_health`). Drivers serve a class protocol. File systems, the network stack, the window
 system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base before any driver
 serves it, so later drivers fit without redesign (roadmap item 6: `block`,
 `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`
 are defined in `idl/`; `network`, `wireless` and the display class are still
-to come).
+to come, and `camera`, `video`, `usb_c`, `biometric` and `midi` only have
+their number in `idl/device.adl`). So are the buses that a class driver reaches its device through:
+`usb_device` with its `usb_endpoint`, `i2c`, `spi` and `gpio`.
 
 Every driver is a user-space process in safe Rust with its own resource handles
 (its MMIO ranges, interrupts and DMA buffers only), guarded by the IOMMU, so a
@@ -394,9 +418,7 @@ after, and the simple path stays as the reference it must match.
    instruction when it exists and always keeps a generic path, and CI tests
    both. The kernel uses no SIMD. In order: `rep movsb`/`stosb` (ERMS) to
    copy and clear memory in the kernel (page cache, IPC copies, cleared
-   pages); CRC32C in hardware (SSE4.2, ARMv8 CRC32) for `adkfs` and its
-   journal, with a table as the fallback, replacing today's CRC32 and so
-   changing the on-disk format; accelerated cryptography (AES-NI or ARMv8 Crypto, SHA,
+   pages); accelerated cryptography (AES-NI or ARMv8 Crypto, SHA,
    AVX2 for ML-DSA, and for Argon2 once `argon2` can detect it without an
    operating system) in user-space services, always in constant
    time; bit operations (`trailing_zeros`) in the frame allocator and bitmaps;

@@ -12,8 +12,9 @@ use core::fmt;
 
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
-    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
-    MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
+    Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS,
+    MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, options_size,
+    pressure, queue,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};
@@ -107,7 +108,7 @@ const LEAST_TABLES: u64 = start_tables(1) + tables_for(1);
 const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 /// One past the highest call number.
-const CALLS: u64 = call::UNMAP + 1;
+const CALLS: u64 = call::NARROW + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -233,6 +234,7 @@ impl Rights {
     pub const TRANSFER: Self = Self(adkos_abi::rights::TRANSFER);
     pub const MAP: Self = Self(adkos_abi::rights::MAP);
     pub const ALL: Self = Self(adkos_abi::rights::ALL);
+    pub const PROTOCOL: Self = Self(adkos_abi::rights::PROTOCOL);
 
     #[must_use]
     pub const fn with(self, other: Self) -> Self {
@@ -242,6 +244,11 @@ impl Rights {
     #[must_use]
     pub const fn without(self, other: Self) -> Self {
         Self(self.0 & !other.0)
+    }
+
+    /// The protocol's half alone, the kernel's half zero.
+    const fn protocol(self) -> u64 {
+        self.0 & Self::PROTOCOL.0
     }
 
     const fn contains(self, other: Self) -> bool {
@@ -279,7 +286,18 @@ pub trait UserAccess {
     fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64>;
     fn port_in(&mut self, port: GrantedPort) -> u32;
     fn port_out(&mut self, port: GrantedPort, value: u32);
-    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool>;
+    /// Maps `pages` new zeroed frames as one buffer for the caller and, if
+    /// any, its `device`, and answers its address and the one the device
+    /// uses, which is the physical one only where no IOMMU domain holds the
+    /// device's DMA back. The device reaches no address past `last`, so none
+    /// of the buffer may lie there. Fails with whether the caller holds the
+    /// frames all the same.
+    fn map_memory(
+        &mut self,
+        pages: u64,
+        last: u64,
+        device: Option<Pci>,
+    ) -> Result<(u64, u64), bool>;
     /// Maps `pages` zeroed pages at `place`, if it is free, or at a random
     /// place, and answers their address.
     fn map_heap(&mut self, pages: u64, place: Option<u64>) -> Option<u64>;
@@ -334,6 +352,8 @@ struct Message {
     bytes: Vec<u8>,
     handle: Option<Handle>,
     sender: Option<Owner>,
+    /// The rights of the handle it was sent through.
+    rights: Rights,
 }
 
 impl Message {
@@ -343,6 +363,7 @@ impl Message {
             bytes: Vec::with_capacity(MAX_MESSAGE),
             handle: None,
             sender: None,
+            rights: Rights::NONE,
         }
     }
 
@@ -352,6 +373,7 @@ impl Message {
         self.bytes.clear();
         self.handle = None;
         self.sender = None;
+        self.rights = Rights::NONE;
     }
 }
 
@@ -684,7 +706,13 @@ impl<L: Locks> System<L> {
         }
     }
 
+    /// Gives process `id` the first handle to `object`, with `rights` and, to
+    /// a channel, every right of the protocol spoken there.
     pub fn grant(&mut self, id: u32, object: Object, rights: Rights) -> Option<u64> {
+        let rights = match object {
+            Object::Channel { .. } => rights.with(Rights::PROTOCOL),
+            _ => rights,
+        };
         let slot = self
             .processes
             .get_mut(id)?
@@ -875,7 +903,7 @@ impl<L: Locks> System<L> {
         let launched = self.launched.remove(&id);
         let told_to_parent = launched.is_some() && !self.testing;
         if let Some(launched) = launched {
-            self.report(launched.exit, run.outcome);
+            self.report(launched.exit, &run);
             self.release(launched.channel);
             self.release(Object::Process { id: launched.exit });
             let kept = self.hand_over(id, launched.parent);
@@ -1003,10 +1031,8 @@ impl<L: Locks> System<L> {
         rights: Rights,
         expires: u64,
     ) -> Result<u64, Error> {
-        let (object, held) = self.check(call, handle, Rights::DUPLICATE, "duplicate")?;
-        if !held.contains(rights) {
-            let detail = format_args!("denied widening handle {handle}");
-            self.audit(call, "denied a handle", detail);
+        let object = self.check_fewer(call, handle, Rights::DUPLICATE, rights, "duplicate")?;
+        if matches!(object, Object::Channel { .. }) {
             return Err(Error::AccessDenied);
         }
         let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
@@ -1016,6 +1042,40 @@ impl<L: Locks> System<L> {
         self.expiry = self.expiry.min(expires);
         self.retain(object);
         Ok(slot)
+    }
+
+    fn narrow(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        rights: Rights,
+        expires: u64,
+    ) -> Result<u64, Error> {
+        self.check_fewer(call, handle, Rights::NONE, rights, "narrow")?;
+        let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
+        process
+            .handles
+            .with(|handles| handles.narrow(handle, rights, expires))?;
+        self.expiry = self.expiry.min(expires);
+        Ok(0)
+    }
+
+    /// The object of `handle`, if it has the right `needed` and all of `rights`.
+    fn check_fewer(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        needed: Rights,
+        rights: Rights,
+        operation: &str,
+    ) -> Result<Object, Error> {
+        let (object, held) = self.check(call, handle, needed, operation)?;
+        if held.contains(rights) {
+            return Ok(object);
+        }
+        let detail = format_args!("denied widening handle {handle}");
+        self.audit(call, "denied a handle", detail);
+        Err(Error::AccessDenied)
     }
 
     fn expire(&mut self, call: &mut Call<'_, impl UserAccess>, now: u64) {

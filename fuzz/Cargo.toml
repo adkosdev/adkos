@@ -96,8 +96,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "fs_image"
-path = "fuzz_targets/fs_image.rs"
+name = "fs_v7_files"
+path = "fuzz_targets/fs_v7_files.rs"
 test = false
 doc = false
 bench = false

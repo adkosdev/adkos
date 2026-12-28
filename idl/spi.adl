@@ -1,0 +1,64 @@
+/// One device on an SPI bus, served by the driver of the bus. The chip select
+/// is part of the grant, so a client reaches no other device. A client has
+/// one call in flight.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol spi = 22 @since(0) {
+    /// The most bytes a transfer sends, and the most it receives.
+    const MAX_DATA = 3584;
+    const MAX_OPERATIONS = 16;
+
+    /// The clock's level while idle, and the edge that samples the data.
+    enum Mode : u8 {
+        /// Idle low, sampled on the rising edge.
+        low_first = 0,
+        /// Idle low, sampled on the falling edge.
+        low_second = 1,
+        /// Idle high, sampled on the falling edge.
+        high_first = 2,
+        /// Idle high, sampled on the rising edge.
+        high_second = 3,
+    }
+
+    struct Settings {
+        /// The fastest clock the device takes, in hertz.
+        hertz: u32;
+        mode: Mode;
+        /// Bits of a word, 1 to 32. A word takes the fewest of 1, 2 or 4
+        /// bytes that hold it, little-endian, in its low bits.
+        word: u8;
+        /// Whether the lowest bit of a word goes first.
+        low_bit_first: bool;
+    }
+
+    enum Direction : u8 { write = 0, read = 1, both = 2 }
+
+    /// One part of a transfer, with the device selected throughout.
+    struct Operation {
+        direction: Direction;
+        /// In bytes: whole words, or 0 for a pause alone.
+        length: u16;
+        /// How long to wait after it, in microseconds.
+        pause: u16;
+    }
+
+    enum Failure : u32 {
+        /// Settings the bus cannot give, a transfer before any, no
+        /// operations, one that is not whole words, more than `MAX_DATA` to
+        /// receive in all, a transfer that would hold the bus for over 100
+        /// milliseconds, or `data` that is not what the operations send.
+        refused = 1,
+        /// The controller did not finish the transfer.
+        failed = 2,
+    }
+
+    /// Sets how the bus talks to this device, for the next transfers of this
+    /// channel; returns the clock it will use, no faster than asked.
+    @1 configure(settings: Settings) -> (hertz: u32) ! Failure;
+    /// Selects the device, runs the operations in order and lets it go, with
+    /// no other client of the bus in between. `data` holds the bytes that the
+    /// operations send one after another, and the answer those they receive.
+    @2 transfer(operations: vec<Operation, MAX_OPERATIONS>, data: bytes<MAX_DATA>) -> (data: bytes<MAX_DATA>) ! Failure;
+
+    lane { transfer }
+}

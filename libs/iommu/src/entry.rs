@@ -59,14 +59,32 @@ impl ContextEntry {
 
 /// A second-level paging entry (Intel VT-d specification, "Second-Level
 /// Paging Entries"): bit 0 read, bit 1 write, bits 51:12 the next table or,
-/// in the last level, the page. An entry with neither read nor write is
-/// absent; this driver writes only absent and read-write entries.
+/// in the last level, the page; above it, bit 7 marks a large page. An entry
+/// with neither read nor write is absent; this driver writes only absent and
+/// read-write entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PageEntry(pub(super) u64);
 
 impl PageEntry {
     const READ: u64 = 1;
     const WRITE: u64 = 1 << 1;
+    const LARGE: u64 = 1 << 7;
+
+    /// Lets the device read and write the page at `frame`, one entry of the
+    /// tables at `level`: 4 KiB at 0, larger above.
+    pub(super) fn page(frame: u64, level: u32) -> Self {
+        let entry = Self::read_write(frame);
+        if level == 0 {
+            entry
+        } else {
+            Self(entry.0 | Self::LARGE)
+        }
+    }
+
+    /// Whether it is a page above the last level, not a table.
+    pub(super) const fn is_large(self) -> bool {
+        self.present() && self.0 & Self::LARGE != 0
+    }
 
     /// Lets the device read and write `frame`, or everything below it when
     /// it is a table.

@@ -15,13 +15,18 @@ Part of the [guarantees](../guarantees.md).
   program that runs `rdpmc`:
   `kernel/src/lib.rs::start_reports_memory_and_checks_frames`,
   `xtask/src/scenarios.rs::boots_with`.
-- A handle is used only with the rights it holds, a copy never widens them
+- A handle is used only with the rights it holds, a copy never widens them,
+  a message arrives with the protocol rights of the handle it was sent through
   and an expired handle is revoked:
   `kernel/src/process/proofs.rs::check_grants_only_held_rights`,
   `kernel/src/process/proofs.rs::duplicate_never_widens_rights_or_passes_the_limit`,
+  `kernel/src/process/proofs.rs::narrow_never_widens_rights_or_changes_the_object`,
   `kernel/src/process/proofs.rs::expire_removes_exactly_the_handles_past_their_deadline`,
   `kernel/src/process/tests.rs::duplicates_only_narrow_rights_and_denials_are_audited`,
   `kernel/src/process/tests.rs::a_handle_without_the_duplicate_right_is_not_copied`,
+  `kernel/src/process/tests.rs::a_channel_end_is_never_copied_whatever_its_rights`,
+  `kernel/src/process/tests.rs::each_message_brings_the_protocol_rights_its_handle_had`,
+  `kernel/src/process/tests.rs::a_narrowed_handle_keeps_its_rights_when_it_moves_and_never_outlives_its_end`,
   `kernel/src/process/tests.rs::expired_handles_are_revoked_and_release_their_objects`,
   `kernel/src/process/tests.rs::duplicates_never_outlive_the_handle_they_come_from`.
 - A peer that reads slowly holds at most 16 of a sender's messages, so
@@ -32,7 +37,7 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/process/tests.rs::a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room`,
   `kernel/src/process/tests.rs::a_sender_out_of_quota_is_pushed_back_on_every_channel`.
 - Two program lifecycles give back what they take: after 16 warm-up rounds
-  and 72 more of a file written by the shell and mapped into `shout`, and a
+  and 144 more of a file written by the shell and mapped into `shout`, and a
   directory made and removed, every process left holds the handles it held
   before them, and the kernel's free memory is within 1 KiB per round of it,
   so a page kept per round fails:
@@ -42,10 +47,8 @@ Part of the [guarantees](../guarantees.md).
   many channels to it as it serves and more, 624 more runs of the first and
   another of the second, in test mode,
   where QEMU's card reaches the network:
-  `scenario uses_the_network_in_test_mode`. The file system's page
-  cache and its cache of verified tree nodes are each allocated once at
-  mount, and rewriting files and making and removing directories allocates
-  nothing that stays: `libs/fs/tests/cache_memory.rs::the_caches_never_grow_after_mount`.
+  `scenario uses_the_network_in_test_mode`. The file service answers
+  the same requests over and over in the memory it took for the first: `libs/serve/tests/steady.rs::files_answer_the_same_requests_forever_in_the_memory_of_the_first`.
 - No ambient authority: a program gets only the handles it is given, a bad
   handle, address or call is an error, and devices are reached only through
   their rights:
@@ -80,10 +83,11 @@ Part of the [guarantees](../guarantees.md).
   `libs/adkos/src/tests.rs::dma_stays_inside_its_pages`,
   `scenario isolates_device_dma_with_an_iommu`,
   `scenario isolates_device_dma_with_an_amd_iommu`.
-- DMA runs are whole frames that overlap neither each other, the kernel
+- DMA buffers are whole frames that overlap neither each other, the kernel
   image nor the allocator's own map, so two buffers, however small, never
   share a frame:
   `kernel/src/memory.rs::small_runs_for_two_owners_never_share_a_frame`,
+  `kernel/src/memory.rs::allocated_frames_are_unique_usable_and_exhaust_memory`,
   `kernel/src/memory.rs::contiguous_runs_are_free_aligned_and_taken_whole`.
 - Only a device isolated by an IOMMU with interrupt remapping gets DMA:
   `kernel/src/lib.rs::only_devices_isolated_by_an_iommu_get_dma`,
@@ -134,8 +138,18 @@ Part of the [guarantees](../guarantees.md).
 - Where no IOMMU holds a device back, its killed driver keeps its frames until
   reboot, so what the device still writes reaches no memory given out since:
   `scenario keeps_late_dma_out_of_new_memory_without_an_iommu`. Behind an
-  IOMMU no frames are kept:
-  `scenario keeps_no_frames_of_a_driver_killed_behind_an_iommu`.
+  IOMMU no frames are kept, and the driver started again gets none of the
+  dead one's bus addresses, so the late write reaches no memory:
+  `scenario keeps_no_frames_of_a_driver_killed_behind_an_iommu`,
+  `scenario keeps_late_dma_out_of_new_memory_behind_an_iommu`,
+  `libs/iommu/src/bus.rs::a_device_never_gets_an_address_twice_and_devices_count_apart`.
+- A driver whose device an IOMMU holds back never learns the physical address
+  of its memory: it gets bus addresses of the device's own domain, which are
+  addresses of memory, so that no bridge takes them for another device's
+  registers:
+  `scenario keeps_late_dma_out_of_new_memory_behind_an_iommu`,
+  `libs/iommu/src/bus.rs::addresses_come_from_the_longest_memory_below_4_gib`,
+  `libs/iommu/src/bus.rs::the_first_mib_is_never_given`.
 - A frame a program gives back, or leaves when it ends, is wiped before it is
   free, and again before another program gets it:
   `scenario wipes_the_memory_of_a_program_that_ended`.

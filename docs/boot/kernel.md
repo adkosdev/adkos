@@ -310,8 +310,8 @@ a code the program does not know reads as `Unknown`, never as a value.
   handles that carry rights: `write` (up to 4 KiB, to the console), `fill`
   (up to 4 KiB into shared memory at an offset), `duplicate` (rights can only shrink,
   and an optional clock deadline revokes the copy and closes the memory
-  mapped through it), `close`, `send`,
-  `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
+  mapped through it), `narrow` (fewer rights or an earlier deadline for the handle itself, which needs no right and leaves what it mapped before as it was), `close`, `send`,
+  `receive` (which also returns the protocol's half of the rights of the handle the message was sent through), `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
   bytes), `query`, `read` (up to 4 KiB of a boot record from an offset, on its
   handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` (only in test mode,
   for the test programs of the boot archive) and `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
@@ -440,13 +440,18 @@ a code the program does not know reads as `Unknown`, never as a value.
   register is cleared before the first jump to user mode.
 - **Faults.** An exception raised in ring 3 kills only that process, and its
   pages and tables are freed. The end of a process nobody waits for, such as
-  a driver, is logged with its fault address. The CPU index lives in `IA32_KERNEL_GS_BASE`,
-  which user code cannot change.
+  a driver, is logged, in test mode with its fault address. Whoever started it
+  reads on its process handle the cause, in the same words on every
+  architecture, the address it touched and the instruction, counted from the
+  start of the program, so the same bug gives the same place in every run
+  (`idl/process.adl`). The CPU index lives in `IA32_KERNEL_GS_BASE`, which
+  user code cannot change.
 
 The kernel checks it at boot by starting seven processes from the initrd at the
 same time: `hello` exercises every handle rule, launches a copy of itself,
-kills it and checks that it ends as killed, and must exit with 0; four
-`fault` runs read kernel memory, run a privileged instruction, write their
+kills it and checks that it ends as killed, launches `fault` five times and
+checks that it is told why and where in the program each failed, and must exit
+with 0; four `fault` runs read kernel memory, run a privileged instruction, write their
 own code and read a performance counter, and must each be killed with the
 right fault (the kernel clears `CR4.PCE`, which firmware may leave set, so
 `rdpmc` faults in user mode; model-specific registers, which hold the

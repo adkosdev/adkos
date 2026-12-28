@@ -1,11 +1,24 @@
-/// Sensors in SI units: temperatures, voltages, fans, light, motion.
+/// The sensors of a device: motion, light, temperature, place and the like,
+/// in SI units. A client sees only those it was granted, and no reading more
+/// often or more exact than its grant allows, over all its channels and calls
+/// together: how a device moves tells what is typed on it, and where it is
+/// tells who holds it.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// The axes are those of the part of the machine the sensor is in, as it is
+/// used: x to the right, y up and z out of the screen or the keyboard towards
+/// the person. The driver turns the values if the chip is mounted otherwise.
+/// A turn is positive against the clock seen from the end of its axis.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol sensor = 16 @since(0) {
     const MAX_NAME = 32;
     const MAX_SENSORS = 32;
+    const MAX_VALUES = 4;
+    const MAX_SAMPLES = 64;
 
+    /// What a sensor measures, and what each of its values is. The base
+    /// grants no quantity that it does not know, so one added later is not
+    /// given to a program by mistake.
     enum Quantity : u8 {
         /// Kelvin.
         temperature = 0,
@@ -21,23 +34,81 @@ protocol sensor = 16 @since(0) {
         humidity = 5,
         /// Lux.
         light = 6,
-        /// Metres per second squared.
+        /// Metres per second squared, along x, y and z. At rest it is 9.81
+        /// away from the ground: z of a screen that lies face up.
         acceleration = 7,
+        /// Radians per second, around x, y and z.
+        rotation = 8,
+        /// Teslas, along x, y and z.
+        magnetic_field = 9,
+        /// Pascals.
+        pressure = 10,
+        /// Metres to what is before the device, or `maximum` if nothing is.
+        proximity = 11,
+        /// Radians from shut, for a lid or a hinge.
+        lid = 12,
+        /// Degrees of latitude and of longitude, metres of height, and
+        /// metres within which the place is right.
+        place = 13,
     }
+
+    /// The part of the machine a sensor is in.
+    enum Part : u8 { unknown = 0, screen = 1, base = 2 }
 
     struct Info {
-        index: u16;
         quantity: Quantity;
+        part: Part;
         name: string<MAX_NAME>;
+        /// The range of each value, or of the first for a `place`.
         minimum: f64;
         maximum: f64;
+        /// The shortest time between two samples the client may have, in
+        /// microseconds.
+        period: u32;
     }
 
-    enum Failure : u32 { unknown = 1, gone = 2 }
+    struct Sample {
+        /// When it was taken, in nanoseconds of the monotonic clock.
+        at: u64;
+        /// As many as the quantity has, in its order. One that is not known,
+        /// such as the height of a place, is not a number.
+        values: vec<f64, MAX_VALUES>;
+    }
 
-    @1 list() -> (sensors: vec<Info, MAX_SENSORS>);
-    @2 read(index: u16) -> (value: f64) ! Failure;
-    /// Reports when a sensor leaves `[low, high]`.
-    @3 watch(index: u16, low: f64, high: f64) -> () ! Failure;
-    @4 event crossed(index: u16, value: f64);
+    enum Failure : u32 {
+        /// No such sensor, limits out of order or not numbers, or limits for
+        /// a quantity with more than one value.
+        refused = 1,
+        /// The sensor does not answer.
+        failed = 2,
+        /// `take` or `watch` before `start`.
+        stopped = 3,
+        /// There is no value yet, such as a place before any satellite.
+        nothing = 4,
+    }
+
+    /// The sensors from the place `from` on, and whether there are more.
+    /// They are named by that place, which does not change.
+    @5 sensors(from: u16) -> (sensors: vec<Info, MAX_SENSORS>, more: bool);
+    /// One sample, taken now, or the last one if this comes sooner after it
+    /// than the grant allows. It does not wait for a value.
+    @6 read(sensor: u16) -> (sample: Sample) ! Failure;
+    /// Samples a sensor every `period` microseconds, or at the closest period
+    /// that it can and the grant allows, which is answered. They wait in the
+    /// device or the driver for up to `latency` microseconds, so that the CPU
+    /// sleeps meanwhile, and then `ready` tells. A second `start` changes
+    /// both.
+    @7 start(sensor: u16, period: u32, latency: u32) -> (period: u32) ! Failure;
+    @8 stop(sensor: u16) -> () ! Failure;
+    /// Samples wait to be taken. It is sent once until the next `take`.
+    @9 event ready(sensor: u16);
+    /// The oldest samples that wait, without waiting for more. `lost` counts
+    /// those dropped since the last `take`, the oldest first, because nobody
+    /// took them, and `more` says that others wait.
+    @10 take(sensor: u16) -> (samples: vec<Sample, MAX_SAMPLES>, lost: u32, more: bool) ! Failure;
+    /// Tells of a started sensor only the next sample, and then each one that
+    /// goes out of `low` to `high` or comes back when the one before did not.
+    /// Without limits it tells them all, as after a `start` that follows a
+    /// `stop`.
+    @11 watch(sensor: u16, low: f64?, high: f64?) -> () ! Failure;
 }

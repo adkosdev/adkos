@@ -5,7 +5,7 @@ use super::*;
 type System = super::System<crate::lock::host::Host>;
 
 fn any_rights() -> Rights {
-    Rights(kani::any::<u64>() & Rights::ALL.0)
+    Rights(kani::any::<u64>() & Rights::ALL.with(Rights::PROTOCOL).0)
 }
 
 #[kani::proof]
@@ -169,4 +169,25 @@ fn memory_is_freed_once_after_its_last_reference() {
     }
     system.release(Object::Memory { id: 0 });
     assert!(system.freed.len() == 1 && system.freed[0] == frame);
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn narrow_never_widens_rights_or_changes_the_object() {
+    let held = any_rights();
+    let (mut table, objects) = small_table(held);
+    let (rights, expires): (Rights, u64) = (Rights(kani::any()), kani::any());
+    let until = table.entry(0).map(|handle| handle.2);
+    let narrowed = table.narrow(0, rights, expires);
+    assert_eq!(narrowed.is_ok(), held.contains(rights));
+    let (rights, until) = if narrowed.is_ok() {
+        (rights, until.map(|until| until.min(expires)))
+    } else {
+        (held, until)
+    };
+    assert_eq!(
+        table.entry(0),
+        until.map(|until| (objects[0], rights, until))
+    );
+    assert_eq!(table.held(), 2);
 }
