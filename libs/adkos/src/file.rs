@@ -216,7 +216,7 @@ pub const fn explain(failure: Failure) -> &'static str {
             "no room is left on the volume or in that directory; rm what you no longer need"
         }
         Failure::BadName => {
-            "a name has 1 to 255 bytes, without white space, / or control characters, and is not . or ..; a directory cannot move into itself"
+            "a name has 1 to 255 bytes, without white space at its ends, / or control characters, with each accented letter as one character (Unicode NFC), and is not . or ..; a directory cannot move into itself"
         }
         Failure::NotDirectory => "a part of the path is a file; ls its parent to see which",
         Failure::IsDirectory => "it is a directory; ls it, or rm it once it is empty",

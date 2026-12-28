@@ -15,6 +15,7 @@ use adkos_protocols::file::{
     self, Failure, GetRequest, ListRequest, MapRequest, NewDirectoryRequest, NewRequest,
     RemoveRequest, RenameRequest, Request, SetRequest, WriteRequest,
 };
+use unicode_normalization::is_nfc;
 
 /// The users service's private tree, which only its own channel reaches.
 pub const PRIVATE: &str = "users";
@@ -97,9 +98,7 @@ pub fn answer<'a, D: Device>(
             write_at(files, path, write.offset, write.data.0).map(|()| Reply::Done)
         }
         Request::Remove(_) => files.remove(path, NO_DATE).map(|()| Reply::Done),
-        Request::Rename(rename) => check_new(rename.to.0)
-            .and_then(|()| files.rename(path, rename.to.0, NO_DATE))
-            .map(|()| Reply::Done),
+        Request::Rename(rename) => move_to(files, path, rename.to.0).map(|()| Reply::Done),
         _ => Ok(Reply::Unknown),
     };
     result.unwrap_or_else(|error| Reply::Failed(failure(error)))
@@ -117,7 +116,7 @@ pub(crate) const fn failure(error: Error) -> Failure {
         Error::NotDirectory => Failure::NotDirectory,
         Error::IsDirectory => Failure::IsDirectory,
         Error::TooLarge => Failure::TooLarge,
-        Error::ReadOnly => Failure::Denied,
+        Error::ReadOnly | Error::WrongContent => Failure::Denied,
     }
 }
 
@@ -126,16 +125,28 @@ fn private(path: &str) -> bool {
     path.split('/').find(|part| !part.is_empty()) == Some(PRIVATE)
 }
 
-/// Refuses a new name that starts or ends with white space, which is easy to
-/// mistake for another.
+/// Refuses a new name that is easy to mistake for another: one that starts or
+/// ends with white space, or is not in Unicode normalization form C.
 fn check_new(path: &str) -> Result<(), Error> {
-    let path = path.trim_end_matches('/');
-    let name = path.rsplit('/').next().unwrap_or(path);
-    if name.trim() == name {
+    let name = last_name(path);
+    if name.trim() == name && is_nfc(name) {
         Ok(())
     } else {
         Err(Error::BadName)
     }
+}
+
+fn last_name(path: &str) -> &str {
+    let path = path.trim_end_matches('/');
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Moves `path` to `to`, which may keep a name that would be refused as new.
+fn move_to<D: Device>(files: &mut Files<D>, path: &str, to: &str) -> Result<(), Error> {
+    if last_name(to) != last_name(path) {
+        check_new(to)?;
+    }
+    files.rename(path, to, NO_DATE)
 }
 
 /// Makes an empty file or directory at `path`.

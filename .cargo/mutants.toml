@@ -37,6 +37,7 @@ examine_globs = [
     "libs/keys/src/lib.rs",
     "libs/keys/src/verdict.rs",
     "libs/net/src/dns.rs",
+    "libs/net/src/dns/names.rs",
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",
     "libs/pci/src/*.rs",

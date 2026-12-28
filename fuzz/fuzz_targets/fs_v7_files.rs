@@ -28,6 +28,8 @@ const MAX_READS: usize = 1 << 16;
 /// The reads since the last operation started.
 static READS: AtomicUsize = AtomicUsize::new(0);
 const PATHS: &[&str] = &["a", "b", "d", "d/a", "d/e", "d/e/a"];
+/// The file with a key of its own.
+const KEYED: &str = "k";
 
 enum Step {
     Create(u8, bool),
@@ -41,6 +43,8 @@ enum Step {
     Fill(u8, u8),
     /// Writes one block of every two, for a file of many extents.
     Scatter(u8, u8),
+    /// Writes blocks of the file with a key, and gives it a size.
+    Encrypted(u8, u8, u8, u16),
     /// Sets bytes of a block that is in use, under a genuine tag.
     Forge(u16, Vec<(u16, u8)>),
     /// Sets the first inode of each list and the count of inodes.
@@ -53,7 +57,7 @@ enum Step {
 impl Step {
     fn read(input: &mut Unstructured<'_>) -> Result<Self> {
         let (step, at, other): (u8, u8, u8) = input.arbitrary()?;
-        Ok(match step % 14 {
+        Ok(match step % 15 {
             0 => Self::Create(at, false),
             1 => Self::Create(at, true),
             2 => Self::CreateWith(at, input.arbitrary()?, other),
@@ -67,6 +71,7 @@ impl Step {
             10 => Self::Forge(u16::from_le_bytes([at, other]), input.arbitrary()?),
             11 => Self::ForgeLists(at, other, input.arbitrary()?),
             12 => Self::Remount,
+            13 => Self::Encrypted(at, other, input.arbitrary()?, input.arbitrary()?),
             _ => Self::ForgeLog(entries(input)?),
         })
     }
@@ -237,7 +242,7 @@ fn is_change(step: &Step) -> bool {
     )
 }
 
-fn change(files: &mut Files<&mut Disk>, model: &mut Model, step: &Step) {
+fn change(files: &mut Files<&mut Disk>, model: &mut Model, step: &Step, is_forged: bool) {
     READS.store(0, Relaxed);
     match *step {
         Step::Create(at, is_directory) => {
@@ -296,8 +301,76 @@ fn change(files: &mut Files<&mut Disk>, model: &mut Model, step: &Step) {
                 write(files, model, path(at), 2 * part * BLOCK, &[1]);
             }
         }
+        Step::Encrypted(first, blocks, last, byte) => {
+            let contents = vec![[first ^ blocks; BLOCK]; usize::from(blocks % 6)];
+            encrypted(
+                files,
+                model,
+                usize::from(first % 24),
+                &contents,
+                offset(last, byte),
+                is_forged,
+            );
+        }
         Step::Forge(..) | Step::ForgeLists(..) | Step::ForgeLog(_) | Step::Remount => {}
     }
+}
+
+/// Writes in the file with a key, which is made the first time. Its model holds
+/// whole blocks.
+fn encrypted(
+    files: &mut Files<&mut Disk>,
+    model: &mut Model,
+    first: usize,
+    contents: &[Block],
+    size: usize,
+    is_forged: bool,
+) {
+    let found = files.lookup(KEYED).map(|(owner, _)| owner);
+    let made = found.or_else(|_| {
+        let owner = files.next_owner()?;
+        let mut key = [1; FILE_KEY];
+        key[2..8].fill(0);
+        let place = (ROOT, KEYED.as_bytes());
+        files.create_with_key(place, Kind::File, (owner, key), 1)?;
+        model.insert(KEYED.into(), Some(Vec::new()));
+        Ok::<_, Error>(owner)
+    });
+    let last = made.and_then(|owner| files.read_encrypted(owner, (size / BLOCK) as u64, 1));
+    let old = files.lookup(KEYED).map_or(0, |(_, inode)| inode.size);
+    let written =
+        made.and_then(|owner| files.write_encrypted(owner, first as u64, contents, size as u64, 7));
+    if written.is_ok() && !is_forged {
+        let is_brought = (first..first + contents.len()).contains(&(size / BLOCK));
+        let cuts_a_block = (size as u64) < old && !size.is_multiple_of(BLOCK);
+        assert!(!cuts_a_block || is_brought || last == Ok(vec![None]));
+        assert_eq!(files.lookup(KEYED).unwrap().1.size, size as u64);
+    }
+    if written.is_ok()
+        && let Some(Some(content)) = model.get_mut(KEYED)
+    {
+        content.resize(size.next_multiple_of(BLOCK), 0);
+        put(content, first * BLOCK, contents.as_flattened());
+    }
+}
+
+/// The whole blocks of a file with a key, zeros where one is not there.
+fn read_encrypted(
+    files: &mut Files<&mut Disk>,
+    owner: Owner,
+    size: usize,
+) -> std::result::Result<Vec<u8>, Error> {
+    let mut content = Vec::new();
+    while content.len() < size {
+        let blocks = files.read_encrypted(owner, (content.len() / BLOCK) as u64, usize::MAX)?;
+        assert!(!blocks.is_empty());
+        content.extend(
+            blocks
+                .into_iter()
+                .flat_map(|block| block.unwrap_or([0; BLOCK])),
+        );
+    }
+    Ok(content)
 }
 
 fn rename(files: &mut Files<&mut Disk>, model: &mut Model, from: &str, to: &str) {
@@ -317,7 +390,11 @@ fn rename(files: &mut Files<&mut Disk>, model: &mut Model, from: &str, to: &str)
 
 /// Reads every file, and checks them while nothing was forged.
 fn check(files: &mut Files<&mut Disk>, model: &Model, is_forged: bool) {
-    for path in PATHS.iter().copied().chain(model.keys().map(String::as_str)) {
+    for path in PATHS
+        .iter()
+        .copied()
+        .chain(model.keys().map(String::as_str))
+    {
         READS.store(0, Relaxed);
         let found = files.lookup(path);
         let expected = model.get(path);
@@ -332,7 +409,13 @@ fn check(files: &mut Files<&mut Disk>, model: &Model, is_forged: bool) {
             assert!(is_forged || listed.is_ok());
             continue;
         }
-        let mut content = vec![0; (inode.size as usize).min(1 << 22)];
+        let size = (inode.size as usize).min(1 << 22);
+        if inode.has_key() {
+            let read = read_encrypted(files, owner, size);
+            assert!(is_forged || read.ok().as_ref() == expected.and_then(Option::as_ref));
+            continue;
+        }
+        let mut content = vec![0; size];
         let read = files.read(owner, 0, &mut content);
         if !is_forged {
             assert_eq!(read, Ok(content.len()));
@@ -412,7 +495,7 @@ fuzz_target!(|data: &[u8]| {
                 outside = Some(step);
                 break;
             }
-            change(&mut files, &mut model, step);
+            change(&mut files, &mut model, step, is_forged);
         }
         while files.discard_some().is_ok_and(|has_more| has_more) {}
         check(&mut files, &model, is_forged);

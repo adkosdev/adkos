@@ -56,6 +56,9 @@ pub enum Error {
     NotEmpty,
     NotDirectory,
     IsDirectory,
+    /// The content does not come as that file keeps it: encrypted and in whole
+    /// blocks if it has a key of its own, and in clear otherwise.
+    WrongContent,
     BadName,
 }
 

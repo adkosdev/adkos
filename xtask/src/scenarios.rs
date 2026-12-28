@@ -3,8 +3,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{env, fmt, fs};
@@ -2897,12 +2897,15 @@ const KERNEL_STOPPED_FOR_MEMORY: &str = "adkos: stopped: not enough memory: ";
 /// its share of the memory ran out as it began.
 const USERS_UNREACHABLE: &str =
     "adkos: process 9 says error: the users service could not be reached";
-/// What `users` says when `files` found no disk to serve, as when the
-/// driver of the volume's disk ran out of memory.
+/// What `users` says when `files` serves no volume, as when it or the driver
+/// of the volume's disk ran out of memory.
 const USERS_WITHOUT_STORAGE: &str = "says users unavailable reason=no storage";
 /// How the driver of the volume's disk, without the memory it needs, says
 /// why it ends.
 const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
+/// What the kernel says when `files` asks for more than its share of the
+/// memory: without it `files` ends as it begins, before it serves the volume.
+const FILES_OUT_OF_MEMORY: &str = "adkos: audit process 14 exceeded its memory budget";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
 /// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
@@ -2988,8 +2991,8 @@ const LOW_MEMORY_OUTCOMES: &[&str] = &[
 /// Boots a machine with less memory than the system is built for. Either the loader stops with an error of its own, or, where
 /// [`may_fall_short`], the kernel stops and says which service the memory
 /// left cannot start, or the shell says `users` cannot be reached and the
-/// disk stays closed, or the disk's driver says it had no memory and
-/// `users` that it has no storage, or the shell asks for the disk's password: then,
+/// disk stays closed, or the disk's driver or `files` had no memory and
+/// `users` says that it has no storage, or the shell asks for the disk's password: then,
 /// typed right up to [`LOW_MEMORY_ATTEMPTS`] times, it either opens the
 /// disk and the shell answers a command, or `users` says each time that it
 /// had no memory, which counts as no attempt, and the shell says the disk
@@ -3050,19 +3053,23 @@ fn stays_closed(session: &mut Session, short_allowed: bool) -> Result {
 }
 
 /// After `users` said it has no storage, which only a machine short of
-/// memory may: the disk's driver said it had no memory, the shell still
-/// starts, and nothing panics or faults.
+/// memory may: the disk's driver said it had no memory or `files` went past
+/// its share and gave no other reason, the shell still starts, and nothing
+/// panics or faults.
 fn has_no_disk(session: &mut Session, short_allowed: bool) -> Result {
     let cause = session
         .saw(DISK_DRIVER_OUT_OF_MEMORY)
-        .ok_or("users has no storage, and the disk's driver did not say it ran out of memory")?;
+        .or_else(|| session.saw(FILES_OUT_OF_MEMORY))
+        .ok_or("users has no storage, and neither the disk's driver nor files lacked memory")?;
     if !short_allowed {
-        return Err(
-            format!("the disk's driver lacked memory on a machine with enough: {cause:?}").into(),
-        );
+        return Err(format!(
+            "the volume was not served on a machine with enough memory: {cause:?}"
+        )
+        .into());
     }
     session.sees(&format!("{SHELL_SAYS}shell ready"))?;
     session.settle()?;
+    session.reject("adkos: process 14 says files")?;
     no_panic_or_exception(session)
 }
 
@@ -3291,8 +3298,8 @@ fn connects_out(session: &mut Session) -> Result {
     Ok(())
 }
 
-/// Answers one query, finding only `adkos.test`, with a one-hour lifetime, so that `net`
-/// still remembers the name at the end of a long run of programs.
+/// Answers one query, finding only `adkos.test` and the names `crowd` floods
+/// `net` with.
 fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
     let mut query = [0; 512];
     let (len, from) = socket.recv_from(&mut query)?;
@@ -3304,7 +3311,8 @@ fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
             .push(String::from_utf8_lossy(&query[at + 1..at + 1 + usize::from(size)]).into_owned());
         at += 1 + usize::from(size);
     }
-    let known = labels.join(".") == "adkos.test";
+    let name = labels.join(".");
+    let known = name == "adkos.test" || name.starts_with("flood");
     let mut reply = Vec::from(&query[..2]);
     reply.extend([
         0x81,
@@ -3327,12 +3335,14 @@ fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
 
 fn resolves_and_lends(session: &mut Session) -> Result {
     let dns = UdpSocket::bind("127.0.0.1:0")?;
-    dns.set_read_timeout(Some(Duration::from_secs(3)))?;
+    dns.set_read_timeout(Some(Duration::from_millis(200)))?;
     let dns_port = dns.local_addr()?.port();
+    let serving = Arc::new(());
+    let served = Arc::downgrade(&serving);
     let resolver = thread::spawn(move || {
         let mut answered = 0;
-        while answer_dns(&dns).is_ok() {
-            answered += 1;
+        while served.strong_count() > 0 {
+            answered += u32::from(answer_dns(&dns).is_ok());
         }
         answered
     });
@@ -3358,12 +3368,18 @@ fn resolves_and_lends(session: &mut Session) -> Result {
         "set net dns server=10.0.2.2:{dns_port}\rget net dns adkos.test\rget net dns nowhere.test\r"
     ))?;
     session.type_serial(&format!(
+        "set net dns server=10.0.2.2:9\rget net dns adkos.test\rset net dns server=10.0.2.2:{dns_port}\r"
+    ))?;
+    session.type_serial(&format!(
         "ping adkos.test:{port}\rrun fetch {port} with net\rrun fetch {port}\r"
     ))?;
     for line in [
         "process 9 says ok",
         "process 9 says adkos.test 10.0.2.2",
         "process 9 says error: the name has no address",
+        "process 9 says ok",
+        "process 9 says error: the name has no address",
+        "process 9 says ok",
         &format!("process 9 says port {port} answered in "),
         "says fetch resolved adkos.test to 10.0.2.2",
         "says fetch got hello fetch",
@@ -3375,6 +3391,7 @@ fn resolves_and_lends(session: &mut Session) -> Result {
     }
     serves_program_after_program(session, port)?;
     host.join().map_err(|_| "host server panicked")??;
+    drop(serving);
     let answered = resolver.join().map_err(|_| "dns server panicked")?;
     if answered < 2 {
         return Err(format!("the dns server answered {answered} queries").into());

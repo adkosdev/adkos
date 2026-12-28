@@ -36,6 +36,32 @@ fn file() -> Inode {
 }
 
 #[test]
+fn a_cut_leaves_nothing_to_come_back() {
+    let mut disk = Disk::default();
+    let mut files = Files::new(create(&mut disk, MIN_BLOCKS));
+    let owner = files.create_with("a", &[7; 9], 1).unwrap();
+    files.resize(owner, 5, 1).unwrap();
+    files.resize(owner, 9, 1).unwrap();
+    let mut content = [1; 9];
+    assert_eq!(files.read(owner, 0, &mut content), Ok(9));
+    assert_eq!(content, [7, 7, 7, 7, 7, 0, 0, 0, 0]);
+}
+
+/// As a damaged file that left the list of files to free has.
+#[test]
+fn a_file_with_blocks_past_its_size_is_not_resized_to_the_same() {
+    let mut disk = Disk::default();
+    let mut files = Files::new(create(&mut disk, MIN_BLOCKS));
+    let content = vec![7; 2 * BLOCK];
+    let owner = files.create_with("a", &content, 1).unwrap();
+    let mut inode = files.open(owner).unwrap();
+    inode.size = 5;
+    files.store(owner.inode, &inode).unwrap();
+    files.commit_blocks().unwrap();
+    assert_eq!(files.resize(owner, 5, 1), Err(CORRUPT));
+}
+
+#[test]
 fn free_blocks_are_taken_near_and_the_longest_place_is_split_last() {
     let mut disk = Disk::default();
     let mut files = Files::new(create(&mut disk, MIN_BLOCKS));
