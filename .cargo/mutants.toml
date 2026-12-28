@@ -194,7 +194,7 @@ exclude_re = [
     "^libs/acpi/src/lib\\.rs:\\d+:58: replace \\| with \\^ in source$",
     # Two handles or words packed as low | high << 32 share no bits.
     "^libs/abi/src/lib\\.rs:\\d+:32: replace \\| with \\^ in process::Start::word$",
-    "^kernel/src/process/ipc\\.rs:\\d+:16: replace \\| with \\^ in System(<L>)?::pair$",
+    "^kernel/src/process/ipc\\.rs:\\d+:16: replace \\| with \\^ in System(<L>)?::grant_pair$",
     "^kernel/src/process/launch\\.rs:\\d+:29: replace \\| with \\^ in System(<L>)?::launch$",
     # bootinfo: two kinds of equal rank are the same kind, so the shared
     # pages keep it whichever way a tie goes.
