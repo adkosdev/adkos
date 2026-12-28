@@ -1,0 +1,254 @@
+/// What one program has on a graphics card or another accelerator: memory, one
+/// space of addresses where the device sees it, and queues of work. `compute`
+/// opens it.
+///
+/// The commands are those of the maker of the device, and the driver does not
+/// promise to check them. Whatever they are, they reach only what `bind` put in
+/// this space. The device keeps nothing of one context where another can read it,
+/// also in the small memories inside its engines.
+///
+/// A queue does its bindings and its work one after another, in the order they
+/// were asked. Between queues there is no order but that of timelines. A
+/// client that opened a lane sends every call the lane takes there and none on
+/// the channel. A client does not trust the driver: it checks every answer.
+///
+/// Numbers are not used again while the channel is open. However it ends, also
+/// by `lost`, the timelines in `done` of everything unfinished fail, and the
+/// memory lent is the client's again once the device can no longer reach it.
+///
+/// Memory allocated here lasts while a region, here or in another context or
+/// device, a handle or a mapping has it. If the device loses what was in it,
+/// whoever still reads it finds zeros or something that this context wrote,
+/// and does not fail for it.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol compute_context = 37 @since(0) {
+    const MAX_NAME = 64;
+    const MAX_HEAPS = 8;
+    const MAX_ENGINES = 16;
+    const MAX_DETAILS = 2048;
+    const MAX_BINDINGS = 16;
+    const MAX_OPTIONS = 256;
+    const MAX_WORK = 16;
+    const MAX_POINTS = 16;
+
+    bits Traits : u16 {
+        /// The own memory of the device, the fastest for it.
+        local = 0x1,
+        /// The CPU can map it.
+        mapped = 0x2,
+        /// The CPU writes it fast in order, but reads it slowly: its writes
+        /// are combined and not cached.
+        combined = 0x4,
+    }
+
+    /// A place where memory can be.
+    struct Heap {
+        traits: Traits;
+        bytes: u64;
+        /// For memory that may be here, addresses, offsets and sizes in `bind`
+        /// and sizes in `allocate` are multiples of this. It is a power of two,
+        /// and at least `Description.page`.
+        page: u32;
+    }
+
+    bits Kinds : u16 {
+        compute = 0x1,
+        graphics = 0x2,
+        copy = 0x4,
+        decode = 0x8,
+        encode = 0x10,
+    }
+
+    /// When work that began gives way to that of a higher priority.
+    enum Stops : u8 {
+        never = 0,
+        /// Between two pieces of `Work`, or of a picture.
+        between = 1,
+        /// At almost any time.
+        anywhere = 2,
+    }
+
+    /// Engines of the same kind, among which the device shares the queues.
+    struct Engine {
+        kinds: Kinds;
+        count: u16;
+        stops: Stops;
+        /// Whether `compute.usage` tells its time; if not, it says 0.
+        timed: bool;
+    }
+
+    struct Description {
+        /// The format of the commands and of `details`, named by a reverse
+        /// domain, and its version. A program that does not know it can only
+        /// use the memory.
+        commands: string<MAX_NAME>;
+        version: u32;
+        /// The addresses `bind` can use, from the first to the last.
+        first: u64;
+        last: u64;
+        /// Every address, offset and size in `bind` is a multiple of this, a
+        /// power of two.
+        page: u32;
+        heaps: vec<Heap, MAX_HEAPS>;
+        engines: vec<Engine, MAX_ENGINES>;
+        /// The most regions, timelines and queues at once, and the most
+        /// `bind` and `submit` of one queue that are not over. What goes past
+        /// is `busy`.
+        regions: u32;
+        timelines: u32;
+        queues: u16;
+        in_flight: u16;
+    }
+
+    bits Uses : u16 {
+        /// The CPU will map it, so it is only in heaps that are `mapped`.
+        mapped = 0x1,
+        /// Another context or device will use it.
+        shared = 0x2,
+        /// A `display` of this device will show it.
+        shown = 0x4,
+    }
+
+    bits Access : u8 { read = 0x1, write = 0x2, run = 0x4 }
+
+    struct Range {
+        region: u32;
+        offset: u64;
+        access: Access;
+        /// How the device keeps it in its caches, as `commands` numbers it. 0
+        /// always works.
+        caching: u32;
+    }
+
+    union Target {
+        @1 memory: Range;
+        /// Reads give 0 and writes do nothing.
+        @2 zeros: bool;
+        /// Nothing: touching it stops the queue.
+        @3 nothing: bool;
+    }
+
+    /// What the device sees from `address` on, in place of what was there.
+    struct Binding {
+        address: u64;
+        bytes: u64;
+        target: Target;
+    }
+
+    /// Commands, by their address in the space.
+    struct Work {
+        address: u64;
+        bytes: u64;
+    }
+
+    /// A value of a timeline that `follow` named.
+    struct Point {
+        timeline: u32;
+        value: u64;
+    }
+
+    /// As in `compute`.
+    enum Priority : u8 { idle = 0, normal = 1, high = 2, urgent = 3 }
+
+    enum Cause : u8 {
+        other = 0,
+        /// A timeline it waited for failed.
+        wait = 1,
+        /// The work took longer than the patience of its queue.
+        late = 2,
+        /// It touched an address in a way that nothing bound allows.
+        address = 3,
+        /// The device did not take the commands.
+        commands = 4,
+        /// There was no room to bring its memory back to the device.
+        memory = 5,
+        /// The device was reset for something that this context did not do.
+        reset = 6,
+    }
+
+    enum Failure : u32 {
+        /// A number that names nothing, something still in use, a range that
+        /// goes past its end or is not a multiple of a page, or a value that a
+        /// method or a field does not allow.
+        refused = 1,
+        /// The device can never do it.
+        unsupported = 2,
+        /// It goes past the limits of the context, or the heaps are full.
+        no_memory = 3,
+        /// There are as many as `Description` allows.
+        busy = 4,
+        /// It is more than the context was granted, or than the handles it
+        /// lent allow.
+        denied = 5,
+        /// The queue stopped, or the context is lost.
+        over = 6,
+        /// The device did not do it.
+        failed = 7,
+    }
+
+    @1 describe() -> (description: Description);
+    /// What the program needs to write commands for this very device, from byte
+    /// `from` on, and how many bytes there are.
+    @2 details(from: u32) -> (data: bytes<MAX_DETAILS>, total: u32) ! Failure;
+    /// Memory full of zeros, in one of `heaps`, best first and each once. The
+    /// driver may move it among them, and put it aside elsewhere while no work
+    /// uses it, without a client noticing; aside, it still counts where it was.
+    /// `options` means what `commands` says, and so does `name`, by which the
+    /// commands may know the memory. Empty options always work, and `name` is 0
+    /// if there is none.
+    @3 allocate(bytes: u64, heaps: bytes<MAX_HEAPS>, uses: Uses, options: bytes<MAX_OPTIONS>) -> (region: u32, name: u64) ! Failure;
+    /// The memory of a region that was allocated, to map it or to lend it to
+    /// another context or device. `refused` if its `uses` do not say so.
+    @4 share(region: u32) -> (memory: handle<memory>) ! Failure;
+    /// Lends memory of the client, of another context or of another device.
+    /// Refused for memory the client holds for a limited time. To bind with
+    /// `write` one held only to read is `denied`.
+    @5 lend(memory: handle<memory>) -> (region: u32) ! Failure;
+    /// Gives a region up. Refused while it is bound or an unfinished `bind`
+    /// names it. Memory that was lent is the client's again once this is
+    /// answered.
+    @6 take_back(region: u32) -> () ! Failure;
+    /// Names a timeline: to signal it, only in `done`, or else to wait for it,
+    /// only in `after`. Refused for one the client holds for a limited time.
+    @7 follow(timeline: handle<timeline>, signals: bool) -> (timeline: u32) ! Failure;
+    /// Refused while a `bind` or `submit` that is not over uses it.
+    @8 forget(timeline: u32) -> () ! Failure;
+    /// A queue for an engine, by its place in `engines`. One `submit` that runs
+    /// for more than `patience` milliseconds, at least 1, stops the queue; the
+    /// time others have the engine does not count. `options` is as in
+    /// `allocate`.
+    @9 queue(engine: u8, priority: Priority, patience: u32, options: bytes<MAX_OPTIONS>) -> (queue: u32) ! Failure;
+    /// Ends a queue and drops what it has not done, whose timelines fail. It is
+    /// answered once the device does nothing more of it. Work that the device
+    /// cannot stop is ended as if it were `late`, with no `stopped`.
+    @10 end(queue: u32) -> () ! Failure;
+    /// Changes what the space has, in order, once every point of `after` has
+    /// come, and then signals those of `done`. It is answered at once, without
+    /// waiting for a point or for other work, when the driver has set aside all
+    /// it needs to do it. Work of other queues that uses a range while it
+    /// changes sees the old or the new. A change that covers only a part of an
+    /// earlier binding splits it at a page of the memory it has.
+    ///
+    /// A `bind` or `submit` that fails does nothing, and leaves its timelines as
+    /// they are, so a client waits for the answer to a `bind` before it asks for
+    /// work that needs it. In `done`, a value the timeline already reached
+    /// changes nothing.
+    @11 bind(queue: u32, bindings: vec<Binding, MAX_BINDINGS>, after: vec<Point, MAX_POINTS>, done: vec<Point, MAX_POINTS>) -> () ! Failure;
+    /// Does the work, in order, once every point of `after` has come, and then
+    /// signals those of `done`. It is answered as `bind` is. The work sees what
+    /// the CPU wrote before asking, or before it signaled a point of `after`,
+    /// and the CPU sees what the work wrote once a point of `done` came.
+    @12 submit(queue: u32, work: vec<Work, MAX_WORK>, after: vec<Point, MAX_POINTS>, done: vec<Point, MAX_POINTS>) -> () ! Failure;
+    /// A queue does no more, and what it had not finished may be done in part.
+    /// The timelines in `done` of everything unfinished fail. The client ends
+    /// the queue and opens another; other queues go on. `address` is the one
+    /// touched if the cause is `address` and the device tells it, or 0.
+    @13 event stopped(queue: u32, cause: Cause, address: u64);
+    /// The whole context is over, with no `stopped` for its queues, and its
+    /// memory holds nothing that counts. All that is left is to close the
+    /// channel.
+    @14 event lost(cause: Cause);
+
+    lane { bind, submit }
+}

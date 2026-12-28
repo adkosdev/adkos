@@ -155,7 +155,7 @@ version = "0.1.0"
 
 [[package]]
 name = "adkos-protocols"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "adkos-wire",
 ]
