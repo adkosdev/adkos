@@ -1,7 +1,7 @@
-//! The limits of what sensors, serial ports, input devices and sound send.
+//! The limits of what disks, sensors, serial ports, input devices and sound send.
 
 use super::limits::{Field, check, decode_as};
-use crate::{audio, input_device, sensor, serial};
+use crate::{audio, block_queue, input_device, sensor, serial};
 
 #[test]
 fn the_sensors_of_a_device_are_bounded() {
@@ -193,6 +193,34 @@ fn the_channels_of_a_sound_format_are_bounded() {
         64,
         Field {
             before: 0,
+            item: 1,
+            after: 0,
+        },
+    );
+}
+
+#[test]
+fn the_model_of_a_disk_is_bounded() {
+    check(
+        |body| decode_as::<block_queue::IdentityResponse<'_>>(body),
+        block_queue::MAX_MODEL,
+        40,
+        Field {
+            before: 0,
+            item: 1,
+            after: 4,
+        },
+    );
+}
+
+#[test]
+fn the_serial_number_of_a_disk_is_bounded() {
+    check(
+        |body| decode_as::<block_queue::IdentityResponse<'_>>(body),
+        block_queue::MAX_SERIAL,
+        20,
+        Field {
+            before: 4,
             item: 1,
             after: 0,
         },

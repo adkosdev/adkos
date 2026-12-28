@@ -4,12 +4,16 @@
 //! queue of its own, so each CPU can have one. `block` is the simpler protocol
 //! that the drivers serve today, with no queue.
 //!
-//! Requests in flight are done in any order, also two for the same sectors: a
-//! client waits for one before it asks what must come after. A client that
-//! opened a lane sends every call the lane takes there and none on the
-//! channel. The disk may reach the memory of a request until it is answered,
-//! and that of a queue until its channel is closed and a `take_back` or
-//! another reset ended it.
+//! Requests in flight are done in any order and can mix, also two for the
+//! same sectors: a client waits for one before it asks what must come after.
+//! A client that opened a lane sends every call the lane takes there and none
+//! on the channel. No request of a closed queue is done after one asked on a
+//! queue opened later. A client does not trust the driver: it checks the
+//! description and every answer.
+//!
+//! The disk may reach the memory of a request until it is answered. The client
+//! does not change that of a write meanwhile, or the disk may keep any mix of
+//! what it held.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -26,24 +30,32 @@ pub const PROTOCOL: u32 = 34;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
 
+/// The longest model name and serial number a disk reports.
+pub const MAX_MODEL: usize = 40;
+
+pub const MAX_SERIAL: usize = 20;
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Description {
     /// Bytes of a sector, a power of two from 512 up, and how many there
-    /// are.
+    /// are. All of them in bytes fit in 64 bits.
     pub sector: u32,
     pub sectors: u64,
     /// Bytes the disk writes best at once, in a row from a multiple of
     /// them.
     pub best: u32,
-    /// The most bytes, in a row from a multiple of them, that are written
-    /// whole or not at all when the power is cut, at least a sector. A disk
-    /// that does not tell has a sector.
+    /// One write of at most this many bytes, that does not cross a
+    /// multiple of them, is all there or not at all after the power is
+    /// cut. 0 if the disk does not tell.
     pub whole: u32,
-    /// The most bytes of one read or write.
+    /// The most bytes of one read or write, the most sectors of one
+    /// `discard`, and those of one `zero`; 0 for one it does not do.
     pub most: u32,
-    /// How many requests may be in flight, how many regions lent, and
-    /// their bytes in all.
+    pub most_discarded: u64,
+    pub most_zeroed: u64,
+    /// Of this queue: how many requests may be in flight, how many regions
+    /// lent, and their bytes in all. What goes past is refused.
     pub in_flight: u16,
     pub regions: u16,
     pub lent: u64,
@@ -51,7 +63,8 @@ pub struct Description {
     /// `flush`. True if the disk does not tell.
     pub cached: bool,
     pub read_only: bool,
-    /// Sectors `discard` works in, or 0 if it does nothing.
+    /// A discard helps only for whole groups of this many sectors, from a
+    /// multiple of them; the rest of it may do nothing. At least 1.
     pub discards: u32,
     /// How many copies it keeps of each sector, that `read` can choose
     /// from; 1 for a single disk.
@@ -93,6 +106,20 @@ impl Description {
     #[must_use]
     pub const fn with_most(mut self, most: u32) -> Self {
         self.most = most;
+        self
+    }
+
+    /// Sets `most_discarded`.
+    #[must_use]
+    pub const fn with_most_discarded(mut self, most_discarded: u64) -> Self {
+        self.most_discarded = most_discarded;
+        self
+    }
+
+    /// Sets `most_zeroed`.
+    #[must_use]
+    pub const fn with_most_zeroed(mut self, most_zeroed: u64) -> Self {
+        self.most_zeroed = most_zeroed;
         self
     }
 
@@ -160,6 +187,8 @@ impl wire::Wire<'_> for Description {
         wire::Wire::encode(&self.best, encoder)?;
         wire::Wire::encode(&self.whole, encoder)?;
         wire::Wire::encode(&self.most, encoder)?;
+        wire::Wire::encode(&self.most_discarded, encoder)?;
+        wire::Wire::encode(&self.most_zeroed, encoder)?;
         wire::Wire::encode(&self.in_flight, encoder)?;
         wire::Wire::encode(&self.regions, encoder)?;
         wire::Wire::encode(&self.lent, encoder)?;
@@ -178,6 +207,8 @@ impl wire::Wire<'_> for Description {
             best: wire::Wire::decode(decoder)?,
             whole: wire::Wire::decode(decoder)?,
             most: wire::Wire::decode(decoder)?,
+            most_discarded: wire::Wire::decode(decoder)?,
+            most_zeroed: wire::Wire::decode(decoder)?,
             in_flight: wire::Wire::decode(decoder)?,
             regions: wire::Wire::decode(decoder)?,
             lent: wire::Wire::decode(decoder)?,
@@ -199,6 +230,8 @@ impl wire::arbitrary::Arbitrary<'_> for Description {
             best: wire::arbitrary::Arbitrary::arbitrary(source, level),
             whole: wire::arbitrary::Arbitrary::arbitrary(source, level),
             most: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            most_discarded: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            most_zeroed: wire::arbitrary::Arbitrary::arbitrary(source, level),
             in_flight: wire::arbitrary::Arbitrary::arbitrary(source, level),
             regions: wire::arbitrary::Arbitrary::arbitrary(source, level),
             lent: wire::arbitrary::Arbitrary::arbitrary(source, level),
@@ -214,13 +247,16 @@ impl wire::arbitrary::Arbitrary<'_> for Description {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
-    /// Out of range or not whole sectors, memory not lent, or a value that
-    /// the description does not allow.
+    /// Sectors out of range, a count of 0 or past the most, an offset that
+    /// is not a multiple of a sector, memory not lent, or a value or an
+    /// amount that the description does not allow.
     #[default]
     Refused,
-    /// The disk did not do it, and may never. Part of a write may be done.
+    /// The disk did not do it, or only a part. It is over: no more of it
+    /// is done later.
     Failed,
-    /// The disk lost what was there: writing the sectors again mends them.
+    /// The disk lost what was there. Writing the sectors again may mend
+    /// them.
     Unreadable,
     ReadOnly,
     /// The disk has no more room, although it has the sectors.
@@ -332,8 +368,8 @@ impl wire::arbitrary::Arbitrary<'_> for DescribeResponse {
     }
 }
 
-/// The description changed, such as the size of a virtual disk. It is sent
-/// once until the next `describe`. A size only grows.
+/// The disk has more sectors, or `read_only` changed. It is sent once until
+/// the next `describe`. For any other change the driver closes every queue.
 pub const CHANGED: u32 = 2;
 
 /// The event of [`CHANGED`].
@@ -350,12 +386,83 @@ impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
     }
 }
 
-/// Lends memory for requests, which is named by the number returned.
-/// Refused for memory the client holds for a limited time. One held only
-/// to read serves only for writes.
+/// The model name and serial number, so that a person can tell which disk
+/// it is: ASCII, empty if the disk has none.
 ///
 /// Fails with [`Failure`].
-pub const LEND: u32 = 3;
+pub const IDENTITY: u32 = 3;
+
+/// The request of [`IDENTITY`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct IdentityRequest;
+
+wire::empty!(IdentityRequest);
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for IdentityRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+/// The response to [`IDENTITY`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct IdentityResponse<'a> {
+    pub model: wire::Bytes<'a, MAX_MODEL>,
+    pub serial: wire::Bytes<'a, MAX_SERIAL>,
+}
+
+impl<'a> IdentityResponse<'a> {
+    /// Sets `model`.
+    #[must_use]
+    pub const fn with_model(mut self, model: wire::Bytes<'a, MAX_MODEL>) -> Self {
+        self.model = model;
+        self
+    }
+
+    /// Sets `serial`.
+    #[must_use]
+    pub const fn with_serial(mut self, serial: wire::Bytes<'a, MAX_SERIAL>) -> Self {
+        self.serial = serial;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for IdentityResponse<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.model, encoder)?;
+        wire::Wire::encode(&self.serial, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            model: wire::Wire::decode(decoder)?,
+            serial: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for IdentityResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            model: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            serial: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Lends memory for requests, which is named by the number returned.
+/// Refused for memory the client holds for a limited time. One held only
+/// to read serves only for writes. The loan ends when `take_back` is
+/// answered or, once the queue is closed, when the disk can no longer reach
+/// the memory.
+///
+/// Fails with [`Failure`].
+pub const LEND: u32 = 4;
 
 /// The request of [`LEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -433,11 +540,10 @@ impl wire::arbitrary::Arbitrary<'_> for LendResponse {
     }
 }
 
-/// Ends a loan, once the disk can no longer reach the region. Refused
-/// while a request uses it.
+/// Refused while a request uses the region.
 ///
 /// Fails with [`Failure`].
-pub const TAKE_BACK: u32 = 4;
+pub const TAKE_BACK: u32 = 5;
 
 /// The request of [`TAKE_BACK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -492,11 +598,13 @@ impl wire::arbitrary::Arbitrary<'_> for TakeBackResponse {
 }
 
 /// Reads `count` sectors from `sector` to `offset` of a region, from the
-/// copy `copy`, or from whichever is best if absent: a client that finds
-/// one wrong asks for another and writes the right one over all.
+/// copy `copy`, from 0, or from whichever is best if absent. Copies can
+/// differ after a write that failed or was never answered, until the
+/// sectors are written again. A client that finds one wrong asks for
+/// another and writes the right one again.
 ///
 /// Fails with [`Failure`].
-pub const READ: u32 = 5;
+pub const READ: u32 = 6;
 
 /// The request of [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -595,13 +703,13 @@ impl wire::arbitrary::Arbitrary<'_> for ReadResponse {
 }
 
 /// Writes `count` sectors at `sector` from `offset` of a region, in every
-/// copy. With `last`, it is answered once it can no longer be lost, as
-/// after a `flush` for these sectors alone. Writes with the same `stream`,
-/// from 1, are likely to be discarded together, so the disk may keep them
-/// together; 0 says nothing.
+/// copy that still works. With `durable`, it is answered once it can no
+/// longer be lost, as after a `flush` for these sectors alone. Writes with
+/// the same `stream`, from 1, are likely to be discarded together, so the
+/// disk may keep them together; 0 says nothing.
 ///
 /// Fails with [`Failure`].
-pub const WRITE: u32 = 6;
+pub const WRITE: u32 = 7;
 
 /// The request of [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -611,7 +719,7 @@ pub struct WriteRequest {
     pub offset: u64,
     pub sector: u64,
     pub count: u32,
-    pub last: bool,
+    pub durable: bool,
     pub stream: u16,
 }
 
@@ -644,10 +752,10 @@ impl WriteRequest {
         self
     }
 
-    /// Sets `last`.
+    /// Sets `durable`.
     #[must_use]
-    pub const fn with_last(mut self, last: bool) -> Self {
-        self.last = last;
+    pub const fn with_durable(mut self, durable: bool) -> Self {
+        self.durable = durable;
         self
     }
 
@@ -665,7 +773,7 @@ impl wire::Wire<'_> for WriteRequest {
         wire::Wire::encode(&self.offset, encoder)?;
         wire::Wire::encode(&self.sector, encoder)?;
         wire::Wire::encode(&self.count, encoder)?;
-        wire::Wire::encode(&self.last, encoder)?;
+        wire::Wire::encode(&self.durable, encoder)?;
         wire::Wire::encode(&self.stream, encoder)?;
         Ok(())
     }
@@ -676,7 +784,7 @@ impl wire::Wire<'_> for WriteRequest {
             offset: wire::Wire::decode(decoder)?,
             sector: wire::Wire::decode(decoder)?,
             count: wire::Wire::decode(decoder)?,
-            last: wire::Wire::decode(decoder)?,
+            durable: wire::Wire::decode(decoder)?,
             stream: wire::Wire::decode(decoder)?,
         })
     }
@@ -690,7 +798,7 @@ impl wire::arbitrary::Arbitrary<'_> for WriteRequest {
             offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
             sector: wire::arbitrary::Arbitrary::arbitrary(source, level),
             count: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            last: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            durable: wire::arbitrary::Arbitrary::arbitrary(source, level),
             stream: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
@@ -710,13 +818,16 @@ impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
     }
 }
 
-/// Answered once no write answered before it was asked, on any queue, can
-/// be lost. If it fails, any of those since the last that went well may
-/// be lost, and a later one that goes well says nothing of them: the
-/// client writes them again or stops.
+/// Answered once no write, `zero` or `discard` answered before it was
+/// asked, on any queue, can be lost. If one fails, any of those since the
+/// last that went well may be lost, and the next `flush` of every other
+/// queue fails too, as does that of every queue once the disk may have lost
+/// some in a reset. A later one that goes well says nothing of them: the
+/// client writes them again or stops. A queue that the driver closes counts
+/// as a `flush` that failed.
 ///
 /// Fails with [`Failure`].
-pub const FLUSH: u32 = 7;
+pub const FLUSH: u32 = 8;
 
 /// The request of [`FLUSH`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -750,7 +861,7 @@ impl wire::arbitrary::Arbitrary<'_> for FlushResponse {
 /// again, reading them gives anything, even different each time.
 ///
 /// Fails with [`Failure`].
-pub const DISCARD: u32 = 8;
+pub const DISCARD: u32 = 9;
 
 /// The request of [`DISCARD`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -815,11 +926,11 @@ impl wire::arbitrary::Arbitrary<'_> for DiscardResponse {
     }
 }
 
-/// Has the sectors read as zeros, faster than writing them. It can be lost
-/// like a write.
+/// Has the sectors read as zeros, without sending them. It can be lost like
+/// a write.
 ///
 /// Fails with [`Failure`].
-pub const ZERO: u32 = 9;
+pub const ZERO: u32 = 10;
 
 /// The request of [`ZERO`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -897,6 +1008,7 @@ pub const fn on_lane(method: u32) -> bool {
 #[non_exhaustive]
 pub enum Request {
     Describe(DescribeRequest),
+    Identity(IdentityRequest),
     Lend(LendRequest),
     TakeBack(TakeBackRequest),
     Read(ReadRequest),
@@ -912,6 +1024,7 @@ impl Request {
     pub const fn method(&self) -> u32 {
         match self {
             Self::Describe(_) => DESCRIBE,
+            Self::Identity(_) => IDENTITY,
             Self::Lend(_) => LEND,
             Self::TakeBack(_) => TAKE_BACK,
             Self::Read(_) => READ,
@@ -934,6 +1047,7 @@ impl Request {
         }
         match header.method {
             DESCRIBE => wire::decode(body, handles, level).map(Self::Describe),
+            IDENTITY => wire::decode(body, handles, level).map(Self::Identity),
             LEND => wire::decode(body, handles, level).map(Self::Lend),
             TAKE_BACK => wire::decode(body, handles, level).map(Self::TakeBack),
             READ => wire::decode(body, handles, level).map(Self::Read),
@@ -961,6 +1075,7 @@ impl Request {
         };
         match self {
             Self::Describe(body) => wire::message(header, body, level, bytes, handles),
+            Self::Identity(body) => wire::message(header, body, level, bytes, handles),
             Self::Lend(body) => wire::message(header, body, level, bytes, handles),
             Self::TakeBack(body) => wire::message(header, body, level, bytes, handles),
             Self::Read(body) => wire::message(header, body, level, bytes, handles),
@@ -975,14 +1090,15 @@ impl Request {
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for Request {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true, true]) {
-            1 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::TakeBack(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            4 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            5 => Self::Flush(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            6 => Self::Discard(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            7 => Self::Zero(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        match source.pick(&[true, true, true, true, true, true, true, true, true]) {
+            1 => Self::Identity(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::TakeBack(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            4 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            5 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            6 => Self::Flush(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            7 => Self::Discard(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            8 => Self::Zero(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Describe(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -1003,6 +1119,9 @@ pub fn reply_again(
 ) -> Option<Result<(usize, usize), wire::Error>> {
     match header.method {
         DESCRIBE => wire::arbitrary::reply_again::<DescribeResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        IDENTITY => wire::arbitrary::reply_again::<IdentityResponse>(
             header, body, handles, level, bytes, sent,
         ),
         LEND => {
@@ -1119,6 +1238,8 @@ mod tests {
             round_trip!(DescribeRequest, level);
             round_trip!(DescribeResponse::default(), level);
             round_trip!(ChangedEvent, level);
+            round_trip!(IdentityRequest, level);
+            round_trip!(IdentityResponse::default(), level);
             round_trip!(LendRequest::default(), level);
             round_trip!(LendResponse::default(), level);
             round_trip!(TakeBackRequest::default(), level);
@@ -1149,6 +1270,7 @@ mod tests {
     fn every_request_decodes_by_its_ordinal() {
         let messages = [
             Request::Describe(DescribeRequest),
+            Request::Identity(IdentityRequest),
             Request::Lend(LendRequest::default()),
             Request::TakeBack(TakeBackRequest::default()),
             Request::Read(ReadRequest::default()),
@@ -1229,6 +1351,8 @@ mod tests {
                 .with_best(<u32>::default())
                 .with_whole(<u32>::default())
                 .with_most(<u32>::default())
+                .with_most_discarded(<u64>::default())
+                .with_most_zeroed(<u64>::default())
                 .with_in_flight(<u16>::default())
                 .with_regions(<u16>::default())
                 .with_lent(<u64>::default())
@@ -1242,6 +1366,12 @@ mod tests {
         assert_eq!(
             DescribeResponse::default().with_description(<Description>::default()),
             DescribeResponse::default()
+        );
+        assert_eq!(
+            IdentityResponse::default()
+                .with_model(<wire::Bytes<'_, MAX_MODEL>>::default())
+                .with_serial(<wire::Bytes<'_, MAX_SERIAL>>::default()),
+            IdentityResponse::default()
         );
         assert_eq!(
             LendRequest::default().with_memory(<wire::Handle<wire::kind::Memory>>::default()),
@@ -1270,20 +1400,20 @@ mod tests {
                 .with_offset(<u64>::default())
                 .with_sector(<u64>::default())
                 .with_count(<u32>::default())
-                .with_last(<bool>::default())
+                .with_durable(<bool>::default())
                 .with_stream(<u16>::default()),
             WriteRequest::default()
         );
+    }
+
+    #[test]
+    fn setters_build_values_1() {
         assert_eq!(
             DiscardRequest::default()
                 .with_sector(<u64>::default())
                 .with_count(<u64>::default()),
             DiscardRequest::default()
         );
-    }
-
-    #[test]
-    fn setters_build_values_1() {
         assert_eq!(
             ZeroRequest::default()
                 .with_sector(<u64>::default())
@@ -1313,6 +1443,18 @@ mod proofs {
     #[kani::unwind(34)]
     fn changed_event() {
         wire::decodes_back!(ChangedEvent, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn identity_request() {
+        wire::decodes_back!(IdentityRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn identity_response() {
+        wire::decodes_back!(IdentityResponse, 32);
     }
 
     #[kani::proof]

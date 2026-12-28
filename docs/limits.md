@@ -211,6 +211,8 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Sectors in one block request | `libs/protocols/src/block.rs::MAX_SECTORS` | Not tested yet |
 | Bytes of block data in one message | `libs/protocols/src/block.rs::MAX_DATA` | Not tested yet |
+| Bytes of the model name of a disk | `libs/protocols/src/block_queue.rs::MAX_MODEL` | `libs/protocols/src/tests/classes.rs::the_model_of_a_disk_is_bounded` |
+| Bytes of the serial number of a disk | `libs/protocols/src/block_queue.rs::MAX_SERIAL` | `libs/protocols/src/tests/classes.rs::the_serial_number_of_a_disk_is_bounded` |
 | Bytes of an input device's name | `libs/protocols/src/input_device.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_an_input_device_is_bounded` |
 | Axes of an input device | `libs/protocols/src/input_device.rs::MAX_AXES` | `libs/protocols/src/tests/classes.rs::the_axes_of_an_input_device_are_bounded` |
 | Lights of an input device | `libs/protocols/src/input_device.rs::MAX_LIGHTS` | `libs/protocols/src/tests/classes.rs::the_lights_of_an_input_device_are_bounded` |
