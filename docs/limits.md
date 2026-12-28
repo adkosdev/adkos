@@ -316,6 +316,9 @@ counts in [Known debt](debt.md#known-debt).
 | Interfaces of a USB device granted to one client | `libs/protocols/src/usb_device.rs::MAX_INTERFACES` | `libs/protocols/src/tests/buses.rs::the_interfaces_granted_of_a_usb_device_are_bounded` |
 | Bytes of a USB transfer in a message | `libs/protocols/src/usb_endpoint.rs::MAX_DATA` | `libs/protocols/src/tests/buses.rs::the_data_of_a_usb_transfer_in_a_message_is_bounded` |
 | Service intervals in one isochronous USB transfer | `libs/protocols/src/usb_endpoint.rs::MAX_INTERVALS` | `libs/protocols/src/tests/buses.rs::the_intervals_of_an_isochronous_transfer_are_bounded` |
+| Bytes written to a terminal in one message | `libs/protocols/src/terminal.rs::MAX_WRITE` | `libs/protocols/src/tests/terminals.rs::the_bytes_written_at_once_are_bounded` |
+| Bytes of typed or pasted text in one input of a terminal; a longer text comes in several | `libs/protocols/src/terminal.rs::MAX_TEXT` | `libs/protocols/src/tests/terminals.rs::the_text_of_an_input_is_bounded` |
+| Inputs of a terminal taken at once | `libs/protocols/src/terminal.rs::MAX_INPUTS` | `libs/protocols/src/tests/terminals.rs::the_inputs_taken_at_once_are_bounded` |
 
 ## Not limits
 

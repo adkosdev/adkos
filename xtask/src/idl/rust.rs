@@ -44,6 +44,9 @@ pub(super) const PROOF_UNWIND: usize = PROOF_BODY + 2;
 /// Setter checks per generated test, so that no test function grows past
 /// Clippy's limit.
 const SETTERS_PER_TEST: usize = 8;
+/// The round trips in one generated test past which those of the messages get
+/// a test of their own, to stay under clippy's hundred lines.
+const ROUND_TRIPS_PER_TEST: usize = 90;
 
 fn docs(out: &mut String, docs: &[String], prefix: &str) {
     for doc in docs {
@@ -876,6 +879,22 @@ impl Writer<'_> {
     }
 }
 
+/// About how many lines the test that round-trips every value of `protocol`
+/// takes.
+fn round_trips(protocol: &Protocol) -> usize {
+    protocol
+        .decls
+        .iter()
+        .map(|decl| match decl {
+            Decl::Enum { members, .. } => members.len(),
+            Decl::Union { variants, .. } => variants.len(),
+            Decl::Struct { .. } => 1,
+            Decl::Method(_) => 2,
+            Decl::Const { .. } | Decl::Lane { .. } => 0,
+        })
+        .sum()
+}
+
 /// Tests generated with each protocol: every type, value and message
 /// round-trips at the first and the latest level, and what a level lacks is
 /// refused there.
@@ -933,10 +952,11 @@ impl Writer<'_> {
         );
         let mut refused = String::new();
         let protocol = self.protocol;
+        let apart = self.types.is_some() || round_trips(protocol) > ROUND_TRIPS_PER_TEST;
         let (messages, types): (Vec<&Decl>, Vec<&Decl>) = protocol
             .decls
             .iter()
-            .partition(|decl| self.types.is_some() && matches!(decl, Decl::Method(_)));
+            .partition(|decl| apart && matches!(decl, Decl::Method(_)));
         for (tested, decls) in [("value", types), ("message", messages)] {
             if decls.is_empty() {
                 continue;

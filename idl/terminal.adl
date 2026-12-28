@@ -1,0 +1,249 @@
+/// The terminal a program was lent: what is typed in it, as named keys and
+/// not as bytes to guess from, and the text it shows. The one who starts a
+/// program lends it its own terminal, so a program reaches no other, nor the
+/// screen or the keyboard of the machine.
+///
+/// The terminal shows what a program writes as the program's own: nothing
+/// written here counts as a question of the base, which asks for its
+/// passwords and confirmations elsewhere.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol terminal = 44 @since(0) {
+    const MAX_WRITE = 4064;
+    const MAX_TEXT = 480;
+    const MAX_INPUTS = 8;
+
+    enum Mode : u8 {
+        /// The terminal shows and edits what is typed, and tells whole lines.
+        line = 0,
+        /// As `line`, but nothing of the line is shown or remembered, for a
+        /// secret.
+        hidden = 1,
+        /// Every key is told as it is typed, and none is shown.
+        keys = 2,
+    }
+
+    /// What else to tell in the mode `keys`.
+    bits Wants : u16 {
+        /// Keys that go up.
+        releases = 0x1,
+        /// Keys that only change others, such as shift.
+        modifiers = 0x2,
+        /// Buttons and wheels of a pointer, and its moves with a button down.
+        pointer = 0x4,
+        /// Its other moves too.
+        moves = 0x8,
+        /// Whether what is typed goes to this terminal.
+        focus = 0x10,
+    }
+
+    struct Size {
+        columns: u16;
+        rows: u16;
+        /// Of the whole grid in pixels, or 0 if not known.
+        width: u32;
+        height: u32;
+    }
+
+    bits Modifiers : u16 {
+        shift = 0x1,
+        control = 0x2,
+        alt = 0x4,
+        /// The key with a logo.
+        logo = 0x8,
+        hyper = 0x10,
+        meta = 0x20,
+        /// These two are on, not down.
+        caps_lock = 0x40,
+        num_lock = 0x80,
+    }
+
+    enum Name : u16 {
+        /// A key that types `character`.
+        character = 0,
+        enter = 1,
+        tab = 2,
+        backspace = 3,
+        escape = 4,
+        left = 5,
+        right = 6,
+        up = 7,
+        down = 8,
+        home = 9,
+        end = 10,
+        page_up = 11,
+        page_down = 12,
+        insert = 13,
+        delete = 14,
+        caps_lock = 15,
+        scroll_lock = 16,
+        num_lock = 17,
+        print_screen = 18,
+        pause = 19,
+        menu = 20,
+        /// The middle of the keypad without its number.
+        begin = 21,
+        /// The function key `number`, from 1.
+        function = 22,
+        play = 23,
+        pause_media = 24,
+        play_pause = 25,
+        reverse = 26,
+        stop = 27,
+        fast_forward = 28,
+        rewind = 29,
+        next_track = 30,
+        previous_track = 31,
+        record = 32,
+        lower_volume = 33,
+        raise_volume = 34,
+        mute = 35,
+        left_shift = 36,
+        left_control = 37,
+        left_alt = 38,
+        left_logo = 39,
+        left_hyper = 40,
+        left_meta = 41,
+        right_shift = 42,
+        right_control = 43,
+        right_alt = 44,
+        right_logo = 45,
+        right_hyper = 46,
+        right_meta = 47,
+        /// The keys that reach the third and the fifth sign of others, such
+        /// as the right alt of many keyboards.
+        level_three = 48,
+        level_five = 49,
+    }
+
+    enum Action : u8 {
+        press = 0,
+        /// It is still down.
+        repeat = 1,
+        release = 2,
+    }
+
+    struct Key {
+        action: Action;
+        name: Name;
+        /// The number of the character, one of Unicode, that the key types
+        /// with the shift, locks and levels that are on, and without control
+        /// or alt; of a function key its own; else 0.
+        character: u32;
+        /// Those that chose `character` are told too, but for the levels.
+        modifiers: Modifiers;
+        /// Whether it is on the keypad.
+        keypad: bool;
+    }
+
+    /// Text that may take several inputs, one after the other, with nothing
+    /// between them.
+    struct Text {
+        text: string<MAX_TEXT>;
+        /// Whether no more of it comes.
+        last: bool;
+    }
+
+    enum Button : u8 { none = 0, left = 1, right = 2, middle = 3, back = 4, forward = 5 }
+
+    enum Move : u8 {
+        /// With `button`, or `none` if all are up.
+        moved = 0,
+        down = 1,
+        up = 2,
+        wheel_up = 3,
+        wheel_down = 4,
+        wheel_left = 5,
+        wheel_right = 6,
+    }
+
+    struct Pointer {
+        action: Move;
+        button: Button;
+        /// The cell, from 0 at the top left.
+        column: u16;
+        row: u16;
+        modifiers: Modifiers;
+    }
+
+    struct Nothing {}
+
+    union What {
+        /// In the mode `keys`.
+        @1 key: Key;
+        /// In the mode `keys`: text that no single key typed, such as what an
+        /// input method composed.
+        @2 text: Text;
+        /// In the mode `keys`: text from elsewhere. It is not typed, so a
+        /// program does not obey it as keys, and it may hold any character.
+        @3 paste: Text;
+        /// A line, without its end. In the modes `line` and `hidden`.
+        @4 line: Text;
+        /// The person says that no more lines come. The next `take` waits for
+        /// new ones all the same.
+        @5 end: Nothing;
+        /// The terminal has another size. Told in every mode, and only the
+        /// latest.
+        @6 size: Size;
+        @7 focus: bool;
+        @8 pointer: Pointer;
+        /// The person asks to stop the program this terminal was lent to:
+        /// only who lent it is told, and what to do is up to that one. It is
+        /// Ctrl+C, but in the mode `keys` of the program, where that is a key
+        /// as any other, it is one that the terminal keeps for itself.
+        @9 stop: Nothing;
+    }
+
+    struct Input {
+        /// When it was typed or happened, in nanoseconds of the monotonic
+        /// clock, so that what was typed before a question does not answer
+        /// it. Of a text it is when its last part was.
+        at: u64;
+        what: What;
+    }
+
+    enum Failure : u32 {
+        /// It was lent to write only.
+        refused = 1,
+        /// Too many are lent, one from another.
+        full = 2,
+        /// It was taken back, or the terminal is gone.
+        gone = 3,
+    }
+
+    /// Changes how what is typed from now on is told, and answers what of
+    /// `wants` this terminal can tell. A terminal starts in `line`. What
+    /// waits to be taken stays as it is; a line not finished is dropped.
+    @1 mode(mode: Mode, wants: Wants) -> (wants: Wants) ! Failure;
+    @2 size() -> (size: Size) ! Failure;
+    /// Inputs wait to be taken. It is sent once until the next `take`, and
+    /// again if that one left some.
+    @3 event ready();
+    /// The oldest inputs that wait, without waiting for more, and whether
+    /// others do. With `lost`, some before these were dropped because nobody
+    /// took them, a text always whole: the program takes all keys and buttons
+    /// for up. The terminal forgets what was taken.
+    @4 take() -> (inputs: vec<Input, MAX_INPUTS>, more: bool, lost: bool) ! Failure;
+    /// Shows text at the cursor: UTF-8 with the sequences that
+    /// `docs/terminal.md` lists, which may be cut anywhere between two writes. The answer says that the
+    /// terminal took it, and comes late if it has much to show, so a program
+    /// waits for it before it sends much more. No sequence is ever answered as
+    /// input.
+    @5 write(data: bytes<MAX_WRITE>) -> () ! Failure;
+    /// The cell of the cursor, from 0 at the top left, after every write
+    /// answered before.
+    @6 cursor() -> (column: u16, row: u16) ! Failure;
+    /// Another channel to this terminal, for a program that this one starts,
+    /// and a number to take it back. With `reads`, what is typed goes to it,
+    /// and to this one only sizes and `stop`, until its channel closes or it
+    /// is taken back; it starts in the mode `line`. One at a time reads.
+    @7 lend(reads: bool) -> (terminal: handle<terminal>, lent: u32) ! Failure;
+    /// Ends a terminal this one lent, and all that were lent from it. When
+    /// one that read ends in any way, this one reads again in its own mode,
+    /// what the other did not take is dropped, and its colors, its cursor and
+    /// its second screen are as they were when it was lent. A number that is
+    /// not lent does nothing.
+    @8 take_back(lent: u32) -> () ! Failure;
+
+    lane { take, write }
+}
