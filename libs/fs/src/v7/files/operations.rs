@@ -207,7 +207,8 @@ impl<D: Device> Files<D> {
     ///
     /// # Errors
     ///
-    /// [`Error::IsDirectory`], and those of [`Files::open`].
+    /// [`Error::IsDirectory`], [`Error::WrongContent`] for a file with a key of
+    /// its own, and those of [`Files::open`].
     pub fn read(&mut self, owner: Owner, offset: u64, buffer: &mut [u8]) -> Result<usize, Error> {
         let inode = self.open_file(owner)?;
         self.read_content(&inode, offset, buffer)
@@ -296,21 +297,32 @@ impl<D: Device> Files<D> {
             return Err(Error::TooLarge);
         }
         self.operation(|files| {
-            let mut inode = files.open_to_write(owner)?;
-            let is_cut = size < inode.size;
-            if is_cut {
+            let inode = files.open_to_write(owner)?;
+            if size < inode.size {
                 files.clear_tail(&inode, size)?;
             } else {
                 files.check_growth(&inode)?;
             }
-            inode.size = size;
-            (inode.content_changed, inode.inode_changed) = (now, now);
-            if is_cut {
-                files.begin(owner, inode)
-            } else {
-                files.store(owner.inode, &inode)
-            }
+            files.set_size(owner, inode, size, now)
         })
+    }
+
+    /// Gives the file `inode` its new size, and lets go of the blocks past it.
+    pub(super) fn set_size(
+        &mut self,
+        owner: Owner,
+        mut inode: Inode,
+        size: u64,
+        now: u64,
+    ) -> Result<(), Error> {
+        let is_cut = size < inode.size;
+        inode.size = size;
+        (inode.content_changed, inode.inode_changed) = (now, now);
+        if is_cut {
+            self.begin(owner, inode)
+        } else {
+            self.store(owner.inode, &inode)
+        }
     }
 
     /// Up to `most` names of a directory, after the `first` ones. Adding or
@@ -446,7 +458,10 @@ impl<D: Device> Files<D> {
     /// Runs `change` and commits what it did, or forgets it when it fails. What
     /// it leaves to be freed goes in the same commit if it fits, and otherwise
     /// in the next ones: an error there is for the operation after this one.
-    fn operation<T>(&mut self, change: impl Fn(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+    pub(super) fn operation<T>(
+        &mut self,
+        change: impl Fn(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         self.finish()?;
         let mut is_changed = false;
         let whole = self.transaction(|files| {
@@ -558,10 +573,20 @@ impl<D: Device> Files<D> {
         Ok(())
     }
 
-    fn open_file(&mut self, owner: Owner) -> Result<Inode, Error> {
+    /// The inode of what has content, in clear or not.
+    pub(super) fn open_content(&mut self, owner: Owner) -> Result<Inode, Error> {
         let inode = self.open(owner)?;
         if inode.kind == Kind::Directory {
             return Err(Error::IsDirectory);
+        }
+        Ok(inode)
+    }
+
+    /// The inode of what has its content in clear.
+    fn open_file(&mut self, owner: Owner) -> Result<Inode, Error> {
+        let inode = self.open_content(owner)?;
+        if inode.has_key() {
+            return Err(Error::WrongContent);
         }
         Ok(inode)
     }
