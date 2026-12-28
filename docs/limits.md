@@ -182,7 +182,7 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 1 MiB above what was measured; the scenarios `opens_the_disk_with_the_least_memory` and `lacks_memory_cleanly_below_the_least` boot at it and below it, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
+| Least memory, in MiB, on which each build (debug, release, KASAN) opens the disk and the shell answers, on one CPU in QEMU with OVMF, 4 MiB above what was measured; `opens_the_disk_with_the_least_memory` boots at it in the merge queue and 2 MiB below it on a pull request, so that programs that grow fail there first, and `lacks_memory_cleanly_below_the_least` boots below what was measured, where a boot fails cleanly | `xtask/src/scenarios.rs::LEAST_MEMORY_MIB` | `xtask/src/scenarios.rs::each_build_falls_short_only_below_its_least_memory` |
 | Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | `libs/shell/tests/limits.rs::the_shell_lists_max_records_and_refuses_more` |
 | Pending keys dropped in one call before a question | `libs/adkos/src/input.rs::MAX_DROPPED` | Not tested yet |
 | Entries the shell reads for one line, of a directory or of all below it | `libs/shell/src/steps.rs::MAX_LISTED` | `libs/shell/src/steps/tests.rs::a_directory_with_too_many_entries_is_refused_whole`, `libs/shell/src/steps/tests.rs::a_walk_ends_at_the_most_entries_whatever_their_depth` |

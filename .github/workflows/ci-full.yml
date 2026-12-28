@@ -32,6 +32,10 @@ env:
   # Pull requests and the merge queue read the caches that the nightly
   # schedule saves on main and save none of their own.
   SAVE_CACHE: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+  # Only in the queue may a boot use all of the headroom of the least memory;
+  # anywhere else it must leave some (`LEAST_MEMORY_SPARE_MIB` in
+  # `xtask/src/scenarios.rs`).
+  ADKOS_MERGE_QUEUE: ${{ github.event_name == 'merge_group' }}
 
 jobs:
   # `code` is false only for a pull request whose changed files all end in
