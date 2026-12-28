@@ -24,8 +24,6 @@ pub struct Shape {
     pub max: u64,
     /// The most handles it holds.
     pub handles: u64,
-<<<<<<< HEAD
-=======
     /// What makes a Kani proof of it large.
     pub proof: ProofSize,
 }
@@ -33,25 +31,11 @@ pub struct Shape {
 /// What makes the Kani proof of a value large.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ProofSize {
->>>>>>> claude/project-thread-johugr-network
     /// Holds text, whose UTF-8 check alone exhausts CBMC, or a list of more
     /// than [`PROOF_LIST`] items.
     large: bool,
     /// Holds a list.
     list: bool,
-<<<<<<< HEAD
-    /// Holds an optional value that is not a list.
-    optional: bool,
-}
-
-impl Shape {
-    /// Too large for a Kani proof. A list beside an optional value is: the
-    /// items of one or what follows them can start in many places, which
-    /// takes CBMC more memory than a runner has.
-    pub const fn heavy(&self) -> bool {
-        self.large || self.list && self.optional
-    }
-=======
     /// Holds an optional value, other than one that only wraps a list.
     optional: bool,
 }
@@ -72,7 +56,6 @@ impl ProofSize {
             optional: self.optional || other.optional,
         }
     }
->>>>>>> claude/project-thread-johugr-network
 }
 
 /// Constants and declared types of one protocol, in declaration order.
@@ -107,14 +90,10 @@ impl Context {
             Type::Text(size) | Type::Bytes(size) => Shape {
                 borrows: true,
                 max: self.size(size).saturating_add(4),
-<<<<<<< HEAD
-                large: matches!(ty, Type::Text(_)),
-=======
                 proof: ProofSize {
                     large: matches!(ty, Type::Text(_)),
                     ..ProofSize::default()
                 },
->>>>>>> claude/project-thread-johugr-network
                 ..Shape::default()
             },
             Type::List(item, size) => {
@@ -123,31 +102,21 @@ impl Context {
                     borrows: item.borrows,
                     max: item.max.saturating_mul(self.size(size)).saturating_add(4),
                     handles: item.handles.saturating_mul(self.size(size)),
-<<<<<<< HEAD
-                    large: item.large || self.size(size) > PROOF_LIST,
-                    list: true,
-                    optional: item.optional,
-=======
                     proof: item.proof.with(ProofSize {
                         large: self.size(size) > PROOF_LIST,
                         list: true,
                         optional: false,
                     }),
->>>>>>> claude/project-thread-johugr-network
                 }
             }
             Type::Optional(inner) => {
                 let inner = self.shape(inner);
                 Shape {
                     max: inner.max.saturating_add(1),
-<<<<<<< HEAD
-                    optional: !inner.list,
-=======
                     proof: ProofSize {
                         optional: inner.proof.optional || !inner.proof.list,
                         ..inner.proof
                     },
->>>>>>> claude/project-thread-johugr-network
                     ..inner
                 }
             }
@@ -162,13 +131,7 @@ impl Context {
                 borrows: shape.borrows || field.borrows,
                 max: shape.max.saturating_add(field.max),
                 handles: shape.handles.saturating_add(field.handles),
-<<<<<<< HEAD
-                large: shape.large || field.large,
-                list: shape.list || field.list,
-                optional: shape.optional || field.optional,
-=======
                 proof: shape.proof.with(field.proof),
->>>>>>> claude/project-thread-johugr-network
             }
         })
     }
@@ -802,13 +765,7 @@ fn union(
         }
         let inner = context.shape(&variant.ty);
         shape.borrows |= inner.borrows;
-<<<<<<< HEAD
-        shape.large |= inner.large;
-        shape.list |= inner.list;
-        shape.optional |= inner.optional;
-=======
         shape.proof = shape.proof.with(inner.proof);
->>>>>>> claude/project-thread-johugr-network
         shape.max = shape.max.max(inner.max);
         shape.handles = shape.handles.max(inner.handles);
     }

@@ -245,11 +245,7 @@ impl Writer<'_> {
             let mut messages = vec![(suffix, &method.params)];
             messages.extend(method.reply.as_ref().map(|reply| ("Response", reply)));
             for (suffix, fields) in messages {
-<<<<<<< HEAD
-                if self.context.fields(fields).heavy() {
-=======
                 if self.context.fields(fields).proof.too_large() {
->>>>>>> claude/project-thread-johugr-network
                     continue;
                 }
                 let _ = writeln!(
