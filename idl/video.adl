@@ -26,9 +26,19 @@ protocol video = 38 @since(0) {
         /// Four letters of the registration authority of MP4 (`av01`, `vp09`,
         /// `avc1`, `hvc1`), the first in the lowest byte.
         codec: u32;
-        /// As the codec numbers them; `level` is the highest.
+        /// As the codec numbers them; `level` is the highest. The driver tells
+        /// a profile only if it does all of it at this depth and `chroma`. What
+        /// it does of a larger one is told as the smaller one it amounts to:
+        /// `constrained` for the constrained baseline of H.264, for example.
         profile: u32;
         level: u32;
+        constrained: bool;
+        /// Whether it does the high tier of H.265 or AV1.
+        high: bool;
+        /// Bits of each color, and how much of the colors there is, as
+        /// `chroma_format_idc` of ITU-T H.265.
+        depth: u8;
+        chroma: u8;
         way: Way;
         /// For `video_session`, the version of the layout of `parameters` of
         /// this codec that the driver reads, and 0 for `video_stream`.
@@ -54,6 +64,33 @@ protocol video = 38 @since(0) {
         fourcc: u32;
         modifier: u64;
         uses: Uses;
+    }
+
+    /// What the memory for a video must be like.
+    struct Needs {
+        /// `Layer.stride` and `Layer.offset` are multiples of these, both
+        /// powers of two, for a picture in rows.
+        stride: u32;
+        offset: u32;
+        /// How many rows and pixels in each a picture has room for: at least its
+        /// size, as many codecs work in blocks.
+        width: u32;
+        height: u32;
+        /// The offset of coded data is a multiple of the first, a power of two.
+        /// After its end come at least as many bytes as the second, in the same
+        /// region, which the device may read and which mean nothing.
+        data: u32;
+        past: u32;
+        /// The most bytes that one coded picture takes.
+        room: u64;
+        /// What the driver takes for the video, to give in `Setup.memory`.
+        memory: u64;
+        /// The most of each that the client can have at once. `in_flight`
+        /// counts what is asked, fed or offered and not over.
+        regions: u16;
+        pictures: u16;
+        timelines: u16;
+        in_flight: u16;
     }
 
     struct Setup {
@@ -98,4 +135,7 @@ protocol video = 38 @since(0) {
     /// Whoever had the other end closed it. `usage` still answers for it until
     /// `close`.
     @7 event closed(number: u32);
+    /// What a video with pictures of up to this size needs, if they are laid
+    /// out as `format`.
+    @8 measure(ability: u16, width: u32, height: u32, format: Format) -> (needs: Needs) ! Failure;
 }

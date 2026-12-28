@@ -18,6 +18,8 @@ protocol video_stream = 40 @since(0) {
     const MAX_LAYERS = 4;
     const MAX_POINTS = 8;
     const MAX_SETTINGS = 16;
+    const MAX_FORMATS = 32;
+    const MAX_LIGHT = 32;
 
     /// How a picture is laid out, with the numbers of `drm_fourcc.h`, as in
     /// `display_frames`.
@@ -34,6 +36,7 @@ protocol video_stream = 40 @since(0) {
         offset: u64;
     }
 
+    /// Each layer has the room that `measure` of `video` tells for the size.
     struct Picture {
         width: u32;
         height: u32;
@@ -80,7 +83,8 @@ protocol video_stream = 40 @since(0) {
         value: u64;
     }
 
-    /// The pictures that come out of a decoder.
+    /// The pictures that come out of a decoder. Those offered have this size
+    /// and one of the formats that come with it.
     struct Shape {
         /// Of the pictures to offer, and the part of them to show.
         width: u32;
@@ -91,12 +95,17 @@ protocol video_stream = 40 @since(0) {
         depth: u8;
         chroma: u8;
         color: Color;
-        /// How many pictures must be offered for it to go on.
+        /// How wide a pixel is for its height, as two numbers to divide.
+        across: u16;
+        down: u16;
+        /// How many pictures the client needs, besides those it keeps for
+        /// itself, for the decoder never to stop.
         least: u8;
     }
 
-    /// How an encoder spends its bytes. More will be added, and one that the
-    /// device does not know is `unsupported`.
+    /// How an encoder works. Of `rate` and `coarseness` the last one set
+    /// counts, and nothing is coded before one is. More will be added, and one
+    /// that the device does not know is `unsupported`.
     union Setting {
         /// Bits each second, on average.
         @1 rate: u32;
@@ -106,24 +115,28 @@ protocol video_stream = 40 @since(0) {
         /// rate.
         @3 coarseness: u32;
         /// The most pictures from one that stands alone to the next, or 0 to
-        /// have only those asked for.
+        /// have only those asked for, as at first.
         @4 interval: u32;
         /// Thousandths of a picture each second that will be fed.
         @5 speed: u32;
         /// How many layers of time, where the pictures of the higher ones can
-        /// be left out.
+        /// be left out. 1 at first.
         @6 layers: u8;
         /// Pictures come out in the order they go in, each before the next is
         /// needed.
         @7 prompt: bool;
         @8 color: Color;
+        /// What the stream says of the light in the pictures, as
+        /// `Signal.light` of `display_frames`.
+        @9 light: bytes<MAX_LIGHT>;
     }
 
     enum Outcome : u8 {
         good = 0,
         /// The data was wrong: the picture is there, but not as it was meant.
         damaged = 1,
-        /// The coded picture did not fit in the room offered, and is lost.
+        /// The coded picture did not fit in the room offered, and is lost. The
+        /// next one is made as if fed with `alone`.
         full = 2,
         /// It comes back with nothing in it.
         unused = 3,
@@ -141,6 +154,16 @@ protocol video_stream = 40 @since(0) {
         alone: bool;
         /// The layer of time it is in, from 0.
         layer: u8;
+    }
+
+    enum Cause : u8 {
+        other = 0,
+        /// A timeline it waited for failed.
+        wait = 1,
+        /// What the client gave stopped the device.
+        data = 2,
+        /// The device was reset for something that this client did not do.
+        reset = 3,
     }
 
     enum Failure : u32 {
@@ -170,19 +193,32 @@ protocol video_stream = 40 @since(0) {
     @4 forget(timeline: u32) -> () ! Failure;
     /// Refused if a layer goes past its region.
     @5 picture(picture: Picture) -> (picture: u32) ! Failure;
-    /// Refused while it is fed or offered.
+    /// Refused while it is fed or offered, and while the decoder still makes
+    /// others from it, which is over at the latest with `reset`, `drained` or
+    /// `shape`.
     @6 drop(picture: u32) -> () ! Failure;
     /// Changes how an encoder works from the next picture fed on: all of them
-    /// or, if it fails, none.
+    /// or, if it fails, none. `unsupported` for a decoder.
     @7 set(settings: vec<Setting, MAX_SETTINGS>) -> () ! Failure;
     /// Puts in the next data or picture, which is read once every point of
-    /// `after` has come. `data` is any part of the stream, in order. `time` is
-    /// the client's own and comes out with the picture. With `alone`, an
-    /// encoder makes this one without any other. `number` is the client's own.
+    /// `after` has come. Data is one whole coded picture, both here and in what
+    /// an encoder gives: an access unit of H.264 or H.265 with its start codes,
+    /// a temporal unit of AV1, a frame of the others. The headers of the stream
+    /// go in it, before each picture that stands alone. A picture for an encoder
+    /// has the size of the ones before, or is `alone` and at most as large as
+    /// `video` was told. `time` is the client's own and comes out with the
+    /// picture. With `alone`, an encoder makes this one without any other.
+    /// `number` is the client's own.
+    ///
+    /// The device sees what the CPU wrote before asking, or before it signaled
+    /// a point of `after`, and the CPU sees what the device wrote once `filled`
+    /// came.
     @8 feed(number: u64, item: Item, time: u64, alone: bool, after: vec<Point, MAX_POINTS>) -> () ! Failure;
     /// Something fed was read, and can change or be fed again.
     @9 event used(number: u64);
-    /// Offers room, to be written once every point of `after` has come.
+    /// Offers room, to be written once every point of `after` has come. A
+    /// picture that is not as the last `shape` asks, or comes before the first,
+    /// comes back `unused`.
     @10 offer(number: u64, item: Item, after: vec<Point, MAX_POINTS>) -> () ! Failure;
     /// Room offered is the client's again. Pictures come in the order they are
     /// to be seen. A decoder may still read one to make others, so the client
@@ -190,19 +226,22 @@ protocol video_stream = 40 @since(0) {
     @11 event filled(filled: Filled);
     /// What a decoder gives from now on, before the first picture and whenever
     /// it changes. All room offered before came back, `unused` if it was not
-    /// filled, and the client offers pictures like these.
-    @12 event shape(shape: Shape);
+    /// filled, and the client offers pictures like these. The formats are the
+    /// best first, and `light` is as in `Setting`, or empty.
+    @12 event shape(shape: Shape, formats: vec<Format, MAX_FORMATS>, light: bytes<MAX_LIGHT>);
     /// Has everything fed come out, even if later data would be needed to do it
-    /// best. `drained` comes after the last, and then more can be fed.
+    /// best. `drained` comes after the last, and until then `feed` is `busy`.
+    /// The next picture stands alone.
     @13 drain() -> () ! Failure;
     @14 event drained();
     /// Drops everything fed and offered, as when the user goes to another part
-    /// of the video. It is answered once all of it came back, and the next data
-    /// starts with a picture that stands alone.
+    /// of the video, without waiting for their points, and a `drain` with no
+    /// `drained`. It is answered once all of it came back. The settings stay,
+    /// and the next picture stands alone, with the headers before it.
     @15 reset() -> () ! Failure;
     /// The stream is over: the device was reset, or a timeline in `after`
     /// failed. All that is left is to close the channel.
-    @16 event lost();
+    @16 event lost(cause: Cause);
 
-    lane { feed, offer }
+    lane { set, feed, offer, drain, reset }
 }

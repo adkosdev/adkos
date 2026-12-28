@@ -100,14 +100,16 @@ impl wire::arbitrary::Arbitrary<'_> for Shape {
             depth: wire::arbitrary::Arbitrary::arbitrary(source, level),
             chroma: wire::arbitrary::Arbitrary::arbitrary(source, level),
             color: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            across: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            down: wire::arbitrary::Arbitrary::arbitrary(source, level),
             least: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for Setting {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true, true]) {
+impl<'a> wire::arbitrary::Arbitrary<'a> for Setting<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true, true, true, true, true, true, true, true]) {
             1 => Self::Peak(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Coarseness(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Interval(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -115,6 +117,7 @@ impl wire::arbitrary::Arbitrary<'_> for Setting {
             5 => Self::Layers(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             6 => Self::Prompt(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             7 => Self::Color(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            8 => Self::Light(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Rate(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -140,6 +143,17 @@ impl wire::arbitrary::Arbitrary<'_> for Filled {
             bytes: wire::arbitrary::Arbitrary::arbitrary(source, level),
             alone: wire::arbitrary::Arbitrary::arbitrary(source, level),
             layer: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for Cause {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Wait,
+            2 => Self::Data,
+            3 => Self::Reset,
+            _ => Self::Other,
         }
     }
 }
@@ -245,8 +259,8 @@ impl wire::arbitrary::Arbitrary<'_> for DropResponse {
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for SetRequest {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+impl<'a> wire::arbitrary::Arbitrary<'a> for SetRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             settings: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
@@ -309,10 +323,12 @@ impl wire::arbitrary::Arbitrary<'_> for FilledEvent {
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for ShapeEvent {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+impl<'a> wire::arbitrary::Arbitrary<'a> for ShapeEvent<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             shape: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            formats: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            light: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -348,13 +364,15 @@ impl wire::arbitrary::Arbitrary<'_> for ResetResponse {
 }
 
 impl wire::arbitrary::Arbitrary<'_> for LostEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            cause: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true,
         ]) {
@@ -373,8 +391,8 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
     }
 }
 
-impl wire::arbitrary::Arbitrary<'_> for Event {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+impl<'a> wire::arbitrary::Arbitrary<'a> for Event<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[true, true, true, true, true]) {
             1 => Self::Filled(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Shape(wire::arbitrary::Arbitrary::arbitrary(source, level)),

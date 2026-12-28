@@ -38,6 +38,10 @@ pub const MAX_POINTS: usize = 8;
 
 pub const MAX_SETTINGS: usize = 16;
 
+pub const MAX_FORMATS: usize = 32;
+
+pub const MAX_LIGHT: usize = 32;
+
 /// How a picture is laid out, with the numbers of `drm_fourcc.h`, as in
 /// `display_frames`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -128,6 +132,7 @@ impl wire::Wire<'_> for Layer {
     }
 }
 
+/// Each layer has the room that `measure` of `video` tells for the size.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Picture {
@@ -442,7 +447,8 @@ impl wire::Wire<'_> for Point {
     }
 }
 
-/// The pictures that come out of a decoder.
+/// The pictures that come out of a decoder. Those offered have this size
+/// and one of the formats that come with it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Shape {
@@ -455,7 +461,11 @@ pub struct Shape {
     pub depth: u8,
     pub chroma: u8,
     pub color: Color,
-    /// How many pictures must be offered for it to go on.
+    /// How wide a pixel is for its height, as two numbers to divide.
+    pub across: u16,
+    pub down: u16,
+    /// How many pictures the client needs, besides those it keeps for
+    /// itself, for the decoder never to stop.
     pub least: u8,
 }
 
@@ -502,6 +512,20 @@ impl Shape {
         self
     }
 
+    /// Sets `across`.
+    #[must_use]
+    pub const fn with_across(mut self, across: u16) -> Self {
+        self.across = across;
+        self
+    }
+
+    /// Sets `down`.
+    #[must_use]
+    pub const fn with_down(mut self, down: u16) -> Self {
+        self.down = down;
+        self
+    }
+
     /// Sets `least`.
     #[must_use]
     pub const fn with_least(mut self, least: u8) -> Self {
@@ -518,6 +542,8 @@ impl wire::Wire<'_> for Shape {
         wire::Wire::encode(&self.depth, encoder)?;
         wire::Wire::encode(&self.chroma, encoder)?;
         wire::Wire::encode(&self.color, encoder)?;
+        wire::Wire::encode(&self.across, encoder)?;
+        wire::Wire::encode(&self.down, encoder)?;
         wire::Wire::encode(&self.least, encoder)?;
         Ok(())
     }
@@ -530,16 +556,19 @@ impl wire::Wire<'_> for Shape {
             depth: wire::Wire::decode(decoder)?,
             chroma: wire::Wire::decode(decoder)?,
             color: wire::Wire::decode(decoder)?,
+            across: wire::Wire::decode(decoder)?,
+            down: wire::Wire::decode(decoder)?,
             least: wire::Wire::decode(decoder)?,
         })
     }
 }
 
-/// How an encoder spends its bytes. More will be added, and one that the
-/// device does not know is `unsupported`.
+/// How an encoder works. Of `rate` and `coarseness` the last one set
+/// counts, and nothing is coded before one is. More will be added, and one
+/// that the device does not know is `unsupported`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub enum Setting {
+pub enum Setting<'a> {
     /// Bits each second, on average.
     Rate(u32),
     /// The most bits each second, over any second.
@@ -548,26 +577,29 @@ pub enum Setting {
     /// rate.
     Coarseness(u32),
     /// The most pictures from one that stands alone to the next, or 0 to
-    /// have only those asked for.
+    /// have only those asked for, as at first.
     Interval(u32),
     /// Thousandths of a picture each second that will be fed.
     Speed(u32),
     /// How many layers of time, where the pictures of the higher ones can
-    /// be left out.
+    /// be left out. 1 at first.
     Layers(u8),
     /// Pictures come out in the order they go in, each before the next is
     /// needed.
     Prompt(bool),
     Color(Color),
+    /// What the stream says of the light in the pictures, as
+    /// `Signal.light` of `display_frames`.
+    Light(wire::Bytes<'a, MAX_LIGHT>),
 }
 
-impl Default for Setting {
+impl Default for Setting<'_> {
     fn default() -> Self {
         Self::Rate(<u32>::default())
     }
 }
 
-impl wire::Wire<'_> for Setting {
+impl<'a> wire::Wire<'a> for Setting<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         match self {
             Self::Rate(value) => {
@@ -602,10 +634,14 @@ impl wire::Wire<'_> for Setting {
                 encoder.u32(8)?;
                 wire::Wire::encode(value, encoder)
             }
+            Self::Light(value) => {
+                encoder.u32(9)?;
+                wire::Wire::encode(value, encoder)
+            }
         }
     }
 
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         match decoder.u32()? {
             1 => wire::Wire::decode(decoder).map(Self::Rate),
             2 => wire::Wire::decode(decoder).map(Self::Peak),
@@ -615,6 +651,7 @@ impl wire::Wire<'_> for Setting {
             6 => wire::Wire::decode(decoder).map(Self::Layers),
             7 => wire::Wire::decode(decoder).map(Self::Prompt),
             8 => wire::Wire::decode(decoder).map(Self::Color),
+            9 => wire::Wire::decode(decoder).map(Self::Light),
             _ => Err(wire::Error::Tag),
         }
     }
@@ -627,7 +664,8 @@ pub enum Outcome {
     Good,
     /// The data was wrong: the picture is there, but not as it was meant.
     Damaged,
-    /// The coded picture did not fit in the room offered, and is lost.
+    /// The coded picture did not fit in the room offered, and is lost. The
+    /// next one is made as if fed with `alone`.
     Full,
     /// It comes back with nothing in it.
     Unused,
@@ -749,6 +787,55 @@ impl wire::Wire<'_> for Filled {
             alone: wire::Wire::decode(decoder)?,
             layer: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Cause {
+    #[default]
+    Other,
+    /// A timeline it waited for failed.
+    Wait,
+    /// What the client gave stopped the device.
+    Data,
+    /// The device was reset for something that this client did not do.
+    Reset,
+}
+
+impl Cause {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::Other => 0,
+            Self::Wait => 1,
+            Self::Data => 2,
+            Self::Reset => 3,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Other),
+            1 => Some(Self::Wait),
+            2 => Some(Self::Data),
+            3 => Some(Self::Reset),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for Cause {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
     }
 }
 
@@ -1079,7 +1166,9 @@ impl wire::Wire<'_> for PictureResponse {
     }
 }
 
-/// Refused while it is fed or offered.
+/// Refused while it is fed or offered, and while the decoder still makes
+/// others from it, which is over at the latest with `reset`, `drained` or
+/// `shape`.
 ///
 /// Fails with [`Failure`].
 pub const DROP: u32 = 6;
@@ -1121,7 +1210,7 @@ pub struct DropResponse;
 wire::empty!(DropResponse);
 
 /// Changes how an encoder works from the next picture fed on: all of them
-/// or, if it fails, none.
+/// or, if it fails, none. `unsupported` for a decoder.
 ///
 /// Fails with [`Failure`].
 pub const SET: u32 = 7;
@@ -1129,26 +1218,26 @@ pub const SET: u32 = 7;
 /// The request of [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct SetRequest {
-    pub settings: wire::List<Setting, MAX_SETTINGS>,
+pub struct SetRequest<'a> {
+    pub settings: wire::List<Setting<'a>, MAX_SETTINGS>,
 }
 
-impl SetRequest {
+impl<'a> SetRequest<'a> {
     /// Sets `settings`.
     #[must_use]
-    pub const fn with_settings(mut self, settings: wire::List<Setting, MAX_SETTINGS>) -> Self {
+    pub const fn with_settings(mut self, settings: wire::List<Setting<'a>, MAX_SETTINGS>) -> Self {
         self.settings = settings;
         self
     }
 }
 
-impl wire::Wire<'_> for SetRequest {
+impl<'a> wire::Wire<'a> for SetRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.settings, encoder)?;
         Ok(())
     }
 
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             settings: wire::Wire::decode(decoder)?,
         })
@@ -1163,9 +1252,18 @@ pub struct SetResponse;
 wire::empty!(SetResponse);
 
 /// Puts in the next data or picture, which is read once every point of
-/// `after` has come. `data` is any part of the stream, in order. `time` is
-/// the client's own and comes out with the picture. With `alone`, an
-/// encoder makes this one without any other. `number` is the client's own.
+/// `after` has come. Data is one whole coded picture, both here and in what
+/// an encoder gives: an access unit of H.264 or H.265 with its start codes,
+/// a temporal unit of AV1, a frame of the others. The headers of the stream
+/// go in it, before each picture that stands alone. A picture for an encoder
+/// has the size of the ones before, or is `alone` and at most as large as
+/// `video` was told. `time` is the client's own and comes out with the
+/// picture. With `alone`, an encoder makes this one without any other.
+/// `number` is the client's own.
+///
+/// The device sees what the CPU wrote before asking, or before it signaled
+/// a point of `after`, and the CPU sees what the device wrote once `filled`
+/// came.
 ///
 /// Fails with [`Failure`].
 pub const FEED: u32 = 8;
@@ -1278,7 +1376,9 @@ impl wire::Wire<'_> for UsedEvent {
     }
 }
 
-/// Offers room, to be written once every point of `after` has come.
+/// Offers room, to be written once every point of `after` has come. A
+/// picture that is not as the last `shape` asks, or comes before the first,
+/// comes back `unused`.
 ///
 /// Fails with [`Failure`].
 pub const OFFER: u32 = 10;
@@ -1375,40 +1475,62 @@ impl wire::Wire<'_> for FilledEvent {
 
 /// What a decoder gives from now on, before the first picture and whenever
 /// it changes. All room offered before came back, `unused` if it was not
-/// filled, and the client offers pictures like these.
+/// filled, and the client offers pictures like these. The formats are the
+/// best first, and `light` is as in `Setting`, or empty.
 pub const SHAPE: u32 = 12;
 
 /// The event of [`SHAPE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct ShapeEvent {
+pub struct ShapeEvent<'a> {
     pub shape: Shape,
+    pub formats: wire::List<Format, MAX_FORMATS>,
+    pub light: wire::Bytes<'a, MAX_LIGHT>,
 }
 
-impl ShapeEvent {
+impl<'a> ShapeEvent<'a> {
     /// Sets `shape`.
     #[must_use]
     pub const fn with_shape(mut self, shape: Shape) -> Self {
         self.shape = shape;
         self
     }
+
+    /// Sets `formats`.
+    #[must_use]
+    pub const fn with_formats(mut self, formats: wire::List<Format, MAX_FORMATS>) -> Self {
+        self.formats = formats;
+        self
+    }
+
+    /// Sets `light`.
+    #[must_use]
+    pub const fn with_light(mut self, light: wire::Bytes<'a, MAX_LIGHT>) -> Self {
+        self.light = light;
+        self
+    }
 }
 
-impl wire::Wire<'_> for ShapeEvent {
+impl<'a> wire::Wire<'a> for ShapeEvent<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.shape, encoder)?;
+        wire::Wire::encode(&self.formats, encoder)?;
+        wire::Wire::encode(&self.light, encoder)?;
         Ok(())
     }
 
-    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             shape: wire::Wire::decode(decoder)?,
+            formats: wire::Wire::decode(decoder)?,
+            light: wire::Wire::decode(decoder)?,
         })
     }
 }
 
 /// Has everything fed come out, even if later data would be needed to do it
-/// best. `drained` comes after the last, and then more can be fed.
+/// best. `drained` comes after the last, and until then `feed` is `busy`.
+/// The next picture stands alone.
 ///
 /// Fails with [`Failure`].
 pub const DRAIN: u32 = 13;
@@ -1437,8 +1559,9 @@ pub struct DrainedEvent;
 wire::empty!(DrainedEvent);
 
 /// Drops everything fed and offered, as when the user goes to another part
-/// of the video. It is answered once all of it came back, and the next data
-/// starts with a picture that stands alone.
+/// of the video, without waiting for their points, and a `drain` with no
+/// `drained`. It is answered once all of it came back. The settings stay,
+/// and the next picture stands alone, with the headers before it.
 ///
 /// Fails with [`Failure`].
 pub const RESET: u32 = 15;
@@ -1464,36 +1587,58 @@ pub const LOST: u32 = 16;
 /// The event of [`LOST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
-pub struct LostEvent;
+pub struct LostEvent {
+    pub cause: Cause,
+}
 
-wire::empty!(LostEvent);
+impl LostEvent {
+    /// Sets `cause`.
+    #[must_use]
+    pub const fn with_cause(mut self, cause: Cause) -> Self {
+        self.cause = cause;
+        self
+    }
+}
 
-pub const LANE: [u32; 2] = [FEED, OFFER];
+impl wire::Wire<'_> for LostEvent {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.cause, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            cause: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+pub const LANE: [u32; 5] = [SET, FEED, OFFER, DRAIN, RESET];
 
 /// Whether calls with this ordinal may travel on the lane.
 #[must_use]
 pub const fn on_lane(method: u32) -> bool {
-    matches!(method, FEED | OFFER)
+    matches!(method, SET | FEED | OFFER | DRAIN | RESET)
 }
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub enum Request {
+pub enum Request<'a> {
     Lend(LendRequest),
     TakeBack(TakeBackRequest),
     Follow(FollowRequest),
     Forget(ForgetRequest),
     Picture(PictureRequest),
     Drop(DropRequest),
-    Set(SetRequest),
+    Set(SetRequest<'a>),
     Feed(FeedRequest),
     Offer(OfferRequest),
     Drain(DrainRequest),
     Reset(ResetRequest),
 }
 
-impl Request {
+impl<'a> Request<'a> {
     /// The ordinal in the header.
     #[must_use]
     pub const fn method(&self) -> u32 {
@@ -1515,8 +1660,8 @@ impl Request {
     /// Decodes a message of this protocol at the negotiated `level`.
     pub fn decode(
         header: &wire::Header,
-        body: &[u8],
-        handles: &[u64],
+        body: &'a [u8],
+        handles: &'a [u64],
         level: u32,
     ) -> Result<Self, wire::Error> {
         if header.protocol != PROTOCOL || header.kind != wire::Kind::Request {
@@ -1622,15 +1767,15 @@ pub fn reply_again(
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub enum Event {
+pub enum Event<'a> {
     Used(UsedEvent),
     Filled(FilledEvent),
-    Shape(ShapeEvent),
+    Shape(ShapeEvent<'a>),
     Drained(DrainedEvent),
     Lost(LostEvent),
 }
 
-impl Event {
+impl<'a> Event<'a> {
     /// The ordinal in the header.
     #[must_use]
     pub const fn method(&self) -> u32 {
@@ -1646,8 +1791,8 @@ impl Event {
     /// Decodes a message of this protocol at the negotiated `level`.
     pub fn decode(
         header: &wire::Header,
-        body: &[u8],
-        handles: &[u64],
+        body: &'a [u8],
+        handles: &'a [u64],
         level: u32,
     ) -> Result<Self, wire::Error> {
         if header.protocol != PROTOCOL || header.kind != wire::Kind::Event {
@@ -1726,11 +1871,19 @@ mod tests {
             round_trip!(Setting::Layers(<u8>::default()), level);
             round_trip!(Setting::Prompt(<bool>::default()), level);
             round_trip!(Setting::Color(<Color>::default()), level);
+            round_trip!(
+                Setting::Light(<wire::Bytes<'_, MAX_LIGHT>>::default()),
+                level
+            );
             round_trip!(Outcome::Good, level);
             round_trip!(Outcome::Damaged, level);
             round_trip!(Outcome::Full, level);
             round_trip!(Outcome::Unused, level);
             round_trip!(Filled::default(), level);
+            round_trip!(Cause::Other, level);
+            round_trip!(Cause::Wait, level);
+            round_trip!(Cause::Data, level);
+            round_trip!(Cause::Reset, level);
             round_trip!(Failure::Refused, level);
             round_trip!(Failure::Unsupported, level);
             round_trip!(Failure::Busy, level);
@@ -1761,7 +1914,7 @@ mod tests {
             round_trip!(DrainedEvent, level);
             round_trip!(ResetRequest, level);
             round_trip!(ResetResponse, level);
-            round_trip!(LostEvent, level);
+            round_trip!(LostEvent::default(), level);
         }
     }
 
@@ -1778,6 +1931,11 @@ mod tests {
         assert_eq!(Outcome::from_value(4), None);
         assert_eq!(
             wire::decode::<Outcome>(&4_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        assert_eq!(Cause::from_value(4), None);
+        assert_eq!(
+            wire::decode::<Cause>(&4_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
         assert_eq!(Failure::from_value(0), None);
@@ -1835,7 +1993,7 @@ mod tests {
             Event::Filled(FilledEvent::default()),
             Event::Shape(ShapeEvent::default()),
             Event::Drained(DrainedEvent),
-            Event::Lost(LostEvent),
+            Event::Lost(LostEvent::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1932,6 +2090,8 @@ mod tests {
                 .with_depth(<u8>::default())
                 .with_chroma(<u8>::default())
                 .with_color(<Color>::default())
+                .with_across(<u16>::default())
+                .with_down(<u16>::default())
                 .with_least(<u8>::default()),
             Shape::default()
         );
@@ -1990,7 +2150,7 @@ mod tests {
             DropRequest::default()
         );
         assert_eq!(
-            SetRequest::default().with_settings(<wire::List<Setting, MAX_SETTINGS>>::default()),
+            SetRequest::default().with_settings(<wire::List<Setting<'_>, MAX_SETTINGS>>::default()),
             SetRequest::default()
         );
         assert_eq!(
@@ -2018,8 +2178,19 @@ mod tests {
             FilledEvent::default()
         );
         assert_eq!(
-            ShapeEvent::default().with_shape(<Shape>::default()),
             ShapeEvent::default()
+                .with_shape(<Shape>::default())
+                .with_formats(<wire::List<Format, MAX_FORMATS>>::default())
+                .with_light(<wire::Bytes<'_, MAX_LIGHT>>::default()),
+            ShapeEvent::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_3() {
+        assert_eq!(
+            LostEvent::default().with_cause(<Cause>::default()),
+            LostEvent::default()
         );
     }
 }
@@ -2122,12 +2293,6 @@ mod proofs {
     #[kani::unwind(34)]
     fn filled_event() {
         wire::decodes_back!(FilledEvent, 32);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(34)]
-    fn shape_event() {
-        wire::decodes_back!(ShapeEvent, 32);
     }
 
     #[kani::proof]

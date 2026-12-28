@@ -85,9 +85,19 @@ pub struct Ability {
     /// Four letters of the registration authority of MP4 (`av01`, `vp09`,
     /// `avc1`, `hvc1`), the first in the lowest byte.
     pub codec: u32,
-    /// As the codec numbers them; `level` is the highest.
+    /// As the codec numbers them; `level` is the highest. The driver tells
+    /// a profile only if it does all of it at this depth and `chroma`. What
+    /// it does of a larger one is told as the smaller one it amounts to:
+    /// `constrained` for the constrained baseline of H.264, for example.
     pub profile: u32,
     pub level: u32,
+    pub constrained: bool,
+    /// Whether it does the high tier of H.265 or AV1.
+    pub high: bool,
+    /// Bits of each color, and how much of the colors there is, as
+    /// `chroma_format_idc` of ITU-T H.265.
+    pub depth: u8,
+    pub chroma: u8,
     pub way: Way,
     /// For `video_session`, the version of the layout of `parameters` of
     /// this codec that the driver reads, and 0 for `video_stream`.
@@ -120,6 +130,34 @@ impl Ability {
     #[must_use]
     pub const fn with_level(mut self, level: u32) -> Self {
         self.level = level;
+        self
+    }
+
+    /// Sets `constrained`.
+    #[must_use]
+    pub const fn with_constrained(mut self, constrained: bool) -> Self {
+        self.constrained = constrained;
+        self
+    }
+
+    /// Sets `high`.
+    #[must_use]
+    pub const fn with_high(mut self, high: bool) -> Self {
+        self.high = high;
+        self
+    }
+
+    /// Sets `depth`.
+    #[must_use]
+    pub const fn with_depth(mut self, depth: u8) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    /// Sets `chroma`.
+    #[must_use]
+    pub const fn with_chroma(mut self, chroma: u8) -> Self {
+        self.chroma = chroma;
         self
     }
 
@@ -178,6 +216,10 @@ impl wire::Wire<'_> for Ability {
         wire::Wire::encode(&self.codec, encoder)?;
         wire::Wire::encode(&self.profile, encoder)?;
         wire::Wire::encode(&self.level, encoder)?;
+        wire::Wire::encode(&self.constrained, encoder)?;
+        wire::Wire::encode(&self.high, encoder)?;
+        wire::Wire::encode(&self.depth, encoder)?;
+        wire::Wire::encode(&self.chroma, encoder)?;
         wire::Wire::encode(&self.way, encoder)?;
         wire::Wire::encode(&self.layout, encoder)?;
         wire::Wire::encode(&self.least_width, encoder)?;
@@ -193,6 +235,10 @@ impl wire::Wire<'_> for Ability {
             codec: wire::Wire::decode(decoder)?,
             profile: wire::Wire::decode(decoder)?,
             level: wire::Wire::decode(decoder)?,
+            constrained: wire::Wire::decode(decoder)?,
+            high: wire::Wire::decode(decoder)?,
+            depth: wire::Wire::decode(decoder)?,
+            chroma: wire::Wire::decode(decoder)?,
             way: wire::Wire::decode(decoder)?,
             layout: wire::Wire::decode(decoder)?,
             least_width: wire::Wire::decode(decoder)?,
@@ -294,6 +340,156 @@ impl wire::Wire<'_> for Format {
             fourcc: wire::Wire::decode(decoder)?,
             modifier: wire::Wire::decode(decoder)?,
             uses: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// What the memory for a video must be like.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Needs {
+    /// `Layer.stride` and `Layer.offset` are multiples of these, both
+    /// powers of two, for a picture in rows.
+    pub stride: u32,
+    pub offset: u32,
+    /// How many rows and pixels in each a picture has room for: at least its
+    /// size, as many codecs work in blocks.
+    pub width: u32,
+    pub height: u32,
+    /// The offset of coded data is a multiple of the first, a power of two.
+    /// After its end come at least as many bytes as the second, in the same
+    /// region, which the device may read and which mean nothing.
+    pub data: u32,
+    pub past: u32,
+    /// The most bytes that one coded picture takes.
+    pub room: u64,
+    /// What the driver takes for the video, to give in `Setup.memory`.
+    pub memory: u64,
+    /// The most of each that the client can have at once. `in_flight`
+    /// counts what is asked, fed or offered and not over.
+    pub regions: u16,
+    pub pictures: u16,
+    pub timelines: u16,
+    pub in_flight: u16,
+}
+
+impl Needs {
+    /// Sets `stride`.
+    #[must_use]
+    pub const fn with_stride(mut self, stride: u32) -> Self {
+        self.stride = stride;
+        self
+    }
+
+    /// Sets `offset`.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: u32) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Sets `width`.
+    #[must_use]
+    pub const fn with_width(mut self, width: u32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Sets `height`.
+    #[must_use]
+    pub const fn with_height(mut self, height: u32) -> Self {
+        self.height = height;
+        self
+    }
+
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: u32) -> Self {
+        self.data = data;
+        self
+    }
+
+    /// Sets `past`.
+    #[must_use]
+    pub const fn with_past(mut self, past: u32) -> Self {
+        self.past = past;
+        self
+    }
+
+    /// Sets `room`.
+    #[must_use]
+    pub const fn with_room(mut self, room: u64) -> Self {
+        self.room = room;
+        self
+    }
+
+    /// Sets `memory`.
+    #[must_use]
+    pub const fn with_memory(mut self, memory: u64) -> Self {
+        self.memory = memory;
+        self
+    }
+
+    /// Sets `regions`.
+    #[must_use]
+    pub const fn with_regions(mut self, regions: u16) -> Self {
+        self.regions = regions;
+        self
+    }
+
+    /// Sets `pictures`.
+    #[must_use]
+    pub const fn with_pictures(mut self, pictures: u16) -> Self {
+        self.pictures = pictures;
+        self
+    }
+
+    /// Sets `timelines`.
+    #[must_use]
+    pub const fn with_timelines(mut self, timelines: u16) -> Self {
+        self.timelines = timelines;
+        self
+    }
+
+    /// Sets `in_flight`.
+    #[must_use]
+    pub const fn with_in_flight(mut self, in_flight: u16) -> Self {
+        self.in_flight = in_flight;
+        self
+    }
+}
+
+impl wire::Wire<'_> for Needs {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.stride, encoder)?;
+        wire::Wire::encode(&self.offset, encoder)?;
+        wire::Wire::encode(&self.width, encoder)?;
+        wire::Wire::encode(&self.height, encoder)?;
+        wire::Wire::encode(&self.data, encoder)?;
+        wire::Wire::encode(&self.past, encoder)?;
+        wire::Wire::encode(&self.room, encoder)?;
+        wire::Wire::encode(&self.memory, encoder)?;
+        wire::Wire::encode(&self.regions, encoder)?;
+        wire::Wire::encode(&self.pictures, encoder)?;
+        wire::Wire::encode(&self.timelines, encoder)?;
+        wire::Wire::encode(&self.in_flight, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            stride: wire::Wire::decode(decoder)?,
+            offset: wire::Wire::decode(decoder)?,
+            width: wire::Wire::decode(decoder)?,
+            height: wire::Wire::decode(decoder)?,
+            data: wire::Wire::decode(decoder)?,
+            past: wire::Wire::decode(decoder)?,
+            room: wire::Wire::decode(decoder)?,
+            memory: wire::Wire::decode(decoder)?,
+            regions: wire::Wire::decode(decoder)?,
+            pictures: wire::Wire::decode(decoder)?,
+            timelines: wire::Wire::decode(decoder)?,
+            in_flight: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -868,6 +1064,100 @@ impl wire::Wire<'_> for ClosedEvent {
     }
 }
 
+/// What a video with pictures of up to this size needs, if they are laid
+/// out as `format`.
+///
+/// Fails with [`Failure`].
+pub const MEASURE: u32 = 8;
+
+/// The request of [`MEASURE`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct MeasureRequest {
+    pub ability: u16,
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+}
+
+impl MeasureRequest {
+    /// Sets `ability`.
+    #[must_use]
+    pub const fn with_ability(mut self, ability: u16) -> Self {
+        self.ability = ability;
+        self
+    }
+
+    /// Sets `width`.
+    #[must_use]
+    pub const fn with_width(mut self, width: u32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Sets `height`.
+    #[must_use]
+    pub const fn with_height(mut self, height: u32) -> Self {
+        self.height = height;
+        self
+    }
+
+    /// Sets `format`.
+    #[must_use]
+    pub const fn with_format(mut self, format: Format) -> Self {
+        self.format = format;
+        self
+    }
+}
+
+impl wire::Wire<'_> for MeasureRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.ability, encoder)?;
+        wire::Wire::encode(&self.width, encoder)?;
+        wire::Wire::encode(&self.height, encoder)?;
+        wire::Wire::encode(&self.format, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            ability: wire::Wire::decode(decoder)?,
+            width: wire::Wire::decode(decoder)?,
+            height: wire::Wire::decode(decoder)?,
+            format: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`MEASURE`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct MeasureResponse {
+    pub needs: Needs,
+}
+
+impl MeasureResponse {
+    /// Sets `needs`.
+    #[must_use]
+    pub const fn with_needs(mut self, needs: Needs) -> Self {
+        self.needs = needs;
+        self
+    }
+}
+
+impl wire::Wire<'_> for MeasureResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.needs, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            needs: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -878,6 +1168,7 @@ pub enum Request {
     OpenStream(OpenStreamRequest),
     Usage(UsageRequest),
     Close(CloseRequest),
+    Measure(MeasureRequest),
 }
 
 impl Request {
@@ -891,6 +1182,7 @@ impl Request {
             Self::OpenStream(_) => OPEN_STREAM,
             Self::Usage(_) => USAGE,
             Self::Close(_) => CLOSE,
+            Self::Measure(_) => MEASURE,
         }
     }
 
@@ -911,6 +1203,7 @@ impl Request {
             OPEN_STREAM => wire::decode(body, handles, level).map(Self::OpenStream),
             USAGE => wire::decode(body, handles, level).map(Self::Usage),
             CLOSE => wire::decode(body, handles, level).map(Self::Close),
+            MEASURE => wire::decode(body, handles, level).map(Self::Measure),
             _ => Err(wire::Error::Method),
         }
     }
@@ -936,6 +1229,7 @@ impl Request {
             Self::OpenStream(body) => wire::message(header, body, level, bytes, handles),
             Self::Usage(body) => wire::message(header, body, level, bytes, handles),
             Self::Close(body) => wire::message(header, body, level, bytes, handles),
+            Self::Measure(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -972,6 +1266,9 @@ pub fn reply_again(
         CLOSE => {
             wire::arbitrary::reply_again::<CloseResponse>(header, body, handles, level, bytes, sent)
         }
+        MEASURE => wire::arbitrary::reply_again::<MeasureResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -1056,6 +1353,7 @@ mod tests {
             round_trip!(Ability::default(), level);
             round_trip!(Uses(Uses::ALL.0 & !Uses::later(level).0), level);
             round_trip!(Format::default(), level);
+            round_trip!(Needs::default(), level);
             round_trip!(Setup::default(), level);
             round_trip!(Failure::Refused, level);
             round_trip!(Failure::Busy, level);
@@ -1074,6 +1372,8 @@ mod tests {
             round_trip!(CloseRequest::default(), level);
             round_trip!(CloseResponse, level);
             round_trip!(ClosedEvent::default(), level);
+            round_trip!(MeasureRequest::default(), level);
+            round_trip!(MeasureResponse::default(), level);
         }
     }
 
@@ -1108,6 +1408,7 @@ mod tests {
             Request::OpenStream(OpenStreamRequest::default()),
             Request::Usage(UsageRequest::default()),
             Request::Close(CloseRequest::default()),
+            Request::Measure(MeasureRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1172,6 +1473,10 @@ mod tests {
                 .with_codec(<u32>::default())
                 .with_profile(<u32>::default())
                 .with_level(<u32>::default())
+                .with_constrained(<bool>::default())
+                .with_high(<bool>::default())
+                .with_depth(<u8>::default())
+                .with_chroma(<u8>::default())
                 .with_way(<Way>::default())
                 .with_layout(<u16>::default())
                 .with_least_width(<u32>::default())
@@ -1187,6 +1492,22 @@ mod tests {
                 .with_modifier(<u64>::default())
                 .with_uses(<Uses>::default()),
             Format::default()
+        );
+        assert_eq!(
+            Needs::default()
+                .with_stride(<u32>::default())
+                .with_offset(<u32>::default())
+                .with_width(<u32>::default())
+                .with_height(<u32>::default())
+                .with_data(<u32>::default())
+                .with_past(<u32>::default())
+                .with_room(<u64>::default())
+                .with_memory(<u64>::default())
+                .with_regions(<u16>::default())
+                .with_pictures(<u16>::default())
+                .with_timelines(<u16>::default())
+                .with_in_flight(<u16>::default()),
+            Needs::default()
         );
         assert_eq!(
             Setup::default()
@@ -1218,14 +1539,14 @@ mod tests {
                 .with_total(<u16>::default()),
             FormatsResponse::default()
         );
-        assert_eq!(
-            OpenRequest::default().with_setup(<Setup>::default()),
-            OpenRequest::default()
-        );
     }
 
     #[test]
     fn setters_build_values_1() {
+        assert_eq!(
+            OpenRequest::default().with_setup(<Setup>::default()),
+            OpenRequest::default()
+        );
         assert_eq!(
             OpenResponse::default()
                 .with_number(<u32>::default())
@@ -1259,6 +1580,22 @@ mod tests {
         assert_eq!(
             ClosedEvent::default().with_number(<u32>::default()),
             ClosedEvent::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_2() {
+        assert_eq!(
+            MeasureRequest::default()
+                .with_ability(<u16>::default())
+                .with_width(<u32>::default())
+                .with_height(<u32>::default())
+                .with_format(<Format>::default()),
+            MeasureRequest::default()
+        );
+        assert_eq!(
+            MeasureResponse::default().with_needs(<Needs>::default()),
+            MeasureResponse::default()
         );
     }
 }
@@ -1331,5 +1668,17 @@ mod proofs {
     #[kani::unwind(34)]
     fn closed_event() {
         wire::decodes_back!(ClosedEvent, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn measure_request() {
+        wire::decodes_back!(MeasureRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn measure_response() {
+        wire::decodes_back!(MeasureResponse, 32);
     }
 }

@@ -79,6 +79,17 @@ impl wire::arbitrary::Arbitrary<'_> for Outcome {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for Cause {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Wait,
+            2 => Self::Data,
+            3 => Self::Reset,
+            _ => Self::Other,
+        }
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[true, true, true, true]) {
@@ -234,8 +245,10 @@ impl wire::arbitrary::Arbitrary<'_> for FinishedEvent {
 }
 
 impl wire::arbitrary::Arbitrary<'_> for LostEvent {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            cause: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 

@@ -13,7 +13,7 @@ fn the_abilities_told_at_once_are_bounded() {
         64,
         Field {
             before: 0,
-            item: 39,
+            item: 43,
             after: 2,
         },
     );
@@ -137,4 +137,32 @@ fn the_settings_changed_at_once_are_bounded() {
     for count in [17, 160, 1_000_000, u32::MAX] {
         assert_eq!(settings(count, 160), Err(Error::Long));
     }
+}
+
+#[test]
+fn the_formats_a_decoder_gives_are_bounded() {
+    check(
+        |body| decode_as::<video_stream::ShapeEvent<'_>>(body),
+        video_stream::MAX_FORMATS,
+        32,
+        Field {
+            before: 36,
+            item: 12,
+            after: 4,
+        },
+    );
+}
+
+#[test]
+fn what_a_stream_says_of_the_light_is_bounded() {
+    check(
+        |body| decode_as::<video_stream::ShapeEvent<'_>>(body),
+        video_stream::MAX_LIGHT,
+        32,
+        Field {
+            before: 40,
+            item: 1,
+            after: 0,
+        },
+    );
 }

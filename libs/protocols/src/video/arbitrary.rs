@@ -27,6 +27,10 @@ impl wire::arbitrary::Arbitrary<'_> for Ability {
             codec: wire::arbitrary::Arbitrary::arbitrary(source, level),
             profile: wire::arbitrary::Arbitrary::arbitrary(source, level),
             level: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            constrained: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            high: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            depth: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            chroma: wire::arbitrary::Arbitrary::arbitrary(source, level),
             way: wire::arbitrary::Arbitrary::arbitrary(source, level),
             layout: wire::arbitrary::Arbitrary::arbitrary(source, level),
             least_width: wire::arbitrary::Arbitrary::arbitrary(source, level),
@@ -54,6 +58,25 @@ impl wire::arbitrary::Arbitrary<'_> for Format {
             fourcc: wire::arbitrary::Arbitrary::arbitrary(source, level),
             modifier: wire::arbitrary::Arbitrary::arbitrary(source, level),
             uses: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for Needs {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            stride: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            width: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            height: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            past: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            room: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            regions: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            pictures: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            timelines: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            in_flight: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -188,14 +211,34 @@ impl wire::arbitrary::Arbitrary<'_> for ClosedEvent {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for MeasureRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            ability: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            width: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            height: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            format: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for MeasureResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            needs: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for Request {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true, true]) {
             1 => Self::Formats(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::OpenStream(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             4 => Self::Usage(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             5 => Self::Close(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            6 => Self::Measure(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
