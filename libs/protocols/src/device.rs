@@ -2,8 +2,9 @@
 //! A device, as the base shows it to whoever may use it: what it is, whether
 //! it works now, and a channel to each protocol its driver serves. The device
 //! manager serves it, not the driver, so it outlives a driver that fails.
-//! Only the base resets a device: no method asks for it, here or in the
-//! protocols a driver is given.
+//! Only the base resets a device at its bus, and no method asks for it. A
+//! driver that resets its chip through the chip's own registers hides it from
+//! its clients, or ends.
 //!
 //! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 //! protocol
@@ -373,7 +374,7 @@ impl wire::arbitrary::Arbitrary<'_> for State {
 #[non_exhaustive]
 pub struct Status {
     pub state: State,
-    /// Counts up from 1 at each reset of the device, start of its driver
+    /// Counts up from 1 at each reset by the base, start of the driver
     /// and return of the device. What was opened in one generation closes
     /// with it, and a request then unanswered may have been done or not.
     pub generation: u64,
@@ -780,8 +781,11 @@ impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
 }
 
 /// Keeps the device ready to work within `wait` microseconds until the
-/// channel returned, on which nothing is sent, closes. The lease lasts
-/// over generations. With none, the device sleeps as deep as it can; a
+/// channel returned, on which nothing is sent, closes; answered once it
+/// is. The lease lasts over generations. A channel holds one: another ends
+/// the one before. It never keeps the machine from sleeping, and counts
+/// again when the machine wakes. With no lease the device sleeps as deep
+/// as it can without missing what its open channels wait for, and a
 /// request wakes it all the same, later.
 ///
 /// Fails with [`Failure`].

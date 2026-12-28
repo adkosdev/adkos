@@ -25,13 +25,16 @@ pub const MAX_STATES: usize = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct State {
-    /// The longest it takes to work again, in microseconds.
+    /// The longest the device takes to work again, in microseconds,
+    /// without what the machine takes to give it power back.
     pub wait: u32,
     /// Whether the device keeps its registers and memory. If not, the
-    /// driver sets it up again when it leaves the state.
+    /// driver sets it up again when it leaves the state, and the base may
+    /// cut its power in it.
     pub keeps: bool,
-    /// Whether the device can wake the machine from it.
-    pub wakes: bool,
+    /// Whether the device can signal its events from it. The base knows
+    /// whether that signal reaches a machine that sleeps.
+    pub signals: bool,
     /// The most it draws, in milliwatts, when the driver knows.
     pub milliwatts: Option<u32>,
 }
@@ -51,10 +54,10 @@ impl State {
         self
     }
 
-    /// Sets `wakes`.
+    /// Sets `signals`.
     #[must_use]
-    pub const fn with_wakes(mut self, wakes: bool) -> Self {
-        self.wakes = wakes;
+    pub const fn with_signals(mut self, signals: bool) -> Self {
+        self.signals = signals;
         self
     }
 
@@ -70,7 +73,7 @@ impl wire::Wire<'_> for State {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.wait, encoder)?;
         wire::Wire::encode(&self.keeps, encoder)?;
-        wire::Wire::encode(&self.wakes, encoder)?;
+        wire::Wire::encode(&self.signals, encoder)?;
         wire::Wire::encode(&self.milliwatts, encoder)?;
         Ok(())
     }
@@ -79,7 +82,7 @@ impl wire::Wire<'_> for State {
         Ok(Self {
             wait: wire::Wire::decode(decoder)?,
             keeps: wire::Wire::decode(decoder)?,
-            wakes: wire::Wire::decode(decoder)?,
+            signals: wire::Wire::decode(decoder)?,
             milliwatts: wire::Wire::decode(decoder)?,
         })
     }
@@ -91,7 +94,7 @@ impl wire::arbitrary::Arbitrary<'_> for State {
         Self {
             wait: wire::arbitrary::Arbitrary::arbitrary(source, level),
             keeps: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            wakes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            signals: wire::arbitrary::Arbitrary::arbitrary(source, level),
             milliwatts: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
@@ -100,11 +103,11 @@ impl wire::arbitrary::Arbitrary<'_> for State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
-    /// No such state, or `wake` in one that does not wake.
+    /// No such state, or `signal` in one that cannot.
     #[default]
     Refused,
-    /// The device has something to tell, such as a key pressed: it stays
-    /// as it was.
+    /// The device has something to tell, such as a key pressed, or its
+    /// firmware is being written: it stays as it was.
     Awake,
     /// The device did not do it: only a reset brings it back.
     Failed,
@@ -155,7 +158,8 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     }
 }
 
-/// From the first, in which it works, to the deepest.
+/// From the first, in which it works, to the deepest, which never keeps:
+/// a driver lists it even if its device has none of its own.
 pub const STATES: u32 = 1;
 
 /// The request of [`STATES`].
@@ -210,11 +214,13 @@ impl wire::arbitrary::Arbitrary<'_> for StatesResponse {
     }
 }
 
-/// Puts the device in a state, by its place in `states`, once the
-/// requests its driver took are done; the driver keeps new ones until the
-/// device works again. With `wake`, an event of the device wakes the
-/// machine: one that comes before the state is entered fails the call
-/// with `awake`, so none is lost in between.
+/// Puts the device in a state, by its place in `states`, once the device
+/// is done with the requests it works on. One that waits for something
+/// outside, such as a key, or that came while the device slept, does not
+/// delay it: the driver keeps it until the device works again. With
+/// `signal`, the device signals its events, and one that comes before the
+/// state is entered fails the call with `awake`, so none is lost in
+/// between; without it, it signals none.
 ///
 /// Fails with [`Failure`].
 pub const ENTER: u32 = 2;
@@ -224,7 +230,7 @@ pub const ENTER: u32 = 2;
 #[non_exhaustive]
 pub struct EnterRequest {
     pub state: u8,
-    pub wake: bool,
+    pub signal: bool,
 }
 
 impl EnterRequest {
@@ -235,10 +241,10 @@ impl EnterRequest {
         self
     }
 
-    /// Sets `wake`.
+    /// Sets `signal`.
     #[must_use]
-    pub const fn with_wake(mut self, wake: bool) -> Self {
-        self.wake = wake;
+    pub const fn with_signal(mut self, signal: bool) -> Self {
+        self.signal = signal;
         self
     }
 }
@@ -246,14 +252,14 @@ impl EnterRequest {
 impl wire::Wire<'_> for EnterRequest {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.state, encoder)?;
-        wire::Wire::encode(&self.wake, encoder)?;
+        wire::Wire::encode(&self.signal, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
             state: wire::Wire::decode(decoder)?,
-            wake: wire::Wire::decode(decoder)?,
+            signal: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -263,7 +269,7 @@ impl wire::arbitrary::Arbitrary<'_> for EnterRequest {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             state: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            wake: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            signal: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -282,8 +288,9 @@ impl wire::arbitrary::Arbitrary<'_> for EnterResponse {
     }
 }
 
-/// A request or an event of the device needs it to work: the base answers
-/// with `enter(0, false)`.
+/// A request or an event needs the device to work. The base answers with
+/// `enter(0, false)`, also when this comes while another `enter` is
+/// unanswered, unless the machine is going to sleep.
 pub const WANTED: u32 = 3;
 
 /// The event of [`WANTED`].
@@ -559,7 +566,7 @@ mod tests {
             State::default()
                 .with_wait(<u32>::default())
                 .with_keeps(<bool>::default())
-                .with_wakes(<bool>::default())
+                .with_signals(<bool>::default())
                 .with_milliwatts(<Option<u32>>::default()),
             State::default()
         );
@@ -570,7 +577,7 @@ mod tests {
         assert_eq!(
             EnterRequest::default()
                 .with_state(<u8>::default())
-                .with_wake(<bool>::default()),
+                .with_signal(<bool>::default()),
             EnterRequest::default()
         );
     }

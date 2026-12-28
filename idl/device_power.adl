@@ -9,36 +9,43 @@ protocol device_power = 24 @since(0) {
     const MAX_STATES = 8;
 
     struct State {
-        /// The longest it takes to work again, in microseconds.
+        /// The longest the device takes to work again, in microseconds,
+        /// without what the machine takes to give it power back.
         wait: u32;
         /// Whether the device keeps its registers and memory. If not, the
-        /// driver sets it up again when it leaves the state.
+        /// driver sets it up again when it leaves the state, and the base may
+        /// cut its power in it.
         keeps: bool;
-        /// Whether the device can wake the machine from it.
-        wakes: bool;
+        /// Whether the device can signal its events from it. The base knows
+        /// whether that signal reaches a machine that sleeps.
+        signals: bool;
         /// The most it draws, in milliwatts, when the driver knows.
         milliwatts: u32?;
     }
 
     enum Failure : u32 {
-        /// No such state, or `wake` in one that does not wake.
+        /// No such state, or `signal` in one that cannot.
         refused = 1,
-        /// The device has something to tell, such as a key pressed: it stays
-        /// as it was.
+        /// The device has something to tell, such as a key pressed, or its
+        /// firmware is being written: it stays as it was.
         awake = 2,
         /// The device did not do it: only a reset brings it back.
         failed = 3,
     }
 
-    /// From the first, in which it works, to the deepest.
+    /// From the first, in which it works, to the deepest, which never keeps:
+    /// a driver lists it even if its device has none of its own.
     @1 states() -> (states: vec<State, MAX_STATES>);
-    /// Puts the device in a state, by its place in `states`, once the
-    /// requests its driver took are done; the driver keeps new ones until the
-    /// device works again. With `wake`, an event of the device wakes the
-    /// machine: one that comes before the state is entered fails the call
-    /// with `awake`, so none is lost in between.
-    @2 enter(state: u8, wake: bool) -> () ! Failure;
-    /// A request or an event of the device needs it to work: the base answers
-    /// with `enter(0, false)`.
+    /// Puts the device in a state, by its place in `states`, once the device
+    /// is done with the requests it works on. One that waits for something
+    /// outside, such as a key, or that came while the device slept, does not
+    /// delay it: the driver keeps it until the device works again. With
+    /// `signal`, the device signals its events, and one that comes before the
+    /// state is entered fails the call with `awake`, so none is lost in
+    /// between; without it, it signals none.
+    @2 enter(state: u8, signal: bool) -> () ! Failure;
+    /// A request or an event needs the device to work. The base answers with
+    /// `enter(0, false)`, also when this comes while another `enter` is
+    /// unanswered, unless the machine is going to sleep.
     @3 event wanted();
 }

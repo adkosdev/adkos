@@ -91,7 +91,8 @@ pub struct Part<'a> {
     pub name: wire::Text<'a, MAX_TEXT>,
     /// The version that runs.
     pub version: wire::Text<'a, MAX_TEXT>,
-    /// The version ready to be activated.
+    /// The version ready to be activated, as the device says, whoever
+    /// wrote it.
     pub prepared: Option<wire::Text<'a, MAX_TEXT>>,
     /// The moments the device can activate it at.
     pub moments: Moments,
@@ -174,8 +175,8 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Part<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Failure {
-    /// No such part or moment, an image longer than its memory, or
-    /// nothing prepared.
+    /// No such part or moment, an image longer than its memory, or an
+    /// `activate` of what this channel did not prepare.
     #[default]
     Refused,
     /// Another image is being written.
@@ -292,7 +293,9 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for PartsResponse<'a> {
 
 /// Starts to write an image for a part, by its place in `parts`, which
 /// replaces one prepared before; `prepared` tells the end. It changes
-/// nothing that runs, where `beside` says so.
+/// nothing that runs, where `beside` says so. Until then the base does not
+/// reset the device, put it to sleep or turn the machine off, unless the
+/// driver ends or stops answering.
 ///
 /// Fails with [`Failure`].
 pub const PREPARE: u32 = 2;
@@ -423,7 +426,9 @@ impl wire::arbitrary::Arbitrary<'_> for PreparedEvent {
     }
 }
 
-/// Has the prepared image run from `moment` on, one of the part's.
+/// Has the image run from `moment` on, one of the part's: only the image
+/// whose `prepare` ended well on this channel, as another, left by an
+/// earlier driver or system, was not checked.
 ///
 /// Fails with [`Failure`].
 pub const ACTIVATE: u32 = 4;

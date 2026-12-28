@@ -163,6 +163,8 @@ exclude_re = [
     "^kernel/src/process\\.rs:\\d+:9: replace <impl Drop for Message>::drop with \\(\\)$",
     # Kani-only proof body, not compiled into tests.
     "replace parse_is_bounded with \\(\\)",
+    # protocols: a device's health has one request, whose ordinal is 1.
+    "^libs/protocols/src/device_health\\.rs:\\d+:9: replace Request::method -> u32 with 1$",
     # Harness written inline beside the code: Kani proofs (`mod proofs`) and
     # what only fuzz targets build (the `arbitrary` feature: `Arbitrary`
     # impls and the reply checks `reply_again` that the protocol fuzzing
