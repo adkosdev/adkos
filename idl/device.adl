@@ -24,6 +24,15 @@ protocol device = 11 @since(0) {
         power_source = 8,
         sensor = 9,
         compute = 10,
+        wireless = 11,
+        camera = 12,
+        /// Encodes or decodes pictures.
+        video = 13,
+        /// A USB-C port: roles, power and what its lanes carry.
+        usb_c = 14,
+        /// Compares a finger or a face inside the sensor.
+        biometric = 15,
+        midi = 16,
     }
 
     /// The bus the device was found on.

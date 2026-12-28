@@ -1,14 +1,42 @@
-/// A clock that keeps wall time: RTCs, paravirtual and network clocks.
+/// A clock that keeps the time of day: the one of the machine that runs on a
+/// battery, one a virtual machine is given, or one of a network card. It is
+/// for the time service of the base, which follows the best it has and tells
+/// programs the time without asking any of them.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol clock = 14 @since(0) {
-    enum Failure : u32 { read_only = 1, denied = 2, gone = 3 }
+    struct Reading {
+        /// Since 1970-01-01 UTC, without leap seconds, as Unix time.
+        nanoseconds: u64;
+        /// When it was read, in nanoseconds since the machine started,
+        /// asleep or not: the middle of the time the reading took.
+        at: u64;
+        /// How far off the pair may be because of that time. It says nothing
+        /// of whether the clock itself is right.
+        within: u64;
+    }
 
-    /// Nanoseconds since 1970-01-01 UTC, and whether the clock was set from a
-    /// trusted source since it started.
-    @1 now() -> (nanoseconds: u64, synchronized: bool) ! Failure;
-    @2 set(nanoseconds: u64) -> () ! Failure;
-    /// The clock jumped, by being set or by a source it follows.
-    @3 event changed(nanoseconds: u64);
+    enum Failure : u32 {
+        /// The clock cannot be set, adjusted or made to wake the machine.
+        unsupported = 1,
+        /// A client that only reads, or a value out of range.
+        refused = 2,
+        failed = 3,
+        /// The clock lost its power, and holds no time until it is set.
+        unset = 4,
+    }
+
+    @4 read() -> (reading: Reading) ! Failure;
+    /// Sets the clock to `nanoseconds` as of the moment `at`.
+    @5 set(nanoseconds: u64, at: u64) -> () ! Failure;
+    /// Has the clock run faster, or slower if negative, by so many parts in
+    /// 10^12, from its own rate and not from the last change.
+    @6 adjust(rate: i64) -> () ! Failure;
+    /// The clock was set by another than this client.
+    @7 event changed();
+    /// Wakes the machine, or turns it on if the clock can, at a time of its
+    /// own; absent, no longer. There is one: this replaces it.
+    @8 wake(nanoseconds: u64?) -> () ! Failure;
+    /// The time of `wake` came.
+    @9 event rang();
 }

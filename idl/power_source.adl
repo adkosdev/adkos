@@ -1,20 +1,62 @@
-/// Mains, batteries and UPSs.
+/// What a machine draws its power from: mains, a battery, a USB charger or a
+/// UPS, each a device of its own.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol power_source = 15 @since(0) {
-    enum Kind : u8 { mains = 0, battery = 1, ups = 2 }
+    enum Kind : u8 { mains = 0, battery = 1, ups = 2, usb = 3 }
 
-    struct Status {
-        kind: Kind;
-        online: bool;
-        charging: bool;
-        /// 0 to 100, when the source has a charge.
-        percent: u8?;
-        /// Estimated minutes left, when the source can tell.
-        minutes: u32?;
+    enum Charge : u8 {
+        /// Neither one nor the other, or it has no charge.
+        idle = 0,
+        charging = 1,
+        discharging = 2,
     }
 
-    @1 status() -> (status: Status);
-    @2 event changed(status: Status);
+    enum Level : u8 {
+        fine = 0,
+        /// Time to warn the person.
+        low = 1,
+        /// It is about to end: the machine saves its state and turns off.
+        critical = 2,
+    }
+
+    /// Absent is what the source does not tell.
+    struct Status {
+        kind: Kind;
+        /// The source is there and gives power, or would if it were needed.
+        online: bool;
+        charge: Charge;
+        level: Level;
+        /// 0 to 100, of what it holds now when full.
+        percent: u8?;
+        /// Estimated minutes left, discharging, or to full, charging.
+        minutes: u32?;
+        /// What it gives now, or takes when it charges.
+        milliwatts: u32?;
+        /// The most it can give.
+        milliwatts_most: u32?;
+        /// What it holds when full, in milliwatt hours, now and when new.
+        full: u32?;
+        full_when_new: u32?;
+        cycles: u32?;
+        /// The percentage it charges up to.
+        charges_to: u8?;
+    }
+
+    enum Failure : u32 {
+        /// Not a percentage from 1 to 100, or a client that only looks.
+        refused = 1,
+        unsupported = 2,
+        failed = 3,
+    }
+
+    @3 status() -> (status: Status) ! Failure;
+    /// Something of the status changed that a person would notice: not each
+    /// change of `milliwatts` or `minutes`. Only the last change is sent to a
+    /// client that is behind.
+    @4 event changed(status: Status);
+    /// Stops charging at `percent`, which makes a battery last longer, or at
+    /// the closest the source can, which is answered. It stays so until it is
+    /// set again, also when the machine is off if the source keeps it.
+    @5 charge_to(percent: u8) -> (percent: u8) ! Failure;
 }
