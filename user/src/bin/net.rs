@@ -63,6 +63,10 @@ const HEADER: usize = 12;
 const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
 const RECEIVE_PAGES: u64 = 8;
+/// Frames taken in one turn, as many as the receive queue has slots: each
+/// turn may send a question for every client, and answers left behind would
+/// fill the queue and be lost.
+const FRAMES: u64 = RECEIVE_PAGES * 2;
 const RETRY: u64 = 2000;
 const INTERRUPT: u64 = 6;
 const LIMIT: u64 = 2000;
@@ -332,7 +336,7 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             card.send(filled(&outgoing, len))?;
         }
         report(event, mac, &stack, card, &mut outgoing)?;
-        resolver.poll(now, &mut clients, (&mut stack, card, &mut outgoing));
+        resolver.retry(now, &mut clients, (&stack, card, &mut outgoing));
         let mut served = false;
         let mut net = Net {
             stack: &mut stack,
@@ -354,21 +358,26 @@ fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
             }
         }
         settle(&mut clients, &mut net);
-        let Some(len) = card.receive(&mut incoming)? else {
-            if !served {
-                idle(card.line, now, &clients);
+        let mut heard = false;
+        for _ in 0..FRAMES {
+            let Some(len) = card.receive(&mut incoming)? else {
+                break;
+            };
+            heard = true;
+            if !wanted {
+                continue;
             }
-            continue;
-        };
-        if !wanted {
-            continue;
+            stack.seed(pool.next()?);
+            let (reply, event) = stack.receive(filled(&incoming, len), &mut outgoing);
+            if reply > 0 {
+                card.send(filled(&outgoing, reply))?;
+            }
+            report(event, mac, &stack, card, &mut outgoing)?;
+            resolver.hear(now, &mut clients, &mut stack);
         }
-        stack.seed(pool.next()?);
-        let (reply, event) = stack.receive(filled(&incoming, len), &mut outgoing);
-        if reply > 0 {
-            card.send(filled(&outgoing, reply))?;
+        if !served && !heard {
+            idle(card.line, now, &clients);
         }
-        report(event, mac, &stack, card, &mut outgoing)?;
     }
 }
 
@@ -642,13 +651,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             Err(Failure::Refused)
         }
         Request::Network(_) => Err(Failure::Refused),
-        Request::Server(asked) if owner == SHELL => {
-            net.resolver.set(asked.address.to_le_bytes(), asked.port);
-            for client in &mut *clients {
-                client.names.clear();
-            }
-            Ok(Outcome::Done)
-        }
+        Request::Server(asked) if owner == SHELL => Ok(set_server(clients, net.resolver, &asked)),
         request if patience(&request) > 0 => {
             match Deferred::new(header, body, carried, patience(&request)) {
                 Some(wait) => {
@@ -670,6 +673,21 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         answer.map_err(Failure::value),
     );
     Served::Busy
+}
+
+/// Makes `resolver` ask the server `asked` names, and drops what the server
+/// before it answered.
+fn set_server(
+    clients: &mut [Client],
+    resolver: &mut Resolver,
+    asked: &socket::ServerRequest,
+) -> Outcome<'static> {
+    let (address, port) = (asked.address.to_le_bytes(), asked.port);
+    resolver.server = (port != 0).then_some((address, port));
+    for client in clients {
+        client.names.clear();
+    }
+    Outcome::Done
 }
 
 impl Net<'_> {
@@ -731,10 +749,6 @@ impl Resolver {
         Ok(Self { port, server: None })
     }
 
-    fn set(&mut self, address: Address, port: u16) {
-        self.server = (port != 0).then_some((address, port));
-    }
-
     fn target(&self, stack: &Stack) -> Option<(Address, u16)> {
         self.server.or_else(|| {
             stack
@@ -745,8 +759,8 @@ impl Resolver {
         })
     }
 
-    /// What a program that has asked for `names` knows of `name`, asking the server when it has to, or
-    /// `None` when the name cannot be asked for.
+    /// What the client that holds `names` knows of `name`, asking the server
+    /// when it has to, or `None` when the name cannot be asked for.
     fn ask(
         &self,
         names: &mut Names,
@@ -765,14 +779,8 @@ impl Resolver {
         Some(Resolution::Waiting)
     }
 
-    /// Gives every client the answers that arrived for its names, and sends
-    /// again the queries that got none.
-    fn poll(
-        &self,
-        now: u64,
-        clients: &mut [Client],
-        (stack, card, out): (&mut Stack, &mut Card, &mut [u8; FRAME]),
-    ) {
+    /// Gives every client the answers that arrived for its names.
+    fn hear(&self, now: u64, clients: &mut [Client], stack: &mut Stack) {
         let target = self.target(stack);
         let mut packet = [0; DATAGRAM];
         while let Some((address, port, len)) = stack.receive_from(RESOLVER, self.port, &mut packet)
@@ -783,10 +791,22 @@ impl Resolver {
                 }
             }
         }
+    }
+
+    /// Sends again the queries of every client that got no answer, up to the
+    /// first that does not leave: each may take the card's whole patience.
+    fn retry(
+        &self,
+        now: u64,
+        clients: &mut [Client],
+        (stack, card, out): (&Stack, &mut Card, &mut [u8; FRAME]),
+    ) {
+        let mut target = self.target(stack);
         for client in clients {
             client.names.retry(now, |id, name| {
-                let _ = target
-                    .and_then(|target| query((id, name), (self.port, target), stack, card, out));
+                target = target.filter(|&target| {
+                    query((id, name), (self.port, target), stack, card, out).is_some()
+                });
             });
         }
     }

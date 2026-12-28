@@ -1,6 +1,6 @@
-//! The names a program has asked for and what is known of them. Each program
-//! has a table of its own, so what one asks never drops the lookup another
-//! waits for, nor tells it what others asked.
+//! The names asked for on one channel and what is known of them. Each channel
+//! has a table of its own, so what one program asks never drops the lookup
+//! another waits for, nor tells it what others asked.
 //!
 //! Attack: `mutants libs/net/src/dns/names.rs`
 
@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use super::{Answer, answer};
 use crate::Address;
 
-/// The names kept for one program; past them, its oldest goes.
+/// The names kept for one channel; past them, its oldest goes.
 pub const NAMES: usize = 8;
 /// How long a query waits for its answer before it is sent again.
 pub const ASK_AGAIN: u64 = 1000;
@@ -40,7 +40,7 @@ struct Name {
     lookup: Lookup,
 }
 
-/// The names of one program, from its oldest to its newest.
+/// The names of one channel, from its oldest to its newest.
 #[derive(Debug, Default)]
 pub struct Names(Vec<Name>);
 

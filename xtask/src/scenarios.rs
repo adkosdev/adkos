@@ -3359,12 +3359,18 @@ fn resolves_and_lends(session: &mut Session) -> Result {
         "set net dns server=10.0.2.2:{dns_port}\rget net dns adkos.test\rget net dns nowhere.test\r"
     ))?;
     session.type_serial(&format!(
+        "set net dns server=10.0.2.2:9\rget net dns adkos.test\rset net dns server=10.0.2.2:{dns_port}\r"
+    ))?;
+    session.type_serial(&format!(
         "ping adkos.test:{port}\rrun fetch {port} with net\rrun fetch {port}\r"
     ))?;
     for line in [
         "process 9 says ok",
         "process 9 says adkos.test 10.0.2.2",
         "process 9 says error: the name has no address",
+        "process 9 says ok",
+        "process 9 says error: the name has no address",
+        "process 9 says ok",
         &format!("process 9 says port {port} answered in "),
         "says fetch resolved adkos.test to 10.0.2.2",
         "says fetch got hello fetch",

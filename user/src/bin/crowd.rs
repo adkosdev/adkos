@@ -6,17 +6,20 @@
 //! `net` ends each channel instead of leaving it unanswered, and that it may
 //! not lend channels itself. Next it asks questions on every channel it can
 //! get and reads no answer, and checks that `net` still answers its parent.
-//! Then it asks its parent for as many channels to `net` as its argument
-//! says, each with its lane, holds them all, checks that each one it got
-//! answers, and says how many it got and how many were refused. Last, it lets
-//! go of them and checks that it can get one again. The scenario sets `net`'s
-//! resolver first, so that `adkos.test` has an answer.
+//! Then it resolves names on one channel while all the others flood `net`
+//! with questions, and checks that none waits long. After that it asks its
+//! parent for as many channels to `net` as its argument says, each with its
+//! lane, holds them all, checks that each one it got answers, and says how
+//! many it got and how many were refused. Last, it lets go of them and checks
+//! that it can get one again. The scenario sets `net`'s resolver first, so
+//! that `adkos.test` has an answer.
 //!
 //! Exits with 0; 1 if it was given no network; 2 if a bad lane was not
 //! ended; 3 if an ask failed other than by a refusal; 4 if a channel it got
 //! does not answer; 5 if no channel was given after letting go; 6 if a
 //! refusal took longer than [`PROMPT_MS`]; 7 if a question it leaves the
-//! answer of could not be asked; 8 if it could lend a channel.
+//! answer of could not be asked; 8 if it could lend a channel; 9 if a name took
+//! longer than [`FLOODED_MS`] while the other channels asked for others.
 
 #![no_std]
 #![no_main]
@@ -24,13 +27,15 @@
 
 extern crate alloc;
 
+use alloc::format;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use adkos_user::app::{Network, PARENT};
 use adkos_user::lane::Lane;
 use adkos_user::{
-    CHANNEL_DEPTH, Error, FOREVER, MAX_MESSAGE, clock, close, duplicate_until, protocol, release,
-    rights, say, share, sleep, socket, wait,
+    CHANNEL_DEPTH, Error, FOREVER, MAX_MESSAGE, clock, close, duplicate_until, protocol, receive,
+    release, rights, say, share, sleep, socket, wait,
 };
 
 adkos_user::entry!(main);
@@ -48,6 +53,13 @@ const LENT_MS: u64 = 60_000;
 /// How long `net` may take over a question whose answer is never read.
 const PATIENCE_MS: u32 = 1000;
 
+/// How long `net` may take over a name asked for during the flood.
+const LOOKUP_MS: u32 = 10_000;
+/// How many names are resolved during the flood.
+const FLOODED_LOOKUPS: u32 = 8;
+/// The longest each may take: a query lost once and sent again.
+const FLOODED_MS: u64 = 2000;
+
 fn main(start: u64) -> u64 {
     let asks = adkos_user::number(start).unwrap_or(0);
     if !bad_lanes().into_iter().all(lane_is_ended) {
@@ -58,6 +70,9 @@ fn main(start: u64) -> u64 {
     }
     if !asks_and_never_reads() {
         return 7;
+    }
+    if !resolves_through_a_flood() {
+        return 9;
     }
     let mut held = Vec::new();
     let mut refused = 0_u64;
@@ -151,12 +166,12 @@ fn lane_is_ended(memory: Result<u64, Error>) -> bool {
 }
 
 /// Gets channels until one is refused, each left with as many unread answers
-/// as it can hold: each reads the answer to its first question, so `net`
-/// remembers it and answers the next ones at once. `net` has read half of the questions once the last is
-/// sent, and answers each before it reads the next. A bad lane then must not
-/// make `net` let go of a channel whose answers still count against it. The
-/// refusal is itself an answer `net` owes the parent, so this never ends when
-/// the unread ones take all the messages `net` has.
+/// as it can hold. Each reads the answer to its first question, so `net`
+/// remembers it and answers the next ones at once: it has read half of them
+/// once the last is sent. A bad lane then must not make `net` let go of a
+/// channel whose answers still count against it. The refusal is itself an
+/// answer `net` owes the parent, so this never ends when the unread ones take
+/// all the messages `net` has.
 fn asks_and_never_reads() -> bool {
     let mut question = socket::ResolveRequest::default().with_patience(PATIENCE_MS);
     question.name.0 = NAME;
@@ -196,6 +211,60 @@ fn asks_and_never_reads() -> bool {
     deaf.into_iter().for_each(release);
     sleep(SETTLE_MS);
     held
+}
+
+/// Resolves names on one channel while every other channel `net` serves asks
+/// for new names without waiting, and checks that none of the lookups takes
+/// longer than one query sent again.
+fn resolves_through_a_flood() -> bool {
+    let Ok(asker) = network_channel() else {
+        return false;
+    };
+    let mut flood = Vec::new();
+    while let Ok(channel) = network_channel() {
+        flood.push(channel);
+    }
+    let answered = (0..FLOODED_LOOKUPS).all(|_| resolves_while(asker, &flood));
+    flood.into_iter().chain([asker]).for_each(release);
+    sleep(SETTLE_MS);
+    answered
+}
+
+/// Asks for a new name on `asker` and floods `net` until its answer comes.
+fn resolves_while(asker: u64, flood: &[u64]) -> bool {
+    let start = clock();
+    if !asks_for_new_name(asker, protocol::patience::NET, LOOKUP_MS) {
+        return false;
+    }
+    let mut answer = [0; MAX_MESSAGE];
+    while receive(asker, &mut answer) == Err(Error::WouldBlock)
+        && clock().saturating_sub(start) < FLOODED_MS
+    {
+        for &channel in flood {
+            asks_for_new_name(channel, 0, 0);
+            while receive(channel, &mut answer).is_ok() {}
+        }
+    }
+    let took = clock().saturating_sub(start);
+    if took >= FLOODED_MS {
+        say!("crowd waited {took} ms for a name");
+    }
+    took < FLOODED_MS
+}
+
+/// Asks on `channel`, waiting up to `limit` milliseconds for room, for a name
+/// nobody asked for before, which `net` has `patience` milliseconds to answer.
+fn asks_for_new_name(channel: u64, limit: u64, patience: u32) -> bool {
+    static ASKED: AtomicU32 = AtomicU32::new(0);
+    let asked = ASKED.fetch_add(1, Ordering::Relaxed);
+    let name = format!("n{}-{asked}.test", clock());
+    let mut question = socket::ResolveRequest::default().with_patience(patience);
+    question.name.0 = &name;
+    let request = socket::Request::Resolve(question);
+    protocol::send_waiting(channel, limit, |bytes, handles| {
+        request.encode(1, socket::SINCE, bytes, handles)
+    })
+    .is_ok()
 }
 
 fn network_channel() -> Result<u64, Error> {
