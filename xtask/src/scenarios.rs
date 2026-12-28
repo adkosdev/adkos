@@ -3291,7 +3291,8 @@ fn connects_out(session: &mut Session) -> Result {
     Ok(())
 }
 
-/// Answers one query, finding only `adkos.test`.
+/// Answers one query, finding only `adkos.test` and the names `crowd` floods
+/// `net` with.
 fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
     let mut query = [0; 512];
     let (len, from) = socket.recv_from(&mut query)?;
@@ -3303,7 +3304,8 @@ fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
             .push(String::from_utf8_lossy(&query[at + 1..at + 1 + usize::from(size)]).into_owned());
         at += 1 + usize::from(size);
     }
-    let known = labels.join(".") == "adkos.test";
+    let name = labels.join(".");
+    let known = name == "adkos.test" || name.starts_with("flood");
     let mut reply = Vec::from(&query[..2]);
     reply.extend([
         0x81,

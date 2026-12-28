@@ -791,7 +791,8 @@ impl Resolver {
     }
 
     /// Sends again the queries of every client that got no answer, up to the
-    /// first that does not leave: each may take the card's whole patience.
+    /// first that does not leave: each may take the card's whole patience. The
+    /// rest count as sent.
     fn retry(
         &self,
         now: u64,
