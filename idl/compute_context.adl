@@ -242,8 +242,8 @@ protocol compute_context = 37 @since(0) {
     @12 submit(queue: u32, work: vec<Work, MAX_WORK>, after: vec<Point, MAX_POINTS>, done: vec<Point, MAX_POINTS>) -> () ! Failure;
     /// A queue does no more, and what it had not finished may be done in part.
     /// The timelines in `done` of everything unfinished fail. The client ends
-    /// the queue and opens another; other queues go on. `address` is the one touched if the
-    /// cause is `address` and the device tells it, or 0.
+    /// the queue and opens another; other queues go on. `address` is the one
+    /// touched if the cause is `address` and the device tells it, or 0.
     @13 event stopped(queue: u32, cause: Cause, address: u64);
     /// The whole context is over, with no `stopped` for its queues, and its
     /// memory holds nothing that counts. All that is left is to close the

@@ -863,8 +863,8 @@ wire::empty!(SubmitResponse);
 
 /// A queue does no more, and what it had not finished may be done in part.
 /// The timelines in `done` of everything unfinished fail. The client ends
-/// the queue and opens another; other queues go on. `address` is the one touched if the
-/// cause is `address` and the device tells it, or 0.
+/// the queue and opens another; other queues go on. `address` is the one
+/// touched if the cause is `address` and the device tells it, or 0.
 pub const STOPPED: u32 = 13;
 
 /// The event of [`STOPPED`].
