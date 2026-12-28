@@ -17,8 +17,6 @@ protocol display_frames = 36 @since(0) {
     const MAX_FORMATS = 128;
     const MAX_STEPS = 16;
     const MAX_LAYERS = 4;
-    const MAX_DAMAGE = 8;
-    const MATRIX = 12;
     const MAX_LIGHT = 32;
     const MAX_CHANGES = 16;
 
@@ -164,12 +162,18 @@ protocol display_frames = 36 @since(0) {
         count: u32;
     }
 
+    /// Twelve `i64`, row by row, with 32 bits after the point. The memory is
+    /// read as that of `Points`.
+    struct Matrix {
+        region: u32;
+        offset: u64;
+    }
+
     union Setting {
         @1 off: bool;
         @2 curve: Curve;
         @3 points: Points;
-        /// With 32 bits after the point.
-        @4 matrix: vec<i64, MATRIX>;
+        @4 matrix: Matrix;
         @5 cube: Points;
         /// With 32 bits after the point.
         @6 scale: u64;
@@ -258,9 +262,9 @@ protocol display_frames = 36 @since(0) {
         @17 turn: Turn;
         @18 mirror: bool;
         @19 color: Color;
-        /// For a plane: the only parts of the picture that changed since the
-        /// last. It counts for this commit alone.
-        @20 damage: vec<Rectangle, MAX_DAMAGE>;
+        /// For a plane: the only part of the picture that changed since the
+        /// last, in whole pixels. It counts for this commit alone.
+        @20 damage: Rectangle;
 
         /// Which pipeline of the output or plane is used, with every step off
         /// that can be. Absent before, colors go through untouched.

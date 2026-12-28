@@ -171,6 +171,15 @@ impl wire::arbitrary::Arbitrary<'_> for Points {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for Matrix {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            region: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for Setting {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         match source.pick(&[true, true, true, true, true, true]) {

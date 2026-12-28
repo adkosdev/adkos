@@ -23,7 +23,7 @@ protocol display = 35 @since(0) {
         hdmi = 3,
         dvi = 4,
         vga = 5,
-        /// `displayport` through a USB-C port.
+        /// `DisplayPort` through a USB-C port.
         usb_c = 6,
         /// No socket: the window of a virtual machine, for example.
         software = 7,

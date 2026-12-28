@@ -215,6 +215,15 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of block data in one message | `libs/protocols/src/block.rs::MAX_DATA` | Not tested yet |
 | Bytes of the model name of a disk | `libs/protocols/src/block_queue.rs::MAX_MODEL` | `libs/protocols/src/tests/classes.rs::the_model_of_a_disk_is_bounded` |
 | Bytes of the serial number of a disk | `libs/protocols/src/block_queue.rs::MAX_SERIAL` | `libs/protocols/src/tests/classes.rs::the_serial_number_of_a_disk_is_bounded` |
+| Outputs of a graphics card | `libs/protocols/src/display.rs::MAX_OUTPUTS` | `libs/protocols/src/tests/displays.rs::the_outputs_of_a_card_are_bounded` |
+| Planes of a graphics card | `libs/protocols/src/display.rs::MAX_PLANES` | `libs/protocols/src/tests/displays.rs::the_planes_of_a_card_are_bounded` |
+| Outputs one plane can be on | `libs/protocols/src/display_frames.rs::MAX_OUTPUTS` | `libs/protocols/src/tests/displays.rs::the_outputs_a_plane_can_be_on_are_bounded` |
+| Timings of a screen in one answer | `libs/protocols/src/display_frames.rs::MAX_MODES` | `libs/protocols/src/tests/displays.rs::the_timings_told_at_once_are_bounded` |
+| Picture formats of a plane in one answer | `libs/protocols/src/display_frames.rs::MAX_FORMATS` | `libs/protocols/src/tests/displays.rs::the_formats_told_at_once_are_bounded` |
+| Steps of a pipeline for color | `libs/protocols/src/display_frames.rs::MAX_STEPS` | `libs/protocols/src/tests/displays.rs::the_steps_of_a_pipeline_are_bounded` |
+| Memory areas of one picture | `libs/protocols/src/display_frames.rs::MAX_LAYERS` | `libs/protocols/src/tests/displays.rs::the_layers_of_a_picture_are_bounded` |
+| Bytes on the light of a picture, for the screen | `libs/protocols/src/display_frames.rs::MAX_LIGHT` | `libs/protocols/src/tests/displays.rs::what_a_screen_is_told_of_the_light_is_bounded` |
+| Changes of a commit in one message | `libs/protocols/src/display_frames.rs::MAX_CHANGES` | `libs/protocols/src/tests/displays.rs::the_changes_added_at_once_are_bounded` |
 | Bytes of an input device's name | `libs/protocols/src/input_device.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_an_input_device_is_bounded` |
 | Axes of an input device | `libs/protocols/src/input_device.rs::MAX_AXES` | `libs/protocols/src/tests/classes.rs::the_axes_of_an_input_device_are_bounded` |
 | Lights of an input device | `libs/protocols/src/input_device.rs::MAX_LIGHTS` | `libs/protocols/src/tests/classes.rs::the_lights_of_an_input_device_are_bounded` |

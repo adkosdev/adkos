@@ -45,7 +45,7 @@ pub enum Connector {
     Hdmi,
     Dvi,
     Vga,
-    /// `displayport` through a USB-C port.
+    /// `DisplayPort` through a USB-C port.
     UsbC,
     /// No socket: the window of a virtual machine, for example.
     Software,
