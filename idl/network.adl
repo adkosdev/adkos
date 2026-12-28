@@ -17,14 +17,15 @@ protocol network = 31 @since(0) {
     const MAX_KEY = 52;
     const MAX_TABLE = 128;
 
-    /// What the card does for its client. A client that does not ask for it in
-    /// a packet, or a queue, gets none of it.
+    /// What the card does for its client, only if asked: in each packet sent,
+    /// or in `open` for a queue that receives.
     bits Offloads : u32 {
         /// Fills in the checksum of a packet it sends.
         checksum_sent = 0x1,
         /// Tells whether the checksum of one it received is right.
         checksum_received = 0x2,
-        /// Cuts a large packet in segments: TCP over IPv4, over IPv6, UDP.
+        /// Cuts a large packet in segments: TCP over IPv4, over IPv6, and UDP
+        /// in packets of their own.
         segment_tcp4 = 0x4,
         segment_tcp6 = 0x8,
         segment_udp = 0x10,
@@ -43,8 +44,14 @@ protocol network = 31 @since(0) {
     struct Description {
         /// The address its maker gave it, if it has one.
         maker: bytes<ADDRESS>;
-        /// The largest packet it takes, without the Ethernet header.
+        /// The largest packet on the wire, without the Ethernet header, and
+        /// the largest it takes to cut in segments.
         most: u32;
+        largest: u32;
+        /// The memory of a packet received is a multiple of `step` bytes long
+        /// and starts at a multiple of `align`, both powers of two.
+        step: u16;
+        align: u16;
         offloads: Offloads;
         /// How many queues of each kind may be open.
         senders: u16;
@@ -99,7 +106,9 @@ protocol network = 31 @since(0) {
     /// Only the last change is sent to a client that is behind.
     @3 event changed(link: Link);
     /// Brings the link up with this address, or takes it down. Nothing is
-    /// sent or received while it is down. A new address needs it down first.
+    /// sent or received while it is down. A new address needs it down first. On
+    /// a Wi-Fi card the address is that of `tune` in `wireless`, any other is
+    /// `refused`, and the link comes up with its `open`.
     @4 up(address: bytes<ADDRESS>) -> () ! Failure;
     @5 down() -> () ! Failure;
     /// The addresses of groups, one after another, whose packets it receives,
@@ -109,10 +118,13 @@ protocol network = 31 @since(0) {
     /// Whether it receives the packets for others too, as a bridge needs.
     @7 all(on: bool) -> () ! Failure;
     /// Opens a queue, which speaks `network_queue`, for at most `depth`
-    /// packets in flight. Queues of a kind are numbered from 0 in the order
-    /// they were opened, and one that closes leaves its number free. The first
-    /// to receive gets every packet until `spread` or `steer`.
-    @8 open(kind: Kind, depth: u32) -> (queue: handle<channel>, number: u16) ! Failure;
+    /// packets in flight. One that receives does all of `offloads`, and is
+    /// given memory in pieces of `size` bytes, with `headers` apart if it
+    /// splits; for one that sends, these are 0. Queues of a kind take the
+    /// lowest number free. The lowest that receives gets every packet that
+    /// `spread` and `steer` send nowhere else. When one closes, its rules go
+    /// and its entries of the table go to the lowest.
+    @8 open(kind: Kind, depth: u32, offloads: Offloads, size: u32, headers: u16) -> (queue: handle<channel>, number: u16) ! Failure;
     /// Spreads flows over the queues that receive, by the Toeplitz hash of
     /// their addresses and ports with a key the base keeps secret, so nobody
     /// outside can aim at one queue. The last bits of the hash pick an entry

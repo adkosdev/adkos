@@ -90,13 +90,13 @@ fn the_packets_received_at_once_are_bounded() {
 #[test]
 fn the_channels_of_a_radio_are_bounded() {
     check(
-        |body| decode_as::<wireless::Description<'_>>(body),
+        |body| decode_as::<wireless::Description>(body),
         wireless::MAX_CHANNELS,
         128,
         Field {
-            before: 0,
+            before: 2,
             item: 8,
-            after: 8,
+            after: 4,
         },
     );
 }
@@ -104,13 +104,13 @@ fn the_channels_of_a_radio_are_bounded() {
 #[test]
 fn the_ciphers_of_a_radio_are_bounded() {
     check(
-        |body| decode_as::<wireless::Description<'_>>(body),
+        |body| decode_as::<wireless::Description>(body),
         wireless::MAX_CIPHERS,
         16,
         Field {
-            before: 4,
+            before: 6,
             item: 1,
-            after: 4,
+            after: 0,
         },
     );
 }
@@ -118,11 +118,11 @@ fn the_ciphers_of_a_radio_are_bounded() {
 #[test]
 fn the_abilities_of_a_radio_are_bounded() {
     check(
-        |body| decode_as::<wireless::Description<'_>>(body),
+        |body| decode_as::<wireless::AbilitiesResponse<'_>>(body),
         wireless::MAX_ABILITIES,
         512,
         Field {
-            before: 8,
+            before: 0,
             item: 1,
             after: 0,
         },
@@ -158,20 +158,6 @@ fn the_name_of_a_wireless_network_is_bounded() {
 }
 
 #[test]
-fn the_answer_of_an_access_point_is_bounded() {
-    check(
-        |body| decode_as::<wireless::AssociatedRequest<'_>>(body),
-        wireless::MAX_ANSWER,
-        1024,
-        Field {
-            before: 2,
-            item: 1,
-            after: 0,
-        },
-    );
-}
-
-#[test]
 fn the_key_of_a_radio_is_bounded() {
     check(
         |body| decode_as::<wireless::KeyRequest<'_>>(body),
@@ -194,6 +180,20 @@ fn a_frame_of_a_radio_is_bounded() {
         Field {
             before: 0,
             item: 1,
+            after: 0,
+        },
+    );
+}
+
+#[test]
+fn the_rules_of_a_country_are_bounded() {
+    check(
+        |body| decode_as::<wireless::AllowRequest<'_>>(body),
+        wireless::MAX_RULES,
+        16,
+        Field {
+            before: 4,
+            item: 10,
             after: 0,
         },
     );

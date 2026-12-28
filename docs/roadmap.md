@@ -339,7 +339,7 @@ are fixed in part A, before any driver outside the project depends on them:
   hardware's position and time stamp) and `sensor` (batched samples); `camera`
   and `video` are reserved. The `wireless` protocol is in the base; the 802.11
   layer and the WPA supplicant are one capsule on top of it, shared
-  by every Wi-Fi driver and serving `network` to the stack. That capsule
+  by every Wi-Fi driver, while the driver serves `network` to the stack. That capsule
   applies a signed regulatory database, scans and joins with a random MAC
   address per network by default and sends no probes naming saved networks.
 

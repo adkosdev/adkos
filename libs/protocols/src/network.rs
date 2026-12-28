@@ -35,8 +35,8 @@ pub const MAX_KEY: usize = 52;
 
 pub const MAX_TABLE: usize = 128;
 
-/// What the card does for its client. A client that does not ask for it in
-/// a packet, or a queue, gets none of it.
+/// What the card does for its client, only if asked: in each packet sent,
+/// or in `open` for a queue that receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Offloads(pub u32);
 
@@ -45,7 +45,8 @@ impl Offloads {
     pub const CHECKSUM_SENT: Self = Self(1);
     /// Tells whether the checksum of one it received is right.
     pub const CHECKSUM_RECEIVED: Self = Self(2);
-    /// Cuts a large packet in segments: TCP over IPv4, over IPv6, UDP.
+    /// Cuts a large packet in segments: TCP over IPv4, over IPv6, and UDP
+    /// in packets of their own.
     pub const SEGMENT_TCP4: Self = Self(4);
     pub const SEGMENT_TCP6: Self = Self(8);
     pub const SEGMENT_UDP: Self = Self(16);
@@ -112,8 +113,14 @@ impl wire::arbitrary::Arbitrary<'_> for Offloads {
 pub struct Description<'a> {
     /// The address its maker gave it, if it has one.
     pub maker: wire::Bytes<'a, ADDRESS>,
-    /// The largest packet it takes, without the Ethernet header.
+    /// The largest packet on the wire, without the Ethernet header, and
+    /// the largest it takes to cut in segments.
     pub most: u32,
+    pub largest: u32,
+    /// The memory of a packet received is a multiple of `step` bytes long
+    /// and starts at a multiple of `align`, both powers of two.
+    pub step: u16,
+    pub align: u16,
     pub offloads: Offloads,
     /// How many queues of each kind may be open.
     pub senders: u16,
@@ -140,6 +147,27 @@ impl<'a> Description<'a> {
     #[must_use]
     pub const fn with_most(mut self, most: u32) -> Self {
         self.most = most;
+        self
+    }
+
+    /// Sets `largest`.
+    #[must_use]
+    pub const fn with_largest(mut self, largest: u32) -> Self {
+        self.largest = largest;
+        self
+    }
+
+    /// Sets `step`.
+    #[must_use]
+    pub const fn with_step(mut self, step: u16) -> Self {
+        self.step = step;
+        self
+    }
+
+    /// Sets `align`.
+    #[must_use]
+    pub const fn with_align(mut self, align: u16) -> Self {
+        self.align = align;
         self
     }
 
@@ -197,6 +225,9 @@ impl<'a> wire::Wire<'a> for Description<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.maker, encoder)?;
         wire::Wire::encode(&self.most, encoder)?;
+        wire::Wire::encode(&self.largest, encoder)?;
+        wire::Wire::encode(&self.step, encoder)?;
+        wire::Wire::encode(&self.align, encoder)?;
         wire::Wire::encode(&self.offloads, encoder)?;
         wire::Wire::encode(&self.senders, encoder)?;
         wire::Wire::encode(&self.receivers, encoder)?;
@@ -211,6 +242,9 @@ impl<'a> wire::Wire<'a> for Description<'a> {
         Ok(Self {
             maker: wire::Wire::decode(decoder)?,
             most: wire::Wire::decode(decoder)?,
+            largest: wire::Wire::decode(decoder)?,
+            step: wire::Wire::decode(decoder)?,
+            align: wire::Wire::decode(decoder)?,
             offloads: wire::Wire::decode(decoder)?,
             senders: wire::Wire::decode(decoder)?,
             receivers: wire::Wire::decode(decoder)?,
@@ -228,6 +262,9 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Description<'a> {
         Self {
             maker: wire::arbitrary::Arbitrary::arbitrary(source, level),
             most: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            largest: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            step: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            align: wire::arbitrary::Arbitrary::arbitrary(source, level),
             offloads: wire::arbitrary::Arbitrary::arbitrary(source, level),
             senders: wire::arbitrary::Arbitrary::arbitrary(source, level),
             receivers: wire::arbitrary::Arbitrary::arbitrary(source, level),
@@ -707,7 +744,9 @@ impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
 }
 
 /// Brings the link up with this address, or takes it down. Nothing is
-/// sent or received while it is down. A new address needs it down first.
+/// sent or received while it is down. A new address needs it down first. On
+/// a Wi-Fi card the address is that of `tune` in `wireless`, any other is
+/// `refused`, and the link comes up with its `open`.
 ///
 /// Fails with [`Failure`].
 pub const UP: u32 = 4;
@@ -924,9 +963,12 @@ impl wire::arbitrary::Arbitrary<'_> for AllResponse {
 }
 
 /// Opens a queue, which speaks `network_queue`, for at most `depth`
-/// packets in flight. Queues of a kind are numbered from 0 in the order
-/// they were opened, and one that closes leaves its number free. The first
-/// to receive gets every packet until `spread` or `steer`.
+/// packets in flight. One that receives does all of `offloads`, and is
+/// given memory in pieces of `size` bytes, with `headers` apart if it
+/// splits; for one that sends, these are 0. Queues of a kind take the
+/// lowest number free. The lowest that receives gets every packet that
+/// `spread` and `steer` send nowhere else. When one closes, its rules go
+/// and its entries of the table go to the lowest.
 ///
 /// Fails with [`Failure`].
 pub const OPEN: u32 = 8;
@@ -937,6 +979,9 @@ pub const OPEN: u32 = 8;
 pub struct OpenRequest {
     pub kind: Kind,
     pub depth: u32,
+    pub offloads: Offloads,
+    pub size: u32,
+    pub headers: u16,
 }
 
 impl OpenRequest {
@@ -953,12 +998,36 @@ impl OpenRequest {
         self.depth = depth;
         self
     }
+
+    /// Sets `offloads`.
+    #[must_use]
+    pub const fn with_offloads(mut self, offloads: Offloads) -> Self {
+        self.offloads = offloads;
+        self
+    }
+
+    /// Sets `size`.
+    #[must_use]
+    pub const fn with_size(mut self, size: u32) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Sets `headers`.
+    #[must_use]
+    pub const fn with_headers(mut self, headers: u16) -> Self {
+        self.headers = headers;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenRequest {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.kind, encoder)?;
         wire::Wire::encode(&self.depth, encoder)?;
+        wire::Wire::encode(&self.offloads, encoder)?;
+        wire::Wire::encode(&self.size, encoder)?;
+        wire::Wire::encode(&self.headers, encoder)?;
         Ok(())
     }
 
@@ -966,6 +1035,9 @@ impl wire::Wire<'_> for OpenRequest {
         Ok(Self {
             kind: wire::Wire::decode(decoder)?,
             depth: wire::Wire::decode(decoder)?,
+            offloads: wire::Wire::decode(decoder)?,
+            size: wire::Wire::decode(decoder)?,
+            headers: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -976,6 +1048,9 @@ impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
         Self {
             kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
             depth: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            offloads: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            headers: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -1621,6 +1696,9 @@ mod tests {
             Description::default()
                 .with_maker(<wire::Bytes<'_, ADDRESS>>::default())
                 .with_most(<u32>::default())
+                .with_largest(<u32>::default())
+                .with_step(<u16>::default())
+                .with_align(<u16>::default())
                 .with_offloads(<Offloads>::default())
                 .with_senders(<u16>::default())
                 .with_receivers(<u16>::default())
@@ -1680,7 +1758,10 @@ mod tests {
         assert_eq!(
             OpenRequest::default()
                 .with_kind(<Kind>::default())
-                .with_depth(<u32>::default()),
+                .with_depth(<u32>::default())
+                .with_offloads(<Offloads>::default())
+                .with_size(<u32>::default())
+                .with_headers(<u16>::default()),
             OpenRequest::default()
         );
         assert_eq!(
