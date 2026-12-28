@@ -7,6 +7,7 @@
 
 pub mod account;
 pub mod audio;
+pub mod audio_stream;
 pub mod block;
 pub mod clock;
 pub mod compute;
@@ -23,6 +24,7 @@ pub mod greeter;
 pub mod health;
 pub mod i2c;
 pub mod input;
+pub mod input_device;
 pub mod install;
 pub mod lane;
 pub mod power_source;

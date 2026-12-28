@@ -211,7 +211,15 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Sectors in one block request | `libs/protocols/src/block.rs::MAX_SECTORS` | Not tested yet |
 | Bytes of block data in one message | `libs/protocols/src/block.rs::MAX_DATA` | Not tested yet |
-| Audio formats in one answer | `libs/protocols/src/audio.rs::MAX_FORMATS` | Not tested yet |
+| Bytes of an input device's name | `libs/protocols/src/input_device.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_an_input_device_is_bounded` |
+| Axes of an input device | `libs/protocols/src/input_device.rs::MAX_AXES` | `libs/protocols/src/tests/classes.rs::the_axes_of_an_input_device_are_bounded` |
+| Lights of an input device | `libs/protocols/src/input_device.rs::MAX_LIGHTS` | `libs/protocols/src/tests/classes.rs::the_lights_of_an_input_device_are_bounded` |
+| Changes of an input device taken at once | `libs/protocols/src/input_device.rs::MAX_CHANGES` | `libs/protocols/src/tests/classes.rs::the_changes_taken_at_once_are_bounded` |
+| Keys and buttons held down in one answer | `libs/protocols/src/input_device.rs::MAX_HELD` | `libs/protocols/src/tests/classes.rs::the_keys_held_down_are_bounded` |
+| Outputs and inputs of a sound device | `libs/protocols/src/audio.rs::MAX_PORTS` | `libs/protocols/src/tests/classes.rs::the_ports_of_a_sound_device_are_bounded` |
+| Bytes of the name of a sound output or input | `libs/protocols/src/audio.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_a_sound_port_is_bounded` |
+| Audio formats in one answer | `libs/protocols/src/audio.rs::MAX_FORMATS` | `libs/protocols/src/tests/classes.rs::the_formats_of_a_sound_port_are_bounded` |
+| Channels of an audio stream | `libs/protocols/src/audio.rs::MAX_CHANNELS` | `libs/protocols/src/tests/classes.rs::the_channels_of_a_sound_format_are_bounded` |
 | Bytes of a compute device's name | `libs/protocols/src/compute.rs::MAX_NAME` | Not tested yet |
 | Queues of a compute device | `libs/protocols/src/compute.rs::MAX_QUEUES` | Not tested yet |
 | Bytes of serial data in one message | `libs/protocols/src/serial.rs::MAX_DATA` | `libs/protocols/src/tests/classes.rs::the_data_of_a_serial_message_is_bounded` |
