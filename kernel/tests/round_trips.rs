@@ -505,6 +505,7 @@ fn watch(system: &mut System<Host>, memory: &mut Memory, (sources, sets): (u64, 
                 key: 0,
                 signals: 3,
                 mode: 0,
+                point: 0,
             };
             let words = asked.words().map(u64::to_le_bytes);
             assert!(memory.write(BODY, words.as_flattened()));

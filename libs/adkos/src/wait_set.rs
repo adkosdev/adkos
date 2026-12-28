@@ -40,22 +40,40 @@ impl WaitSet {
     /// and first if one is there already. Returns the number that
     /// [`Self::unregister`] takes. The registration ends with the handle.
     pub fn register(&self, handle: u64, key: u64, signals: u64) -> Result<u64, Error> {
-        self.watch(handle, key, signals, EDGE)
+        self.watch(Registration {
+            handle,
+            key,
+            signals,
+            mode: EDGE,
+            point: 0,
+        })
     }
 
     /// Like [`Self::register`], but reports `key` at every collection for as
     /// long as one of `signals` lasts.
     pub fn register_level(&self, handle: u64, key: u64, signals: u64) -> Result<u64, Error> {
-        self.watch(handle, key, signals, LEVEL)
-    }
-
-    fn watch(&self, handle: u64, key: u64, signals: u64, mode: u64) -> Result<u64, Error> {
-        let asked = Registration {
+        self.watch(Registration {
             handle,
             key,
             signals,
-            mode,
-        };
+            mode: LEVEL,
+            point: 0,
+        })
+    }
+
+    /// Reports `key` once when the timeline of `handle` reaches `point`, or
+    /// `CLOSED` if it failed before.
+    pub fn register_point(&self, handle: u64, key: u64, point: u64) -> Result<u64, Error> {
+        self.watch(Registration {
+            handle,
+            key,
+            signals: READABLE,
+            mode: EDGE,
+            point,
+        })
+    }
+
+    fn watch(&self, asked: Registration) -> Result<u64, Error> {
         let words = asked.words().map(u64::to_le);
         checked(call::REGISTER, [self.0, address_of(&words), 0, 0])
     }

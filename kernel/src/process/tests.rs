@@ -23,6 +23,7 @@ mod entropy;
 mod extreme;
 mod message_slots;
 mod quotas;
+mod timelines;
 mod waits;
 mod waits_random;
 

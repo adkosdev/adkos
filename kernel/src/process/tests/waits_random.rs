@@ -124,7 +124,7 @@ impl Watched {
             Object::Pressure { id, serial } => system.level((id, serial)),
             _ => None,
         };
-        (system.signals(B, object), height.unwrap_or_default())
+        (system.signals(B, object, 0), height.unwrap_or_default())
     }
 
     fn send(&mut self, handle: u64) {
@@ -152,6 +152,7 @@ impl Watched {
             key: self.random,
             signals: (self.below(any) as u64).saturating_add(1),
             mode: self.below(2) as u64,
+            point: 0,
         };
         let number = self
             .waiting

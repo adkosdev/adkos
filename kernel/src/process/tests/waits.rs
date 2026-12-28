@@ -48,12 +48,16 @@ impl Waiting {
     }
 
     pub(super) fn register(&mut self, handle: u64, key: u64, signals: u64, mode: u64) -> u64 {
-        let asked = Registration {
+        self.watch(Registration {
             handle,
             key,
             signals,
             mode,
-        };
+            point: 0,
+        })
+    }
+
+    pub(super) fn watch(&mut self, asked: Registration) -> u64 {
         store(&mut self.user, 0x7000, &asked.words());
         self.b(call::REGISTER, [self.set, 0x7000, 0, 0])
     }
@@ -69,16 +73,27 @@ impl Waiting {
         outcome
     }
 
-    /// The keys and signals reported now; none when `B` would wait.
+    /// The keys and signals reported now, by sources that say no value of
+    /// themselves; none when `B` would wait.
     fn collect(&mut self, room: u64) -> Vec<(u64, u64)> {
+        let events = self.events(room).into_iter();
+        events
+            .map(|(key, signals, value)| {
+                assert_eq!(value, 0);
+                (key, signals)
+            })
+            .collect()
+    }
+
+    /// The keys, signals and values reported now.
+    pub(super) fn events(&mut self, room: u64) -> Vec<(u64, u64, u64)> {
         match self.enter(room, 0) {
             Outcome::Return(count) if Error::decode(count).is_ok() => (0..count)
                 .map(|index| {
                     let words = words(&self.user, event_address(index));
                     let event = Event::decode(words);
-                    assert_eq!(event.value, 0);
                     assert!(event.registration > 0);
-                    (event.key, event.signals)
+                    (event.key, event.signals, event.value)
                 })
                 .collect(),
             outcome => {
@@ -97,7 +112,7 @@ impl Waiting {
     }
 
     /// The handles `B` may still take.
-    fn spare(&self) -> usize {
+    pub(super) fn spare(&self) -> usize {
         self.system.processes[B]
             .handles
             .with(|handles| handles.spare())
@@ -675,6 +690,7 @@ fn new_messages_of_one_process_reach_no_channel_of_another() {
         key: 1,
         signals: WRITABLE,
         mode: EDGE,
+        point: 0,
     };
     store(&mut waiting.user, 0x7000, &asked.words());
     assert_eq!(waiting.call(A, call::REGISTER, [set, 0x7000, 0, 0]), 1);
@@ -714,6 +730,7 @@ fn room_for_a_former_holder_is_no_signal_for_the_next() {
         key: 1,
         signals: WRITABLE,
         mode: EDGE,
+        point: 0,
     };
     store(&mut waiting.user, 0x7000, &asked.words());
     waiting.call(A, call::REGISTER, [set, 0x7000, 0, 0]);

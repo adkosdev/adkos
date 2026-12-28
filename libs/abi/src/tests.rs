@@ -254,6 +254,9 @@ fn only_the_arguments_a_call_reads_may_be_nonzero() {
         assert_eq!(call::arguments(number), read, "call {number}");
     }
     assert_eq!(call::arguments(call::UNMAP), 1);
+    assert_eq!(call::arguments(call::TIMELINE), 0);
+    assert_eq!(call::arguments(call::SIGNAL), 3);
+    assert_eq!(call::arguments(call::REACHED), 1);
     assert_eq!(call::arguments(call::WAIT_SET), 0);
     assert_eq!(call::arguments(call::REGISTER), 2);
     assert_eq!(call::arguments(call::UNREGISTER), 2);
@@ -274,6 +277,7 @@ fn the_protocol_has_the_high_half_of_the_rights_and_the_kernel_the_low_one() {
 
 #[test]
 fn a_registration_reads_back_and_refuses_what_it_does_not_know() {
+    use super::timeline::MAX_VALUE;
     use super::wait_set::{CLOSED, EDGE, LEVEL, READABLE, Registration, WRITABLE};
     let decode = |words: &[u64]| {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
@@ -281,20 +285,23 @@ fn a_registration_reads_back_and_refuses_what_it_does_not_know() {
     };
     for signals in [READABLE, WRITABLE, READABLE | WRITABLE] {
         for mode in [EDGE, LEVEL] {
-            let asked = Registration {
-                handle: 5,
-                key: u64::MAX,
-                signals,
-                mode,
-            };
-            assert_eq!(decode(&asked.words()), Ok(asked));
+            for point in [0, 1, MAX_VALUE] {
+                let asked = Registration {
+                    handle: 5,
+                    key: u64::MAX,
+                    signals,
+                    mode,
+                    point,
+                };
+                assert_eq!(decode(&asked.words()), Ok(asked));
+            }
         }
     }
     assert_eq!(
         decode(&[32, 5, 6, READABLE]).map(|asked| asked.mode),
         Ok(EDGE)
     );
-    assert!(decode(&[48, 5, 6, READABLE, LEVEL, 0]).is_ok());
+    assert!(decode(&[56, 5, 6, READABLE, LEVEL, 0, 0]).is_ok());
     for refused in [
         [40, 5, 6, 0, EDGE].as_slice(),
         &[40, 5, 6, CLOSED, EDGE],
@@ -303,7 +310,9 @@ fn a_registration_reads_back_and_refuses_what_it_does_not_know() {
         &[40, 5, 6, READABLE, 2],
         &[40, 5, 6, READABLE],
         &[24, 5, 6],
-        &[48, 5, 6, READABLE, LEVEL, 1],
+        &[48, 5, 6, READABLE, LEVEL, MAX_VALUE + 1],
+        &[48, 5, 6, READABLE, LEVEL, u64::MAX],
+        &[56, 5, 6, READABLE, LEVEL, 0, 1],
     ] {
         assert_eq!(decode(refused), Err(Error::BadCall), "{refused:?}");
     }

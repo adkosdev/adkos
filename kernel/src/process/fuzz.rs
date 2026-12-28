@@ -49,7 +49,7 @@ struct Machine {
     queue: Vec<u8>,
     now: u64,
     /// The words at [`REGISTRATION_AT`].
-    registration: [u64; 5],
+    registration: [u64; 6],
 }
 
 impl Machine {
@@ -88,11 +88,12 @@ impl Machine {
     fn watch_any(&mut self, random: &mut Random, system: &System, caller: u32) {
         let handle = random.pick(&VALUES);
         self.registration = [
-            40,
+            48,
             perhaps_held(random, system, caller, handle),
             random.next(),
             random.pick(&[1, 2, 3]),
             random.next() % 2,
+            random.pick(&[0, 0, 1, 64]),
         ];
     }
 
@@ -401,7 +402,7 @@ fn random_system_calls_never_panic_or_leak() {
             calls: CallQueue::default(),
             queue: vec![0; QUEUE_BYTES],
             now: 0,
-            registration: [40, 0, 0, 1, 0],
+            registration: [48, 0, 0, 1, 0, 0],
         };
         for id in [a, b] {
             let placed = machine.enter(&mut system, id, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
@@ -467,5 +468,6 @@ fn random_system_calls_never_panic_or_leak() {
         assert_eq!(system.live(), (0, 0));
         assert!(system.memories.iter().all(Option::is_none));
         assert!(system.wait_sets.iter().all(Option::is_none));
+        assert!(system.timelines.iter().all(Option::is_none));
     });
 }

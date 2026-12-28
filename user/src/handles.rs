@@ -7,7 +7,9 @@
 //! fail with the error the interface gives for it. A copy asked to outlive
 //! its handle must end with it, and a message must arrive with the protocol
 //! rights left to the handle it was sent through. A wait set must report a
-//! message once, and nothing of a handle that was closed. It touches no handle it was started with.
+//! message once, and nothing of a handle that was closed. A timeline must
+//! only go up, and must end what waits for it when nobody is left to signal
+//! it. It touches no handle it was started with.
 //! Not covered: the size of the handle quota, only that there is one, and
 //! the message, memory and program quotas.
 //!
@@ -17,7 +19,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use adkos::wait_set::{Events, READABLE, WaitSet};
+use adkos::timeline::{Reached, advance, reached, timeline};
+use adkos::wait_set::{CLOSED, Events, READABLE, WaitSet};
 use adkos::{
     CHANNEL_DEPTH, Error, NO_HANDLE, Shared, channel, close, deadline, duplicate, duplicate_until,
     fill, narrow, receive, receive_with_rights, release, rights, send, share, sleep,
@@ -56,7 +59,7 @@ pub fn proof() -> String {
         right,
         memory,
     };
-    let checks: [(&str, Refused); 10] = [
+    let checks: [(&str, Refused); 11] = [
         ("a forged handle", forged_is_refused),
         ("a moved handle", moved_is_refused),
         ("a closed handle", closed_is_refused),
@@ -65,6 +68,7 @@ pub fn proof() -> String {
         ("wider protocol rights", protocol_rights_arrive_narrowed),
         ("another kind of object", kinds_never_mix),
         ("a wait on a closed handle", waits_end_with_their_handle),
+        ("a wait on nobody", timelines_end_with_their_signaller),
         (
             "more messages than a sender may queue",
             messages_stay_within_depth,
@@ -191,6 +195,34 @@ fn waits_end_with_their_handle(_: &Own) -> bool {
     let forgotten = reported() == Err(Error::TimedOut);
     release(near);
     once && forgotten
+}
+
+/// A timeline takes no value but a higher one, reports the point it reached
+/// and tells those that wait for another when its last signaller is gone.
+fn timelines_end_with_their_signaller(_: &Own) -> bool {
+    let (Ok(set), Ok((signals, waits))) = (WaitSet::new(), timeline()) else {
+        return false;
+    };
+    let mut events = Events::new();
+    let mut reported = || {
+        let came = set.collect(&mut events, 0)?;
+        Ok(came.map(|event| (event.key, event.signals)).collect())
+    };
+    let rises = set.register_point(waits, 1, 5).is_ok()
+        && set.register_point(waits, 2, 6).is_ok()
+        && advance(signals, 5).is_ok()
+        && advance(signals, 5) == Err(Error::BadCall)
+        && advance(signals, 4) == Err(Error::BadCall)
+        && reported() == Ok(Vec::from([(1, READABLE)]))
+        && reported() == Err(Error::TimedOut);
+    release(signals);
+    let ended = Reached {
+        value: 5,
+        failed: true,
+    };
+    let ends = reported() == Ok(Vec::from([(2, CLOSED)])) && reached(waits) == Ok(ended);
+    release(waits);
+    rises && ends
 }
 
 /// A channel is no memory, and memory no channel.

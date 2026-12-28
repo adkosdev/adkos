@@ -28,6 +28,7 @@ impl<L: Locks> System<L> {
                     exit.references = exit.references.saturating_add(1);
                 }
             }
+            Object::Timeline { id, signals } => self.retain_timeline(id, signals),
             _ => {}
         }
     }
@@ -95,6 +96,7 @@ impl<L: Locks> System<L> {
                 Object::Memory { id } => self.drop_memory(id),
                 Object::Process { id } => self.drop_exit(id),
                 Object::WaitSet { id } => self.drop_set(id),
+                Object::Timeline { id, signals } => self.drop_timeline(id, signals),
                 _ => {}
             }
             let Object::Channel { id, end } = object else {

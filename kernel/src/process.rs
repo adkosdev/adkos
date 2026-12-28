@@ -14,7 +14,7 @@ use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
     Error, FOREVER, LARGE_DMA_PAGES, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS,
     MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, options_size,
-    pressure, queue, wait_set,
+    pressure, queue, timeline as timeline_abi, wait_set,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 use zeroize::{Zeroize, Zeroizing};
@@ -28,6 +28,7 @@ mod launch;
 mod memory;
 mod processes;
 mod query;
+mod timeline;
 mod waits;
 
 use audit::Quiet;
@@ -38,6 +39,7 @@ use crate::lock::{Locks, Rank, Ranked};
 pub use processes::MAX_PROCESSES;
 use processes::Processes;
 pub use query::GrantedPort;
+use timeline::Timeline;
 use waits::{WaitSet, Watcher};
 
 use crate::speculation;
@@ -150,19 +152,44 @@ const RUNNABLE: &[&str] = &["hello", "fault", "shout", "fetch", "crowd"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Object {
     Console,
-    Channel { id: usize, end: usize },
+    Channel {
+        id: usize,
+        end: usize,
+    },
     Display(Display),
-    Ports { base: u16, count: u16 },
+    Ports {
+        base: u16,
+        count: u16,
+    },
     Namespace,
     Dma,
     Pci(Pci),
-    Interrupt { number: u32 },
-    Memory { id: usize },
+    Interrupt {
+        number: u32,
+    },
+    Memory {
+        id: usize,
+    },
     Launcher,
-    Registers { base: u64, size: u64 },
-    Process { id: usize },
-    Pressure { id: u32, serial: u64 },
-    WaitSet { id: usize },
+    Registers {
+        base: u64,
+        size: u64,
+    },
+    Process {
+        id: usize,
+    },
+    Pressure {
+        id: u32,
+        serial: u64,
+    },
+    WaitSet {
+        id: usize,
+    },
+    /// The end of a timeline that signals, or the one that waits.
+    Timeline {
+        id: usize,
+        signals: bool,
+    },
     Record(Record),
 }
 
@@ -593,6 +620,7 @@ pub struct System<L: Locks> {
     waiting: BTreeMap<u32, Vec<Object>>,
     wakes: Vec<u32>,
     wait_sets: Vec<Option<WaitSet>>,
+    timelines: Vec<Option<Timeline>>,
     memories: Vec<Option<Memory>>,
     freed: Vec<u64>,
     programs: &'static [u8],
@@ -668,6 +696,7 @@ impl<L: Locks> System<L> {
             waiting: BTreeMap::new(),
             wakes: Vec::new(),
             wait_sets: Vec::new(),
+            timelines: Vec::new(),
             memories: Vec::new(),
             freed: Vec::new(),
             programs: &[],
@@ -833,14 +862,16 @@ impl<L: Locks> System<L> {
         supervision.left = supervision.left.saturating_sub(1);
         let attempt = supervision.attempts.saturating_sub(supervision.left);
         let attempts = supervision.attempts;
-        let sets = process
-            .handles
-            .with(|handles| handles.take_all(|object| matches!(object, Object::WaitSet { .. })));
+        let made = process.handles.with(|handles| {
+            handles.take_all(|object| {
+                matches!(object, Object::WaitSet { .. } | Object::Timeline { .. })
+            })
+        });
         for mapping in mapped {
             self.release(Object::Memory { id: mapping.memory });
         }
-        for set in sets {
-            self.release(set);
+        for object in made {
+            self.release(object);
         }
         self.pressure_changed(id);
         Some((attempt, attempts))

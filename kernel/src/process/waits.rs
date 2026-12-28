@@ -124,7 +124,7 @@ impl<L: Locks> System<L> {
     ) -> Result<u64, Error> {
         let id = self.check_set(call, handle, Rights::WRITE, "register")?;
         let asked = Registration::decode(&read_options(call, options)?)?;
-        let object = self.waitable(call, asked.handle, needed(asked.signals))?;
+        let object = self.watchable(call, asked)?;
         if asked.signals & WRITABLE != 0 && !matches!(object, Object::Channel { .. }) {
             return Err(Error::WrongObject);
         }
@@ -145,21 +145,64 @@ impl<L: Locks> System<L> {
             turn: None,
         };
         let number = self.set(id).ok_or(Error::BadHandle)?.add(watch);
-        self.with_watchers(object, |watchers| watchers.insert((id, number)));
+        self.list((object, asked.point), (id, number));
         if let Some(process) = self.processes.get_mut(call.id) {
             process.registered.insert((asked.handle, id, number));
         }
-        let now = self.signals(call.id, object);
+        let now = self.signals(call.id, object, asked.point);
         self.mark((id, number), now);
         self.starve(call.id, (id, number), asked.signals);
         Ok(number)
     }
 
+    /// The object `asked` names, which its handle must allow to watch. Only a
+    /// timeline has points to wait for.
+    fn watchable(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        asked: Registration,
+    ) -> Result<Object, Error> {
+        let needed = needed(asked.signals);
+        match self.check(call, asked.handle, needed, "watch")?.0 {
+            timeline @ Object::Timeline { .. } if asked.signals == READABLE => Ok(timeline),
+            Object::Timeline { .. } => Err(Error::WrongObject),
+            _ if asked.point != 0 => Err(Error::WrongObject),
+            _ => self.waitable(call, asked.handle, needed),
+        }
+    }
+
+    /// Lists `watcher` at its source.
+    fn list(&mut self, (object, point): (Object, u64), watcher: Watcher) {
+        if let Object::Timeline { id, .. } = object {
+            self.with_timeline_watchers(id, |listed| listed.insert((point, watcher)));
+        } else {
+            self.with_watchers(object, |listed| listed.insert(watcher));
+        }
+    }
+
+    /// Takes `watcher` off the list of its source.
+    fn unlist(&mut self, (object, point): (Object, u64), watcher: Watcher) {
+        if let Object::Timeline { id, .. } = object {
+            self.with_timeline_watchers(id, |listed| listed.remove(&(point, watcher)));
+        } else {
+            self.with_watchers(object, |listed| listed.remove(&watcher));
+        }
+    }
+
+    /// Every registration that watches `object`.
+    fn listed(&mut self, object: Object) -> Option<Vec<Watcher>> {
+        if let Object::Timeline { id, .. } = object {
+            let watchers = |&(_, watcher): &(u64, Watcher)| watcher;
+            self.with_timeline_watchers(id, |listed| listed.iter().map(watchers).collect())
+        } else {
+            self.with_watchers(object, |listed| listed.iter().copied().collect())
+        }
+    }
+
     /// How many registrations of process `owner` watch `object`. An
     /// interrupt has no list of them, since nobody else pays for them.
     fn watches_of(&mut self, owner: u32, object: Object) -> usize {
-        let listed = self.with_watchers(object, |watchers| watchers.clone());
-        listed.map_or(0, |watchers| {
+        self.listed(object).map_or(0, |watchers| {
             let mine = |&(id, _): &Watcher| self.set(id).is_some_and(|set| set.owner.0 == owner);
             watchers.iter().map(mine).filter(|&mine| mine).count()
         })
@@ -236,14 +279,18 @@ impl<L: Locks> System<L> {
         let (object, asked) = (watch.object, watch.asked);
         let holds = match object {
             Object::Interrupt { .. } => READABLE,
-            _ => self.signals(owner, object),
+            _ => self.signals(owner, object, asked.point),
         };
         self.starve(owner, (id, registration), asked.signals);
         let signals = pending & holds;
+        let value = match object {
+            Object::Timeline { id, .. } => self.timeline_state(id).unwrap_or_default(),
+            _ => 0,
+        };
         (signals != 0).then_some(Event {
             key: asked.key,
             signals,
-            value: 0,
+            value,
             registration,
         })
     }
@@ -281,9 +328,10 @@ impl<L: Locks> System<L> {
         set.interrupts = watched;
     }
 
-    /// The signals that hold for `object` now, as process `owner` sees it.
-    /// An interrupt has none: looking at one takes it.
-    pub(super) fn signals(&self, owner: u32, object: Object) -> u64 {
+    /// The signals that hold for `object` now, as process `owner` sees it
+    /// when it waits for `point`. An interrupt has none: looking at one takes
+    /// it.
+    pub(super) fn signals(&self, owner: u32, object: Object, point: u64) -> u64 {
         let when = |holds, signal| if holds { signal } else { 0 };
         match object {
             Object::Channel { id, end } => {
@@ -309,6 +357,7 @@ impl<L: Locks> System<L> {
                 let gone = self.level((id, serial)).is_none();
                 when(gone, CLOSED) | when(!gone && self.raised(owner, (id, serial)), READABLE)
             }
+            Object::Timeline { id, .. } => self.timeline_signals(id, point),
             _ => 0,
         }
     }
@@ -338,7 +387,7 @@ impl<L: Locks> System<L> {
 
     /// Notes `signals` for a registration and wakes its process if that
     /// waits on the set.
-    fn mark(&mut self, (id, registration): Watcher, signals: u64) {
+    pub(super) fn mark(&mut self, (id, registration): Watcher, signals: u64) {
         let Some(set) = self.set(id) else {
             return;
         };
@@ -496,7 +545,7 @@ impl<L: Locks> System<L> {
         let Some(watch) = set.remove(watcher.1) else {
             return false;
         };
-        self.with_watchers(watch.object, |listed| listed.remove(&watcher));
+        self.unlist((watch.object, watch.asked.point), watcher);
         if let Some(process) = self
             .processes
             .get_mut(owner)
@@ -578,7 +627,9 @@ impl<L: Locks> System<L> {
             }
         }
         for &(owner, asked, object, watcher) in &standing {
-            let listed = self.with_watchers(object, |watchers| watchers.contains(&watcher));
+            let listed = self
+                .listed(object)
+                .map(|watchers| watchers.contains(&watcher));
             let held = self.processes.get(owner).and_then(|process| {
                 let named = (asked.handle, watcher.0, watcher.1);
                 let held = process.handles.with(|handles| handles.get(asked.handle));
@@ -588,7 +639,7 @@ impl<L: Locks> System<L> {
                 .waiting
                 .get(&owner)
                 .is_some_and(|objects| objects.contains(&Object::WaitSet { id: watcher.0 }));
-            let holds = self.signals(owner, object) & (asked.signals | CLOSED) != 0;
+            let holds = self.signals(owner, object, asked.point) & (asked.signals | CLOSED) != 0;
             if held.is_none() || listed == Some(false) || (asleep && holds && asked.mode == LEVEL) {
                 return false;
             }

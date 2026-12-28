@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 32;
+pub const VERSION: u64 = 33;
 pub const MAX_SHARED_PAGES: u64 = 512;
 pub const MAX_MAPPINGS: usize = 64;
 /// The most messages one sender keeps queued in one direction of a
@@ -103,11 +103,23 @@ pub mod call {
     /// mapped or sent through the handle before stays as it was, and so do
     /// its copies: this revokes nothing.
     pub const NARROW: u64 = 31;
-    /// 32 to 38 are reserved.
-    ///
+    /// Makes a timeline, a counter that starts at zero and only goes up
+    /// ([`super::timeline`]), and returns in the low half of the result the
+    /// handle that signals it and in the high half the one that waits for it.
+    /// 32 to 34 are reserved.
+    pub const TIMELINE: u64 = 35;
+    /// Raises a timeline to the value of the second argument, which must be
+    /// higher than its own, or makes it fail, as the third says
+    /// ([`super::timeline::ADVANCE`], [`super::timeline::FAIL`]). Once it
+    /// failed, `PeerClosed`.
+    pub const SIGNAL: u64 = 36;
+    /// The value a timeline reached, with [`super::timeline::FAILED`] added
+    /// if it failed.
+    pub const REACHED: u64 = 37;
     /// Makes a wait set, which remembers what its maker waits for, so that
     /// waiting costs by what happened and not by how much is watched
     /// ([`super::wait_set`]). Its handle is never copied or handed on.
+    /// 38 is reserved.
     pub const WAIT_SET: u64 = 39;
     /// Adds to the wait set of the first argument what the
     /// [`super::wait_set::Registration`] at the second asks for, and returns
@@ -134,10 +146,10 @@ pub mod call {
     #[must_use]
     pub const fn arguments(number: u64) -> usize {
         match number {
-            YIELD | VERSION | CLOCK | CHANNEL | SUBMIT | WAIT_SET => 0,
-            EXIT | CLOSE | UNMAP | SHARE | KILL | PRESSURE | QUEUE => 1,
+            YIELD | VERSION | CLOCK | CHANNEL | SUBMIT | TIMELINE | WAIT_SET => 0,
+            EXIT | CLOSE | UNMAP | SHARE | KILL | PRESSURE | QUEUE | REACHED => 1,
             DESCRIBE | ENTROPY | ALLOCATE | FREE | REGISTER | UNREGISTER => 2,
-            WRITE | DUPLICATE | NARROW | PORT_IN | WAIT => 3,
+            WRITE | DUPLICATE | NARROW | PORT_IN | WAIT | SIGNAL => 3,
             _ => 4,
         }
     }
@@ -505,17 +517,39 @@ pub mod map {
     pub const DMA_WITHIN: u64 = 8;
 }
 
+/// A counter with which one program tells others how far its work got. It
+/// has two ends, each with handles of its own that can be copied and handed on:
+/// one signals and the other waits, through a wait set.
+///
+/// It fails, for good, when whoever signals says so or when no handle is left
+/// that could, wherever: one in a message nobody receives still counts, so
+/// whoever waits for a program it does not trust sets a deadline. The points
+/// reached before stay reached.
+pub mod timeline {
+    /// The highest value.
+    pub const MAX_VALUE: u64 = FAILED - 1;
+    /// In what `REACHED` returns, that the timeline failed.
+    pub const FAILED: u64 = 1 << 62;
+
+    /// Raises the value.
+    pub const ADVANCE: u64 = 0;
+    /// Makes the timeline fail. The value given must be zero, and the one
+    /// reached stays.
+    pub const FAIL: u64 = 1;
+}
+
 /// What a wait set watches and what it reports.
 pub mod wait_set {
     use super::Error;
 
     /// A message, the end of a process, a pressure level or an interrupt
-    /// can be taken.
+    /// can be taken, or a timeline reached the point waited for.
     pub const READABLE: u64 = 1;
     /// The end of a channel has room for a message, and its holder may send
     /// one more: what a `SEND` refused with `WouldBlock` waits for.
     pub const WRITABLE: u64 = 2;
-    /// The other side is gone. It is reported whether asked for or not, and
+    /// The other side is gone, or a timeline failed before the point waited
+    /// for. It is reported whether asked for or not, and
     /// it lasts, so a [`LEVEL`] registration reports it until it ends.
     pub const CLOSED: u64 = 4;
 
@@ -549,11 +583,14 @@ pub mod wait_set {
         pub signals: u64,
         /// [`EDGE`] or [`LEVEL`].
         pub mode: u64,
+        /// The value of a timeline to wait for, at most
+        /// [`super::timeline::MAX_VALUE`]; zero for any other source.
+        pub point: u64,
     }
 
     impl Registration {
         /// The bytes of the options this build knows, the size word included.
-        pub const SIZE: usize = 40;
+        pub const SIZE: usize = 48;
 
         #[must_use]
         pub const fn words(self) -> [u64; Self::SIZE / 8] {
@@ -563,6 +600,7 @@ pub mod wait_set {
                 self.key,
                 self.signals,
                 self.mode,
+                self.point,
             ]
         }
 
@@ -575,8 +613,11 @@ pub mod wait_set {
                 key: word(16),
                 signals: word(24),
                 mode: word(32),
+                point: word(40),
             };
-            ((1..=READABLE | WRITABLE).contains(&asked.signals) && asked.mode <= LEVEL)
+            ((1..=READABLE | WRITABLE).contains(&asked.signals)
+                && asked.mode <= LEVEL
+                && asked.point <= super::timeline::MAX_VALUE)
                 .then_some(asked)
                 .ok_or(Error::BadCall)
         }
@@ -587,7 +628,7 @@ pub mod wait_set {
     pub struct Event {
         pub key: u64,
         pub signals: u64,
-        /// Reserved for what a source says of itself; zero so far.
+        /// What `REACHED` gives for a timeline; zero for any other source.
         pub value: u64,
         /// The number `REGISTER` gave, which tells an event of a registration
         /// that ended from one of the next with the same key.

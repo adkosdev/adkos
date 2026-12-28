@@ -313,10 +313,11 @@ are fixed in part A, before any driver outside the project depends on them:
   a field for a sub-domain (PASID) that is zero until it is used (ATS stays
   off), and explicit hand-over of a buffer between CPU and device, which does nothing on
   `x86_64` and keeps caches coherent where DMA is not.
-- A kernel timeline object, a 64-bit counter that only grows, with signalling
-  and waiting as separate rights and waits through the wait set of item 5, so
-  one driver hands work to another (GPU to screen, camera to encoder) without
-  waking the program that submitted it.
+- Timelines (`TIMELINE`, `SIGNAL`, `REACHED`), counters of the kernel that
+  only grow, with one end that signals and one that waits through the wait set
+  of item 5, so one driver hands work to another (GPU to screen, camera to
+  encoder) without waking the program that submitted it. No driver uses one
+  yet; the interface language still has to name them in its messages.
 - `Device` with a generation that each restart raises, bus resets (function
   level, port or secondary bus) that only the base performs (a driver may reset
   its chip through its own registers, never at the bus), power

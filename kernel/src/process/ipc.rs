@@ -21,14 +21,25 @@ const WAIT_CHUNK: usize = 32;
 
 impl<L: Locks> System<L> {
     pub(super) fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
-        let [first, second] = self.channel();
+        let ends = self.channel();
         let rights = Rights::READ.with(Rights::WRITE).with(Rights::TRANSFER);
-        let Some(one) = self.grant(call.id, first, rights) else {
+        self.grant_pair(call, ends, [rights; 2])
+    }
+
+    /// Gives the caller a handle to each end of a new object, the second in
+    /// the high half of the result, or to neither, which frees it.
+    pub(super) fn grant_pair(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        [first, second]: [Object; 2],
+        rights: [Rights; 2],
+    ) -> Result<u64, Error> {
+        let Some(one) = self.grant(call.id, first, rights[0]) else {
             self.retain(first);
             self.release(first);
             return Err(Error::NoMemory);
         };
-        let Some(other) = self.grant(call.id, second, rights) else {
+        let Some(other) = self.grant(call.id, second, rights[1]) else {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "it was granted just above, so it closes"

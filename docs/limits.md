@@ -62,6 +62,7 @@ counts in [Known debt](debt.md#known-debt).
 | Handles one process holds, whatever its quota | `kernel/src/process/handles.rs::MAX_HANDLES` | `kernel/src/process/handles.rs::a_quota_past_max_handles_gives_max_handles` |
 | Events one `collect` writes | `libs/abi/src/lib.rs::MAX_EVENTS` | `kernel/src/process/tests/waits.rs::a_full_set_reports_in_the_order_things_came_and_leaves_none_behind` |
 | Registrations of one process that watch one source; one more is `NoMemory` | `libs/abi/src/lib.rs::MAX_WATCHES` | `kernel/src/process/tests/waits.rs::a_source_is_watched_by_few_registrations_of_each_process` |
+| The highest value of a timeline; a higher one is `BadCall` | `libs/abi/src/lib.rs::MAX_VALUE` | `kernel/src/process/tests/timelines.rs::a_timeline_only_goes_up_and_a_refused_signal_changes_nothing` |
 | Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | Not tested yet |
 | Bytes of options a caller passes by pointer (`Launch`, `DmaOptions`), their size word included | `libs/abi/src/lib.rs::MAX_OPTIONS` | `libs/abi/src/tests.rs::launch_option_sizes_past_the_limit_or_not_whole_words_are_refused`, `kernel/src/process/tests.rs::launch_options_carry_their_size_and_zero_anything_newer` |
 | Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | `kernel/src/process/tests/quotas.rs::allocations_over_the_largest_are_refused_whatever_the_free_memory` |
