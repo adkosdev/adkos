@@ -265,11 +265,12 @@ has to be removed later.
 
 ## What a sealed disk does not catch
 
-A sealed volume is checked against a TPM counter that moves once per boot.
-Someone who copies the disk and puts the copy back before the next boot gets
-it mounted as it was, and the same holds for the journal of a single commit.
-The installer's screens say so in plain words until the final volume format
-of stage 2 anchors each commit in the TPM ([Known debt](debt.md#known-debt)).
+A sealed volume is checked against a TPM counter that moves at every boot, after
+a password or an account is taken away, and while files change, at most every
+10 minutes. Someone who copies the disk, cuts the power and puts the copy back
+takes back what was written since the counter last moved, and the same holds
+for the journal of a single commit. The installer's screens say so in plain
+words ([Known debt](debt.md#known-debt)).
 
 ## Order of work
 

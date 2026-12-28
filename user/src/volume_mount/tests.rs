@@ -360,6 +360,25 @@ fn without_a_tpm_the_counter_is_neither_checked_nor_moved() {
     assert_eq!(users.kept, []);
 }
 
+#[test]
+fn a_disk_that_takes_no_writes_after_a_power_loss_is_still_read_without_a_tpm() {
+    let (disk, _) = used(1);
+    for writes in 0.. {
+        let disk = disk.copy();
+        let (held, system) = (held(&disk), Machine::default());
+        let mut files = open(disk.clone(), &held, &mut owner(0), &system).unwrap();
+        let generation = superblock(&mut files).header_generation;
+        disk.lose_power_after(writes);
+        let recorded = files.record_boot(99, generation).is_ok();
+        disk.lose_power_after(0);
+        assert!(boot(&disk, &mut owner(0)).is_ok(), "cut after {writes}");
+        if recorded {
+            assert!(writes > 3, "{writes}");
+            return;
+        }
+    }
+}
+
 /// Turns on a feature this release does not know, which lets it only read.
 fn use_a_later_feature(disk: &Ram) {
     let finished = finished();

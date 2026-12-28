@@ -13,10 +13,10 @@ use adkos_fs::v7::inode::Kind;
 use adkos_fs::v7::memory::Memory;
 use adkos_fs::v7::{BLOCK, Block};
 use adkos_protocols::sealed::{
-    self, CreateRequest, CreateResponse, Failure, File, FindRequest, FindResponse, KEY,
-    ListRequest, ListResponse, MAX_BLOCKS, MAX_ENTRIES, MakeRequest, NextRequest, NextResponse,
-    OpenRequest, OpenResponse, ReadRequest, ReadResponse, RemoveRequest, RenameRequest, Request,
-    WriteRequest,
+    self, AnchorRequest, CreateRequest, CreateResponse, Failure, File, FindRequest, FindResponse,
+    KEY, ListRequest, ListResponse, MAX_BLOCKS, MAX_ENTRIES, MakeRequest, NextRequest,
+    NextResponse, OpenRequest, OpenResponse, ReadRequest, ReadResponse, RemoveRequest,
+    RenameRequest, Request, WriteRequest, WrittenRequest, WrittenResponse,
 };
 use adkos_wire::{Bytes, Handle, Header, MAX_MESSAGE, Text, Wire, decode};
 
@@ -394,4 +394,31 @@ fn a_call_moves_at_most_max_blocks_and_only_what_the_memory_holds() {
     service.lent.0.clear();
     assert_eq!(service.write((file, 0), 0, size), Ok(()), "nothing to copy");
     assert_eq!(service.read(file, 0, 0), Ok((0, 0)));
+}
+
+#[test]
+fn an_anchor_records_an_epoch_that_never_goes_back() {
+    let mut disk = Memory::new(1024);
+    let mut service = Service::new(&mut disk);
+    let written = |service: &mut Service<'_>| {
+        let request = Request::Written(WrittenRequest::default());
+        let answer: WrittenResponse = service.ask(&request).unwrap();
+        answer.written
+    };
+    let anchor = |service: &mut Service<'_>, epoch| {
+        service.done(&Request::Anchor(AnchorRequest::default().with_epoch(epoch)))
+    };
+    assert!(written(&mut service));
+    let kept = service.files.superblock().unwrap().header_generation;
+    for epoch in [7, 8, 8, u64::MAX] {
+        assert_eq!(anchor(&mut service, epoch), Ok(()));
+        let recorded = service.files.superblock().unwrap();
+        assert_eq!((recorded.epoch, recorded.header_generation), (epoch, kept));
+        assert!(!written(&mut service));
+    }
+    for epoch in [0, 8, u64::MAX - 1] {
+        assert_eq!(anchor(&mut service, epoch), Err(Failure::BadEpoch));
+    }
+    service.home();
+    assert!(written(&mut service));
 }

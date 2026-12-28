@@ -3,7 +3,8 @@
 //! `users` alone, which holds the keys: `files` only sees encrypted names and
 //! whole encrypted blocks. Each is named by its number and generation, and
 //! every method that takes one refuses with `denied` what has no key, so no
-//! number reaches a file of another program.
+//! number reaches a file of another program. `users` also anchors the volume in
+//! the TPM through it, with `written` and `anchor`.
 //!
 //! Blocks go in shared memory that the caller makes, and so pays for, and
 //! lends with the write right and no time limit, also to `write`. `files`
@@ -106,6 +107,8 @@ pub enum Failure {
     BadRange,
     /// The key has another length, no class or a reserved byte in use.
     BadKey,
+    /// The volume already records a later epoch.
+    BadEpoch,
 }
 
 impl Failure {
@@ -128,6 +131,7 @@ impl Failure {
             Self::BadMemory => 13,
             Self::BadRange => 14,
             Self::BadKey => 15,
+            Self::BadEpoch => 16,
         }
     }
 
@@ -150,6 +154,7 @@ impl Failure {
             13 => Some(Self::BadMemory),
             14 => Some(Self::BadRange),
             15 => Some(Self::BadKey),
+            16 => Some(Self::BadEpoch),
             _ => None,
         }
     }
@@ -1010,6 +1015,91 @@ pub struct RenameResponse;
 
 wire::empty!(RenameResponse);
 
+/// Whether the volume may have changed since it last recorded an epoch.
+///
+/// Fails with [`Failure`].
+pub const WRITTEN: u32 = 10;
+
+/// The request of [`WRITTEN`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct WrittenRequest;
+
+wire::empty!(WrittenRequest);
+
+/// The response to [`WRITTEN`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct WrittenResponse {
+    pub written: bool,
+}
+
+impl WrittenResponse {
+    /// Sets `written`.
+    #[must_use]
+    pub const fn with_written(mut self, written: bool) -> Self {
+        self.written = written;
+        self
+    }
+}
+
+impl wire::Wire<'_> for WrittenResponse {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.written, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            written: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// Records `epoch`, the value that `users` gives the boot counter once this
+/// answers, safe from a power loss with all that was written before it. A
+/// copy of the disk that records an earlier one is then out of step with
+/// the counter. An `epoch` already recorded changes nothing.
+///
+/// Fails with [`Failure`].
+pub const ANCHOR: u32 = 11;
+
+/// The request of [`ANCHOR`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AnchorRequest {
+    pub epoch: u64,
+}
+
+impl AnchorRequest {
+    /// Sets `epoch`.
+    #[must_use]
+    pub const fn with_epoch(mut self, epoch: u64) -> Self {
+        self.epoch = epoch;
+        self
+    }
+}
+
+impl wire::Wire<'_> for AnchorRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.epoch, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            epoch: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`ANCHOR`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AnchorResponse;
+
+wire::empty!(AnchorResponse);
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1024,6 +1114,8 @@ pub enum Request<'a> {
     Write(WriteRequest),
     Remove(RemoveRequest<'a>),
     Rename(RenameRequest<'a>),
+    Written(WrittenRequest),
+    Anchor(AnchorRequest),
 }
 
 impl<'a> Request<'a> {
@@ -1041,6 +1133,8 @@ impl<'a> Request<'a> {
             Self::Write(_) => WRITE,
             Self::Remove(_) => REMOVE,
             Self::Rename(_) => RENAME,
+            Self::Written(_) => WRITTEN,
+            Self::Anchor(_) => ANCHOR,
         }
     }
 
@@ -1065,6 +1159,8 @@ impl<'a> Request<'a> {
             WRITE => wire::decode(body, handles, level).map(Self::Write),
             REMOVE => wire::decode(body, handles, level).map(Self::Remove),
             RENAME => wire::decode(body, handles, level).map(Self::Rename),
+            WRITTEN => wire::decode(body, handles, level).map(Self::Written),
+            ANCHOR => wire::decode(body, handles, level).map(Self::Anchor),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1094,6 +1190,8 @@ impl<'a> Request<'a> {
             Self::Write(body) => wire::message(header, body, level, bytes, handles),
             Self::Remove(body) => wire::message(header, body, level, bytes, handles),
             Self::Rename(body) => wire::message(header, body, level, bytes, handles),
+            Self::Written(body) => wire::message(header, body, level, bytes, handles),
+            Self::Anchor(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1142,6 +1240,12 @@ pub fn reply_again(
         RENAME => wire::arbitrary::reply_again::<RenameResponse>(
             header, body, handles, level, bytes, sent,
         ),
+        WRITTEN => wire::arbitrary::reply_again::<WrittenResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        ANCHOR => wire::arbitrary::reply_again::<AnchorResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -1185,6 +1289,7 @@ mod tests {
             round_trip!(Failure::BadMemory, level);
             round_trip!(Failure::BadRange, level);
             round_trip!(Failure::BadKey, level);
+            round_trip!(Failure::BadEpoch, level);
             round_trip!(File::default(), level);
             round_trip!(Entry::default(), level);
             round_trip!(OpenRequest::default(), level);
@@ -1207,6 +1312,10 @@ mod tests {
             round_trip!(RemoveResponse, level);
             round_trip!(RenameRequest::default(), level);
             round_trip!(RenameResponse, level);
+            round_trip!(WrittenRequest, level);
+            round_trip!(WrittenResponse::default(), level);
+            round_trip!(AnchorRequest::default(), level);
+            round_trip!(AnchorResponse, level);
         }
     }
 
@@ -1237,6 +1346,8 @@ mod tests {
             Request::Write(WriteRequest::default()),
             Request::Remove(RemoveRequest::default()),
             Request::Rename(RenameRequest::default()),
+            Request::Written(WrittenRequest),
+            Request::Anchor(AnchorRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1378,6 +1489,18 @@ mod tests {
             RenameRequest::default()
         );
     }
+
+    #[test]
+    fn setters_build_values_2() {
+        assert_eq!(
+            WrittenResponse::default().with_written(<bool>::default()),
+            WrittenResponse::default()
+        );
+        assert_eq!(
+            AnchorRequest::default().with_epoch(<u64>::default()),
+            AnchorRequest::default()
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -1484,5 +1607,29 @@ mod proofs {
     #[kani::unwind(34)]
     fn rename_response() {
         wire::decodes_back!(RenameResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn written_request() {
+        wire::decodes_back!(WrittenRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn written_response() {
+        wire::decodes_back!(WrittenResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn anchor_request() {
+        wire::decodes_back!(AnchorRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn anchor_response() {
+        wire::decodes_back!(AnchorResponse, 32);
     }
 }

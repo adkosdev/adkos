@@ -23,7 +23,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true,
+            true, true,
         ]) {
             1 => Self::Corrupt,
             2 => Self::NotFound,
@@ -39,6 +39,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             12 => Self::BadMemory,
             13 => Self::BadRange,
             14 => Self::BadKey,
+            15 => Self::BadEpoch,
             _ => Self::Device,
         }
     }
@@ -236,9 +237,39 @@ impl wire::arbitrary::Arbitrary<'_> for RenameResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for WrittenRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for WrittenResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            written: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for AnchorRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            epoch: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for AnchorResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true, true, true, true, true, true]) {
+        match source.pick(&[
+            true, true, true, true, true, true, true, true, true, true, true, true,
+        ]) {
             1 => Self::Make(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Next(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Find(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -248,6 +279,8 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             7 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             8 => Self::Remove(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             9 => Self::Rename(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            10 => Self::Written(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            11 => Self::Anchor(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

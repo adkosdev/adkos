@@ -128,6 +128,7 @@ counts in [Known debt](debt.md#known-debt).
 | Password slots one unlock of a volume tries | `libs/vault/src/header/slots.rs::MAX_TRIES` | `libs/vault/tests/header_limits.rs::an_unlock_tries_max_tries_slots_and_no_more` |
 | TPM slots of a volume | `libs/vault/src/header/records.rs::MAX_TPM_SLOTS` | `libs/vault/tests/header_limits.rs::a_header_holds_max_tpm_slots_and_no_more` |
 | Longest wait after wrong passwords, in milliseconds | `libs/vault/src/attempts.rs::MAX_DELAY` | `libs/vault/src/attempts/limits.rs::the_wait_stops_at_max_delay_whatever_the_count`, `libs/vault/src/attempts/limits.rs::a_clock_near_its_end_waits_without_overflowing`, `libs/vault/src/attempts/limits.rs::a_million_failures_keep_only_kept_names_and_no_wait_ends_early` |
+| Anchors of the disk in the TPM one after another | `user/src/volume_desk/anchor.rs::MOST_SAVED` | `user/src/volume_desk/tests/anchor.rs::a_disk_written_without_rest_wears_the_tpm_twelve_times_a_day` |
 | Users unlocked at once | `libs/vault/src/keyring.rs::MAX_UNLOCKED` | Not tested yet |
 | Bytes of a user name | `libs/vault/src/account.rs::MAX_NAME` | Not tested yet |
 | Bytes of text one sealed item holds | `libs/vault/src/home.rs::MAX_ITEM` | `libs/vault/src/home/tests.rs::a_write_grows_the_item_up_to_the_limit_and_keeps_its_class` |

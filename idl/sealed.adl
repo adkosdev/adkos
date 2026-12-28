@@ -2,7 +2,8 @@
 /// `users` alone, which holds the keys: `files` only sees encrypted names and
 /// whole encrypted blocks. Each is named by its number and generation, and
 /// every method that takes one refuses with `denied` what has no key, so no
-/// number reaches a file of another program.
+/// number reaches a file of another program. `users` also anchors the volume in
+/// the TPM through it, with `written` and `anchor`.
 ///
 /// Blocks go in shared memory that the caller makes, and so pays for, and
 /// lends with the write right and no time limit, also to `write`. `files`
@@ -44,6 +45,8 @@ protocol sealed = 41 @since(0) {
         bad_range = 14,
         /// The key has another length, no class or a reserved byte in use.
         bad_key = 15,
+        /// The volume already records a later epoch.
+        bad_epoch = 16,
     }
 
     struct File { inode: u64; generation: u64; }
@@ -87,4 +90,11 @@ protocol sealed = 41 @since(0) {
     /// file there; a directory stays in the one it is in, and elsewhere is a
     /// `bad_name`.
     @9 rename(directory: File, name: bytes<MAX_NAME>, to: File, new: bytes<MAX_NAME>) -> () ! Failure;
+    /// Whether the volume may have changed since it last recorded an epoch.
+    @10 written() -> (written: bool) ! Failure;
+    /// Records `epoch`, the value that `users` gives the boot counter once this
+    /// answers, safe from a power loss with all that was written before it. A
+    /// copy of the disk that records an earlier one is then out of step with
+    /// the counter. An `epoch` already recorded changes nothing.
+    @11 anchor(epoch: u64) -> () ! Failure;
 }

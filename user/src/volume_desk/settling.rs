@@ -133,6 +133,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
             mut raise,
             mut lockout,
             older,
+            epoch,
             ..
         } = pending;
         if kept {
@@ -148,6 +149,7 @@ impl<F: Storage, S: Machine, T: Chip> VolumeDesk<F, S, T> {
         }
         self.raise = raise;
         self.finish(Disk::Open(header), machine);
+        self.start_anchoring(epoch);
     }
 
     /// Answers the next request of `files`: to move the boot counter on,

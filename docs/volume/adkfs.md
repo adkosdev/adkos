@@ -77,8 +77,7 @@ Block 0, encrypted like any other:
 | 192 | 32 | digest of the transaction that wrote it |
 | 224 | 256 | the inode of the inode file, of kind 1 and generation 0 |
 | 480 | 8 | re-encryption mark: 0 until item 10 uses it, under an `incompat` flag |
-| 488 | 64 | reserved for the anchor of a commit in the TPM |
-| 552 | 3512 | reserved |
+| 488 | 3576 | reserved |
 | 4064 | 32 | its own tag: BLAKE2b-256 under the superblock key over the bytes before it |
 
 - A volume whose suite, id or number of blocks disagrees with its header is
@@ -86,14 +85,13 @@ Block 0, encrypted like any other:
 - The digest is BLAKE2b-256 under the digest key over each other block of the
   transaction in order: its number, then its 4096 bytes as they are on the
   disk.
-- **The anchor.** A copy of the disk taken during a boot still mounts at the
-  next one, since the counter moves once per boot. Item 8 closes this by
-  keeping in the TPM the epoch, the generation, the superblock's tag and the
-  sequence and tag of the last logical commit, without a write of its NV
-  memory at each commit. Those are already on the disk; the reserved bytes are
-  for what the TPM asks to be stored beside them. Until then, whoever cuts the
-  end of the logical log or puts back a commit of the same boot goes
-  unnoticed.
+- **The anchor.** The epoch is all that ties the volume to the TPM: a block
+  commit records the value the boot counter takes next, and then the counter
+  moves, at every boot and [during it](../boot/encrypted-users.md#encrypted-users-and-the-tpm).
+  A TPM forgets at a power loss whatever is not in its NV memory, which wears,
+  so no scheme tells the last commit without a write there. Whoever cuts the
+  power, and then the end of the logical log or puts back a commit, takes back
+  what came after the last anchor, unnoticed.
 
 ## Feature flags
 

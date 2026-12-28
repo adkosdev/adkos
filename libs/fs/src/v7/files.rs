@@ -59,6 +59,9 @@ pub struct Files<D> {
     is_inode_file_full: bool,
     /// What was done since the last commit.
     record: Record,
+    /// Whether a commit may have changed the volume since it last recorded an
+    /// epoch.
+    is_written: bool,
 }
 
 impl<D: Device> Files<D> {
@@ -74,6 +77,7 @@ impl<D: Device> Files<D> {
             freed_before: 0,
             is_inode_file_full: false,
             record: Record::new(),
+            is_written: true,
         }
     }
 
@@ -96,26 +100,36 @@ impl<D: Device> Files<D> {
     ///
     /// Those of [`Volume::superblock`].
     pub fn superblock(&mut self) -> Result<&Superblock, Error> {
+        self.ready()?;
         self.volume.superblock()
     }
 
+    /// Whether the volume may have changed since it last recorded an epoch: a
+    /// disk that was only mounted may hold writes from after it.
+    #[must_use]
+    pub const fn is_written(&self) -> bool {
+        self.is_written
+    }
+
     /// Records the `epoch` of the boot counter and the lowest generation of the
-    /// header that is taken, in one commit, unless the volume has both.
+    /// header that is taken, in one commit, unless the volume has both. Once it
+    /// answers they are safe from a power loss.
     ///
     /// # Errors
     ///
     /// Those of [`Volume::commit`], with nothing recorded.
     pub fn record_boot(&mut self, epoch: u64, header_generation: u64) -> Result<(), Error> {
-        let recorded = self.volume.superblock()?;
+        let recorded = self.superblock()?;
         if (recorded.epoch, recorded.header_generation) == (epoch, header_generation) {
-            return Ok(());
+            return self.volume.secure();
         }
         self.finish()?;
         let superblock = self.volume.superblock_mut()?;
         (superblock.epoch, superblock.header_generation) = (epoch, header_generation);
         let recorded = self.commit_blocks();
-        if recorded.is_err() {
-            self.abort();
+        match recorded {
+            Ok(()) => self.is_written = false,
+            Err(_) => self.abort(),
         }
         recorded
     }
@@ -123,6 +137,7 @@ impl<D: Device> Files<D> {
     /// Puts every change since the last commit on the disk, all or none: in the
     /// log when it can hold them, and otherwise in a block commit.
     fn commit(&mut self) -> Result<(), Error> {
+        self.is_written |= self.volume.is_changed();
         if !self.volume.is_changed() || self.commit_to_log()? {
             self.freed_before = self.freed_inodes.len();
             self.record.keep();
@@ -147,6 +162,7 @@ impl<D: Device> Files<D> {
     /// Puts the changes since the last commit and those of the log in the volume
     /// itself.
     fn commit_blocks(&mut self) -> Result<(), Error> {
+        self.is_written = true;
         self.to_discard.extend(self.freed.keys());
         let done = self.list_freed_inodes().and_then(|()| self.volume.commit());
         if done.is_err() {

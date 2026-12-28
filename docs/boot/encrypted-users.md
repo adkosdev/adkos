@@ -454,8 +454,23 @@ disk](../volume.md#an-older-disk)). `users` then says the disk is
 `files` records that value and goes on as with a volume in step: it records one more if
 it is not there yet, and only then asks `users` to `advance` the counter to
 it, so a power loss between the two leaves a volume one ahead, which the next
-boot accepts. A copy taken during one boot still mounts at the next boot,
-and not after it: the counter moves once per boot, not once per write.
+boot accepts.
+
+The counter also moves during the boot, so that a copy of the disk taken in it
+does not open at the next one either. `users` reads the counter again, has
+`files` record one more with a flush (`anchor` of `idl/sealed.adl`), and then
+moves the counter: `users anchored the disk`. A power loss or a TPM that fails
+in between leaves the volume one ahead, which opens, and `users` finishes that
+anchor at a later look, with one more if the disk was written in between. It
+anchors right after a password or a recovery key is replaced, a one-use code
+is spent or an account is removed, and otherwise looks every 10 minutes
+whether anything was written. The counter is in the TPM's NV memory, which
+wears, so there are at most 4 anchors in a row, the last 2 only for those
+changes, and then one every 2 hours: some 44,000 in ten years of writing
+without rest. After 4 such changes in a row ordinary writes wait up to 6
+hours, and a fifth change up to 2. A volume not checked against the counter is
+not anchored (`user/src/volume_desk/anchor.rs`). What was written since the
+last anchor can still be taken back ([Known debt](../debt.md#known-debt)).
 
 The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
@@ -527,8 +542,8 @@ password and unlocks with the new one, and checks that neither the note, the
 file system magic, the names, the passwords nor the disk recovery code reach
 the disk, nor the passwords the console, in clear text. It then boots the
 same disk again, where a wrong disk password is refused and the right one
-opens it, puts back a copy taken before that boot and expects the boot
-counter to refuse it, and boots with a new TPM (`reseals_to_a_new_tpm`),
+opens it, puts back a copy taken in that boot, before a password was changed,
+and expects it to ask for the recovery code, and boots with a new TPM (`reseals_to_a_new_tpm`),
 where the password is answered by the recovery prompt, which refuses the
 old password, the recovery code and a new password seal the disk to the new
 TPM, the account `dan`, made in the

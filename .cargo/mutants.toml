@@ -79,6 +79,7 @@ examine_globs = [
     "user/src/tpm_chip/sealing.rs",
     "user/src/tpm_chip/writer.rs",
     "user/src/volume_desk.rs",
+    "user/src/volume_desk/anchor.rs",
     "user/src/volume_desk/answers.rs",
     "user/src/volume_desk/settling.rs",
     "user/src/boot_records.rs",

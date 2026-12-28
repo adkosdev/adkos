@@ -178,7 +178,9 @@ fn mount_encrypted<D: Part>(
             in_force = changed_generation;
         }
     }
-    record(&mut files, next.unwrap_or(epoch), in_force)?;
+    if next.is_some() || in_force != recorded.header_generation {
+        record(&mut files, next.unwrap_or(epoch), in_force)?;
+    }
     if next.is_some() && users.advance(is_kept) != next {
         return Err(b"files cannot move the boot counter");
     }

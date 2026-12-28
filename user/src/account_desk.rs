@@ -67,6 +67,8 @@ pub struct Desk<F, S> {
     keys: Keyring,
     attempts: Attempts,
     sessions: Vec<UserSession>,
+    /// Whether a way into an account was taken away, or may have been.
+    revoked: bool,
 }
 
 /// Says that a secret went unchecked for want of memory, which is neither
@@ -86,6 +88,7 @@ impl<F: Files, S: System> Desk<F, S> {
             system,
             cost,
             keys: Keyring::default(),
+            revoked: false,
             attempts,
             sessions: Vec::new(),
         }
@@ -163,12 +166,14 @@ impl<F: Files, S: System> Desk<F, S> {
             }
             Request::Password(change) if !change.new.0.is_empty() => {
                 let key = self.check(owner(change.old.0), Record::Key)?;
+                self.revoked = true;
                 self.accounts(random)
                     .set_password(owner(change.new.0), key.expose())?;
                 Ok(Answer::Done)
             }
             Request::RenewRecovery(renew) => {
                 let key = self.check(owner(renew.password.0), Record::Key)?;
+                self.revoked = true;
                 self.accounts(random)
                     .renew_recovery(name, machine, key.expose())
                     .map(Answer::Renewed)
@@ -176,6 +181,7 @@ impl<F: Files, S: System> Desk<F, S> {
             Request::Recover(recover) if !recover.new.0.is_empty() => {
                 let key = self.check(owner(recover.code.0), Record::Recovery)?;
                 self.keys.room_for(name)?;
+                self.revoked = true;
                 self.accounts(random)
                     .bind(owner(recover.new.0), recover.code.0, key.expose())?;
                 self.open_session(name, &key).map(Answer::Session)
@@ -186,6 +192,7 @@ impl<F: Files, S: System> Desk<F, S> {
                 }
                 let proved = self.prove_self_or_owner(owner(remove.proof.0), prove_owner);
                 self.record("remove", name, proved)?;
+                self.revoked = true;
                 self.end_sessions(name);
                 self.keys.forget(name);
                 self.accounts(random).remove(name)?;
@@ -193,6 +200,12 @@ impl<F: Files, S: System> Desk<F, S> {
             }
             _ => Err(BAD_REQUEST),
         }
+    }
+
+    /// Whether, since it was last asked, a way into an account was taken away,
+    /// or may have been before something failed.
+    pub const fn take_revoked(&mut self) -> bool {
+        core::mem::replace(&mut self.revoked, false)
     }
 
     /// Answers a request on the session of account `name`: only its items, on
@@ -282,6 +295,7 @@ impl<F: Files, S: System> Desk<F, S> {
                 attempt,
                 self.cost,
             )?;
+            self.revoked = true;
             self.keys.room_for(owner.name)
         })
     }

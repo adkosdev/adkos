@@ -9,9 +9,10 @@ use adkos_fs::v7::Block;
 use adkos_fs::v7::extents::Owner;
 use adkos_fs::v7::inode::FILE_KEY;
 use adkos_protocols::sealed::{
-    CreateRequest, Failure as Refusal, File, FindRequest, FindResponse, ListRequest, ListResponse,
-    MakeRequest, NextRequest, NextResponse, OpenRequest, OpenResponse, ReadRequest, ReadResponse,
-    RemoveRequest, RemoveResponse, RenameRequest, Request, WriteRequest,
+    AnchorRequest, CreateRequest, Failure as Refusal, File, FindRequest, FindResponse, ListRequest,
+    ListResponse, MakeRequest, NextRequest, NextResponse, OpenRequest, OpenResponse, ReadRequest,
+    ReadResponse, RemoveRequest, RemoveResponse, RenameRequest, Request, WriteRequest,
+    WrittenRequest, WrittenResponse,
 };
 use adkos_vault::account::NO_MEMORY;
 use adkos_vault::home::{Keyed, MOVED_ON, Store};
@@ -74,6 +75,21 @@ impl<F: Service> Storage<F> {
         let names = page.entries.as_slice().iter();
         let names = names.map(|entry| Vec::from(entry.name.0)).collect();
         Ok((names, page.more))
+    }
+
+    /// Whether the volume changed since it last recorded an epoch.
+    pub(super) fn written(&self) -> Result<bool, Failure> {
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let request = Request::Written(WrittenRequest::default());
+        let answer = self.0.ask(&request, (&mut buffer, &mut slot));
+        let answer: WrittenResponse = answer.map_err(reason)?;
+        Ok(answer.written)
+    }
+
+    /// Records `epoch` in the volume.
+    pub(super) fn anchor(&self, epoch: u64) -> Result<(), Failure> {
+        let anchor = AnchorRequest::default().with_epoch(epoch);
+        self.done(&Request::Anchor(anchor)).map_err(reason)
     }
 
     /// Removes every file in the directory with a key at `path`, which may be
