@@ -2908,12 +2908,18 @@ const DISK_DRIVER_OUT_OF_MEMORY: &str = "says nvme failed at memory: NoMemory";
 const FILES_OUT_OF_MEMORY: &str = "adkos: audit process 14 exceeded its memory budget";
 /// The least memory, in MiB, on which each build opens the disk on the
 /// first right password and the shell answers, on one CPU in QEMU with
-/// OVMF: debug, release and KASAN. Each is 1 MiB above what was measured
-/// (168, 137 and 179 MiB). `users` keeps up to three quarters of the memory
-/// the services share, and stretching a disk password takes 64 MiB of it.
-const LEAST_MEMORY_MIB: [u32; 3] = [169, 138, 180];
+/// OVMF: debug, release and KASAN. Each is [`LEAST_MEMORY_HEADROOM_MIB`]
+/// above what was measured (147, 138 and 180 MiB). `users` keeps up to
+/// three quarters of the memory the services share, and stretching a disk
+/// password takes 64 MiB of it.
+const LEAST_MEMORY_MIB: [u32; 3] = [151, 142, 184];
 /// How far above the measured least [`LEAST_MEMORY_MIB`] is declared.
-const LEAST_MEMORY_HEADROOM_MIB: u32 = 1;
+const LEAST_MEMORY_HEADROOM_MIB: u32 = 4;
+/// How much of that headroom must be left everywhere but in the merge
+/// queue. What a boot needs changes by about 1 MiB from one to the next and
+/// grows with the programs, so the change that uses the headroom up fails
+/// on its own, before the queue fails at random for the others.
+const LEAST_MEMORY_SPARE_MIB: u32 = 2;
 /// Sizes around the one, about 98 MiB, where the shares of a KASAN build,
 /// whose shadow takes about 11.5 MiB, begin to be enough to start every
 /// service, though not to open the disk.
@@ -2947,10 +2953,31 @@ fn below_the_least(profile: Profile) -> Vec<u32> {
     sizes
 }
 
-/// With the least memory its build needs, the disk opens on the first
-/// right password and the shell answers.
+/// Where a machine with the least memory of `profile` boots: at it in the
+/// merge queue, and [`LEAST_MEMORY_SPARE_MIB`] below it anywhere else.
+const fn least_memory_booted(profile: Profile, in_merge_queue: bool) -> u32 {
+    let least = least_memory_mib(profile);
+    if in_merge_queue {
+        least
+    } else {
+        least.saturating_sub(LEAST_MEMORY_SPARE_MIB)
+    }
+}
+
+/// With the least memory its build needs, less what must be spare of it,
+/// the disk opens on the first right password and the shell answers.
 fn opens_the_disk_with_the_least_memory(esp: &Path) -> Result {
-    let mib = least_memory_mib(profile());
+    let in_merge_queue = env::var_os("ADKOS_MERGE_QUEUE").is_some_and(|value| value == "true");
+    let mib = least_memory_booted(profile(), in_merge_queue);
+    opens_the_disk_with(esp, mib).map_err(|error| {
+        format!("{error}; if the programs grew, measure again what LEAST_MEMORY_MIB declares")
+            .into()
+    })
+}
+
+/// With `mib` of memory the disk opens on the first right password and the
+/// shell answers.
+fn opens_the_disk_with(esp: &Path, mib: u32) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).memory(mib).boot()?;
     let first = first_of(&mut session, LOW_MEMORY_OUTCOMES)?;
     if first.contains(USERS_WITHOUT_STORAGE) {
@@ -2959,8 +2986,14 @@ fn opens_the_disk_with_the_least_memory(esp: &Path) -> Result {
     if !first.contains(LOCKED_PROMPT) {
         return Err(format!("with {mib} MiB the machine went on to {first:?}").into());
     }
-    if opens_with_the_password(&mut session)? != Answer::Opened {
-        return Err(format!("with {mib} MiB the right password did not open the disk").into());
+    match opens_with_the_password(&mut session)? {
+        Answer::Opened => {}
+        Answer::NoMemory => {
+            return Err(format!("with {mib} MiB `users` lacks memory to open the disk").into());
+        }
+        Answer::UsersEnded => {
+            return Err(format!("with {mib} MiB `users` ended before it opened the disk").into());
+        }
     }
     answers_a_command(&mut session)?;
     session.settle()?;
@@ -6285,9 +6318,20 @@ mod tests {
                     .all(|&mib| may_fall_short(profile, mib))
             );
         }
-        assert_eq!(below_the_least(Profile::Kasan), [178, 97, 100]);
-        assert_eq!(below_the_least(Profile::Release), [136]);
-        assert_eq!(below_the_least(Profile::Debug), [167]);
+        assert_eq!(below_the_least(Profile::Kasan), [179, 97, 100]);
+        assert_eq!(below_the_least(Profile::Release), [137]);
+        assert_eq!(below_the_least(Profile::Debug), [146]);
+    }
+
+    #[test]
+    fn only_the_merge_queue_may_use_all_of_the_memory_headroom() {
+        for profile in [Profile::Debug, Profile::Release, Profile::Kasan] {
+            let least = least_memory_mib(profile);
+            assert_eq!(least_memory_booted(profile, true), least);
+            let booted = least_memory_booted(profile, false);
+            assert_eq!(booted, least - LEAST_MEMORY_SPARE_MIB);
+            assert!(booted > least - LEAST_MEMORY_HEADROOM_MIB);
+        }
     }
 
     #[test]
