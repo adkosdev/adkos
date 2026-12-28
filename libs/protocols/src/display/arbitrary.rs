@@ -180,13 +180,38 @@ impl wire::arbitrary::Arbitrary<'_> for CloseResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for AddRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            outputs: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            planes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for AddResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for ClosedEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            number: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 impl wire::arbitrary::Arbitrary<'_> for Request {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true]) {
             1 => Self::Output(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Edid(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             4 => Self::Close(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            5 => Self::Add(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -194,6 +219,9 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
 
 impl wire::arbitrary::Arbitrary<'_> for Event {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level))
+        match source.pick(&[true, true]) {
+            1 => Self::Closed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
     }
 }

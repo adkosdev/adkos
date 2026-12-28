@@ -53,6 +53,8 @@ impl wire::arbitrary::Arbitrary<'_> for Plane {
             uses: wire::arbitrary::Arbitrary::arbitrary(source, level),
             formats: wire::arbitrary::Arbitrary::arbitrary(source, level),
             pipelines: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            stride: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
             alters: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
@@ -566,7 +568,6 @@ impl wire::arbitrary::Arbitrary<'_> for LostEvent {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             number: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            output: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -587,10 +588,25 @@ impl wire::arbitrary::Arbitrary<'_> for ShiftResponse {
     }
 }
 
+impl wire::arbitrary::Arbitrary<'_> for CancelRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            output: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+impl wire::arbitrary::Arbitrary<'_> for CancelResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+            true,
         ]) {
             1 => Self::Plane(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Formats(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -605,6 +621,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             11 => Self::Set(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             12 => Self::Commit(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             13 => Self::Shift(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            14 => Self::Cancel(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Modes(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }

@@ -394,7 +394,7 @@ fn a_lane_lists_calls_without_handles() {
 #[test]
 fn every_message_that_cbmc_can_take_gets_a_kani_proof() {
     let source = wrap(
-        "struct S { at: u64?; }\nstruct Named { label: string<4>; }\nunion Either { @1 n: Named; @2 x: u8; }\n\
+        "struct S { at: u64?; }\nstruct Two { a: u64; b: u8; }\nstruct Named { label: string<4>; }\nunion Either { @1 n: Named; @2 x: u8; }\n\
          @1 go(x: u8, data: bytes<4>) -> (name: Named);\n\
          @2 pick(e: Either) -> (all: vec<u16, 2>?);\n\
          @3 event changed(label: string<4>);\n\
@@ -402,7 +402,8 @@ fn every_message_that_cbmc_can_take_gets_a_kani_proof() {
          @5 many() -> (all: vec<u8, 5>);\n\
          @6 send(all: vec<u8, 2>, at: u64?) -> (at: u64?, to: u8?);\n\
          @7 each(all: vec<S, 2>) -> ();\n\
-         @8 maybe(all: vec<S, 2>?) -> ();",
+         @8 maybe(all: vec<S, 2>?) -> ();\n\
+         @9 wide(all: vec<Two, 2>) -> (all: vec<u64, 4>);",
     );
     let Compiled { code, .. } = compile(&source, "test", false, KNOWN, false).unwrap();
     let (_, proofs) = code.split_once("mod proofs").unwrap();
@@ -422,7 +423,8 @@ fn every_message_that_cbmc_can_take_gets_a_kani_proof() {
             "many_request",
             "send_response",
             "each_response",
-            "maybe_response"
+            "maybe_response",
+            "wide_response"
         ]
     );
     assert!(code.contains(&format!("wire::decodes_back!(GoRequest, {PROOF_BODY});")));
@@ -530,7 +532,7 @@ fn bits_fit_in_a_wit_flags() {
 #[test]
 fn handles_carry_what_they_refer_to() {
     let source = wrap(
-        "@1 go(memory: handle<memory>, any: handle<channel>, back: handle<demo>, other: handle<file>?, raw: handle);",
+        "@1 go(memory: handle<memory>, any: handle<channel>, back: handle<demo>, other: handle<file>?, raw: handle, point: handle<timeline>);",
     );
     let Compiled { code, .. } = compile(&source, "test", false, KNOWN, false).unwrap();
     for typed in [
@@ -539,13 +541,14 @@ fn handles_carry_what_they_refer_to() {
         "back: wire::Handle<Endpoint>",
         "other: Option<wire::Handle<crate::file::Endpoint>>",
         "raw: wire::Handle,",
+        "point: wire::Handle<wire::kind::Timeline>",
     ] {
         assert!(code.contains(typed), "{typed}");
     }
     for target in ["Memory", "gone"] {
         let found = error(&wrap(&format!("@1 go(x: handle<{target}>);")));
         let wanted = format!(
-            "handle<{target}> must name `memory`, `channel` or a protocol generated with this one"
+            "handle<{target}> must name `memory`, `channel`, `timeline` or a protocol generated with this one"
         );
         assert!(found.ends_with(&wanted), "{found}");
     }

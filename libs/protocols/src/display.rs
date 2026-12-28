@@ -8,7 +8,8 @@
 //! Outputs and planes have numbers of one series, which are not used again
 //! while the channel is open. A client does not trust the driver: it checks
 //! every answer. What a screen says of itself in `edid` comes from outside
-//! too, and only the client reads it.
+//! too: the driver reads from it only what the link and `Output` need, checked
+//! as such.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -553,8 +554,9 @@ impl wire::Wire<'_> for OutputResponse {
     }
 }
 
-/// The output changed, or there is one more or less. It is sent once until
-/// the next `output` for it.
+/// The output changed, or there is one more or less, which may also change
+/// on which outputs a plane can be. It is sent once until the next `output`
+/// for it. One that is gone takes its planes off and ends its commits.
 pub const CHANGED: u32 = 3;
 
 /// The event of [`CHANGED`].
@@ -659,11 +661,17 @@ impl<'a> wire::Wire<'a> for EdidResponse<'a> {
     }
 }
 
-/// A channel for these outputs and planes, and the number that `close`
-/// takes. One that an earlier channel has goes to the new one if it is off
-/// or has no output there, and comes back so once the new one closes. The
-/// compositor keeps the plane above all others of an output it lends, for
-/// the marks that say whose the screen is and what records.
+/// A channel for these outputs and planes, and its number. One that an
+/// earlier channel has goes to the new one, if there it is off or on no
+/// output and no commit in flight names it. Once the new one closes, it goes
+/// back to the latest channel still open that had it. Whatever changes
+/// channel starts there as at first, with no property set, and black.
+///
+/// The channel that lent an output can still put on it the planes it kept,
+/// for the marks that say whose the screen is and what records. They are
+/// above every plane of the new channel, whatever `height` says, and their
+/// commits do not wait for its commits. Meanwhile the output takes no
+/// `pipeline`. Closing this channel of `display` closes all it opened.
 ///
 /// Fails with [`Failure`].
 pub const OPEN: u32 = 5;
@@ -749,8 +757,7 @@ impl wire::Wire<'_> for OpenResponse {
     }
 }
 
-/// Closes a channel at once, whoever has its other end. Its outputs are
-/// black.
+/// Closes a channel at once, whoever has its other end.
 ///
 /// Fails with [`Failure`].
 pub const CLOSE: u32 = 6;
@@ -791,6 +798,100 @@ pub struct CloseResponse;
 
 wire::empty!(CloseResponse);
 
+/// Gives more outputs and planes to a channel, as `open` does, such as a
+/// screen plugged in later.
+///
+/// Fails with [`Failure`].
+pub const ADD: u32 = 7;
+
+/// The request of [`ADD`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AddRequest {
+    pub number: u32,
+    pub outputs: wire::List<u32, MAX_OUTPUTS>,
+    pub planes: wire::List<u32, MAX_PLANES>,
+}
+
+impl AddRequest {
+    /// Sets `number`.
+    #[must_use]
+    pub const fn with_number(mut self, number: u32) -> Self {
+        self.number = number;
+        self
+    }
+
+    /// Sets `outputs`.
+    #[must_use]
+    pub const fn with_outputs(mut self, outputs: wire::List<u32, MAX_OUTPUTS>) -> Self {
+        self.outputs = outputs;
+        self
+    }
+
+    /// Sets `planes`.
+    #[must_use]
+    pub const fn with_planes(mut self, planes: wire::List<u32, MAX_PLANES>) -> Self {
+        self.planes = planes;
+        self
+    }
+}
+
+impl wire::Wire<'_> for AddRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.number, encoder)?;
+        wire::Wire::encode(&self.outputs, encoder)?;
+        wire::Wire::encode(&self.planes, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            number: wire::Wire::decode(decoder)?,
+            outputs: wire::Wire::decode(decoder)?,
+            planes: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`ADD`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AddResponse;
+
+wire::empty!(AddResponse);
+
+/// Whoever had the other end of a channel closed it.
+pub const CLOSED: u32 = 8;
+
+/// The event of [`CLOSED`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ClosedEvent {
+    pub number: u32,
+}
+
+impl ClosedEvent {
+    /// Sets `number`.
+    #[must_use]
+    pub const fn with_number(mut self, number: u32) -> Self {
+        self.number = number;
+        self
+    }
+}
+
+impl wire::Wire<'_> for ClosedEvent {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.number, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            number: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -800,6 +901,7 @@ pub enum Request {
     Edid(EdidRequest),
     Open(OpenRequest),
     Close(CloseRequest),
+    Add(AddRequest),
 }
 
 impl Request {
@@ -812,6 +914,7 @@ impl Request {
             Self::Edid(_) => EDID,
             Self::Open(_) => OPEN,
             Self::Close(_) => CLOSE,
+            Self::Add(_) => ADD,
         }
     }
 
@@ -831,6 +934,7 @@ impl Request {
             EDID => wire::decode(body, handles, level).map(Self::Edid),
             OPEN => wire::decode(body, handles, level).map(Self::Open),
             CLOSE => wire::decode(body, handles, level).map(Self::Close),
+            ADD => wire::decode(body, handles, level).map(Self::Add),
             _ => Err(wire::Error::Method),
         }
     }
@@ -855,6 +959,7 @@ impl Request {
             Self::Edid(body) => wire::message(header, body, level, bytes, handles),
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
             Self::Close(body) => wire::message(header, body, level, bytes, handles),
+            Self::Add(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -888,6 +993,9 @@ pub fn reply_again(
         CLOSE => {
             wire::arbitrary::reply_again::<CloseResponse>(header, body, handles, level, bytes, sent)
         }
+        ADD => {
+            wire::arbitrary::reply_again::<AddResponse>(header, body, handles, level, bytes, sent)
+        }
         _ => None,
     }
 }
@@ -897,6 +1005,7 @@ pub fn reply_again(
 #[non_exhaustive]
 pub enum Event {
     Changed(ChangedEvent),
+    Closed(ClosedEvent),
 }
 
 impl Event {
@@ -905,6 +1014,7 @@ impl Event {
     pub const fn method(&self) -> u32 {
         match self {
             Self::Changed(_) => CHANGED,
+            Self::Closed(_) => CLOSED,
         }
     }
 
@@ -920,6 +1030,7 @@ impl Event {
         }
         match header.method {
             CHANGED => wire::decode(body, handles, level).map(Self::Changed),
+            CLOSED => wire::decode(body, handles, level).map(Self::Closed),
             _ => Err(wire::Error::Method),
         }
     }
@@ -939,6 +1050,7 @@ impl Event {
         };
         match self {
             Self::Changed(body) => wire::message(header, body, level, bytes, handles),
+            Self::Closed(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1000,6 +1112,9 @@ mod tests {
             round_trip!(OpenResponse::default(), level);
             round_trip!(CloseRequest::default(), level);
             round_trip!(CloseResponse, level);
+            round_trip!(AddRequest::default(), level);
+            round_trip!(AddResponse, level);
+            round_trip!(ClosedEvent::default(), level);
         }
     }
 
@@ -1043,6 +1158,7 @@ mod tests {
             Request::Edid(EdidRequest::default()),
             Request::Open(OpenRequest::default()),
             Request::Close(CloseRequest::default()),
+            Request::Add(AddRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1072,7 +1188,10 @@ mod tests {
     }
     #[test]
     fn every_event_decodes_by_its_ordinal() {
-        let messages = [Event::Changed(ChangedEvent::default())];
+        let messages = [
+            Event::Changed(ChangedEvent::default()),
+            Event::Closed(ClosedEvent::default()),
+        ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
             let mut handles = [0; wire::MAX_HANDLES];
@@ -1170,6 +1289,17 @@ mod tests {
             CloseRequest::default().with_number(<u32>::default()),
             CloseRequest::default()
         );
+        assert_eq!(
+            AddRequest::default()
+                .with_number(<u32>::default())
+                .with_outputs(<wire::List<u32, MAX_OUTPUTS>>::default())
+                .with_planes(<wire::List<u32, MAX_PLANES>>::default()),
+            AddRequest::default()
+        );
+        assert_eq!(
+            ClosedEvent::default().with_number(<u32>::default()),
+            ClosedEvent::default()
+        );
     }
 }
 
@@ -1229,5 +1359,17 @@ mod proofs {
     #[kani::unwind(34)]
     fn close_response() {
         wire::decodes_back!(CloseResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn add_response() {
+        wire::decodes_back!(AddResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn closed_event() {
+        wire::decodes_back!(ClosedEvent, 32);
     }
 }

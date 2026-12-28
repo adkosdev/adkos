@@ -57,7 +57,9 @@ impl wire::Wire<'_> for Signs {
 }
 
 /// A timing as in CTA-861 and VESA: each line has its pixels, a gap, the
-/// sync pulse and another gap, and so does each picture in lines.
+/// sync pulse and another gap, and so does each picture in lines. Of an
+/// output with no signal of its own, such as a window, only the width and
+/// height are not 0.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Mode {
@@ -230,6 +232,10 @@ pub struct Plane {
     pub uses: Uses,
     pub formats: u16,
     pub pipelines: u8,
+    /// For a picture in rows, `Layer.stride` and `Layer.offset` are
+    /// multiples of these, both powers of two.
+    pub stride: u32,
+    pub offset: u32,
     /// The device changes its colors in some way that nothing here turns
     /// off.
     pub alters: bool,
@@ -257,6 +263,20 @@ impl Plane {
         self
     }
 
+    /// Sets `stride`.
+    #[must_use]
+    pub const fn with_stride(mut self, stride: u32) -> Self {
+        self.stride = stride;
+        self
+    }
+
+    /// Sets `offset`.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: u32) -> Self {
+        self.offset = offset;
+        self
+    }
+
     /// Sets `alters`.
     #[must_use]
     pub const fn with_alters(mut self, alters: bool) -> Self {
@@ -270,6 +290,8 @@ impl wire::Wire<'_> for Plane {
         wire::Wire::encode(&self.uses, encoder)?;
         wire::Wire::encode(&self.formats, encoder)?;
         wire::Wire::encode(&self.pipelines, encoder)?;
+        wire::Wire::encode(&self.stride, encoder)?;
+        wire::Wire::encode(&self.offset, encoder)?;
         wire::Wire::encode(&self.alters, encoder)?;
         Ok(())
     }
@@ -279,6 +301,8 @@ impl wire::Wire<'_> for Plane {
             uses: wire::Wire::decode(decoder)?,
             formats: wire::Wire::decode(decoder)?,
             pipelines: wire::Wire::decode(decoder)?,
+            stride: wire::Wire::decode(decoder)?,
+            offset: wire::Wire::decode(decoder)?,
             alters: wire::Wire::decode(decoder)?,
         })
     }
@@ -433,7 +457,10 @@ impl wire::Wire<'_> for Picture {
 }
 
 /// The colors of a picture or of a signal, with the numbers of ITU-T
-/// H.273. 2 is unknown.
+/// H.273. 2 is unknown. Only `matrix`, `full` and `siting` of a plane do
+/// anything, which is to turn its picture into RGB; a pipeline does the
+/// rest. Of a signal only `matrix` and `full` change values, and the rest is
+/// told to the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Color {
@@ -563,6 +590,10 @@ impl wire::Wire<'_> for Rectangle {
 }
 
 /// A curve by its name, from the value in the picture to light, or back.
+/// 1 is the most light the curve has: 10,000 candelas for each square meter
+/// in `pq`. `hlg` gives the light of the scene, `bt1886` is the power 2.4
+/// and `gamma22` the power 2.2, both from black at 0. Between steps values
+/// may go past 0 and 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Curve {
@@ -1261,8 +1292,9 @@ pub struct Signal<'a> {
     pub color: Color,
     pub dither: bool,
     pub content: Content,
-    /// What the screen is told of the light in the picture: the data of
-    /// an HDR metadata frame of CTA-861, or empty.
+    /// What the screen is told of the light in the picture: an HDR
+    /// metadata frame of CTA-861 from its byte for the transfer on, which
+    /// agrees with that of `color`, or empty.
     pub light: wire::Bytes<'a, MAX_LIGHT>,
 }
 
@@ -1340,7 +1372,9 @@ impl<'a> wire::Wire<'a> for Signal<'a> {
 pub enum Property<'a> {
     /// For an output: its timing.
     Mode(Mode),
-    /// For an output: whether it shows anything. Off, it keeps the rest.
+    /// For an output: whether it shows anything. Off, as at first, it
+    /// keeps its properties but holds nothing of the device, so turning it
+    /// on can fail.
     On(bool),
     Signal(Signal<'a>),
     /// For an output: whether the screen waits for the next picture, within
@@ -1348,8 +1382,9 @@ pub enum Property<'a> {
     Vary(bool),
     /// For an output: a step of light, from 1 to the most `display` tells.
     Brightness(u16),
-    /// For an output: raised once the commit is shown, when the device no
-    /// longer reads any picture that the commit took away.
+    /// For an output: raised once the commit is shown or lost and the
+    /// device no longer reads any picture that it took away or did not
+    /// show. It counts for this commit alone, and so does `ready`.
     Done(Point),
     /// For a plane: the output it is on. A plane with no output, as at
     /// first, shows nothing and reads nothing.
@@ -1358,15 +1393,17 @@ pub enum Property<'a> {
     Away(bool),
     Picture(u32),
     /// For a plane: the commit waits for it, so that the picture is
-    /// finished. If the timeline fails, what was shown before stays.
+    /// finished. If the timeline fails, the commit is lost.
     Ready(Point),
     /// For a plane: the part of the picture, with 16 bits after the point.
     Source(Rectangle),
     /// For a plane: where that part goes on the output, scaled to fit.
     Place(Rectangle),
     Filter(Filter),
-    /// For a plane: which is over which, from 0 up.
+    /// For a plane: which is over which, from 0 up. Two planes of one
+    /// output with the same are `refused`.
     Height(u8),
+    /// For a plane: from 0, clear, to 65,535, opaque, as at first.
     Alpha(u16),
     Blend(Blend),
     /// For a plane: clockwise, after `mirror`, which swaps left and right.
@@ -1377,8 +1414,8 @@ pub enum Property<'a> {
     /// last, in whole pixels. It counts for this commit alone.
     Damage(Rectangle),
     /// Which pipeline of the output or plane is used, with every step off
-    /// that can be. Absent before, colors go through untouched.
-    Pipeline(u8),
+    /// that can be. Absent, as at first, colors go through untouched.
+    Pipeline(Option<u8>),
     Step(Adjustment),
 }
 
@@ -1643,8 +1680,8 @@ pub enum Failure {
     /// It cannot do all of it at once: fewer planes, a smaller mode or
     /// less scaling may work.
     TooMuch,
-    /// The commit before is not shown yet on some output, or the number of
-    /// things lent is at its most.
+    /// An output of the commit still waits to show the one before, or the
+    /// number of things lent is at its most.
     Busy,
     /// It needs `modeset`.
     Modeset,

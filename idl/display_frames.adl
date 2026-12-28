@@ -4,11 +4,14 @@
 ///
 /// Everything shown changes by a commit: `set` adds changes to a list, and
 /// `commit` does all of them at once or none. A client learns what the device
-/// can do together by committing it as a test.
+/// can do together by committing it as a test. A client that opened a lane
+/// sends every call the lane takes there and none on the channel, so that they
+/// keep their order.
 ///
 /// Nothing the client has not shown is ever on an output: it is black before
-/// the first commit, and again once the channel closes. A client does not
-/// trust the driver: it checks every answer.
+/// the first commit, and again once the channel closes. The memory lent is
+/// the client's again when `take_back` is answered or, once the channel is
+/// closed, when the device can no longer reach it. A client does not trust the driver: it checks every answer.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol display_frames = 36 @since(0) {
@@ -29,7 +32,9 @@ protocol display_frames = 36 @since(0) {
     }
 
     /// A timing as in CTA-861 and VESA: each line has its pixels, a gap, the
-    /// sync pulse and another gap, and so does each picture in lines.
+    /// sync pulse and another gap, and so does each picture in lines. Of an
+    /// output with no signal of its own, such as a window, only the width and
+    /// height are not 0.
     struct Mode {
         /// Thousands of pixels each second, with the gaps.
         kilohertz: u32;
@@ -57,6 +62,10 @@ protocol display_frames = 36 @since(0) {
         uses: Uses;
         formats: u16;
         pipelines: u8;
+        /// For a picture in rows, `Layer.stride` and `Layer.offset` are
+        /// multiples of these, both powers of two.
+        stride: u32;
+        offset: u32;
         /// The device changes its colors in some way that nothing here turns
         /// off.
         alters: bool;
@@ -85,7 +94,10 @@ protocol display_frames = 36 @since(0) {
     }
 
     /// The colors of a picture or of a signal, with the numbers of ITU-T
-    /// H.273. 2 is unknown.
+    /// H.273. 2 is unknown. Only `matrix`, `full` and `siting` of a plane do
+    /// anything, which is to turn its picture into RGB; a pipeline does the
+    /// rest. Of a signal only `matrix` and `full` change values, and the rest is
+    /// told to the screen.
     struct Color {
         primaries: u8;
         transfer: u8;
@@ -104,6 +116,10 @@ protocol display_frames = 36 @since(0) {
     }
 
     /// A curve by its name, from the value in the picture to light, or back.
+    /// 1 is the most light the curve has: 10,000 candelas for each square meter
+    /// in `pq`. `hlg` gives the light of the scene, `bt1886` is the power 2.4
+    /// and `gamma22` the power 2.2, both from black at 0. Between steps values
+    /// may go past 0 and 1.
     enum Curve : u8 {
         srgb = 0,
         srgb_back = 1,
@@ -218,8 +234,9 @@ protocol display_frames = 36 @since(0) {
         color: Color;
         dither: bool;
         content: Content;
-        /// What the screen is told of the light in the picture: the data of
-        /// an HDR metadata frame of CTA-861, or empty.
+        /// What the screen is told of the light in the picture: an HDR
+        /// metadata frame of CTA-861 from its byte for the transfer on, which
+        /// agrees with that of `color`, or empty.
         light: bytes<MAX_LIGHT>;
     }
 
@@ -228,7 +245,9 @@ protocol display_frames = 36 @since(0) {
     union Property {
         /// For an output: its timing.
         @1 mode: Mode;
-        /// For an output: whether it shows anything. Off, it keeps the rest.
+        /// For an output: whether it shows anything. Off, as at first, it
+        /// keeps its properties but holds nothing of the device, so turning it
+        /// on can fail.
         @2 on: bool;
         @3 signal: Signal;
         /// For an output: whether the screen waits for the next picture, within
@@ -236,8 +255,9 @@ protocol display_frames = 36 @since(0) {
         @4 vary: bool;
         /// For an output: a step of light, from 1 to the most `display` tells.
         @5 brightness: u16;
-        /// For an output: raised once the commit is shown, when the device no
-        /// longer reads any picture that the commit took away.
+        /// For an output: raised once the commit is shown or lost and the
+        /// device no longer reads any picture that it took away or did not
+        /// show. It counts for this commit alone, and so does `ready`.
         @6 done: Point;
 
         /// For a plane: the output it is on. A plane with no output, as at
@@ -247,15 +267,17 @@ protocol display_frames = 36 @since(0) {
         @8 away: bool;
         @9 picture: u32;
         /// For a plane: the commit waits for it, so that the picture is
-        /// finished. If the timeline fails, what was shown before stays.
+        /// finished. If the timeline fails, the commit is lost.
         @10 ready: Point;
         /// For a plane: the part of the picture, with 16 bits after the point.
         @11 source: Rectangle;
         /// For a plane: where that part goes on the output, scaled to fit.
         @12 place: Rectangle;
         @13 filter: Filter;
-        /// For a plane: which is over which, from 0 up.
+        /// For a plane: which is over which, from 0 up. Two planes of one
+        /// output with the same are `refused`.
         @14 height: u8;
+        /// For a plane: from 0, clear, to 65,535, opaque, as at first.
         @15 alpha: u16;
         @16 blend: Blend;
         /// For a plane: clockwise, after `mirror`, which swaps left and right.
@@ -267,8 +289,8 @@ protocol display_frames = 36 @since(0) {
         @20 damage: Rectangle;
 
         /// Which pipeline of the output or plane is used, with every step off
-        /// that can be. Absent before, colors go through untouched.
-        @21 pipeline: u8;
+        /// that can be. Absent, as at first, colors go through untouched.
+        @21 pipeline: u8?;
         @22 step: Adjustment;
     }
 
@@ -299,8 +321,8 @@ protocol display_frames = 36 @since(0) {
         /// It cannot do all of it at once: fewer planes, a smaller mode or
         /// less scaling may work.
         too_much = 3,
-        /// The commit before is not shown yet on some output, or the number of
-        /// things lent is at its most.
+        /// An output of the commit still waits to show the one before, or the
+        /// number of things lent is at its most.
         busy = 4,
         /// It needs `modeset`.
         modeset = 5,
@@ -309,8 +331,9 @@ protocol display_frames = 36 @since(0) {
     }
 
     /// The timings the driver knows by itself, best first, from the `from`th on
-    /// and how many there are: those of a panel, for example. The rest is in
-    /// `edid`, and `mode` takes any other.
+    /// and how many there are: those of a panel, for example. An output with no
+    /// signal of its own tells all; on another, `mode` may take those of `edid`
+    /// and any more.
     @1 modes(output: u32, from: u16) -> (modes: vec<Mode, MAX_MODES>, total: u16) ! Failure;
     @2 plane(plane: u32) -> (description: Plane, outputs: vec<u32, MAX_OUTPUTS>) ! Failure;
     @3 formats(plane: u32, from: u16) -> (formats: vec<Format, MAX_FORMATS>) ! Failure;
@@ -326,29 +349,40 @@ protocol display_frames = 36 @since(0) {
     /// Refused while a picture is in it.
     @7 take_back(region: u32) -> () ! Failure;
     /// Names a timeline: to signal it in `done`, or else to wait for it in
-    /// `ready`.
+    /// `ready`. `forget` is refused while a commit in flight uses it.
     @8 follow(timeline: handle<timeline>, signals: bool) -> (timeline: u32) ! Failure;
     @9 forget(timeline: u32) -> () ! Failure;
+    /// Refused if a layer goes past its region. The driver copies nothing: a
+    /// picture that the device cannot read where it is, is `unsupported`.
     @10 picture(picture: Picture) -> (picture: u32) ! Failure;
     /// Refused while it is shown or in a commit.
     @11 drop(picture: u32) -> () ! Failure;
     /// Adds to the changes of the next commit. A later change of the same
-    /// property wins. If it fails, none of these is added.
+    /// property wins, where `step` counts apart for each step, `output` and
+    /// `away` are one, and `pipeline` drops the steps before it. If it fails, so
+    /// does the next commit, with `refused`.
     @12 set(changes: vec<Change, MAX_CHANGES>) -> () ! Failure;
     /// Does the changes at the next refresh, or the first one not before `at`,
-    /// and forgets the list, also when it fails. It is answered once it is sure
+    /// once every `ready` has come, and forgets the list, also for a test or
+    /// when it fails. It is answered once it is sure
     /// that the device can do it, and `shown` comes for each output in it.
     /// `number` is the client's own. With `test` nothing is done. With `tear`
     /// it does not wait for a refresh, and only `picture`, `ready`, `damage`
     /// and `done` may change. Without `modeset`, one that would leave an output
-    /// black for a moment fails.
+    /// black for a moment fails; one that would do it to an output of another
+    /// channel always fails, with `too_much`.
     @13 commit(number: u64, test: bool, tear: bool, modeset: bool, at: u64?) -> () ! Failure;
+    /// For an output that went off, when it did.
     @14 event shown(shown: Shown);
-    /// A commit that was answered could not be shown after all: `ready` failed,
-    /// or the screen is gone. What was there before stays.
-    @15 event lost(number: u64, output: u32);
+    /// A commit that was answered is not done after all, on any output: a
+    /// timeline failed, a screen is gone, or `cancel` came. What was there
+    /// before stays.
+    @15 event lost(number: u64);
     /// Moves a plane meant for the pointer, at once and without a commit.
     @16 shift(plane: u32, x: i32, y: i32) -> () ! Failure;
+    /// Gives up the commit that waits on the output, if there is one that can
+    /// still be stopped. It is answered after its `lost`.
+    @17 cancel(output: u32) -> () ! Failure;
 
-    lane { set, commit, shift }
+    lane { set, commit, shift, cancel }
 }

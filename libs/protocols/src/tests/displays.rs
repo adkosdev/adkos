@@ -54,7 +54,7 @@ fn the_outputs_a_plane_can_be_on_are_bounded() {
         display_frames::MAX_OUTPUTS,
         64,
         Field {
-            before: 6,
+            before: 14,
             item: 4,
             after: 0,
         },

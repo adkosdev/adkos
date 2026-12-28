@@ -5,11 +5,14 @@
 //!
 //! Everything shown changes by a commit: `set` adds changes to a list, and
 //! `commit` does all of them at once or none. A client learns what the device
-//! can do together by committing it as a test.
+//! can do together by committing it as a test. A client that opened a lane
+//! sends every call the lane takes there and none on the channel, so that they
+//! keep their order.
 //!
 //! Nothing the client has not shown is ever on an output: it is black before
-//! the first commit, and again once the channel closes. A client does not
-//! trust the driver: it checks every answer.
+//! the first commit, and again once the channel closes. The memory lent is
+//! the client's again when `take_back` is answered or, once the channel is
+//! closed, when the device can no longer reach it. A client does not trust the driver: it checks every answer.
 //!
 //! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
@@ -48,8 +51,9 @@ pub const MAX_LIGHT: usize = 32;
 pub const MAX_CHANGES: usize = 16;
 
 /// The timings the driver knows by itself, best first, from the `from`th on
-/// and how many there are: those of a panel, for example. The rest is in
-/// `edid`, and `mode` takes any other.
+/// and how many there are: those of a panel, for example. An output with no
+/// signal of its own tells all; on another, `mode` may take those of `edid`
+/// and any more.
 ///
 /// Fails with [`Failure`].
 pub const MODES: u32 = 1;
@@ -530,7 +534,7 @@ pub struct TakeBackResponse;
 wire::empty!(TakeBackResponse);
 
 /// Names a timeline: to signal it in `done`, or else to wait for it in
-/// `ready`.
+/// `ready`. `forget` is refused while a commit in flight uses it.
 ///
 /// Fails with [`Failure`].
 pub const FOLLOW: u32 = 8;
@@ -643,6 +647,8 @@ pub struct ForgetResponse;
 
 wire::empty!(ForgetResponse);
 
+/// Refused if a layer goes past its region. The driver copies nothing: a
+/// picture that the device cannot read where it is, is `unsupported`.
 ///
 /// Fails with [`Failure`].
 pub const PICTURE: u32 = 10;
@@ -747,7 +753,9 @@ pub struct DropResponse;
 wire::empty!(DropResponse);
 
 /// Adds to the changes of the next commit. A later change of the same
-/// property wins. If it fails, none of these is added.
+/// property wins, where `step` counts apart for each step, `output` and
+/// `away` are one, and `pipeline` drops the steps before it. If it fails, so
+/// does the next commit, with `refused`.
 ///
 /// Fails with [`Failure`].
 pub const SET: u32 = 12;
@@ -789,12 +797,14 @@ pub struct SetResponse;
 wire::empty!(SetResponse);
 
 /// Does the changes at the next refresh, or the first one not before `at`,
-/// and forgets the list, also when it fails. It is answered once it is sure
+/// once every `ready` has come, and forgets the list, also for a test or
+/// when it fails. It is answered once it is sure
 /// that the device can do it, and `shown` comes for each output in it.
 /// `number` is the client's own. With `test` nothing is done. With `tear`
 /// it does not wait for a refresh, and only `picture`, `ready`, `damage`
 /// and `done` may change. Without `modeset`, one that would leave an output
-/// black for a moment fails.
+/// black for a moment fails; one that would do it to an output of another
+/// channel always fails, with `too_much`.
 ///
 /// Fails with [`Failure`].
 pub const COMMIT: u32 = 13;
@@ -875,6 +885,7 @@ pub struct CommitResponse;
 
 wire::empty!(CommitResponse);
 
+/// For an output that went off, when it did.
 pub const SHOWN: u32 = 14;
 
 /// The event of [`SHOWN`].
@@ -906,8 +917,9 @@ impl wire::Wire<'_> for ShownEvent {
     }
 }
 
-/// A commit that was answered could not be shown after all: `ready` failed,
-/// or the screen is gone. What was there before stays.
+/// A commit that was answered is not done after all, on any output: a
+/// timeline failed, a screen is gone, or `cancel` came. What was there
+/// before stays.
 pub const LOST: u32 = 15;
 
 /// The event of [`LOST`].
@@ -915,7 +927,6 @@ pub const LOST: u32 = 15;
 #[non_exhaustive]
 pub struct LostEvent {
     pub number: u64,
-    pub output: u32,
 }
 
 impl LostEvent {
@@ -925,26 +936,17 @@ impl LostEvent {
         self.number = number;
         self
     }
-
-    /// Sets `output`.
-    #[must_use]
-    pub const fn with_output(mut self, output: u32) -> Self {
-        self.output = output;
-        self
-    }
 }
 
 impl wire::Wire<'_> for LostEvent {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.number, encoder)?;
-        wire::Wire::encode(&self.output, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
             number: wire::Wire::decode(decoder)?,
-            output: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1010,12 +1012,54 @@ pub struct ShiftResponse;
 
 wire::empty!(ShiftResponse);
 
-pub const LANE: [u32; 3] = [SET, COMMIT, SHIFT];
+/// Gives up the commit that waits on the output, if there is one that can
+/// still be stopped. It is answered after its `lost`.
+///
+/// Fails with [`Failure`].
+pub const CANCEL: u32 = 17;
+
+/// The request of [`CANCEL`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct CancelRequest {
+    pub output: u32,
+}
+
+impl CancelRequest {
+    /// Sets `output`.
+    #[must_use]
+    pub const fn with_output(mut self, output: u32) -> Self {
+        self.output = output;
+        self
+    }
+}
+
+impl wire::Wire<'_> for CancelRequest {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.output, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            output: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+/// The response to [`CANCEL`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct CancelResponse;
+
+wire::empty!(CancelResponse);
+
+pub const LANE: [u32; 4] = [SET, COMMIT, SHIFT, CANCEL];
 
 /// Whether calls with this ordinal may travel on the lane.
 #[must_use]
 pub const fn on_lane(method: u32) -> bool {
-    matches!(method, SET | COMMIT | SHIFT)
+    matches!(method, SET | COMMIT | SHIFT | CANCEL)
 }
 
 /// Every request of this protocol.
@@ -1036,6 +1080,7 @@ pub enum Request<'a> {
     Set(SetRequest<'a>),
     Commit(CommitRequest),
     Shift(ShiftRequest),
+    Cancel(CancelRequest),
 }
 
 impl<'a> Request<'a> {
@@ -1057,6 +1102,7 @@ impl<'a> Request<'a> {
             Self::Set(_) => SET,
             Self::Commit(_) => COMMIT,
             Self::Shift(_) => SHIFT,
+            Self::Cancel(_) => CANCEL,
         }
     }
 
@@ -1085,6 +1131,7 @@ impl<'a> Request<'a> {
             SET => wire::decode(body, handles, level).map(Self::Set),
             COMMIT => wire::decode(body, handles, level).map(Self::Commit),
             SHIFT => wire::decode(body, handles, level).map(Self::Shift),
+            CANCEL => wire::decode(body, handles, level).map(Self::Cancel),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1118,6 +1165,7 @@ impl<'a> Request<'a> {
             Self::Set(body) => wire::message(header, body, level, bytes, handles),
             Self::Commit(body) => wire::message(header, body, level, bytes, handles),
             Self::Shift(body) => wire::message(header, body, level, bytes, handles),
+            Self::Cancel(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1178,6 +1226,9 @@ pub fn reply_again(
         SHIFT => {
             wire::arbitrary::reply_again::<ShiftResponse>(header, body, handles, level, bytes, sent)
         }
+        CANCEL => wire::arbitrary::reply_again::<CancelResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -1335,7 +1386,7 @@ mod tests {
             round_trip!(Property::Mirror(<bool>::default()), level);
             round_trip!(Property::Color(<Color>::default()), level);
             round_trip!(Property::Damage(<Rectangle>::default()), level);
-            round_trip!(Property::Pipeline(<u8>::default()), level);
+            round_trip!(Property::Pipeline(<Option<u8>>::default()), level);
             round_trip!(Property::Step(<Adjustment>::default()), level);
             round_trip!(Change::default(), level);
             round_trip!(Shown::default(), level);
@@ -1381,6 +1432,8 @@ mod tests {
             round_trip!(LostEvent::default(), level);
             round_trip!(ShiftRequest::default(), level);
             round_trip!(ShiftResponse, level);
+            round_trip!(CancelRequest::default(), level);
+            round_trip!(CancelResponse, level);
         }
     }
 
@@ -1477,6 +1530,7 @@ mod tests {
             Request::Set(SetRequest::default()),
             Request::Commit(CommitRequest::default()),
             Request::Shift(ShiftRequest::default()),
+            Request::Cancel(CancelRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1565,6 +1619,8 @@ mod tests {
                 .with_uses(<Uses>::default())
                 .with_formats(<u16>::default())
                 .with_pipelines(<u8>::default())
+                .with_stride(<u32>::default())
+                .with_offset(<u32>::default())
                 .with_alters(<bool>::default()),
             Plane::default()
         );
@@ -1789,9 +1845,7 @@ mod tests {
             ShownEvent::default()
         );
         assert_eq!(
-            LostEvent::default()
-                .with_number(<u64>::default())
-                .with_output(<u32>::default()),
+            LostEvent::default().with_number(<u64>::default()),
             LostEvent::default()
         );
         assert_eq!(
@@ -1800,6 +1854,10 @@ mod tests {
                 .with_x(<i32>::default())
                 .with_y(<i32>::default()),
             ShiftRequest::default()
+        );
+        assert_eq!(
+            CancelRequest::default().with_output(<u32>::default()),
+            CancelRequest::default()
         );
     }
 }
@@ -1894,12 +1952,6 @@ mod proofs {
 
     #[kani::proof]
     #[kani::unwind(34)]
-    fn picture_request() {
-        wire::decodes_back!(PictureRequest, 32);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(34)]
     fn picture_response() {
         wire::decodes_back!(PictureResponse, 32);
     }
@@ -1956,5 +2008,17 @@ mod proofs {
     #[kani::unwind(34)]
     fn shift_response() {
         wire::decodes_back!(ShiftResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn cancel_request() {
+        wire::decodes_back!(CancelRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn cancel_response() {
+        wire::decodes_back!(CancelResponse, 32);
     }
 }

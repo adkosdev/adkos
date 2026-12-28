@@ -7,7 +7,8 @@
 /// Outputs and planes have numbers of one series, which are not used again
 /// while the channel is open. A client does not trust the driver: it checks
 /// every answer. What a screen says of itself in `edid` comes from outside
-/// too, and only the client reads it.
+/// too: the driver reads from it only what the link and `Output` need, checked
+/// as such.
 ///
 /// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol display = 35 @since(0) {
@@ -81,18 +82,29 @@ protocol display = 35 @since(0) {
     /// Every output, with a screen or not, and every plane.
     @1 list() -> (outputs: vec<u32, MAX_OUTPUTS>, planes: vec<u32, MAX_PLANES>);
     @2 output(output: u32) -> (description: Output) ! Failure;
-    /// The output changed, or there is one more or less. It is sent once until
-    /// the next `output` for it.
+    /// The output changed, or there is one more or less, which may also change
+    /// on which outputs a plane can be. It is sent once until the next `output`
+    /// for it. One that is gone takes its planes off and ends its commits.
     @3 event changed(output: u32);
     /// A block of what the screen says of itself, unchecked.
     @4 edid(output: u32, block: u16) -> (data: bytes<EDID_BLOCK>) ! Failure;
-    /// A channel for these outputs and planes, and the number that `close`
-    /// takes. One that an earlier channel has goes to the new one if it is off
-    /// or has no output there, and comes back so once the new one closes. The
-    /// compositor keeps the plane above all others of an output it lends, for
-    /// the marks that say whose the screen is and what records.
+    /// A channel for these outputs and planes, and its number. One that an
+    /// earlier channel has goes to the new one, if there it is off or on no
+    /// output and no commit in flight names it. Once the new one closes, it goes
+    /// back to the latest channel still open that had it. Whatever changes
+    /// channel starts there as at first, with no property set, and black.
+    ///
+    /// The channel that lent an output can still put on it the planes it kept,
+    /// for the marks that say whose the screen is and what records. They are
+    /// above every plane of the new channel, whatever `height` says, and their
+    /// commits do not wait for its commits. Meanwhile the output takes no
+    /// `pipeline`. Closing this channel of `display` closes all it opened.
     @5 open(outputs: vec<u32, MAX_OUTPUTS>, planes: vec<u32, MAX_PLANES>) -> (number: u32, frames: handle<display_frames>) ! Failure;
-    /// Closes a channel at once, whoever has its other end. Its outputs are
-    /// black.
+    /// Closes a channel at once, whoever has its other end.
     @6 close(number: u32) -> () ! Failure;
+    /// Gives more outputs and planes to a channel, as `open` does, such as a
+    /// screen plugged in later.
+    @7 add(number: u32, outputs: vec<u32, MAX_OUTPUTS>, planes: vec<u32, MAX_PLANES>) -> () ! Failure;
+    /// Whoever had the other end of a channel closed it.
+    @8 event closed(number: u32);
 }
