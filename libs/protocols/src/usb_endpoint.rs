@@ -27,6 +27,8 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 19;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The most handles a message of this protocol brings, for `call::ADMIT`.
+pub const MESSAGE_HANDLES: usize = 1;
 
 /// The most bytes in a message: three packets of 1024 bytes, all an
 /// interrupt endpoint moves in one interval at high speed.

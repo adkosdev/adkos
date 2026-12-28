@@ -20,6 +20,8 @@ pub enum Endpoint {}
 pub const PROTOCOL: u32 = 20;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
+/// The most handles a message of this protocol brings, for `call::ADMIT`.
+pub const MESSAGE_HANDLES: usize = 1;
 
 /// The most bytes of a descriptor or of control data in one message.
 pub const MAX_DATA: usize = 3584;
