@@ -6,6 +6,7 @@ use std::vec;
 use std::vec::Vec;
 
 use adkos_bytes::le;
+use adkos_protocols::process::{Fault, MAX_FAULT};
 
 use super::*;
 use adkos_abi::{
@@ -2276,7 +2277,7 @@ fn outcome(system: &mut System, user: &mut User, process: u64) -> Vec<u8> {
         user,
         A,
         call::RECEIVE,
-        [process, 0x3000, 64, 0x3100],
+        [process, 0x3000, MAX_MESSAGE as u64, 0x3100],
     );
     let bytes = user.memory[&0x3000].clone();
     assert_eq!(len, bytes.len() as u64);
@@ -2288,12 +2289,32 @@ fn event(bytes: &[u8]) -> Event<'_> {
     Event::decode(&header, body, &[], adkos_protocols::process::SINCE).unwrap()
 }
 
-fn killed(code: u64, fault: &str) -> Event<'_> {
-    Event::Killed(
-        KilledEvent::default()
-            .with_code(code)
-            .with_fault(adkos_wire::Text(fault)),
-    )
+fn killed(fault: Fault<'_>) -> Event<'_> {
+    Event::Killed(KilledEvent::default().with_fault(fault))
+}
+
+/// A run of a program of two pages at `0x40_0000` that touched 0x4242.
+fn faulted(fault: &'static str, at: Option<u64>) -> crate::UserRun {
+    crate::UserRun {
+        code: 0x40_0000,
+        size: 0x2000,
+        outcome: Some(crate::UserOutcome::Killed(crate::Killed {
+            cause: crate::Cause::Memory,
+            fault,
+            code: 5,
+            at,
+            address: Some(0x4242),
+        })),
+        ..crate::UserRun::default()
+    }
+}
+
+fn told(name: &str) -> Fault<'_> {
+    Fault::default()
+        .with_cause(crate::Cause::Memory)
+        .with_name(adkos_wire::Text(name))
+        .with_code(5)
+        .with_address(Some(0x4242))
 }
 
 fn split(launched: u64) -> (u64, u64) {
@@ -2409,35 +2430,66 @@ fn allowed_programs_are_launched_and_their_end_is_reported() {
     call(&mut system, &mut user, A, call::CLOSE, [parent, 0, 0, 0]);
     let (again, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
     assert_eq!(user.started[1].0, 100);
-    let run = crate::UserRun {
-        outcome: Some(crate::UserOutcome::Killed {
-            fault: "page-fault",
-            code: 5,
-            address: None,
-        }),
-        ..crate::UserRun::default()
-    };
-    system.finish(100, run);
+    system.finish(100, faulted("page-fault", Some(0x40_0010)));
     assert_eq!(
         event(&outcome(&mut system, &mut user, again)),
-        killed(5, "page-fault")
+        killed(told("page-fault").with_at(Some(0x10)))
+    );
+}
+
+/// The place of a fault is counted from the start of the program, and one
+/// outside the program has none.
+#[test]
+fn a_fault_is_told_from_the_start_of_the_program() {
+    for (at, from_start) in [
+        (Some(0x40_0000), Some(0)),
+        (Some(0x40_1fff), Some(0x1fff)),
+        (Some(0x40_2000), None),
+        (Some(0x3f_ffff), None),
+        (Some(u64::MAX), None),
+        (None, None),
+    ] {
+        let (mut system, mut user, launcher) = launcher();
+        let (process, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+        system.finish(user.started[0].0, faulted("page-fault", at));
+        assert_eq!(
+            event(&outcome(&mut system, &mut user, process)),
+            killed(told("page-fault").with_at(from_start))
+        );
+    }
+}
+
+#[test]
+fn a_program_that_never_ran_is_told_apart() {
+    let (mut system, mut user, launcher) = launcher();
+    let (process, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+    system.finish(user.started[0].0, crate::UserRun::default());
+    let fault = Fault::default()
+        .with_cause(crate::Cause::NotStarted)
+        .with_name(adkos_wire::Text("not-started"));
+    assert_eq!(
+        event(&outcome(&mut system, &mut user, process)),
+        killed(fault)
     );
 }
 
 #[test]
 fn a_fault_name_too_long_for_the_protocol_is_reported_empty() {
-    let (mut system, mut user, launcher) = launcher();
-    let (long, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
-    let run = crate::UserRun {
-        outcome: Some(crate::UserOutcome::Killed {
-            fault: "a fault name longer than the protocol allows",
-            code: 5,
-            address: None,
-        }),
-        ..crate::UserRun::default()
-    };
-    system.finish(user.started[0].0, run);
-    assert_eq!(event(&outcome(&mut system, &mut user, long)), killed(5, ""));
+    const LONGEST: &str = "a-name-of-exactly-32-bytes-long.";
+    assert_eq!(LONGEST.len(), MAX_FAULT);
+    for (name, told_name) in [
+        (LONGEST, LONGEST),
+        ("a-name-of-exactly-33-bytes-long..", ""),
+        ("a fault name much longer than what the protocol allows", ""),
+    ] {
+        let (mut system, mut user, launcher) = launcher();
+        let (long, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+        system.finish(user.started[0].0, faulted(name, None));
+        assert_eq!(
+            event(&outcome(&mut system, &mut user, long)),
+            killed(told(told_name))
+        );
+    }
 }
 
 #[test]

@@ -939,7 +939,7 @@ impl<L: Locks> System<L> {
         let launched = self.launched.remove(&id);
         let told_to_parent = launched.is_some() && !self.testing;
         if let Some(launched) = launched {
-            self.report(launched.exit, run.outcome);
+            self.report(launched.exit, &run);
             self.release(launched.channel);
             self.release(Object::Process { id: launched.exit });
             let kept = self.hand_over(id, launched.parent);

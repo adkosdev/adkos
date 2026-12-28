@@ -284,15 +284,7 @@ impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
 #[non_exhaustive]
 pub struct OpenResponse;
 
-impl wire::Wire<'_> for OpenResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(OpenResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for OpenResponse {
@@ -311,15 +303,7 @@ pub const NETWORK: u32 = 1;
 #[non_exhaustive]
 pub struct NetworkRequest;
 
-impl wire::Wire<'_> for NetworkRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(NetworkRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for NetworkRequest {
@@ -413,15 +397,7 @@ impl wire::arbitrary::Arbitrary<'_> for ListenRequest {
 #[non_exhaustive]
 pub struct ListenResponse;
 
-impl wire::Wire<'_> for ListenResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(ListenResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for ListenResponse {
@@ -477,15 +453,7 @@ impl wire::arbitrary::Arbitrary<'_> for BindRequest {
 #[non_exhaustive]
 pub struct BindResponse;
 
-impl wire::Wire<'_> for BindResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(BindResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for BindResponse {
@@ -1002,15 +970,7 @@ impl wire::arbitrary::Arbitrary<'_> for CloseRequest {
 #[non_exhaustive]
 pub struct CloseResponse;
 
-impl wire::Wire<'_> for CloseResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(CloseResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for CloseResponse {
@@ -1179,15 +1139,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for SendToRequest<'a> {
 #[non_exhaustive]
 pub struct SendToResponse;
 
-impl wire::Wire<'_> for SendToResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(SendToResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for SendToResponse {
@@ -1348,15 +1300,7 @@ impl wire::arbitrary::Arbitrary<'_> for ServerRequest {
 #[non_exhaustive]
 pub struct ServerResponse;
 
-impl wire::Wire<'_> for ServerResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(ServerResponse);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for ServerResponse {
@@ -1700,6 +1644,13 @@ mod tests {
                 Request::decode(&wrong, body, handles, LATEST),
                 Err(wire::Error::Header)
             );
+        }
+    }
+
+    #[test]
+    fn only_the_calls_listed_travel_on_the_lane() {
+        for method in (0..=0xff).chain(LANE).chain([wire::CONTROL]) {
+            assert_eq!(on_lane(method), LANE.contains(&method));
         }
     }
 

@@ -46,19 +46,37 @@ Pieces that make this safe and fast:
   notification on a handle owned by that driver.
 - **Supervisor**: a user-space service starts every driver and service, watches
   them (crash, timeout, watchdog heartbeat, memory limit) and restarts them with
-  backoff. A component that keeps failing is disabled and reported instead of
-  looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
+  backoff and fresh handles. The heartbeat is a question of `health`
+  (`idl/health.adl`), which every driver and service offers. The manifest says
+  how often it is asked, how long an answer and the start may take and how
+  many failures in a row end the program, within limits the base sets and the
+  profile may narrow. A component that keeps failing is disabled and reported
+  instead of looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
   service is killed, it turns off its device's bus mastering, drops its DMA
   mappings and restarts it up to three times with the same handles, with no
   timeout, heartbeat or backoff ([boot](boot/drivers.md#pci-and-disks)); `users` is
   never restarted, since a restart would forget the wrong attempts it counts.
 - **State recovery** (planned: roadmap item 15): on restart the supervisor resets the device (PCIe function
   level reset, USB port reset), revokes the old handles and DMA mappings, and
-  starts a clean driver. The class layer re-submits requests that were in flight
-  (block reads and writes are idempotent; network packets may be retransmitted
+  starts a clean driver, which asks the firmware service (`idl/firmware.adl`)
+  for the firmware the reset made the device forget. The class layer
+  re-submits requests that were in flight (block reads and writes are idempotent; network packets may be retransmitted
   by TCP). Long-lived state, such as open files or USB device lists, lives in the
   client or the class layer, not in the driver, so a new driver instance can
   rebuild it.
+- **Generations** (planned: roadmap item 15): whatever can be reset by itself
+  has a generation, a number that only goes up: a device, a part of it given
+  out as a device of its own, and one client's context on a GPU. The base
+  counts those of devices (`idl/device.adl`), and a driver those of the
+  contexts it gives out, which it tells their clients. All of them fail in the
+  same way. When the number goes up, whoever waits for something of the old
+  generation wakes with an error, and its channels, queues, timelines and
+  device memory are revoked, those lent to others too; only a lease on the
+  device lasts. A client then opens them again. Resetting one context leaves
+  the others, and the device's own generation, as they were. Still open, and
+  to be settled before `compute` and the display class are frozen: a program
+  that touches a mapping after it was revoked ends today, and one reset of a
+  GPU must not end every program that draws.
 
 What still cannot be survived: a bug in the kernel itself, which is why it stays
 small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
@@ -185,15 +203,20 @@ on the one below:
    - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
    - `ComputeDevice`: buffers, address spaces, command queues and timelines for GPUs and accelerators.
 
-Every driver also serves `Device` (`idl/device.adl`): what the device is, which
-protocols it speaks at which levels, and a channel to each. A class added
-later, such as `camera`, adds a protocol there without changing the others. Drivers serve a class protocol. File systems, the network stack, the window
+The base serves `Device` (`idl/device.adl`) for every device: what it is, which
+protocols its driver speaks at which levels, a channel to each, and a
+generation that every reset or restart raises. A class added
+later, such as `camera`, adds a protocol there without changing the others.
+To the base alone, a driver also serves the power states of its device
+(`device_power`) and the firmware it keeps (`device_firmware`), and to who may
+diagnose the machine its wear (`device_health`). Drivers serve a class protocol. File systems, the network stack, the window
 system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base before any driver
 serves it, so later drivers fit without redesign (roadmap item 6: `block`,
 `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`
 are defined in `idl/`; `network`, `wireless` and the display class are still
-to come).
+to come). So are the buses that a class driver reaches its device through:
+`usb_device` with its `usb_endpoint`, `i2c`, `spi` and `gpio`.
 
 Every driver is a user-space process in safe Rust with its own resource handles
 (its MMIO ranges, interrupts and DMA buffers only), guarded by the IOMMU, so a

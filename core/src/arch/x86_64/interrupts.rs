@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 
-use adkos_kernel::{logged, say};
+use adkos_kernel::{Cause, Killed, logged, say};
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -51,6 +51,18 @@ const NAMES: [&str; EXCEPTIONS] = [
     "security",
     "reserved",
 ];
+
+/// What a program did to raise the exception `vector`. General protection is
+/// none of them, as it stands both for memory and for instructions.
+const fn cause(vector: u64) -> Cause {
+    match vector {
+        0 | 4 | 16 | 19 => Cause::Arithmetic,
+        6 | 7 => Cause::Instruction,
+        12 | PAGE_FAULT | 17 => Cause::Memory,
+        21 => Cause::ControlFlow,
+        _ => Cause::Other,
+    }
+}
 
 #[repr(C)]
 struct Frame {
@@ -328,7 +340,13 @@ extern "sysv64" fn report(frame: &Frame) -> ! {
         .unwrap_or(&"unknown");
     let address = (frame.vector == PAGE_FAULT).then(super::fault_address);
     if frame.code_segment & 3 == 3 {
-        crate::user::kill(name, frame.error_code, address);
+        crate::user::kill(Killed {
+            cause: cause(frame.vector),
+            fault: name,
+            code: frame.error_code,
+            at: Some(frame.instruction),
+            address,
+        });
     }
     let mut serial = Serial::console();
     logged(write!(

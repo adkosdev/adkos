@@ -1,6 +1,9 @@
-/// What every driver serves next to its class protocols: what the device is,
-/// which protocols it speaks, and a channel to each. A driver built later
-/// adds protocols here without changing the ones already defined.
+/// A device, as the base shows it to whoever may use it: what it is, whether
+/// it works now, and a channel to each protocol its driver serves. The device
+/// manager serves it, not the driver, so it outlives a driver that fails.
+/// Only the base resets a device at its bus, and no method asks for it. A
+/// driver that resets its chip through the chip's own registers hides it from
+/// its clients, or ends.
 ///
 /// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
 /// protocol
@@ -24,7 +27,7 @@ protocol device = 11 @since(0) {
     }
 
     /// The bus the device was found on.
-    enum Bus : u8 { platform = 0, pci = 1, usb = 2, virtio = 3 }
+    enum Bus : u8 { platform = 0, pci = 1, usb = 2, virtio = 3, i2c = 4, spi = 5 }
 
     /// Descriptive text only: nothing grants or matches on it.
     struct Identity {
@@ -41,12 +44,49 @@ protocol device = 11 @since(0) {
         max: u32;
     }
 
-    enum Failure : u32 { not_served = 1, busy = 2, gone = 3 }
+    enum State : u8 {
+        /// Its driver runs, whether or not the device sleeps.
+        working = 0,
+        /// It is being reset or its driver started again.
+        recovering = 1,
+        /// It was unplugged, or its driver failed too often.
+        gone = 2,
+    }
+
+    struct Status {
+        state: State;
+        /// Counts up from 1 at each reset by the base, start of the driver
+        /// and return of the device. What was opened in one generation closes
+        /// with it, and a request then unanswered may have been done or not.
+        generation: u64;
+    }
+
+    enum Failure : u32 {
+        not_served = 1,
+        /// The protocol takes no more clients.
+        busy = 2,
+        gone = 3,
+        /// Asked while `recovering`: `changed` tells when to ask again.
+        recovering = 4,
+    }
 
     @1 identify() -> (identity: Identity);
+    /// Those a client may open. What a driver serves only to the base, such as
+    /// `device_power`, is not among them.
     @2 protocols() -> (served: vec<Served, MAX_PROTOCOLS>);
-    /// A new channel that speaks `protocol`, one of `protocols`.
-    @3 open(protocol: u32) -> (channel: handle<channel>) ! Failure;
-    /// The device was removed, or came back after a driver restart.
-    @4 event present(present: bool);
+    /// A new channel that speaks `protocol`, one of `protocols`, and the
+    /// generation it belongs to.
+    @3 open(protocol: u32) -> (channel: handle<channel>, generation: u64) ! Failure;
+    @5 status() -> (status: Status);
+    /// The status changed. Only the last change is sent to a client that is
+    /// behind, so a generation may be skipped.
+    @6 event changed(status: Status);
+    /// Keeps the device ready to work within `wait` microseconds until the
+    /// channel returned, on which nothing is sent, closes; answered once it
+    /// is. The lease lasts over generations. A channel holds one: another ends
+    /// the one before. It never keeps the machine from sleeping, and counts
+    /// again when the machine wakes. With no lease the device sleeps as deep
+    /// as it can without missing what its open channels wait for, and a
+    /// request wakes it all the same, later.
+    @7 lease(wait: u32) -> (lease: handle<channel>) ! Failure;
 }

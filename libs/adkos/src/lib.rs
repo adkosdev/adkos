@@ -34,6 +34,7 @@ pub use adkos_abi::{
 use adkos_abi::{DmaOptions, map};
 use adkos_bytes::le;
 use adkos_protocols::process::Event as ProcessEvent;
+pub use adkos_protocols::process::{Cause, Fault as Killed};
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
 pub use arch::{Fault, NAME as ARCH, cycles, fault};
@@ -303,10 +304,10 @@ pub struct Child {
     pub channel: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ended<'a> {
     Exited(u64),
-    Killed(&'a str),
+    Killed(Killed<'a>),
 }
 
 impl Child {
@@ -323,7 +324,7 @@ impl Child {
         let (len, _) = receive(self.process, buffer)?;
         match process_event(buffer.get(..len).ok_or(Error::BadAddress)?)? {
             ProcessEvent::Exited(event) => Ok(Ended::Exited(event.code)),
-            ProcessEvent::Killed(event) => Ok(Ended::Killed(event.fault.0)),
+            ProcessEvent::Killed(event) => Ok(Ended::Killed(event.fault)),
             _ => Err(Error::BadAddress),
         }
     }
