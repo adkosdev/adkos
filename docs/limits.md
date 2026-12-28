@@ -216,9 +216,11 @@ counts in [Known debt](debt.md#known-debt).
 | Audio formats in one answer | `libs/protocols/src/audio.rs::MAX_FORMATS` | Not tested yet |
 | Bytes of a compute device's name | `libs/protocols/src/compute.rs::MAX_NAME` | Not tested yet |
 | Queues of a compute device | `libs/protocols/src/compute.rs::MAX_QUEUES` | Not tested yet |
-| Bytes of serial data in one message | `libs/protocols/src/serial.rs::MAX_DATA` | Not tested yet |
-| Bytes of a sensor's name | `libs/protocols/src/sensor.rs::MAX_NAME` | Not tested yet |
-| Sensors in one answer | `libs/protocols/src/sensor.rs::MAX_SENSORS` | Not tested yet |
+| Bytes of serial data in one message | `libs/protocols/src/serial.rs::MAX_DATA` | `libs/protocols/src/tests/classes.rs::the_data_of_a_serial_message_is_bounded` |
+| Bytes of a sensor's name | `libs/protocols/src/sensor.rs::MAX_NAME` | `libs/protocols/src/tests/classes.rs::the_name_of_a_sensor_is_bounded` |
+| Sensors in one answer | `libs/protocols/src/sensor.rs::MAX_SENSORS` | `libs/protocols/src/tests/classes.rs::the_sensors_of_a_device_are_bounded` |
+| Values of one sensor sample | `libs/protocols/src/sensor.rs::MAX_VALUES` | `libs/protocols/src/tests/classes.rs::the_values_of_a_sample_are_bounded` |
+| Sensor samples taken at once | `libs/protocols/src/sensor.rs::MAX_SAMPLES` | `libs/protocols/src/tests/classes.rs::the_samples_taken_at_once_are_bounded` |
 | Bytes of a path | `libs/protocols/src/file.rs::MAX_PATH` | Not tested yet |
 | Bytes of a file name in a message | `libs/protocols/src/file.rs::MAX_NAME` | Not tested yet |
 | Bytes of file data in one message | `libs/protocols/src/file.rs::MAX_DATA` | Not tested yet |

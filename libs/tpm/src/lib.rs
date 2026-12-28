@@ -291,28 +291,41 @@ fn selection_of(hash: Hash, pcrs: &[u32]) -> [u8; 10] {
     bytes
 }
 
-/// What a seal requires of the [`RELEASE`] index: the name of the key that
-/// writes it, and the version and floor it holds.
+/// What a seal requires of the TPM's indexes: the version and floor that the
+/// [`RELEASE`] index holds, and that `bit` of the `revocation` index is
+/// clear. The key named by that index writes both.
 #[derive(Debug, Clone, Copy)]
 pub struct Requirement<'a> {
-    pub writer: &'a [u8],
     pub values: (u64, u64),
+    pub revocation: revocation::Index<'a>,
+    pub bit: u8,
+}
+
+impl Requirement<'_> {
+    /// The bit of the revocation index, as a blob records it.
+    const fn clear(&self) -> revocation::Bit {
+        revocation::Bit {
+            handle: self.revocation.handle,
+            number: self.bit,
+        }
+    }
 }
 
 /// The policy digest of `PolicyPCR` on PCRs 4, 7 and 12 at `measured`, in
 /// that order, PCR 13 at `options` (see [`options_pcr`]), PCR 14 as the
 /// loader extends it with the release `values`, and PCR 15 at its reset
-/// value in the `hash` bank, then [`policy_release`] and
-/// `PolicyAuthValue`.
+/// value in the `hash` bank, then [`policy_release`],
+/// [`revocation::policy_clear`] and `PolicyAuthValue`; `None` when `required`
+/// names a bit no index has.
 #[must_use]
 pub fn policy(
     hash: Hash,
     measured: &[Vec<u8>; 3],
     options: &[u8],
-    release: Requirement<'_>,
-) -> Vec<u8> {
+    required: Requirement<'_>,
+) -> Option<Vec<u8>> {
     let zeros = vec![0; hash.size()];
-    let loaded = release_pcr(hash, release.values);
+    let loaded = release_pcr(hash, required.values);
     let values = hash.digest(&[&measured.concat()[..], options, &loaded, &zeros].concat());
     let pcrs = hash.digest(
         &[
@@ -323,38 +336,43 @@ pub fn policy(
         ]
         .concat(),
     );
-    let nv = release_policy(hash, &pcrs, release.writer, release.values);
-    hash.digest(&[&nv[..], &POLICY_AUTH_VALUE.to_be_bytes()].concat())
+    let index = &required.revocation;
+    let release = release_policy(hash, &pcrs, index.writer, required.values);
+    let clear = index.clear_policy(hash, &release, required.bit)?;
+    Some(hash.digest(&[&clear[..], &POLICY_AUTH_VALUE.to_be_bytes()].concat()))
 }
 
-/// The policy of a seal to the [`RELEASE`] index, and the format its blob
+/// The policy of a seal to the TPM's indexes, and the format its blob
 /// records.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReleasePolicy {
     pub digest: Vec<u8>,
+    clear: revocation::Bit,
     either: Option<[Vec<u8>; 2]>,
 }
 
 impl ReleasePolicy {
-    /// The policy of a seal to `release` with PCR 13 at `options`: [`policy`] with the values the
-    /// index holds, or, while a raise moves the index to `raised`,
-    /// `PolicyOR` of that and [`policy`] with the raised values, so the seal
-    /// opens under either until the index is raised, and then under the
-    /// raised values alone.
+    /// The policy of a seal to `required` with PCR 13 at `options`:
+    /// [`policy`] with the values the release index holds, or, while a raise
+    /// moves it to `raised`, `PolicyOR` of that and [`policy`] with the
+    /// raised values, so the seal opens under either until the index is
+    /// raised, and then under the raised values alone.
     #[must_use]
     pub fn new(
         hash: Hash,
         measured: &[Vec<u8>; 3],
         options: &[u8],
-        release: Requirement<'_>,
+        required: Requirement<'_>,
         raised: Option<(u64, u64)>,
-    ) -> Self {
-        let held = policy(hash, measured, options, release);
+    ) -> Option<Self> {
+        let clear = required.clear();
+        let held = policy(hash, measured, options, required)?;
         let Some(raised) = raised else {
-            return Self {
+            return Some(Self {
                 digest: held,
+                clear,
                 either: None,
-            };
+            });
         };
         let raised = policy(
             hash,
@@ -362,13 +380,14 @@ impl ReleasePolicy {
             options,
             Requirement {
                 values: raised,
-                ..release
+                ..required
             },
-        );
-        Self {
+        )?;
+        Some(Self {
             digest: either_policy(hash, [&held, &raised]),
+            clear,
             either: Some([held, raised]),
-        }
+        })
     }
 
     /// The digest of each branch the seal opens under: one, or two during a
@@ -385,8 +404,10 @@ impl ReleasePolicy {
     #[must_use]
     pub fn format(&self) -> Format<'_> {
         match &self.either {
-            Some([held, raised]) => Format::Either([held.as_slice(), raised.as_slice()]),
-            None => Format::Release,
+            Some([held, raised]) => {
+                Format::Either(self.clear, [held.as_slice(), raised.as_slice()])
+            }
+            None => Format::Release(self.clear),
         }
     }
 }
@@ -1654,8 +1675,8 @@ pub fn session_key(hash: Hash, salt: &[u8], tpm: &[u8], caller: &[u8]) -> Secret
 }
 
 /// The sealed blob: the profile, the sealed object and the name of its
-/// primary, checked on release, then for a seal that requires the release
-/// index a format byte, followed for [`Format::Either`] by its branches.
+/// primary, checked on release, then for a seal a format byte and the bit it
+/// needs clear, followed for [`Format::Either`] by its branches.
 #[must_use]
 pub fn pin(profile: Profile, object: &[u8], name: &[u8], format: Format<'_>) -> Vec<u8> {
     let blob = Command(Vec::new())
@@ -1665,33 +1686,41 @@ pub fn pin(profile: Profile, object: &[u8], name: &[u8], format: Format<'_>) -> 
         .sized(name);
     match format {
         Format::Key => blob.0,
-        Format::Release => blob.u8(RELEASE_FORMAT).0,
-        Format::Either(branches) => blob.u8(EITHER_FORMAT).bytes(&branches.concat()).0,
+        Format::Release(clear) => seal_format(blob, RELEASE_FORMAT, clear).0,
+        Format::Either(clear, branches) => {
+            seal_format(blob, EITHER_FORMAT, clear)
+                .bytes(&branches.concat())
+                .0
+        }
     }
 }
 
-/// The byte that ends the blob of a seal to the release index.
+fn seal_format(blob: Command, format: u8, clear: revocation::Bit) -> Command {
+    blob.u8(format).u32(clear.handle).u8(clear.number)
+}
+
+/// The byte that starts the format of a seal.
 const RELEASE_FORMAT: u8 = 1;
-/// The byte that precedes the branches of a seal made during a raise.
+/// The byte that starts the format of a seal made during a raise.
 const EITHER_FORMAT: u8 = 2;
 
 /// What a blob holds: a Secure Boot key, or a seal and what its policy
 /// holds besides its PCRs. The format is read from the blob, which anyone
-/// who can write the disk can change; a changed format or branch only makes
-/// the TPM's policy fail. Seals made in older formats, without an auth
+/// who can write the disk can change; a changed format, bit or branch only
+/// makes the TPM's policy fail. Seals made in older formats, without an auth
 /// value or the release index, are not read: such a disk is installed
 /// again (see `docs/installer.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format<'a> {
     /// A Secure Boot key, used with its auth value alone.
     Key,
-    /// The auth value and the release index (see [`policy`]).
-    Release,
+    /// The auth value, the release index and the clear bit (see [`policy`]).
+    Release(revocation::Bit),
     /// Sealed during a raise of the release index: [`policy`] with the
     /// values the index held, or with the raised values, joined by
     /// `PolicyOR` (see [`ReleasePolicy`]), and the digests of both, in
     /// that order, which [`policy_or`] names on release.
-    Either([&'a [u8]; 2]),
+    Either(revocation::Bit, [&'a [u8]; 2]),
 }
 
 /// A sealed blob, or a Secure Boot key's, read back: its profile, the object
@@ -1717,12 +1746,9 @@ pub fn unpin(blob: &[u8]) -> Option<Sealed<'_>> {
             *id == hash.id().to_be_bytes() && digest.len() == hash.size()
         })
     })?;
-    let format = match (reader.0, attributes) {
-        ([], SIGNING) => Format::Key,
-        ([RELEASE_FORMAT], SEALED) => Format::Release,
-        ([EITHER_FORMAT, branches @ ..], SEALED) => {
-            Format::Either(either_branches(branches, hash)?)
-        }
+    let format = match attributes {
+        SIGNING => reader.0.is_empty().then_some(Format::Key)?,
+        SEALED => read_seal_format(reader, hash)?,
         _ => return None,
     };
     Some(Sealed {
@@ -1732,6 +1758,20 @@ pub fn unpin(blob: &[u8]) -> Option<Sealed<'_>> {
         pinned,
         format,
     })
+}
+
+/// The format of a seal, which is all that `reader` has left.
+fn read_seal_format(mut reader: Reader<'_>, hash: Hash) -> Option<Format<'_>> {
+    let format = reader.u8()?;
+    let clear = revocation::Bit {
+        handle: reader.u32()?,
+        number: reader.u8()?,
+    };
+    match (format, reader.0) {
+        (RELEASE_FORMAT, []) => Some(Format::Release(clear)),
+        (EITHER_FORMAT, branches) => Some(Format::Either(clear, either_branches(branches, hash)?)),
+        _ => None,
+    }
 }
 
 /// The two `hash` digests that end a [`Format::Either`] blob, and nothing

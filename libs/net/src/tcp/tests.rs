@@ -544,6 +544,84 @@ fn abandoning_one_owner_leaves_the_others_alone() {
     assert!(stack.listen(0, 8));
 }
 
+/// Ends `owner` as `net` does, and returns the peer port, the sequence number
+/// and the flags of each segment sent for it.
+fn end(stack: &mut Stack, owner: u16) -> Vec<(u16, u32, u8)> {
+    let mut out = [0; FRAME];
+    let mut sent = Vec::new();
+    while let Some(len) = stack.abandon(owner, &mut out) {
+        assert!(sent.len() < 32, "it never ends");
+        let segment = parse(&parse_ipv4(&out[ETHERNET..len]).unwrap()).unwrap();
+        sent.push((segment.local, segment.seq, segment.flags));
+    }
+    stack.release(owner);
+    sent
+}
+
+/// What a peer sent to a program that ended before accepting it must not
+/// reach the next program on that port.
+#[test]
+fn connections_nobody_accepted_end_with_their_listener() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    assert!(stack.listen(1, 8) && stack.listen(0, 7));
+    let (reply, _) = send(&mut stack, &segment(8, 100, 0, SYN, &[]));
+    let next = reply.unwrap().0.wrapping_add(1);
+    send(&mut stack, &segment(8, 101, next, ACK | PSH, b"secret"));
+    handshake(&mut stack, 6000);
+
+    assert_eq!(end(&mut stack, 1), [(PEER, next, RST)]);
+
+    stack.lend(0, 2, crate::Limit::new(1, 1));
+    assert!(stack.listen(2, 8));
+    assert_eq!(stack.accept(2, 8), None);
+    assert_eq!(stack.accept(0, 7).map(|taken| taken.2), Some(6000));
+    assert_eq!(stack.tick(0, &mut out), (0, None));
+    assert_eq!(stack.connections.len(), 1);
+}
+
+/// Listeners that come and go while peers connect leave nothing behind, half
+/// open or established.
+#[test]
+fn listeners_that_end_leave_no_connection_behind() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    for owner in 100..300 {
+        stack.lend(0, owner, crate::Limit::new(0, 1));
+        assert!(stack.listen(owner, 7));
+        handshake(&mut stack, 6000);
+        let (len, _) = stack.receive(&from(6001, 100, 0, SYN), &mut out);
+        let start = parse(&parse_ipv4(&out[ETHERNET..len]).unwrap())
+            .unwrap()
+            .seq;
+        let sent = end(&mut stack, owner);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1], (6001, start.wrapping_add(1), RST));
+    }
+    assert_eq!(stack.tick(0, &mut out), (0, None));
+    assert_eq!(stack.connections.len(), 0);
+}
+
+/// Only connections nobody accepted are reset: those a program opened, or
+/// closed and still ends in order, stay as they are.
+#[test]
+fn a_listener_that_ends_resets_no_connection_with_an_owner() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (dialled, _, _) = connect(&mut stack, &mut out);
+    stack.lend(0, 3, crate::Limit::new(0, 1));
+    assert!(stack.listen(3, 9));
+    assert_eq!(end(&mut stack, 3), []);
+    assert_eq!(stack.writable(1, dialled), Ok(0));
+
+    assert!(stack.listen(1, 7));
+    handshake(&mut stack, 6000);
+    handshake(&mut stack, 6001);
+    assert!(stack.accept(1, 7).is_some());
+    let flags: Vec<u8> = end(&mut stack, 1).iter().map(|sent| sent.2).collect();
+    assert_eq!(flags, [RST, ACK | FIN, RST]);
+}
+
 #[test]
 fn connect_refuses_bad_targets_and_owners_over_quota() {
     let mut stack = bound();

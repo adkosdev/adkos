@@ -1,14 +1,73 @@
-/// A clock that keeps wall time: RTCs, paravirtual and network clocks.
+/// A clock that keeps the time of day: the one of the machine that runs on a
+/// battery, one a virtual machine is given, or one of a network card. It is
+/// for the time service of the base, which follows the best it has and tells
+/// programs the time without asking any of them.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol clock = 14 @since(0) {
-    enum Failure : u32 { read_only = 1, denied = 2, gone = 3 }
+    /// What the clock counts, as far as the driver knows.
+    enum Scale : u8 {
+        /// Nanoseconds since 1970-01-01 without leap seconds, as Unix time.
+        utc = 0,
+        /// As `utc`, but with leap seconds counted.
+        tai = 1,
+        /// As `utc`, but maybe in local time: clocks that keep a date without
+        /// its zone.
+        unzoned = 2,
+        /// From a moment of its own.
+        arbitrary = 3,
+    }
 
-    /// Nanoseconds since 1970-01-01 UTC, and whether the clock was set from a
-    /// trusted source since it started.
-    @1 now() -> (nanoseconds: u64, synchronized: bool) ! Failure;
-    @2 set(nanoseconds: u64) -> () ! Failure;
-    /// The clock jumped, by being set or by a source it follows.
-    @3 event changed(nanoseconds: u64);
+    struct Abilities {
+        scale: Scale;
+        /// The step it counts in, in nanoseconds.
+        resolution: u64;
+        settable: bool;
+        /// The largest `rate` of `adjust`, or 0.
+        adjusts: u32;
+        /// Whether `wake` wakes a machine that sleeps, and turns on one that
+        /// is off.
+        wakes: bool;
+        turns_on: bool;
+    }
+
+    struct Reading {
+        /// In the scale of the clock.
+        nanoseconds: u64;
+        /// When it was read, in nanoseconds of the monotonic clock.
+        at: u64;
+        /// How far apart the two may be, for the time the reading took and
+        /// the resolution of the clock. A driver may wait for the next step
+        /// to make it smaller. Whether the clock is right, it does not say.
+        within: u64;
+    }
+
+    enum Failure : u32 {
+        unsupported = 1,
+        /// A client that only reads, or a value out of range.
+        refused = 2,
+        failed = 3,
+        /// The clock lost its power, and holds no time until it is set.
+        unset = 4,
+    }
+
+    @4 abilities() -> (abilities: Abilities);
+    @5 read() -> (reading: Reading) ! Failure;
+    /// Sets the clock to `nanoseconds` as of the moment `at`, no further off
+    /// than its resolution.
+    @6 set(nanoseconds: u64, at: u64) -> () ! Failure;
+    /// Has the clock run faster, or slower if negative, by so many parts in
+    /// 10^12, from its own rate and not from the last change.
+    @7 adjust(rate: i32) -> () ! Failure;
+    /// The clock jumped, other than by a `set` or an `adjust` of this client:
+    /// another set it, or the machine was virtual and stood still. It is sent
+    /// once until the next `read`.
+    @8 event changed();
+    /// Wakes the machine at a time of the clock, or turns it on; absent, no
+    /// longer. The clock has one such time: this replaces it, and it stays
+    /// when the client goes. A time already past rings at once.
+    @9 wake(nanoseconds: u64?) -> () ! Failure;
+    /// The time of `wake` came, which is told so that it is not taken for a
+    /// later one. If nobody was there, it is told to the next client.
+    @10 event rang(nanoseconds: u64);
 }

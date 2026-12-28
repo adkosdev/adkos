@@ -1,26 +1,86 @@
-/// A serial port: UARTs, USB serial adapters and virtio consoles.
+/// A serial port: UARTs, USB serial adapters and virtio consoles. One client
+/// has it at a time. When it opens the port, nothing is left of what came
+/// for another, and both lines that go out are low until `configure` or
+/// `lines`. When it closes it, what was not sent is dropped and they are low
+/// again.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// `configure`, `drain` and `send_break` may wait long for the other side.
+/// The driver answers every other method meanwhile, and `discard` ends them.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol serial = 13 @since(0) {
     const MAX_DATA = 2048;
 
-    enum Parity : u8 { none = 0, odd = 1, even = 2 }
+    enum Parity : u8 { none = 0, odd = 1, even = 2, mark = 3, space = 4 }
+
+    enum Stop : u8 { one = 0, one_and_half = 1, two = 2 }
+
+    /// How each side tells the other to wait.
+    enum Flow : u8 {
+        none = 0,
+        /// The RTS and CTS lines, which the driver then moves itself.
+        lines = 1,
+    }
 
     struct Settings {
+        /// The rate asked for. A port takes it if it can come within 2 %.
         baud: u32;
         data_bits: u8;
         parity: Parity;
-        stop_bits: u8;
+        stop: Stop;
+        flow: Flow;
     }
 
-    enum Failure : u32 { unsupported = 1, gone = 2 }
+    /// The control lines. The first two go out, the others come in.
+    bits Lines : u8 {
+        ready_to_receive = 0x1,
+        terminal_ready = 0x2,
+        clear_to_send = 0x4,
+        set_ready = 0x8,
+        carrier = 0x10,
+        ring = 0x20,
+    }
 
-    @1 configure(settings: Settings) -> () ! Failure;
-    /// Writes what fits; returns how many bytes were taken.
+    /// What went wrong with what was received since the last `read`.
+    bits Errors : u8 {
+        /// Bytes were lost, because nobody read them in time.
+        overrun = 0x1,
+        parity = 0x2,
+        framing = 0x4,
+        /// The other side held the line low: not an error of either.
+        held_low = 0x8,
+    }
+
+    enum Failure : u32 { unsupported = 1, gone = 2, discarded = 3 }
+
+    /// Takes effect once what was written before is sent. With `lines`, the
+    /// driver raises RTS when it has room. A port without a wire, such as a
+    /// virtio console, takes any settings.
+    @5 configure(settings: Settings) -> () ! Failure;
+    /// Takes what fits, in order, and returns how many bytes that was. If not
+    /// all, `writable` tells when to go on.
     @2 write(data: bytes<MAX_DATA>) -> (written: u32) ! Failure;
-    /// Up to `max` bytes already received, possibly none.
-    @3 read(max: u32) -> (data: bytes<MAX_DATA>) ! Failure;
-    /// Data arrived since the last read.
+    @6 event writable();
+    /// Up to `max` bytes already received, possibly none. It ends early after
+    /// a byte with an error, at a break or where bytes were lost, so `errors`
+    /// is about the end of `data`.
+    @7 read(max: u32) -> (data: bytes<MAX_DATA>, errors: Errors) ! Failure;
+    /// There is something to read. It is sent once until the next `read`, and
+    /// again if that one left something.
     @4 event readable();
+    /// Answered once all that was written has left the port.
+    @8 drain() -> () ! Failure;
+    /// Sets the lines that go out, of those that `flow` does not move, or
+    /// leaves them if absent, and returns all of them as they are.
+    @9 lines(out: Lines?) -> (lines: Lines) ! Failure;
+    /// Lines that come in changed: how they are, and which ones changed since
+    /// this was last sent, maybe there and back. A client that is behind gets
+    /// one with all the changes.
+    @10 event changed(lines: Lines, which: Lines);
+    /// Holds the line low for `milliseconds`, at most 1000, after what was
+    /// written before.
+    @11 send_break(milliseconds: u16) -> () ! Failure;
+    /// Drops what was written and not sent yet, and ends what waited for it,
+    /// with `discarded`.
+    @12 discard() -> () ! Failure;
 }
