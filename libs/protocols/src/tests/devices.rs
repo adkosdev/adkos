@@ -1,7 +1,8 @@
-//! The limits of what a driver serves about its device.
+//! The limits of what a driver serves about its device and itself, and of
+//! what it asks the base for.
 
-use super::limits::{Field, check, decode_as};
-use crate::{device_firmware, device_health, device_power};
+use super::limits::{Decode, Field, check, decode_as};
+use crate::{device_firmware, device_health, device_power, firmware, health};
 
 #[test]
 fn the_states_of_a_device_are_bounded() {
@@ -77,4 +78,37 @@ fn the_parts_of_a_devices_firmware_are_bounded() {
             after: 0,
         },
     );
+}
+
+#[test]
+fn the_name_of_an_image_to_load_is_bounded() {
+    check(
+        |body| decode_as::<firmware::LoadRequest<'_>>(body),
+        firmware::MAX_NAME,
+        64,
+        Field {
+            before: 0,
+            item: 1,
+            after: 0,
+        },
+    );
+}
+
+#[test]
+fn what_a_program_says_of_its_health_is_bounded() {
+    for decode in [
+        (|body| decode_as::<health::CheckResponse<'_>>(body)) as Decode,
+        |body| decode_as::<health::ChangedEvent<'_>>(body),
+    ] {
+        check(
+            decode,
+            health::MAX_DETAIL,
+            120,
+            Field {
+                before: 1,
+                item: 1,
+                after: 0,
+            },
+        );
+    }
 }

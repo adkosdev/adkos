@@ -13,8 +13,7 @@
 //! ends, it is answered only once the device can no longer reach its memory.
 //! Closing the endpoint ends its transfers and gives back what was lent.
 //!
-//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-//! protocol
+//! Attack: `fuzz protocols`, `fuzz protocol_bytes`
 
 #![allow(deprecated, reason = "the generated code serves deprecated items too")]
 

@@ -12,8 +12,7 @@
 /// ends, it is answered only once the device can no longer reach its memory.
 /// Closing the endpoint ends its transfers and gives back what was lent.
 ///
-/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
-/// protocol
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
 protocol usb_endpoint = 19 @since(0) {
     /// The most bytes in a message: three packets of 1024 bytes, all an
     /// interrupt endpoint moves in one interval at high speed.
