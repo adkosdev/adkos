@@ -215,12 +215,16 @@ impl wire::arbitrary::Arbitrary<'_> for StatesResponse {
 }
 
 /// Puts the device in a state, by its place in `states`, once the device
-/// is done with the requests it works on. One that waits for something
-/// outside, such as a key, or that came while the device slept, does not
-/// delay it: the driver keeps it until the device works again. With
-/// `signal`, the device signals its events, and one that comes before the
-/// state is entered fails the call with `awake`, so none is lost in
-/// between; without it, it signals none.
+/// is done with the requests it worked on when the call came. One that
+/// comes later, or that waits for something outside, such as a key, does
+/// not delay it: the driver keeps it until the device works again. Before
+/// a state that does not keep, the driver makes safe what it answered as
+/// done and the device would lose, such as the write cache of a disk.
+///
+/// With `signal`, the device signals its events while it sleeps, and one
+/// that comes before the state is entered fails the call with `awake`, so
+/// none is lost in between; without it, it signals none. In the first
+/// state, `signal` means nothing: a device that works tells its events.
 ///
 /// Fails with [`Failure`].
 pub const ENTER: u32 = 2;
@@ -290,7 +294,8 @@ impl wire::arbitrary::Arbitrary<'_> for EnterResponse {
 
 /// A request or an event needs the device to work. The base answers with
 /// `enter(0, false)`, also when this comes while another `enter` is
-/// unanswered, unless the machine is going to sleep.
+/// unanswered; if the machine is going to sleep, once it wakes or stays
+/// awake after all.
 pub const WANTED: u32 = 3;
 
 /// The event of [`WANTED`].

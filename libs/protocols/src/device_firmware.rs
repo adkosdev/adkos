@@ -33,9 +33,10 @@ pub struct Moments(pub u8);
 impl Moments {
     /// At once, with the device working.
     pub const NOW: Self = Self(1);
-    /// At the next reset of the device, which the base does.
+    /// At the next reset of the device, or when it next loses power, also
+    /// to sleep.
     pub const RESET: Self = Self(2);
-    /// When the machine next starts.
+    /// When the machine next starts, or as with `reset`.
     pub const RESTART: Self = Self(4);
     /// Every bit the protocol defines.
     pub const ALL: Self = Self(7);
@@ -179,7 +180,8 @@ pub enum Failure {
     /// `activate` of what this channel did not prepare.
     #[default]
     Refused,
-    /// Another image is being written.
+    /// Another image is being written, or one activated for this part has
+    /// not run yet.
     Busy,
     /// The device does not take the image.
     Rejected,
@@ -293,9 +295,9 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for PartsResponse<'a> {
 
 /// Starts to write an image for a part, by its place in `parts`, which
 /// replaces one prepared before; `prepared` tells the end. It changes
-/// nothing that runs, where `beside` says so. Until then the base does not
-/// reset the device, put it to sleep or turn the machine off, unless the
-/// driver ends or stops answering.
+/// nothing that runs, where `beside` says so. Until `prepared`, the base
+/// does not reset the device, put it to sleep or turn the machine off,
+/// unless the driver ends or stops answering.
 ///
 /// Fails with [`Failure`].
 pub const PREPARE: u32 = 2;
@@ -428,7 +430,8 @@ impl wire::arbitrary::Arbitrary<'_> for PreparedEvent {
 
 /// Has the image run from `moment` on, one of the part's: only the image
 /// whose `prepare` ended well on this channel, as another, left by an
-/// earlier driver or system, was not checked.
+/// earlier driver or system, was not checked. Until the answer, the base
+/// holds back as in `prepare`.
 ///
 /// Fails with [`Failure`].
 pub const ACTIVATE: u32 = 4;
