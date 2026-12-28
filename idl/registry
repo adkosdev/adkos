@@ -29,6 +29,7 @@
 10 lane
 31 network
 32 network_queue
+43 output_aid
 15 power_source
 7 process
 3 screen
@@ -37,6 +38,7 @@
 13 serial
 6 socket
 22 spi
+42 usb_c
 20 usb_device
 19 usb_endpoint
 38 video

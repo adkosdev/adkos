@@ -37,6 +37,7 @@ pub mod install;
 pub mod lane;
 pub mod network;
 pub mod network_queue;
+pub mod output_aid;
 pub mod power_source;
 pub mod process;
 #[cfg(test)]
@@ -47,6 +48,7 @@ pub mod sensor;
 pub mod serial;
 pub mod socket;
 pub mod spi;
+pub mod usb_c;
 pub mod usb_device;
 pub mod usb_endpoint;
 pub mod video;
@@ -89,6 +91,7 @@ macro_rules! every_protocol {
                 lane,
                 network,
                 network_queue,
+                output_aid,
                 power_source,
                 screen,
                 sealed,
@@ -96,6 +99,7 @@ macro_rules! every_protocol {
                 serial,
                 socket,
                 spi,
+                usb_c,
                 usb_device,
                 usb_endpoint,
                 video,
@@ -122,10 +126,12 @@ macro_rules! every_protocol {
                 input,
                 input_device,
                 network,
+                output_aid,
                 power_source,
                 process,
                 sensor,
                 serial,
+                usb_c,
                 video,
                 video_session,
                 video_stream,
@@ -156,12 +162,14 @@ macro_rules! every_protocol {
                 install,
                 network,
                 network_queue,
+                output_aid,
                 power_source,
                 sealed,
                 sensor,
                 serial,
                 socket,
                 spi,
+                usb_c,
                 usb_device,
                 usb_endpoint,
                 video,

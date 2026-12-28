@@ -49,11 +49,14 @@ pub enum Class {
     Camera,
     /// Encodes or decodes pictures.
     Video,
-    /// A USB-C port: roles, power and what its lanes carry.
+    /// USB-C ports: roles, power and what their lanes carry.
     UsbC,
     /// Compares a finger or a face inside the sensor.
     Biometric,
     Midi,
+    /// The machine as a USB device of another.
+    UsbFunction,
+    Bluetooth,
 }
 
 impl Class {
@@ -78,6 +81,8 @@ impl Class {
             Self::UsbC => 14,
             Self::Biometric => 15,
             Self::Midi => 16,
+            Self::UsbFunction => 17,
+            Self::Bluetooth => 18,
         }
     }
 
@@ -102,6 +107,8 @@ impl Class {
             14 => Some(Self::UsbC),
             15 => Some(Self::Biometric),
             16 => Some(Self::Midi),
+            17 => Some(Self::UsbFunction),
+            18 => Some(Self::Bluetooth),
             _ => None,
         }
     }
@@ -897,6 +904,8 @@ mod tests {
             round_trip!(Class::UsbC, level);
             round_trip!(Class::Biometric, level);
             round_trip!(Class::Midi, level);
+            round_trip!(Class::UsbFunction, level);
+            round_trip!(Class::Bluetooth, level);
             round_trip!(Bus::Platform, level);
             round_trip!(Bus::Pci, level);
             round_trip!(Bus::Usb, level);
@@ -929,9 +938,9 @@ mod tests {
 
     #[test]
     fn what_a_level_lacks_is_refused_there() {
-        assert_eq!(Class::from_value(17), None);
+        assert_eq!(Class::from_value(19), None);
         assert_eq!(
-            wire::decode::<Class>(&17_u32.to_le_bytes(), &[], LATEST),
+            wire::decode::<Class>(&19_u32.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
         assert_eq!(Bus::from_value(6), None);
