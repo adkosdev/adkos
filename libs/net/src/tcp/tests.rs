@@ -550,6 +550,7 @@ fn end(stack: &mut Stack, owner: u16) -> Vec<(u16, u32, u8)> {
     let mut out = [0; FRAME];
     let mut sent = Vec::new();
     while let Some(len) = stack.abandon(owner, &mut out) {
+        assert!(sent.len() < 32, "it never ends");
         let segment = parse(&parse_ipv4(&out[ETHERNET..len]).unwrap()).unwrap();
         sent.push((segment.local, segment.seq, segment.flags));
     }
