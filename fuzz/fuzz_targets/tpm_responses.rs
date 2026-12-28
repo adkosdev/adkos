@@ -110,7 +110,7 @@ fn check_plain_answers(data: &[u8]) {
     let _ = adkos_tpm::counter_is_genuine(data);
     let _ = adkos_tpm::counter_is_new(data);
     let _ = adkos_tpm::plain_release(data);
-    let _ = REVOCATION.is_held(data);
+    let _ = revocation::is_taken(data);
     let _ = adkos_tpm::unpin(data);
     let _ = adkos_tpm::load(0x8100_0001, data);
     let _ = adkos_tpm::recorded_manager(data);

@@ -539,7 +539,7 @@ fn the_tpm_profile_is_kept_as_the_document_says() {
         aes: 256,
         pcrs: 0x3010,
         revocation_index: 0x0180_ad02,
-        revocation_generation: 5,
+        revocation_number: 5,
         revoked: 6,
         primary: vec![7; 34],
     };
@@ -579,7 +579,7 @@ fn a_revoked_bit_is_never_given_again() {
             aes: 128,
             pcrs: 0,
             revocation_index: 0,
-            revocation_generation: 1,
+            revocation_number: 1,
             revoked,
             primary: vec![1],
         };
@@ -640,9 +640,9 @@ fn each_key_of_the_file_system_is_of_its_label_suite_and_volume() {
 }
 
 #[test]
-fn each_volume_and_generation_has_a_revocation_index_of_its_own() {
-    let reference = |volume, generation| {
-        Header::new(Suite::AesXts, [volume; 32], 4096).revocation_reference(generation)
+fn each_volume_and_number_has_a_revocation_index_of_its_own() {
+    let reference = |volume, number| {
+        Header::new(Suite::AesXts, [volume; 32], 4096).revocation_reference(number)
     };
     let made_apart = [
         0x75, 0x91, 0xbe, 0xa8, 0xa5, 0x28, 0xc8, 0x52, 0x38, 0x1f, 0xeb, 0xab, 0x68, 0x03, 0x46,

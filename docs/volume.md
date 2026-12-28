@@ -127,7 +127,8 @@ which replaced `adkos-crypt4` and `adkos-slots-1`.
   writes no header and lends the machine secret to no account, except in
   memory to read [an older disk](#an-older-disk). The only exceptions are the
   first setup and [a new TPM](#sealing-to-the-tpm), which must define the boot
-  counter first.
+  counter first, and sealing the disk again, which defines a new
+  [revocation index](#revoking-a-slot) beside the one in use.
 - **Bounds.** A reader refuses a header whose copy length, file system start,
   block size or length differ from the values above or do not fit the
   partition, before it uses them. What it reads before the MAC checks is used
@@ -295,7 +296,7 @@ is refused.
 Record 12 holds, for every sealed object of the header: the hash of the PCR
 bank (`u16`, a TPM algorithm id), the AES key bits of the storage primary
 (`u16`), the PCRs of the policy as a bit set (`u32`), the revocation index's
-handle (`u32`) and generation (`u32`), the bits that must be set in it
+handle (`u32`) and number (`u32`), the bits that must be set in it
 (`u64`), and the primary's name (its length as a `u16`, then the name). A
 later policy, such as one with PCRs 0 and 2, changes the set, not the format.
 
@@ -333,7 +334,7 @@ when its primary is not the one record 12 names; then:
 - Record 11 is dropped, as it holds the other TPM's value.
 - Records 7 and 9 are made again for a new Secure Boot key. For it the release
   index is defined with the values the loader accepted and the revocation
-  index at a generation above the header's, and the machine's
+  index with a new number, and the machine's
   [enrolment](secure-boot.md#enrolment) is done again.
 
 **The release this volume has seen.** Record 13 holds the key list version and
@@ -369,23 +370,36 @@ slots of a header have the same bit; a header where they do is refused.
   added to the bits of record 12, flushes, and then sets the bit in the TPM.
   Every open sets the bits of record 12 that the TPM does not have yet, once
   the volume is accepted, so a power loss between the two is made good.
+  *Not built yet:* no slot is removed or replaced on its own so far.
 - The index is written only through `PolicySecret` with the machine's Secure
   Boot key, as the release index is ([TPM hardening](tpm.md)). `users` writes
   it once when it defines it, with no bit set, since `PolicyNV` fails on an
   index never written. Each proof of that key holds for one write alone and
   lapses as those of the release index do.
 - The policy's `policyRef` is HKDF-SHA512 of the volume id, no salt, with info
-  `adkos-crypt5 revocation ‖ generation (u32)`, cut to 32 bytes, which every
-  TPM takes, so each generation's index has a name of its own. An index that
-  `users` defines always takes a generation above the header's, also when it
-  finds the index missing or never written, as one that someone deleted and
-  defined again is, so it never comes back with its bits clear.
-- An index holds 64 bits. When they run out, `users` defines the next
-  generation at the other of two handles, `0x0180ad02` and `0x0180ad03`,
-  seals every remaining slot to it with bits from 0, and deletes the old one
-  once that header is flushed; every object sealed to the old index then
+  `adkos-crypt5 revocation ‖ number (u32)`, cut to 32 bytes, which every TPM
+  takes. `users` draws the number at random, from 1, each time it defines an
+  index, also when it finds one missing or never written, as one that someone
+  deleted and defined again is. So the name of an index that was deleted does
+  not come back (one chance in 2^32 for each index defined), also when the disk
+  is sealed again from an older copy of the header.
+- Sealing the disk again with the recovery code, which drops every TPM slot,
+  sets no bits: `users` defines a new index at the other of two handles,
+  `0x0180ad02` and `0x0180ad03`, seals the new slot to it, and deletes the old
+  index once that header is flushed; every object sealed to the old index then
   opens no more. An index at the two handles that the header does not name is
-  removed once the volume is accepted.
+  removed once the volume is accepted, so a power loss between the two is made
+  good. An index holds 64 bits; when they run out, the remaining slots go to a
+  new index in the same way, with bits from 0.
+- When the other handle is taken and the header's own is free, the new index
+  goes to the header's own: that header is an older copy, or its index was
+  deleted, and the index at the other handle may be the one the current header
+  needs. `files` refuses the older copy, and the current one still has its
+  index once it is back (see [Known debt](debt.md#known-debt) for what an older
+  copy still costs).
+- A TPM slot whose index is missing, never written, another one or not named by
+  the header (number 0, as in disks made before the index was used) is locked,
+  and the recovery code seals the disk again.
 - That key's auth value comes from the volume key, so whoever holds the volume
   key (the recovery code, a compromised `files`) can bring back an index with
   its bits clear. If a former user may have known the recovery code, the
@@ -407,8 +421,8 @@ slots of a header have the same bit; a header where they do is refused.
   with its new recovery slot shown to the person first and every slot sealed
   to the names the new indexes will have, is flushed before the old release
   index is deleted, since both take the same handle. The release index is then
-  defined with the values it held and the revocation index at a new
-  generation, and the machine's [enrolment](secure-boot.md#enrolment) is done
+  defined with the values it held and the revocation index with a new
+  number, and the machine's [enrolment](secure-boot.md#enrolment) is done
   again, which needs the person at the firmware's setup. A power loss in
   between, and the first boot after that enrolment, need the new recovery code
   once.

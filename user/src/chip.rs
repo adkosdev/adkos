@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use adkos_crypto::Secret;
 use adkos_gpt::installed::Mode;
+use adkos_tpm::revocation::Index;
 use adkos_tpm::{Hash, MODULUS, Profile, Requirement};
 use adkos_vault::header::{SECRET, Secret32};
 
@@ -101,14 +102,14 @@ pub trait Chip: Measured {
     fn cap(&mut self, sealed: &[u8], auth: &[u8]) -> Result<(), Failure>;
     /// What this boot measured, when it may seal.
     fn sealable(&mut self) -> Result<Sealable, Failure>;
-    /// Seals `secret` with the auth value `auth` to `boot` and `release`, or
+    /// Seals `secret` with the auth value `auth` to `boot` and `required`, or
     /// also to the values a raise moves the index to, under the `proved`
     /// primary.
     fn seal(
         &mut self,
         secret: (&MachineSecret, &[u8]),
         boot: &Sealable,
-        release: Requirement<'_>,
+        required: Requirement<'_>,
         raised: Option<(u64, u64)>,
         proved: &Pinned,
     ) -> Result<SealedBlob, Failure>;
@@ -147,6 +148,19 @@ pub trait Chip: Measured {
         auth: &[u8],
         values: (u64, u64),
     ) -> Result<(), Failure>;
+    /// Defines the revocation `index` again, written only with the writer
+    /// `key` used with `auth`, with every bit clear.
+    fn define_revocation(
+        &mut self,
+        key: &WriterKey,
+        auth: &[u8],
+        index: &Index<'_>,
+    ) -> Result<(), Failure>;
+    /// Whether an index is at `handle`.
+    fn revocation_is_taken(&mut self, handle: u32) -> Result<bool, Failure>;
+    /// Deletes the revocation index at `handle`, if there is one: what was
+    /// sealed to it opens no more.
+    fn remove_revocation(&mut self, handle: u32) -> Result<(), Failure>;
     /// Defines the boot counter if it is missing; whether it holds no value
     /// yet, which moving it on gives it. Another index in its place is
     /// refused.
