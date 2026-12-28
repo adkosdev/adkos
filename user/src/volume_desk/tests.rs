@@ -5,7 +5,7 @@ use alloc::vec;
 
 use adkos_tpm::revocation::HANDLES;
 use adkos_vault::attempts;
-use adkos_vault::header::MAX_HEADER;
+use adkos_vault::header::{Kind, MAX_HEADER, Slot};
 use adkos_wire::Text;
 
 use super::release::NEWER_SEEN;
@@ -453,14 +453,31 @@ fn a_lockout_auth_is_set_only_once_the_disk_keeps_it() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Argon2id takes too long")]
-fn a_volume_out_of_step_with_the_boot_counter_is_not_opened() {
-    let (world, _) = ready();
+fn a_volume_out_of_step_with_the_boot_counter_opens_only_with_the_recovery_code() {
+    let (world, recovery) = ready();
     let before = world.disk.epoch.get();
     assert_eq!(opens(&world, PASSWORD), Ok(()));
-    world.disk.epoch.set(before);
-    let mut desk = world.boot();
-    assert_eq!(start(&mut desk, PASSWORD), Err(NO_STORAGE));
-    assert_eq!(state(&mut desk), State::Failed);
+    let stored = world.disk.stored.get();
+    for epoch in [before, before + 9] {
+        world.disk.epoch.set(epoch);
+        let mut desk = world.boot();
+        assert_eq!(start(&mut desk, PASSWORD), Err("out of step"));
+        for wrong in [PASSWORD, WRONG_PASSWORD] {
+            assert_eq!(start(&mut desk, wrong), Err(WRONG));
+            assert_eq!(state(&mut desk), State::OutOfStep);
+        }
+        assert_eq!(reseal(&mut desk, &recovery, PASSWORD), Err("bad request"));
+        assert_eq!(unlock(&mut desk), Err("starting"));
+        assert!(!world.disk.serving.get());
+        assert_eq!(world.disk.epoch.get(), epoch);
+
+        assert_eq!(start(&mut desk, &recovery), Ok(()));
+        assert_eq!(state(&mut desk), State::Open);
+        assert_eq!(unlock(&mut desk), Ok(()));
+        assert_eq!(world.disk.epoch.get(), world.chip.borrow().counter.unwrap());
+        assert_eq!(opens(&world, PASSWORD), Ok(()));
+    }
+    assert_eq!(world.disk.stored.get(), stored);
 
     for call in ["epoch", "advance"] {
         let (world, _) = ready();
@@ -471,6 +488,111 @@ fn a_volume_out_of_step_with_the_boot_counter_is_not_opened() {
         assert_eq!(world.disk.refused.get(), 1);
         assert!(!world.disk.serving.get());
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn files_may_ask_to_adopt_the_counter_only_once() {
+    let (world, recovery) = ready();
+    world.disk.epoch.set(0);
+    world.disk.insists.set(true);
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("out of step"));
+    assert_eq!(start(&mut desk, &recovery), Err("out of step"));
+    assert_eq!(state(&mut desk), State::Failed);
+    assert_eq!(world.disk.refused.get(), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_volume_out_of_step_that_was_sealed_again_waits_for_the_code_too() {
+    let stale = || {
+        let (world, recovery) = ready();
+        world.disk.epoch.set(0);
+        world.chip.borrow_mut().index.as_mut().unwrap().1 = (4, 5);
+        (world, recovery)
+    };
+    let (world, recovery) = stale();
+    let stored = world.disk.stored.get();
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
+    let refused = reseal(&mut desk, &recovery, OTHER_PASSWORD);
+    assert_eq!(refused, Err("out of step"));
+    assert_eq!(world.disk.stored.get(), stored);
+    assert_eq!(start(&mut desk, OTHER_PASSWORD), Err(WRONG));
+    assert_eq!(start(&mut desk, &recovery), Ok(()));
+    assert_eq!(state(&mut desk), State::Open);
+    assert_ne!(world.disk.stored.get(), stored);
+    assert_eq!(world.disk.epoch.get(), world.chip.borrow().counter.unwrap());
+    assert_eq!(start(&mut world.boot(), OTHER_PASSWORD), Ok(()));
+
+    let (world, recovery) = stale();
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("reseal"));
+    assert_eq!(reseal(&mut desk, &recovery, ""), Err("out of step"));
+    assert_eq!(start(&mut desk, &recovery), Err("bad request"));
+    assert_eq!(reseal(&mut desk, &recovery, PASSWORD), Err("bad request"));
+    assert_eq!(reseal(&mut desk, WRONG_PASSWORD, ""), Err(WRONG));
+    let secret = reseal(&mut desk, &recovery, "").unwrap();
+    assert_eq!(state(&mut desk), State::Open);
+    assert_eq!(start(&mut world.boot(), &secret), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_forged_header_does_not_choose_the_code_that_adopts_the_counter() {
+    let (world, recovery) = ready();
+    let code = [8; CODE];
+    let forged_code = String::from_utf8(code_text(&code).expose().to_vec()).unwrap();
+    let mut forged = world.disk.header();
+    let ids: Vec<_> = forged.slots(Kind::Recovery).iter().map(Slot::id).collect();
+    for id in ids {
+        forged.remove_slot(id);
+    }
+    let random = [6; SLOT_RANDOM];
+    let factor = Factor::random(&code, random.first_chunk().unwrap());
+    let key = [9; KEY];
+    forged
+        .wrap_slot(&NewSlot::Recovery, &factor, &key, &random)
+        .unwrap();
+    world.disk.put(&forged, &key);
+    world.disk.epoch.set(0);
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("out of step"));
+    assert_eq!(start(&mut desk, &forged_code), Err(WRONG));
+    assert!(!world.disk.serving.get());
+    assert_eq!(start(&mut desk, &recovery), Ok(()));
+    assert_eq!(unlock(&mut desk), Ok(()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn a_volume_out_of_step_goes_on_with_what_the_open_left_to_do() {
+    for worn in [false, true] {
+        let (world, recovery) = ready();
+        world.kernel.enforced.set(Some((3, 6)));
+        world.disk.epoch.set(0);
+        world.disk.worn.set(worn);
+        let mut desk = world.boot();
+        assert_eq!(start(&mut desk, PASSWORD), Err("out of step"));
+        let held = |world: &World| world.chip.borrow().index.as_ref().unwrap().1;
+        assert_eq!(held(&world), (3, 5));
+        assert_eq!(start(&mut desk, &recovery), Ok(()));
+        assert_eq!(held(&world), if worn { (3, 5) } else { (3, 6) });
+        assert_eq!(unlock(&mut desk).is_ok(), !worn);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Argon2id takes too long")]
+fn files_that_ends_while_the_code_is_awaited_leaves_the_disk_closed() {
+    let (world, recovery) = ready();
+    world.disk.epoch.set(0);
+    let mut desk = world.boot();
+    assert_eq!(start(&mut desk, PASSWORD), Err("out of step"));
+    world.disk.gone.set(true);
+    assert_eq!(start(&mut desk, &recovery), Err(NO_STORAGE));
+    assert_eq!(state(&mut desk), State::Failed);
 }
 
 #[test]

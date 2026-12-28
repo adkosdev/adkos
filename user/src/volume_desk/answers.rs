@@ -85,6 +85,16 @@ pub(super) fn answer_advance(
     }
 }
 
+/// Answers the `request` of `files` that the volume may adopt the boot
+/// counter's value.
+///
+/// # Errors
+///
+/// That `files` got no answer.
+pub(super) fn answer_adopt(files: &impl Storage, request: &Header) -> Result<(), Failure> {
+    answer(files, request, &volume::AdoptResponse::default())
+}
+
 /// Refuses the `request` of `files`.
 pub(super) fn refuse(files: &impl Storage, request: &Header) {
     let refused = volume::Failure::Refused.value();

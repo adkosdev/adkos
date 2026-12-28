@@ -117,15 +117,14 @@ which replaced `adkos-crypt4` and `adkos-slots-1`.
 - **Put back by hand.** The superblock records the lowest header generation
   it accepts ([the superblock](volume/adkfs.md#the-superblock)), raised after
   each change of the header is flushed. A header below it is older than its
-  file system, and is treated as [an older disk](#an-older-disk). Both put
+  file system, and [does not open](#an-older-disk). Both put
   back together are caught by the boot counter. This stops adkos from acting
   on an old header; it does not stop someone who holds a factor of that
   header and reads the disk with a program of their own.
 - **Before acting on it.** Until `files` has accepted the superblock, its
   epoch and its header generation, `users` changes nothing in the TPM but the
   tries it counts (no revocation bit set, no count reset), seals nothing,
-  writes no header and lends the machine secret to no account, except in
-  memory to read [an older disk](#an-older-disk). The only exceptions are the
+  writes no header and lends the machine secret to no account. The only exceptions are the
   first setup and [a new TPM](#sealing-to-the-tpm), which must define the boot
   counter first, and sealing the disk again, which defines a new
   [revocation index](#revoking-a-slot) beside the one in use.
@@ -431,18 +430,28 @@ slots of a header have the same bit; a header where they do is refused.
 
 The superblock keeps the boot counter's epoch
 ([boot](boot/drivers.md#pci-and-disks)), so a whole disk copied back from an
-earlier boot is refused. A counter below the epoch, more than the step a power
-loss explains, means that the TPM's own state was put back, and is refused and
-reported apart.
+earlier boot is out of step with it. So is one whose epoch is above the
+counter by more than the step a power loss explains, as when the TPM's own
+state was put back, and a disk that confirms a flush and then loses what it
+wrote.
 
-A disk that confirms a flush and then loses what it wrote looks the same as
-such a copy. So a volume older than the counter, or with a header older than
-its file system, is refused for normal use, but its owner may open it with the
-recovery code to read. It is mounted with a warning that the disk lost writes
-or was replaced. Its journal is replayed in memory only, nothing is written to
-the disk (neither header copy) or to the TPM, and no account is created or
-changed. A user opens their account in memory only, with their recovery key,
-or with their password when the phrase gave `M`, and copies their files out.
+Such a volume does not open with its password alone. The shell says that the
+disk is an older copy, that it lost writes or that the TPM was put back, that
+passwords changed and accounts removed since then are back as they were, and
+asks for the recovery code. With it the volume adopts the counter's value and
+goes on as it is, accounts included, so whoever restores a copy on purpose, or has a disk that failed,
+loses nothing but what the disk lost. Whoever only puts an older disk in the
+machine gets it in use only if the owner types the code after that warning.
+Until then no epoch or header is recorded and the boot counter does not move;
+the volume's own journal was carried out when it mounted. Without the code it
+does not open.
+
+- A copy from before the disk was last sealed again also needs what that
+  asks for: the recovery code and a new password first, and each account's
+  recovery key.
+- A header older than its file system is refused, whatever is typed: only the
+  header was put back, and the current one opens ([known
+  debt](debt.md#known-debt) when the disk lost that one).
 
 **What a rewritten TPM still gets.** Someone who can rewrite the flash chip a
 firmware TPM keeps its state in returns its count of wrong tries to zero, and

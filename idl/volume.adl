@@ -34,4 +34,10 @@ protocol volume = 9 @since(0) {
     /// header `open` answered and may hold only the one before: `users` then
     /// counts on nothing the new one changed, or refuses.
     @3 advance(kept: bool) -> (epoch: u64) ! Failure;
+    /// Asks whether the opened volume may take the boot counter's value
+    /// although it is out of step with it: an older copy of the disk, one that
+    /// lost what it wrote, or a TPM whose own state was put back. `users`
+    /// answers once the person at the shell typed the disk's recovery code.
+    /// Until then `files` records no epoch and stores no header.
+    @4 adopt() -> () ! Failure;
 }

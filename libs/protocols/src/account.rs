@@ -50,6 +50,11 @@ pub enum Disk {
     Locked,
     /// The disk could not be set up or opened, and stays closed.
     Failed,
+    /// `start` opened the disk, but it is out of step with the boot
+    /// counter: an older copy, or one that lost what it wrote. It waits
+    /// for the recovery code to go on with it as it is, in `start`, or
+    /// in `reseal` when that made a server's secret it has yet to answer.
+    OutOfStep,
 }
 
 impl Disk {
@@ -61,6 +66,7 @@ impl Disk {
             Self::New => 2,
             Self::Locked => 3,
             Self::Failed => 4,
+            Self::OutOfStep => 5,
         }
     }
 
@@ -72,6 +78,7 @@ impl Disk {
             2 => Some(Self::New),
             3 => Some(Self::Locked),
             4 => Some(Self::Failed),
+            5 => Some(Self::OutOfStep),
             _ => None,
         }
     }
@@ -125,6 +132,8 @@ pub enum Failure {
     /// The account waits for its first unlock: the code typed was right,
     /// and `claim` with it and a new password unlocks the account.
     FirstUnlock,
+    /// The disk is out of step with the boot counter (see `Disk`).
+    OutOfStep,
 }
 
 impl Failure {
@@ -154,6 +163,7 @@ impl Failure {
             Self::Reseal => 21,
             Self::BootOptions => 22,
             Self::FirstUnlock => 23,
+            Self::OutOfStep => 24,
         }
     }
 
@@ -183,6 +193,7 @@ impl Failure {
             21 => Some(Self::Reseal),
             22 => Some(Self::BootOptions),
             23 => Some(Self::FirstUnlock),
+            24 => Some(Self::OutOfStep),
             _ => None,
         }
     }
@@ -1015,7 +1026,7 @@ impl<'a> wire::Wire<'a> for SetupResponse<'a> {
 }
 
 /// Opens a locked disk with its password, a server's secret or the
-/// recovery code.
+/// recovery code. One `out_of_step` takes only the recovery code.
 ///
 /// Fails with [`Failure`].
 pub const START: u32 = 15;
@@ -1510,6 +1521,7 @@ mod tests {
             round_trip!(Disk::New, level);
             round_trip!(Disk::Locked, level);
             round_trip!(Disk::Failed, level);
+            round_trip!(Disk::OutOfStep, level);
             round_trip!(Failure::BadRequest, level);
             round_trip!(Failure::BadName, level);
             round_trip!(Failure::Exists, level);
@@ -1532,6 +1544,7 @@ mod tests {
             round_trip!(Failure::Reseal, level);
             round_trip!(Failure::BootOptions, level);
             round_trip!(Failure::FirstUnlock, level);
+            round_trip!(Failure::OutOfStep, level);
             round_trip!(CreateRequest::default(), level);
             round_trip!(CreateResponse::default(), level);
             round_trip!(UnlockRequest::default(), level);
