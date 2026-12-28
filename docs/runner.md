@@ -272,13 +272,14 @@ request could run its own code on that machine.
   most 1000 runs for each of the two events.
 - `settings` reads what a file of the repository cannot carry and GitHub keeps:
   the property that points code scanning at `.github/codeql/config.yml`, that
-  `main` has its rules, its two required checks and its merge queue, the
-  message of a squash, private vulnerability reporting and discussions. It
+  `main` has its rules, its two required checks and its merge queue,
+  private vulnerability reporting and discussions. It
   fails with each one that is missing, not as expected or not readable, and
   says why it is needed. A setting something in the repository comes to rely on is added to
   `.github/scripts/settings.mjs`. The token of a workflow cannot read who may
-  bypass the rules of `main` nor the setup of code scanning itself, so neither
-  is checked.
+  bypass the rules of `main`, what a squash takes as its message
+  (`CONTRIBUTING.md` counts on the messages of the commits) nor the setup of
+  code scanning itself, so none of them is checked.
 - `contribution-gate` may comment on and close pull
   requests. Every 15 minutes it runs from `main` over the open pull
   requests, reads them only through the API and never checks out their code.

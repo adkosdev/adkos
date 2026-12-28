@@ -79,13 +79,6 @@ export const SETTINGS = [
     expected: true,
   },
   {
-    name: "squash messages",
-    why: "CONTRIBUTING.md promises that a merge keeps the message and the sign-off of every commit",
-    path: "",
-    pick: (answer) => answer.squash_merge_commit_message,
-    expected: "COMMIT_MESSAGES",
-  },
-  {
     name: "discussions",
     why: "README.md and CONTRIBUTING.md send questions there",
     path: "",

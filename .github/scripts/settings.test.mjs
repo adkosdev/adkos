@@ -22,7 +22,7 @@ function answers() {
       { type: "merge_queue", parameters: { merge_method: "SQUASH", grouping_strategy: "ALLGREEN" } },
     ],
     "/private-vulnerability-reporting": { enabled: true },
-    "": { has_discussions: true, squash_merge_commit_message: "COMMIT_MESSAGES" },
+    "": { has_discussions: true },
   };
 }
 
