@@ -20,6 +20,8 @@ pub use tcp::{BUFFER, Closed, RETRANSMIT};
 pub const DATAGRAM: usize = FRAME - UDP_DATA;
 const NEIGHBORS: usize = 16;
 pub const BACKLOG: usize = 4;
+/// Connections of ended programs that may still be closing at once.
+const ORPHANS: usize = 16;
 pub const BROADCAST: Mac = [0xff; 6];
 
 pub type Mac = [u8; 6];
@@ -422,6 +424,8 @@ impl Stack {
         given
     }
 
+    /// Returns what `owner`, which ended, was lent, and leaves its closing
+    /// connections to finish on their own.
     pub fn release(&mut self, owner: Owner) {
         let left = self.limit(owner);
         self.grant(owner, Limit::NONE);
@@ -434,6 +438,7 @@ impl Stack {
             }
             None => self.lenders.retain(|_, up| *up != owner),
         }
+        self.orphan(owner);
     }
 
     fn room(&self, owner: Owner) -> bool {
