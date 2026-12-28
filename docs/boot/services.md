@@ -142,6 +142,10 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   program that ended first are dropped.
 - **DNS.** Names of up to 253 bytes resolve to an IPv4 address (A records)
   through the server the DHCP lease names, which `set net dns` can replace.
+  `net` keeps the last eight names each channel asked for in a table of its
+  own, which goes when the channel closes: a program that asks for many names
+  never drops the lookup another waits for, and `net` does not tell it which
+  names others asked for.
 
 **Sockets.** `net` serves the socket protocol of `idl/socket.adl` to any
 program the shell hands a network channel, one request and one answer at a
