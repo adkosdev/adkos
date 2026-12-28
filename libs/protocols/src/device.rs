@@ -42,6 +42,15 @@ pub enum Class {
     PowerSource,
     Sensor,
     Compute,
+    Wireless,
+    Camera,
+    /// Encodes or decodes pictures.
+    Video,
+    /// A USB-C port: roles, power and what its lanes carry.
+    UsbC,
+    /// Compares a finger or a face inside the sensor.
+    Biometric,
+    Midi,
 }
 
 impl Class {
@@ -60,6 +69,12 @@ impl Class {
             Self::PowerSource => 8,
             Self::Sensor => 9,
             Self::Compute => 10,
+            Self::Wireless => 11,
+            Self::Camera => 12,
+            Self::Video => 13,
+            Self::UsbC => 14,
+            Self::Biometric => 15,
+            Self::Midi => 16,
         }
     }
 
@@ -78,6 +93,12 @@ impl Class {
             8 => Some(Self::PowerSource),
             9 => Some(Self::Sensor),
             10 => Some(Self::Compute),
+            11 => Some(Self::Wireless),
+            12 => Some(Self::Camera),
+            13 => Some(Self::Video),
+            14 => Some(Self::UsbC),
+            15 => Some(Self::Biometric),
+            16 => Some(Self::Midi),
             _ => None,
         }
     }
@@ -98,7 +119,8 @@ impl wire::Wire<'_> for Class {
 impl wire::arbitrary::Arbitrary<'_> for Class {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+            true, true, true,
         ]) {
             1 => Self::Block,
             2 => Self::Network,
@@ -110,6 +132,12 @@ impl wire::arbitrary::Arbitrary<'_> for Class {
             8 => Self::PowerSource,
             9 => Self::Sensor,
             10 => Self::Compute,
+            11 => Self::Wireless,
+            12 => Self::Camera,
+            13 => Self::Video,
+            14 => Self::UsbC,
+            15 => Self::Biometric,
+            16 => Self::Midi,
             _ => Self::Other,
         }
     }
@@ -1072,6 +1100,12 @@ mod tests {
             round_trip!(Class::PowerSource, level);
             round_trip!(Class::Sensor, level);
             round_trip!(Class::Compute, level);
+            round_trip!(Class::Wireless, level);
+            round_trip!(Class::Camera, level);
+            round_trip!(Class::Video, level);
+            round_trip!(Class::UsbC, level);
+            round_trip!(Class::Biometric, level);
+            round_trip!(Class::Midi, level);
             round_trip!(Bus::Platform, level);
             round_trip!(Bus::Pci, level);
             round_trip!(Bus::Usb, level);
@@ -1104,9 +1138,9 @@ mod tests {
 
     #[test]
     fn what_a_level_lacks_is_refused_there() {
-        assert_eq!(Class::from_value(11), None);
+        assert_eq!(Class::from_value(17), None);
         assert_eq!(
-            wire::decode::<Class>(&11_u32.to_le_bytes(), &[], LATEST),
+            wire::decode::<Class>(&17_u32.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
         assert_eq!(Bus::from_value(6), None);
