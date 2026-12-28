@@ -80,7 +80,8 @@ impl Watched {
         self.random ^= self.random << 13;
         self.random ^= self.random >> 7;
         self.random ^= self.random << 17;
-        (self.random >> 11) as usize % limit
+        let number = (self.random >> 11) as usize;
+        number.checked_rem(limit).unwrap()
     }
 
     fn launch(&mut self) {
@@ -149,7 +150,7 @@ impl Watched {
         let asked = Registration {
             handle,
             key: self.random,
-            signals: self.below(any) as u64 + 1,
+            signals: (self.below(any) as u64).saturating_add(1),
             mode: self.below(2) as u64,
         };
         let number = self
@@ -269,7 +270,7 @@ impl Watched {
         let Some(child) = self.child else {
             return;
         };
-        let pages = self.below(100) as u64 + 1;
+        let pages = (self.below(100) as u64).saturating_add(1);
         let freed = core::mem::take(&mut self.allocated);
         if freed > 0 {
             let free = [0x9000_0000, freed, 0, 0];

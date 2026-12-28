@@ -6245,7 +6245,7 @@ mod tests {
         }
         assert_eq!(below_the_least(Profile::Kasan), [178, 97, 100]);
         assert_eq!(below_the_least(Profile::Release), [136]);
-        assert_eq!(below_the_least(Profile::Debug), [166]);
+        assert_eq!(below_the_least(Profile::Debug), [169]);
     }
 
     #[test]

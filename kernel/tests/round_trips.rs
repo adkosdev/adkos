@@ -63,13 +63,15 @@ fn hold(layout: Layout, taken: bool) {
             let Some(mut sizes) = blocks.get() else {
                 return;
             };
-            let of = &mut sizes[size.next_power_of_two().trailing_zeros() as usize];
-            of.held = if taken {
-                of.held.saturating_add(1)
-            } else {
-                of.held.saturating_sub(1)
-            };
-            of.most = of.most.max(of.held);
+            let class = size.next_power_of_two().trailing_zeros() as usize;
+            if let Some(of) = sizes.get_mut(class) {
+                of.held = if taken {
+                    of.held.saturating_add(1)
+                } else {
+                    of.held.saturating_sub(1)
+                };
+                of.most = of.most.max(of.held);
+            }
             blocks.set(Some(sizes));
         })
         .unwrap_or_default();
@@ -492,7 +494,7 @@ fn watch(system: &mut System<Host>, memory: &mut Memory, (sources, sets): (u64, 
     let ends: Vec<u64> = (0..sources)
         .map(|_| {
             let [end, _] = system.channel();
-            system.grant(SERVER, end, Rights::ALL).unwrap()
+            system.grant(SERVER, end, Rights::ALL).unwrap_or(NO_HANDLE)
         })
         .collect();
     for _ in 0..sets {

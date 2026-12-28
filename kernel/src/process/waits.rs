@@ -160,8 +160,8 @@ impl<L: Locks> System<L> {
     fn watches_of(&mut self, owner: u32, object: Object) -> usize {
         let listed = self.with_watchers(object, |watchers| watchers.clone());
         listed.map_or(0, |watchers| {
-            let owned = |&(id, _): &Watcher| self.set(id).is_some_and(|set| set.owner.0 == owner);
-            watchers.iter().map(owned).filter(|&owned| owned).count()
+            let mine = |&(id, _): &Watcher| self.set(id).is_some_and(|set| set.owner.0 == owner);
+            watchers.iter().map(mine).filter(|&mine| mine).count()
         })
     }
 
