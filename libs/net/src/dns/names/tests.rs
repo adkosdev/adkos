@@ -41,7 +41,8 @@ fn flood(names: &mut Names, count: usize) {
 
 #[test]
 fn a_program_that_asks_for_many_names_keeps_only_the_newest() {
-    for count in [NAMES, NAMES * 10, 1_000_000] {
+    let absurd = if cfg!(miri) { 1_000 } else { 1_000_000 };
+    for count in [NAMES, NAMES * 10, absurd] {
         let mut names = Names::new();
         flood(&mut names, count);
         assert_eq!(retried(&mut names, ASK_AGAIN).len(), NAMES);
