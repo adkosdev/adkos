@@ -237,10 +237,10 @@ fn resolves_through_a_flood() -> bool {
 }
 
 /// Asks for a new name on `asker` and floods `net` until the answer comes,
-/// which must be its address.
+/// which must be an address. A flooding channel may be full, but not ended.
 fn resolves_while(asker: u64, flood: &[u64]) -> bool {
     let start = clock();
-    if !asks_for_new_name(asker, protocol::patience::NET, LOOKUP_MS) {
+    if asks_for_new_name(asker, protocol::patience::NET, LOOKUP_MS).is_err() {
         return false;
     }
     loop {
@@ -254,7 +254,10 @@ fn resolves_while(asker: u64, flood: &[u64]) -> bool {
             Err(_) => return false,
         }
         for &channel in flood {
-            asks_for_new_name(channel, 0, 0);
+            let sent = asks_for_new_name(channel, 0, 0);
+            if !matches!(sent, Ok(()) | Err(Error::TimedOut)) {
+                return false;
+            }
             while receive(channel, &mut buffer).is_ok() {}
         }
     }
@@ -262,7 +265,7 @@ fn resolves_while(asker: u64, flood: &[u64]) -> bool {
 
 /// Asks on `channel`, waiting up to `limit` milliseconds for room, for a name
 /// nobody asked for before, which `net` has `patience` milliseconds to answer.
-fn asks_for_new_name(channel: u64, limit: u64, patience: u32) -> bool {
+fn asks_for_new_name(channel: u64, limit: u64, patience: u32) -> Result<(), Error> {
     static ASKED: AtomicU32 = AtomicU32::new(0);
     let asked = ASKED.fetch_add(1, Ordering::Relaxed);
     let name = format!("flood{}-{asked}.test", clock());
@@ -272,7 +275,6 @@ fn asks_for_new_name(channel: u64, limit: u64, patience: u32) -> bool {
     protocol::send_waiting(channel, limit, |bytes, handles| {
         request.encode(1, socket::SINCE, bytes, handles)
     })
-    .is_ok()
 }
 
 fn network_channel() -> Result<u64, Error> {

@@ -380,8 +380,10 @@ pub fn ask<'b, T: Wire<'b>, F>(
     read_answer(answer, slot, level, failure)
 }
 
-/// The answer already on `channel` to a call sent with [`send_with`], decoded
-/// like [`ask`] does: a fault with [`Error::WouldBlock`] when there is none.
+/// The next message on `channel` as the answer to a call sent with
+/// [`send_with`]: a fault with [`Error::WouldBlock`] when there is none. It
+/// does not look at which call it answers, so `channel` must have only one
+/// waiting for its answer; [`ask`] tells them apart.
 pub fn take_answer<'b, T: Wire<'b>, F>(
     channel: u64,
     (buffer, slot): (&'b mut [u8; MAX_MESSAGE], &'b mut u64),

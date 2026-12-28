@@ -31,7 +31,8 @@ pub fn call<'b, T: Wire<'b>>(
     )
 }
 
-/// The answer already on `channel`, decoded as `T`, without waiting for it.
+/// The next answer on `channel`, decoded as `T`, without waiting for it. Only
+/// one call may be waiting for its answer ([`protocol::take_answer`]).
 pub fn take_answer<'b, T: Wire<'b>>(
     channel: u64,
     buffer: &'b mut [u8; MAX_MESSAGE],
