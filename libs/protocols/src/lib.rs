@@ -11,10 +11,17 @@ pub mod block;
 pub mod clock;
 pub mod compute;
 pub mod device;
+pub mod device_firmware;
+pub mod device_health;
+pub mod device_power;
 pub mod echo;
 pub mod file;
+pub mod firmware;
+pub mod gpio;
 #[cfg(test)]
 pub mod greeter;
+pub mod health;
+pub mod i2c;
 pub mod input;
 pub mod install;
 pub mod lane;
@@ -26,6 +33,9 @@ pub mod screen;
 pub mod sensor;
 pub mod serial;
 pub mod socket;
+pub mod spi;
+pub mod usb_device;
+pub mod usb_endpoint;
 pub mod volume;
 
 #[cfg(test)]

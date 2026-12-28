@@ -1,0 +1,33 @@
+/// The firmware a device forgets when it is reset, which its driver loads
+/// each time. A service of the base serves it to the driver, whose manifest
+/// names each image and its hash. The service checks the hash of a copy that
+/// nobody can write any more, and lends that copy to read only. The firmware
+/// a device keeps is `device_firmware`.
+///
+/// The service does not vouch for what an image does, and not every device
+/// checks who made it. With it the device is as little trusted as before: the
+/// IOMMU holds one that does DMA, and one that comes back as something else
+/// is a new device, which gets a driver only as any other would.
+///
+/// Attack: `fuzz protocols`, `fuzz protocol_bytes`
+protocol firmware = 28 @since(0) {
+    const MAX_NAME = 64;
+
+    enum Failure : u32 {
+        /// The manifest of the driver names no such image.
+        refused = 1,
+        /// The image is not in the package, its hash is another, or it was
+        /// revoked.
+        missing = 2,
+        /// There is no memory for it now.
+        busy = 3,
+    }
+
+    /// Lends an image, `length` bytes from the start of `image`, by its name
+    /// in the manifest, which is not a path. A driver asks again after each
+    /// reset. The copy lent once is kept until the package changes or the
+    /// image is revoked, also when the driver starts again, so the driver of
+    /// a disk does not wait for an image on that disk. The base limits how
+    /// much the images of a manifest take.
+    @1 load(name: string<MAX_NAME>) -> (image: handle<memory>, length: u64) ! Failure;
+}

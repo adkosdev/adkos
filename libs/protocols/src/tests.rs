@@ -3,6 +3,10 @@
     reason = "the sample deprecates items to test the generator"
 )]
 
+mod buses;
+mod devices;
+mod limits;
+
 extern crate std;
 
 use adkos_wire::{

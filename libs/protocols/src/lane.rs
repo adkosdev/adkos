@@ -69,15 +69,7 @@ pub const KICK: u32 = 1;
 #[non_exhaustive]
 pub struct KickRequest;
 
-impl wire::Wire<'_> for KickRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
+wire::empty!(KickRequest);
 
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for KickRequest {

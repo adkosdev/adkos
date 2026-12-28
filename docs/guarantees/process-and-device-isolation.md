@@ -37,7 +37,7 @@ Part of the [guarantees](../guarantees.md).
   `kernel/src/process/tests.rs::a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room`,
   `kernel/src/process/tests.rs::a_sender_out_of_quota_is_pushed_back_on_every_channel`.
 - Two program lifecycles give back what they take: after 16 warm-up rounds
-  and 72 more of a file written by the shell and mapped into `shout`, and a
+  and 144 more of a file written by the shell and mapped into `shout`, and a
   directory made and removed, every process left holds the handles it held
   before them, and the kernel's free memory is within 1 KiB per round of it,
   so a page kept per round fails:

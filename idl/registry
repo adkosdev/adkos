@@ -19,3 +19,13 @@
 16 sensor
 17 compute
 18 install
+19 usb_endpoint
+20 usb_device
+21 i2c
+22 spi
+23 gpio
+24 device_power
+25 device_health
+26 device_firmware
+27 health
+28 firmware
