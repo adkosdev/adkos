@@ -91,13 +91,14 @@ parts it wrote. But a person always answers for the code. When you send a
 change from outside the project, that is you: you have read all of it, you
 understand it, and you may submit it under the project's licence.
 
-The project's own changes are written by LLMs under the direction of the
+The project's own changes are mostly written by LLMs under the direction of the
 maintainer, who answers for them, and an agent that took no part in writing
 the code audits each one before it is merged.
 
 Whoever answers for a change signs it off under the
-[Developer Certificate of Origin](https://developercertificate.org/): every commit ends with a `Signed-off-by` line with your real name and the
-same address as the commit's author.
+[Developer Certificate of Origin](https://developercertificate.org/). From
+outside the project, every commit ends with a `Signed-off-by` line with your
+real name and the same address as the commit's author.
 
 ```sh
 git commit -s                   # adds: Signed-off-by: Your Name <you@example.org>
